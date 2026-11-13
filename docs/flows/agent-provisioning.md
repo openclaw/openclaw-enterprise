@@ -68,8 +68,9 @@ Create Agent sends Configuration, credential references, Agent options and
 repository access profiles. Retry reuses the same request ID and inputs.
 A refused retry keeps the admitted identity: Create Agent resends the same
 request ID, and the API returns that job — finished or not — instead of
-admitting a duplicate; only a failed job, or a resend the API refuses as a
-different plan, takes a fresh ID.
+admitting a duplicate. A failed job, a different-plan refusal, or a refusal
+naming a deleted Secret, credential Source, or ServiceAccount takes a fresh
+ID and unlocks the form for a replacement.
 
 Draft creation saves the Configuration and Agent. At deployment, admission checks Source access. OCC-managed transactional Native IAM can create missing exact Agent grants; otherwise, selected IAM must authorize the Agent. Credential-access retry retains the Agent but cannot grant Slack Source access.
 
