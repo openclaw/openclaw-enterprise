@@ -9,11 +9,13 @@ import {
   waitForCreateFormReads,
   submitCreateAgent,
   createAgentThroughForm,
+  openCreateTab,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import type { APIResponse, Dialog, Locator, Page, Request } from "playwright";
+import type { APIResponse, Dialog, Page, Request } from "playwright";
 import type { TSchema } from "typebox";
 
 import { normalizePresetTemplate } from "../../packages/contracts/src/presets.ts";
@@ -82,7 +84,6 @@ import {
   apiRequests,
   consoleViewports,
   detailUrl,
-  expectReachableReason,
   hasFocus,
   holdRequests,
   inViewport,
@@ -328,7 +329,7 @@ test("Preset string variables preserve multiline defaults, edits and restored dr
     await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
     const requests = apiRequests(page, fixture.origin);
     await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-    await page.getByLabel("Preset template", { exact: true }).selectOption(preset.id);
+    await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
     const notes = page.getByLabel("Notes", { exact: true });
     await notes.waitFor();
     if (scenario.edit !== undefined) {
@@ -413,11 +414,12 @@ test("Selecting an existing fallback keeps the referenced model catalog deployab
 
     const { page } = await newPage(t, fixture);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template").selectOption(preset.id);
+    await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
     await page.getByRole("button", { name: "Use Preset", exact: true }).click();
     const editor = page.locator("#configuration-json");
     const model = page.getByLabel("Model ID", { exact: true });
     const checkSelection = async (id: string, retained: string[]) => {
+      await openCreateTab(page, "basics");
       await model.fill(id);
       await model.press("Tab");
       const selected: typeof values = JSON.parse(await editor.inputValue());
@@ -576,7 +578,7 @@ test("Changing a Preset model keeps explicit and inherited roster selections dep
 
     const { page } = await newPage(t, fixture);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template").selectOption(preset.id);
+    await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
     await page.getByRole("button", { name: "Use Preset", exact: true }).click();
     const model = page.getByLabel("Model ID", { exact: true });
     const editor = page.locator("#configuration-json");
@@ -628,6 +630,7 @@ test("Changing a Preset model keeps explicit and inherited roster selections dep
           });
         }
       }
+      await openCreateTab(page, "basics");
       await model.fill(id);
       await model.press("Tab");
       const selected: typeof values = JSON.parse(await editor.inputValue());
@@ -728,7 +731,7 @@ test("Main-only Preset models create drafts through the regular Agent APIs", asy
     const { page } = await newPage(t, fixture);
     const requests = apiRequests(page, fixture.origin);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template").selectOption(preset.id);
+    await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
     await page.getByRole("button", { name: "Use Preset", exact: true }).click();
     const model = page.getByLabel("Model ID", { exact: true });
     assert.equal(await model.inputValue(), "primary-model");
@@ -812,7 +815,7 @@ test("Model clearing preserves enumerable draft content", async (t) => {
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   const requests = apiRequests(page, fixture.origin);
-  await page.getByRole("button", { name: "Start with default Preset", exact: true }).click();
+  await useDefaultPreset(page);
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-sol");
   await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
   await openAdvancedSettings(page);
@@ -825,6 +828,7 @@ test("Model clearing preserves enumerable draft content", async (t) => {
   draft.models.providers = [retained];
   await editor.fill(JSON.stringify(draft));
   const model = page.getByLabel("Model ID", { exact: true });
+  await openCreateTab(page, "basics");
   await model.fill("");
   await model.press("Tab");
   const edited: unknown = JSON.parse(await editor.inputValue());
@@ -880,7 +884,7 @@ test("Model edits preserve refusals for invalid Advanced JSON rosters", async (t
             await page.goto(new URL(createUrl, fixture.origin).href);
           }
           loaded = false;
-          await page.getByLabel("Preset template").selectOption(preset.id);
+          await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
           await page.getByRole("button", { name: "Use Preset", exact: true }).click();
           await openAdvancedSettings(page);
           const invalid = structuredClone(values);
@@ -912,9 +916,11 @@ test("Model edits preserve refusals for invalid Advanced JSON rosters", async (t
           await editor.fill(JSON.stringify(invalid));
           const model = page.getByLabel("Model ID", { exact: true });
           if (clearFirst) {
+            await openCreateTab(page, "basics");
             await model.fill("");
             await model.press("Tab");
           }
+          await openCreateTab(page, "basics");
           await model.fill("replacement-model");
           await model.press("Tab");
           // A convenience control must not silently repair an invalid roster's explicit selections.
@@ -957,7 +963,7 @@ test("Runtime-auth Presets retain OpenClaw when changing from Anthropic to OpenA
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByRole("button", { name: "Use Preset" }).click();
   assert.equal(await page.getByLabel("Provider", { exact: true }).inputValue(), "anthropic");
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
@@ -1014,7 +1020,7 @@ test("Runtime-auth Presets are refused before anything is saved where Compute re
     const { page } = await newPage(t, fixture);
     const requests = apiRequests(page, fixture.origin);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template").selectOption(preset.id);
+    await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
     await page.getByRole("button", { name: "Use Preset" }).click();
     const alert = page.getByRole("alert").filter({ hasText: "operator-managed credentials" });
     await alert.waitFor();
@@ -1039,7 +1045,7 @@ test("Runtime-auth Presets are refused before anything is saved where Compute re
       method: "POST",
     });
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template").selectOption(preset.id);
+    await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
     await page.getByRole("button", { name: "Use Preset" }).click();
     await early.requested;
     const preflight = page.waitForResponse(
@@ -1090,10 +1096,11 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
   const requests = apiRequests(page, fixture.origin);
 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   // Codex serves curated plugins only to ChatGPT logins: the API-key default cannot browse them.
   assert.equal(await page.getByLabel("Authentication method").inputValue(), "api_key");
+  await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   await dialog
@@ -1104,7 +1111,9 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
   assert.deepEqual(pathRequests(requests, "POST", catalogPath), []);
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
 
+  await openCreateTab(page, "basics");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
+  await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const linear = dialog.getByRole("button", { name: "Linear", exact: true });
   await linear.waitFor();
@@ -1122,8 +1131,10 @@ test("Create Agent browses the Codex catalog and discards its selections when sw
     [{ harnessId: "codex", pluginId: "plugin_asdk_app_69a089a326dc8191b32a3f2553f5be2c" }],
   );
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await openCreateTab(page, "basics");
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
   assert.equal(await page.getByLabel("Execution mode", { exact: true }).inputValue(), "dedicated");
+  await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {});
   assert.equal(await linear.count(), 0);
@@ -1144,17 +1155,19 @@ test("Create Agent clears approvers when the selected Harness has no plugin cata
   const namespace = await fixture.createNamespace("Single catalog", { ready: true });
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name", { exact: true }).fill("OpenClaw without plugins");
   const harness = page.getByLabel("Harness", { exact: true });
   await harness.selectOption("codex");
   await openAdvancedSettings(page);
   const approvers = page.getByLabel("Default plugin approvers mode");
+  await openCreateTab(page, "plugins");
   await approvers.selectOption("chosen");
   const people = page.getByRole("combobox", { name: "Default plugin approvers people" });
   await people.fill("UOTHER123");
   await people.press("Enter");
   await page.locator('.slack-directory-chip[data-value="UOTHER123"]').waitFor();
+  await openCreateTab(page, "basics");
   await harness.selectOption("openclaw");
   await approvers.waitFor({ state: "hidden" });
   await enterManualModel(page, "single-catalog-model-key", "gpt-4.1");
@@ -1342,7 +1355,7 @@ test("Create Agent discovers hosted plugins through a saved TokenService Source"
   t.after(() => searchRelease.resolve());
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByLabel("Authentication method", { exact: true }).selectOption("codex_pat");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   await page.getByLabel("Agent name", { exact: true }).fill("Hosted catalog Agent");
@@ -1355,6 +1368,7 @@ test("Create Agent discovers hosted plugins through a saved TokenService Source"
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   assert.equal(await dialog.isVisible(), false);
   const brokenImageRequest = page.waitForRequest(brokenLogoUrl);
+  await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   await dialog.getByRole("status").filter({ hasText: "Loading available plugins…" }).waitFor();
   prefetchRelease.resolve();
@@ -1804,8 +1818,9 @@ test("Agent creation edits Preset plugin policies through the modal and persists
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByRole("button", { name: "Use Preset" }).click();
+  await openCreateTab(page, "plugins");
   await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
   const json = page.getByLabel("Plugin selections JSON", { exact: true });
   assert.deepEqual(JSON.parse(await json.inputValue()), plugins);
@@ -2019,16 +2034,18 @@ test("API-key Presets keep their credential provider fixed while allowing model 
   await routeInstallationWithoutProvisioning(page, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByRole("button", { name: "Use Preset" }).click();
   await openAdvancedSettings(page);
   const configuration = page.getByLabel("Configuration JSON", { exact: true });
   const original = JSON.parse(await configuration.inputValue());
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "openclaw");
+  await openCreateTab(page, "basics");
   assert.equal(await page.getByLabel("Harness", { exact: true }).isEnabled(), true);
   // Editing JSON must not silently retarget the saved OpenAI Secret to Anthropic.
   const changed = structuredClone(original);
   changed.agents.defaults.model = "anthropic/claude-account-model";
+  await openCreateTab(page, "configuration");
   await configuration.fill(JSON.stringify(changed));
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await page
@@ -2047,6 +2064,7 @@ test("API-key Presets keep their credential provider fixed while allowing model 
 
   // Same-provider model and embedded-to-dedicated edits retain the original credential binding.
   await configuration.fill(JSON.stringify(original));
+  await openCreateTab(page, "basics");
   await page.getByLabel("Model ID", { exact: true }).fill("gpt-5.1");
   await page.getByLabel("Model ID", { exact: true }).press("Tab");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
@@ -2061,6 +2079,7 @@ test("API-key Presets keep their credential provider fixed while allowing model 
     "openai/gpt-5.1": dedicated.agents.defaults.models["codex/gpt-5.1"],
   };
   delete dedicated.models.providers.codex.models;
+  await openCreateTab(page, "configuration");
   await configuration.fill(JSON.stringify(dedicated));
   const created = await createAgentThroughForm(page, fixture, namespace.id);
   assert.deepEqual(created.harnessAuth, harnessAuth);
@@ -2096,13 +2115,14 @@ test("Harness switches preserve unrestricted and explicit native plugin allowlis
     });
     const { page } = await newPage(t, fixture);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template", { exact: true }).selectOption(preset.id);
+    await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
     await page.getByRole("button", { name: "Use Preset", exact: true }).click();
     await openAdvancedSettings(page);
     const configuration = page.getByLabel("Configuration JSON", { exact: true });
     const harness = page.getByLabel("Harness", { exact: true });
 
     // Harness wiring changes must neither grant plugins nor erase an authored restriction.
+    await openCreateTab(page, "basics");
     await harness.selectOption("codex");
     const dedicated = JSON.parse(await configuration.inputValue());
     assert.deepEqual(dedicated.plugins.allow, allow);
@@ -2130,14 +2150,12 @@ test("Default Codex policy survives Harness switches, explicit edits and restore
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  const starter = await defaultPresetSummary(fixture, namespace.id);
-  // Explicit Preset selection supports restored drafts; the starter shortcut deliberately discards them.
-  await page.getByLabel("Preset template", { exact: true }).selectOption(starter.id);
-  await page.getByRole("button", { name: "Use Preset", exact: true }).click();
+  await useDefaultPreset(page);
   await openAdvancedSettings(page);
   const configuration = page.getByLabel("Configuration JSON", { exact: true });
   const harness = page.getByLabel("Harness", { exact: true });
   assert.deepEqual(JSON.parse(await configuration.inputValue()).plugins.allow, ["codex"]);
+  await openCreateTab(page, "basics");
   await harness.selectOption("openclaw");
   assert.deepEqual(JSON.parse(await configuration.inputValue()).plugins.allow, ["codex"]);
   await harness.selectOption("codex");
@@ -2151,6 +2169,7 @@ test("Default Codex policy survives Harness switches, explicit edits and restore
   await page.goBack();
   await page.goForward();
   await openAdvancedSettings(page);
+  await openCreateTab(page, "basics");
   await harness.selectOption("openclaw");
   await harness.selectOption("codex");
   assert.deepEqual(JSON.parse(await configuration.inputValue()).plugins.allow, []);
@@ -2193,11 +2212,12 @@ for (const finalHarness of ["openclaw", "codex"] as const) {
     });
     const { page } = await newPage(t, fixture, browserOptions);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template", { exact: true }).selectOption(preset.id);
+    await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
     await page.getByRole("button", { name: "Use Preset", exact: true }).click();
     await openAdvancedSettings(page);
     const configuration = page.getByLabel("Configuration JSON", { exact: true });
     const harness = page.getByLabel("Harness", { exact: true });
+    await openCreateTab(page, "basics");
     await harness.selectOption("codex");
     if (finalHarness === "openclaw") {
       // Settle the initial model catalog before editing an unfinished Configuration.
@@ -2225,6 +2245,7 @@ for (const finalHarness of ["openclaw", "codex"] as const) {
       const incomplete = JSON.stringify(dedicated).slice(0, -1);
       await replaceEditorText(incomplete);
       assert.equal(await configuration.inputValue(), incomplete);
+      await openCreateTab(page, "basics");
       await harness.selectOption("openclaw");
       assert.equal(await configuration.inputValue(), incomplete);
       await replaceEditorText(native);
@@ -2237,6 +2258,7 @@ for (const finalHarness of ["openclaw", "codex"] as const) {
       await harness.selectOption("openclaw");
       assert.equal(JSON.parse(await configuration.inputValue()).plugins.entries.codex, undefined);
     } else {
+      await openCreateTab(page, "basics");
       await harness.selectOption("openclaw");
       assert.deepEqual(JSON.parse(await configuration.inputValue()).plugins, plugins);
       await harness.selectOption("codex");
@@ -2312,7 +2334,7 @@ test("Dedicated OpenClaw Presets preserve custom provider transport across execu
     const { page } = await newPage(t, fixture);
     await routeInstallationWithoutProvisioning(page, fixture);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template").selectOption(preset.id);
+    await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
     await page.getByRole("button", { name: "Use Preset" }).click();
     await page.getByRole("alert").filter({ hasText: unavailable }).waitFor();
     assert.equal(await page.getByLabel("Execution mode").inputValue(), "dedicated");
@@ -2326,7 +2348,7 @@ test("Dedicated OpenClaw Presets preserve custom provider transport across execu
     nativeWorkers: { support: "custom-image" },
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByRole("button", { name: "Use Preset" }).click();
   // The Preset's own agentRuntime, not its execution mode, selects the harness.
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "openclaw");
@@ -2335,6 +2357,7 @@ test("Dedicated OpenClaw Presets preserve custom provider transport across execu
   await openAdvancedSettings(page);
   const configuration = page.getByLabel("Configuration JSON", { exact: true });
   assert.deepEqual(JSON.parse(await configuration.inputValue()), values);
+  await openCreateTab(page, "basics");
   await page.locator(".launch-runtime:not([open]) > summary").click();
   // Changing only topology must not redirect inference or discard provider settings.
   for (const mode of ["dedicated", "embedded"]) {
@@ -2377,7 +2400,7 @@ test("Partial Presets without a model policy retain the default Codex harness", 
   const { page } = await newPage(t, fixture);
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByRole("button", { name: "Use Preset" }).click();
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "codex");
   assert.equal(await page.getByLabel("Execution mode").inputValue(), "dedicated");
@@ -2459,10 +2482,11 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
   await routeInstallationWithoutProvisioning(page, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByLabel("Name", { exact: true }).waitFor();
+  // The form waits for Use Preset: choosing the Preset does not fill it.
+  assert.equal(await page.getByText("From Preset · Reusable Agent").count(), 0);
   const save = page.getByRole("button", { name: "Create Agent", exact: true });
-  assert.equal(await save.count(), 0, "choose a starting point before editing the Agent draft");
   const apply = page.getByRole("button", { name: "Use Preset" });
   await apply.click();
   assert.equal(
@@ -2480,14 +2504,15 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
       'Rendered Preset contains invalid Agent fields or Secret bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
     )
     .waitFor();
-  assert.equal(await save.count(), 0);
+  assert.equal(await page.getByText("From Preset · Reusable Agent").count(), 0);
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
   await page.getByLabel("Execution", { exact: true }).fill("dedicated");
   await page.getByLabel("Marker", { exact: true }).fill("changed");
   await apply.click();
-  await page.getByLabel("Agent name", { exact: true }).waitFor();
-  assert.equal(await page.getByLabel("Preset template").count(), 0);
+  await page.getByText("From Preset · Reusable Agent", { exact: true }).waitFor();
+  // The form holds the Preset's values: its variables and Use Preset no longer show.
   assert.equal(await page.getByLabel("Marker", { exact: true }).count(), 0);
+  assert.equal(await apply.isVisible(), false);
   await page
     .getByText("Preset authentication: API key · Secret configured", { exact: true })
     .waitFor();
@@ -2538,6 +2563,7 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
   edited.plugins.entries.knowledge.config.thresholds = [5, 6];
   await openAdvancedSettings(page);
   await page.getByLabel("Configuration JSON", { exact: true }).fill(JSON.stringify(edited));
+  await openCreateTab(page, "workspace");
   await page.getByLabel("AGENTS.md", { exact: true }).fill("# Edited workspace\n");
   // Route reconstruction must retain the rendered copy even after its source Preset was deleted.
   await page.getByRole("link", { name: "Namespaces", exact: true }).click();
@@ -2662,7 +2688,7 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
     ),
   );
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(keyEntryPreset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(keyEntryPreset.id);
   await page.getByRole("button", { name: "Use Preset" }).click();
   const presetKey = page.locator("#provider-credential-secret");
   assert.equal(await page.getByLabel("Model ID", { exact: true }).inputValue(), "gpt-4.1");
@@ -2678,10 +2704,12 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
   assert.equal(await page.getByLabel("Provider", { exact: true }).inputValue(), "openai");
   assert.equal(await presetKey.inputValue(), "");
   const mode = page.getByLabel("Execution mode");
+  await openCreateTab(page, "basics");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   await selectSecret(page, "API key Secret", presetKeySecrets[2]);
   const anthropicConfiguration = JSON.parse(await native.inputValue());
   anthropicConfiguration.agents.defaults.model = "anthropic/claude-account-model";
+  await openCreateTab(page, "configuration");
   await native.fill(JSON.stringify(anthropicConfiguration));
   assert.equal(await page.getByLabel("Provider", { exact: true }).inputValue(), "anthropic");
   assert.equal(await mode.inputValue(), "embedded");
@@ -2705,9 +2733,9 @@ test("Create Agent stays in view after Use Preset fills a long form", async (t) 
     await page.setViewportSize(viewport);
     await routeInstallationWithoutProvisioning(page, fixture);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template").selectOption(preset.id);
+    await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
     await page.getByLabel("Name", { exact: true }).fill("Preset action");
-    await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
+    await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
     await page.getByLabel("Model Secret", { exact: true }).fill("synthetic-preset-action-key");
     const use = page.getByRole("button", { name: "Use Preset" });
     await use.scrollIntoViewIfNeeded();
@@ -2765,9 +2793,9 @@ async function openPresetForm(t: TestContext, fixture: ConsoleFixture, namespace
 }
 
 async function selectModelPreset(page: Page, presetId: string, name: string, model = "gpt-5.1") {
-  await page.getByLabel("Preset template").selectOption(presetId);
+  await page.getByLabel("Preset", { exact: true }).selectOption(presetId);
   await page.getByLabel("Name", { exact: true }).fill(name);
-  await page.getByLabel("Model", { exact: true }).fill(model);
+  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill(model);
 }
 
 async function listAccessBindings(fixture: ConsoleFixture, namespaceId: string) {
@@ -2876,10 +2904,10 @@ test("Preset marks referenced variables without defaults as required before rend
   const { page } = await newPage(t, fixture);
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByLabel("Name", { exact: true }).fill("Required Agent");
   await page.getByLabel("Model Secret", { exact: true }).fill("synthetic-required-key");
-  const model = page.getByLabel("Model", { exact: true });
+  const model = page.locator(".create-preset").getByLabel("Model", { exact: true });
   const marker = page.getByLabel("Marker", { exact: true });
   const unused = page.getByLabel("Unused", { exact: true });
   await marker.fill("");
@@ -2895,7 +2923,7 @@ test("Preset marks referenced variables without defaults as required before rend
     await page.getByRole("group", { name: "Preset" }).getByRole("alert").textContent(),
     "",
   );
-  assert.equal(await page.getByLabel("Agent name", { exact: true }).count(), 0);
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
   await model.fill("gpt-5.1");
   assert.equal(await (await usePreset(page)).inputValue(), "Required Agent");
 });
@@ -2938,9 +2966,9 @@ async function variablePresetForm(
   const { page } = await newPage(t, fixture, { context: { viewport } });
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByLabel("Name", { exact: true }).fill("Variable Agent");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
+  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
   return { fixture, namespace, preset: preset, page };
 }
 
@@ -3149,13 +3177,8 @@ for (const viewport of consoleViewports) {
     await feedback.getByRole("button", { name: "Change Human", exact: true }).click();
     await page.getByText(/^This Preset could not be loaded\./).waitFor();
     assert.deepEqual(dialogs, ["Discard the changes on this form and go back to the Preset?"]);
-    assert.equal(
-      await page.evaluate(() => {
-        const active = globalThis.document.activeElement;
-        return active?.tagName === "H2" ? active.textContent : active?.tagName;
-      }),
-      "Use a saved setup",
-    );
+    // With no variable to mark, focus goes to the Preset chooser in Basics.
+    await page.waitForFunction(() => globalThis.document.activeElement?.id === "agent-preset");
   });
 
   // The Preset variable filled a valid allowlist, and the reader then edited that setting in the
@@ -3441,6 +3464,7 @@ for (const recovery of ["existing", "alternate", "denied existing"] as const) {
     });
     const save = page.getByRole("button", { name: "Create Agent", exact: true });
     await openAdvancedSettings(page);
+    await openCreateTab(page, "workspace");
     await page.getByLabel("USER.md", { exact: true }).fill("Preserve this workspace draft.");
     const configurationBefore = await page
       .getByLabel("Configuration JSON", { exact: true })
@@ -3553,6 +3577,7 @@ test("password Secret recovery clears on OAuth and Preset context changes", asyn
   await fixture.createSecret(namespace.id, "Recreated Agent", "earlier-model-key");
   const { page, requests, preset, apiKey } = await openPasswordDraft(t, fixture, namespace.id);
   await openAdvancedSettings(page);
+  await openCreateTab(page, "workspace");
   await page.getByLabel("USER.md", { exact: true }).fill("Preserve this workspace draft.");
 
   await expectSecretConflict(page, fixture, namespace.id);
@@ -3759,7 +3784,7 @@ test("Create Agent reuses its PAT Secret and resumes plugin prefetch after an Ag
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByLabel("Agent name", { exact: true }).fill("Existing picker Agent");
   await page.getByLabel("Authentication method", { exact: true }).selectOption("codex_pat");
   await page.clock.install({ time: new Date("2026-09-27T12:00:00Z") });
@@ -3818,10 +3843,12 @@ test("Create Agent reuses its PAT Secret and resumes plugin prefetch after an Ag
   assert.equal((await prefetched).status(), 200);
   const plugins = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   assert.equal(await plugins.isVisible(), false);
+  await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   await plugins.getByRole("button", { name: "Linear", exact: true }).waitFor();
   await plugins.getByRole("button", { name: "Done", exact: true }).click();
 
+  await openCreateTab(page, "basics");
   await page.getByLabel("Agent name", { exact: true }).fill("Picker credential Agent");
   const created = await createAgentThroughForm(page, fixture, namespace.id);
   await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
@@ -3856,13 +3883,13 @@ test("Preset Secret picker preserves existing mode on catalog failure and can sw
     await route.fallback();
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   const source = page.getByLabel("Secret source for Model Secret", { exact: true });
   await source.selectOption("existing");
   await page.getByText(/Choose create-new mode to enter a new token/).waitFor();
   assert.equal(await source.inputValue(), "existing");
   await page.getByLabel("Name", { exact: true }).fill("Catalog fallback Agent");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
+  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
   await source.selectOption("new");
   await page.getByLabel("Model Secret", { exact: true }).fill("new-token-after-catalog-error");
   await usePreset(page);
@@ -3907,17 +3934,17 @@ test("Preset list and Preset Secret field name the Namespace read a Restriction 
   await page
     .getByText(`Presets unavailable. ${namespaceListDenied("Presets")}`, { exact: true })
     .waitFor();
-  // The shortcut stays in the Tab order, described by the chooser's status (finding 2937).
-  await expectReachableReason(
-    page,
-    page.getByRole("button", { name: "Start with default Preset", exact: true }),
-    `Presets unavailable. ${namespaceListDenied("Presets")}`,
-  );
+  // The form still opens, with No Preset, and the chooser's status says why (finding 2937).
+  await page.getByLabel("Agent name", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), "");
 
   // With the list readable again, the chosen Preset's Secret field lists the Namespace's Secrets.
   await page.reload();
+  // The Restriction is held once the form's own lists are in, so it meets only the chooser's read.
+  await waitForEnabled(page.getByLabel("Preset", { exact: true }));
+  await waitForCreateFormReads(page);
   await denyNamespaceReadOnce(`/namespaces/${namespace.id}/secrets`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByLabel("Secret source for Model Secret", { exact: true }).selectOption("existing");
   await page
     .getByText(
@@ -3966,10 +3993,10 @@ test("Preset picker ignores stale Preset responses after switching selection", a
   let firstRequest: Request;
   try {
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset template").selectOption(first.id);
+    await page.getByLabel("Preset", { exact: true }).selectOption(first.id);
     firstRequest = await held.requested();
     assert.equal(firstRequest.url(), fixture.origin + firstPath);
-    await page.getByLabel("Preset template").selectOption(second.id);
+    await page.getByLabel("Preset", { exact: true }).selectOption(second.id);
     await page.getByLabel("Second Name", { exact: true }).waitFor();
   } finally {
     held.release();
@@ -4007,15 +4034,14 @@ test("a default starter creation form survives every exit but a confirmed Cancel
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
 
   const create = page.getByRole("button", { name: "Create Agent", exact: true });
-  const startDefault = page.getByRole("button", { name: "Start with default Preset", exact: true });
   const cancel = page.getByRole("button", { name: "Cancel", exact: true });
   const name = page.getByLabel("Agent name", { exact: true });
   const userFile = page.getByLabel("USER.md", { exact: true });
   for (const exit of ["breadcrumb", "sidebar", "history", "namespace"]) {
-    await create.click();
-    await startDefault.click();
-    await name.fill(`Kept ${exit}`);
-    await openAdvancedSettings(page);
+    await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+    await useDefaultPreset(page);
+    await page.getByLabel("Agent name", { exact: true }).fill(`Kept ${exit}`);
+    await openCreateTab(page, "workspace");
     await userFile.fill(`Kept workspace ${exit}`);
 
     if (exit === "breadcrumb") {
@@ -4031,8 +4057,8 @@ test("a default starter creation form survives every exit but a confirmed Cancel
       await page.getByLabel("Namespace", { exact: true }).selectOption(otherNamespace.id);
       await create.click();
       // Drafts belong to their Namespace: the other one starts from the choices.
-      await startDefault.waitFor();
-      assert.equal(await name.count(), 0);
+      await page.locator("#create-agent-form").waitFor();
+      assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
       await page.getByLabel("Namespace", { exact: true }).selectOption(namespace.id);
     }
 
@@ -4042,9 +4068,10 @@ test("a default starter creation form survives every exit but a confirmed Cancel
     } else {
       await create.click();
     }
+    await openCreateTab(page, "basics");
     await name.waitFor();
     assert.equal(await name.inputValue(), `Kept ${exit}`, exit);
-    await openAdvancedSettings(page);
+    await openCreateTab(page, "workspace");
     assert.equal(await userFile.inputValue(), `Kept workspace ${exit}`, exit);
 
     // Cancel is the explicit discard, and it asks first.
@@ -4056,22 +4083,22 @@ test("a default starter creation form survives every exit but a confirmed Cancel
     await cancel.click();
     await create.click();
     assert.deepEqual(dialogs.splice(0), ["confirm: Discard this draft?"], exit);
-    await startDefault.waitFor();
-    await page.getByLabel("Preset template").waitFor();
-    assert.equal(await name.count(), 0, exit);
+    await page.locator("#create-agent-form").waitFor();
+    await page.getByLabel("Preset", { exact: true }).waitFor();
+    assert.equal(await name.inputValue(), "", exit);
     await page.getByRole("link", { name: "← Agents" }).click();
   }
 
   // An untouched form has nothing to lose: Start over and Cancel leave without asking.
-  await create.click();
-  await startDefault.click();
-  await name.waitFor();
+  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+  await useDefaultPreset(page);
+  await page.getByLabel("Agent name", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Start over", exact: true }).click();
-  await page.getByLabel("Preset template").waitFor();
-  await startDefault.click();
-  await name.waitFor();
-  await cancel.click();
-  await create.waitFor();
+  await page.getByLabel("Preset", { exact: true }).waitFor();
+  await useDefaultPreset(page);
+  await page.getByLabel("Agent name", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Create Agent", exact: true }).waitFor();
   assert.deepEqual(dialogs, []);
 
   // Exiting an unsaved form must not mutate or delete an Agent already saved by the user.
@@ -4103,16 +4130,60 @@ async function customizeStarter(
   return starter.id;
 }
 
+test("Cancel and Start over ask before discarding changed Preset variables not used yet", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Pending variables", { ready: true });
+  // The default Preset needs a variable, which shows once the Preset is chosen.
+  const starter = await defaultPresetSummary(fixture, namespace.id);
+  const defaults = await presetTemplate(fixture, namespace.id, starter.id);
+  const updated = await fixture.request(
+    "PATCH",
+    `/namespaces/${namespace.id}/presets/${starter.id}`,
+    {
+      body: {
+        template: {
+          ...defaults,
+          variables: { name: { type: "string" } },
+          agent: { ...defaults.agent, name: "{{ vars.name }}" },
+        },
+      },
+    },
+  );
+  assert.equal(updated.status, 200);
+
+  const { page } = await newPage(t, fixture);
+  const dialogs: string[] = [];
+  page.on("dialog", async (dialog) => {
+    dialogs.push(`${dialog.type()}: ${dialog.message()}`);
+    await dialog.dismiss();
+  });
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Preset", { exact: true }).selectOption(starter.id);
+  const variable = page.getByLabel("Name", { exact: true });
+  // The reader types a variable and does not select Use Preset: the form itself is untouched,
+  // and the typed value is the only work on the page.
+  await variable.fill("Typed and not used");
+
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.deepEqual(dialogs.splice(0), ["confirm: Discard this draft?"]);
+  assert.equal(await variable.inputValue(), "Typed and not used");
+
+  await page.getByRole("button", { name: "Start over", exact: true }).click();
+  assert.deepEqual(dialogs.splice(0), ["confirm: Discard this draft and start again?"]);
+  assert.equal(await variable.inputValue(), "Typed and not used");
+});
+
 test("a restored default starter chooser keeps its applied form across navigation", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Customized starter");
-  await customizeStarter(fixture, namespace.id, {
+  const starterId = await customizeStarter(fixture, namespace.id, {
     variables: { name: { type: "string" } },
     agent: { name: "{{ vars.name }}" },
   });
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset", exact: true }).click();
+  await page.getByLabel("Preset", { exact: true }).selectOption(starterId);
   await page.getByLabel("Name", { exact: true }).fill("Restored starter");
   await reopenCreateAgent(page);
   assert.equal(await page.getByLabel("Name", { exact: true }).inputValue(), "Restored starter");
@@ -4123,15 +4194,16 @@ test("a restored default starter chooser keeps its applied form across navigatio
   assert.equal(await agentName.inputValue(), "Restored starter");
 });
 
-test("a default shortcut restored after a pending Preset read keeps its form", async (t) => {
+test("a default Preset choice restored after a pending Preset read keeps its form", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Pending starter");
   const starter = await defaultPresetSummary(fixture, namespace.id);
   const { page } = await newPage(t, fixture);
   const presetPath = `**/namespaces/${namespace.id}/presets/${starter.id}`;
   const held = await holdPresetRead(t, page, presetPath);
+  const chooser = page.getByLabel("Preset", { exact: true });
   try {
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start with default Preset", exact: true }).click();
+    await chooser.selectOption(starter.id);
     await held.requested();
     await page.getByRole("link", { name: "← Agents" }).click();
   } finally {
@@ -4139,7 +4211,10 @@ test("a default shortcut restored after a pending Preset read keeps its form", a
     await page.unroute(presetPath);
   }
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+  // The kept choice is read again, and fills the form once used.
   await page.getByRole("button", { name: "Use Preset", exact: true }).click();
+  assert.equal(await chooser.inputValue(), starter.id);
+  await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
   await page.getByLabel("Agent name", { exact: true }).fill("Pending read draft");
   await reopenCreateAgent(page);
   assert.equal(
@@ -4148,21 +4223,7 @@ test("a default shortcut restored after a pending Preset read keeps its form", a
   );
 });
 
-const starterOrigins = ["shortcut", "explicit"] as const;
-
-async function chooseStarter(
-  page: Page,
-  starterId: string,
-  origin: (typeof starterOrigins)[number],
-) {
-  if (origin === "shortcut") {
-    await page.getByRole("button", { name: "Start with default Preset", exact: true }).click();
-  } else {
-    await page.getByLabel("Preset template").selectOption(starterId);
-  }
-}
-
-test("invalid Preset application retains chooser edits and the applied form for both origins", async (t) => {
+test("invalid Preset application retains chooser edits and the applied form", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Invalid starter");
   const starterId = await customizeStarter(fixture, namespace.id, {
     variables: { mode: { type: "string" } },
@@ -4171,45 +4232,39 @@ test("invalid Preset application retains chooser edits and the applied form for 
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
-  for (const origin of starterOrigins) {
-    await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-    await chooseStarter(page, starterId, origin);
-    const mode = page.getByLabel("Mode", { exact: true });
-    await mode.fill("invalid");
-    await page.getByRole("button", { name: "Use Preset", exact: true }).click();
-    await page
-      .getByText(
-        'Rendered Preset contains invalid Agent fields or Secret bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
-      )
-      .waitFor();
-    await reopenCreateAgent(page);
-    await mode.waitFor();
-    assert.equal(await mode.inputValue(), "invalid", origin);
+  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+  await page.getByLabel("Preset", { exact: true }).selectOption(starterId);
+  const mode = page.getByLabel("Mode", { exact: true });
+  await mode.fill("invalid");
+  await page.getByRole("button", { name: "Use Preset", exact: true }).click();
+  await page
+    .getByText(
+      'Rendered Preset contains invalid Agent fields or Secret bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
+    )
+    .waitFor();
+  await reopenCreateAgent(page);
+  await mode.waitFor();
+  assert.equal(await mode.inputValue(), "invalid");
 
-    await mode.fill("dedicated");
-    await page.getByRole("button", { name: "Use Preset", exact: true }).click();
-    await page.getByLabel("Agent name", { exact: true }).waitFor();
-    await reopenCreateAgent(page);
-    assert.equal(
-      await page.getByLabel("Agent name", { exact: true }).inputValue(),
-      "Preset draft",
-      origin,
-    );
-    // The variables typed in the chooser are the form's changes: Cancel asks before discarding.
-    const asked: string[] = [];
-    const answer = async (dialog: Dialog) => {
-      asked.push(dialog.message());
-      await dialog.accept();
-    };
-    page.once("dialog", answer);
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
-    await page.getByRole("button", { name: "Create Agent", exact: true }).waitFor();
-    page.off("dialog", answer);
-    assert.deepEqual(asked, ["Discard this draft?"], origin);
-  }
+  await mode.fill("dedicated");
+  await page.getByRole("button", { name: "Use Preset", exact: true }).click();
+  await page.getByLabel("Agent name", { exact: true }).waitFor();
+  await reopenCreateAgent(page);
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "Preset draft");
+  // The variables typed in the chooser are the form's changes: Cancel asks before discarding.
+  const asked: string[] = [];
+  const answer = async (dialog: Dialog) => {
+    asked.push(dialog.message());
+    await dialog.accept();
+  };
+  page.once("dialog", answer);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Create Agent", exact: true }).waitFor();
+  page.off("dialog", answer);
+  assert.deepEqual(asked, ["Discard this draft?"]);
 });
 
-test("a stored null Preset primary opens with model choices for both origins", async (t) => {
+test("a stored null Preset primary opens with model choices", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Unset primary");
   const starter = await defaultPresetSummary(fixture, namespace.id);
   const template = normalizePresetTemplate(
@@ -4234,99 +4289,90 @@ test("a stored null Preset primary opens with model choices for both origins", a
   assert.ok(stored);
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  for (const origin of starterOrigins) {
-    if (origin === "explicit") {
-      await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-      await page.getByLabel("Preset template").selectOption(starter.id);
-      await page.getByRole("button", { name: "Use Preset", exact: true }).click();
-    } else {
-      await page.getByRole("button", { name: "Start with default Preset", exact: true }).click();
-    }
-    const model = page.getByLabel("Model", { exact: true });
-    await model.waitFor();
-    assert.equal(await model.inputValue(), "", origin);
-    assert.equal(await model.isEnabled(), true, origin);
-    await openAdvancedSettings(page);
-    const before: unknown = JSON.parse(
-      await page.getByLabel("Configuration JSON", { exact: true }).inputValue(),
-    );
-    assert.partialDeepStrictEqual(before, { agents: { defaults: { model: { primary: null } } } });
-    await model.selectOption("gpt-6-sol");
-    const after: unknown = JSON.parse(
-      await page.getByLabel("Configuration JSON", { exact: true }).inputValue(),
-    );
-    assert.partialDeepStrictEqual(after, {
-      agents: { defaults: { model: { primary: "codex/gpt-6-sol" } } },
-    });
-  }
+  await useDefaultPreset(page);
+  const model = page.getByLabel("Model", { exact: true });
+  await model.waitFor();
+  assert.equal(await model.inputValue(), "");
+  assert.equal(await model.isEnabled(), true);
+  await openAdvancedSettings(page);
+  const before: unknown = JSON.parse(
+    await page.getByLabel("Configuration JSON", { exact: true }).inputValue(),
+  );
+  assert.partialDeepStrictEqual(before, { agents: { defaults: { model: { primary: null } } } });
+  await openCreateTab(page, "basics");
+  await model.selectOption("gpt-6-sol");
+  const after: unknown = JSON.parse(
+    await page.getByLabel("Configuration JSON", { exact: true }).inputValue(),
+  );
+  assert.partialDeepStrictEqual(after, {
+    agents: { defaults: { model: { primary: "codex/gpt-6-sol" } } },
+  });
 });
 
-test("a non-text Preset primary refuses application and retains chooser edits for both origins", async (t) => {
+test("a non-text Preset primary refuses application and retains chooser edits", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const { page } = await newPage(t, fixture);
   await login(page, fixture, "/console/agents");
 
-  for (const origin of starterOrigins) {
-    const namespace = await fixture.createNamespace(`Invalid model ${origin}`, { ready: true });
-    const starter = await defaultPresetSummary(fixture, namespace.id);
-    const validTemplate = normalizePresetTemplate(
-      await presetTemplate(fixture, namespace.id, starter.id),
-      namespace.id,
-    );
-    const fallback = await createPreset(fixture, namespace.id, {
-      name: "Usable fallback",
-      template: {
-        ...validTemplate,
-        agent: { ...validTemplate.agent, name: "Fallback Agent" },
-      },
-    });
-
-    const configuration = validTemplate.configuration;
-    const invalidTemplate: PresetTemplate = {
+  const namespace = await fixture.createNamespace("Invalid model", { ready: true });
+  const starter = await defaultPresetSummary(fixture, namespace.id);
+  const validTemplate = normalizePresetTemplate(
+    await presetTemplate(fixture, namespace.id, starter.id),
+    namespace.id,
+  );
+  const fallback = await createPreset(fixture, namespace.id, {
+    name: "Usable fallback",
+    template: {
       ...validTemplate,
-      variables: { marker: { type: "string" } },
-      configuration: {
-        ...configuration,
-        values: { ...configuration?.values, agents: { defaults: { model: { primary: 42 } } } },
-      },
-    };
-    // Preset save refuses a model that is not <provider>/<model> (finding 1828), but a Preset an
-    // older release stored with one still reaches the form.
-    const refused = await fixture.request(
-      "PATCH",
-      `/namespaces/${namespace.id}/presets/${starter.id}`,
-      { body: { template: invalidTemplate } },
-    );
-    assert.equal(refused.status, 400);
-    const stored = await fixture.controller.transact((state: PlatformUnitOfWork) =>
-      state.presets.updatePreset(namespace.id, starter.id, { template: invalidTemplate }),
-    );
-    assert.ok(stored);
+      agent: { ...validTemplate.agent, name: "Fallback Agent" },
+    },
+  });
 
-    await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-    await chooseStarter(page, starter.id, origin);
-    const marker = page.getByLabel("Marker", { exact: true });
-    await marker.fill(`draft ${origin}`);
-    await page.getByRole("button", { name: "Use Preset", exact: true }).click();
-    await page
-      .getByRole("alert")
-      .filter({
-        hasText:
-          "This Preset's primary model must be text. Choose another Preset, or ask a Preset editor to fix the template.",
-      })
-      .waitFor();
-    assert.equal(await page.getByLabel("Agent name", { exact: true }).count(), 0, origin);
-    assert.equal(await marker.inputValue(), `draft ${origin}`, origin);
-    await reopenCreateAgent(page);
-    await marker.waitFor();
-    assert.equal(await marker.inputValue(), `draft ${origin}`, origin);
-    await page.getByLabel("Preset template").selectOption(fallback.id);
-    await page.getByRole("button", { name: "Use Preset", exact: true }).click();
-    const name = page.getByLabel("Agent name", { exact: true });
-    await name.waitFor();
-    assert.equal(await name.inputValue(), "Fallback Agent", origin);
-  }
+  const configuration = validTemplate.configuration;
+  const invalidTemplate: PresetTemplate = {
+    ...validTemplate,
+    variables: { marker: { type: "string" } },
+    configuration: {
+      ...configuration,
+      values: { ...configuration?.values, agents: { defaults: { model: { primary: 42 } } } },
+    },
+  };
+  // Preset save refuses a model that is not <provider>/<model> (finding 1828), but a Preset an
+  // older release stored with one still reaches the form.
+  const refused = await fixture.request(
+    "PATCH",
+    `/namespaces/${namespace.id}/presets/${starter.id}`,
+    { body: { template: invalidTemplate } },
+  );
+  assert.equal(refused.status, 400);
+  const stored = await fixture.controller.transact((state: PlatformUnitOfWork) =>
+    state.presets.updatePreset(namespace.id, starter.id, { template: invalidTemplate }),
+  );
+  assert.ok(stored);
+
+  await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Preset", { exact: true }).selectOption(starter.id);
+  const marker = page.getByLabel("Marker", { exact: true });
+  await marker.fill("kept draft");
+  await page.getByRole("button", { name: "Use Preset", exact: true }).click();
+  await page
+    .getByRole("alert")
+    .filter({
+      hasText:
+        "This Preset's primary model must be text. Choose another Preset, or ask a Preset editor to fix the template.",
+    })
+    .waitFor();
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
+  assert.equal(await marker.inputValue(), "kept draft");
+  await reopenCreateAgent(page);
+  await marker.waitFor();
+  assert.equal(await marker.inputValue(), "kept draft");
+  await page.getByLabel("Preset", { exact: true }).selectOption(fallback.id);
+  await page.getByRole("button", { name: "Use Preset", exact: true }).click();
+  const name = page.getByLabel("Agent name", { exact: true });
+  await name.waitFor();
+  assert.equal(await name.inputValue(), "Fallback Agent");
 });
 
 test("unsaved Preset drafts retain unfinished edits across navigation until explicit discard", async (t) => {
@@ -4337,22 +4383,25 @@ test("unsaved Preset drafts retain unfinished edits across navigation until expl
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  const picker = page.getByLabel("Preset template");
-  await picker.selectOption(preset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByLabel("Name", { exact: true }).fill("Navigation draft");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
-  const modelSecret = page.getByLabel("Model Secret", { exact: true });
-  await modelSecret.fill("synthetic-navigation-key");
-  await reopenCreateAgent(page);
+  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
+  await page.getByLabel("Model Secret", { exact: true }).fill("synthetic-navigation-key");
+  await page.getByRole("link", { name: "← Agents" }).click();
+  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   assert.equal(await page.getByLabel("Name", { exact: true }).inputValue(), "Navigation draft");
-  assert.equal(await page.getByLabel("Model", { exact: true }).inputValue(), "gpt-5.1");
-  assert.equal(await modelSecret.inputValue(), "");
-  await modelSecret.fill("synthetic-navigation-key");
+  assert.equal(
+    await page.locator(".create-preset").getByLabel("Model", { exact: true }).inputValue(),
+    "gpt-5.1",
+  );
+  assert.equal(await page.getByLabel("Model Secret", { exact: true }).inputValue(), "");
+  await page.getByLabel("Model Secret", { exact: true }).fill("synthetic-navigation-key");
   await page.getByRole("button", { name: "Use Preset" }).click();
   await openAdvancedSettings(page);
   const unfinished = '{"agents":';
   const configuration = page.getByLabel("Configuration JSON", { exact: true });
   await configuration.fill(unfinished);
+  await openCreateTab(page, "workspace");
   await page.getByLabel("USER.md", { exact: true }).fill("");
   await reopenCreateAgent(page);
   const agentName = page.getByLabel("Agent name", { exact: true });
@@ -4384,16 +4433,20 @@ test("unsaved Preset drafts retain unfinished edits across navigation until expl
   assert.equal(await configuration.inputValue(), unfinished);
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Start over" }).click();
-  await picker.waitFor();
-  assert.equal(await picker.inputValue(), "");
-  await reopenCreateAgent(page);
-  await picker.waitFor();
-  assert.equal(await agentName.count(), 0);
+  // Start over opens a new form, with No Preset.
+  await page.getByText(/^From Preset · /).waitFor({ state: "detached" });
+  await waitForEnabled(page.getByLabel("Preset", { exact: true }));
+  assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), "");
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
+  await page.getByRole("link", { name: "← Agents" }).click();
+  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+  await page.getByLabel("Preset", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
 
   // Reload ends the SPA session; a new form must not recover discarded or browser-stored inputs.
   // The browser asks first while the draft holds changes.
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
-  await agentName.fill("Reload-only draft");
+  await useDefaultPreset(page);
+  await page.getByLabel("Agent name", { exact: true }).fill("Reload-only draft");
   const leaving: string[] = [];
   const answer = async (dialog: Dialog) => {
     leaving.push(dialog.type());
@@ -4403,20 +4456,20 @@ test("unsaved Preset drafts retain unfinished edits across navigation until expl
   await page.reload();
   page.off("dialog", answer);
   assert.deepEqual(leaving, ["beforeunload"]);
-  await picker.waitFor();
-  assert.equal(await agentName.count(), 0);
+  await page.getByLabel("Preset", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
 
   // Signing back in without reloading must not recover the previous session's in-memory draft.
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
-  await agentName.fill("Private session draft");
+  await useDefaultPreset(page);
+  await page.getByLabel("Agent name", { exact: true }).fill("Private session draft");
   await page.locator(".account-toggle").click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
   await page.getByLabel("Password").fill(fixture.credentials.password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  await picker.waitFor();
-  assert.equal(await agentName.count(), 0);
+  await page.getByLabel("Preset", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
 });
 
 test("an empty Namespace can create an Agent without a Preset", async (t) => {
@@ -4431,11 +4484,10 @@ test("an empty Namespace can create an Agent without a Preset", async (t) => {
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByText(/^No Presets available to you in this Namespace\./).waitFor();
-  assert.equal(
-    await page.getByRole("button", { name: "Start with default Preset" }).isDisabled(),
-    true,
+  assert.deepEqual(
+    await page.getByLabel("Preset", { exact: true }).locator("option").allTextContents(),
+    ["No Preset"],
   );
-  await page.getByRole("button", { name: "Start without Preset" }).click();
   assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
   await page.getByLabel("Agent name", { exact: true }).fill("Kept draft");
   // A form started without a Preset is kept across navigation, as a Preset form is.
@@ -4453,7 +4505,7 @@ test("an empty Namespace can create an Agent without a Preset", async (t) => {
   );
 });
 
-test("a delayed restored Preset list cannot read a selection after starting without a Preset", async (t) => {
+test("a delayed Preset list on a restored form reads no Preset and keeps the form usable", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Delayed Preset list");
   const starter = await defaultPresetSummary(fixture, namespace.id);
   const { page } = await newPage(t, fixture);
@@ -4463,10 +4515,9 @@ test("a delayed restored Preset list cannot read a selection after starting with
   const listPath = `/namespaces/${namespace.id}/presets`;
   const starterPath = `${listPath}/${starter.id}`;
   const selectedPresetResponse = responseTo(page, "GET", fixture.origin + starterPath);
-  await page.getByLabel("Preset template").selectOption(starter.id);
+  await useDefaultPreset(page);
   assert.equal((await selectedPresetResponse).status(), 200);
-  await page.getByRole("button", { name: "Use Preset", exact: true }).click({ trial: true });
-  assert.equal(await page.getByLabel("Preset template").inputValue(), starter.id);
+  assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), starter.id);
   await page.getByRole("link", { name: "← Agents" }).click();
 
   // A real catalog change makes the admitted return construct a fresh chooser
@@ -4516,8 +4567,11 @@ test("a delayed restored Preset list cannot read a selection after starting with
   try {
     await page.getByRole("button", { name: "Create Agent", exact: true }).click();
     pendingList = await listStarted;
-    await page.getByRole("button", { name: "Start without Preset" }).click();
-    await agentName.fill("Independent Agent");
+    // The form is usable while the list is pending; Preset waits for it, naming the applied one.
+    const chooser = page.getByLabel("Preset", { exact: true });
+    assert.equal(await chooser.isDisabled(), true);
+    assert.equal(await chooser.locator("option:checked").textContent(), "default-codex");
+    await page.getByLabel("Agent name", { exact: true }).fill("Independent Agent");
     assert.equal(heldRequest, pendingList);
     assert.equal(await startedFetches(page, listPath), expectedLists);
     exactReadsBeforeRelease = pathRequests(requests, "GET", starterPath).length;
@@ -4548,44 +4602,53 @@ test("a delayed restored Preset list cannot read a selection after starting with
   assert.equal(await agentName.inputValue(), "Independent Agent");
   await agentName.fill("Still usable");
   assert.equal(await agentName.inputValue(), "Still usable");
+  const chooser = page.getByLabel("Preset", { exact: true });
+  await waitForEnabled(chooser);
+  assert.equal(await chooser.inputValue(), starter.id);
+  assert.deepEqual(await chooser.locator("option").allTextContents(), [
+    "No Preset",
+    "Another Preset",
+    "default-codex",
+  ]);
 });
 
-test("denied Preset reads do not automatically start an Agent form", async (t) => {
+test("a denied Preset read shows its refusal and leaves the draft empty", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Denied Preset");
   const starter = await defaultPresetSummary(fixture, namespace.id);
   const { page } = await newPage(t, fixture);
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page
-    .getByRole("button", { name: "Start with default Preset" })
-    .waitFor({ state: "visible" });
-  await page.waitForFunction(
-    () => globalThis.document.querySelector<HTMLSelectElement>("#agent-preset")?.disabled === false,
-  );
-  // Deny the exact read after the list is visible to exercise a changed grant.
-  restrict(fixture.policy, "read", "preset", { namespaceId: namespace.id, resourceId: starter.id });
+  // The list still names the default Preset; its exact read is denied, as after a changed grant.
+  await page.route(`**/namespaces/${namespace.id}/presets/${starter.id}`, async (route) => {
+    restrict(fixture.policy, "read", "preset", {
+      namespaceId: namespace.id,
+      resourceId: starter.id,
+    });
+    await route.continue();
+  });
   const denied = page.waitForResponse((response) =>
     response.url().endsWith(`/namespaces/${namespace.id}/presets/${starter.id}`),
   );
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Preset", { exact: true }).selectOption(starter.id);
   assert.equal((await denied).status(), 403);
   // The API's named denial (finding 2534) names the Preset the request sent.
   await page
     .getByRole("alert")
     .filter({ hasText: callerDenied("Preset read", `Preset ${starter.id}`) })
     .waitFor();
-  assert.equal(await page.locator("#create-agent-form").count(), 0);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  // Nothing the reader could not read fills the form, and there is nothing to use.
+  assert.equal(await page.getByRole("button", { name: "Use Preset" }).isVisible(), false);
+  assert.equal(await page.getByText("From Preset · default-codex").count(), 0);
   assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
-  // A later list filters the now-unreadable Preset; the independent action remains available.
-  // Cancel discards the untouched form without asking.
+  await page.unroute(`**/namespaces/${namespace.id}/presets/${starter.id}`);
+  // A later list filters the now-unreadable Preset. Cancel discards the untouched form without
+  // asking.
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await page.getByText(/^No Presets available to you in this Namespace\./).waitFor();
-  await page.getByRole("button", { name: "Start without Preset" }).click();
   assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
 });
 
-test("The console requires a readable installed default for quick-start and still allows other Presets", async (t) => {
+test("Create Agent without an installed default still offers the other Presets", async (t) => {
   const fixture = await createConsoleAppFixture(t, {
     defaultPresets: [],
     filesystemConfiguration: true,
@@ -4599,19 +4662,12 @@ test("The console requires a readable installed default for quick-start and stil
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page
-    .getByRole("status")
-    .filter({ hasText: /^Choose a Preset\.$/ })
-    .waitFor();
-  await page
-    .getByText("default-codex is not available to you in this Namespace.", { exact: true })
-    .waitFor();
-  assert.equal(
-    await page.getByRole("button", { name: "Start with default Preset" }).isDisabled(),
-    true,
-  );
-  await page.getByLabel("Preset template", { exact: true }).selectOption(alternative.id);
+  // Without default-codex, the form opens with No Preset; another Preset fills it once used.
+  await page.getByLabel("Agent name", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), "");
+  await page.getByLabel("Preset", { exact: true }).selectOption(alternative.id);
   await page.getByRole("button", { name: "Use Preset" }).click();
+  await page.getByText("From Preset · Custom starter", { exact: true }).waitFor();
   assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "Custom Agent");
 });
 
@@ -4637,9 +4693,9 @@ test("A legacy ServiceAccount Preset must select the issued Credential Source be
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(preset.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByLabel("Name", { exact: true }).fill("Managed PAT Preset Agent");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-5.1");
+  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
   await page.getByRole("button", { name: "Use Preset" }).click();
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await page.getByText(/Bind the issued ServiceAccount's Credential Source instead/).waitFor();
@@ -4653,9 +4709,10 @@ test("A legacy ServiceAccount Preset must select the issued Credential Source be
   assert.equal(secretPostRequests(requests, namespace.id).length, 0);
 });
 
-// The chooser's Start with default Preset named no Preset, and after a Preset was chosen Use
-// Preset stayed secondary while the shortcut kept the filled style (finding 2066).
-test("the Preset chooser names its default and fills Use Preset once a Preset is chosen", async (t) => {
+// A new form opens with No Preset and reads no Preset by itself; the status under Preset names
+// the default one (finding 2066). A Preset fills the form only through Use Preset, default-codex
+// included. No Preset empties the form again; a failed Preset read offers no Use Preset.
+test("the Preset chooser applies a Preset only through Use Preset, the default included", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Preset emphasis");
   const other = await createPreset(fixture, namespace.id, {
     name: "Team Preset",
@@ -4665,28 +4722,53 @@ test("the Preset chooser names its default and fills Use Preset once a Preset is
     },
   });
 
+  const starter = await defaultPresetSummary(fixture, namespace.id);
   const { page } = await newPage(t, fixture);
   await routeInstallationWithoutProvisioning(page, fixture);
+  const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  const shortcut = page.getByRole("button", { name: "Start with default Preset" });
   const use = page.getByRole("button", { name: "Use Preset" });
-  const filled = (locator: Locator) =>
-    locator.evaluate((node) => node.classList.contains("button--primary"));
-  await page.getByText("The default Preset is default-codex.", { exact: true }).waitFor();
-  assert.equal(await shortcut.getAttribute("aria-describedby"), "agent-preset-default-hint");
-  await waitForEnabled(shortcut);
-  assert.deepEqual([await filled(shortcut), await filled(use)], [true, false]);
+  await page
+    .getByRole("status")
+    .filter({ hasText: /^The default Preset is default-codex\.$/ })
+    .waitFor();
+  await waitForCreateFormReads(page);
+  assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), "");
+  assert.equal(await use.isVisible(), false);
+  assert.equal(await page.getByText(/^From Preset · /).count(), 0);
+  // The form read the list once and no Preset.
+  const presetReads = () =>
+    requests
+      .filter(
+        (request) =>
+          request.method === "GET" &&
+          request.path.startsWith(`/namespaces/${namespace.id}/presets`),
+      )
+      .map((request) => request.path);
+  assert.deepEqual(presetReads(), [`/namespaces/${namespace.id}/presets`]);
 
-  await page.getByLabel("Preset template").selectOption(other.id);
+  // default-codex has no variables: it still waits for Use Preset, which fills the form.
+  await page.getByLabel("Preset", { exact: true }).selectOption(starter.id);
+  await use.waitFor();
+  assert.equal(await page.getByText(/^From Preset · /).count(), 0);
+  await use.click();
+  await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+  assert.equal(await use.isVisible(), false);
+
+  await page.getByLabel("Preset", { exact: true }).selectOption(other.id);
   await page.getByLabel("Agent Name", { exact: true }).waitFor();
-  assert.deepEqual([await filled(shortcut), await filled(use)], [false, true]);
+  await waitForEnabled(use);
+  assert.equal(await use.isVisible(), true);
 
-  // Clearing the choice gives the filled style back to the shortcut.
-  await page.getByLabel("Preset template").selectOption("");
+  // No Preset empties the form the default Preset filled.
+  await page.getByLabel("Preset", { exact: true }).selectOption("");
   await page.getByLabel("Agent Name", { exact: true }).waitFor({ state: "detached" });
-  assert.deepEqual([await filled(shortcut), await filled(use)], [true, false]);
+  await page
+    .getByText("From Preset · default-codex", { exact: true })
+    .waitFor({ state: "detached" });
+  assert.equal(await use.isVisible(), false);
 
-  // A failed Preset read leaves Use Preset disabled, so the shortcut keeps the filled style.
+  // A failed Preset read offers no Use Preset.
   await page.route(`**/namespaces/${namespace.id}/presets/${other.id}`, (route) =>
     route.fulfill({
       status: 503,
@@ -4696,8 +4778,7 @@ test("the Preset chooser names its default and fills Use Preset once a Preset is
       }),
     }),
   );
-  await page.getByLabel("Preset template").selectOption(other.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(other.id);
   await page.getByText(READ_UNAVAILABLE).waitFor();
-  assert.equal(await use.isDisabled(), true);
-  assert.deepEqual([await filled(shortcut), await filled(use)], [true, false]);
+  assert.equal(await use.isVisible(), false);
 });
