@@ -12,6 +12,13 @@ native document, and **Gateway channel proxy**. The draft adds **Collaboration
 and safety** and **Gateway managed mode**. The help under each control states
 what the control does and what it risks.
 
+**Settings** shows the native document in two views. **JSON** is the document.
+**Settings** is a form that the Console generates from the
+[schema of the pinned OpenClaw runtime](../../reference/configuration/runtime-schema.md).
+The two views show the same document, and the Console opens the view that you
+selected last. To [change a setting in the form](#change-a-setting-in-the-settings-view),
+open the draft's editor.
+
 | Field                                  | Meaning                                                                                                          |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | **Model**                              | Primary model configured for the Agent.                                                                          |
@@ -56,12 +63,32 @@ the workspace. Turning Strict mode off removes those two settings. Setting an
 individual toggle back to its default removes just that value. Changing the
 toggles requires Configuration `update`. Save the draft, then deploy a new version.
 
-**Edit Configuration** edits native JSON. **Save Configuration** requires an object;
+**Edit Configuration** edits the native document. **Save Configuration** requires an object;
 **Cancel** discards edits. **Edit current Configuration** opens the current draft's editor,
 not a historical copy. Without Configuration `update`, or Secret `operate` on a Secret the
 Configuration binds, it reads **Open draft** and opens the draft read-only. Saving preserves Secret bindings and saved versions;
 **Deploy new version** applies saved values, including for Agents sharing this
 Configuration on their next deployment.
+
+### Change a setting in the Settings view
+
+1. Select **Edit Configuration**, then **Settings**.
+2. Type part of the setting's name in **Search settings** and select a match.
+   You can also choose a section in **Section**. A dot marks a section that
+   sets a value.
+3. Change the value in its row. Select **?** to read the full help, the path of
+   the setting, its default, and a documentation link. Select **Reset to
+   default** (↺) to remove the value. The runtime then uses its default.
+4. Select **JSON** to read the document that the save sends, then select
+   **Save Configuration**.
+
+The form does not show the `channels` and `plugins` settings; use the
+**Channels** and **Plugins** tabs or the JSON view. If the document has a
+setting that the schema does not have, the form names it above the sections and
+keeps it. Select **Open JSON** to edit that setting. The form does not check a
+value against the schema: the save applies the same checks as a JSON edit. JSON
+that the Console cannot read keeps the JSON view until you correct it. If the
+Console cannot read the schema, the card shows the JSON view only.
 
 If a number such as `1e400` exceeds JavaScript's finite range, the Console stops
 the save, keeps your draft, and shows the error under **Configuration JSON**.

@@ -25,6 +25,14 @@ The response is approximately 2.1 MB of JSON. OCC sends it with
 `Cache-Control: no-store` and does not compress it, as for every API response.
 Read it one time for each session and keep it in memory.
 
+## Console Settings view
+
+The Console reads this route to show the **Settings** view on the
+[Configuration tab](../../guides/console/configuration-plugins-and-files.md#configuration-tab)
+of an Agent. It uses the hint fields `label`, `help`, `order`, `advanced`,
+`sensitive`, `placeholder`, and `docsUrl`. It does not check a value against the
+schema. When the read fails, the tab shows the native JSON only.
+
 ## Limits
 
 - The schema describes the OpenClaw commit in

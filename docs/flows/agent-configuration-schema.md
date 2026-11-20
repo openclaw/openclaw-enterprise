@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-11-20"
-last_updated_session: "authoring-run/5e465a02-4a1b-46a6-bc69-dca7d7862318"
+updated: "2026-12-03"
+last_updated_session: "authoring-run/6c2894f0-967f-4b21-b69f-86f8c2886e18"
 ---
 
 # How OCC serves the Agent configuration schema
@@ -11,9 +11,11 @@ last_updated_session: "authoring-run/5e465a02-4a1b-46a6-bc69-dca7d7862318"
 OpenClaw Control Plane (OCC) serves the configuration JSON Schema and display
 hints of the OpenClaw runtime that its source pins. A contributor generates them
 from a runtime image into one committed file. The controller image carries that
-file, and the API reads it for a caller who can read the Namespace. The flow
-stops when the API sends the response. OCC does not use the schema to check a
-saved Configuration.
+file, and the API reads it for a caller who can read the Namespace. The Console
+reads the route to show an Agent Configuration as a form. The flow stops when
+the form writes an edit into the Configuration JSON editor; the
+[Agent editing flow](platform-console/agent-editing.md) owns the save. OCC does
+not use the schema to check a saved Configuration.
 
 ## Entry Points
 
@@ -22,6 +24,8 @@ saved Configuration.
 - A caller with `namespace:read` sends
   `GET /namespaces/{namespaceId}/agents/configuration-schema`.
   `apps/controller/src/http/agents.ts:getAgentConfigurationSchema`
+- A Console user opens the Configuration tab of an Agent.
+  `apps/controller/src/console/agents/configuration-settings.mts:configurationSchemaReader`
 
 ## Flow
 
@@ -36,6 +40,11 @@ graph TD
   Authorize -->|Allowed| Load["API reads and keeps the parsed file"]
   Controller --> Load
   Load --> Response["200 with runtime.commit, schema, uiHints"]
+  Tab["Console opens an Agent's Configuration tab"] --> Request
+  Response --> Keep["Console keeps the parsed answer in memory"]
+  Keep --> Form["Settings | JSON switch and the generated form"]
+  Forbidden -->|As for any failed read| JsonOnly["Console shows the JSON view only"]
+  Form -->|Edit a setting| Editor["Form writes the Configuration JSON editor"]
 ```
 
 ## Execution Trace
@@ -88,6 +97,55 @@ sends `runtime.commit`, `schema`, and `uiHints` from the loader. The response
 has the default API headers, which include `Cache-Control: no-store`. The answer
 does not depend on the Namespace. The caller owns any use of the schema.
 
+### 5. Read the schema in the Console
+
+`apps/controller/src/console/agents/configuration-settings.mts:configurationSchemaReader`
+
+The Agent page reads the route when it draws the Configuration tab. Each page
+sends one request at most.
+`parseConfigurationSchema` accepts an answer that has `runtime.commit`, a
+`schema` with `properties`, and `uiHints`. The module keeps that answer until
+the browser reloads the Console, so a later page sends no request. The read
+does not decide whether the Console can keep the page for Back. A refused,
+failed, or unreadable answer is not kept. The page then shows the JSON without
+a search or a switch, and the next page reads the route again.
+
+### 6. Generate the Settings view
+
+`apps/controller/src/console/agents/configuration-settings.mts:renderConfigurationSettings`
+
+`configurationHead` adds the settings search and the **Settings | JSON** switch
+to the Settings card. The row keeps a place for the switch before the schema
+arrives, so it does not grow. The switch starts on JSON, and the form is built
+when Settings first shows. The Console remembers the view that the user selects
+until the browser reloads it. The form makes one section
+for each top-level schema property that is a group, and one **General** section
+for the other top-level values. It leaves out `channels` and `plugins`, which
+have their own Agent page tabs, and `$schema`. The **Section** select lists the
+sections by the `order` of their hints, then the sections without an `order`
+by label. `kindOf` selects the control from the schema shape
+of a setting. A shape without a control gets a JSON text box. The hints supply
+`label`, `help`, `order`, `advanced`, `sensitive`, `placeholder`, and
+`docsUrl`; the form ignores other hint fields and shows a documentation link
+only for an `https` URL.
+
+The saved draft and a deployed version show a read-only form. In the open
+editor, each edit calls `onChange` with a copy of the document, which
+[step 7](#7-show-the-views-over-a-json-editor) writes to the JSON editor. The
+checks, the unsaved-edit guard, and the save are thus those of a JSON edit. `unknownKeys` lists the document keys that the schema does not
+have. The form shows no row for them, names them above the picker, and does not
+remove them. The form does not compare a value with the schema.
+
+### 7. Show the views over a JSON editor
+
+`apps/controller/src/console/agents/configuration-settings.mts:editableConfigurationViews`
+
+The draft editor of the Agent page calls this function with its JSON editor. It
+returns the header row and the
+element that holds the form. An edit in the form writes the editor and sends its
+`input` event. The host calls `sync` after it writes the editor itself, for
+example for a safety toggle. The form then shows the new text. JSON that the form cannot read shows the JSON view.
+
 ## Debugging and Verification
 
 - `pnpm config-schema:check` exits with a message that names the differing
@@ -99,10 +157,20 @@ does not depend on the Namespace. The caller owns any use of the schema.
   runtime image has the same source.
 - The read fails with a server error when the controller image does not contain
   the file. Check the `COPY` lines in the `Dockerfile`.
+- `node --test tests/browser/console-configuration-settings.test.ts` drives the
+  Settings view in Chromium through the controller with in-memory state. It
+  proves the switch, the search, a save of an edited setting, the kept unknown
+  keys, and the JSON view after a refused schema read. It does not prove that a
+  runtime accepts the saved document.
+- No **Settings | JSON** switch on the Configuration tab means that the schema
+  read failed. Check the `configuration-schema` request in the browser's network
+  panel.
 
 ## Related docs
 
 - [Agent configuration schema reference](../reference/configuration/runtime-schema.md)
+- [Agent editing flow](platform-console/agent-editing.md)
+- [Configuration tab guide](../guides/console/configuration-plugins-and-files.md#configuration-tab)
 - [Configuration Driver flow](configuration-driver.md)
 - [Runtime image recipe](../../deploy/runtime/README.md)
 - [Pin-update recipe](../../.agents/skills/oce-cookbook/references/update-openclaw-pin.md)
@@ -113,4 +181,6 @@ does not depend on the Namespace. The caller owns any use of the schema.
 
 ## Changelog
 
+- 2026-12-03 16:22: Move the schema read and the editor views into the Settings module (authoring-run/6c2894f0-967f-4b21-b69f-86f8c2886e18 - b6f05aa71a5d16fd12c3f14fb99c95dd40e474c8)
+- 2026-11-20 16:23: Add the Console's schema read and the generated Settings view (authoring-run/64076689-4466-41c5-ace1-d4fca27ac058 - 3e88211d689e866a808ce92c43ae3636a4ff9d57)
 - 2026-11-20 14:18: Document schema generation, the staleness check, and the read route added with this change (authoring-run/5e465a02-4a1b-46a6-bc69-dca7d7862318 - 5bf2ae7fd703197701f311098d734a10ed4ab593)

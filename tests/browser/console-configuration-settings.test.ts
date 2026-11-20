@@ -1,0 +1,354 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import type { Page } from "playwright";
+
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
+import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
+import { responseTo } from "./console-action-helpers.ts";
+import {
+  detailUrl,
+  fileBrowser,
+  login,
+  nativeValues,
+  newPage,
+} from "./console-agents-browser-helpers.ts";
+
+// The Configuration tab's Settings view: a form generated from the runtime schema the controller
+// serves, over the same document as the Configuration JSON editor. These tests read the real
+// schema route and save through the real Configuration route of the in-memory controller.
+
+// One Chromium for the file; each test still gets its own context.
+const browser = fileBrowser();
+
+const viewSwitch = (page: Page) => page.getByRole("group", { name: "Configuration editor" });
+const viewButton = (page: Page, view: "Settings" | "JSON") =>
+  viewSwitch(page).getByRole("button", { name: view, exact: true });
+// The section select, and the text of the section it shows.
+const sectionSelect = (page: Page) => page.getByRole("combobox", { name: "Section", exact: true });
+const shownSection = (page: Page) => sectionSelect(page).locator("option:checked").textContent();
+const settingRow = (page: Page, path: string) =>
+  page.locator(`.configuration-row[data-path="${path}"]`);
+const jsonEditor = (page: Page) => page.getByLabel("Configuration JSON", { exact: true });
+
+// An Agent draft's Configuration tab, with `extra` settings beside the fixture's own.
+async function openDraft(
+  t: TestContext,
+  name: string,
+  extra: Record<string, unknown> = {},
+  prepare?: (page: Page, namespaceId: string) => Promise<unknown>,
+) {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, name);
+  const values = { ...nativeValues("saved"), ...extra };
+  const agent = await fixture.createAgent(namespace.id, `${name} Agent`, values);
+  const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+  const { page } = await newPage(t, fixture, {
+    browser,
+    context: { viewport: { width: 1280, height: 900 } },
+  });
+  await prepare?.(page, namespace.id);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
+  const saved = async (): Promise<unknown> =>
+    (await fixture.request("GET", configurationPath)).data.values;
+  return { fixture, namespace, agent, page, values, configurationPath, saved };
+}
+
+async function saveConfiguration(page: Page, origin: string, configurationPath: string) {
+  const patched = responseTo(page, "PATCH", `${origin}${configurationPath}`);
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+  assert.equal((await patched).status(), 200);
+  await page.getByRole("status").filter({ hasText: "Configuration saved." }).waitFor();
+}
+
+test("a setting changed in Settings shows in the JSON and saves", async (t) => {
+  const { fixture, page, values, configurationPath, saved } = await openDraft(t, "Settings edit");
+
+  // The saved draft reads as a form. It opens on a section that sets something, and a dot marks
+  // each such section: the fixture sets the default model, so Agents has one.
+  await viewButton(page, "Settings").click();
+  assert.equal(await viewButton(page, "Settings").getAttribute("aria-pressed"), "true");
+  await sectionSelect(page).waitFor();
+  assert.match((await shownSection(page)) ?? "", / •$/);
+  assert.equal(
+    await sectionSelect(page)
+      .locator("option", { hasText: /^Agents •$/ })
+      .count(),
+    1,
+  );
+  assert.equal(
+    await sectionSelect(page)
+      .locator("option", { hasText: /^Logging$/ })
+      .count(),
+    1,
+  );
+  assert.equal(await page.getByRole("button", { name: "Save Configuration" }).count(), 0);
+
+  // Edit Configuration opens the editor in the view last chosen, with the switch focused.
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).waitFor();
+  assert.equal(await viewButton(page, "Settings").getAttribute("aria-pressed"), "true");
+  assert.equal(
+    await viewButton(page, "Settings").evaluate(
+      (button) => button === globalThis.document.activeElement,
+    ),
+    true,
+  );
+  assert.equal(await jsonEditor(page).isVisible(), false);
+
+  // Search finds a setting in another section and opens that section on its row.
+  const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+  await search.fill("log level");
+  await page.getByRole("option", { name: /^Log Level in Logging/ }).click();
+  const level = settingRow(page, "logging.level").getByRole("combobox");
+  await level.waitFor();
+  assert.equal(await shownSection(page), "Logging");
+  await level.selectOption({ label: "debug" });
+  await page
+    .getByRole("status")
+    .filter({ hasText: "Save or cancel these Configuration edits before deploying." })
+    .waitFor();
+
+  // The section now sets something, so its option gains the dot.
+  await sectionSelect(page)
+    .locator("option:checked", { hasText: /^Logging •$/ })
+    .waitFor({
+      state: "attached",
+    });
+
+  // The JSON view holds the same document, with the one change.
+  await viewButton(page, "JSON").click();
+  const expected = { ...values, logging: { level: "debug" } };
+  assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), expected);
+
+  await saveConfiguration(page, fixture.origin, configurationPath);
+  assert.deepEqual(await saved(), expected);
+});
+
+test("a JSON edit shows in Settings, and Reset removes the setting", async (t) => {
+  const { fixture, page, values, configurationPath, saved } = await openDraft(t, "Settings reset");
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await jsonEditor(page).fill(JSON.stringify({ ...values, logging: { level: "warn" } }));
+
+  // JSON the form cannot read keeps the JSON view and says why.
+  const draft = await jsonEditor(page).inputValue();
+  await jsonEditor(page).fill("{");
+  await viewButton(page, "Settings").click();
+  await page
+    .getByText("Correct the Configuration JSON before you switch to Settings.", { exact: true })
+    .waitFor();
+  assert.equal(await viewButton(page, "JSON").getAttribute("aria-pressed"), "true");
+  await jsonEditor(page).fill(draft);
+
+  // Settings shows the edited value in its section, which the select reaches.
+  await viewButton(page, "Settings").click();
+  await sectionSelect(page).selectOption({ label: "Logging •" });
+  const level = settingRow(page, "logging.level").getByRole("combobox");
+  assert.equal(await level.evaluate((select: HTMLSelectElement) => select.value), "3");
+  assert.equal(await level.locator("option:checked").textContent(), "warn");
+
+  // Reset removes the setting, and the group it emptied, from the document.
+  await page.getByRole("button", { name: "Reset Log Level to default", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "No Configuration changes to save." }).waitFor();
+  await viewButton(page, "JSON").click();
+  assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), values);
+
+  // A text setting saves as text.
+  await viewButton(page, "Settings").click();
+  const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+  await search.fill("ack reaction emoji");
+  await search.press("Enter");
+  const reaction = settingRow(page, "messages.ackReaction").getByRole("textbox");
+  await reaction.fill("eyes");
+  await reaction.press("Tab");
+  await saveConfiguration(page, fixture.origin, configurationPath);
+  assert.deepEqual(await saved(), { ...values, messages: { ackReaction: "eyes" } });
+});
+
+test("a search with no match says so and changes nothing", async (t) => {
+  const { page } = await openDraft(t, "Settings search");
+  await viewButton(page, "Settings").click();
+  const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+  await search.fill("no such setting anywhere");
+  await page.getByText("No settings match.", { exact: true }).waitFor();
+  assert.equal(await search.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.getByRole("listbox").getByRole("option").count(), 0);
+  // Escape closes the list and keeps the page.
+  await search.press("Escape");
+  assert.equal(await page.getByText("No settings match.", { exact: true }).isVisible(), false);
+  assert.equal(await viewButton(page, "Settings").getAttribute("aria-pressed"), "true");
+});
+
+test("keys the schema does not have are named, kept by a Settings edit, and saved", async (t) => {
+  // OCC does not check Configuration values against the runtime schema, so a document can hold
+  // a key this runtime does not know. The form has no row for it and must not drop it.
+  const unknown = { futureSection: { keep: true }, logging: { futureKnob: 7 } };
+  const { fixture, page, values, configurationPath, saved } = await openDraft(
+    t,
+    "Settings unknown",
+    unknown,
+  );
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await viewButton(page, "Settings").click();
+  await page
+    .getByText(
+      "2 settings are not in this runtime's schema: futureSection, logging.futureKnob. Edit them in JSON.",
+    )
+    .waitFor();
+
+  // Open JSON shows the document that holds them, with the editor focused.
+  await page.getByRole("button", { name: "Open JSON", exact: true }).click();
+  assert.equal(await viewButton(page, "JSON").getAttribute("aria-pressed"), "true");
+  assert.equal(
+    await jsonEditor(page).evaluate((editor) => editor === globalThis.document.activeElement),
+    true,
+  );
+  assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), values);
+
+  // A Settings edit beside an unknown key keeps it, and the save sends both.
+  await viewButton(page, "Settings").click();
+  const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+  await search.fill("log level");
+  await search.press("Enter");
+  await settingRow(page, "logging.level").getByRole("combobox").selectOption({ label: "error" });
+  await saveConfiguration(page, fixture.origin, configurationPath);
+  assert.deepEqual(await saved(), {
+    ...values,
+    logging: { futureKnob: 7, level: "error" },
+  });
+});
+
+test("a refused schema read leaves the JSON editor, which still saves", async (t) => {
+  let schemaReads = 0;
+  const { fixture, page, values, configurationPath, saved } = await openDraft(
+    t,
+    "Settings refused",
+    {},
+    (routed, namespaceId) =>
+      routed.route(`**/namespaces/${namespaceId}/agents/configuration-schema`, async (route) => {
+        schemaReads += 1;
+        await route.fulfill(
+          apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Refused for this test."),
+        );
+      }),
+  );
+  const edit = page.getByRole("button", { name: "Edit Configuration", exact: true });
+  await edit.waitFor();
+  assert.equal(schemaReads, 1);
+  // No switch and no search: the card shows the native document as before.
+  assert.equal(await viewSwitch(page).isVisible(), false);
+  assert.equal(await page.getByRole("combobox", { name: "Search settings" }).count(), 0);
+  await page.getByText("View native Configuration", { exact: true }).waitFor();
+
+  await edit.click();
+  assert.equal(await viewSwitch(page).isVisible(), false);
+  const expected = { ...values, logging: { level: "debug" } };
+  await jsonEditor(page).fill(JSON.stringify(expected));
+  await saveConfiguration(page, fixture.origin, configurationPath);
+  assert.deepEqual(await saved(), expected);
+});
+
+test("Edit current Configuration opens the draft in the Settings view a reader chose", async (t) => {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Settings current");
+  const agent = await fixture.createAgent(namespace.id, "Settings Current", nativeValues("saved"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { page } = await newPage(t, fixture, {
+    browser,
+    context: { viewport: { width: 1280, height: 800 } },
+  });
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, revision.id, "configuration").href,
+  );
+  // A deployed version reads as a form too, with nothing to edit.
+  await viewButton(page, "Settings").click();
+  await sectionSelect(page).waitFor();
+  assert.equal(await page.getByRole("button", { name: /^Reset / }).count(), 0);
+
+  await page.getByRole("button", { name: "Edit current Configuration", exact: true }).click();
+  await page.waitForURL(/revision=draft/);
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).waitFor();
+  // The JSON is hidden, so the pressed switch takes focus and the Settings card comes into view
+  // under the draft's notice.
+  await page.waitForFunction(() => {
+    const active = globalThis.document.activeElement;
+    const notice = globalThis.document.querySelector(".version-selection-notice");
+    const card = active?.closest(".configuration-document");
+    if (active?.getAttribute("aria-pressed") !== "true" || !notice || !card) {
+      return false;
+    }
+    const shown = notice.getBoundingClientRect();
+    const top = card.getBoundingClientRect().top;
+    return shown.top >= 0 && top > shown.bottom && top + 80 <= globalThis.innerHeight;
+  });
+  assert.equal(await viewButton(page, "Settings").getAttribute("aria-pressed"), "true");
+  assert.equal(await jsonEditor(page).isVisible(), false);
+});
+
+test("Settings keeps what a reader typed when the next click changes the same list", async (t) => {
+  const { page, values } = await openDraft(t, "Settings typed", {
+    diagnostics: { flags: ["alpha"] },
+  });
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await viewButton(page, "Settings").click();
+  const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+  await search.fill("diagnostics flags");
+  await search.press("Enter");
+
+  // The typed flag commits as its box loses focus to the click on Remove. The click then
+  // removes "alpha" from the list that has the new flag, not from the list as it was drawn.
+  const flags = settingRow(page, "diagnostics.flags");
+  await flags.locator("input").pressSequentially("beta");
+  await flags.getByRole("button", { name: "Remove alpha", exact: true }).click();
+  await flags.getByRole("button", { name: "Remove beta", exact: true }).waitFor();
+  await viewButton(page, "JSON").click();
+  assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), {
+    ...values,
+    diagnostics: { flags: ["beta"] },
+  });
+
+  // A setting that takes text or a number keeps digits as text when a number would not read
+  // back the same: a long ID, or a value with a leading zero.
+  await viewButton(page, "Settings").click();
+  await search.fill("automations default delivery thread");
+  await search.press("Enter");
+  const thread = settingRow(page, "cron.delivery.threadId").getByRole("textbox");
+  const typed = async (text: string): Promise<unknown> => {
+    await thread.fill(text);
+    await thread.press("Tab");
+    await viewButton(page, "JSON").click();
+    const document = JSON.parse(await jsonEditor(page).inputValue());
+    await viewButton(page, "Settings").click();
+    return document.cron.delivery.threadId;
+  };
+  assert.equal(await typed("1234567890123456789"), "1234567890123456789");
+  assert.equal(await typed("007"), "007");
+  assert.equal(await typed("42"), 42);
+});
+
+test("a value that leaves out its kind shows that kind's settings, and a kind change keeps the shared ones", async (t) => {
+  // The pinned runtime's tools.github is one of two kinds. "oauth" is the kind that may be left
+  // out, so this document is an oauth profile.
+  const github = { profileId: "profile-v1", gitAuthor: { name: "Agent" } };
+  const { page, values } = await openDraft(t, "Settings kind", { tools: { github } });
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await viewButton(page, "Settings").click();
+  const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+  await search.fill("github cli identity");
+  await search.press("Enter");
+  const kind = settingRow(page, "tools.github").getByRole("combobox").first();
+  assert.equal(await kind.locator("option:checked").textContent(), "oauth");
+  await settingRow(page, "tools.github").locator(".configuration-row-toggle").first().click();
+  assert.equal(
+    await settingRow(page, "tools.github.profileId").getByRole("textbox").inputValue(),
+    "profile-v1",
+  );
+
+  // Both kinds have profileId and gitAuthor, so the other kind keeps them.
+  await kind.selectOption({ label: "app-installation" });
+  await settingRow(page, "tools.github.profileId").getByRole("textbox").waitFor();
+  await viewButton(page, "JSON").click();
+  assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), {
+    ...values,
+    tools: { github: { ...github, kind: "app-installation" } },
+  });
+});
