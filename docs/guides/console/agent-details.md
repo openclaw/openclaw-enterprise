@@ -174,8 +174,9 @@ deployment; nothing repairs them.
 
 ## Configuration tab
 
-**Configuration** shows the model, execution mode, Harness, and native JSON, and
-edits the draft's native Configuration. See
+**Configuration** shows the model, execution mode, Harness, and the native
+document as JSON or as a generated Settings form. It edits the draft's native
+Configuration. See
 [the Configuration tab](configuration-plugins-and-files.md#configuration-tab).
 
 ## Plugins tab

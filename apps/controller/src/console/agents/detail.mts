@@ -68,6 +68,11 @@ import { createAgentDeletion } from "./deletion.mjs";
 import { createAgentStop } from "./stop.mjs";
 import { gatewaySafetyControls } from "./gateway-safety.mjs";
 import {
+  configurationSchemaReader,
+  editableConfigurationViews,
+  readOnlyConfigurationViews,
+} from "./configuration-settings.mjs";
+import {
   AGENT_DEPLOY_DENIED,
   ASK_INSTALLATION_ADMINISTRATOR,
   askAdministratorTo,
@@ -782,6 +787,25 @@ export async function renderAgentDetail(
       );
     }
     return result;
+  }
+
+  // The schema is optional: neither its answer nor a failure decides whether the page can be
+  // kept for Back.
+  const readConfigurationSchema = configurationSchemaReader(() =>
+    request(`${namespacePath(namespaceId)}/agents/configuration-schema`, {
+      revalidate: false,
+      rereadOnResume: true,
+    }),
+  );
+
+  // The native document, with a read-only Settings view beside it once the schema is read: the
+  // Settings card's header row and the two views its switch shows.
+  function configurationDocument(values: OpenClawConfigurationDocument, label: string) {
+    const json = nativeDocument(values, label);
+    return {
+      json,
+      ...readOnlyConfigurationViews({ value: values, json, schema: readConfigurationSchema() }),
+    };
   }
 
   async function saveConfigurationEdit(
@@ -2214,7 +2238,10 @@ export async function renderAgentDetail(
       if (!resume) {
         editor?.setSelectionRange(0, 0);
       }
-      const field = editor?.closest(".form-field");
+      // In the Settings view the JSON is hidden: the Settings card and its pressed switch stand
+      // in for the editor's field and the editor.
+      const jsonShown = editor?.checkVisibility() ?? false;
+      const field = editor?.closest(jsonShown ? ".form-field" : ".configuration-document");
       if (field) {
         // The draft's "New version" notice comes to the top with the editor below it, so the
         // screen says this is now the draft (finding 2086). When the notice is too far above for
@@ -2227,7 +2254,7 @@ export async function renderAgentDetail(
         const anchor = notice && below >= 0 && below + 160 <= window.innerHeight ? notice : field;
         scrollToVersionDetail(options, anchor);
         // Fit the last line below the notice on return. Leave manual resizing available.
-        if (resume && anchor === notice && !editStart.style.height) {
+        if (resume && jsonShown && anchor === notice && !editStart.style.height) {
           const box = editStart.getBoundingClientRect();
           const available = Math.floor(window.innerHeight - box.top - 8);
           if (available >= 80 && available < box.height) {
@@ -2236,8 +2263,12 @@ export async function renderAgentDetail(
           }
         }
         // Reveal the restored caret after positioning the notice, even in a long draft.
-        if (resume) {
+        if (resume && jsonShown) {
           editStart.focus();
+        } else if (resume) {
+          field
+            .querySelector<HTMLElement>('.configuration-view-switch [aria-pressed="true"]')
+            ?.focus({ preventScroll: true });
         }
         return;
       }
@@ -7685,7 +7716,7 @@ export async function renderAgentDetail(
         followConfigurationAccess(updateSnapshotAccess);
         currentConfigurationEntry = entry;
       }
-      // One card for each part of the tab: the summary, the native document, on a draft the
+      // One card for each part of the tab: the summary, the Settings and JSON views, on a draft the
       // collaboration and safety toggles and Gateway managed mode, and the Gateway channel proxy.
       content.append(
         element(
@@ -7727,13 +7758,15 @@ export async function renderAgentDetail(
             }),
           );
         }
+        const views = configurationDocument(values, "View admitted native configuration");
         content.append(
           element(
             "section",
             { className: "agent-card configuration-document" },
-            element("h2", {}, "Settings"),
+            views.head,
             element("div", { className: "form-actions" }, currentConfigurationEntry),
-            nativeDocument(values, "View admitted native configuration"),
+            views.json,
+            views.settings,
           ),
         );
       }
@@ -8117,19 +8150,15 @@ export async function renderAgentDetail(
           editor.dispatchEvent(new Event("input"));
         } else {
           // The editor opens above the toggle the reader just used, which stays in view.
-          editing = true;
-          render();
+          openEditor();
           (document.activeElement as HTMLElement | null)?.scrollIntoView({ block: "nearest" });
         }
       },
     });
+    // The card's header row: the open editor's own, or a read-only view's. `render` fills it.
+    const head = element("div", {});
     container.append(
-      element(
-        "section",
-        { className: "agent-card configuration-document" },
-        element("h2", {}, "Settings"),
-        body,
-      ),
+      element("section", { className: "agent-card configuration-document" }, head, body),
       safety.node,
     );
     const {
@@ -8211,11 +8240,39 @@ export async function renderAgentDetail(
       retained ? "" : [shownSavedNotice, carriedNote].filter(Boolean).join(" "),
     );
     let feedbackLocked = false;
-    // Entering the editor replaces the pressed button; focus moves to the editor (finding 1620).
-    function startEditing() {
+    // The Settings view edits the same JSON as the editor: each change writes the editor's text
+    // and goes through its input checks. Its switch appears once the runtime schema is read.
+    const jsonField = element(
+      "div",
+      { className: "form-field" },
+      element("label", { for: "configuration-json" }, "Configuration JSON"),
+      editor,
+      editorError.node,
+      element(
+        "p",
+        { className: "hint", id: "configuration-json-hint" },
+        "Edit native JSON values for future deployments. New Slack credential references need Source bindings below; other saved bindings are preserved.",
+      ),
+    );
+    const editorViews = editableConfigurationViews({
+      editor,
+      json: jsonField,
+      schema: readConfigurationSchema(),
+      isCurrent: () => context.isCurrent(),
+      onUnreadable: () =>
+        editorError.show("Correct the Configuration JSON before you switch to Settings."),
+    });
+    // The editor opens in the view the reader last chose, which a read-only view may have set.
+    function openEditor() {
       editing = true;
+      editorViews.showPreferred();
       render();
-      editor.focus({ preventScroll: true });
+    }
+    // Entering the editor replaces the pressed button; focus moves to the editor, or to the
+    // pressed Settings switch above the form (finding 1620).
+    function startEditing() {
+      openEditor();
+      editorViews.focusTarget().focus({ preventScroll: true });
     }
     const edit = button("Edit Configuration", startEditing, {
       "data-opens": "configuration-editor",
@@ -8497,6 +8554,7 @@ export async function renderAgentDetail(
       edit.disabled = pending || outcomeUnknown;
       enableGatewayPassword.disabled = pending || outcomeUnknown || reloadRequired;
       editor.readOnly = pending || outcomeUnknown || reloadRequired;
+      editorViews.setReadOnly(editor.readOnly);
       syncSafety();
       let reviewMessage = "";
       if (reviewNote) {
@@ -8557,6 +8615,8 @@ export async function renderAgentDetail(
       reloadRequired = false;
       refreshBindingFields();
       updateState();
+      // A safety toggle also writes the JSON; Settings shows what it wrote.
+      editorViews.sync();
     });
     showDraftEditorNavigationBlock = (focusFeedback) => {
       if (draftEditorNavigationBlock) {
@@ -8721,6 +8781,8 @@ export async function renderAgentDetail(
             document.activeElement !== document.body &&
             document.activeElement !== feedback;
           if (refusedInEditor && container.isConnected) {
+            // The refusal sits under the JSON, so the JSON view shows it.
+            editorViews.show("json");
             editor.focus({ preventScroll: true });
             editor.scrollIntoView({ block: "nearest" });
           } else if (container.isConnected && refused && !outcomeUnknown && !reloadRequired) {
@@ -8747,14 +8809,19 @@ export async function renderAgentDetail(
       syncSafety();
       if (shownReadOnly) {
         // A reader views the saved JSON; no editor whose Save would answer 403 (finding 2421).
+        const saved = configurationDocument(values, "View native Configuration");
+        head.replaceChildren(saved.head);
         body.replaceChildren(
           readOnlyHint,
-          nativeDocument(values, "View native Configuration"),
+          saved.json,
+          saved.settings,
           ...(feedback.textContent ? [feedback] : []),
         );
         return;
       }
       if (!editing) {
+        const saved = configurationDocument(values, "View native Configuration");
+        head.replaceChildren(saved.head);
         body.replaceChildren(
           element("p", { className: "hint" }, gatewayPasswordHint()),
           element(
@@ -8767,26 +8834,23 @@ export async function renderAgentDetail(
               ? null
               : enableGatewayPassword,
           ),
-          nativeDocument(values, "View native Configuration"),
+          saved.json,
+          saved.settings,
           ...(feedback.textContent ? [feedback] : []),
         );
         return;
       }
       refreshBindingFields();
       updateState();
+      // Settings shows the editor's text, which Cancel or a reload may have replaced.
+      editorViews.sync();
+      // The header row stays in place across a rerender, so a focused switch keeps focus.
+      if (editorViews.head.parentElement !== head) {
+        head.replaceChildren(editorViews.head);
+      }
       body.replaceChildren(
-        element(
-          "div",
-          { className: "form-field" },
-          element("label", { for: "configuration-json" }, "Configuration JSON"),
-          editor,
-          editorError.node,
-          element(
-            "p",
-            { className: "hint", id: "configuration-json-hint" },
-            "Edit native JSON values for future deployments. New Slack credential references need Source bindings below; other saved bindings are preserved.",
-          ),
-        ),
+        jsonField,
+        editorViews.settings,
         bindingFieldsHost,
         proxySaveReason,
         element(

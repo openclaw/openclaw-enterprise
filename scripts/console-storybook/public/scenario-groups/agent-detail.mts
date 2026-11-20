@@ -136,6 +136,10 @@ type AgentDetailScenario = {
   nativeAdminMode?: "chat";
 };
 
+// The Settings button of the Configuration tab's Settings | JSON switch. The account menu has a
+// Settings button too, so the label alone does not find it.
+const settingsView: StoryAction = { selector: ".configuration-view-switch button", click: true };
+
 export function createAgentDetailScenarios({
   draft,
   revision,
@@ -418,6 +422,136 @@ export function createAgentDetailScenarios({
     } satisfies Record<string, AgentDetailScenario>,
 
     configuration: {
+      configurationSettings: {
+        group: "Pages/Agent detail",
+        name: "Configuration Settings view",
+        path: `${draft}&tab=configuration`,
+        actions: [settingsView],
+        description:
+          "The Settings card shows the saved draft as a form generated from the OpenClaw runtime schema, beside its native JSON. Nothing can be changed until Edit Configuration.",
+        steps: [
+          "Read the header row: Settings, the settings search, and the Settings | JSON switch. Hover Settings in the switch to read the runtime commit the form was generated from.",
+          "The Section select lists the runtime's sections in its own order. It opens on Gateway, the first section that sets something; a dot marks Gateway and Agents. Choose another section: its settings show, with no Reset buttons.",
+          "Select the ? beside a setting to read its full help, its path, its default and its Documentation link. Select a row with a chevron to open its nested settings.",
+          "Select JSON, then View native Configuration: the same document shows as JSON. Select Edit Configuration: the editor opens in the JSON view, the view last chosen.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsEditing: {
+        group: "Pages/Agent detail",
+        name: "Edit Configuration in the Settings view",
+        path: `${draft}&tab=configuration`,
+        actions: [click("Edit Configuration"), settingsView],
+        rules: [
+          {
+            method: "PATCH",
+            suffix: "/configurations/cfg_00000000-0000-4000-8000-000000000001",
+            delayMs: 600,
+          },
+        ],
+        description:
+          "Each change in the Settings view writes the Configuration JSON, and Save Configuration saves that document.",
+        steps: [
+          "Search for log level and choose Log Level in Logging. The Logging section opens with the row marked and its control focused.",
+          "Choose debug. The status reads Save or cancel these Configuration edits before deploying, a Reset button appears on the row, and Logging gains a dot in the Section select.",
+          "Select JSON: the document now holds logging.level. Change the value there, select Settings, and check that the row shows it.",
+          "Select Reset on the row: the setting and the emptied logging group leave the JSON. Change it again, then select Save Configuration and wait for Configuration saved.",
+          "Turn on Strict mode under Collaboration and safety, then choose Messages in the Section select: the staged value shows there too.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsSearch: {
+        group: "Pages/Agent detail",
+        name: "Settings search with matches",
+        path: `${draft}&tab=configuration`,
+        actions: [
+          click("Edit Configuration"),
+          settingsView,
+          { selector: ".configuration-search-input", focus: true, value: "model fallback" },
+        ],
+        description:
+          "The search lists up to 20 settings whose name, path or help holds every word, with the section each one is in.",
+        steps: [
+          "Read the matches: each shows its name, its section, and the first sentence of its help. A match the draft sets ends with set.",
+          "Press Down and Up to move through the list, then Enter. The section opens on that setting. Press Escape instead to close the list and keep the page.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsSearchEmpty: {
+        group: "Pages/Agent detail",
+        name: "Settings search with no match",
+        path: `${draft}&tab=configuration`,
+        actions: [
+          click("Edit Configuration"),
+          settingsView,
+          { selector: ".configuration-search-input", focus: true, value: "no such setting" },
+        ],
+        description: "A search that matches no setting says so and leaves the section in place.",
+        steps: [
+          "Read No settings match. under the search. The section below is unchanged. Clear the search: the line goes.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsUnknownKeys: {
+        group: "Pages/Agent detail",
+        name: "Settings view with a key the schema does not have",
+        path: `${draft}&tab=configuration`,
+        deployed: true,
+        retiredSetting: true,
+        actions: [click("Edit Configuration"), settingsView],
+        description:
+          "The draft holds security.preset, which the pinned runtime's schema does not have. The form has no row for it, names it above the picker, and keeps it in the document.",
+        steps: [
+          "Read the line above the picker: 1 setting is not in this runtime's schema: security.preset. Edit it in JSON.",
+          "Change any setting, then select Open JSON. The JSON view opens with the editor focused; security.preset is still there beside your change.",
+          "Remove security.preset in the JSON and select Settings: the line is gone.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
+      configurationSettingsUnavailable: {
+        group: "Pages/Agent detail",
+        name: "Settings view unavailable, JSON editor still works",
+        path: `${draft}&tab=configuration`,
+        actions: [click("Edit Configuration")],
+        rules: [
+          {
+            suffix: "/agents/configuration-schema",
+            status: 503,
+            code: "DEPENDENCY_UNAVAILABLE",
+          },
+        ],
+        description:
+          "The runtime schema read fails. The Settings card shows no search and no Settings | JSON switch, and the JSON editor works as before.",
+        steps: [
+          "The card shows Configuration JSON only. Change a value, select Save Configuration, and wait for Configuration saved.",
+          "Reset the story, then compare Settings view refused: a 403 answer leaves the same JSON editor.",
+        ],
+        gap: "The failed read is simulated; the fixture does not call OCC.",
+      },
+      configurationSettingsRefused: {
+        group: "Pages/Agent detail",
+        name: "Settings view refused, JSON editor still works",
+        path: `${draft}&tab=configuration`,
+        actions: [click("Edit Configuration")],
+        rules: [{ suffix: "/agents/configuration-schema", status: 403, code: "FORBIDDEN" }],
+        description:
+          "OCC refuses the runtime schema read. The Settings card shows the JSON editor only.",
+        gap: "The refusal is simulated; the fixture does not call OCC's authorization.",
+      },
+      configurationSettingsMobile: {
+        group: "Pages/Agent detail",
+        name: "Settings view at 390px",
+        path: `${draft}&tab=configuration`,
+        mobile: true,
+        actions: [click("Edit Configuration"), settingsView],
+        description:
+          "On a phone the heading and the switch share one row, the search and the Section select each take the next, and each control sits under its setting's name.",
+        steps: [
+          "Check that nothing scrolls sideways. Choose another section in the Section select.",
+          "Change a switch and a select, open a row with a chevron, and select a ?. Each stays within the card.",
+        ],
+        gap: "Simulated UI proof. The fixture serves the generated runtime schema file; it does not prove that OCC saves the document or that a runtime accepts it.",
+      },
       harnessOverrides: {
         group: "Pages/Agent detail",
         name: "Harness destination override",

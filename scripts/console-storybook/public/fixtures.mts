@@ -961,6 +961,15 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           return reply;
         }
       }
+      if (resource === "agents/configuration-schema" && method === "GET") {
+        // The generated file the controller serves, read when a story first asks for it.
+        const { default: file } = await import("/console/runtime-configuration-schema.mjs");
+        return response({
+          runtime: { commit: file.openclaw.commit },
+          schema: file.schema,
+          uiHints: file.uiHints,
+        });
+      }
       const agentMatch = resource.match(/^agents\/([^/]+)(.*)$/);
       if (agentMatch) {
         const [, id = "", suffix = ""] = agentMatch;

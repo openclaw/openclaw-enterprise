@@ -2087,7 +2087,17 @@ async function holdSummaryModelKeySave(
   await page.keyboard.press("Enter");
   assert.equal((await patch.requested)?.status(), 200);
   assert.equal(await focusedText(page), "Checking Configuration…");
-  await page.keyboard.press("Shift+Tab");
+  // Back past the editor and the Settings card's Settings | JSON switch.
+  for (const stop of ["configuration-json", "JSON", "Settings"]) {
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(
+      await page.evaluate(() => {
+        const focused = globalThis.document.activeElement;
+        return focused?.id || focused?.textContent;
+      }),
+      stop,
+    );
+  }
   await page.keyboard.press("Shift+Tab");
   assert.equal(await linkIsFocused(), true, "the model key link is reachable while saving");
 

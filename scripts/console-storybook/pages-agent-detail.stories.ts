@@ -65,6 +65,14 @@ export const ConfigurationEditor = {
   }),
   name: "Edit Configuration",
 };
+export const ConfigurationSettings = story("configurationSettings");
+export const ConfigurationSettingsEditing = story("configurationSettingsEditing");
+export const ConfigurationSettingsSearch = story("configurationSettingsSearch");
+export const ConfigurationSettingsSearchEmpty = story("configurationSettingsSearchEmpty");
+export const ConfigurationSettingsUnknownKeys = story("configurationSettingsUnknownKeys");
+export const ConfigurationSettingsUnavailable = story("configurationSettingsUnavailable");
+export const ConfigurationSettingsRefused = story("configurationSettingsRefused");
+export const ConfigurationSettingsMobile = story("configurationSettingsMobile");
 export const ConfigurationSaveRefused = story("configurationSaveRefused");
 export const ConfigurationSaveUnconfirmed = story("configurationSaveUnconfirmed");
 export const GatewayPasswordAccess = story("gatewayPasswordAccess");

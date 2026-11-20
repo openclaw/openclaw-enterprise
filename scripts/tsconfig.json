@@ -44,7 +44,10 @@
       "/console/standard-openclaw-preset.mjs": [
         "./console-storybook/standard-openclaw-preset.d.mts"
       ],
-      "/console/swe-preset.mjs": ["./console-storybook/swe-preset.d.mts"]
+      "/console/swe-preset.mjs": ["./console-storybook/swe-preset.d.mts"],
+      "/console/runtime-configuration-schema.mjs": [
+        "./console-storybook/runtime-configuration-schema.d.mts"
+      ]
     },
     "resolveJsonModule": true
   },

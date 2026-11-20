@@ -11,6 +11,7 @@
     "tests/browser/console-create-agent-member.test.ts",
     "tests/browser/console-shell.test.ts",
     "tests/browser/console-json-error-feedback.test.ts",
+    "tests/browser/console-configuration-settings.test.ts",
     "tests/browser/console-agent-detail-2.test.ts",
     "tests/browser/console-workspace-editor.test.ts",
     "tests/browser/console-agent-detail.test.ts",
@@ -65,6 +66,10 @@
     },
     {
       "path": "tests/browser/console-json-error-feedback.test.ts",
+      "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
+    },
+    {
+      "path": "tests/browser/console-configuration-settings.test.ts",
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {

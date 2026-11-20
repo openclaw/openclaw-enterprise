@@ -1640,14 +1640,18 @@ p {
   color: var(--muted);
   font-size: var(--text-sm);
 }
-.driver-configuration-views {
+.driver-configuration-views,
+.configuration-view-switch,
+.configuration-segments {
   display: flex;
   padding: var(--space-1);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--color-surface-2);
 }
-.driver-configuration-views button {
+.driver-configuration-views button,
+.configuration-view-switch button,
+.configuration-segments button {
   min-height: var(--control-h-sm);
   padding: var(--space-1) var(--space-3);
   border: 0;
@@ -1656,7 +1660,9 @@ p {
   color: var(--muted);
   font-size: var(--text-sm);
 }
-.driver-configuration-views button[aria-pressed="true"] {
+.driver-configuration-views button[aria-pressed="true"],
+.configuration-view-switch button[aria-pressed="true"],
+.configuration-segments button[aria-pressed="true"] {
   background: var(--surface);
   color: var(--text-strong);
   box-shadow: inset 0 0 0 1px var(--line);
@@ -4696,7 +4702,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .plugin-tool-row[open] .plugin-tool-policy-action::after {
   content: " ▴";
 }
-.plugin-tool-switch {
+.plugin-tool-switch,
+.configuration-switch {
   appearance: none;
   position: relative;
   flex: 0 0 36px;
@@ -4708,7 +4715,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   background: var(--color-surface-2);
   cursor: pointer;
 }
-.plugin-tool-switch::before {
+.plugin-tool-switch::before,
+.configuration-switch::before {
   content: "";
   position: absolute;
   width: 14px;
@@ -4718,10 +4726,12 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: 50%;
   background: var(--color-surface);
 }
-.plugin-tool-switch:checked {
+.plugin-tool-switch:checked,
+.configuration-switch:checked {
   background: var(--accent);
 }
-.plugin-tool-switch:checked::before {
+.plugin-tool-switch:checked::before,
+.configuration-switch:checked::before {
   left: 18px;
 }
 .plugin-tool-switch:indeterminate::before {
@@ -4732,7 +4742,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: 0;
   background: var(--accent);
 }
-.plugin-tool-switch:disabled {
+.plugin-tool-switch:disabled,
+.configuration-switch:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
@@ -6906,5 +6917,441 @@ html:has(#create-agent-form) {
   }
   .workspace-file-panel .configuration-editor {
     min-height: 300px;
+  }
+}
+
+/* Configuration Settings view (agents/configuration-settings.mts): a form generated from the
+   OpenClaw runtime schema over the same document as the Configuration JSON. The card's header
+   row holds its heading, the settings search and the Settings | JSON switch; the row below it
+   holds the section select. The section fills the width under them, each setting one compact
+   row. Nothing here is sticky or scrolls on its own: the page scrolls. */
+.configuration-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+  margin-bottom: var(--space-3);
+}
+.configuration-head > h2 {
+  margin: 0;
+}
+/* The search takes the room between the heading and the switch, up to a width a reader scans. */
+.configuration-head-search {
+  flex: 1 1 14rem;
+  min-width: 0;
+  max-width: 420px;
+}
+.configuration-view-switch {
+  flex: none;
+  width: fit-content;
+  margin-left: auto;
+}
+/* The switch holds its place before the schema arrives, so the row does not grow under a reader. */
+.configuration-view-switch.is-pending {
+  visibility: hidden;
+}
+@media (max-width: 520px) {
+  /* A phone keeps the heading and the switch on one row; the search takes the next. */
+  .configuration-head-search {
+    flex-basis: 100%;
+    order: 1;
+    max-width: none;
+  }
+}
+.configuration-settings {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+/* Keys the schema does not have: no row shows them, so one danger line names them. */
+.configuration-unknown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  overflow-wrap: anywhere;
+}
+.configuration-unknown > .button--link {
+  min-height: 0;
+  padding: 0;
+  font-size: inherit;
+}
+.configuration-search {
+  position: relative;
+  min-width: 0;
+}
+.configuration-search-input {
+  width: 100%;
+  min-height: var(--control-h-sm);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-md);
+  line-height: var(--text-md--line-height);
+}
+/* The matches open under the search, as wide as the search or a readable line, whichever is
+   more, and never past the card. */
+.configuration-search-results {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  width: max(100%, min(420px, 80vw));
+  max-height: min(420px, 60vh);
+  margin: 0;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-2);
+  padding: var(--space-1) 0;
+  list-style: none;
+}
+.configuration-search-results > li {
+  display: grid;
+  padding: var(--space-1) var(--space-3);
+  cursor: pointer;
+}
+.configuration-search-results > li[aria-selected="true"] {
+  background: var(--color-surface-hover);
+}
+.configuration-search-results .hint {
+  display: inline;
+  margin: 0;
+  font-size: var(--text-xs);
+}
+.configuration-search-title {
+  font-size: var(--text-md);
+  line-height: var(--text-md--line-height);
+  font-weight: var(--weight-medium);
+}
+.configuration-search-help,
+.configuration-row-help,
+.configuration-row-summary {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The section select is a standard field; the section's documentation link ends its row. */
+.configuration-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  align-items: flex-end;
+  min-width: 0;
+}
+.configuration-picker > .field {
+  flex: 0 1 320px;
+  min-width: 0;
+  margin: 0;
+}
+.configuration-section-docs {
+  flex: none;
+  margin-left: auto;
+  padding-bottom: var(--space-2);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}
+.configuration-settings-list {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.configuration-settings-list:focus {
+  outline: none;
+}
+.configuration-row {
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+}
+:is(.configuration-settings-list, .configuration-row-body)
+  > :is(.configuration-row, .configuration-advanced):not(:first-child) {
+  border-top: 1px solid var(--line);
+}
+.configuration-row.is-target {
+  background: var(--color-info-subtle);
+}
+.configuration-row-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 260px) var(--space-6);
+  gap: var(--space-3);
+  align-items: center;
+  min-height: var(--control-h-sm);
+}
+.configuration-row-main.is-openable {
+  cursor: pointer;
+}
+.configuration-row-text {
+  min-width: 0;
+}
+.configuration-row-name {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+.configuration-row-name > label,
+.configuration-row-toggle {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: var(--text-md);
+  line-height: var(--text-md--line-height);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.configuration-row-toggle {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  padding: 0;
+  text-align: left;
+}
+.configuration-row-toggle > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.configuration-row-toggle::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 var(--space-1);
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.configuration-row-toggle[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+.configuration-advanced {
+  width: 100%;
+  border-radius: 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-link);
+}
+.configuration-row-help {
+  margin: 0;
+}
+.configuration-row-control {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.configuration-settings-list :is(input:not([type="checkbox"]), select) {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-h-sm);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-md);
+  line-height: var(--text-md--line-height);
+}
+.configuration-row[data-kind="json"] > .configuration-row-main .configuration-row-summary {
+  font-family: var(--font-mono);
+}
+.configuration-row-control > .button--sm {
+  flex: none;
+  min-height: var(--space-6);
+  padding: 0 var(--space-2);
+}
+.configuration-row-action {
+  width: var(--space-6);
+  height: var(--space-6);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  padding: 0;
+  color: var(--muted);
+  font-size: var(--text-base);
+  line-height: 1;
+}
+/* A row's "?" opens its full help, then its path, default and documentation. */
+.about-toggle {
+  flex: none;
+  width: var(--space-5);
+  height: var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: none;
+  padding: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1;
+}
+.about-info {
+  margin: var(--space-2) 0 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}
+.about-info > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.configuration-row > .about-info > p:last-child {
+  color: var(--muted);
+}
+.configuration-row > .about-info code {
+  font-family: var(--font-mono);
+}
+/* Nested settings indent by a rule; their controls stay in the parent's column. */
+.configuration-row-body {
+  margin: var(--space-2) 0 0 var(--space-1);
+  border-left: 2px solid var(--line);
+}
+.configuration-row-body > :is(.configuration-row, .configuration-advanced) {
+  padding-right: 0;
+  padding-left: var(--space-2);
+}
+.configuration-row-body > :not(.configuration-row, .configuration-advanced) {
+  margin: var(--space-2) 0 var(--space-2) var(--space-2);
+}
+.configuration-segments {
+  max-width: 100%;
+}
+.configuration-segments button {
+  min-height: var(--space-6);
+  padding: 0 var(--space-2);
+  white-space: nowrap;
+}
+.configuration-segments button.is-default {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.configuration-row-body > .configuration-segments {
+  width: fit-content;
+}
+/* Off shows a dark knob, so an unset switch still reads as a switch when dimmed. */
+.configuration-switch:not(:checked)::before {
+  background: var(--color-border-strong);
+}
+.configuration-switch.is-default {
+  opacity: 0.6;
+}
+.configuration-setting-json {
+  display: block;
+  width: calc(100% - var(--space-2));
+  min-height: 80px;
+}
+.configuration-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
+  min-width: 0;
+}
+.configuration-chips > input {
+  flex: 1 1 80px;
+  width: auto;
+}
+.configuration-row-body > .configuration-chips {
+  justify-content: flex-start;
+}
+.configuration-row-body > .configuration-chips > input {
+  flex: 0 1 260px;
+}
+.configuration-chip {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  min-height: var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-2);
+  padding: 0 var(--space-1) 0 var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.configuration-chip-remove {
+  width: var(--space-5);
+  height: var(--space-5);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  padding: 0;
+  color: var(--muted);
+  line-height: 1;
+}
+.configuration-secret {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 260px));
+  gap: var(--space-2);
+  min-width: 0;
+}
+.configuration-entry-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  max-width: 360px;
+}
+.configuration-entry-add > input {
+  flex: 1 1 140px;
+  width: auto;
+}
+.configuration-entry-add > .field-error {
+  flex-basis: 100%;
+  order: 1;
+  margin: 0;
+}
+@media (max-width: 520px) {
+  /* A phone puts the control under the name; a switch or a summary stays beside it. */
+  .configuration-row-main {
+    grid-template-columns: minmax(0, 1fr) var(--space-6);
+    gap: var(--space-1) var(--space-2);
+  }
+  .configuration-row-control {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+  .configuration-row-control:empty {
+    display: none;
+  }
+  .configuration-row:is(
+      [data-kind="bool"],
+      [data-kind="group"],
+      [data-kind="map"],
+      [data-kind="objlist"],
+      [data-kind="json"]
+    )
+    > .configuration-row-main {
+    grid-template-columns: minmax(0, 1fr) minmax(0, max-content) var(--space-6);
+  }
+  .configuration-row:is(
+      [data-kind="bool"],
+      [data-kind="group"],
+      [data-kind="map"],
+      [data-kind="objlist"],
+      [data-kind="json"]
+    )
+    > .configuration-row-main
+    > .configuration-row-control {
+    grid-row: auto;
+    grid-column: auto;
+    max-width: 40vw;
+  }
+  .configuration-chips {
+    justify-content: flex-start;
   }
 }
