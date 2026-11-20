@@ -809,6 +809,34 @@ export const responseExamples = {
       openclaw: { executionModes: ["dedicated"] },
     },
   },
+  getAgentConfigurationSchema: {
+    runtime: { commit: "67f29364a94a82f93ca37e28f7e2d980ae05205a" },
+    schema: {
+      $schema: "http://json-schema.org/draft-07/schema#",
+      type: "object",
+      properties: {
+        gateway: {
+          type: "object",
+          properties: { port: { type: "integer", exclusiveMinimum: 0, maximum: 65535 } },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+    uiHints: {
+      gateway: {
+        advanced: true,
+        label: "Gateway",
+        order: 30,
+        docsUrl: "https://docs.openclaw.ai/gateway/configuration",
+      },
+      "gateway.port": {
+        advanced: false,
+        label: "Gateway Port",
+        help: "TCP port used by the gateway listener for API, web app, and channel-facing ingress paths.",
+      },
+    },
+  },
   getNamespaceCallerPermissions: {
     publishPlugins: true,
     delete: true,

@@ -227,6 +227,10 @@ OpenAPI contract without controller dependencies, run:
 node scripts/generate-occ-api-reference.ts --check
 ```
 
+`pnpm config-schema:check` verifies that the committed
+[Agent configuration schema](../reference/configuration/runtime-schema.md#keep-the-schema-current)
+matches the pinned OpenClaw source.
+
 Run `pnpm hooks:install` to refresh the [managed hooks](../../CONTRIBUTING.md).
 Pre-commit checks [staged documentation](../taxonomy.md#check-staged-pages).
 Pre-push runs the formatter from the pinned Bun version directly, including

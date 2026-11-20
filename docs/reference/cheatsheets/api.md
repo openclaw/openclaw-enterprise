@@ -104,6 +104,7 @@
 - [`getAgentAuditEventMessage`](../api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidmessage): Read the message or tool details linked to an Agent audit event.
 - [`getAgentAutomation`](../api.md#get-namespacesnamespaceidagentsagentidautomationsautomationid): Get a native cron automation.
 - [`getAgentCallerPermissions`](../api.md#get-namespacesnamespaceidagentsagentidpermissions): Report advisory primary IAM permissions on a readable Agent, not authorization for a later operation.
+- [`getAgentConfigurationSchema`](../api.md#get-namespacesnamespaceidagentsconfigurationschema): Get the configuration JSON Schema and display hints of the pinned OpenClaw runtime, which describe Agent Configuration values.
 - [`getAgentCredentialWithdrawal`](../api.md#get-namespacesnamespaceidagentsagentidcredentialsourcescredentialsourceidwithdrawal): Get the withdrawal state of a credential source for an Agent.
 - [`getAgentHarnessStatus`](../api.md#get-namespacesnamespaceidagentsagentidharnessstatus): Read the Sandbox Driver's record of a running Agent's dedicated Harness Sandbox.
 - [`getAgentProvisioning`](../api.md#get-namespacesnamespaceidagentsprovisionworkid): Get first-time provisioning status for one exact work item.
