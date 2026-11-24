@@ -135,16 +135,24 @@ Extraction journals IDs before removal. Cleanup removes containers and anonymous
 directory and SQL copy. It rejects existing paths and retires failed records.
 `OPENCLAW_CI_POSTGRES_INIT_SQL` selects the container-readable `migrations/init-local.sql` copy.
 
-Docker requests `0`, Podman an empty port. The Docker CLI test checks mappings
-and Docker’s request. Missing, non-loopback and `55432` mappings are rejected.
-Mixed lanes start PostgreSQL before k3d; model lanes attach PostgreSQL to k3d
-before discovery (attachment can reassign ports) and remove PostgreSQL first.
+Preparation uses `compose.postgres.ci.yaml`, which ignores the developer port.
+It sets `OPENCLAW_CI_POSTGRES_PORT` to `0` for Docker or an empty value for Podman.
+The Docker CLI test checks mappings and Docker’s request. Missing, non-loopback
+and `55432` mappings leave the journal port at `0` and prevent database setup.
+Mixed lanes start PostgreSQL before k3d. Model lanes attach PostgreSQL to k3d
+before discovery because attachment can reassign ports. Cleanup removes
+PostgreSQL before k3d.
 
 `scripts/ci/cleanup.ts:cleanupComposePostgres` validates the directory against state.
-Unconfirmed ownership preserves contents/state. Directory confirmation alone permits
-empty-directory removal; confirmed SQL is removed after Compose teardown. Unexpected
-contents or teardown failure retain state. Subnet exhaustion preserves the original
-error and planned resource and prints [owned cleanup](../../testing/postgresql.md#subnet-pool-exhaustion).
+It uses the journaled port, or requests an automatic port if discovery did not
+complete, including for retained journals. Unconfirmed ownership preserves
+contents and state. Directory confirmation alone permits empty-directory removal.
+Cleanup removes confirmed SQL after Compose teardown. Unexpected contents or
+teardown failure retain state. Subnet exhaustion preserves the original error
+and planned resource and prints [owned cleanup](../../testing/postgresql.md#subnet-pool-exhaustion).
+
+The runner forwards the browser executable to Keycloak OIDC and the Keycloak
+host port to QA Matrix.
 
 `scripts/ci/prepare.ts:readState` rejects malformed lane, selected-file, env, and defaults fields; owners validate resources.
 `prepareLane` atomically publishes without replacement; `prepareFile` registers fresh children. Cleanup verifies files, identity, lane, and path. Worker death remains recoverable; mismatches, symlinks, and failures preserve journals and parent references.
@@ -282,6 +290,8 @@ See [lane verification](../../testing/ci/run-lanes.md).
 - 2026-12-04 00:50: Document Podman cache exclusion and engine-neutral PostgreSQL port checks.
 
 - 2026-12-03 18:27: Link selection. (authoring-run/10bb176f-6233-426b-b957-bf2ac24232fd - d15276cbe49c96cec687f9f02068a5ec947c3ebb)
+
+- 2026-11-24 23:36: Document CI ports and Keycloak inputs. (authoring-run/2e4d0492-b360-4c65-9f72-ebb69a66d7c6 - 479aefcd311f5f2e7c53691e6f1a19c6d370e424)
 
 - 2026-11-19 23:19: Stop queued logging pulls after failure. (authoring-run/b428bcb4-c4a3-4e68-b09d-cb10d3b8fc60 - d271eef41c4169a072750dca326fd4a00d19da00)
 
