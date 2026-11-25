@@ -69,9 +69,9 @@ repository access profiles. Retry reuses the same request ID and inputs.
 A refused retry keeps the admitted identity: Create Agent resends the same
 request ID, and the API returns that job — finished or not — instead of
 admitting a duplicate. A failed job, a different-plan refusal, or one naming
-a deleted Secret, credential Source, or ServiceAccount takes a fresh ID and
-unlocks the form for a replacement. A deleted channel-editor Secret is
-dropped from the bindings the replacement resubmits.
+a deleted Secret or ServiceAccount takes a fresh ID and unlocks the form for
+a replacement. A deleted channel-editor Secret is dropped from the bindings
+the replacement resubmits.
 
 Draft creation saves the Configuration and Agent. At deployment, admission checks Source access. OCC-managed transactional Native IAM can create missing exact Agent grants; otherwise, selected IAM must authorize the Agent. Credential-access retry retains the Agent but cannot grant Slack Source access.
 
