@@ -7,7 +7,22 @@ import { createAttemptBuffer } from "./codex-transport.mjs";
 
 const limit = 8 * 1024 * 1024;
 
-export async function startAttemptAudit({ token, revisionId }) {
+export async function configureServingAudit(servingEnvironment, nativeArguments) {
+  const audit = await startAttemptAudit({
+    token: process.env.APP_SERVER_TOKEN,
+    revisionId: process.env.OPENCLAW_AGENT_REVISION_ID,
+  });
+  for (const name of Object.keys(servingEnvironment)) {
+    if (name.startsWith("OTEL_EXPORTER_OTLP")) {
+      delete servingEnvironment[name];
+    }
+  }
+  Object.assign(servingEnvironment, audit.env);
+  nativeArguments.splice(-1, 0, ...audit.args);
+  return audit;
+}
+
+async function startAttemptAudit({ token, revisionId }) {
   const selection = process.env.OPENCLAW_HARNESS_MODEL;
   const model = selection.slice(selection.indexOf("/") + 1);
   const buffer = createAttemptBuffer(token, revisionId);

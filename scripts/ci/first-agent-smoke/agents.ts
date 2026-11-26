@@ -9,6 +9,7 @@ import type { AgentAuditPage } from "../../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.mjs";
 import { mountsGatewayRevision } from "../../first-agent-model.ts";
 import {
+  channelProxyDeploymentStep,
   log,
   minute,
   observeAgentStop,
@@ -17,6 +18,7 @@ import {
   run,
   waitFor,
   type AgentStopState,
+  type ChannelProxyDeploymentTiming,
   type RunOptions,
 } from "./process.ts";
 import {
@@ -1385,7 +1387,7 @@ export async function proveRuntimeAuditAgentCapacity(
 
       // A normal deployment replaces the producer Pod and revokes its bearer.
       // The replacement must retain the signed observations on the Agent volume.
-      const second = await deployAgent(exercise, agent, signal);
+      const second = await deployAgent(exercise, agent, undefined, signal);
       assert.notEqual(second, revisionId);
       await expectNoRuntimeAuditGrant(exercise, revisionId);
       const secondGateway = await readyGateway(exercise, agent.id, second);
@@ -1408,7 +1410,7 @@ export async function proveRuntimeAuditAgentCapacity(
       );
       assert.equal(both.filter((event) => event.revisionId === second).length, 256);
 
-      const third = await deployAgent(exercise, agent, signal);
+      const third = await deployAgent(exercise, agent, undefined, signal);
       assert.notEqual(third, second);
       await expectNoRuntimeAuditGrant(exercise, second);
       const gateway = await readyGateway(exercise, agent.id, third);
@@ -2083,24 +2085,31 @@ export async function stopAgent(stack: SmokeStack, agent: SmokeAgent) {
 export async function deployAgent(
   stack: SmokeStack,
   agent: SmokeAgent,
+  timing?: ChannelProxyDeploymentTiming,
   signal?: AbortSignal,
 ): Promise<string> {
-  const revision = await cliJson(stack, ["agent", "deploy", agent.id], signal);
-  const revisionId = wireField(revision, "id") as string | null | undefined;
-  assert.match(revisionId ?? "", /^rev_/, `${agent.label}: deploy returned no revision`);
-  await waitForDeployment(stack, agent.id, revisionId!, agent.label, signal);
-  const current = await stack.api(
-    "GET",
-    `/namespaces/${stack.namespaceId}/agents/${agent.id}`,
-    undefined,
-    { signal },
-  );
-  assert.equal(
-    wireField(current, "desiredRuntimeState"),
-    "running",
-    `${agent.label}: not running after deploy`,
-  );
-  return revisionId!;
+  const measure = channelProxyDeploymentStep(timing);
+  const revisionId = await measure("submit", async () => {
+    const revision = await cliJson(stack, ["agent", "deploy", agent.id], signal);
+    const id = wireField(revision, "id") as string | null | undefined;
+    assert.match(id ?? "", /^rev_/, `${agent.label}: deploy returned no revision`);
+    return id!;
+  });
+  await measure("wait", () => waitForDeployment(stack, agent.id, revisionId, agent.label, signal));
+  await measure("verify", async () => {
+    const current = await stack.api(
+      "GET",
+      `/namespaces/${stack.namespaceId}/agents/${agent.id}`,
+      undefined,
+      { signal },
+    );
+    assert.equal(
+      wireField(current, "desiredRuntimeState"),
+      "running",
+      `${agent.label}: not running after deploy`,
+    );
+  });
+  return revisionId;
 }
 
 export async function runFirstAgent(stack: SmokeStack, modelCredential: string) {

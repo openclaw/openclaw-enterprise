@@ -1575,11 +1575,9 @@ test(
       [95, "preNamespaceGitHubAppClients"],
       [96, "preOAuthEndpointAuthority"],
       [97, "preSharedGitSourceRepositoryGrants"],
-      [98, "preRuntimeAudit"],
-      [99, "preAuditMessageRead"],
-      [100, "preHttpChatAuditLimits"],
-      [101, "preRuntimeAuditReplay"],
-      [102, "preAgentHttpChatAuditPage"],
+      [98, "preGatewayStartupCredentials"],
+      [99, "preNativeGitHubPullRequestPublication"],
+      [100, "preRuntimeAudit"],
     ])) {
       await context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2020,11 +2018,9 @@ test(
       [95, "preNamespaceGitHubAppClients"],
       [96, "preOAuthEndpointAuthority"],
       [97, "preSharedGitSourceRepositoryGrants"],
-      [98, "preRuntimeAudit"],
-      [99, "preAuditMessageRead"],
-      [100, "preHttpChatAuditLimits"],
-      [101, "preRuntimeAuditReplay"],
-      [102, "preAgentHttpChatAuditPage"],
+      [98, "preGatewayStartupCredentials"],
+      [99, "preNativeGitHubPullRequestPublication"],
+      [100, "preRuntimeAudit"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3255,11 +3251,9 @@ test(
       [95, "preNamespaceGitHubAppClients"],
       [96, "preOAuthEndpointAuthority"],
       [97, "preSharedGitSourceRepositoryGrants"],
-      [98, "preRuntimeAudit"],
-      [99, "preAuditMessageRead"],
-      [100, "preHttpChatAuditLimits"],
-      [101, "preRuntimeAuditReplay"],
-      [102, "preAgentHttpChatAuditPage"],
+      [98, "preGatewayStartupCredentials"],
+      [99, "preNativeGitHubPullRequestPublication"],
+      [100, "preRuntimeAudit"],
     ])) {
       const subtest = context.test(history, async (child) => {
         const db = await historyDatabase(child, fixture, "providercontinuation");
@@ -3400,11 +3394,9 @@ test(
       [95, "preNamespaceGitHubAppClients"],
       [96, "preOAuthEndpointAuthority"],
       [97, "preSharedGitSourceRepositoryGrants"],
-      [98, "preRuntimeAudit"],
-      [99, "preAuditMessageRead"],
-      [100, "preHttpChatAuditLimits"],
-      [101, "preRuntimeAuditReplay"],
-      [102, "preAgentHttpChatAuditPage"],
+      [98, "preGatewayStartupCredentials"],
+      [99, "preNativeGitHubPullRequestPublication"],
+      [100, "preRuntimeAudit"],
     ]) {
       await context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -3578,11 +3570,9 @@ test(
       [95, "preNamespaceGitHubAppClients"],
       [96, "preOAuthEndpointAuthority"],
       [97, "preSharedGitSourceRepositoryGrants"],
-      [98, "preRuntimeAudit"],
-      [99, "preAuditMessageRead"],
-      [100, "preHttpChatAuditLimits"],
-      [101, "preRuntimeAuditReplay"],
-      [102, "preAgentHttpChatAuditPage"],
+      [98, "preGatewayStartupCredentials"],
+      [99, "preNativeGitHubPullRequestPublication"],
+      [100, "preRuntimeAudit"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -3611,9 +3601,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [102, "CREATE INDEX"],
-                [99, "CREATE TRIGGER"],
-                [98, "CREATE TABLE"],
+                [100, "CREATE INDEX"],
                 [95, "CREATE FUNCTION"],
                 [94, "ALTER TABLE"],
                 [93, "CREATE TRIGGER"],
@@ -3653,6 +3641,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (prefix === 100) {
+          // Abort the final audit index after both audit tables and their grants exist.
+          failAt =
+            "IF to_regclass('occ.gateway_runtime_audit_replay_verifiers') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 95) {
           // The Source guard follows the Client constraint change in 0096.
           failAt = "";

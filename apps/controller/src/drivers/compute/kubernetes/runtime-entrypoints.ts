@@ -5140,18 +5140,8 @@ ${
     ? `  const servingEnvironment = codexChildEnvironment();
   if (process.env.OCE_CODEX_ATTEMPT_AUDIT === "1") {
     try {
-      // The serving process and its Gateway now share the final transport token.
-      const { startAttemptAudit } = require("/app/oce-plugins/oce-runtime-audit/codex-worker.mjs");
-      attemptAudit = await startAttemptAudit({
-        token: process.env.APP_SERVER_TOKEN,
-        revisionId: process.env.OPENCLAW_AGENT_REVISION_ID,
-      });
-      // Only the serving process exports traces. Keep the destination and headers local.
-      for (const name of Object.keys(servingEnvironment)) {
-        if (name.startsWith("OTEL_EXPORTER_OTLP")) delete servingEnvironment[name];
-      }
-      Object.assign(servingEnvironment, attemptAudit.env);
-      nativeArguments.splice(-1, 0, ...attemptAudit.args);
+      attemptAudit = await require("/app/oce-plugins/oce-runtime-audit/codex-worker.mjs")
+        .configureServingAudit(servingEnvironment, nativeArguments);
     } catch {
       console.warn("Codex request audit is unavailable.");
     }
@@ -5444,6 +5434,7 @@ ${
   PATH: harnessPath,
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: configPath,
+  OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: "1",
   OPENCLAW_NO_AUTO_UPDATE: "1",
 };
 if (process.env.OPENCLAW_NODE_CA_PEM) {
@@ -6200,6 +6191,7 @@ const nodeEnv = {
   ...(pluginBins.length > 0 && { PATH: [...pluginBins, process.env.PATH].filter(Boolean).join(require("node:path").delimiter) }),
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: workerConfigPath,
+  OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: "1",
 };
 if (pluginBins.length > 0) {
   // Only verified installation directories can satisfy the Agent's tool lookup configuration.
@@ -6231,6 +6223,7 @@ const doctorEnv = {
   TMPDIR: temporary,
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: workerConfigPath,
+  OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: nodeEnv.OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF,
   OPENCLAW_NO_AUTO_UPDATE: "1",
   ...(nodeEnv.NODE_EXTRA_CA_CERTS === undefined ? {} : { NODE_EXTRA_CA_CERTS: nodeEnv.NODE_EXTRA_CA_CERTS }),
 };

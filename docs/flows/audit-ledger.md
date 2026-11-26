@@ -1,6 +1,6 @@
 ---
 created: "2026-09-26"
-updated: "2026-11-24 19:56"
+updated: "2026-11-26 14:32"
 last_updated_session: "authoring-run/c14b7752-dc1d-449e-9cee-f248859972e8"
 ---
 
@@ -265,15 +265,14 @@ The plugin numbers requests at creation. It queues the HTTP status or
 commit key and matching session and turn. It reports the response ID hash or
 error code, without the text. The saved message ID provides a stable event ID.
 
-In a managed dedicated Codex Pod on the control cluster,
-`deploy/runtime/managed-runtime-audit/codex-worker.mjs:startAttemptAudit`
-receives traces on loopback. It extracts HTTP attempts for the selected
-model and discards the traces. The worker keeps the latest 512 attempts
-in memory. `deploy/runtime/managed-runtime-audit/codex.mjs:subscribeCodexAttempts`
-polls the worker's private status port.
-`codex-transport.mjs` authenticates and encrypts the exchange with a key
-derived from the App Server token and revision ID. The OCC token stays
-on the Gateway. The Gateway holds up to 512 pending attempts in memory.
+In a dedicated Codex Pod on the control cluster,
+`deploy/runtime/managed-runtime-audit/codex-worker.mjs:configureServingAudit`
+sets local trace export for serving Codex. `startAttemptAudit` extracts HTTP
+attempts for the selected model, discards the traces, and holds the newest 512
+attempts in memory. `deploy/runtime/managed-runtime-audit/codex.mjs:subscribeCodexAttempts`
+polls the worker's private status port. The transport authenticates and encrypts
+with the App Server token and revision ID. The OCC token stays on
+the Gateway, which holds up to 512 pending attempts in memory.
 It queues an attempt only when a saved prompt uniquely links the Codex
 turn ID to a Gateway session and run. The native endpoint span supplies the
 start time and call ID. For a request without headers, the decoder checks that
@@ -347,6 +346,8 @@ It matches OpenClaw HTTP inputs by the `openai-http` channel and `<turn ID>:user
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-26 14:32: Trace audit setup in the Codex worker module. (authoring-run/c14b7752-dc1d-449e-9cee-f248859972e8 - bd777b4f20f948a415cc710c0602df2ee9b92c49)
 
 - 2026-11-24 19:56: Trace independent worker maintenance. (authoring-run/c14b7752-dc1d-449e-9cee-f248859972e8 - 08f6125c8a49d2d17d7bc75cfe0016eb78704215)
 

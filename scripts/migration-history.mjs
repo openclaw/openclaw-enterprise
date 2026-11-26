@@ -172,19 +172,13 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preSharedGitSourceRepositoryGrants";
   }
   if (count === 98 && completedCount > 98) {
-    return "preRuntimeAudit";
+    return "preGatewayStartupCredentials";
   }
   if (count === 99 && completedCount > 99) {
-    return "preAuditMessageRead";
+    return "preNativeGitHubPullRequestPublication";
   }
   if (count === 100 && completedCount > 100) {
-    return "preHttpChatAuditLimits";
-  }
-  if (count === 101 && completedCount > 101) {
-    return "preRuntimeAuditReplay";
-  }
-  if (count === 102 && completedCount > 102) {
-    return "preAgentHttpChatAuditPage";
+    return "preRuntimeAudit";
   }
   if (count === completedCount) {
     return "completed";
