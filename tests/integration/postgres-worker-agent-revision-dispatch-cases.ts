@@ -27,29 +27,12 @@ import { repositoryBoundary } from "../helpers/postgres-worker-revision-support.
 import type { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 
-interface DispatchFixture {
-  admitInitialRevision: RevisionFixture["admitInitialRevision"];
-  advanceMaintenance: RevisionFixture["advanceMaintenance"];
-  agent: RevisionFixture["agent"];
-  revision: RevisionFixture["revision"];
-  actor: RevisionFixture["actor"];
-  compute: RevisionFixture["compute"];
-  createWorkerPool: RevisionFixture["createWorkerPool"];
-  currentAgent: RevisionFixture["currentAgent"];
-  expireClaim: RevisionFixture["expireClaim"];
-  namespace: RevisionFixture["namespace"];
-  observerPool: RevisionFixture["observerPool"];
-  productionHarness: RevisionFixture["productionHarness"];
-  requestStop: RevisionFixture["requestStop"];
-  start: RevisionFixture["start"];
-  state: RevisionFixture["state"];
-  stop: RevisionFixture["stop"];
+interface DispatchFixture extends Omit<RevisionFixture, "deploymentStatus" | "secretDriver"> {
   deploymentStatus(
     owner: Pick<Agent, "id">,
     candidate: Pick<AgentRevision, "id">,
   ): ReturnType<OpenClawController["getDeploymentStatus"]>;
-  secretDriver: Pick<ReturnType<typeof createTestSecretDriver>, "setResolveOverride">;
-  work: RevisionFixture["work"];
+  secretDriver: Pick<ReturnType<typeof createTestSecretDriver>, "calls" | "setResolveOverride">;
 }
 
 interface DispatchFixtures {
@@ -85,6 +68,19 @@ function observeComputeEffects(compute: ComputeDriver, effects: ComputeEffect[])
       effects.push("prepare");
       return compute.prepareRevision(revision);
     },
+  };
+}
+
+function guardBackendSecretReads({ secretDriver }: DispatchFixture) {
+  const start = secretDriver.calls.length;
+  secretDriver.setResolveOverride(() => {
+    throw new Error("Worker cannot read backend Secrets.");
+  });
+  return () => {
+    for (const { operation } of secretDriver.calls.slice(start)) {
+      assert.notEqual(operation, "resolve");
+      assert.notEqual(operation, "withValue");
+    }
   };
 }
 
@@ -1385,11 +1381,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         );
         const checked: string[] = [];
         const prepared: string[] = [];
-        let backendSecretReads = 0;
-        fixture.secretDriver.setResolveOverride(() => {
-          backendSecretReads++;
-          throw new Error("Worker cannot read backend Secrets.");
-        });
+        const assertNoSecretReads = guardBackendSecretReads(fixture);
         await fixture.start({
           ...supportingCompute,
           validateProtectedRepositoryNetworkPolicy(revision) {
@@ -1411,7 +1403,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         assert.equal(current?.activeRevisionId, previous.id);
         assert.deepEqual(checked, []);
         assert.deepEqual(prepared, [ordinary.id]);
-        assert.equal(backendSecretReads, 0);
+        assertNoSecretReads();
         assert.equal((await fixture.currentAgent(control))?.activeRevisionId, ordinary.id);
 
         // Audit the denied authorization itself, not merely the enclosing deploy action.
@@ -1527,9 +1519,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         const prepared: { id: AgentRevision["id"]; operationContext: DispatchContext }[] = [];
         // Production workers have no Secret API permission. Dispatch must project
         // authoritative OCC metadata without asking the backend owner to read values.
-        fixture.secretDriver.setResolveOverride(() => {
-          throw new Error("Worker cannot read backend Secrets.");
-        });
+        const assertNoSecretReads = guardBackendSecretReads(fixture);
         await fixture.start({
           ...fixture.compute,
           async prepareRevision(revision, operationContext) {
@@ -1583,6 +1573,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
             `${agentSecretUngranted.servicePrincipalId}:secret:${ungrantedSecret}`,
           ].sort(),
         );
+        assertNoSecretReads();
       },
     );
   }
