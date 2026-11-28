@@ -23,6 +23,7 @@ import {
 } from "./process.ts";
 import {
   kubectl,
+  MalformedSuccessfulApiReplyError,
   modelEvents,
   podList,
   wireField,
@@ -183,6 +184,20 @@ export interface GatewayPod {
   pod: string;
 }
 
+interface SubmittedAgentRevision {
+  readonly id: string;
+  readonly createdAt: unknown;
+}
+
+function revisionTimestamp(value: unknown): number | undefined {
+  // Local Setup serializes PostgreSQL revision times as UTC ISO strings with milliseconds.
+  if (typeof value !== "string" || value.length !== 24) {
+    return undefined;
+  }
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value ? parsed : undefined;
+}
+
 function podTimestamp(value: unknown): number | undefined {
   // Kubernetes core/v1 Pod times use UTC with whole-second resolution.
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(value)) {
@@ -210,6 +225,19 @@ function podInterval(start: number | undefined, end: number | undefined): number
   return elapsed >= 0 && elapsed <= 60 * minute ? elapsed : undefined;
 }
 
+function logPodTiming(
+  context: ChannelProxyDeployment,
+  message: string,
+  intervals: readonly [name: string, elapsed: number | undefined][],
+) {
+  const fields = intervals.flatMap(([name, elapsed]) =>
+    elapsed === undefined ? [] : [`${name}=${elapsed}`],
+  );
+  if (fields.length > 0) {
+    log(`${context}: ${message} ${fields.join(" ")}`);
+  }
+}
+
 function logGatewayPodIntervals(pod: Pod, context: ChannelProxyDeployment) {
   const created = podTimestamp(pod.metadata.creationTimestamp);
   const scheduled = podConditionTimestamp(pod, "PodScheduled");
@@ -229,25 +257,52 @@ function logGatewayPodIntervals(pod: Pod, context: ChannelProxyDeployment) {
 
   // Ready is the latest recorded transition in this sample. These intervals do
   // not measure the deployment's wall time or the old Pod's retirement.
-  const intervals = [
+  logPodTiming(context, "sampled gateway Pod intervals", [
     ["createdToScheduledMs", podInterval(created, scheduled)],
     ["scheduledToGatewayStartMs", podInterval(scheduled, started)],
     ["gatewayStartToLatestPodReadyMs", podInterval(started, ready)],
-  ] as const;
-  const fields = intervals.flatMap(([name, elapsed]) =>
-    elapsed === undefined ? [] : [`${name}=${elapsed}`],
+  ]);
+}
+
+function logHarnessPodOffsets(
+  pods: Pod[],
+  agentId: string,
+  revisionId: string,
+  revisionCreated: number | undefined,
+  context: ChannelProxyDeployment,
+) {
+  const harnesses = pods.filter(
+    ({ metadata: { labels } }) =>
+      labels?.["openclaw.dev/workload-role"] === "agent" &&
+      labels["openclaw.dev/agent"] === agentId &&
+      labels["openclaw.dev/revision"] === revisionId,
   );
-  if (fields.length > 0) {
-    log(`${context}: sampled gateway Pod intervals ${fields.join(" ")}`);
+  const harness = harnesses.length === 1 ? harnesses[0] : undefined;
+  if (harness === undefined) {
+    return;
   }
+  const created = podTimestamp(harness.metadata.creationTimestamp);
+  const ready = Array.isArray(harness.status?.conditions)
+    ? podConditionTimestamp(harness, "Ready")
+    : undefined;
+  logPodTiming(context, "sampled harness Pod offsets", [
+    ["revisionToHarnessPodCreationMs", podInterval(revisionCreated, created)],
+    [
+      "revisionToHarnessPodLatestReadyMs",
+      created !== undefined && ready !== undefined && ready >= created
+        ? podInterval(revisionCreated, ready)
+        : undefined,
+    ],
+  ]);
 }
 
 export async function readyGateway(
   stack: LocalSetup,
   agentId: string,
-  revisionId: string,
+  revision: string | SubmittedAgentRevision,
   context?: ChannelProxyDeployment,
 ): Promise<GatewayPod> {
+  const revisionId = typeof revision === "string" ? revision : revision.id;
   const pods = await agentPods(stack, agentId);
   // Same revision match as scripts/first-agent-model.ts: the gateway Pod
   // mounts its revision's configuration ConfigMap.
@@ -273,6 +328,23 @@ export async function readyGateway(
       logGatewayPodIntervals(gateway, context);
     } catch {
       // Optional timing data must never change gateway selection or its outcome.
+    }
+    if (typeof revision !== "string") {
+      try {
+        // PostgreSQL and the Kubernetes API server can disagree about wall time.
+        // Pod creation is recorded to whole seconds and may be for a replacement.
+        const revisionCreated = revisionTimestamp(revision.createdAt);
+        const elapsed = podInterval(
+          revisionCreated,
+          podTimestamp(gateway.metadata.creationTimestamp),
+        );
+        if (elapsed !== undefined) {
+          log(`${context}: revisionToPodCreationMs=${elapsed}`);
+        }
+        logHarnessPodOffsets(pods, agentId, revisionId, revisionCreated, context);
+      } catch {
+        // An unavailable sample must not change the readiness result.
+      }
     }
   }
   return { namespace, pod: name };
@@ -357,6 +429,52 @@ export async function chatTurn(stack: SmokeStack, agent: SmokeAgent, revisionId:
   assertChatReply(result, nonce, agent.label);
   const transport = await assertModelAnswered(nonce, agent.label);
   log(`${agent.label}: chat turn on ${revisionId} answered over ${transport}`);
+}
+
+const codexWorkspaceFile = "USER.md";
+
+function codexWorkspaceFilePath(namespaceId: string, agentId: string) {
+  return `/namespaces/${namespaceId}/agents/${agentId}/workspace/files/${codexWorkspaceFile}`;
+}
+
+export async function readCodexWorkspaceFile(
+  stack: Pick<SmokeStack, "api" | "namespaceId">,
+  agent: Pick<SmokeAgent, "id">,
+  content: string,
+): Promise<"confirmed" | "unconfirmed" | "mismatch" | "malformed"> {
+  let file: unknown;
+  try {
+    file = await stack.api("GET", codexWorkspaceFilePath(stack.namespaceId, agent.id));
+  } catch (error) {
+    return error instanceof MalformedSuccessfulApiReplyError ? "malformed" : "unconfirmed";
+  }
+  const matches =
+    file != null &&
+    wireField(file, "name") === codexWorkspaceFile &&
+    wireField(file, "content") === content;
+  return matches ? "confirmed" : "mismatch";
+}
+
+export async function checkCodexWorkspaceFile(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  content: string,
+  { write = false } = {},
+) {
+  // The API client can include the request path and server error in exceptions.
+  // Report only the operation, including when the outcome of a write is unknown.
+  if (write) {
+    try {
+      await stack.api("PUT", codexWorkspaceFilePath(stack.namespaceId, agent.id), { content });
+    } catch {
+      throw new Error("Codex workspace file write could not be confirmed");
+    }
+  }
+  const outcome = await readCodexWorkspaceFile(stack, agent, content);
+  if (outcome === "unconfirmed" || outcome === "malformed") {
+    throw new Error("Codex workspace file read failed");
+  }
+  assert.ok(outcome === "confirmed", "Codex workspace file did not match the expected edit");
 }
 
 export async function readLogs(stack: SmokeStack, agent: SmokeAgent, source: "gateway" | "agent") {
@@ -488,15 +606,25 @@ export async function deployAgent(
   agent: SmokeAgent,
   timing?: ChannelProxyDeploymentTiming,
 ): Promise<string> {
+  return (await deployAgentRevision(stack, agent, timing)).id;
+}
+
+export async function deployAgentRevision(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  timing?: ChannelProxyDeploymentTiming,
+): Promise<SubmittedAgentRevision> {
   const measure = channelProxyDeploymentStep(timing);
-  const revisionId = await measure("submit", async () => {
+  const revision = await measure("submit", async () => {
     const revision = await cliJson(stack, ["agent", "deploy", agent.id]);
     const id = wireField(revision, "id") as string | null | undefined;
     assert.match(id ?? "", /^rev_/, `${agent.label}: deploy returned no revision`);
-    return id!;
+    return { id: id!, createdAt: wireField(revision, "createdAt") };
   });
   const options = timing && { context: timing.context };
-  await measure("wait", () => waitForDeployment(stack, agent.id, revisionId, agent.label, options));
+  await measure("wait", () =>
+    waitForDeployment(stack, agent.id, revision.id, agent.label, options),
+  );
   await measure("verify", async () => {
     const current = await stack.api("GET", `/namespaces/${stack.namespaceId}/agents/${agent.id}`);
     assert.equal(
@@ -505,7 +633,7 @@ export async function deployAgent(
       `${agent.label}: not running after deploy`,
     );
   });
-  return revisionId;
+  return revision;
 }
 
 export async function runFirstAgent(stack: SmokeStack, modelCredential: string) {

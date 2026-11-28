@@ -26,6 +26,7 @@ import { readyGateway, waitForDeployment } from "../../scripts/ci/first-agent-sm
 import {
   channelProxyDeploymentStep,
   waitForChannelProxyReadiness,
+  type ChannelProxyDeployment,
 } from "../../scripts/ci/first-agent-smoke/process.ts";
 import { withEnvironment } from "../helpers/environment.ts";
 import { commandPath } from "../helpers/fake-commands.ts";
@@ -35,6 +36,7 @@ import {
   registerInstalledGitTransportCase,
 } from "./first-agent-smoke-git-cases.ts";
 import { registerImageCases } from "./first-agent-smoke-image-cases.ts";
+import { registerWorkspaceReadCases } from "./first-agent-smoke-workspace-cases.ts";
 
 const revision = "rev_00000000-0000-4000-8000-000000000001";
 const chatNonce = "OCE_SMOKE_00000000-0000-4000-8000-000000000001";
@@ -572,6 +574,28 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
     ...pod,
     metadata: { ...pod.metadata, labels: { ...labels, "openclaw.dev/agent": "another-agent" } },
   };
+  const initialRevision = "rev_00000000-0000-4000-8000-000000000002";
+  const harness = (
+    revisionId: string,
+    creationTimestamp: string,
+    lastTransitionTime: string,
+    owner = agentId,
+  ) => ({
+    metadata: {
+      name: `unlogged-harness-${revisionId}`,
+      namespace: pod.metadata.namespace,
+      labels: {
+        "openclaw.dev/agent": owner,
+        "openclaw.dev/workload-role": "agent",
+        "openclaw.dev/revision": revisionId,
+      },
+      creationTimestamp,
+    },
+    status: { phase: "Running", conditions: [{ ...ready, lastTransitionTime }] },
+  });
+  const initialHarness = harness(initialRevision, "2026-03-02T06:58:57Z", "2026-03-02T06:58:59Z");
+  const movedHarness = harness(revision, "2026-03-02T07:00:02Z", "2026-03-02T07:00:12Z");
+  const movedHarnessCreated = "revisionToHarnessPodCreationMs=3875";
   const withContainers = (...containerStatuses: unknown[]) => ({
     ...pod,
     status: { ...pod.status, containerStatuses },
@@ -579,22 +603,115 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
   const scheduledMs = "createdToScheduledMs=7000";
   const startMs = "scheduledToGatewayStartMs=12000";
   const readyMs = "gatewayStartToLatestPodReadyMs=22000";
-  const observations = [
+  const submitted = { id: revision, createdAt: "2026-03-02T06:59:58.125Z" };
+  const movedGatewayTiming = {
+    context,
+    fields: [scheduledMs, startMs, readyMs],
+    submitted,
+    creationMs: 1875,
+  };
+  const observations: {
+    label: string;
+    items: unknown[];
+    context: ChannelProxyDeployment | undefined;
+    fields: string[];
+    submitted?: { id: string; createdAt: unknown };
+    creationMs?: number;
+    harnessFields?: string[];
+    podName?: string;
+  }[] = [
     {
-      label: "exact revision",
-      items: [oldPod, pod],
-      context,
-      fields: [scheduledMs, startMs, readyMs],
+      label: "initial Harness is Ready before Gateway creation",
+      items: [pod, oldPod, initialHarness],
+      context: "channel-proxy-initial-deploy-a",
+      fields: [
+        "createdToScheduledMs=1000",
+        "scheduledToGatewayStartMs=2000",
+        "gatewayStartToLatestPodReadyMs=3000",
+      ],
+      submitted: {
+        id: initialRevision,
+        createdAt: "2026-03-02T06:58:55.210Z",
+      },
+      creationMs: 4790,
+      harnessFields: [
+        "revisionToHarnessPodCreationMs=1790",
+        "revisionToHarnessPodLatestReadyMs=3790",
+      ],
+      podName: "unlogged-old-pod",
     },
-    { label: "unrelated call", items: [pod], context: undefined, fields: [] },
-    { label: "mismatched Agent label", items: [otherAgent], context, fields: [] },
+    {
+      ...movedGatewayTiming,
+      label: "Gateway precedes replacement Harness creation alongside the Ready predecessor",
+      items: [oldPod, initialHarness, pod, movedHarness],
+      harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
+    },
+    {
+      ...movedGatewayTiming,
+      label: "Harness belongs to a different revision or Agent",
+      items: [
+        pod,
+        // A replaced predecessor can also have timestamps after revision creation.
+        harness(initialRevision, "2026-03-02T07:00:03Z", "2026-03-02T07:00:13Z"),
+        harness(revision, "2026-03-02T07:00:02Z", "2026-03-02T07:00:12Z", "another-agent"),
+      ],
+    },
+    {
+      ...movedGatewayTiming,
+      label: "two live Harness Pods match the same revision",
+      items: [
+        pod,
+        movedHarness,
+        {
+          metadata: { ...movedHarness.metadata, name: "unlogged-pending-harness" },
+          status: { phase: "Pending" },
+        },
+      ],
+    },
+    ...[
+      { label: "Harness Ready is False", conditions: [{ ...ready, status: "False" }] },
+      { label: "Harness Ready is ambiguous", conditions: [ready, ready] },
+      {
+        label: "Harness Ready precedes creation",
+        conditions: [{ ...ready, lastTransitionTime: "2026-03-02T07:00:01Z" }],
+      },
+      { label: "Harness conditions are malformed", conditions: ready },
+      {
+        label: "Harness Ready offset exceeds bound",
+        conditions: [{ ...ready, lastTransitionTime: "2026-03-02T08:00:00Z" }],
+      },
+    ].map(({ label, conditions }) => ({
+      ...movedGatewayTiming,
+      label,
+      items: [pod, { ...movedHarness, status: { ...movedHarness.status, conditions } }],
+      harnessFields: [movedHarnessCreated],
+    })),
+    {
+      label: "unrelated call",
+      items: [pod, movedHarness],
+      context: undefined,
+      fields: [],
+      submitted,
+    },
+    {
+      label: "mismatched Agent label",
+      items: [otherAgent],
+      context,
+      fields: [],
+      submitted,
+    },
     {
       label: "missing timing fields",
       items: [
-        { ...pod, status: { phase: "Running", conditions: [{ type: "Ready", status: "True" }] } },
+        {
+          ...pod,
+          metadata: { ...pod.metadata, creationTimestamp: undefined },
+          status: { phase: "Running", conditions: [{ type: "Ready", status: "True" }] },
+        },
       ],
       context,
       fields: [],
+      submitted,
     },
     {
       label: "restarted gateway",
@@ -602,7 +719,12 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
       context,
       fields: [scheduledMs],
     },
-    { label: "sidecar only", items: [withContainers(sidecar)], context, fields: [scheduledMs] },
+    {
+      label: "sidecar only with no revision timestamp",
+      items: [withContainers(sidecar), movedHarness],
+      context,
+      fields: [scheduledMs],
+    },
     {
       label: "ambiguous gateway status",
       items: [withContainers(gateway, gateway)],
@@ -635,13 +757,27 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
       ],
       context,
       fields: [startMs],
+      submitted,
     },
     {
       label: "creation interval above its bound",
       items: [{ ...pod, metadata: { ...pod.metadata, creationTimestamp: "2026-03-02T05:00:00Z" } }],
       context,
       fields: [startMs, readyMs],
+      submitted,
     },
+    ...[
+      { label: "missing revision time", createdAt: undefined },
+      { label: "invalid revision calendar date", createdAt: "2026-02-30T06:59:58.125Z" },
+      { label: "revision newer than whole-second Pod time", createdAt: "2026-03-02T07:00:00.001Z" },
+      { label: "revision to creation exceeds bound", createdAt: "2026-03-02T05:59:59.999Z" },
+    ].map(({ label, createdAt }) => ({
+      label,
+      items: [pod],
+      context,
+      fields: [scheduledMs, startMs, readyMs],
+      submitted: { id: revision, createdAt },
+    })),
   ];
 
   await withEnvironment(
@@ -656,22 +792,37 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
       try {
         for (const observation of observations) {
           await writeFile(podList, JSON.stringify({ items: observation.items }));
-          const result = await readyGateway(stack, agentId, revision, observation.context);
-          assert.deepEqual(result, { namespace: "unlogged-namespace", pod: "unlogged-pod" });
-          assert.deepEqual(
-            lines.splice(0),
-            observation.fields.length === 0
-              ? []
-              : [
-                  `[first-agent-smoke] ${context}: sampled gateway Pod intervals ${observation.fields.join(" ")}\n`,
-                ],
-            observation.label,
+          const result = await readyGateway(
+            stack,
+            agentId,
+            observation.submitted ?? revision,
+            observation.context,
           );
+          assert.deepEqual(result, {
+            namespace: "unlogged-namespace",
+            pod: observation.podName ?? "unlogged-pod",
+          });
+          const prefix = `[first-agent-smoke] ${observation.context}:`;
+          const expected: string[] = [];
+          if (observation.fields.length > 0) {
+            expected.push(
+              `${prefix} sampled gateway Pod intervals ${observation.fields.join(" ")}\n`,
+            );
+          }
+          if (observation.creationMs !== undefined) {
+            expected.push(`${prefix} revisionToPodCreationMs=${observation.creationMs}\n`);
+          }
+          if (observation.harnessFields !== undefined) {
+            expected.push(
+              `${prefix} sampled harness Pod offsets ${observation.harnessFields.join(" ")}\n`,
+            );
+          }
+          assert.deepEqual(lines.splice(0), expected, observation.label);
         }
         // Timing must neither convert a selection failure to success nor log either candidate.
         await writeFile(podList, JSON.stringify({ items: [pod, pod] }));
         await assert.rejects(
-          readyGateway(stack, agentId, revision, context),
+          readyGateway(stack, agentId, submitted, context),
           /found 2 of 2 Agent Pods/u,
         );
         assert.deepEqual(lines, []);
@@ -1247,3 +1398,4 @@ test("cluster events print oldest to newest by observed instant, whatever field 
 
 registerImageCases();
 registerGitExpiryCase();
+registerWorkspaceReadCases();
