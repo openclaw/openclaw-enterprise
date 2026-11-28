@@ -563,6 +563,17 @@ test("docs reject unsafe and duplicate page routes before touching output", asyn
     await writeFile(join(docs, directory, "README.md"), "# Nested page\n");
     pages.push(directory + "/README");
   }
+  const slug = "100% & #%2F";
+  const encoded = "100%25%20%26%20%23%252F";
+  const route = "/" + encoded + "/";
+  pages.push(slug);
+  await writeFile(join(docs, slug + ".md"), "# Literal filename\n\n[Again](#literal-filename)\n");
+  await writeFile(
+    join(docs, "README.md"),
+    `# Home\n\n[Relative](${encoded}.md#literal-filename) [Absolute](${route}#literal-filename)\n`,
+  );
+  routeConfig.redirects.push({ from: "/former/", to: route + "#literal-filename" });
+
   // Unpublished indexes do not own routes or displace the flat page.
   await writeDocsConfig(fixture, routeConfig);
   const result = buildDocs(fixture);
@@ -584,6 +595,20 @@ test("docs reject unsafe and duplicate page routes before touching output", asyn
   );
   for (const directory of validDirectories) {
     assert.match(await readFile(join(output, directory, "index.html"), "utf8"), /id="nested-page"/);
+  }
+  assert.equal(manifest.find((page) => page.source === slug + ".md")?.route, route);
+  const former = await readFile(join(output, "former", "index.html"), "utf8");
+  assert.ok(former.includes(`rel="canonical" href="${route}#literal-filename"`));
+  const literal = await readFile(join(output, slug, "index.html"), "utf8");
+  assert.ok(literal.includes(`href="${route}#literal-filename">Again</a>`));
+  assert.equal(
+    literal.match(/href="([^"]+)">View Markdown source<\/a>/)?.[1],
+    `https://github.com/openclaw/openclaw-enterprise/blob/main/docs/${encoded}.md`,
+  );
+  const homeHtml = await readFile(home, "utf8");
+  assert.ok(homeHtml.includes(`href="${route}">Literal filename</a>`));
+  for (const label of ["Relative", "Absolute"]) {
+    assert.ok(homeHtml.includes(`href="${route}#literal-filename">${label}</a>`));
   }
   assert.ok(!existsSync(join(output, "pagefind")));
   const examples = manifest.filter((page) => page.route === "/example/");

@@ -136,6 +136,7 @@ const config: DocsConfig = JSON.parse(fs.readFileSync(path.join(docs, "docs.json
 const md = createMarkdownRenderer();
 const githubAnchors = createGithubAnchorReader(md);
 const pages = new Map<string, Page>();
+// Index by raw output route for filesystem collision checks and decoded link lookup.
 const pagesByRoute = new Map<string, Page>();
 const unpublished = new Set<string>();
 const escape = (value: unknown) => md.utils.escapeHtml(String(value));
@@ -285,7 +286,7 @@ for (const file of walk(docs)) {
     file,
     text,
     title,
-    route,
+    route: encodeUrlPath(route),
     searchable: frontmatter?.searchable !== false,
     humanVerified,
     lastVerified,
@@ -308,10 +309,13 @@ function checkRedirectTarget(target: unknown) {
     throw new Error("Invalid redirect target: " + target);
   }
   const url = new URL(target, "https://local.invalid");
-  const page = pagesByRoute.get(url.pathname);
+  const decodedPath = decodeURIComponent(url.pathname);
+  const page = pagesByRoute.get(decodedPath);
   if (
     url.origin !== "https://local.invalid" ||
     !page ||
+    // Require an exact route; an encoded separator must not stand in for a directory.
+    (url.pathname !== decodedPath && url.pathname !== page.route) ||
     url.search ||
     (url.hash && !resolveDocsFragment(url.hash, page.ids))
   ) {
@@ -432,7 +436,7 @@ function checkRouteOutput(route: string, owner: string) {
     }
   }
 }
-for (const { route, source } of pages.values()) {
+for (const [route, { source }] of pagesByRoute) {
   checkRouteOutput(route, source);
 }
 for (const from of redirectSources) {
@@ -533,12 +537,12 @@ function resolveLink(page: PageSource, href: string): string {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) {
     return href;
   }
-  const url = new URL(href, "https://local.invalid/" + page.source);
-  const pathname = decodeURIComponent(url.pathname);
+  const url = new URL(href, "https://local.invalid/" + encodeUrlPath(page.source));
   let target: string;
   if (href.startsWith("#") || href.startsWith("?") || href === "") {
     target = page.file;
   } else if (href.startsWith("/")) {
+    const pathname = decodeURIComponent(url.pathname);
     const linked = pagesByRoute.get(pathname.endsWith("/") ? pathname : pathname + "/");
     target = linked?.file ?? path.join(docs, pathname);
   } else {
@@ -803,7 +807,7 @@ for (const activeTab of tabs) {
     )
     .join("");
 }
-for (const page of pages.values()) {
+for (const [route, page] of pagesByRoute) {
   const { tab } = page.navigation!;
   const sidebar = tab.groups
     .map(
@@ -867,7 +871,7 @@ for (const page of pages.values()) {
     toc +
     "</aside></div>" +
     '<dialog id="search-dialog" aria-labelledby="search-title"><div class="search-head"><strong id="search-title">Search documentation</strong><button id="search-close" type="button" aria-label="Close search">✕</button></div><div id="search"></div></dialog><dialog id="diagram-dialog" aria-label="Expanded diagram"><button id="diagram-close" type="button">Close diagram</button><div id="diagram-canvas"></div></dialog></body></html>';
-  const destination = path.join(output, routeIndex(page.route));
+  const destination = path.join(output, routeIndex(route));
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.writeFileSync(destination, html);
 }
