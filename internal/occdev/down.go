@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -203,7 +204,7 @@ func (r *runner) cleanup(ctx context.Context, s *developmentState, clusterAttemp
 				if s.SignIn == developmentSignInKeycloak {
 					r.removeDevelopmentKeycloak(ctx, s)
 				}
-				if err := r.run(ctx, "k3d", "cluster", "delete", s.Cluster); err != nil {
+				if err := r.deleteDevelopmentCluster(ctx, s.Cluster); err != nil {
 					failures = append(failures, err)
 				}
 			}
@@ -219,7 +220,7 @@ func (r *runner) cleanup(ctx context.Context, s *developmentState, clusterAttemp
 		if err != nil {
 			failures = append(failures, err)
 		} else if exists {
-			if err := r.run(ctx, "k3d", "cluster", "delete", s.Cluster); err != nil {
+			if err := r.deleteDevelopmentCluster(ctx, s.Cluster); err != nil {
 				failures = append(failures, err)
 			}
 		}
@@ -228,6 +229,38 @@ func (r *runner) cleanup(ctx context.Context, s *developmentState, clusterAttemp
 		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
+}
+
+// k3d delete rewrites the default kubeconfig and removes its per-cluster
+// kubeconfig. Give both writes private targets, even before startup has
+// created the development kubeconfig.
+func (r *runner) deleteDevelopmentCluster(ctx context.Context, cluster string) (result error) {
+	parent, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return fmt.Errorf("resolve temporary directory for k3d cluster deletion: %w", err)
+	}
+	if strings.ContainsRune(parent, os.PathListSeparator) {
+		return fmt.Errorf("temporary directory for k3d cluster deletion contains the kubeconfig path list separator %q", os.PathListSeparator)
+	}
+	dir, err := os.MkdirTemp(parent, "occ-dev-k3d-delete-")
+	if err != nil {
+		return fmt.Errorf("create private directory for k3d cluster deletion: %w", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			result = errors.Join(result, fmt.Errorf("remove private k3d deletion directory: %w", err))
+		}
+	}()
+	config := filepath.Join(dir, "kubeconfig")
+	if err := exclusiveWrite(config, []byte("apiVersion: v1\nkind: Config\n"), 0600); err != nil {
+		return fmt.Errorf("prepare private kubeconfig for k3d cluster deletion: %w", err)
+	}
+
+	deleteRunner := *r
+	deleteRunner.env = maps.Clone(r.env)
+	deleteRunner.env["KUBECONFIG"] = config
+	deleteRunner.env["XDG_CONFIG_HOME"] = dir
+	return deleteRunner.run(ctx, "k3d", "cluster", "delete", cluster)
 }
 
 func podmanComposeArgs(args []string, files, separator string) ([]string, error) {
