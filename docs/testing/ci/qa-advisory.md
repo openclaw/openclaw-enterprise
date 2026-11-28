@@ -29,9 +29,10 @@ Compose/Kubernetes installations. Results gate neither merge nor publication.
 | Push to `main`, when `QA_ADVISORY_ON_PUSH=true`    | QA matrix, native Agent browser and all OpenShell jobs; no local installation job |
 
 Maintainers label reviewed same-repository PRs. Dependabot authors and triggers
-are ineligible. Narrow labels combine. `full-qa` runs `console-secrets` on Codex,
-`agent-audit` on Compose and `http-chat` in both presets and placements. Compose
-checks native redeployment and required Kubernetes workers.
+are ineligible. Narrow labels combine. `full-qa` selects `console-secrets` on Codex,
+`agent-audit` on Compose, `gateway-startup-credentials` on Kubernetes with Codex, and
+`http-chat` in both presets and placements. Compose checks native redeployment
+and required Kubernetes workers.
 
 New commits replace opted-in merge-commit runs. Unrelated labels change nothing.
 Remove QA labels before pushing unreviewed code. Active runs and eligible main
@@ -64,6 +65,7 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 | `oidc-agent-chat`                      | Yes, separate job    | OpenClaw        | First-login Default user enrollment, returning Keycloak sign-in, signed admission claims, owner creation and deployment, browser reply, administrative and sibling-Agent denial. |
 | `console-secrets`                      | Yes (Codex)          | OpenClaw, Codex | Create and manage Console Secrets referenced by Agent drafts; Namespace deletion refusal identifies the deployed Agent and links its cleanup controls.                           |
 | `agent-audit`                          | Yes (Compose)        | Codex           | Exact Agent grant; links to the deployed Agent's queue, claim and result records; record for a successful Agent read.                                                            |
+| `gateway-startup-credentials`          | Yes (Kubernetes)     | Codex           | Reject deployers without `operate` on the Source. Grant the Agent use of that Source. Deliver its value to the native Gateway in a revision Secret. Stop removes the Secret.     |
 | `git-write`                            | No                   | Codex           | Clone, edit, commit, push to the run's granted branch, dispose credentials.                                                                                                      |
 | `git-push-denied`                      | No                   | Codex           | Reject pushes to every other branch; dispose credentials.                                                                                                                        |
 | `slack`                                | No                   | Codex           | Threaded reply and new root message.                                                                                                                                             |
@@ -185,10 +187,11 @@ For suites outside the **QA matrix**, use
 `OCC_TEST_QA_INSTALLATION` accepts `all` (default), `compose`, `kubernetes`;
 `OCC_TEST_QA_PRESET` accepts `all` (default), `OpenClaw`, `Codex`.
 `OCC_TEST_QA_SCENARIOS` accepts `all` (default) or comma-separated selectors.
-`all` selects `http-chat`, `model-ui`, `console-secrets`, `agent-audit`,
-`git-write`, `git-push-denied` and `slack`. Each cell runs only the scenarios its
-Preset and installation support. Other scenarios, including `namespace-lifecycle`, require
-explicit selection.
+`all` selects `http-chat`, `model-ui`, `console-secrets`,
+`agent-audit`, `git-write`, `git-push-denied`, `slack` and
+`gateway-startup-credentials` (Codex on Kubernetes). Each cell runs only the scenarios
+its Preset and installation support. Other scenarios, including `namespace-lifecycle`,
+require explicit selection.
 Invalid selections fail before provisioning; missing inputs fail selected checks.
 Without `OCC_TEST_QA_MATRIX=1`, the suite skips.
 
