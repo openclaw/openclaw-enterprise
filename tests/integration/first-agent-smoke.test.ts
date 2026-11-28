@@ -628,6 +628,7 @@ esac
     agentId,
     "true",
     "2026-03-02T06:59:59Z",
+    "",
   ].join("\t");
   const invalidSnapshots: [label: string, stdout: string, stderr?: string][] = [
     ["malformed snapshot timestamp", snapshotOutput.replace("2026-03-02", "2026-02-30")],
@@ -639,6 +640,8 @@ esac
       snapshotOutput.replace(agentId, "unlogged-other-agent"),
     ],
     ["snapshot belongs to another revision", snapshotOutput.replace(configMap, initialConfigMap)],
+    ["snapshot is being deleted", snapshotOutput + "2026-03-02T07:00:00Z"],
+    ["oversized projection with a valid prefix", snapshotOutput + "x".repeat(1_024)],
     ["failed lookup with a valid-looking projection", snapshotOutput, "unlogged kubectl failure"],
   ];
   const movedGatewayTiming = {
@@ -911,31 +914,27 @@ esac
   );
   const command = `--kubeconfig ${stack.kubeconfig} --context fixture get`;
   const listPods = `${command} pods --all-namespaces -l openclaw.dev/agent=${agentId} -o json`;
+  // Compare the complete command so any extra output argument or field fails.
+  const projection = [
+    "{.metadata.name}",
+    "{.metadata.namespace}",
+    "{.metadata.labels.openclaw\\.dev/agent}",
+    "{.immutable}",
+    "{.metadata.creationTimestamp}",
+    "{.metadata.deletionTimestamp}",
+  ].join('{"\\t"}');
   const expectedCalls = observations.flatMap(({ snapshot }) =>
     snapshot === undefined
       ? [listPods]
-      : [listPods, `${command} configmap ${snapshot.name} -n ${pod.metadata.namespace}`],
+      : [
+          listPods,
+          `${command} configmap ${snapshot.name} -n ${pod.metadata.namespace} -o jsonpath=${projection}`,
+        ],
   );
-  const actualCalls = (await readFile(calls, "utf8"))
-    .trimEnd()
-    .split("\n")
-    .map((call) => {
-      if (!call.startsWith(`${command} configmap `)) {
-        return call;
-      }
-      // Limit the projected fields to the join keys and time. A different output
-      // mode or an added data/metadata projection must fail this test.
-      const [lookup, projection] = call.split(" -o jsonpath=");
-      assert.deepEqual(projection?.split('{"\\t"}'), [
-        "{.metadata.name}",
-        "{.metadata.namespace}",
-        "{.metadata.labels.openclaw\\.dev/agent}",
-        "{.immutable}",
-        "{.metadata.creationTimestamp}",
-      ]);
-      return lookup;
-    });
-  assert.deepEqual(actualCalls, [...expectedCalls, listPods]);
+  assert.deepEqual((await readFile(calls, "utf8")).trimEnd().split("\n"), [
+    ...expectedCalls,
+    listPods,
+  ]);
 });
 
 test("the Actions smoke command reports no retirement waits when image setup is missing", async (t) => {

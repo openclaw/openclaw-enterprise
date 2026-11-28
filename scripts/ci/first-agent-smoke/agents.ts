@@ -304,25 +304,67 @@ async function gatewayConfigMapCreatedAt(
   configMap: string,
   agentId: string,
 ): Promise<number | undefined> {
-  const { stdout } = await kubectl(
-    stack,
-    [
-      "get",
-      "configmap",
-      configMap,
-      "-n",
-      namespace,
-      "-o",
-      'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.immutable}{"\\t"}{.metadata.creationTimestamp}',
-    ],
-    { timeout: 2_000 },
-  );
-  const [name, observedNamespace, owner, immutable, createdAt, extra] = stdout.split("\t");
+  const stdout = await new Promise<string | undefined>((resolve) => {
+    const child = spawn(
+      "kubectl",
+      [
+        "--kubeconfig",
+        stack.kubeconfig,
+        "--context",
+        stack.context,
+        "get",
+        "configmap",
+        configMap,
+        "-n",
+        namespace,
+        "-o",
+        'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.immutable}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
+      ],
+      { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    // Bound the projected identifiers and timestamps. Discard stderr at spawn.
+    const output = Buffer.alloc(256);
+    let length = 0;
+    let stopped = false;
+    const stop = () => {
+      if (!stopped) {
+        stopped = true;
+        child.kill("SIGKILL");
+        child.stdout.destroy();
+      }
+    };
+    const timer = setTimeout(stop, 2_000);
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (stopped) {
+        return;
+      }
+      if (length + chunk.length > output.length) {
+        stop();
+        return;
+      }
+      chunk.copy(output, length);
+      length += chunk.length;
+    });
+    child.stdout.once("error", stop);
+    child.once("error", () => {
+      stopped = true;
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve(code === 0 && !stopped ? output.toString("utf8", 0, length) : undefined);
+    });
+  });
+  if (stdout === undefined) {
+    return undefined;
+  }
+  const [name, observedNamespace, owner, immutable, createdAt, deletionTimestamp, extra] =
+    stdout.split("\t");
   if (
     name === configMap &&
     observedNamespace === namespace &&
     owner === agentId &&
     immutable === "true" &&
+    deletionTimestamp === "" &&
     extra === undefined
   ) {
     return kubernetesTimestamp(createdAt);
