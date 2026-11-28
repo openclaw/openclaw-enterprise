@@ -35,6 +35,7 @@ import {
   chatTurn,
   checkCodexWorkspaceFile,
   createCodexAgent,
+  deployAgentRevision,
   deployAgent,
   readLogs,
   runFirstAgent,
@@ -162,10 +163,10 @@ async function smoke() {
       Promise.all([stopAgent(stack, embedded.agent), stopAgent(stack, codex.agent)]),
     );
     const [embeddedRevision, codexRevision] = await smokeStep("start-agents", () =>
-      Promise.all([deployAgent(stack, embedded.agent), deployAgent(stack, codex.agent)]),
+      Promise.all([deployAgent(stack, embedded.agent), deployAgentRevision(stack, codex.agent)]),
     );
     assert.notEqual(embeddedRevision, embedded.revisionId, "start must admit a new revision");
-    assert.ok(codexRevision !== retiredRevision, "Codex start must admit a new revision");
+    assert.ok(codexRevision.id !== retiredRevision, "Codex start must admit a new revision");
     // Read the previous edit before writing again so a fresh workspace cannot pass.
     await step("read saved Codex workspace after start", () =>
       checkCodexWorkspaceFile(stack, codex.agent, workspaceBeforeStop),
@@ -177,7 +178,7 @@ async function smoke() {
     await smokeStep("chat-after-start", () =>
       Promise.all([
         chatTurn(stack, embedded.agent, embeddedRevision),
-        chatTurn(stack, codex.agent, codexRevision),
+        chatTurn(stack, codex.agent, codexRevision, "codex-after-stop"),
       ]),
     );
     assert.ok(modelDirectory, "First Agent smoke has no controlled provider directory");
