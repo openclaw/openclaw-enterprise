@@ -1974,7 +1974,8 @@ async function loadPage({
   const targetRetainedViewKey = targetAddress && navigation.retainedViewKey(targetAddress);
   // Capture the current history return before resetting the previous load and its listeners.
   const continuingDraftFocus =
-    resumingView && peekRetainedView(targetRetainedViewKey)?.retained.pendingDraftFocus?.() === true;
+    resumingView &&
+    peekRetainedView(targetRetainedViewKey)?.retained.pendingDraftFocus?.() === true;
   // Save/reload actions discard the editor even when they reorder URL parameters.
   // History traversal keeps the existing exact-address rule for duplicate entries.
   if (
