@@ -17,6 +17,7 @@ import { createFastifyApp, type ControllerApp } from "../../apps/controller/src/
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
+import { listen } from "../helpers/listen.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import {
@@ -26,7 +27,6 @@ import {
   type TenantRequestOptions,
 } from "../helpers/tenant-reader-app.ts";
 import { bindRole } from "../helpers/iam-grants.ts";
-import { listen } from "../helpers/listen.ts";
 import {
   workspaceVersionStarting,
   workspaceWithoutRunningVersion,
