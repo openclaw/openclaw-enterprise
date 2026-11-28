@@ -72,6 +72,7 @@ import {
 } from "../integration/sandbox-driver-installation-fixture.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import {
+  accessibleDescription,
   apiRequests,
   consoleViewports,
   detailUrl,
@@ -1788,7 +1789,10 @@ test("Agent creation edits Preset plugin policies through the modal and persists
   await json.fill("{");
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   assert.equal(await json.inputValue(), "{");
-  assert.notEqual(await json.evaluate((node: HTMLTextAreaElement) => node.validationMessage), "");
+  const message = "Invalid JSON at line 1, column 2. Enter a valid JSON object.";
+  assert.equal(await page.getByText(message, { exact: true }).isVisible(), true);
+  assert.equal(await accessibleDescription(json), message);
+  assert.equal(await json.getAttribute("aria-invalid"), "true");
   assert.deepEqual(nonAuthWriteRequests(requests), []);
   await json.fill(JSON.stringify(plugins));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
