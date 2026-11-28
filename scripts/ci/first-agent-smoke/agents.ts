@@ -198,8 +198,8 @@ function revisionTimestamp(value: unknown): number | undefined {
   return Number.isFinite(parsed) && new Date(parsed).toISOString() === value ? parsed : undefined;
 }
 
-function podTimestamp(value: unknown): number | undefined {
-  // Kubernetes core/v1 Pod times use UTC with whole-second resolution.
+function kubernetesTimestamp(value: unknown): number | undefined {
+  // Kubernetes core/v1 resource timestamps use UTC with whole-second resolution.
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(value)) {
     return undefined;
   }
@@ -214,7 +214,9 @@ function podTimestamp(value: unknown): number | undefined {
 function podConditionTimestamp(pod: Pod, type: "PodScheduled" | "Ready") {
   const matches = pod.status?.conditions?.filter((condition) => condition?.type === type);
   const condition = matches?.length === 1 ? matches[0] : undefined;
-  return condition?.status === "True" ? podTimestamp(condition.lastTransitionTime) : undefined;
+  return condition?.status === "True"
+    ? kubernetesTimestamp(condition.lastTransitionTime)
+    : undefined;
 }
 
 function podInterval(start: number | undefined, end: number | undefined): number | undefined {
@@ -239,7 +241,7 @@ function logPodTiming(
 }
 
 function logGatewayPodIntervals(pod: Pod, context: ChannelProxyDeployment) {
-  const created = podTimestamp(pod.metadata.creationTimestamp);
+  const created = kubernetesTimestamp(pod.metadata.creationTimestamp);
   const scheduled = podConditionTimestamp(pod, "PodScheduled");
   const containerStatuses = pod.status?.containerStatuses;
   const gateways = Array.isArray(containerStatuses)
@@ -251,7 +253,7 @@ function logGatewayPodIntervals(pod: Pod, context: ChannelProxyDeployment) {
     gateway.lastState?.terminated == null &&
     gateway.state?.waiting == null &&
     gateway.state?.terminated == null
-      ? podTimestamp(gateway.state?.running?.startedAt)
+      ? kubernetesTimestamp(gateway.state?.running?.startedAt)
       : undefined;
   const ready = gateway?.ready === true ? podConditionTimestamp(pod, "Ready") : undefined;
 
@@ -281,7 +283,7 @@ function logHarnessPodOffsets(
   if (harness === undefined) {
     return;
   }
-  const created = podTimestamp(harness.metadata.creationTimestamp);
+  const created = kubernetesTimestamp(harness.metadata.creationTimestamp);
   const ready = Array.isArray(harness.status?.conditions)
     ? podConditionTimestamp(harness, "Ready")
     : undefined;
@@ -294,6 +296,80 @@ function logHarnessPodOffsets(
         : undefined,
     ],
   ]);
+}
+
+async function gatewayConfigMapCreatedAt(
+  stack: LocalSetup,
+  namespace: string,
+  configMap: string,
+  agentId: string,
+): Promise<number | undefined> {
+  const stdout = await new Promise<string | undefined>((resolve) => {
+    const child = spawn(
+      "kubectl",
+      [
+        "--kubeconfig",
+        stack.kubeconfig,
+        "--context",
+        stack.context,
+        "get",
+        "configmap",
+        configMap,
+        "-n",
+        namespace,
+        "-o",
+        'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.immutable}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
+      ],
+      { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    // Bound the projected identifiers and timestamps. Discard stderr at spawn.
+    const output = Buffer.alloc(256);
+    let length = 0;
+    let stopped = false;
+    const stop = () => {
+      if (!stopped) {
+        stopped = true;
+        child.kill("SIGKILL");
+        child.stdout.destroy();
+      }
+    };
+    const timer = setTimeout(stop, 2_000);
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (stopped) {
+        return;
+      }
+      if (length + chunk.length > output.length) {
+        stop();
+        return;
+      }
+      chunk.copy(output, length);
+      length += chunk.length;
+    });
+    child.stdout.once("error", stop);
+    child.once("error", () => {
+      stopped = true;
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve(code === 0 && !stopped ? output.toString("utf8", 0, length) : undefined);
+    });
+  });
+  if (stdout === undefined) {
+    return undefined;
+  }
+  const [name, observedNamespace, owner, immutable, createdAt, deletionTimestamp, extra] =
+    stdout.split("\t");
+  if (
+    name === configMap &&
+    observedNamespace === namespace &&
+    owner === agentId &&
+    immutable === "true" &&
+    deletionTimestamp === "" &&
+    extra === undefined
+  ) {
+    return kubernetesTimestamp(createdAt);
+  }
+  return undefined;
 }
 
 export async function readyGateway(
@@ -334,14 +410,34 @@ export async function readyGateway(
         // PostgreSQL and the Kubernetes API server can disagree about wall time.
         // Pod creation is recorded to whole seconds and may be for a replacement.
         const revisionCreated = revisionTimestamp(revision.createdAt);
-        const elapsed = podInterval(
-          revisionCreated,
-          podTimestamp(gateway.metadata.creationTimestamp),
-        );
+        const podCreated = kubernetesTimestamp(gateway.metadata.creationTimestamp);
+        const elapsed = podInterval(revisionCreated, podCreated);
         if (elapsed !== undefined) {
           log(`${context}: revisionToPodCreationMs=${elapsed}`);
         }
         logHarnessPodOffsets(pods, agentId, revisionId, revisionCreated, context);
+        // The snapshot has an Agent label and a revision-derived name. The
+        // revision label on the selected Pod also binds its mount to this deployment.
+        if (
+          elapsed !== undefined &&
+          namespace &&
+          gateway.metadata.labels["openclaw.dev/revision"] === revisionId
+        ) {
+          const snapshotCreated = await gatewayConfigMapCreatedAt(
+            stack,
+            namespace,
+            configMap,
+            agentId,
+          );
+          const beforeSnapshot = podInterval(revisionCreated, snapshotCreated);
+          const afterSnapshot = podInterval(snapshotCreated, podCreated);
+          if (beforeSnapshot !== undefined && afterSnapshot !== undefined) {
+            logPodTiming(context, "sampled gateway configuration snapshot offsets", [
+              ["revisionToGatewayConfigMapCreationMs", beforeSnapshot],
+              ["gatewayConfigMapToPodCreationMs", afterSnapshot],
+            ]);
+          }
+        }
       } catch {
         // An unavailable sample must not change the readiness result.
       }
