@@ -1150,6 +1150,7 @@ export function createPluginFields({
     const focusedTool = active?.closest<HTMLElement>("[data-tool]")?.dataset.tool;
     const focusedHeading = active?.matches(".plugin-detail h3");
     const focusedBack = active?.matches(".plugin-back");
+    const focusedToolDisclosure = active?.matches(".plugin-tool-row > summary");
     const diagnostic = jsonObjectDiagnostic(input.value);
     const values = selections(diagnostic);
     const catalogLoading = !configuredOnly && catalog?.status === "loading";
@@ -1836,11 +1837,14 @@ export function createPluginFields({
       }
     } else if ((focusedHeading || focusedBack) && focusedPlugin === tabState().activeId) {
       detail.querySelector<HTMLElement>(focusedBack ? ".plugin-back" : "h3")?.focus();
-    } else if (focused) {
-      // Detail refreshes replace focused controls; keep the search caret in place.
-      const control = [...detail.querySelectorAll<HTMLElement>("[aria-label]")].find(
+    } else if (focused || focusedToolDisclosure) {
+      // Details can supply a tool's name after its disclosure already has focus.
+      const selector = focusedToolDisclosure
+        ? ".plugin-tool-row:not([hidden]) > summary"
+        : "[aria-label]";
+      const control = [...detail.querySelectorAll<HTMLElement>(selector)].find(
         (node) =>
-          node.getAttribute("aria-label") === focused &&
+          (focusedToolDisclosure || node.getAttribute("aria-label") === focused) &&
           node.closest<HTMLElement>(".plugin-card")?.dataset.plugin === focusedPlugin &&
           node.closest<HTMLElement>("[data-tool]")?.dataset.tool === focusedTool,
       );
