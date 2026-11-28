@@ -723,6 +723,51 @@ test("Back keeps focus when saved plugin tools finish loading", async (t) => {
   await ui.checkDraft();
 });
 
+test("Tool policy keeps keyboard focus when saved plugin tools finish loading", async (t) => {
+  const { fixture, namespace, agent, driver, page, catalogUrl } = await savedCodexPluginFixture(t);
+  const entry = {
+    id: "codex-plugin:alpha@openai-curated-remote",
+    remoteId: "remote-alpha",
+    name: "Alpha",
+    tools: null,
+  };
+  const tool = { id: "app_hosted/search", name: "Search Alpha", ownerId: "app_hosted" };
+  const other = { id: "app_hosted/list", name: "List Alpha", ownerId: "app_hosted" };
+  driver.discoverCatalog = async () => ({ plugins: [entry], nextCursor: null });
+  // The saved tool acquires a name and is no longer the first row.
+  driver.getCatalogPlugin = async () => ({ ...entry, tools: [other, tool] });
+  await fixture.updateAgent(namespace.id, agent.id, {
+    configurationId: agent.configurationId,
+    plugins: { [entry.id]: { enabled: true, tools: { [tool.id]: { enabled: true } } } },
+  });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  const detailsUrl = `${catalogUrl}/details`;
+  const held = await holdRequests(t, page, detailsUrl, {
+    method: "POST",
+    once: true,
+    afterServer: true,
+  });
+  await dialog.getByRole("button", { name: entry.name, exact: true }).click();
+  const response = await within(held.requested, "the saved plugin details response");
+  assert.equal(response?.status(), 200);
+
+  const row = dialog.locator(`details[data-tool="${tool.id}"]`);
+  const summary = row.locator(":scope > summary");
+  await summary.getByText(tool.id, { exact: true }).waitFor();
+  await dialog.getByRole("searchbox", { name: "Filter tools" }).press("Tab");
+  const focused = (node: Element) => node === node.ownerDocument.activeElement;
+  assert.equal(await summary.evaluate(focused), true, "Tab reaches the saved tool");
+  assert.equal(await row.getAttribute("open"), null);
+
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  await summary.getByText(tool.name, { exact: true }).waitFor();
+  assert.equal(await summary.evaluate(focused), true, "Tool policy keeps focus");
+  await page.keyboard.press("Enter");
+  assert.equal(await row.getAttribute("open"), "", "Enter opens the same tool's policy");
+});
+
 test("Saved plugin details conflict offers manual retry and keeps the draft", async (t) => {
   const ui = await savedPluginConflictFixture(t);
   await ui.loadDetails("Beta");
