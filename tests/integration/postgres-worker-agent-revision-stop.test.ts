@@ -2430,32 +2430,52 @@ test(
   },
 );
 
-test(
-  "Namespace provisioning logs a permanent outcome when retryable observations exhaust attempts",
-  requiresPostgres,
-  async (context) => {
+for (const target of ["ready", "deleted"] as const) {
+  const deleting = target === "deleted";
+  const title = deleting
+    ? "Namespace deletion logs a permanent outcome when retryable observations exhaust attempts"
+    : "Namespace provisioning logs a permanent outcome when retryable observations exhaust attempts";
+  test(title, requiresPostgres, async (context) => {
     const fixture = await setup(context, { maxAttempts: 2 });
     const namespace = await fixture.controller.createNamespace(fixture.actor.id, {
       name: `exhausted-${randomUUID()}`,
     });
     assert.equal(namespace.status, "provisioning");
-    const work = { id: namespace.id, idempotencyKey: `namespace:${namespace.id}:reconcile:ready` };
-    const reason = "Compute could not yet provision the Namespace.";
+    const workKey = `namespace:${namespace.id}:reconcile`;
+    const work = { id: namespace.id, idempotencyKey: `${workKey}:${target}` };
+    const reason = deleting
+      ? "Compute could not yet delete the Namespace."
+      : "Compute could not yet provision the Namespace.";
+    const refusal = { failure: "retryable", reason } as const;
     const { events, output, log } = captureWorkerLogs();
     let observations = 0;
     await fixture.start(
       {
         ...fixture.compute,
         async ensureNamespace(target, ...options) {
-          if (target.id !== namespace.id) {
+          if (deleting || target.id !== namespace.id) {
             return fixture.compute.ensureNamespace(target, ...options);
           }
           observations += 1;
-          return { namespaceId: target.id, namespaceReady: false, failure: "retryable", reason };
+          return { namespaceId: target.id, namespaceReady: false, ...refusal };
+        },
+        async deleteNamespace(target, ...options) {
+          if (!deleting || target.id !== namespace.id) {
+            return fixture.compute.deleteNamespace(target, ...options);
+          }
+          observations += 1;
+          // Include a reason to exercise its omission from deletion completions.
+          return { namespaceId: target.id, namespaceDeleted: false, ...refusal };
         },
       },
       { emit: log },
     );
+    if (deleting) {
+      // Exercise teardown of a Namespace that Compute successfully provisioned.
+      await fixture.work({ id: namespace.id, idempotencyKey: `${workKey}:ready` }, "succeeded");
+      const requested = await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
+      assert.equal(requested.status, "deleting");
+    }
 
     const terminal = await fixture.work(work, "failed_permanent");
     assert.equal(terminal.attempt_count, 2);
@@ -2471,33 +2491,48 @@ test(
             isRecord(line) &&
             line.event === "worker.completed" &&
             line.workId === work.idempotencyKey &&
-            line.namespaceId === namespace.id &&
-            line.operation === "namespace.ensure",
+            line.namespaceId === namespace.id,
         )
-        .map((line) => [line.attempt, line.result, line.outcome, line.code, line.reason]);
+        .map((line) => [
+          line.operation,
+          line.attempt,
+          line.result,
+          line.outcome,
+          line.code,
+          Object.hasOwn(line, "reason"),
+          line.reason,
+        ]);
+    const operation = deleting ? "namespace.delete" : "namespace.ensure";
+    const loggedReason = deleting ? undefined : reason;
     const expected = [
-      [1, "retry", "retry", "NAMESPACE_INCOMPLETE", reason],
-      [2, "retry", "permanent", "NAMESPACE_INCOMPLETE", reason],
+      [operation, 1, "retry", "retry", "NAMESPACE_INCOMPLETE", !deleting, loggedReason],
+      [operation, 2, "retry", "permanent", "NAMESPACE_INCOMPLETE", !deleting, loggedReason],
     ];
     assert.deepEqual(passes(events), expected, "raw Worker completions");
     assert.deepEqual(passes(output), expected, "serialized Worker completions");
     assert.deepEqual((await fixture.workResult(work)).rows, [
       { reason_code: "NAMESPACE_INCOMPLETE", result_data: null },
     ]);
-    const failed = required(
+    const persisted = required(
       await fixture.state.read((view) => view.namespaces.findNamespace(namespace.id)),
     );
-    assert.equal(failed.status, "failed");
-    assert.equal(JSON.stringify(failed).includes(reason), false);
-    const { rows } = await fixture.observerPool.query(
-      `SELECT details FROM occ.audit_events
-       WHERE namespace_id = $1 AND action = 'openclaw.namespaces.lifecycle.ensure'`,
+    assert.equal(persisted.status, deleting ? "deleting" : "failed");
+    const stored = await fixture.state.transact((unit) =>
+      unit.namespaces.lockNamespace(namespace.id, { includeDeleted: true }),
+    );
+    assert.equal(required(stored).deletedAt, undefined);
+    assert.equal(JSON.stringify(persisted).includes(reason), false);
+    const { rows } = await fixture.observerPool.query<{ action: string; details: unknown }>(
+      `SELECT action, details FROM occ.audit_events WHERE namespace_id = $1`,
       [namespace.id],
     );
-    assert.equal(rows.length, 2);
+    const action = deleting
+      ? "openclaw.namespaces.lifecycle.delete"
+      : "openclaw.namespaces.lifecycle.ensure";
+    assert.equal(rows.filter((row) => row.action === action).length, 2);
     assert.equal(JSON.stringify(rows).includes(reason), false);
-  },
-);
+  });
+}
 
 revisionTest(
   "Namespace teardown records the same waiting state again after a retry in between",
