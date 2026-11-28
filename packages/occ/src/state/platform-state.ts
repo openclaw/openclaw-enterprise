@@ -3919,6 +3919,25 @@ function repositories(
     },
   };
 
+  const scopedRevisions = (namespaceId: string, agentId: string, before?: number) => {
+    if (snapshot.namespaces.get(namespaceId)?.deletedAt !== undefined) {
+      return [];
+    }
+    return (snapshot.revisions.get(agentKey(namespaceId, agentId)) ?? []).filter(
+      (row) =>
+        row.namespaceId === namespaceId &&
+        row.agentId === agentId &&
+        (before === undefined || row.revision < before),
+    );
+  };
+  const revisionIdentity = ({ id, namespaceId, agentId, revision, backendId }: AgentRevision) => ({
+    id,
+    namespaceId,
+    agentId,
+    revision,
+    backendId,
+  });
+
   const revisions: AgentRevisionRepository = {
     findFirstDeploymentReceipt: async (namespaceId, agentId, digest) => {
       if (snapshot.namespaces.get(namespaceId)?.deletedAt !== undefined) {
@@ -3954,67 +3973,27 @@ function repositories(
         : undefined;
     },
     listRevisions: async (namespaceId, agentId) =>
-      Object.freeze(
-        snapshot.namespaces.get(namespaceId)?.deletedAt === undefined
-          ? (snapshot.revisions.get(agentKey(namespaceId, agentId)) ?? [])
-              .filter(
-                (revision) => revision.namespaceId === namespaceId && revision.agentId === agentId,
-              )
-              .map((revision) => immutableCopy(revision))
-          : [],
-      ),
+      Object.freeze(scopedRevisions(namespaceId, agentId).map((row) => immutableCopy(row))),
     listRevisionMetadata: async (namespaceId, agentId) =>
       Object.freeze(
-        snapshot.namespaces.get(namespaceId)?.deletedAt === undefined
-          ? (snapshot.revisions.get(agentKey(namespaceId, agentId)) ?? [])
-              .filter(
-                (revision) => revision.namespaceId === namespaceId && revision.agentId === agentId,
-              )
-              .map(({ id, namespaceId, agentId, revision, backendId, createdAt }) =>
-                Object.freeze({ id, namespaceId, agentId, revision, backendId, createdAt }),
-              )
-          : [],
+        scopedRevisions(namespaceId, agentId).map((row) =>
+          Object.freeze({ ...revisionIdentity(row), createdAt: row.createdAt }),
+        ),
       ),
     pageRevisionSummaries: async (namespaceId, agentId, { before, limit }) => {
-      const older =
-        snapshot.namespaces.get(namespaceId)?.deletedAt === undefined
-          ? (snapshot.revisions.get(agentKey(namespaceId, agentId)) ?? [])
-              .filter(
-                (revision) =>
-                  revision.namespaceId === namespaceId &&
-                  revision.agentId === agentId &&
-                  (before === undefined || revision.revision < before),
-              )
-              .sort((left, right) => right.revision - left.revision)
-          : [];
-      const page = older
-        .slice(0, limit)
-        .map(
-          ({
-            id,
-            namespaceId,
-            agentId,
-            revision,
-            backendId,
-            configurationId,
-            configurationGeneration,
-            networkProxy,
-            harness,
-            createdAt,
-          }) =>
-            immutableCopy({
-              id,
-              namespaceId,
-              agentId,
-              revision,
-              backendId,
-              configurationId,
-              configurationGeneration,
-              ...(networkProxy === undefined ? {} : { networkProxy }),
-              harness,
-              createdAt,
-            }),
-        );
+      const older = scopedRevisions(namespaceId, agentId, before).sort(
+        (left, right) => right.revision - left.revision,
+      );
+      const page = older.slice(0, limit).map((row) =>
+        immutableCopy({
+          ...revisionIdentity(row),
+          configurationId: row.configurationId,
+          configurationGeneration: row.configurationGeneration,
+          ...(row.networkProxy === undefined ? {} : { networkProxy: row.networkProxy }),
+          harness: row.harness,
+          createdAt: row.createdAt,
+        }),
+      );
       return Object.freeze({
         revisions: Object.freeze(page),
         ...(older.length > limit ? { nextBefore: page.at(-1)!.revision } : {}),

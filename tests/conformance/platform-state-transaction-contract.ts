@@ -25,10 +25,13 @@ async function verifyRevisionOrder(
   const { namespaceId, agentId } = first;
   const second = { ...first, id: identifier("rev"), revision: 2 };
   const third = { ...first, id: identifier("rev"), revision: 3 };
-  await store.transact(async ({ revisions }) => {
-    await revisions.createRevision(first);
-    await revisions.createRevision(third);
-    await revisions.createRevision(second);
+  const [oldest, newest, middle] = await store.transact(async ({ revisions }) => {
+    async function admit(input: typeof first) {
+      // PostgreSQL stamps admission; only its timestamp comes from the write result.
+      const { createdAt } = await revisions.createRevision(input);
+      return { ...input, createdAt };
+    }
+    return [await admit(first), await admit(third), await admit(second)] as const;
   });
 
   const identity = ({ id, revision }: Pick<typeof first, "id" | "revision">) => [revision, id];
@@ -44,8 +47,18 @@ async function verifyRevisionOrder(
   await assertHistory();
   await store.read(async ({ revisions }) => {
     const page = await revisions.pageRevisionSummaries(namespaceId, agentId, { limit: 2 });
-    assert.deepEqual(page.revisions.map(identity), [identity(third), identity(second)]);
+    assert.deepEqual(page.revisions, [newest, middle].map(expectedRevisionSummary));
     assert.equal(page.nextBefore, 2);
+    assert.ok(Object.isFrozen(page));
+    assert.ok(Object.isFrozen(page.revisions));
+    for (const summary of page.revisions) {
+      assert.ok(Object.isFrozen(summary));
+      assert.ok(Object.isFrozen(summary.harness));
+    }
+    const metadata = await revisions.listRevisionMetadata(namespaceId, agentId);
+    assert.deepEqual(metadata, [oldest, middle, newest].map(expectedRevisionMetadata));
+    assert.ok(Object.isFrozen(metadata));
+    assert.ok(metadata.every(Object.isFrozen));
     const options = { limit: 2, before: page.nextBefore };
     const tail = await revisions.pageRevisionSummaries(namespaceId, agentId, options);
     assert.deepEqual(tail.revisions.map(identity), [identity(first)]);
@@ -64,17 +77,17 @@ async function verifyRevisionOrder(
   await assertHistory();
 }
 
+function expectedRevisionMetadata(item: PlatformStateSeed["revision"]) {
+  const { id, namespaceId, agentId, revision, backendId, createdAt } = item;
+  return { id, namespaceId, agentId, revision, backendId, createdAt };
+}
+
 function expectedRevisionSummary(item: PlatformStateSeed["revision"]) {
   return {
-    id: item.id,
-    namespaceId: item.namespaceId,
-    agentId: item.agentId,
-    revision: item.revision,
-    backendId: item.backendId,
+    ...expectedRevisionMetadata(item),
     configurationId: item.configurationId,
     configurationGeneration: item.configurationGeneration,
     harness: item.harness,
-    createdAt: item.createdAt,
   };
 }
 
@@ -480,6 +493,8 @@ export async function verifyPlatformStateTransactions(
     "Existing Agent placement must reject unsupported execution modes.",
   );
 
+  const harnessBase = () => ({ overrides: {}, configuration: {}, id: "openclaw" });
+  const harness = () => ({ ...harnessBase(), version: "1.0.0", mode: "embedded" });
   for (const [description, malformed] of [
     ["missing Configuration identity", { configurationId: undefined }],
     ["malformed Configuration identity", { configurationId: "cfg_invalid" }],
@@ -492,69 +507,13 @@ export async function verifyPlatformStateTransactions(
     ["array draft", { configuration: [] }],
     ["missing Harness descriptor", { harness: undefined }],
     ["null Harness descriptor", { harness: null }],
-    [
-      "array Harness descriptor",
-      {
-        harness: Object.assign([], {
-          overrides: {},
-          configuration: {},
-          id: "openclaw",
-          version: "1.0.0",
-          mode: "embedded",
-        }),
-      },
-    ],
-    [
-      "missing Harness version",
-      { harness: { overrides: {}, configuration: {}, id: "openclaw", mode: "embedded" } },
-    ],
-    [
-      "missing Harness mode",
-      { harness: { overrides: {}, configuration: {}, id: "openclaw", version: "1.0.0" } },
-    ],
-    [
-      "unsupported Harness mode",
-      {
-        harness: {
-          overrides: {},
-          configuration: {},
-          id: "openclaw",
-          version: "1.0.0",
-          mode: "remote",
-        },
-      },
-    ],
-    [
-      "empty Harness identity",
-      {
-        harness: { overrides: {}, configuration: {}, id: " ", version: "1.0.0", mode: "embedded" },
-      },
-    ],
-    [
-      "empty Harness version",
-      {
-        harness: {
-          overrides: {},
-          configuration: {},
-          id: "openclaw",
-          version: " ",
-          mode: "embedded",
-        },
-      },
-    ],
-    [
-      "unexpected Harness property",
-      {
-        harness: {
-          overrides: {},
-          configuration: {},
-          id: "openclaw",
-          version: "1.0.0",
-          mode: "embedded",
-          unexpected: true,
-        },
-      },
-    ],
+    ["array Harness descriptor", { harness: Object.assign([], harness()) }],
+    ["missing Harness version", { harness: { ...harnessBase(), mode: "embedded" } }],
+    ["missing Harness mode", { harness: { ...harnessBase(), version: "1.0.0" } }],
+    ["unsupported Harness mode", { harness: { ...harness(), mode: "remote" } }],
+    ["empty Harness identity", { harness: { ...harness(), id: " " } }],
+    ["empty Harness version", { harness: { ...harness(), version: " " } }],
+    ["unexpected Harness property", { harness: { ...harness(), unexpected: true } }],
     ["missing Harness overrides", { harness: { ...revision.harness, overrides: undefined } }],
     ["null Harness overrides", { harness: { ...revision.harness, overrides: null } }],
     ["missing Harness settings", { harness: { ...revision.harness, configuration: undefined } }],
@@ -605,17 +564,9 @@ export async function verifyPlatformStateTransactions(
     const listed = await state.revisions.listRevisions(namespace.id, agent.id);
     assert.deepEqual(listed, [revision]);
     // Revision metadata lists the same revisions, in the same order, without saved settings.
-    assert.deepEqual(
-      await state.revisions.listRevisionMetadata(namespace.id, agent.id),
-      listed.map(({ id, namespaceId, agentId, revision, backendId, createdAt }) => ({
-        id,
-        namespaceId,
-        agentId,
-        revision,
-        backendId,
-        createdAt,
-      })),
-    );
+    assert.deepEqual(await state.revisions.listRevisionMetadata(namespace.id, agent.id), [
+      expectedRevisionMetadata(revision),
+    ]);
     assert.deepEqual(await state.revisions.listRevisionMetadata(identifier("ns"), agent.id), []);
     // A summary page carries metadata plus the fields that tell revisions apart, never the
     // saved settings; `before` excludes the revision it names and everything newer.
@@ -857,17 +808,12 @@ export async function verifyPlatformStateTransactions(
     assert.deepEqual(saved?.networkProxy, networkProxy);
     assert.equal(saved?.compute.networkProxyAdmission, "private-admission");
     // The summary carries the selected proxy, but never the private Compute admission.
-    assert.deepEqual(
-      await revisions.pageRevisionSummaries(namespace.id, proxyAgent.id, { limit: 1 }),
-      {
-        revisions: [
-          {
-            ...expectedRevisionSummary(proxyRevision),
-            createdAt: admitted.createdAt,
-            networkProxy,
-          },
-        ],
-      },
-    );
+    const page = await revisions.pageRevisionSummaries(namespace.id, proxyAgent.id, { limit: 1 });
+    assert.deepEqual(page, {
+      revisions: [
+        { ...expectedRevisionSummary(proxyRevision), createdAt: admitted.createdAt, networkProxy },
+      ],
+    });
+    assert.ok(Object.isFrozen(page.revisions[0]!.networkProxy));
   });
 }
