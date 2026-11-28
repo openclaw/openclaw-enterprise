@@ -510,6 +510,10 @@ printf "%s\\n" "$*" >> "$SMOKE_POD_CALLS"
 case "$6" in
   pods) exec /bin/cat "$SMOKE_POD_LIST" ;;
   configmap)
+    # A quiet parent can still collect stderr. Check the child's open descriptor.
+    if [ -d /proc/self/fd ] && ! [ /proc/self/fd/2 -ef /dev/null ]; then
+      exit 1
+    fi
     /bin/cat "$SMOKE_SNAPSHOT_PROJECTION"
     if [ -n "$SMOKE_SNAPSHOT_ERROR" ]; then
       printf "%s\\n" "$SMOKE_SNAPSHOT_ERROR" >&2
