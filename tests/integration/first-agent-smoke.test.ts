@@ -502,9 +502,23 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
   t.after(() => rm(directory, { recursive: true, force: true }));
   const calls = join(directory, "calls");
   const podList = join(directory, "pods.json");
+  const snapshotProjection = join(directory, "snapshot-projection");
   await writeFile(
     join(directory, "kubectl"),
-    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$SMOKE_POD_CALLS"\nexec /bin/cat "$SMOKE_POD_LIST"\n',
+    `#!/bin/sh
+printf "%s\\n" "$*" >> "$SMOKE_POD_CALLS"
+case "$6" in
+  pods) exec /bin/cat "$SMOKE_POD_LIST" ;;
+  configmap)
+    /bin/cat "$SMOKE_SNAPSHOT_PROJECTION"
+    if [ -n "$SMOKE_SNAPSHOT_ERROR" ]; then
+      printf "%s\\n" "$SMOKE_SNAPSHOT_ERROR" >&2
+      exit 1
+    fi
+    ;;
+  *) exit 2 ;;
+esac
+`,
     { mode: 0o755 },
   );
   const keyPath = join(directory, "key");
@@ -519,9 +533,14 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
   };
   const context = "channel-proxy-move-deploy-a" as const;
   const agentId = "agt_00000000-0000-4000-8000-000000000004";
+  const initialRevision = "rev_00000000-0000-4000-8000-000000000002";
+  // Hashes of the fixture Agent ID and revisions in the Kubernetes ConfigMap names.
+  const initialConfigMap = "gateway-55ec0f2908b7-rev-79a910c37317";
+  const configMap = "gateway-55ec0f2908b7-rev-0564d7e3f77e";
   const labels = {
     "openclaw.dev/agent": agentId,
     "openclaw.dev/workload-role": "gateway",
+    "openclaw.dev/revision": revision,
   };
   const running = (startedAt: string) => ({ running: { startedAt } });
   const gateway = {
@@ -544,8 +563,7 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
       namespace: "unlogged-namespace",
       creationTimestamp: "2026-03-02T07:00:00Z",
     },
-    // Hashes of the fixture Agent ID and revision in the Kubernetes ConfigMap name.
-    spec: { volumes: [{ configMap: { name: "gateway-55ec0f2908b7-rev-0564d7e3f77e" } }] },
+    spec: { volumes: [{ configMap: { name: configMap } }] },
     status: {
       phase: "Running",
       conditions: [scheduled, ready],
@@ -557,6 +575,7 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
     // The stale Pod is also Ready, but all of its intervals differ from the requested Pod's.
     metadata: {
       ...pod.metadata,
+      labels: { ...labels, "openclaw.dev/revision": initialRevision },
       name: "unlogged-old-pod",
       creationTimestamp: "2026-03-02T06:59:00Z",
     },
@@ -568,13 +587,12 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
       ],
       containerStatuses: [sidecar, { ...gateway, state: running("2026-03-02T06:59:03Z") }],
     },
-    spec: { volumes: [{ configMap: { name: "gateway-55ec0f2908b7-rev-79a910c37317" } }] },
+    spec: { volumes: [{ configMap: { name: initialConfigMap } }] },
   };
   const otherAgent = {
     ...pod,
     metadata: { ...pod.metadata, labels: { ...labels, "openclaw.dev/agent": "another-agent" } },
   };
-  const initialRevision = "rev_00000000-0000-4000-8000-000000000002";
   const harness = (
     revisionId: string,
     creationTimestamp: string,
@@ -604,11 +622,31 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
   const startMs = "scheduledToGatewayStartMs=12000";
   const readyMs = "gatewayStartToLatestPodReadyMs=22000";
   const submitted = { id: revision, createdAt: "2026-03-02T06:59:58.125Z" };
+  const snapshotOutput = [
+    configMap,
+    pod.metadata.namespace,
+    agentId,
+    "true",
+    "2026-03-02T06:59:59Z",
+  ].join("\t");
+  const invalidSnapshots: [label: string, stdout: string, stderr?: string][] = [
+    ["malformed snapshot timestamp", snapshotOutput.replace("2026-03-02", "2026-02-30")],
+    ["snapshot precedes revision creation", snapshotOutput.replace("06:59:59", "06:59:58")],
+    ["snapshot follows Pod creation", snapshotOutput.replace("06:59:59", "07:00:01")],
+    ["mutable ConfigMap", snapshotOutput.replace("\ttrue\t", "\tfalse\t")],
+    [
+      "snapshot belongs to a different Agent",
+      snapshotOutput.replace(agentId, "unlogged-other-agent"),
+    ],
+    ["snapshot belongs to another revision", snapshotOutput.replace(configMap, initialConfigMap)],
+    ["failed lookup with a valid-looking projection", snapshotOutput, "unlogged kubectl failure"],
+  ];
   const movedGatewayTiming = {
     context,
     fields: [scheduledMs, startMs, readyMs],
     submitted,
     creationMs: 1875,
+    snapshot: { name: configMap },
   };
   const observations: {
     label: string;
@@ -619,6 +657,7 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
     creationMs?: number;
     harnessFields?: string[];
     podName?: string;
+    snapshot?: { name: string; stdout?: string; stderr?: string; fields?: string };
   }[] = [
     {
       label: "initial Harness is Ready before Gateway creation",
@@ -639,12 +678,32 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
         "revisionToHarnessPodLatestReadyMs=3790",
       ],
       podName: "unlogged-old-pod",
+      snapshot: { name: initialConfigMap },
     },
     {
       ...movedGatewayTiming,
       label: "Gateway precedes replacement Harness creation alongside the Ready predecessor",
       items: [oldPod, initialHarness, pod, movedHarness],
       harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
+      snapshot: {
+        name: configMap,
+        stdout: snapshotOutput,
+        fields: "revisionToGatewayConfigMapCreationMs=875 gatewayConfigMapToPodCreationMs=1000",
+      },
+    },
+    ...invalidSnapshots.map(([label, stdout, stderr]) => ({
+      ...movedGatewayTiming,
+      label,
+      items: [pod],
+      snapshot: { name: configMap, stdout, ...(stderr === undefined ? {} : { stderr }) },
+    })),
+    {
+      label: "mismatched Gateway revision label despite matching mount",
+      items: [{ ...pod, metadata: { ...pod.metadata, labels: oldPod.metadata.labels } }],
+      context,
+      fields: movedGatewayTiming.fields,
+      submitted,
+      creationMs: movedGatewayTiming.creationMs,
     },
     {
       ...movedGatewayTiming,
@@ -781,22 +840,33 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
   ];
 
   await withEnvironment(
-    { PATH: commandPath(directory), SMOKE_POD_CALLS: calls, SMOKE_POD_LIST: podList },
+    {
+      PATH: commandPath(directory),
+      SMOKE_POD_CALLS: calls,
+      SMOKE_POD_LIST: podList,
+      SMOKE_SNAPSHOT_PROJECTION: snapshotProjection,
+      SMOKE_SNAPSHOT_ERROR: undefined,
+    },
     async () => {
-      // Capture the real diagnostic while the existing kubectl lookup consumes each PodList.
+      // Capture both streams so failed lookups cannot leak identifiers or diagnostics.
       const lines: string[] = [];
       const write = t.mock.method(process.stdout, "write", (chunk: string) => {
         lines.push(chunk);
         return true;
       });
+      const warnings: string[] = [];
+      const writeWarning = t.mock.method(process.stderr, "write", (chunk: string) => {
+        warnings.push(chunk);
+        return true;
+      });
       try {
         for (const observation of observations) {
           await writeFile(podList, JSON.stringify({ items: observation.items }));
-          const result = await readyGateway(
-            stack,
-            agentId,
-            observation.submitted ?? revision,
-            observation.context,
+          await writeFile(snapshotProjection, observation.snapshot?.stdout ?? "");
+          const result = await withEnvironment(
+            { SMOKE_SNAPSHOT_ERROR: observation.snapshot?.stderr },
+            () =>
+              readyGateway(stack, agentId, observation.submitted ?? revision, observation.context),
           );
           assert.deepEqual(result, {
             namespace: "unlogged-namespace",
@@ -817,7 +887,13 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
               `${prefix} sampled harness Pod offsets ${observation.harnessFields.join(" ")}\n`,
             );
           }
+          if (observation.snapshot?.fields !== undefined) {
+            expected.push(
+              `${prefix} sampled gateway configuration snapshot offsets ${observation.snapshot.fields}\n`,
+            );
+          }
           assert.deepEqual(lines.splice(0), expected, observation.label);
+          assert.deepEqual(warnings, [], observation.label);
         }
         // Timing must neither convert a selection failure to success nor log either candidate.
         await writeFile(podList, JSON.stringify({ items: [pod, pod] }));
@@ -826,19 +902,40 @@ test("channel proxy gateway timings report bounded intervals from the exact Read
           /found 2 of 2 Agent Pods/u,
         );
         assert.deepEqual(lines, []);
+        assert.deepEqual(warnings, []);
       } finally {
         write.mock.restore();
+        writeWarning.mock.restore();
       }
     },
   );
-  assert.deepEqual(
-    (await readFile(calls, "utf8")).trimEnd().split("\n"),
-    Array.from(
-      { length: observations.length + 1 },
-      () =>
-        `--kubeconfig ${stack.kubeconfig} --context fixture get pods --all-namespaces -l openclaw.dev/agent=${agentId} -o json`,
-    ),
+  const command = `--kubeconfig ${stack.kubeconfig} --context fixture get`;
+  const listPods = `${command} pods --all-namespaces -l openclaw.dev/agent=${agentId} -o json`;
+  const expectedCalls = observations.flatMap(({ snapshot }) =>
+    snapshot === undefined
+      ? [listPods]
+      : [listPods, `${command} configmap ${snapshot.name} -n ${pod.metadata.namespace}`],
   );
+  const actualCalls = (await readFile(calls, "utf8"))
+    .trimEnd()
+    .split("\n")
+    .map((call) => {
+      if (!call.startsWith(`${command} configmap `)) {
+        return call;
+      }
+      // Limit the projected fields to the join keys and time. A different output
+      // mode or an added data/metadata projection must fail this test.
+      const [lookup, projection] = call.split(" -o jsonpath=");
+      assert.deepEqual(projection?.split('{"\\t"}'), [
+        "{.metadata.name}",
+        "{.metadata.namespace}",
+        "{.metadata.labels.openclaw\\.dev/agent}",
+        "{.immutable}",
+        "{.metadata.creationTimestamp}",
+      ]);
+      return lookup;
+    });
+  assert.deepEqual(actualCalls, [...expectedCalls, listPods]);
 });
 
 test("the Actions smoke command reports no retirement waits when image setup is missing", async (t) => {

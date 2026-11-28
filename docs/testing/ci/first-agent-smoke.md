@@ -129,6 +129,17 @@ and the Gateway Pod appeared at 20 seconds, look first at Harness startup. The
 Gateway can also appear first. The test reports Harness timings only when one
 live Harness Pod matches the Agent and revision in the same Pod list.
 
+When available, `sampled gateway configuration snapshot offsets` splits
+`revisionToPodCreationMs` at creation of the immutable configuration ConfigMap
+mounted by the Ready Gateway. A long `revisionToGatewayConfigMapCreationMs`
+points to controller queueing, the dedicated revision's predecessor sweep,
+retries, or preparation before the snapshot. A long
+`gatewayConfigMapToPodCreationMs` points to remaining preparation, channel
+policy reconciliation, workload creation, or retries. Neither interval measures
+a stop or channel duration, and the snapshot can be reused across attempts.
+After deployment, the test makes one optional lookup for the snapshot's
+metadata where applicable. It logs neither resource names nor contents.
+
 Either Pod can be a replacement. Timestamps come from different clocks, and
 Pod timestamps have whole-second precision. These samples cannot establish
 which component waited for another or how long users lost access. The test omits
