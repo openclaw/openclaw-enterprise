@@ -665,9 +665,10 @@ export function createPluginFields({
     options: readonly Choice<Value>[],
     onChange: (value: Value) => void,
     supported = true,
+    unsupportedLabel = "Not supported",
   ) {
     const choices: readonly Choice<Value>[] =
-      !supported && capabilities && !value ? [[value, "Not supported"]] : options;
+      !supported && capabilities && !value ? [[value, unsupportedLabel]] : options;
     const control = element(
       "select",
       { "aria-label": label },
@@ -755,6 +756,7 @@ export function createPluginFields({
       allowInheritance?: boolean;
       fixedReviewer?: PluginReviewer;
       reviewerDisabledReason?: string;
+      reviewerDisabledLabel?: string;
     } = {},
   ) {
     const defaults = scope === "toolDefaults";
@@ -773,6 +775,7 @@ export function createPluginFields({
       ],
       (value) => writePolicy("reviewer", value || undefined),
       Boolean(capabilities) && canSelectReviewer,
+      options.reviewerDisabledLabel,
     );
     if (!canSelectReviewer && options.reviewerDisabledReason) {
       reviewer.append(element("span", { className: "hint" }, options.reviewerDisabledReason));
@@ -785,6 +788,13 @@ export function createPluginFields({
       (value) => writePolicy("approval", value || undefined),
       allowInheritance,
     );
+    let defaultReviewerLabel: string | undefined;
+    if (defaults && reviewers.length > 0) {
+      defaultReviewerLabel =
+        policy.reviewer === undefined
+          ? "Harness default"
+          : reviewers.find(([mode]) => mode === policy.reviewer)?.[1];
+    }
     return {
       controls: element(
         "div",
@@ -806,6 +816,7 @@ export function createPluginFields({
       hint: approvalHint(policy.approval, supported?.approval ?? []),
       approval,
       reviewer,
+      defaultReviewerLabel,
     };
   }
 
@@ -925,6 +936,7 @@ export function createPluginFields({
     managed,
     expanded,
     defaultReviewer,
+    defaultReviewerLabel,
     hasDefaultReviewers,
     hasToolReviewers,
   }: {
@@ -934,6 +946,7 @@ export function createPluginFields({
     managed: ManagedTools | undefined;
     expanded: boolean;
     defaultReviewer: HTMLLabelElement | null;
+    defaultReviewerLabel: string | undefined;
     hasDefaultReviewers: boolean;
     hasToolReviewers: boolean;
   }) {
@@ -1028,8 +1041,13 @@ export function createPluginFields({
         }
       }
     };
+    const reviewerAtPluginScope = !managed && selected && !hasToolReviewers && hasDefaultReviewers;
     const fields = toolPolicyFields(tool.name, policy, "tools", supported, writeTool, {
       allowInheritance: !managed,
+      ...(reviewerAtPluginScope &&
+        selected.enabled &&
+        tool.available !== false &&
+        defaultReviewerLabel !== undefined && { reviewerDisabledLabel: defaultReviewerLabel }),
       ...(managed && policy.approval === "all_actions" && { fixedReviewer: "human" as const }),
       reviewerDisabledReason: managed
         ? "Human approval is the only supported reviewer."
@@ -1046,7 +1064,7 @@ export function createPluginFields({
         element("span", { className: "hint" }, "Enable this tool to configure approval."),
       );
     }
-    if (!managed && selected && !hasToolReviewers && hasDefaultReviewers) {
+    if (reviewerAtPluginScope) {
       fields.controls.append(
         button("Set reviewer for all tools", () =>
           defaultReviewer?.querySelector("select")?.focus(),
@@ -1241,6 +1259,7 @@ export function createPluginFields({
     if (entry) {
       const selected = values?.[entry.id];
       let defaultReviewer: HTMLLabelElement | null = null;
+      let defaultReviewerLabel: string | undefined;
       const details = element(
         "div",
         { className: "plugin-card", "data-plugin": entry.id },
@@ -1475,6 +1494,7 @@ export function createPluginFields({
             : { reviewerDisabledReason: "Plugin defaults are not supported for this plugin." },
         );
         defaultReviewer = fields.reviewer;
+        defaultReviewerLabel = fields.defaultReviewerLabel;
         details.append(
           element(
             "fieldset",
@@ -1774,6 +1794,7 @@ export function createPluginFields({
           managed: managedTools,
           expanded: open.has(tool.id),
           defaultReviewer,
+          defaultReviewerLabel,
           hasDefaultReviewers,
           hasToolReviewers,
         });
