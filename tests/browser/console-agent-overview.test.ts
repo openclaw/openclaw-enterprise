@@ -1038,7 +1038,7 @@ test("A failed first version's page says nothing runs and offers one Open draft"
   assert.equal(await page.getByText(/^Historical version/).count(), 0);
   // The version's record stays; there is no runtime for diagnostics to check.
   await page.getByRole("tab", { name: "Deployment", exact: true }).click();
-  await page.getByRole("heading", { name: "This version’s deployment record" }).waitFor();
+  await page.getByRole("heading", { name: "v1 deployment record", exact: true }).waitFor();
   assert.equal(
     await page.getByRole("button", { name: "Run diagnostics for this version" }).count(),
     0,
@@ -4007,7 +4007,7 @@ for (const viewport of [
     await page.clock.pauseAt(new Date(now + 1000));
     await page.evaluate(() => globalThis.document.fonts.ready);
     // The reader scrolls the record's heading to 60% of the viewport, as the dogfood walk did.
-    const heading = page.getByRole("heading", { name: "This version’s deployment record" });
+    const heading = page.getByRole("heading", { name: "v2 deployment record", exact: true });
     const headingTop = () => heading.evaluate((node) => node.getBoundingClientRect().top);
     await page.evaluate(
       (top) => globalThis.scrollBy(0, top - globalThis.innerHeight * 0.6),

@@ -3677,7 +3677,7 @@ export async function renderAgentDetail(
       versionRecord = createVersionDeploymentEvidence(
         { ...context, failureText: (error) => recordedFailureText(error, selected) },
         path,
-        selected,
+        found,
         {
           shared: activityRevisionId === selected,
           onRefused: (cause) => {
