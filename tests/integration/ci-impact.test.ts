@@ -1896,6 +1896,12 @@ test("CI Required always reports and fails at once when a dependency was cancell
   const required = present(ciJobs["ci-required"]);
   // A skipped required job counts as passing, so failed dependencies must not skip it.
   assert.equal(required.if, "always()");
+  for (const { name, "continue-on-error": allowFailure = false } of [
+    { ...required, name: "CI Required" },
+    ...required.steps,
+  ]) {
+    assert.equal(allowFailure, false, `${name ?? "CI Required setup"} must fail on error`);
+  }
   // cancelled() is false in a job that starts after a cancellation, so the
   // dependency results decide.
   const cancelled = "contains(needs.*.result, 'cancelled')";
@@ -2198,17 +2204,15 @@ test("lane lists outside the lane table name every lane they must", async (t) =>
   const mode = present(action.runs.steps.find(({ id }) => id === "image-mode"));
   const root = temporaryDirectorySync(t, "cache-lane-selection-");
   const output = join(root, "outputs");
-  const openshell = laneManifestData(read("scripts/ci/test-suites/openshell.json"));
-  const installation = laneManifestData(read("scripts/ci/test-suites/dev-up-k3d.json"));
-  const qaMatrix = laneManifestData(read("scripts/ci/test-suites/qa-matrix.json"));
+  const manifests: Record<string, ReturnType<typeof laneManifestData>> = {
+    openshell: laneManifestData(read("scripts/ci/test-suites/openshell.json")),
+    "dev-up-k3d": laneManifestData(read("scripts/ci/test-suites/dev-up-k3d.json")),
+    "qa-matrix": laneManifestData(read("scripts/ci/test-suites/qa-matrix.json")),
+  };
   const observed = new Set();
   for (const lane of Object.keys(suiteIndex.lanes)) {
-    const files = [
-      "",
-      ...({ openshell, "dev-up-k3d": installation, "qa-matrix": qaMatrix }[lane]?.files ?? []).map(
-        ({ path }) => path,
-      ),
-    ];
+    const manifest = manifests[lane];
+    const files = ["", ...(manifest?.files ?? []).map(({ path }) => path)];
     for (const file of files) {
       writeFileSync(output, "");
       const selection = spawnSync("bash", ["-c", present(mode.run)], {
@@ -2248,9 +2252,7 @@ test("lane lists outside the lane table name every lane they must", async (t) =>
           },
         );
       const expected = ["dev-up-k3d", "qa-matrix"].includes(lane)
-        ? present(
-            { "dev-up-k3d": installation, "qa-matrix": qaMatrix }[lane],
-          ).prepare.sourceBuildFiles.some((path) => !file || path === file)
+        ? present(manifest).prepare.sourceBuildFiles.some((path) => !file || path === file)
         : cached.includes(lane);
       assert.equal(
         evaluate(present(exposeStep.if)),
@@ -4168,32 +4170,28 @@ test("full integration selects images and gates runtime artifact consumers", (t)
 
 test("full aggregate attributes lane coverage to its matrix and producer jobs", (t) => {
   const workflow = loadYaml(".github/workflows/full-integration-execution.yml");
+  const aggregate = present(workflow.jobs["full-aggregate"]);
   const script = present(
-    present(workflow.jobs["full-aggregate"]).steps.find(
-      (step) => step.name === "Write selected job state",
-    ),
-  ).run;
+    aggregate.steps.find((step) => step.name === "Write selected job state")?.run,
+  );
+  const passing = Object.fromEntries(
+    textArray(aggregate.needs).map((name) => [name, { result: "success" }]),
+  );
+  const skipped = { result: "skipped" };
   const directory = temporaryDirectorySync(t, "full-shared-runtime-gate-");
   const outputPath = join(directory, "needs.json");
   const execute = (
     lane: string,
     updates: Record<string, { result: string; outputs?: Record<string, string> }>,
   ) => {
-    const needs = Object.fromEntries(
-      textArray(present(workflow.jobs["full-aggregate"]).needs).map((name) => [
-        name,
-        { result: "success" },
-      ]),
-    );
-    Object.assign(needs, updates);
     rmSync(outputPath, { force: true });
-    const result = spawnSync("bash", ["-e", "-c", present(script)], {
+    const result = spawnSync("bash", ["-e", "-c", script], {
       encoding: "utf8",
       env: {
         ...process.env,
         RUNNER_TEMP: directory,
         SELECTED_LANE: lane,
-        NEEDS_JSON: JSON.stringify(needs),
+        NEEDS_JSON: JSON.stringify({ ...passing, ...updates }),
       },
     });
     assert.equal(result.status, 0, result.stderr);
@@ -4204,7 +4202,7 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
   for (const result of ["failure", "cancelled"]) {
     const output = execute("all", {
       "runtime-artifact": { result },
-      "image-lanes-same-sha": { result: "skipped" },
+      "image-lanes-same-sha": skipped,
     });
     assert.equal(present(output["runtime-artifact"]).result, result);
     assert.equal(present(output["image-lanes-same-sha"]).result, "skipped");
@@ -4242,23 +4240,30 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
     const failed = execute(lane, {
       "gateway-image-selection": { result: "success", outputs: { "use-runtime-artifact": "true" } },
       "runtime-artifact": { result: "failure" },
-      [lane]: { result: "skipped" },
+      [lane]: skipped,
     });
     assert.equal(present(failed["runtime-artifact"]).result, "failure");
     assert.equal(present(failed[lane]).result, "skipped");
   }
   const explicit = execute("gateway-routing", {
     "gateway-image-selection": { result: "success", outputs: { "use-runtime-artifact": "false" } },
-    "runtime-artifact": { result: "skipped" },
+    "runtime-artifact": skipped,
   });
   assert.equal(explicit["runtime-artifact"], undefined);
   assert.equal(present(explicit["gateway-routing"]).result, "success");
-  const targeted = execute("docker-model", {
-    "runtime-artifact": { result: "skipped" },
-    "image-lanes-same-sha": { result: "skipped" },
-    "pr-safe-same-sha": { result: "skipped" },
-  });
-  assert.deepEqual(Object.keys(targeted).sort(), ["docker-model", "preflight"]);
+  for (const result of ["success", "failure"]) {
+    const targeted = execute("docker-model", {
+      "runtime-artifact": skipped,
+      "image-lanes-same-sha": skipped,
+      "pr-safe-same-sha": skipped,
+      "docker-model": { result },
+    });
+    assert.deepEqual(
+      targeted,
+      { preflight: { result: "success" }, "docker-model": { result } },
+      `targeted docker-model must report its own ${result} result`,
+    );
+  }
 });
 
 test("trusted main lint cache trial verifies restored bytes before invoking warm lint", (t) => {
