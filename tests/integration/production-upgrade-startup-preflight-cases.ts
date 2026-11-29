@@ -2424,6 +2424,23 @@ exec "$0.fixture" "$@"
     await assertStoppedBeforeWriters(f);
   });
 
+  // The deadline fails the Job while its unmountable Pod is still listed, so the
+  // identity check passes and the refusal must still carry the saved mount event.
+  test("a preflight Job that hits its deadline keeps the mount failure in the refusal", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightFault: { target: "api", mode: "deadline-after-observation" },
+      preflightResults: { api: unmountablePod },
+    });
+    const failure = await runForFailure(f.run, "--preflight-only", "--timeout-seconds", "30");
+    assert.match(
+      failure.stderr,
+      /the api startup preflight Job failed; see preflight-api-job-status\.json/,
+    );
+    assert.match(failure.stderr, /original Pod: FailedMount: .*configmap "gone" not found/);
+    await assertStoppedBeforeWriters(f);
+  });
+
   test("an Installation the selected controller image loads passes the preflight and upgrades", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;

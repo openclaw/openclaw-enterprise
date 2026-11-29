@@ -1096,17 +1096,33 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
               "batch.kubernetes.io/controller-uid",
             ) === ownerUid,
         );
+        const changeMode = optionalField(state.preflightFault, "mode");
         const changing = pods.find(
           (pod) =>
-            optionalField(state.preflightFault, "mode") === "replace-after-observation" &&
+            (changeMode === "replace-after-observation" ||
+              changeMode === "deadline-after-observation") &&
             field(state.preflightFault, "target") === requiredContainerName(field(pod, "spec")),
         );
         if (changing) {
           const observations = record(preflight, "preflight observations");
           if (observations.childObserved && !observations.childReplaced) {
-            // The previously observed running Pod disappeared; its name now selects a new UID.
-            record(field(changing, "metadata"), "changing Pod metadata").uid = randomUUID();
-            record(changing, "changing Pod").phase = "Succeeded";
+            if (changeMode === "replace-after-observation") {
+              // The previously observed running Pod disappeared; its name now selects a new UID.
+              record(field(changing, "metadata"), "changing Pod metadata").uid = randomUUID();
+              record(changing, "changing Pod").phase = "Succeeded";
+            } else {
+              // The Job deadline passes while its original Pod is still visible.
+              const jobUid = field(
+                field(field(changing, "metadata"), "labels"),
+                "batch.kubernetes.io/controller-uid",
+              );
+              const job = Object.values(record(field(preflight, "jobs"), "preflight Jobs")).find(
+                (item) => optionalResourceField(item, "uid") === jobUid,
+              );
+              record(job, "preflight Job").status = {
+                conditions: [{ type: "Failed", status: "True", reason: "DeadlineExceeded" }],
+              };
+            }
             observations.childReplaced = true;
           }
           observations.childObserved = true;

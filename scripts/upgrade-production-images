@@ -1513,7 +1513,7 @@ sys.stdout.buffer.write(data)'
 # use the candidate configuration and their own startup identities.
 run_preflight_jobs() {
   local components=("$@") job_uids=() builder=()
-  local component preflight_input job_prefix job job_uid pod pod_uid child phase waiting warning deadline remaining_seconds message failures refusal name_refusal delete_options identity_valid log_container logs logs_status draft_refusals
+  local component preflight_input job_prefix job job_uid pod pod_uid child phase waiting warning deadline remaining_seconds message failures refusal name_refusal delete_options identity_valid log_container logs logs_status draft_refusals last_report
   local index=0 writer_qualifier=''
   ((resume == 0)) || writer_qualifier='additional '
   # Leave room for the suffix; a trailing dot would create an invalid DNS label.
@@ -1629,13 +1629,14 @@ run_preflight_jobs() {
         fi
       fi
     fi
-    if (( ! identity_valid )) && [[ -n "$waiting" ]]; then
-      message+=" Last report for the original Pod: $waiting"
+    last_report=${waiting:+" Last report for the original Pod: $waiting"}
+    if (( ! identity_valid )); then
+      message+=$last_report
     fi
     if [[ -z "$message" ]]; then
       case "$phase" in
         JobFailed)
-          message="the $component startup preflight Job failed; see preflight-$component-job-status.json. No ${writer_qualifier}OCC writer was stopped."
+          message="the $component startup preflight Job failed; see preflight-$component-job-status.json. No ${writer_qualifier}OCC writer was stopped.$last_report"
           ;;
         Succeeded)
           if [[ "$component" == migration && -n "${guarded_migration_id:-}" ]]; then
