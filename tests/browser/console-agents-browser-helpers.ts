@@ -298,17 +298,12 @@ async function artifactDirectory(t: TestContext) {
 }
 
 async function launchBrowser(options: { args?: string[] } = {}) {
-  const browserExecutable =
-    process.env.OCC_TEST_BROWSER_EXECUTABLE === undefined ||
-    process.env.OCC_TEST_BROWSER_EXECUTABLE.length === 0
-      ? undefined
-      : process.env.OCC_TEST_BROWSER_EXECUTABLE;
-  const browser = await chromium.launch({
-    ...(browserExecutable === undefined ? {} : { executablePath: browserExecutable }),
+  const executablePath = process.env.OCC_TEST_BROWSER_EXECUTABLE;
+  return chromium.launch({
+    ...(executablePath ? { executablePath, chromiumSandbox: true } : {}),
     headless: true,
     ...(options.args === undefined ? {} : { args: options.args }),
   });
-  return browser;
 }
 
 // One Chromium for every test in a file (CI runs each file in its own process), launched on
