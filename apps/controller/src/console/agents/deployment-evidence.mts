@@ -297,6 +297,7 @@ interface DeploymentActivity {
   readFailed: boolean;
   readError: unknown;
   transientFailure: boolean;
+  overviewReadFailed: boolean;
   overviewUnavailable: boolean;
   overviewSettled: boolean;
 }
@@ -414,6 +415,7 @@ export function createDeploymentStatusPanel(
     pollTimer = undefined;
     const started = generation;
     const startedRecord = recordGeneration;
+    let overviewReadFailed = false;
     readingOverview = refreshAgent;
     // A failed background check does not change recorded progress. A definitive refusal
     // clears both copies so a later transient failure cannot restore revoked evidence.
@@ -516,6 +518,7 @@ export function createDeploymentStatusPanel(
               (result): result is PromiseRejectedResult => result.status === "rejected",
             )?.reason ?? null;
         }
+        overviewReadFailed = overviewUnavailable;
         if (!error && record && !deploymentPending(record.status)) {
           terminalOverview = overviewUnavailable ? "failed" : "ready";
         }
@@ -541,13 +544,13 @@ export function createDeploymentStatusPanel(
       if (context.isCurrent() && started === generation) {
         loading = false;
         readingOverview = false;
-        publish(poll);
+        publish(poll, { overviewReadFailed });
         finishRecord(refreshAgent);
       }
     }
   }
 
-  function publish(poll: boolean, freshRecord = false) {
+  function publish(poll: boolean, { freshRecord = false, overviewReadFailed = false } = {}) {
     // Automatically revealing evidence can push the next focused control off screen.
     // Keep it visible only if the reader could see it before the disclosure opened.
     const focused = document.activeElement;
@@ -564,6 +567,7 @@ export function createDeploymentStatusPanel(
       readFailed: error !== null,
       readError: error,
       transientFailure: error !== null && transientReadError(error),
+      overviewReadFailed,
       overviewUnavailable,
       overviewSettled: terminalOverview === "ready" || terminalOverview === "failed",
     });
@@ -816,7 +820,7 @@ export function createDeploymentStatusPanel(
         lastRecord = next;
         error = null;
         // Only a freshly accepted matching record may render during this read.
-        publish(true, true);
+        publish(true, { freshRecord: true });
         return;
       }
       if (!sameTerminal) {

@@ -314,6 +314,7 @@ test(
     const card = page.locator(".version-deployment-record");
     const refresh = card.getByRole("button", { name: "Refresh record", exact: true });
     const summary = page.getByRole("region", { name: "Agent state at a glance" });
+    const liveServing = summary.locator(".stat").filter({ hasText: "Live serving" });
     const latestDeployment = summary
       .locator(".stat")
       .filter({ hasText: "Latest visible deployment" });
@@ -373,6 +374,23 @@ test(
     assert.equal(await completed.isVisible(), true);
     assert.equal(await summarySuccess.count(), 0);
     assert.equal(await detailsSuccess.count(), 0);
+    assert.match(await summary.innerText(), /Last known selection\s+None/);
+    assert.equal(
+      await summary.getByText("No version is currently selected for service.").count(),
+      0,
+    );
+    assert.equal(await liveServing.getByText("Not verified", { exact: true }).isVisible(), true);
+    assert.equal(
+      await page
+        .getByText(
+          "No version was selected at the last check. Browsing does not deploy or roll back.",
+          {
+            exact: true,
+          },
+        )
+        .isVisible(),
+      true,
+    );
     await waitForIdleFetches(page);
     await page.clock.runFor(DEPLOYMENT_POLL_MS);
     await waitForIdleFetches(page);
@@ -398,6 +416,8 @@ test(
     assert.equal(await completed.isVisible(), true);
     assert.equal(await summarySuccess.count(), 0);
     assert.equal(await detailsSuccess.count(), 0);
+    assert.match(await summary.innerText(), /Last known selection\s+None/);
+    assert.equal(await liveServing.getByText("Not verified", { exact: true }).isVisible(), true);
     release.resolve();
     await waitForIdleFetches(page);
     await failure.waitFor({ state: "detached" });
@@ -410,6 +430,88 @@ test(
     assert.deepEqual([recordReads, overviewReads, revisionReads], [5, 2, 2]);
   },
 );
+
+test("cleanup polling preserves selection freshness after Stop", { timeout: 30_000 }, async (t) => {
+  const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+  const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
+  await fixture.activateRevision(namespace.id, agent.id, revisionId, undefined);
+  const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
+  await page.clock.install();
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revisionId, "deployment"));
+  const summary = page.getByRole("region", { name: "Agent state at a glance" });
+  const activity = page.getByRole("region", { name: "Deployment activity" });
+  const refresh = activity.getByRole("button", { name: "Refresh deployment", exact: true });
+  const warning = activity.getByText(/Current version and version history could not be refreshed/);
+  await page
+    .locator(".version-deployment-record")
+    .getByText("Recorded outcome: Queued", { exact: true })
+    .waitFor();
+  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 100));
+  await waitForIdleFetches(page);
+  const selection = summary.getByText(/^(Selected for service|Last known selection)$/);
+  assert.match(await summary.innerText(), /Selected for service\s+v1/);
+
+  const agentUrl = url.split("/deployments/")[0]!;
+  let failedHistoryReads = 0;
+  await page.route(`${agentUrl}/revisions`, async (route) => {
+    failedHistoryReads++;
+    await route.abort("connectionfailed");
+  });
+  control.succeeded = true;
+  control.cleanup = "queued";
+  await refresh.click();
+  await warning.waitFor();
+  const afterFailure = await selection.innerText();
+  assert.equal(failedHistoryReads, 1);
+
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page
+    .getByRole("region", { name: "Stop Agent", exact: true })
+    .getByRole("button", { name: "Stop Agent", exact: true })
+    .click();
+  const stopped = responseTo(page, "POST", `${agentUrl}/stop`);
+  await page
+    .getByRole("dialog", { name: "Stop this Agent?" })
+    .getByRole("button", { name: "Stop Agent", exact: true })
+    .click();
+  const response = await stopped;
+  assert.equal(response.status(), 202);
+  const { data } = await response.json();
+  assert.equal(data.id, agent.id);
+  assert.equal(data.desiredRuntimeState, "stopped");
+  assert.equal(data.activeRevisionId, revisionId);
+  await summary.getByText("Stop requested", { exact: true }).waitFor();
+  const afterStop = await selection.innerText();
+
+  await page.getByRole("tab", { name: "Deployment", exact: true }).click();
+  await waitForIdleFetches(page);
+  // A changed cleanup outcome makes the record-only poll observable in the UI.
+  control.cleanup = "claimed";
+  const polled = responseTo(page, "GET", url);
+  await page.clock.runFor(DEPLOYMENT_POLL_MS);
+  assert.equal((await polled).status(), 200);
+  await activity.getByText(/Revision cleanup is running/).waitFor();
+  await waitForIdleFetches(page);
+  assert.equal(failedHistoryReads, 1, "cleanup polls do not reread version history");
+  const afterPoll = await selection.innerText();
+  assert.equal(await warning.isVisible(), true);
+
+  // The history warning is already present, but a new failed pair makes selection stale again.
+  await refresh.click();
+  await waitForIdleFetches(page);
+  assert.equal(failedHistoryReads, 2);
+  const afterNextFailure = await selection.innerText();
+  assert.deepEqual(
+    { afterFailure, afterStop, afterPoll, afterNextFailure },
+    {
+      afterFailure: "Last known selection",
+      afterStop: "Selected for service",
+      afterPoll: "Selected for service",
+      afterNextFailure: "Last known selection",
+    },
+  );
+});
 
 for (const viewport of [
   { width: 1440, height: 1000 },

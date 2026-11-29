@@ -75,12 +75,15 @@ A running worker shows its previous result.
 Next eligibility does not promise a start time; missing evidence does not mean
 work never started.
 
-**Selected for service** is OCC's selection, not live health. Deployment may still
-be in progress; a successful historical record does not confirm a response.
-For a version not selected for service, **Deploying version** means the deployment
-is queued or running. Until the Console knows more, it shows **Read-only admitted
-snapshot**. A temporary read failure does not erase a previous deployment result.
-A version confirmed older than the selection can show **Historical version**. An unreadable selection is described as newer only after the Console confirms that order.
+**Selected for service** shows the version OCC selected. If the Agent or history
+check fails, **Last known selection** shows the selection at the last successful
+check. A readable deployment result stays visible. Neither selection nor a
+successful deployment proves the Agent can respond.
+
+**Deploying version** marks an unselected version whose deployment is queued or
+running. Until the Console knows more, it shows **Read-only admitted snapshot**.
+**Historical version** can mark a version known to predate the selection.
+The Console calls an unreadable selection newer only after confirming that order.
 Verify the runtime and a real response with
 [Agent troubleshooting](../topics/agent-troubleshoot.md).
 
