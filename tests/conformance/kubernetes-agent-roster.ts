@@ -159,6 +159,8 @@ export function checkAgentRoster(
   const duplicateRefusal = (first: string, second: string) =>
     `The OpenClaw Gateway normalizes agents.entries.${first} and agents.entries.${second} to the same Agent ID: rename one.`;
   const agentsRefusal = "The OpenClaw Gateway requires agents to be an object.";
+  // The shortened path retains 67 pairs from the submitted key before the ellipsis.
+  const longKeyRefusal = idRefusal(`agents.entries["${"k.".repeat(67)}…`);
   const gatewayRefusals: readonly RosterRefusal[] = [
     [{ ownership: "explicit", entries: {} }, emptyRefusal],
     [{ ownership: "explicit" }, emptyRefusal],
@@ -218,6 +220,7 @@ export function checkAgentRoster(
     [{ ownership: "explicit", entries: { _X: {}, "_x--": {} } }, duplicateRefusal("_X", "_x--")],
     [null, agentsRefusal],
     [[], agentsRefusal],
+    [{ entries: { ["k.".repeat(200)]: {} } }, longKeyRefusal],
   ];
   assertAccepts(openClaw, [
     // OpenClaw reads an empty roster as `{ main: {} }` and drops an empty list beside it.
@@ -232,7 +235,7 @@ export function checkAgentRoster(
       defaults: { systemAgent: { agentId: "Main" } },
     },
   ]);
-  const longKey = "k.".repeat(200);
+  assert.equal(Array.from(longKeyRefusal).length, 256);
   for (const selected of [openClaw, embedded, codex]) {
     const [harness] = selected;
     for (const [agents, message] of gatewayRefusals) {
@@ -242,18 +245,6 @@ export function checkAgentRoster(
         `${harness.mode} ${harness.id} ${JSON.stringify(agents)}`,
       );
     }
-    // The submitted key shortens the path so the message keeps the 256-code-point cap.
-    assert.throws(
-      () => validate(selected, { entries: { [longKey]: {} } }),
-      (error: unknown) =>
-        error instanceof ConfigurationHarnessError &&
-        Array.from(error.message).length === 256 &&
-        error.message.startsWith(
-          'The OpenClaw Gateway rejects the Agent ID in agents.entries["k.k.',
-        ) &&
-        error.message.endsWith("…: use up to 64 letters, digits, _ or -, not starting with -."),
-      `${harness.mode} ${harness.id} long key`,
-    );
   }
   // Only dedicated execution serves main; embedded OpenClaw keeps any valid roster and follows
   // its Gateway's sole default Agent for workspace files.

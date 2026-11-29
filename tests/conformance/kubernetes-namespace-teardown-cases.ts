@@ -553,7 +553,7 @@ export async function checkExistingNamespaceAdoption() {
   );
 
   const neverAdopted = await run({ deleting: true });
-  assert.deepEqual(neverAdopted.result, { namespaceId: tenant.id, namespaceDeleted: true });
+  assert.deepEqual(neverAdopted.result, removed);
   assert.deepEqual(neverAdopted.patches, []);
 
   for (const mutate of [
@@ -562,11 +562,7 @@ export async function checkExistingNamespaceAdoption() {
     (namespace) => (namespace.metadata.annotations["openclaw.dev/namespace-id"] = "ns_other"),
   ] satisfies MutateNamespace[]) {
     const ambiguous = await run({ mutate, deleting: true });
-    assert.deepEqual(ambiguous.result, {
-      namespaceId: tenant.id,
-      namespaceDeleted: false,
-      failure: "permanent",
-    });
+    assert.deepEqual(ambiguous.result, refused);
     assert.deepEqual(ambiguous.patches, []);
   }
 
@@ -899,9 +895,8 @@ function adoptedNamespaceTeardownFixture(
 // Finding 1400: an existing namespace outlives its OCC Namespace, so teardown removes the
 // orphans a failed create left there, matched by this Namespace's full ownership only.
 export async function checkAdoptedNamespaceOrphanTeardown() {
-  const deleted = { namespaceId: tenant.id, namespaceDeleted: true };
   const swept = adoptedNamespaceTeardownFixture();
-  assert.deepEqual(await swept.teardown(), deleted);
+  assert.deepEqual(await swept.teardown(), removed);
   // Without repository credentials the worker may not list Secrets (finding 2201), so the
   // Secret orphan stays: the documented gap. ConfigMaps and ServiceAccounts are swept.
   assert.deepEqual(swept.remaining(), [...swept.kept, "Secret:secret-orphan"].sort());
@@ -909,7 +904,7 @@ export async function checkAdoptedNamespaceOrphanTeardown() {
 
   const repositoryOptions = repositoryTeardownOptions();
   const all = adoptedNamespaceTeardownFixture(repositoryOptions);
-  assert.deepEqual(await all.teardown(), deleted);
+  assert.deepEqual(await all.teardown(), removed);
   assert.deepEqual(all.remaining(), [...all.kept].sort());
   // Only the orphans and OCE's fixed infrastructure were deleted.
   assert.deepEqual(all.state.calls.filter((call) => call.startsWith("delete ")).sort(), [
@@ -937,14 +932,14 @@ export async function checkAdoptedNamespaceOrphanTeardown() {
     assert.equal(result.failure, failure, step);
     assert.ok(failed.objects.has("ResourceQuota:openclaw-quota"), step);
     delete failed.state.fail[step];
-    assert.deepEqual(await failed.teardown(), deleted, step);
+    assert.deepEqual(await failed.teardown(), removed, step);
     assert.deepEqual(failed.remaining(), [...failed.kept].sort(), step);
   }
 
   // An orphan another actor deletes first is gone all the same.
   const vanished = adoptedNamespaceTeardownFixture();
   vanished.state.vanished = "ConfigMap:configuration-orphan";
-  assert.deepEqual(await vanished.teardown(), deleted);
+  assert.deepEqual(await vanished.teardown(), removed);
   assert.ok(!vanished.objects.has("ConfigMap:configuration-orphan"));
 
   // A list answer with an object outside the selector is refused before anything is deleted.
@@ -954,11 +949,7 @@ export async function checkAdoptedNamespaceOrphanTeardown() {
     kind: "ServiceAccount",
     metadata: { name: "operator-unlabelled", namespace: "customer-support", uid: "foreign-uid" },
   });
-  assert.deepEqual(await unselected.teardown(), {
-    namespaceId: tenant.id,
-    namespaceDeleted: false,
-    failure: "permanent",
-  });
+  assert.deepEqual(await unselected.teardown(), refused);
   assert.ok(!unselected.state.calls.some((call) => call.startsWith("delete ServiceAccount")));
   assert.ok(unselected.objects.has("ServiceAccount:agent-orphan"));
   assert.ok(unselected.objects.has("ResourceQuota:openclaw-quota"));
