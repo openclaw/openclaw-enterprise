@@ -85,11 +85,11 @@ polls pending deployments/cleanup across tabs and outages. `show` never calls
 `onFreshRecord`, which retries failed overviews on fresh matching terminal reads.
 `terminalOverview` shares per-outcome reads. `recordGeneration` rejects stale records.
 After success, `detail.mts:versionNotice` awaits selection. Unknown status shows
-read-only. A newly failed Agent/history pair emits `overviewReadFailed` and marks
-**Last known selection**. `overviewUnavailable` retains the warning. A cleanup-only
-poll cannot reinstate the qualifier. A successful pair or accepted Agent update,
-including Stop, confirms the returned selection. Only post-success Agent reads confirm
-newer hidden selections. Failed refreshes preserve that confirmation for the same selection.
+read-only. Each failed Agent/history check signals `overviewReadFailed` and shows
+**Last known selection**. Accepted Agent responses, including Stop, confirm selection
+even when cleanup polls repeat the `overviewUnavailable` warning.
+Only post-success Agent reads confirm newer hidden selections. Failures preserve
+that ordering for the same selection.
 Refusals clear caches/reads, opening details. Matching errors share alerts. `401` expires sessions.
 Revision changes replace **View deployment**. Otherwise focus stays.
 

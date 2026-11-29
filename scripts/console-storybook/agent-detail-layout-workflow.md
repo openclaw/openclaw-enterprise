@@ -253,16 +253,16 @@ was requested and cleanup could not be confirmed. The row still shows **Deleting
 Open **Namespaces**, then return to **Agents** and check that the notice has cleared.
 Use **Reset story** to repeat the simulated status response.
 
-11. In **Components / Stop Agent / First Deployment Failed**, **Stop Agent** stays
-    enabled despite no selection and a failed latest readable deployment.
-    Newer queued work may be hidden. Open, cancel, then reopen and confirm.
-    The result replaces the action description without repeating it. **Denied**
-    has no Stop control. In **First deployment queued**, confirm Stop and check
-    **Deployment cancellation requested**
-    without claiming cleanup finished. Controller and Native IAM tests cover mixed-history filtering,
-    Stop authorization and clearing the result after another actor deploys and stops.
+11. In **Components / Stop Agent / First Deployment Failed**, no version is
+    selected. Newer queued work may be hidden, so **Stop Agent** stays enabled.
+    Cancel the confirmation, then reopen and confirm. The result replaces the
+    action description without repeating it. **Denied** has no Stop control.
+    In **First deployment queued**, Stop reports **Deployment cancellation
+    requested** without claiming cleanup finished. Controller and Native IAM tests
+    cover mixed-history filtering, Stop authorization and clearing the result
+    after another actor deploys and stops.
 
-**New version completes, Agent reread fails** opens v7 **Configuration**.
-When v7 completes, check **Deployed version** and **Last known selection** (v6).
-In **Deployment**, choose **Refresh deployment**. **Selected for service** changes
-to v7. **Viewing version** stays v7.
+In **New version completes, Agent reread fails**, **Configuration** shows
+v7 as **Deployed version** and v6 as **Last known selection**. In **Deployment**,
+**Refresh deployment** confirms v7. View v6, return to **Deployment** and refresh.
+Confirm v6 stays open with v7 selected.
