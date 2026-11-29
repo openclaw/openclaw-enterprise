@@ -3997,48 +3997,70 @@ test("a Logs view that loads before its Agent page reveals opens at the newest o
   await pane.getByText("followed output").waitFor();
   assert.equal(await pane.evaluate(atBottom), true);
 
-  // Deliver the next page halfway through selecting a word in the visible tail.
-  const logUrl = (value: URL) =>
-    value.origin === fixture.origin &&
-    value.pathname.endsWith(`/deployments/${revisionId}/runtime/logs`) &&
-    value.searchParams.has("cursor");
-  const held = await holdRequests(t, page, logUrl, {
-    method: "GET",
-    once: true,
-    afterServer: true,
-  });
-  computeDriver.state.lines.push(
-    ...Array.from({ length: 48 }, (_, i) => line(3 + i, `burst ${i + 1}`)),
-  );
-  await page.clock.runFor(2_000);
-  const upstream = await held.requested;
-  assert.equal(upstream?.status(), 200);
-  const message = pane.getByText("earlier output 119", { exact: true });
-  await message.scrollIntoViewIfNeeded();
-  assert.equal(await pane.evaluate(atBottom), true);
-  const { left, right, y } = await logWordBounds(message, "output");
+  const waitForLogRead = (parameter: "cursor" | "tailLines") =>
+    page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.origin === fixture.origin &&
+        url.pathname.endsWith(`/deployments/${revisionId}/runtime/logs`) &&
+        url.searchParams.has(parameter)
+      );
+    });
   const selection = () => page.evaluate(() => globalThis.getSelection()?.toString());
   const top = () => pane.evaluate((node) => node.scrollTop);
-  const before = await top();
-  await page.mouse.move(left + 1, y);
-  await page.mouse.down();
-  try {
-    await page.mouse.move((left + right) / 2, y, { steps: 4 });
-    assert.equal(await selection(), "out");
-    held.release();
-    await pane.getByText("burst 48", { exact: true }).waitFor();
-    assert.equal(await top(), before, "the drag keeps the same text under the pointer");
-    await page.mouse.move(right - 1, y, { steps: 4 });
-  } finally {
-    await page.mouse.up();
+  async function selectDuringPoll(text: string, first: number, last: number) {
+    for (let second = first; second <= last; second++) {
+      computeDriver.state.lines.push(line(second, `burst output ${second}`));
+    }
+    const message = pane.getByText(text, { exact: true });
+    await message.scrollIntoViewIfNeeded();
+    assert.equal(await pane.evaluate(atBottom), true);
+    const { left, right, y } = await logWordBounds(message, "output");
+    const before = await top();
+    await page.mouse.move(left + 1, y);
+    await page.mouse.down();
+    try {
+      await page.mouse.move((left + right) / 2, y, { steps: 4 });
+      assert.equal(await selection(), "out");
+      // Let the real cursor request start halfway through the drag.
+      const response = waitForLogRead("cursor");
+      await page.clock.runFor(2_000);
+      assert.equal((await response).status(), 200);
+      await pane.getByText(`burst output ${last}`, { exact: true }).waitFor();
+      assert.equal(await top(), before, "the drag keeps the same text under the pointer");
+      await page.mouse.move(right - 1, y, { steps: 4 });
+    } finally {
+      await page.mouse.up();
+    }
+    assert.equal(await selection(), "output");
+    await waitForIdleFetches(page);
   }
-  assert.equal(await selection(), "output");
-  await waitForIdleFetches(page);
+
+  await selectDuringPoll("earlier output 119", 3, 50);
   computeDriver.state.lines.push(line(51, "after selection"));
   await page.clock.runFor(2_000);
   await pane.getByText("after selection", { exact: true }).waitFor();
   assert.equal(await pane.evaluate(atBottom), true);
   assert.equal(await selection(), "output");
+
+  // A failed Refresh keeps the current rows. Follow should still catch up after backoff.
+  await selectDuringPoll("burst output 49", 52, 57);
+  assert.equal(await pane.evaluate(atBottom), false);
+  computeDriver.state.readError = new Error("synthetic dependency unavailable");
+  const refresh = waitForLogRead("tailLines");
+  await page.getByRole("button", { name: "Refresh logs", exact: true }).click();
+  assert.equal((await refresh).status(), 503);
+  const error = page.locator(".log-error");
+  await error.waitFor();
+  assert.match((await error.textContent()) ?? "", /Runtime status or logs are unavailable/);
+  await waitForIdleFetches(page);
+  computeDriver.state.readError = undefined;
+  computeDriver.state.lines.push(line(58, "output after failed Refresh"));
+  await page.clock.runFor(10_000);
+  assert.equal(await pane.evaluate(atBottom), true, "Follow resumes after the failed Refresh");
+  await pane.getByText("output after failed Refresh", { exact: true }).waitFor();
+  assert.equal(await pane.evaluate(atBottom), true);
+  assert.equal(await error.isVisible(), false);
 });
 
 // Records the window's scroll offset whenever the Agent page is shown, from before the console's

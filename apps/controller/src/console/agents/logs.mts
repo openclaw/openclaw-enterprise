@@ -681,6 +681,7 @@ export function renderAgentLogs(
 
   function clearShownLines() {
     cursor = null;
+    deferredTailTop = undefined;
     pane.replaceChildren();
     rows = 0;
     shownSelection = null;
@@ -1038,11 +1039,8 @@ export function renderAgentLogs(
           // A restart normally clears the old view. Do that now if it must wait for an
           // in-flight read (whose denial still wins), or there is no readable replacement.
           if (reading || !readableSelection()) {
-            cursor = null;
-            pane.replaceChildren();
-            rows = 0;
+            clearShownLines();
             logStatus.textContent = "";
-            applyFilters();
           }
           showLogError(null);
           void readLogs({ restart: true });
@@ -1282,7 +1280,12 @@ export function renderAgentLogs(
       if (!current() || !following) {
         return;
       }
-      if (deferredTailTop !== undefined && !document.hidden && !pane.matches(":active")) {
+      if (
+        deferredTailTop !== undefined &&
+        !reading &&
+        !document.hidden &&
+        !pane.matches(":active")
+      ) {
         // A reader who scrolled away during the drag keeps their place.
         if (pane.scrollTop === deferredTailTop) {
           pane.scrollTop = pane.scrollHeight;
@@ -1300,9 +1303,6 @@ export function renderAgentLogs(
   }
 
   async function readLogs({ restart }: { restart: boolean }) {
-    if (restart) {
-      deferredTailTop = undefined;
-    }
     const source = selectedSource();
     const pod = selectedPod();
     if (reading && restart) {
@@ -1331,7 +1331,8 @@ export function renderAgentLogs(
     // Refreshing the lines shown keeps them until the new page arrives, so a failed or
     // rate-limited refresh leaves them in place (finding 1715). A refusal still clears them in
     // showLogReadError, and another selection clears them here: they belong to the old one. So
-    // do lines without a cursor (rejected, say): nothing could read on from them.
+    // do lines without a cursor (rejected, say): nothing could read on from them. A pending
+    // tail scroll belongs to the retained rows until those rows are cleared or replaced.
     const keepShown = restart && cursor !== null && selection === shownSelection;
     // A refresh that ends without a page puts back the status line of the lines still shown.
     const restoreShownStatus = () => {
@@ -1370,10 +1371,8 @@ export function renderAgentLogs(
       showLogError(null);
       logsAllowed = true;
       if (restart) {
-        pane.replaceChildren();
-        rows = 0;
+        clearShownLines();
         shownSelection = selection;
-        updateFilterStatus();
       }
       cursor = page.cursor;
       appendRecords(page.rows);
