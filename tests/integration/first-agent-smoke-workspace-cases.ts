@@ -23,6 +23,8 @@ const peerReplacementEdit = "synthetic replacement peer workspace edit\n";
 const responseDetail = "synthetic response detail";
 const agentPath = `/namespaces/${namespaceId}/agents/${agentId}/workspace/files/USER.md`;
 const peerPath = `/namespaces/${namespaceId}/agents/${peerId}/workspace/files/USER.md`;
+const workspaceMeta = { requestId: "req_00000000-0000-4000-8000-000000000001" };
+const workspaceUpdateAck = JSON.stringify({ data: { name: "USER.md" }, meta: workspaceMeta });
 
 type ReadReply =
   | "saved"
@@ -83,7 +85,7 @@ async function workspaceFixture(
           // Apply the edit but lose its response to exercise the ambiguous outcome.
           response.destroy();
         } else {
-          response.end(JSON.stringify({ data: { name: "USER.md", content: peerWrittenEdit } }));
+          response.end(workspaceUpdateAck);
         }
         return;
       }
@@ -97,6 +99,7 @@ async function workspaceFixture(
         response.end(
           JSON.stringify({
             data: { name: "USER.md", content },
+            meta: workspaceMeta,
           }),
         );
       } else if (outcome === "invalid-json" || outcome === "unconfirmed-invalid-json") {
@@ -214,7 +217,7 @@ export function registerWorkspaceReadCases() {
       response.setHeader("content-type", "application/json");
       if (requests.length > 1) {
         request.resume();
-        response.end(JSON.stringify({ data: { name: "USER.md", content: edit.content } }));
+        response.end(workspaceUpdateAck);
         return;
       }
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
