@@ -53,7 +53,12 @@ import {
   waitForShownInputValue,
   secretOptionLabel,
 } from "./console-agents-browser-helpers.ts";
-import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
+import {
+  settledFetches,
+  trackSettledFetches,
+  waitForIdleFetches,
+  waitForSettledFetches,
+} from "./console-fetch-accounting.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import { createRepositoryLaunchFixture } from "./console-agents-test-support.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
@@ -2041,33 +2046,23 @@ test("carried channel Source choices survive the page load after a failed reread
 
 // After Save Configuration the rebuilt summary showed "Bound Secret · sec_… · Loading
 // metadata…" on two lines until the Secret was reread, then collapsed to its name and moved the
-// cards below (CLS 0.073, finding 1482). It now keeps the name it already showed.
-test("a saved Configuration's summary keeps the Secret name while it rereads it", async (t) => {
+// cards below (CLS 0.073, finding 1482). A reader who reaches the link while saving can still
+// follow it after the rebuild and the metadata reread.
+test("a Configuration save keeps the focused Summary model key link through the Secret reread", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Summary Name");
   const model = await fixture.createSecret(namespace.id, "Summary model key", "hidden-model");
   const agent = await fixture.createAgent(namespace.id, "Summary Name", nativeValues("before"), {
     harnessAuth: { method: "api_key", source: model.ref },
   });
-  let reads = 0;
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
-  const { promise: rereading, resolve: markRereading } = Promise.withResolvers<void>();
-  t.after(() => release());
   const page = await openTab(t, fixture, namespace, agent, "configuration", {
-    // The rebuilt summary's metadata read waits, as on a slow link (a hand-written count, not
-    // Playwright's { times }).
-    beforeLogin: (routed) =>
-      routed.route(`**/namespaces/${namespace.id}/secrets/${model.id}`, async (route) => {
-        reads += 1;
-        if (reads === 2) {
-          markRereading();
-          await held;
-        }
-        await route.continue().catch(() => {});
-      }),
+    beforeLogin: trackSettledFetches,
   });
   await page.getByRole("heading", { name: "Summary Name" }).waitFor();
-  const name = page.getByRole("link", { name: "Summary model key", exact: true });
-  await name.waitFor();
+  const link = page.getByRole("link", { name: "Summary model key", exact: true });
+  await link.waitFor();
+  const href = await link.getAttribute("href");
+  assert.ok(href);
+  const linkIsFocused = () => link.evaluate((node) => node === globalThis.document.activeElement);
   const metadataLoading = await page.evaluateHandle(() => {
     const seen: string[] = [];
     new globalThis.MutationObserver(() => {
@@ -2082,14 +2077,54 @@ test("a saved Configuration's summary keeps the Secret name while it rereads it"
   await page.getByRole("button", { name: "Edit Configuration" }).click();
   await openAdvancedSettings(page);
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(nativeValues("after"), null, 2));
-  await page.getByRole("button", { name: "Save Configuration" }).click();
+
+  const patch = await holdRequests(t, page, `**${configurationPath({ namespace, agent })}`, {
+    once: true,
+    method: "PATCH",
+    afterServer: true,
+  });
+  const secretPath = `/namespaces/${namespace.id}/secrets/${model.id}`;
+  const metadata = await holdRequests(t, page, `**${secretPath}`, { once: true, method: "GET" });
+  await page.getByRole("button", { name: "Save Configuration" }).focus();
+  await page.keyboard.press("Enter");
+  assert.equal((await patch.requested)?.status(), 200);
+  assert.equal(await focusedText(page), "Checking Configuration…");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await linkIsFocused(), true, "the model key link is reachable while saving");
+
+  patch.release();
   await page.getByRole("status").filter({ hasText: "Configuration saved." }).waitFor();
-  // The reread can reach this route after the status shows, so wait for it rather than count
-  // (finding 2223); the name must stay while the reread is held.
-  await within(rereading, "the rebuilt summary's held Secret reread");
-  assert.ok(reads >= 2, "the rebuilt summary rereads the Secret");
-  assert.equal(await name.isVisible(), true);
+  await metadata.requested;
+  assert.equal(await link.isVisible(), true);
+  assert.equal(await link.getAttribute("href"), href);
   assert.deepEqual(await metadataLoading.jsonValue(), []);
+  assert.equal(
+    await linkIsFocused(),
+    true,
+    "the rebuilt Summary keeps focus on the model key link",
+  );
+
+  const priorReads = await settledFetches(page, secretPath);
+  const metadataResponse = responseTo(page, "GET", fixture.origin + secretPath);
+  metadata.release();
+  assert.equal((await metadataResponse).status(), 200);
+  await waitForSettledFetches(page, secretPath, priorReads + 1);
+  assert.equal(await link.getAttribute("href"), href);
+  assert.equal(
+    await linkIsFocused(),
+    true,
+    "the metadata response leaves the model key link focused",
+  );
+
+  const opened = page.context().waitForEvent("page");
+  await page.keyboard.press("Enter");
+  const metadataPage = await opened;
+  await metadataPage
+    .getByRole("dialog", { name: model.name, exact: true })
+    .getByRole("link", { name: agent.name, exact: true })
+    .waitFor();
+  await metadataPage.close();
 });
 
 // A channel save's own state clears before the saved draft refreshes, so only the refresh keeps

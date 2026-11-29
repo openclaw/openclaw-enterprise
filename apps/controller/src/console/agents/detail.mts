@@ -5556,6 +5556,15 @@ export async function renderAgentDetail(
       versionLayout.getBoundingClientRect().bottom,
       globalThis.innerHeight,
     );
+    // The first summary describes the Configuration. The channel proxy has its own summary.
+    const modelKeyLink = () =>
+      selected === "draft" && selectedTab === "configuration"
+        ? content
+            .querySelector("dl.configuration-summary")
+            ?.querySelector<HTMLAnchorElement>(".secret-reference a[href]")
+        : null;
+    const key = modelKeyLink();
+    const focusedKeyUrl = key && key === document.activeElement ? key.href : null;
     try {
       await renderTab();
     } finally {
@@ -5584,6 +5593,13 @@ export async function renderAgentDetail(
         )
       : null;
     let control: HTMLElement | undefined = named ?? tabControls.get(selectedTab);
+    // The rebuild removed the focused link. Only follow the reader to that same destination.
+    if (focusedKeyUrl && document.activeElement === document.body) {
+      const link = modelKeyLink();
+      if (link?.href === focusedKeyUrl && !isUnavailable(link)) {
+        link.focus();
+      }
+    }
     // Disabling Save or replacing its editor can leave focus on the body. Restore it then, but
     // don't take it back from a control the reader reached while saving.
     const focusMoved = Boolean(document.activeElement) && document.activeElement !== document.body;
