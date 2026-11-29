@@ -598,12 +598,9 @@ function validateOperatorWorkspaceResource(value: unknown, path: string): void {
   }
 }
 
-function validateWorkspaceMount(mount: {
-  readonly claimName: string;
-  readonly subPath: string;
-  readonly mountPath: string;
-  readonly readOnly: boolean;
-}): void {
+type WorkspaceMount = HarnessWorkloadRequirements["workspaceMounts"][number];
+
+function validateWorkspaceMount(mount: WorkspaceMount): void {
   nonempty(mount.claimName, "Workspace mount claimName");
   const subPath = nonempty(mount.subPath, "Workspace mount subPath");
   if (subPath === "/" || subPath.startsWith("/") || subPath.includes("..")) {
@@ -618,12 +615,9 @@ function validateWorkspaceMount(mount: {
   }
 }
 
-function validateSandboxDataMount(mount: {
-  readonly claimName?: string;
-  readonly subPath: string;
-  readonly mountPath: string;
-  readonly readOnly: boolean;
-}): void {
+function validateSandboxDataMount(
+  mount: OpenShellSandboxDriverOptions["kubernetes"]["sandboxDataMount"],
+): void {
   if (mount.claimName !== undefined) {
     nonempty(mount.claimName, "OpenShell sandboxDataMount claimName");
   }
@@ -1435,11 +1429,7 @@ interface OpenShellWorkspaceLink {
   readonly target: string;
 }
 
-function relocatedWorkspaceMountPath(mount: {
-  readonly claimName: string;
-  readonly subPath: string;
-  readonly mountPath: string;
-}): string {
+function relocatedWorkspaceMountPath(mount: WorkspaceMount): string {
   return `${OPENSHELL_WORKSPACE_MOUNTS}/${sha256Hex(
     JSON.stringify([mount.claimName, mount.subPath, mount.mountPath]),
     16,
@@ -2452,17 +2442,12 @@ function assertNoRepositoryEnrollment(
   }
 }
 
-function sandboxSpec(
+function kubernetesHarnessLayout(
   options: OpenShellSandboxDriverOptions,
   revision: Readonly<AgentRevision>,
   requirements: HarnessWorkloadRequirements,
-  runtimeProvider?: string,
-  providerEnvironment: ReadonlySet<string> = new Set(),
-  workspaceNodeBinding?: WorkspaceNodeBinding,
-  egressPolicy?: Readonly<Record<string, unknown>>,
-  plugin?: ReturnType<typeof openShellPluginPolicy>,
-  mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
-) {
+  workspaceNodeBinding?: Pick<WorkspaceNodeBinding, "inspected">,
+): OpenShellHarnessLayout {
   const dataMount = sandboxDataMount(options, requirements);
   const workspace = workspaceVolumeMounts(requirements, dataMount, revision.id);
   const volumeMounts = workspace.mounts;
@@ -2476,36 +2461,25 @@ function sandboxSpec(
     },
     volumes: workspace.volumes,
   };
-  return sandboxLaunchSpec(
-    options,
-    revision,
-    requirements,
-    {
-      workspacePath: dataMount.mount_path,
-      workspaceMountPaths: workspace.workspaceMountPaths,
-      resources: {
-        requests: { ...resources.requests, "ephemeral-storage": "256Mi" },
-        limits: { ...resources.limits, "ephemeral-storage": "1Gi" },
-      },
-      driverConfig,
-      filesystem: filesystemPolicy(options, dataMount, volumeMounts),
-      command: sandboxCommand(
-        requirements.command,
-        workspace.links,
-        revision.harness.id === "openclaw",
-        requirements.loginMode,
-        requirements.workspaceSetup,
-        revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined,
-        workspaceNodeBinding?.inspected,
-      ),
+  return {
+    workspacePath: dataMount.mount_path,
+    workspaceMountPaths: workspace.workspaceMountPaths,
+    resources: {
+      requests: { ...resources.requests, "ephemeral-storage": "256Mi" },
+      limits: { ...resources.limits, "ephemeral-storage": "1Gi" },
     },
-    runtimeProvider,
-    providerEnvironment,
-    workspaceNodeBinding,
-    egressPolicy,
-    plugin,
-    mcpPolicies,
-  );
+    driverConfig,
+    filesystem: filesystemPolicy(options, dataMount, volumeMounts),
+    command: sandboxCommand(
+      requirements.command,
+      workspace.links,
+      revision.harness.id === "openclaw",
+      requirements.loginMode,
+      requirements.workspaceSetup,
+      revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined,
+      workspaceNodeBinding?.inspected,
+    ),
+  };
 }
 
 interface OpenShellHarnessLayout {
@@ -4217,10 +4191,14 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     plugin?: ReturnType<typeof openShellPluginPolicy>,
     mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
   ) {
-    return sandboxSpec(
-      this.options,
-      context.revision,
-      context.requirements,
+    const options = this.options;
+    const revision = context.revision;
+    const requirements = context.requirements;
+    return sandboxLaunchSpec(
+      options,
+      revision,
+      requirements,
+      kubernetesHarnessLayout(options, revision, requirements, binding),
       runtimeProvider,
       providerEnvironment,
       binding,
