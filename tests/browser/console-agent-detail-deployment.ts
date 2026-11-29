@@ -553,6 +553,7 @@ test("Agent detail separates the current version, viewed version, and latest dep
       .filter({ hasText: /^v2(?: ·|$)/ })
       .getAttribute("value"),
   );
+  await waitForChosenVersion(page, 2);
   await page
     .locator(".agent-version-metadata .resource-id")
     .filter({ hasText: pending.id })
@@ -564,7 +565,7 @@ test("Agent detail separates the current version, viewed version, and latest dep
       .filter({ hasText: /^v1(?: ·|$)/ })
       .getAttribute("value"),
   );
-  await waitForChosenVersion(page);
+  await waitForChosenVersion(page, 1);
   await page
     .locator(".agent-version-metadata .resource-id")
     .filter({ hasText: current.revision.id })

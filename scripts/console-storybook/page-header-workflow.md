@@ -58,11 +58,22 @@ deployment or clipboard permissions in a real browser profile.
 2. Sign in to a development Controller with enough Agents to scroll. Filter the Agents list, use the arrow keys to reach a row below the fold, and press Enter. Enable a browser network throttling profile with 1,500 ms latency for the return.
 3. From the top of the Agent page, press browser Back. Leave the keyboard and pointer alone until the list returns. The inert detail must stay in place. When **Still checking…** appears, it must be visible without shifting the heading or reading position. The list must restore the filter and show the focused Agent row. Repeat after scrolling the detail to Configuration, at desktop and phone widths.
 4. Repeat the slow return and press Tab until **Namespace** has focus while the list read is pending. Let the unchanged list load. Namespace must remain focused and visible, and the next Tab must continue from it. Repeat with browser Back and **← Agents** at desktop and phone widths.
+5. In **Pages / Agent detail / Page header with a long name**, use the keyboard to switch from Engineering to Research. Check that the Research Agents list opens.
+6. On a signed-in Controller, open an Agent from the West list. Switch to East and open an Agent there. Slow the West list read and switch back to West. The Agents heading takes focus immediately. East’s name, ID and copy button disappear. If the read takes long enough, **Loading…** appears. When the list returns, the West row should be focused and visible. Repeat and Tab to **Namespace** while waiting. On a phone, try Shift+Tab to **Open navigation** instead. Focus should stay where you moved it.
+7. On the signed-in Controller, repeat the West-to-East route. Slow the session check. In the browser’s Back history menu, choose the West Agent, skipping the East list. While the check is pending, switch to another browser tab and return. When the West Agent appears, its heading should have focus, and the first Tab should reach **Refresh**. Repeat and move focus to the **Agents** link in the sidebar while waiting. Focus should stay on that link. At 390 × 844, repeat and press Shift+Tab to focus the closed **Open navigation** button after returning to the browser tab, while the West Agent is still loading. When loading finishes, focus should stay on **Open navigation**, and the next Tab should reach the account button.
+8. On the signed-in Controller, open a saved Agent version and select **Edit current Configuration**. In the draft’s **Configuration** tab, edit a long JSON value, scroll within the editor, and select a word backwards. Use browser Back to return to the saved version, then Forward to the draft. While the session check is pending, switch to another browser tab and return. The editor should regain focus with its selection and scroll position intact. The first character you type should replace the selected word. Try both returning before the check finishes and waiting in the other tab until it finishes. At desktop and phone widths, move focus to the account button during the check. It should stay focused and in view.
+
+   Tab back to the unchanged editor and check that the selected word is visible before typing.
+
+In a disposable Controller, filter the list. Press Down Arrow until a test Agent scrolls into view. Switch tabs while another test user deletes that Agent. Once deletion finishes, return. The **Agents** heading should have a visible focus ring. Enter should leave you on the list.
+
+Repeat after scrolling the focused name out of view before switching tabs. In a separate run, scroll to a different position while the list reloads and stay there. Neither run should jump to the heading. If you tab to **Namespace** while waiting, check that focus stays there.
 
 The stock Row navigation story has two rows and no built-in return delay. To check the slow return in the standalone story, supply extra rows and a delayed successful reply.
 
-The signed-in browser test holds the successful list response automatically. Install the Console browser test prerequisites before running it.
+The signed-in browser tests hold successful responses automatically. Install the Console browser test prerequisites before running them.
 
 ```sh
-node --test --test-name-pattern="Back keeps the keyboard-focused Agent in view when the filtered list changes" tests/browser/console-refocus-focus.test.ts
+node --test --test-name-pattern="Back keeps the keyboard-focused Agent in view when the filtered list changes|refocusing after a refused row" tests/browser/console-refocus-focus.test.ts
+node --test --test-name-pattern="Switching Namespace|Back across Namespaces" tests/browser/console-retained-revalidation.test.ts
 ```
