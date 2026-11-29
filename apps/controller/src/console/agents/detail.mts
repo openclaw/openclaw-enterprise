@@ -792,13 +792,16 @@ export async function renderAgentDetail(
     return revision;
   }
 
-  function revisionsForPage(page: RevisionPage): RevisionPage {
+  function revisionsForPage(page: RevisionPage, { recordOutcomes = true } = {}): RevisionPage {
     if (
       page.revisions.some((item) => item.agentId !== agentId || item.namespaceId !== namespaceId)
     ) {
       throw new Error(
         "The version history did not identify this Agent. Refresh to check it again.",
       );
+    }
+    if (!recordOutcomes) {
+      return page;
     }
     for (const item of page.revisions) {
       // A version that a newer one or a Stop ended is listed as failed too, with the code that
@@ -1040,9 +1043,9 @@ export async function renderAgentDetail(
   let currentRuntimeState = agent.desiredRuntimeState;
   // A failed overview keeps the last accepted Agent selection but cannot confirm it.
   let agentRereadFailed = false;
-  // Counts applied Agent states and foreground serving changes that supersede older reads.
+  // A newer Agent update or failed check fences off earlier serving reads.
   let agentUpdates = 0;
-  // When the last Agent state was applied, on the document's performance clock.
+  // Foreground reads record their start on the same document clock.
   let agentUpdatedAt = Number.NEGATIVE_INFINITY;
   let visibleRevisions: Revision[] = [];
   // True once the readable version list loaded; until then nothing counts as hidden.
@@ -2857,12 +2860,15 @@ export async function renderAgentDetail(
       !fresh.activeRevisionId &&
       !deploymentPending(latestDeploymentStatus) &&
       (changed || Date.now() - newerVersionListedAt >= NEWER_VERSION_REREAD_MS);
-    if (!changed && !newerDeployment) {
+    const keepSelection = !changed && !agentRereadFailed;
+    if (keepSelection && !newerDeployment) {
       return;
     }
     const unknownVersion =
       newerDeployment ||
-      (fresh.activeRevisionId !== undefined && !listedRevisions.has(fresh.activeRevisionId));
+      (changed &&
+        fresh.activeRevisionId !== undefined &&
+        !listedRevisions.has(fresh.activeRevisionId));
     if (newerDeployment) {
       newerVersionListedAt = Date.now();
     }
@@ -2873,7 +2879,7 @@ export async function renderAgentDetail(
     // A list with no new version or outcome changes nothing: the version chooser is not
     // rebuilt, so an open dropdown stays open and keeps focus.
     if (
-      !changed &&
+      keepSelection &&
       page &&
       latestRevisionResult?.status === "fulfilled" &&
       page.revisions.every((revision) => {
@@ -2924,18 +2930,17 @@ export async function renderAgentDetail(
     // after admission and can neither hold admission open nor report a Sandbox refusal.
     void rereadServing(recheck).catch(() => {});
   });
+  let clearLogsRunningVersion: (() => void) | null = null;
   async function runningVersion() {
-    servingReread ??= rereadServing()
-      .catch(() => {})
-      .finally(() => {
-        servingReread = null;
-      });
+    servingReread ??= rereadServing().finally(() => {
+      servingReread = null;
+    });
     await servingReread;
     const serving =
       currentRuntimeState === "running" && currentRevisionId !== selected
         ? visibleRevisions.find(({ id }) => id === currentRevisionId)
         : undefined;
-    if (!context.isCurrent() || deleting || !serving) {
+    if (!context.isCurrent() || deleting || agentRereadFailed || !serving) {
       return null;
     }
     const label = `v${serving.revision}`;
@@ -3463,19 +3468,45 @@ export async function renderAgentDetail(
             },
             path,
             mostRecent,
-            (freshAgent, freshRevisions, afterSuccess) =>
-              updateCurrentAgent(
-                freshAgent,
-                { status: "fulfilled", value: revisionsForPage(freshRevisions) },
-                snapshot,
-                afterSuccess,
-              ),
+            () => {
+              const updates = agentUpdates;
+              const revisionsAtStart = latestRevisionResult;
+              return {
+                apply(freshAgent, freshRevisions, afterSuccess) {
+                  const next = agentForPage(freshAgent);
+                  const agentCurrent = !deleting && updates === agentUpdates;
+                  // A newer Agent state can supersede the selection while this list is still
+                  // the newest. Validate both answers before applying either one.
+                  const applyRevisions =
+                    !deleting && (agentCurrent || revisionsAtStart === latestRevisionResult);
+                  const value = revisionsForPage(freshRevisions, {
+                    recordOutcomes: applyRevisions,
+                  });
+                  const result = { status: "fulfilled", value } as const;
+                  if (agentCurrent) {
+                    updateCurrentAgent(next, result, snapshot, afterSuccess);
+                  } else if (applyRevisions) {
+                    renderOverview(result, viewedSnapshot);
+                    renderDetailHeading();
+                  }
+                  return !servingProjectionPending;
+                },
+                failed() {
+                  if (!deleting && updates === agentUpdates) {
+                    // A Logs read already in flight cannot reconfirm this selection.
+                    agentUpdates += 1;
+                    agentUpdatedAt = performance.now();
+                    agentRereadFailed = true;
+                    clearLogsRunningVersion?.();
+                  }
+                },
+              };
+            },
             ({
               outcome: status,
               readFailed,
               readError,
               record,
-              overviewReadFailed,
               overviewUnavailable,
               overviewSettled,
               transientFailure,
@@ -3503,9 +3534,6 @@ export async function renderAgentDetail(
                 if (status !== "succeeded") {
                   selectionConfirmedAfterSuccess = false;
                 }
-              }
-              if (overviewReadFailed) {
-                agentRereadFailed = true;
               }
               latestOverviewUnavailable = overviewUnavailable;
               latestDeploymentUnavailable = readFailed;
@@ -5976,6 +6004,7 @@ export async function renderAgentDetail(
           },
         );
       logsFailure(recoveryLine);
+      clearLogsRunningVersion = logs.clearRunningVersion;
       logsServingChange = logs.showServingChange;
       logsServingChange(servingChange());
       content.append(logs.section);

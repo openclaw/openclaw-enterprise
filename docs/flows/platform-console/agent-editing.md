@@ -84,12 +84,11 @@ viewed version, preserves focus and ignores repeats. `createDeploymentStatusPane
 polls pending deployments/cleanup across tabs and outages. `show` never calls
 `onFreshRecord`, which retries failed overviews on fresh matching terminal reads.
 `terminalOverview` shares per-outcome reads. `recordGeneration` rejects stale records.
-After success, `detail.mts:versionNotice` awaits selection. Unknown status shows
-read-only. Each failed Agent/history check signals `overviewReadFailed` and shows
-**Last known selection**. Accepted Agent responses, including Stop, confirm selection
-even when cleanup polls repeat the `overviewUnavailable` warning.
-Only post-success Agent reads confirm newer hidden selections. Failures preserve
-that ordering for the same selection.
+After success, `detail.mts:versionNotice` awaits selection. Unknown status stays read-only.
+Agent responses confirm selection. Failed Agent/history checks show **Last known selection**
+unless a newer response, including Stop, confirmed it. History warnings persist.
+Cleanup warnings preserve selection. Only post-success reads confirm
+newer hidden selections. Failures preserve that ordering for the same selection.
 Refusals clear caches/reads, opening details. Matching errors share alerts. `401` expires sessions.
 Revision changes replace **View deployment**. Otherwise focus stays.
 

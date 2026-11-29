@@ -75,10 +75,10 @@ A running worker shows its previous result.
 Next eligibility does not promise a start time; missing evidence does not mean
 work never started.
 
-**Selected for service** shows the version OCC selected. If the Agent or history
-check fails, **Last known selection** shows the selection at the last successful
-check. A readable deployment result stays visible. Neither selection nor a
-successful deployment proves the Agent can respond.
+**Selected for service** shows OCC's confirmed selection. If an Agent or history
+check fails, **Last known selection** appears unless a newer response, such as Stop,
+confirmed it. Readable results remain visible. Neither selection nor deployment
+proves the Agent can respond.
 
 **Deploying version** marks an unselected version whose deployment is queued or
 running. Until the Console knows more, it shows **Read-only admitted snapshot**.
@@ -123,10 +123,11 @@ confirm or clear it. Diagnostics do not change deployment history, activate a
 version, repeat the startup model probe, or prove message delivery. You need Agent `read` and `operate` plus
 read access to that Agent revision.
 
-**Logs** on a deployed version shows its Pods, restarts, recent warning Events
-and redacted container output. It can follow new lines, filter the loaded
-lines by level or text, and download the last 1000 lines. Status needs the same
-grants as diagnostics; log text needs Agent `read_logs` or `administer` instead of `operate`.
+**Logs** shows this version's Pods, restarts, warning Events and redacted container
+output. Without Pods, Logs links only to a confirmed selection.
+Follow or filter lines by level or text, or download the last 1000. Status requires
+diagnostics grants. Log text requires Agent `read` and either `read_logs` or
+`administer`. The `operate` grant alone is insufficient.
 When a Pod is Ready and its containers have not restarted, its warning Events
 appear in muted text as earlier warnings, such as readiness probes that failed
 while it started. See [Agent logs](../topics/agent-logs.md).
