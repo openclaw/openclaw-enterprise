@@ -299,6 +299,18 @@ const RESOURCE_ID = Object.fromEntries(
   ]),
 ) as Readonly<Record<keyof typeof RESOURCE_ID_PREFIX, RegExp>>;
 
+const contractSuffix = {
+  invalid: ".",
+  pathLength: ": a path parameter is too long.",
+  query: ": this operation accepts no query parameters.",
+  body: ": this operation accepts no request body.",
+} as const;
+
+function contractFailure(reason: keyof typeof contractSuffix = "invalid"): RequestFailure {
+  const message = `The request does not match the operation contract${contractSuffix[reason]}`;
+  return failure(400, "INVALID_REQUEST", message);
+}
+
 // Runs only after the JSON parser refused a body, to tell text that is not JSON from JSON its
 // poisoning guard refused.
 function isJson(text: string): boolean {
@@ -639,11 +651,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         error.code === "FST_ERR_BAD_URL"
           ? failure(400, "INVALID_REQUEST", "The request path has a malformed percent-encoding.")
           : error.code === "FST_ERR_MAX_PARAM_LENGTH"
-            ? failure(
-                400,
-                "INVALID_REQUEST",
-                "The request does not match the operation contract: a path parameter is too long.",
-              )
+            ? contractFailure("pathLength")
             : // FST_ERR_ASYNC_CONSTRAINT; this app registers no async route constraints.
               failure(500, "INTERNAL_ERROR", "The platform request could not be completed.");
       // No hook runs for these, so record them as the onResponse hook records other requests,
@@ -1368,11 +1376,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       operation.operationId !== "recoverAgentFirstDeployment" &&
       operation !== connectionCallbackOperation
     ) {
-      throw failure(
-        400,
-        "INVALID_REQUEST",
-        "The request does not match the operation contract: this operation accepts no query parameters.",
-      );
+      throw contractFailure("query");
     }
     for (const [parameter, pattern] of Object.entries(RESOURCE_ID)) {
       if (
@@ -1838,7 +1842,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
 
     const namespaceId = params.namespaceId;
     if (!namespaceId) {
-      throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
+      throw contractFailure();
     }
     if (operation.operationId === "getNamespace") {
       const namespace = await controller.getNamespace(context.actorId, namespaceId);
@@ -2061,7 +2065,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
 
     const agentId = params.agentId;
     if (!agentId) {
-      throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
+      throw contractFailure();
     }
 
     if (isAgentAutomationOperation(operation.operationId)) {
@@ -2259,11 +2263,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           }
           if (!creating && request.body !== undefined) {
             // The same wording as OCC's operations that take no body.
-            throw failure(
-              400,
-              "INVALID_REQUEST",
-              "The request does not match the operation contract: this operation accepts no request body.",
-            );
+            throw contractFailure("body");
           }
           const { selected, target, decision } = await requireInstallationAdmin(
             request,
@@ -3094,11 +3094,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           (roleId !== undefined && !isNonEmptyString(roleId)) ||
           (name !== undefined && !isNonEmptyString(name))
         ) {
-          throw failure(
-            400,
-            "INVALID_REQUEST",
-            "The request does not match the operation contract.",
-          );
+          throw contractFailure();
         }
 
         const { selected, target, decision } = await requireInstallationAdmin(
@@ -3200,11 +3196,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               ? failure(409, "RESOURCE_CONFLICT", "The requested platform resource already exists.")
               : error instanceof AuthAccountRoleNotFoundError ||
                   error instanceof AuthAccountRoleInvalidError
-                ? failure(
-                    400,
-                    "INVALID_REQUEST",
-                    "The request does not match the operation contract.",
-                  )
+                ? contractFailure()
                 : Object.assign(
                     new DependencyUnavailableError("Auth account provisioning failed."),
                     // The API log names the cause's class and code, never its message.
@@ -3377,11 +3369,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             request.body = {};
           }
           if (!Object.hasOwn(operation.schema, "body") && hasRequestBody) {
-            throw failure(
-              400,
-              "INVALID_REQUEST",
-              "The request does not match the operation contract: this operation accepts no request body.",
-            );
+            throw contractFailure("body");
           }
           const unstorable =
             unstorableTextFailure("params", request.params) ??

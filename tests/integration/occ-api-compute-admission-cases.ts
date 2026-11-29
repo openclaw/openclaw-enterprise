@@ -39,6 +39,7 @@ import {
   createConfiguration,
   createInjectedControllerFixture,
   createNamespace,
+  createNamespaceMember,
   createProvisioningCapableComputeDriver,
   injectedRequest,
   readyNamespaceFixture,
@@ -269,23 +270,10 @@ export function registerGatewayAdmissionCases(): void {
       gateway: { auth: { mode: "token" } },
     });
     await bindHarnessKey(fixture, namespace.id, deniedAgent);
-    const { principal: viewer } = await fixture.createAuthPrincipal("gateway-deploy-viewer");
-    fixture.state.identities.push(viewer);
-    fixture.state.roles.push({
-      id: "role-gateway-deploy-viewer",
-      namespaceId: namespace.id,
-      permissions: [
-        { action: "read", resourceKind: "agent" },
-        { action: "read", resourceKind: "configuration" },
-      ],
-    });
-    fixture.state.bindings.push({
-      id: "binding-gateway-deploy-viewer",
-      namespaceId: namespace.id,
-      subjectKind: "identity",
-      subjectId: viewer.id,
-      roleId: "role-gateway-deploy-viewer",
-    });
+    const viewer = await createNamespaceMember(fixture, namespace.id, "gateway-deploy-viewer", [
+      { action: "read", resourceKind: "agent" },
+      { action: "read", resourceKind: "configuration" },
+    ]);
     const denied = await injectedRequest(
       fixture.createApp(viewer),
       "POST",

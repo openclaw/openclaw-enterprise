@@ -31,6 +31,7 @@ import {
   checkedInjectedError,
   createAgent,
   createNamespace,
+  createNamespaceMember,
   createServiceAccount,
   defaultNamespace,
   identifier,
@@ -265,6 +266,15 @@ export async function checkMalformedResourcePaths(
   namespace: NamespaceWire,
   agent: AgentWire,
 ) {
+  for (const [path, message] of [
+    ["/installation?unexpected=true", "this operation accepts no query parameters."],
+    ["/namespaces/" + "x".repeat(401), "a path parameter is too long."],
+  ] as const) {
+    const result = await controller.request("GET", path);
+    const { error } = checkedInjectedError(result, 400, "INVALID_REQUEST");
+    assert.equal(error.message, "The request does not match the operation contract: " + message);
+  }
+
   const malformedIdentifier = await controller.request("GET", "/namespaces/ns_not-a-uuid");
   const { error: namespaceError } = checkedInjectedBody(malformedIdentifier, 400, ErrorResponse);
   // Path-parameter failures name the parameter and its syntax, like body failures name fields.
@@ -411,6 +421,12 @@ export async function runBodylessRoutes({
         const body = response.json<unknown>();
         assert.ok(Check(ErrorResponse, body), `${url} must return an error envelope`);
         assert.equal(body.error.code, "INVALID_REQUEST", url);
+        if (url === "/installation") {
+          assert.equal(
+            body.error.message,
+            "The request does not match the operation contract: this operation accepts no request body.",
+          );
+        }
         assert.match(body.meta.requestId, identifier("req"), url);
         assert.equal(body.meta.requestId, response.headers["x-request-id"], url);
         assertUnchanged(url);
@@ -537,24 +553,11 @@ export async function runNamespaceIsolation({
     "tenant-b-agent",
   );
 
-  const { principal: reader } = await fixture.createAuthPrincipal("tenant-b-reader");
-  fixture.state.identities.push(reader);
-  fixture.state.roles.push({
-    id: "role-tenant-b-reader",
-    namespaceId: tenantBId,
-    permissions: [
-      { action: "read", resourceKind: "namespace" },
-      { action: "read", resourceKind: "agent" },
-      { action: "read", resourceKind: "agent_revision" },
-    ],
-  });
-  fixture.state.bindings.push({
-    id: "binding-tenant-b-reader",
-    namespaceId: tenantBId,
-    subjectKind: "identity",
-    subjectId: reader.id,
-    roleId: "role-tenant-b-reader",
-  });
+  const reader = await createNamespaceMember(fixture, tenantBId, "tenant-b-reader", [
+    { action: "read", resourceKind: "namespace" },
+    { action: "read", resourceKind: "agent" },
+    { action: "read", resourceKind: "agent_revision" },
+  ]);
   const readerApp = fixture.createApp(reader);
 
   const list = await injectedRequest(readerApp, "GET", "/namespaces");
@@ -589,23 +592,15 @@ export async function runNamespaceIsolation({
     "Agent read does not grant guarded stop or reveal a revision conflict",
   );
 
-  const { principal: revisionReader } = await fixture.createAuthPrincipal("revision-only-reader");
-  fixture.state.identities.push(revisionReader);
   const revisionReaderPermissions: Permission[] = [
     { action: "read", resourceKind: "agent_revision" },
   ];
-  fixture.state.roles.push({
-    id: "role-revision-only-reader",
-    namespaceId: tenantBId,
-    permissions: revisionReaderPermissions,
-  });
-  fixture.state.bindings.push({
-    id: "binding-revision-only-reader",
-    namespaceId: tenantBId,
-    subjectKind: "identity",
-    subjectId: revisionReader.id,
-    roleId: "role-revision-only-reader",
-  });
+  const revisionReader = await createNamespaceMember(
+    fixture,
+    tenantBId,
+    "revision-only-reader",
+    revisionReaderPermissions,
+  );
   const revisionReaderApp = fixture.createApp(revisionReader);
   const ownRevisionPath = `/namespaces/${tenantBId}/agents/${ownAgentId}/revisions/${missingRevisionId}`;
 

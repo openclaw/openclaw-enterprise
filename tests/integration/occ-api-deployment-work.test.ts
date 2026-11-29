@@ -26,6 +26,7 @@ import {
   createAgent,
   createInjectedControllerFixture,
   createNamespace,
+  createNamespaceMember,
   injectedRequest,
   requestForFixture,
 } from "./occ-api-injected-fixture.ts";
@@ -300,22 +301,12 @@ test("Agent deployment status polls the admitted revision work with exact read a
   );
   checkedInjectedError(missing, 404, "NOT_FOUND");
 
-  const { principal: revisionReader } = await fixture.createAuthPrincipal(
+  const revisionReader = await createNamespaceMember(
+    fixture,
+    namespace.id,
     "deployment-status-reader",
+    [{ action: "read", resourceKind: "agent_revision" }],
   );
-  fixture.state.identities.push(revisionReader);
-  fixture.state.roles.push({
-    id: "role-deployment-status-reader",
-    namespaceId: namespace.id,
-    permissions: [{ action: "read", resourceKind: "agent_revision" }],
-  });
-  fixture.state.bindings.push({
-    id: "binding-deployment-status-reader",
-    namespaceId: namespace.id,
-    subjectKind: "identity",
-    subjectId: revisionReader.id,
-    roleId: "role-deployment-status-reader",
-  });
   const readerApp = fixture.createApp(revisionReader);
   const parentDenied = await injectedRequest(
     readerApp,

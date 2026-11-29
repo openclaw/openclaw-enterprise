@@ -126,7 +126,11 @@ export function registerAuthAccountCases(): void {
         roleId: "role-does-not-exist",
       },
     });
-    assert.equal(unknownRole.status, 400);
+    const invalidRoleMessage = "The request does not match the operation contract.";
+    assert.equal(
+      assertApiError(unknownRole, 400, "INVALID_REQUEST").error.message,
+      invalidRoleMessage,
+    );
 
     // A Namespace-scoped Role exists but cannot back an Installation account binding.
     fixture.state.roles.push({
@@ -150,7 +154,10 @@ export function registerAuthAccountCases(): void {
         roleId: "role-namespace-auth-account",
       },
     });
-    assertApiError(namespaceRole, 400, "INVALID_REQUEST");
+    assert.equal(
+      assertApiError(namespaceRole, 400, "INVALID_REQUEST").error.message,
+      invalidRoleMessage,
+    );
     assert.deepEqual(
       {
         identities: fixture.state.identities.length,

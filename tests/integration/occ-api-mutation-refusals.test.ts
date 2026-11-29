@@ -27,6 +27,7 @@ import {
   createAgent,
   createInjectedControllerFixture,
   createNamespace,
+  createNamespaceMember,
   createReadyNamespace,
   injectedRequest,
   readyNamespaceFixture as bootstrapReadyNamespace,
@@ -75,16 +76,7 @@ test("credential withdrawal routes authorize the Agent, not the credential sourc
   const agent = await createAgent(controller, namespace.id, "withdrawal-agent");
   const path = `/namespaces/${namespace.id}/agents/${agent.id}/credential-sources/cs_${randomUUID()}`;
   const memberWith = async (label: string, permissions: Permission[]) => {
-    const { principal } = await fixture.createAuthPrincipal(label);
-    fixture.state.identities.push(principal);
-    fixture.state.roles.push({ id: `role-${label}`, namespaceId: namespace.id, permissions });
-    fixture.state.bindings.push({
-      id: `binding-${label}`,
-      namespaceId: namespace.id,
-      subjectKind: "identity",
-      subjectId: principal.id,
-      roleId: `role-${label}`,
-    });
+    const principal = await createNamespaceMember(fixture, namespace.id, label, permissions);
     return fixture.createApp(principal);
   };
 
@@ -487,57 +479,40 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
   const reserved =
     "A secret binding destination uses the reserved prefix OPENCLAW_*: OPENCLAW_TOKEN.";
   const crossNamespace = "Secret references cannot cross Namespaces.";
-  type MutationMethod = "POST" | "PATCH";
-  type ConfigurationWriteBody = {
-    kind?: "agent";
-    values: OpenClawConfigurationDocument;
-    secretBindings: SecretBindings;
-  };
-  const writes: readonly [
-    string,
-    MutationMethod,
-    string,
-    (bindings: SecretBindings) => ConfigurationWriteBody,
-  ][] = [
-    [
-      "Configuration create",
-      "POST",
-      `/namespaces/${namespaceId}/configurations`,
-      (bindings) => ({
-        kind: "agent",
-        values,
-        secretBindings: bindings,
-      }),
-    ],
-    [
-      "Configuration update",
-      "PATCH",
-      configurationPath,
-      (bindings) => ({
-        values,
-        secretBindings: bindings,
-      }),
-    ],
-  ];
-  // Each invalid case must fail on its own rule (the exact message); a Secret the Namespace
-  // does not hold stays a not-found.
-  for (const [path, method, url, body] of writes) {
-    for (const [description, bindings, status, message] of [
-      ["reserved destination", bindingsTo("OPENCLAW_TOKEN", own), 400, reserved],
-      ["cross-Namespace Secret", bindingsTo("TOOL_API_KEY", foreign), 400, crossNamespace],
-      ["missing Secret", bindingsTo("TOOL_API_KEY", missing), 404, undefined],
+  function checkRefusal(
+    response: Awaited<ReturnType<typeof injectedRequest>>,
+    status: 400 | 404,
+    label: string,
+    message?: string,
+  ) {
+    const code = status === 400 ? "INVALID_REQUEST" : "NOT_FOUND";
+    const { error } = checkedInjectedError(response, status, code, label);
+    if (message !== undefined) {
+      assert.equal(error.message, message, label);
+    }
+    return error;
+  }
+
+  const referenceErrors = [
+    ["cross-Namespace Secret", foreign, 400, crossNamespace],
+    ["missing Secret", missing, 404, undefined],
+  ] as const;
+
+  // Each write must fail on its own rule. A missing Secret stays a not-found.
+  for (const method of ["POST", "PATCH"] as const) {
+    const create = method === "POST";
+    const path = create ? "Configuration create" : "Configuration update";
+    const url = create ? `/namespaces/${namespaceId}/configurations` : configurationPath;
+    for (const [description, source, status, message, destination = "TOOL_API_KEY"] of [
+      ["reserved destination", own, 400, reserved, "OPENCLAW_TOKEN"],
+      ...referenceErrors,
     ] as const) {
-      const result = await injectedRequest(fixture.app, method, url, { body: body(bindings) });
-      const label = `${path}, ${description}: ${JSON.stringify(result.body)}`;
-      const { error } = checkedInjectedError(
-        result,
-        status,
-        status === 400 ? "INVALID_REQUEST" : "NOT_FOUND",
-        label,
-      );
-      if (message !== undefined) {
-        assert.equal(error.message, message, label);
-      }
+      const secretBindings = bindingsTo(destination, source);
+      const result = await injectedRequest(fixture.app, method, url, {
+        body: create ? { kind: "agent", values, secretBindings } : { values, secretBindings },
+      });
+      const label = `${path}, ${description}`;
+      const error = checkRefusal(result, status, label, message);
       if (message === reserved) {
         assert.deepEqual(
           error.details,
@@ -553,118 +528,56 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
     method: "api_key" | "runtime" | "password";
     source?: SecretReference;
   };
-  type AgentWriteBody = {
-    name?: string;
-    configurationId: string;
-    harnessAuth: HarnessAuthInput;
-  };
-  const agentWrites: readonly [
-    string,
-    MutationMethod,
-    string,
-    (harnessAuth: HarnessAuthInput) => AgentWriteBody,
-  ][] = [
-    [
-      "Agent create",
-      "POST",
-      `/namespaces/${namespaceId}/agents`,
-      (harnessAuth) => ({
-        name: `binding-validation-${randomUUID().slice(0, 8)}`,
-        configurationId: createdConfiguration.id,
-        harnessAuth,
-      }),
-    ],
-    [
-      "Agent update",
-      "PATCH",
-      agentPath,
-      (harnessAuth) => ({
-        configurationId: createdConfiguration.id,
-        harnessAuth,
-      }),
-    ],
-  ];
-  for (const [path, method, url, body] of agentWrites) {
-    for (const [description, source, status, message] of [
-      ["cross-Namespace Secret", foreign, 400, crossNamespace],
-      ["missing Secret", missing, 404, undefined],
-    ] as const) {
-      const result = await injectedRequest(fixture.app, method, url, {
-        body: body({ method: "api_key", source }),
+  for (const method of ["POST", "PATCH"] as const) {
+    const create = method === "POST";
+    const path = create ? "Agent create" : "Agent update";
+    const url = create ? `/namespaces/${namespaceId}/agents` : agentPath;
+    const write = (harnessAuth: HarnessAuthInput) =>
+      injectedRequest(fixture.app, method, url, {
+        body: {
+          ...(create ? { name: `binding-validation-${randomUUID().slice(0, 8)}` } : {}),
+          configurationId: createdConfiguration.id,
+          harnessAuth,
+        },
       });
-      const label = `${path}, ${description}: ${JSON.stringify(result.body)}`;
-      const { error } = checkedInjectedError(
-        result,
-        status,
-        status === 400 ? "INVALID_REQUEST" : "NOT_FOUND",
-        label,
-      );
-      if (message !== undefined) {
-        assert.equal(error.message, message, label);
-      }
+
+    for (const [description, source, status, message] of referenceErrors) {
+      const result = await write({ method: "api_key", source });
+      const label = `${path}, ${description}`;
+      checkRefusal(result, status, label, message);
     }
-    // The method selects the api_key shape: only its missing source is reported. An unknown
-    // method selects no shape, so every shape's problem stays.
-    const withoutSource = await injectedRequest(fixture.app, method, url, {
-      body: body({ method: "api_key" }),
-    });
-    const { error: withoutSourceError } = checkedInjectedError(
-      withoutSource,
-      400,
-      "INVALID_REQUEST",
-      path,
-    );
-    assert.equal(
-      withoutSourceError.message,
-      "The request does not match the operation contract: body /harnessAuth/source is required.",
-      path,
-    );
-    assert.deepEqual(
-      withoutSourceError.details,
-      [{ path: "/harnessAuth/source", code: "REQUIRED" }],
-      path,
-    );
-    // Switching to the runtime method while leaving the old source in place: the method
-    // selects the runtime shape, so only the field it does not accept is reported.
-    const runtimeWithSource = await injectedRequest(fixture.app, method, url, {
-      body: body({ method: "runtime", source: foreign }),
-    });
-    const { error: runtimeWithSourceError } = checkedInjectedError(
-      runtimeWithSource,
-      400,
-      "INVALID_REQUEST",
-      path,
-    );
-    assert.equal(
-      runtimeWithSourceError.message,
-      "The request does not match the operation contract: body /harnessAuth/source is not an accepted field.",
-      path,
-    );
-    assert.deepEqual(
-      runtimeWithSourceError.details,
-      [{ path: "/harnessAuth/source", code: "UNKNOWN_FIELD" }],
-      path,
-    );
-    const unknownMethod = await injectedRequest(fixture.app, method, url, {
-      body: body({ method: "password" }),
-    });
-    const { error: unknownMethodError } = checkedInjectedError(
-      unknownMethod,
-      400,
-      "INVALID_REQUEST",
-      path,
-    );
-    assert.deepEqual(
-      unknownMethodError.details,
+
+    // A known method reports only its own shape's problem. An unknown method reports them all.
+    for (const [description, harnessAuth, message, details] of [
       [
-        { path: "/harnessAuth/method", code: "INVALID_VALUE" },
-        { path: "/harnessAuth/source", code: "REQUIRED" },
-        { path: "/harnessAuth/sourceId", code: "REQUIRED" },
-        { path: "/harnessAuth", code: "INVALID_VALUE" },
-        { path: "/harnessAuth", code: "INVALID_TYPE" },
+        "api_key without source",
+        { method: "api_key" },
+        "The request does not match the operation contract: body /harnessAuth/source is required.",
+        [{ path: "/harnessAuth/source", code: "REQUIRED" }],
       ],
-      path,
-    );
+      [
+        "runtime with source",
+        { method: "runtime", source: foreign },
+        "The request does not match the operation contract: body /harnessAuth/source is not an accepted field.",
+        [{ path: "/harnessAuth/source", code: "UNKNOWN_FIELD" }],
+      ],
+      [
+        "unknown method",
+        { method: "password" },
+        undefined,
+        [
+          { path: "/harnessAuth/method", code: "INVALID_VALUE" },
+          { path: "/harnessAuth/source", code: "REQUIRED" },
+          { path: "/harnessAuth/sourceId", code: "REQUIRED" },
+          { path: "/harnessAuth", code: "INVALID_VALUE" },
+          { path: "/harnessAuth", code: "INVALID_TYPE" },
+        ],
+      ],
+    ] as const) {
+      const label = `${path}, ${description}`;
+      const error = checkRefusal(await write(harnessAuth), 400, label, message);
+      assert.deepEqual(error.details, details, label);
+    }
   }
 
   // A resource the caller cannot find stays a not-found even when the request is invalid.

@@ -36,6 +36,7 @@ import {
   type ErrorCode,
   type HarnessAuthBinding,
   type OpenClawConfigurationDocument,
+  type Permission,
   type CredentialSourceReference,
 } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
@@ -364,6 +365,27 @@ export async function createInjectedControllerFixture(
       return controller;
     },
   };
+}
+
+export async function createNamespaceMember(
+  fixture: InjectedController["fixture"],
+  namespaceId: string,
+  label: string,
+  permissions: Permission[],
+) {
+  const { principal, session } = await fixture.createAuthPrincipal(label);
+  assert(session, `Namespace member ${label} must have a session`);
+  const roleId = `role-${label}`;
+  fixture.state.identities.push(principal);
+  fixture.state.roles.push({ id: roleId, namespaceId, permissions });
+  fixture.state.bindings.push({
+    id: `binding-${label}`,
+    namespaceId,
+    subjectKind: "identity",
+    subjectId: principal.id,
+    roleId,
+  });
+  return principal;
 }
 
 const InjectedResponseEnvelope = Type.Object({
