@@ -38,6 +38,8 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 
 const runtimeSources = [
   "../../apps/controller/src/drivers/compute/gateway-tool-policy.ts",
+  "../../apps/controller/src/drivers/compute/kubernetes/codex-output-helpers.ts",
+  "../../apps/controller/src/drivers/compute/kubernetes/model-authentication-probe.ts",
   "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts",
   "../../apps/controller/src/drivers/compute/runtime-startup.ts",
 ];
