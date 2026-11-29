@@ -26,3 +26,9 @@ or go Back inside the preview instead, so the Console keeps the state you are ch
    their caption stay. Select **Refresh logs** again with a valid response: the error
    clears and the new lines replace the old ones. The malformed reply is injected for
    this check; the ordinary story returns valid pages.
+   On desktop and phone, select **Follow** and wait until the output fills the pane.
+   Scroll up in the log and wait for the pause explanation. Check that it explains why
+   automatic reads have paused while **Following** stays on. Focus the log and press
+   **End**, or scroll to the bottom, to resume automatic reads. Check that the full
+   explanation is readable on the phone. Repeat with a signed-in Console to verify
+   actual reads; Storybook responses are simulated.

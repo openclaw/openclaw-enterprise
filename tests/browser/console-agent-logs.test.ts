@@ -42,6 +42,7 @@ import {
 import {
   deploymentStatusResponse,
   routeFailedDeployment,
+  accessibleDescription,
   apiRequests,
   detailUrl,
   expectReachableReason,
@@ -3355,12 +3356,50 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   );
   await filter.fill("");
   assert.equal(await pane.evaluate((node) => node.scrollTop), 0);
-  await page.locator("#runtime-log-filter").fill("keep");
 
-  // A refresh whose tail is now empty still recounts the cleared pane.
-  await page.getByRole("button", { name: "Following", exact: true }).click();
+  // Following stays enabled while the reader is away from the tail.
+  await pane.focus();
+  const readsBeforePause = await settledFetches(page, path);
+  computeDriver.state.lines.push(line(55, "waiting while the reader scrolls"));
+  await page.clock.runFor(4_000);
+  await waitForIdleFetches(page);
+  assert.equal(await settledFetches(page, path), readsBeforePause);
+  const pause = page.getByRole("status").filter({ hasText: "Log updates paused." });
+  assert.equal(await pause.isVisible(), true, "the reader can see why log updates paused");
+  assert.match(await accessibleDescription(pane), /Press End in the log or scroll to the bottom/u);
+  assert.equal(await pane.evaluate((node) => node === document.activeElement), true);
+  await page.keyboard.press("End");
+  await waitForCondition(() => pane.evaluate(atBottom), "End reaches the newest loaded line");
+  await page.clock.runFor(2_000);
+  await waitForSettledFetches(page, path, readsBeforePause + 1);
+  await pane.getByText("waiting while the reader scrolls", { exact: true }).waitFor();
+  assert.equal(await pause.isVisible(), false);
+  assert.doesNotMatch(await accessibleDescription(pane), /Log updates paused/u);
+  await filter.fill("keep");
+
+  // Reading earlier lines pauses automatic updates, but a manual Refresh is still active.
+  await pane.press("Home");
+  await waitForCondition(
+    () => pane.evaluate((node) => node.scrollTop === 0),
+    "the oldest log line",
+  );
   computeDriver.state.lines = [];
-  await page.getByRole("button", { name: "Refresh logs" }).click();
+  const refresh = await holdRequests(t, page, (url) => url.pathname === path, {
+    once: true,
+    method: "GET",
+    afterServer: true,
+  });
+  try {
+    await page.getByRole("button", { name: "Refresh logs" }).click();
+    assert.equal((await refresh.requested)?.status(), 200);
+    await page.clock.runFor(2_000);
+    assert.equal(await page.locator(".log-output-status").textContent(), "Reading output…");
+    assert.doesNotMatch(await accessibleDescription(pane), /Log updates paused/u);
+    await page.getByRole("button", { name: "Following", exact: true }).click();
+  } finally {
+    refresh.release();
+  }
+  // A refresh whose tail is now empty still recounts the cleared pane.
   await page.locator(".log-output-status", { hasText: /^No info-or-higher output/ }).waitFor();
   assert.equal(await status.textContent(), `Showing 0 of 0 loaded lines. ${scope}`);
 });

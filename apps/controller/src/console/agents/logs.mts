@@ -10,6 +10,7 @@ import {
   button,
   element,
   replaceChildrenIfChanged,
+  setDescription,
   setText,
   setUnavailable,
   statusBlock,
@@ -537,6 +538,19 @@ export function renderAgentLogs(
     tabindex: "0",
     "aria-label": "Runtime log output",
   });
+  const followHint = element(
+    "span",
+    { id: "runtime-log-follow-hint" },
+    " Log updates paused. Press End in the log or scroll to the bottom to resume.",
+  );
+  function showFollowPause(paused: boolean) {
+    if (paused && !followHint.parentNode) {
+      logStatus.append(followHint);
+    } else if (!paused) {
+      followHint.remove();
+    }
+    setDescription(pane, followHint.id, paused);
+  }
   // The view is built before it is shown: size the time column once the pane is laid out.
   const timeColumn = new ResizeObserver(() => {
     if (fitLogTimeColumn(pane)) {
@@ -579,6 +593,9 @@ export function renderAgentLogs(
       if (pane.isConnected) {
         paneScrollTop = pane.scrollTop;
         paneAtBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
+        if (paneAtBottom) {
+          showFollowPause(false);
+        }
       }
     },
     { passive: true },
@@ -696,6 +713,9 @@ export function renderAgentLogs(
   // that says so (finding 2929).
   function describeDeniedControls() {
     const noPod = !logsDenied && logStatus.textContent === NO_POD_STATUS;
+    if (unavailable.get(followButton) || noPod) {
+      showFollowPause(false);
+    }
     for (const [control, off] of unavailable) {
       setUnavailable(
         control,
@@ -1265,6 +1285,7 @@ export function renderAgentLogs(
 
   function setFollow(next: boolean) {
     following = next && !logsDenied && !previous.checked;
+    showFollowPause(false);
     followButton.setAttribute("aria-pressed", String(following));
     followButton.textContent = following ? "Following" : "Follow";
     clearTimeout(followTimer);
@@ -1281,6 +1302,12 @@ export function renderAgentLogs(
       }
       // Pause while hidden or while the reader scrolled up; resume on the next tick.
       const scrolledUp = pane.scrollTop + pane.clientHeight < pane.scrollHeight - 24;
+      // The preference stays on while the reader looks at earlier lines.
+      if (!document.hidden && !reading) {
+        showFollowPause(
+          scrolledUp && !unavailable.get(followButton) && logStatus.textContent !== NO_POD_STATUS,
+        );
+      }
       if (document.hidden || scrolledUp) {
         scheduleFollow(FOLLOW_POLL_MS);
         return;
@@ -1312,6 +1339,7 @@ export function renderAgentLogs(
       }
       return;
     }
+    showFollowPause(false);
     reading = true;
     const query = logQuery(source, pod);
     const selection = query.toString();
