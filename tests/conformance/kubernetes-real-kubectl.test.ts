@@ -39,7 +39,11 @@ import { refusingPort } from "../helpers/available-port.ts";
 import { listen } from "../helpers/listen.ts";
 import { setEnvironment, withEnvironment } from "../helpers/environment.ts";
 import { commandPath, prependPath, writeCommand } from "../helpers/fake-commands.ts";
-import { hasReadyCondition, readReadyAgentPod } from "../helpers/harness-topology-pods.ts";
+import {
+  hasReadyCondition,
+  readReadyAgentPod,
+  readReadyTopologyPods,
+} from "../helpers/harness-topology-pods.ts";
 import { readJsonLines } from "../helpers/json-lines-file.ts";
 import {
   assertAllowedCredentialRoute as assertAllowedCredentialRouteJs,
@@ -292,19 +296,23 @@ test("Pod readiness needs the Ready condition with status True", () => {
   assert.equal(hasReadyCondition({ status: { conditions } }), false);
 });
 
+const podTopology = {
+  placement: "agent-ns",
+  gatewayPlacement: "gateway-ns",
+  agent: { id: "worker" },
+  revision: { id: "current" },
+};
+const agentPodLabels = {
+  "openclaw.dev/workload-role": "agent",
+  "openclaw.dev/agent": "worker",
+  "openclaw.dev/revision": "next",
+};
+const readyPodStatus = { phase: "Running", conditions: [{ type: "Ready", status: "True" }] };
+
 test("a dedicated Harness selects a live Ready Pod for the requested revision", async () => {
-  const topology = {
-    placement: "agent-ns",
-    gatewayPlacement: "gateway-ns",
-    agent: { id: "worker" },
-    revision: { id: "current" },
-  };
-  const labels = {
-    "openclaw.dev/workload-role": "agent",
-    "openclaw.dev/agent": "worker",
-    "openclaw.dev/revision": "next",
-  };
-  const status = { phase: "Running", conditions: [{ type: "Ready", status: "True" }] };
+  const topology = podTopology;
+  const labels = agentPodLabels;
+  const status = readyPodStatus;
   const metadata = { name: "worker-pod", uid: "replacement", labels };
   const replacement = { metadata, status };
   const currentLabels = { ...labels, "openclaw.dev/revision": "current" };
@@ -346,6 +354,98 @@ test("a dedicated Harness selects a live Ready Pod for the requested revision", 
 
   // A restart within the same revision must also skip the previous UID.
   assert.equal(await readReadyAgentPod(list, topology, "next", "replacement"), restarted);
+});
+
+test("startup requires the deployed Gateway and Harness in their own placements", async () => {
+  const { placement, gatewayPlacement } = podTopology;
+  const selection = {
+    placement,
+    gatewayPlacement,
+    agentId: podTopology.agent.id,
+    revisionId: "next",
+  };
+  const harness = {
+    metadata: { name: "harness", uid: "h", labels: agentPodLabels },
+    status: readyPodStatus,
+  };
+  // Stable Gateway labels: only its immutable configuration identifies the deployed revision.
+  const gatewayLabels = { "openclaw.dev/agent": "worker", "openclaw.dev/workload-role": "gateway" };
+  const gateway = {
+    metadata: { name: "gateway", uid: "g", labels: gatewayLabels },
+    spec: { volumes: [{ configMap: { name: "gateway-87eba76e7f31-rev-c6c1c9a9c854" } }] },
+    status: readyPodStatus,
+  };
+  const split = async (local: unknown[] | undefined, remote: unknown[] | undefined) => {
+    const calls: string[] = [];
+    const result = await readReadyTopologyPods(
+      async (kind, namespace) => {
+        assert.equal(kind, "pods");
+        calls.push(namespace);
+        return namespace === placement ? local : remote;
+      },
+      { ...selection, mode: "dedicated" },
+    );
+    assert.deepEqual(calls, [placement, gatewayPlacement]);
+    return result;
+  };
+  const unready = { ...gateway, status: { conditions: [{ type: "Ready", status: "False" }] } };
+  const pair = await split([harness], [unready, gateway]);
+  assert.equal(pair?.gatewayPod, gateway);
+  assert.equal(pair?.harnessPod, harness);
+  assert.equal(await split([gateway], [harness]), undefined, "wrong placements");
+  assert.equal(await split([gateway], [gateway]), undefined, "missing Harness");
+  assert.equal(await split([harness], []), undefined, "missing Gateway");
+  const terminating = { ...gateway, metadata: { ...gateway.metadata, deletionTimestamp: "now" } };
+  assert.equal(await split([harness], [gateway, terminating]), undefined, "surplus Ready Pod");
+  for (const labels of [
+    { ...agentPodLabels, "openclaw.dev/agent": "peer" },
+    { ...agentPodLabels, "openclaw.dev/revision": "stale" },
+  ]) {
+    const impostor = { ...harness, metadata: { ...harness.metadata, labels } };
+    assert.equal(await split([impostor], [gateway]), undefined);
+  }
+  const embedded = { ...selection, mode: "embedded" } as const;
+  assert.equal(
+    await readReadyTopologyPods(
+      async (_, ns) => (ns === placement ? undefined : [gateway]),
+      embedded,
+    ),
+    undefined,
+    "a missing list cannot establish the global Ready count",
+  );
+  const shared = { ...embedded, gatewayPlacement: placement };
+  const dedicated = await readReadyTopologyPods(async () => [gateway, harness], {
+    ...shared,
+    mode: "dedicated",
+  });
+  assert.equal(dedicated?.gatewayPod, gateway);
+  assert.equal(dedicated?.harnessPod, harness);
+  const calls: string[] = [];
+  const result = await readReadyTopologyPods(async (_, namespace) => {
+    calls.push(namespace);
+    return [gateway];
+  }, shared);
+  assert.deepEqual(calls, [placement]);
+  assert.equal(result?.gatewayPod, gateway);
+  assert.equal(result?.harnessPod, undefined);
+  const { metadata } = gateway;
+  const peer = { ...gatewayLabels, "openclaw.dev/agent": "peer" };
+  const labeledCurrent = { ...gatewayLabels, "openclaw.dev/revision": "next" };
+  for (const wrong of [
+    { ...gateway, metadata: { ...metadata, labels: peer } },
+    { ...gateway, metadata: { ...metadata, labels: agentPodLabels } },
+    { ...gateway, metadata: { ...metadata, uid: "" } },
+    { ...gateway, spec: {} },
+    terminating,
+    { ...gateway, status: { ...readyPodStatus, phase: "Pending" } },
+    {
+      ...gateway,
+      metadata: { ...metadata, labels: labeledCurrent },
+      spec: { volumes: [{ configMap: { name: "stale" } }] },
+    },
+  ]) {
+    assert.equal(await readReadyTopologyPods(async () => [wrong], shared), undefined);
+  }
 });
 
 test("a kubectl read retries a dropped exec stream and returns the next attempt's output", async () => {

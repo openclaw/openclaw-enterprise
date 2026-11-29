@@ -55,7 +55,12 @@ import {
   createEnvoyWorkspaceGatewayPlan,
 } from "../helpers/envoy-workspace-gateway.mjs";
 import { assertKubernetesOtelLogs, reportFailedModelTurn } from "./harness-topology-otel.ts";
-import { hasReadyCondition, readReadyAgentPod } from "./harness-topology-pods.ts";
+import {
+  gatewayRevisionConfigMapName,
+  hasReadyCondition,
+  readReadyAgentPod,
+  readReadyTopologyPods,
+} from "./harness-topology-pods.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { assertDedicatedSkillSourceLifecycle } from "./dedicated-skill-source-lifecycle.mjs";
 import { withSkillPolicyRestore } from "./skill-policy-restore.mjs";
@@ -1274,6 +1279,15 @@ async function storedAgent(pool, namespaceId, agentId) {
   };
 }
 
+function findSuccessfulWorkerCompletion(events, revisionId) {
+  return events.find(
+    (event) =>
+      event.event === "worker.completed" &&
+      event.revisionId === revisionId &&
+      event.outcome === "success",
+  );
+}
+
 async function topologyPods(topology) {
   const targets = [...new Set([topology.placement, topology.gatewayPlacement])];
   return (await Promise.all(targets.map((target) => resources("pods", target)))).flat();
@@ -2296,12 +2310,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
   });
   await waitFor(`production worker completion of ${deployed.data.id}`, () => {
     inClusterWorker?.assertHealthy();
-    return events.find(
-      (event) =>
-        event.event === "worker.completed" &&
-        event.revisionId === deployed.data.id &&
-        event.outcome === "success",
-    );
+    return findSuccessfulWorkerCompletion(events, deployed.data.id);
   });
   // Guided provisioning deploys as the administrator through the worker, which writes its own
   // grants; only the caller's own deploy writes these.
@@ -2364,15 +2373,15 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       "workload identity must not acquire Kubernetes Secret API access",
     );
   }
-  const pods = await waitFor(`production ${mode} workload Pods`, async () => {
-    const running = (await topologyPods({ placement, gatewayPlacement })).filter(hasReadyCondition);
-    return running.length === (mode === "dedicated" ? 2 : 1) ? running : undefined;
-  });
-  const workloadRole = (/** @type {unknown} */ pod) =>
-    asRecord(asRecord(asRecord(pod)?.metadata)?.labels)?.["openclaw.dev/workload-role"];
-  const gatewayPod = pods.find((pod) => workloadRole(pod) === "gateway");
-  assert.ok(gatewayPod, "production execution must start the exact Agent-owned real gateway");
-  const harnessPod = pods.find((pod) => workloadRole(pod) === "agent");
+  const { gatewayPod, harnessPod } = await waitFor(`production ${mode} workload Pods`, () =>
+    readReadyTopologyPods(resources, {
+      placement,
+      gatewayPlacement,
+      mode,
+      agentId: agent.data.id,
+      revisionId: deployed.data.id,
+    }),
+  );
   const modelStorage = await storedSecret(observerPool, namespaceId, secretApi.model.id);
   await assertModelRuntimeProjection(
     harnessPod ?? gatewayPod,
@@ -3119,12 +3128,7 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
     return observed.data.activeRevisionId === recovery.data.id ? observed.data : undefined;
   });
   await waitFor(`valid recovery ${recovery.data.id} worker completion`, () =>
-    topology.events.find(
-      (event) =>
-        event.event === "worker.completed" &&
-        event.revisionId === recovery.data.id &&
-        event.outcome === "success",
-    ),
+    findSuccessfulWorkerCompletion(topology.events, recovery.data.id),
   );
   topology.gatewayPod = await waitForReadyGatewayPod(topology, recovery.data.id);
   if (topology.mode === "dedicated") {
@@ -3474,12 +3478,7 @@ async function assertDedicatedSkillSources(topology) {
     );
     assert.equal(revision.status, 202, JSON.stringify(revision.error));
     await waitFor(`Skill policy deployment ${revision.data.id}`, () =>
-      topology.events.find(
-        (event) =>
-          event.event === "worker.completed" &&
-          event.revisionId === revision.data.id &&
-          event.outcome === "success",
-      ),
+      findSuccessfulWorkerCompletion(topology.events, revision.data.id),
     );
     topology.gatewayPod = await waitForReadyGatewayPod(topology, revision.data.id);
     topology.harnessPod = await waitForReadyAgentPod(topology, revision.data.id);
@@ -3873,12 +3872,7 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
     }
     try {
       await waitFor("replacement Agent deployment", () =>
-        topology.events.find(
-          (event) =>
-            event.event === "worker.completed" &&
-            event.revisionId === deployed.data.id &&
-            event.outcome === "success",
-        ),
+        findSuccessfulWorkerCompletion(topology.events, deployed.data.id),
       );
     } catch (error) {
       context.diagnostic(
@@ -5340,12 +5334,7 @@ async function deployEmbeddedAgentAndWait(topology, agentId, description, option
     return observation.data.activeRevisionId === deployed.data.id ? observation.data : undefined;
   });
   await waitFor(`worker completion of ${description} ${deployed.data.id}`, () =>
-    topology.events.find(
-      (event) =>
-        event.event === "worker.completed" &&
-        event.revisionId === deployed.data.id &&
-        event.outcome === "success",
-    ),
+    findSuccessfulWorkerCompletion(topology.events, deployed.data.id),
   );
   return {
     revision: deployed.data,
@@ -5360,7 +5349,7 @@ async function deployEmbeddedAgentAndWait(topology, agentId, description, option
 function gatewayConsumesRevision(pod, agentId, revisionId) {
   // Gateways have stable labels; the immutable mounted ConfigMap selects the revision.
   return pod.spec.volumes?.some(
-    ({ configMap }) => configMap?.name === `gateway-${hash(agentId)}-rev-${hash(revisionId)}`,
+    ({ configMap }) => configMap?.name === gatewayRevisionConfigMapName(agentId, revisionId),
   );
 }
 
@@ -5979,13 +5968,15 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
   assert.notEqual(modelStorage.backendRef.name, `${modelPrefix}-${hash(topology.agent.id)}`);
   await assertNoLegacyModelSecret(topology);
 
-  const initialProbe = await inspectEnvironmentValue(
-    topology.gatewayPlacement,
-    topology.gatewayPod.metadata.name,
-    secretRotationProbe,
-    initialProbeValue,
-  );
-  assert.deepEqual(initialProbe, { present: true, matches: true });
+  // Resolve the current Pod on each read, including after restart and redeployment.
+  const readProbe = (value) =>
+    inspectEnvironmentValue(
+      topology.gatewayPlacement,
+      topology.gatewayPod.metadata.name,
+      secretRotationProbe,
+      value,
+    );
+  assert.deepEqual(await readProbe(initialProbeValue), { present: true, matches: true });
 
   const rotatedProbeValue = `secret-rotation-rotated-${randomUUID()}`;
   const beforePodUid = topology.gatewayPod.metadata.uid;
@@ -6017,36 +6008,15 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
     beforeRevisions.data.map(({ id }) => id),
     "Secret update must not admit a new revision or restart the running gateway",
   );
-  assert.deepEqual(
-    await inspectEnvironmentValue(
-      topology.gatewayPlacement,
-      topology.gatewayPod.metadata.name,
-      secretRotationProbe,
-      initialProbeValue,
-    ),
-    { present: true, matches: true },
-  );
-  assert.deepEqual(
-    await inspectEnvironmentValue(
-      topology.gatewayPlacement,
-      topology.gatewayPod.metadata.name,
-      secretRotationProbe,
-      rotatedProbeValue,
-    ),
-    { present: true, matches: false },
-  );
+  assert.deepEqual(await readProbe(initialProbeValue), { present: true, matches: true });
+  assert.deepEqual(await readProbe(rotatedProbeValue), { present: true, matches: false });
 
   // A Pod restart reads the existing revision projection; only explicit OCE
   // deployment delivers updated canonical values to a new revision.
   await deletePodForRestart(topology.gatewayPod.metadata.name, topology.gatewayPlacement);
   topology.gatewayPod = await waitForReadyGatewayPod(topology, topology.revision.id, beforePodUid);
   assert.deepEqual(
-    await inspectEnvironmentValue(
-      topology.gatewayPlacement,
-      topology.gatewayPod.metadata.name,
-      secretRotationProbe,
-      initialProbeValue,
-    ),
+    await readProbe(initialProbeValue),
     { present: true, matches: true },
     "same-revision Pod replacement must retain the admitted Secret projection",
   );
@@ -6121,15 +6091,7 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
   assert.equal(historical.status, 200);
   assert.deepEqual(historical.data.harnessAuth, previousRevision.harnessAuth);
   await assertActualModelTurn(topology);
-  assert.deepEqual(
-    await inspectEnvironmentValue(
-      topology.gatewayPlacement,
-      topology.gatewayPod.metadata.name,
-      secretRotationProbe,
-      rotatedProbeValue,
-    ),
-    { present: true, matches: true },
-  );
+  assert.deepEqual(await readProbe(rotatedProbeValue), { present: true, matches: true });
   await assertSecretApiNoLeakage(topology, [
     process.env.OPENAI_API_KEY,
     initialProbeValue,
@@ -6902,12 +6864,7 @@ async function assertDedicatedWorkspaceRuntime(context, topology, claim, private
       : undefined;
   });
   await waitFor(`worker completion of second dedicated revision ${secondRevision.data.id}`, () =>
-    topology.events.find(
-      (event) =>
-        event.event === "worker.completed" &&
-        event.revisionId === secondRevision.data.id &&
-        event.outcome === "success",
-    ),
+    findSuccessfulWorkerCompletion(topology.events, secondRevision.data.id),
   );
   const preservedClaim = await resource(
     "persistentvolumeclaim",

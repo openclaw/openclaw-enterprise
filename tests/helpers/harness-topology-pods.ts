@@ -1,4 +1,4 @@
-import { asRecord } from "../../packages/utils/src/index.ts";
+import { asRecord, sha256Hex } from "../../packages/utils/src/index.ts";
 
 export function hasReadyCondition(pod: unknown): boolean {
   const conditions = asRecord(asRecord(pod)?.status)?.conditions;
@@ -11,29 +11,105 @@ export function hasReadyCondition(pod: unknown): boolean {
   });
 }
 
+type PodReader = (kind: "pods", namespace: string) => Promise<readonly unknown[] | undefined>;
+type IdentifiedPod = { metadata: { name: string; uid: string } };
+
+function isReadyOwnedPod(
+  pod: unknown,
+  agentId: string,
+  role: "agent" | "gateway",
+): pod is IdentifiedPod {
+  const record = asRecord(pod);
+  const metadata = asRecord(record?.metadata);
+  const labels = asRecord(metadata?.labels);
+  return (
+    typeof metadata?.name === "string" &&
+    metadata.name !== "" &&
+    typeof metadata.uid === "string" &&
+    metadata.uid !== "" &&
+    metadata.deletionTimestamp === undefined &&
+    labels?.["openclaw.dev/workload-role"] === role &&
+    labels["openclaw.dev/agent"] === agentId &&
+    asRecord(record?.status)?.phase === "Running" &&
+    hasReadyCondition(pod)
+  );
+}
+
+function isReadyAgentPod(pod: unknown, agentId: string, revisionId: string): pod is IdentifiedPod {
+  return (
+    isReadyOwnedPod(pod, agentId, "agent") &&
+    asRecord(asRecord(pod.metadata)?.labels)?.["openclaw.dev/revision"] === revisionId
+  );
+}
+
 export async function readReadyAgentPod(
-  resources: (kind: "pods", namespace: string) => Promise<readonly unknown[] | undefined>,
+  resources: PodReader,
   topology: { placement: string; agent: { id: string }; revision: { id: string } },
   revisionId = topology.revision.id,
   previousUid?: string,
 ) {
   const pods = await resources("pods", topology.placement);
-  return pods?.find((pod): pod is { metadata: { name: string; uid: string } } => {
-    const record = asRecord(pod);
-    const metadata = asRecord(record?.metadata);
-    const labels = asRecord(metadata?.labels);
+  return pods?.find(
+    (pod): pod is IdentifiedPod =>
+      isReadyAgentPod(pod, topology.agent.id, revisionId) && pod.metadata.uid !== previousUid,
+  );
+}
+
+export function gatewayRevisionConfigMapName(agentId: string, revisionId: string): string {
+  return `gateway-${sha256Hex(agentId, 12)}-rev-${sha256Hex(revisionId, 12)}`;
+}
+
+type TopologyPodSelection = {
+  placement: string;
+  gatewayPlacement: string;
+  mode: "embedded" | "dedicated";
+  agentId: string;
+  revisionId: string;
+};
+
+// Rollouts can replace these complete Kubernetes records after startup.
+type TopologyPods = {
+  gatewayPod: Record<string, unknown>;
+  harnessPod: Record<string, unknown> | undefined;
+};
+
+export async function readReadyTopologyPods(
+  resources: PodReader,
+  { placement, gatewayPlacement, mode, agentId, revisionId }: TopologyPodSelection,
+): Promise<TopologyPods | undefined> {
+  const shared = placement === gatewayPlacement;
+  const local = resources("pods", placement);
+  const [agentPods, gatewayPods] = await Promise.all([
+    local,
+    shared ? local : resources("pods", gatewayPlacement),
+  ]);
+  if (!agentPods || !gatewayPods) {
+    return undefined;
+  }
+  // Count every Ready Pod, including peers and terminating Pods, before selecting by identity.
+  const inventory = shared ? agentPods : [...agentPods, ...gatewayPods];
+  if (inventory.filter(hasReadyCondition).length !== (mode === "dedicated" ? 2 : 1)) {
+    return undefined;
+  }
+  const configMapName = gatewayRevisionConfigMapName(agentId, revisionId);
+  const gatewayPod = gatewayPods.find((pod): pod is IdentifiedPod => {
+    if (!isReadyOwnedPod(pod, agentId, "gateway")) {
+      return false;
+    }
+    const volumes = asRecord(asRecord(pod)?.spec)?.volumes;
     return (
-      typeof metadata?.name === "string" &&
-      metadata.name !== "" &&
-      typeof metadata.uid === "string" &&
-      metadata.uid !== "" &&
-      metadata.uid !== previousUid &&
-      metadata.deletionTimestamp === undefined &&
-      labels?.["openclaw.dev/workload-role"] === "agent" &&
-      labels["openclaw.dev/agent"] === topology.agent.id &&
-      labels["openclaw.dev/revision"] === revisionId &&
-      asRecord(record?.status)?.phase === "Running" &&
-      hasReadyCondition(pod)
+      Array.isArray(volumes) &&
+      volumes.some(
+        (volume: unknown) => asRecord(asRecord(volume)?.configMap)?.name === configMapName,
+      )
     );
   });
+  if (!gatewayPod) {
+    return undefined;
+  }
+  if (mode === "embedded") {
+    return { gatewayPod, harnessPod: undefined };
+  }
+  const harnessPod = agentPods.find((pod) => isReadyAgentPod(pod, agentId, revisionId));
+  return harnessPod ? { gatewayPod, harnessPod } : undefined;
 }
