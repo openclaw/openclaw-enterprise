@@ -370,14 +370,11 @@ test("deletion status polls leave Refresh and the deletion notice untouched", as
   const refresh = page.getByRole("button", { name: "Refresh deletion status" });
   await refresh.focus();
   await page.evaluate(() => {
-    function html(value: unknown): HTMLElement {
-      if (!(value instanceof HTMLElement)) {
-        throw new Error("Expected an HTML element");
-      }
-      return value;
-    }
-
     globalThis.deletionChanges = [];
+    const note = globalThis.document.querySelector(".deletion-note");
+    if (!(note instanceof HTMLElement)) {
+      throw new Error("Expected an HTML element");
+    }
     new globalThis.MutationObserver((records) => {
       for (const record of records) {
         if (record.target.textContent === null) {
@@ -389,7 +386,7 @@ test("deletion status polls leave Refresh and the deletion notice untouched", as
             : `${record.type}: ${record.target.textContent.slice(0, 40)}`,
         );
       }
-    }).observe(html(globalThis.document.querySelector(".deletion-note")), {
+    }).observe(note, {
       attributes: true,
       characterData: true,
       childList: true,
@@ -2955,16 +2952,12 @@ test("a failed version's banner does not move the overview on a slow link", asyn
     // makes, leaves it there.
     const leadsOverview = () =>
       recovery.evaluate((card) => {
-        function html(value: unknown): HTMLElement {
-          if (!(value instanceof HTMLElement)) {
-            throw new Error("Expected an HTML element");
-          }
-          return value;
+        const status = card.ownerDocument.querySelector(".agent-overview-status");
+        if (!(status instanceof HTMLElement)) {
+          throw new Error("Expected an HTML element");
         }
         return Boolean(
-          card.compareDocumentPosition(
-            html(card.ownerDocument.querySelector(".agent-overview-status")),
-          ) & globalThis.Node.DOCUMENT_POSITION_FOLLOWING,
+          card.compareDocumentPosition(status) & globalThis.Node.DOCUMENT_POSITION_FOLLOWING,
         );
       });
     assert.equal(await leadsOverview(), true);
@@ -3143,16 +3136,11 @@ test("a late first deployment read moves nothing above the version tabs", async 
 // The version's detail is in view: its top edge at (or, where the page cannot scroll that far,
 // below) the window's top, inside the upper half of the window.
 function versionDetailInView() {
-  function html(value: unknown): HTMLElement {
-    if (!(value instanceof HTMLElement)) {
-      throw new Error("Expected an HTML element");
-    }
-    return value;
+  const detail = globalThis.document.querySelector(".agent-version-detail");
+  if (!(detail instanceof HTMLElement)) {
+    throw new Error("Expected an HTML element");
   }
-
-  const top = html(
-    globalThis.document.querySelector(".agent-version-detail"),
-  ).getBoundingClientRect().top;
+  const top = detail.getBoundingClientRect().top;
   return globalThis.scrollY > 0 && top >= -1 && top < globalThis.innerHeight / 2;
 }
 
@@ -3222,16 +3210,11 @@ for (const c of [
       // The detail starts low in the first screen or below it: with the Deployment details folded
       // under the card (finding 2094), it can start above the fold at 1440.
       const start = await page.evaluate(() => {
-        function html(value: unknown): HTMLElement {
-          if (!(value instanceof HTMLElement)) {
-            throw new Error("Expected an HTML element");
-          }
-          return value;
+        const detail = globalThis.document.querySelector(".agent-version-detail");
+        if (!(detail instanceof HTMLElement)) {
+          throw new Error("Expected an HTML element");
         }
-        return (
-          html(globalThis.document.querySelector(".agent-version-detail")).getBoundingClientRect()
-            .top / globalThis.innerHeight
-        );
+        return detail.getBoundingClientRect().top / globalThis.innerHeight;
       });
       assert.ok(start >= 0.5, `the version's detail starts ${start} windows down`);
 
@@ -3386,19 +3369,15 @@ test("A failed deployment's recovery link scrolls without motion under reduced m
   assert.deepEqual(taken, [false, false, false, false, false]);
   // Click and read the position in one task: an instant scroll has already landed.
   const top = await open.evaluate((link) => {
-    function html(value: unknown): HTMLElement {
-      if (!(value instanceof HTMLElement)) {
-        throw new Error("Expected an HTML element");
-      }
-      return value;
-    }
-
     if (!(link instanceof HTMLElement)) {
       throw new Error("Expected an HTML link");
     }
     link.click();
-    return html(globalThis.document.querySelector(".agent-version-detail")).getBoundingClientRect()
-      .top;
+    const detail = globalThis.document.querySelector(".agent-version-detail");
+    if (!(detail instanceof HTMLElement)) {
+      throw new Error("Expected an HTML element");
+    }
+    return detail.getBoundingClientRect().top;
   });
   assert.ok(Math.abs(top) <= 1, `the version's detail is at ${top} px right after the click`);
   assert.equal(await focusedTab(page), "Configuration");
@@ -3598,16 +3577,11 @@ for (const viewport of consoleViewports) {
     });
     const shareTop = () =>
       page.evaluate(() => {
-        function html(value: unknown): HTMLElement {
-          if (!(value instanceof HTMLElement)) {
-            throw new Error("Expected an HTML element");
-          }
-          return value;
+        const access = globalThis.document.querySelector(".agent-access");
+        if (!(access instanceof HTMLElement)) {
+          throw new Error("Expected an HTML element");
         }
-        return (
-          html(globalThis.document.querySelector(".agent-access")).getBoundingClientRect().top +
-          globalThis.scrollY
-        );
+        return access.getBoundingClientRect().top + globalThis.scrollY;
       });
     const firstTop = await shareTop();
     const poll = async () => {
@@ -3675,15 +3649,11 @@ for (const viewport of consoleViewports) {
     // The settled details end just under the outcome, their last line: only the details' own
     // padding is left, not the reserved band of about 150 px.
     const band = await page.evaluate(() => {
-      function html(value: unknown): HTMLElement {
-        if (!(value instanceof HTMLElement)) {
-          throw new Error("Expected an HTML element");
-        }
-        return value;
+      const content = globalThis.document.querySelector(".deployment-evidence-content");
+      const outcome = content?.querySelector(".deployment-outcome");
+      if (!(content instanceof HTMLElement) || !(outcome instanceof HTMLElement)) {
+        throw new Error("Expected an HTML element");
       }
-
-      const content = html(globalThis.document.querySelector(".deployment-evidence-content"));
-      const outcome = html(content.querySelector(".deployment-outcome"));
       return {
         minHeight: content.style.minHeight,
         below: content.getBoundingClientRect().bottom - outcome.getBoundingClientRect().bottom,
@@ -3874,19 +3844,14 @@ test("a deploy's details keep their queued height when its first claim starts", 
   await page.evaluate(() => globalThis.document.fonts.ready);
   const measure = () =>
     page.evaluate(() => {
-      function html(value: unknown): HTMLElement {
-        if (!(value instanceof HTMLElement)) {
-          throw new Error("Expected an HTML element");
-        }
-        return value;
+      const content = globalThis.document.querySelector(".deployment-evidence-content");
+      const tabs = globalThis.document.querySelector(".agent-tabs");
+      if (!(content instanceof HTMLElement) || !(tabs instanceof HTMLElement)) {
+        throw new Error("Expected an HTML element");
       }
       return {
-        details: html(
-          globalThis.document.querySelector(".deployment-evidence-content"),
-        ).getBoundingClientRect().height,
-        tabs:
-          html(globalThis.document.querySelector(".agent-tabs")).getBoundingClientRect().top +
-          globalThis.scrollY,
+        details: content.getBoundingClientRect().height,
+        tabs: tabs.getBoundingClientRect().top + globalThis.scrollY,
       };
     });
   await page.getByRole("tab", { name: "Deployment", exact: true }).click();
@@ -4442,31 +4407,25 @@ for (const viewport of consoleViewports) {
     // Where the card sits, whether the details are open, and how often the error shows.
     const layout = () =>
       page.evaluate((message) => {
-        function html(value: unknown): HTMLElement {
-          if (!(value instanceof HTMLElement)) {
-            throw new Error("Expected an HTML element");
-          }
-          return value;
-        }
-
         const document = globalThis.document;
-        const card = html(document.querySelector(".deployment-recovery"));
+        const card = document.querySelector(".deployment-recovery");
+        const status = document.querySelector(".agent-overview-status");
+        if (!(card instanceof HTMLElement) || !(status instanceof HTMLElement)) {
+          throw new Error("Expected an HTML element");
+        }
+        const details = document.querySelector(".deployment-status > details");
+        if (!(details instanceof HTMLDetailsElement)) {
+          throw new Error("Expected details");
+        }
         const shown = [...document.querySelectorAll("p, li, dd")].filter(
           (node) => node.checkVisibility() && node.textContent.includes(message),
         );
         return {
           leadsOverview: Boolean(
-            card.compareDocumentPosition(html(document.querySelector(".agent-overview-status"))) &
-            globalThis.Node.DOCUMENT_POSITION_FOLLOWING,
+            card.compareDocumentPosition(status) & globalThis.Node.DOCUMENT_POSITION_FOLLOWING,
           ),
           top: Math.round(card.getBoundingClientRect().top + globalThis.scrollY),
-          detailsOpen: (() => {
-            const details = document.querySelector(".deployment-status > details");
-            if (!(details instanceof HTMLDetailsElement)) {
-              throw new Error("Expected details");
-            }
-            return details.open;
-          })(),
+          detailsOpen: details.open,
           errorShown: shown.length,
         };
       }, PROBE_FAILED_MESSAGE);
@@ -4666,15 +4625,11 @@ test("A recovery link to a draft retained from an earlier visit brings it into v
   await settled.waitFor();
   await waitForIdleFetches(page);
   await page.evaluate(() => {
-    function html(value: unknown): HTMLElement {
-      if (!(value instanceof HTMLElement)) {
-        throw new Error("Expected an HTML element");
-      }
-      return value;
+    const region = globalThis.document.querySelector('.content [aria-live="polite"]');
+    if (!(region instanceof HTMLElement)) {
+      throw new Error("Expected an HTML element");
     }
-
-    html(globalThis.document.querySelector('.content [aria-live="polite"]')).dataset.retainedTag =
-      "draft";
+    region.dataset.retainedTag = "draft";
   });
   await versionChooser(page).selectOption(revision.id);
   await waitForChosenVersion(page);
@@ -4691,14 +4646,11 @@ test("A recovery link to a draft retained from an earlier visit brings it into v
   // The retained page, not a rebuilt one.
   assert.equal(
     await page.evaluate(() => {
-      function html(value: unknown): HTMLElement {
-        if (!(value instanceof HTMLElement)) {
-          throw new Error("Expected an HTML element");
-        }
-        return value;
+      const region = globalThis.document.querySelector('.content [aria-live="polite"]');
+      if (!(region instanceof HTMLElement)) {
+        throw new Error("Expected an HTML element");
       }
-      return html(globalThis.document.querySelector('.content [aria-live="polite"]')).dataset
-        .retainedTag;
+      return region.dataset.retainedTag;
     }),
     "draft",
   );
@@ -4806,15 +4758,11 @@ for (const viewport of consoleViewports) {
     );
     const placement = () =>
       page.evaluate((sentences) => {
-        function html(value: unknown): HTMLElement {
-          if (!(value instanceof HTMLElement)) {
-            throw new Error("Expected an HTML element");
-          }
-          return value;
-        }
-
         const text = globalThis.document.body.textContent;
-        const details = html(globalThis.document.querySelector("details.disclosure"));
+        const details = globalThis.document.querySelector("details.disclosure");
+        if (!(details instanceof HTMLElement)) {
+          throw new Error("Expected an HTML element");
+        }
         return sentences.map((sentence) => [
           text.split(sentence).length - 1,
           details.textContent.split(sentence).length - 1,
@@ -5345,17 +5293,12 @@ for (const viewport of consoleViewports) {
     await card.getByRole("heading", { level: 2, name: "Prepare this version" }).waitFor();
     const steps = await card.getByRole("listitem").evaluateAll((items) =>
       items.map((item) => {
-        function html(value: unknown): HTMLElement {
-          if (!(value instanceof HTMLElement)) {
-            throw new Error("Expected an HTML element");
-          }
-          return value;
+        const label = item.querySelector(".visually-hidden");
+        const detail = item.querySelector(".checklist-detail");
+        if (!(label instanceof HTMLElement) || !(detail instanceof HTMLElement)) {
+          throw new Error("Expected an HTML element");
         }
-        return [
-          item.dataset.state,
-          html(item.querySelector(".visually-hidden")).textContent,
-          html(item.querySelector(".checklist-detail")).textContent,
-        ];
+        return [item.dataset.state, label.textContent, detail.textContent];
       }),
     );
     assert.deepEqual(steps, [
@@ -5368,32 +5311,29 @@ for (const viewport of consoleViewports) {
     const deploy = card.getByRole("button", { name: "Deploy new version" });
     await waitForEnabled(deploy);
     const layout = await page.evaluate(() => {
-      function html(value: unknown): HTMLElement {
-        if (!(value instanceof HTMLElement)) {
-          throw new Error("Expected an HTML element");
-        }
-        return value;
-      }
-
       const doc = globalThis.document;
-      const box = (node: Element | null) => {
-        if (!node) {
-          throw new Error("Expected layout element");
+      const box = (selector: string) => {
+        const node = doc.querySelector(selector);
+        if (!(node instanceof HTMLElement)) {
+          throw new Error("Expected an HTML element");
         }
         return node.getBoundingClientRect();
       };
-      const deployBox = box(html(doc.querySelector(".agent-draft-actions .primary")));
-      const status = box(html(doc.querySelector('.agent-draft-actions [role="status"]')));
+      const deployBox = box(".agent-draft-actions .primary");
+      const status = box('.agent-draft-actions [role="status"]');
+      const cardBox = box(".agent-draft-actions");
+      const rail = box(".revision-selector");
+      const tabs = box(".agent-tabs");
       return {
         deployTop: deployBox.top,
         deployBottom: deployBox.bottom,
         sameLine: status.top < deployBox.bottom && deployBox.top < status.bottom,
-        cardTop: box(html(doc.querySelector(".agent-draft-actions"))).top,
-        cardBottom: box(html(doc.querySelector(".agent-draft-actions"))).bottom,
-        railTop: box(html(doc.querySelector(".revision-selector"))).top,
-        tabsTop: box(html(doc.querySelector(".agent-tabs"))).top,
-        tabsWidth: box(html(doc.querySelector(".agent-tabs"))).width,
-        layoutWidth: box(html(doc.querySelector(".agent-version-layout"))).width,
+        cardTop: cardBox.top,
+        cardBottom: cardBox.bottom,
+        railTop: rail.top,
+        tabsTop: tabs.top,
+        tabsWidth: tabs.width,
+        layoutWidth: box(".agent-version-layout").width,
         // An unavailable control (aria-disabled, such as Open Agent UI) is not a live primary.
         primaries: doc.querySelectorAll(
           '.content .button--primary:not(:disabled, [aria-disabled="true"])',
