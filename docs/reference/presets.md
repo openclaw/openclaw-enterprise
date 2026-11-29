@@ -28,19 +28,20 @@ object. Relative paths resolve beside the Installation YAML. The Helm chart moun
 only that YAML, so list only files shipped in the controller image, by
 absolute path. Missing, malformed, invalid, or duplicate-name files, names
 that break the API Name rule (edge whitespace, control characters, line or
-paragraph separators, more than 200 characters), and templates Namespace
-seeding refuses prevent startup (`PRESET_FILE_INVALID`); a file named like a
-bundled default replaces it; the API (not the worker, which never applies
-defaults) logs `presets.bundled-default-shadowed`.
+paragraph separators, more than 200 characters), and templates with an invalid
+credential binding shape prevent startup (`PRESET_FILE_INVALID`). Seeding also
+checks the target Namespace, launch settings, and Configuration Driver rules.
+A file named like a bundled default replaces it; the API (not the worker)
+logs `presets.bundled-default-shadowed`.
 API startup adds missing defaults to ready
 or provisioning Namespaces, including the bootstrap Namespace; new Namespaces
 receive them atomically.
 
-Each copy is an ordinary Namespace-owned Preset with its own ID and normal
-read/update/delete permissions. Startup can restore a deleted or renamed
-default while enabled. Removing the files and disabling
-`includeDefaults` stops seeding and leaves saved Presets and Agents unchanged.
-Restart the API after changing the YAML, keeping the worker configuration in sync.
+Each copy is an ordinary Namespace-owned Preset with its own ID and
+permissions. Startup restores a deleted or renamed default while enabled.
+Removing the files and disabling `includeDefaults` stops seeding and leaves saved
+Presets and Agents unchanged. Restart the API after changing the YAML and keep
+the worker configuration in sync.
 
 ### Bundled default upgrades
 
@@ -69,9 +70,9 @@ workloads or credentials.
 
 ## Configuration inventory
 
-These are the four shipped JSON definitions in `deploy/presets/`. Installed
-same-name copies can differ; read the Namespace Preset and the Agent's saved
-Configuration to inspect actual settings. Presets contain OpenClaw configuration,
+The four shipped JSON definitions are in `deploy/presets/`. Installed
+copies can differ; read the Namespace Preset and the Agent's saved
+Configuration for actual settings. Presets contain OpenClaw configuration,
 including the Codex plugin's app-server options; none supplies a standalone
 Codex `config.toml` or a reasoning-effort override.
 
@@ -88,9 +89,8 @@ Codex `config.toml` or a reasoning-effort override.
 selected Namespace. Its shipped template has no variables, model, name, or
 credential; the ordinary form collects them. An operator-customized copy with
 variables opens the variable chooser first. Missing or unreadable defaults
-disable quick-start, and the text beside it says why; other readable Presets
-remain selectable. Install the file
-through `includeDefaults`, `presets.files`, or Preset POST to enable it.
+disable quick-start with a reason; other readable Presets
+remain selectable. Install the file through `includeDefaults`, `presets.files`, or Preset POST to enable it.
 **Start without Preset** is independent of Namespace Presets; it uses the
 console's shared configuration base and ordinary creation permissions.
 
@@ -98,7 +98,7 @@ The shipped default file also supplies the console's shared configuration base
 for empty templates, **Reset template**, and provider/Harness switches. The
 installed copy supplies initial draft settings, and field edits preserve unrelated
 settings. **Reset template** returns to the shipped base with the selected model.
-The public shared-default asset exposes no installed credential or private template.
+The public shared-default asset exposes no credential or private template.
 
 ### Standard harness presets
 
