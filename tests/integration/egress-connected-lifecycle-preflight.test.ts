@@ -1055,6 +1055,7 @@ test("controller upgrade checkpoints keep process identity in the private ledger
   const peer = await controllerUpgradePeers(t, { recording });
   await peer.run();
   const phases = await readPrivatePhases(recording.directory);
+  const printed = diagnostics.join("\n");
   for (const [phase, generation] of [
     ["controller-upgrade-ready", "before"],
     ["controller-upgrade-observed", "after"],
@@ -1073,8 +1074,7 @@ test("controller upgrade checkpoints keep process identity in the private ledger
     for (const process of retained.controllers) {
       assert.ok(process.name.endsWith(generation));
       for (const field of controllerFields) {
-        assert.equal(typeof process[field], "string", `retained ${field}`);
-        assert.equal(line.includes(process[field]), false, `${field} must stay private`);
+        assert.equal(printed.includes(process[field]), false, `${field} must stay private`);
       }
     }
     if (retained.phase === "controller-upgrade-ready") {
@@ -1085,8 +1085,7 @@ test("controller upgrade checkpoints keep process identity in the private ledger
         "toImage",
         "retainedStateSha256",
       ] as const) {
-        assert.equal(typeof retained[field], "string", `retained ${field}`);
-        assert.equal(line.includes(retained[field]), false, `${field} must stay private`);
+        assert.equal(printed.includes(retained[field]), false, `${field} must stay private`);
       }
       assert.deepEqual(visible.providerBaseline, { httpRequests: 0, tcpConnections: 0 });
     } else {

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type { V1OwnerReference } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { connect as connectTls } from "node:tls";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
@@ -74,6 +74,29 @@ function readApiObservations(raw: string) {
   assert.ok(isRecord(saved) && isApiOperation(saved.lastApi));
   assert.ok(isArray(saved.apiOperations) && saved.apiOperations.every(isApiOperation));
   return { lastApi: saved.lastApi, apiOperations: saved.apiOperations };
+}
+
+async function createHttpRunEvidence(
+  t: TestContext,
+  serviceKey: string,
+  progress: Parameters<typeof createRunEvidence>[2],
+  handler: RequestListener,
+) {
+  const port = await listen(t, createServer(handler));
+  const evidence = await createRunEvidence(
+    t,
+    {
+      input: { images: {} },
+      controller: { apiOrigin: `http://127.0.0.1:${port}`, serviceKey },
+    },
+    progress,
+  );
+  t.after(() => rm(evidence.directory, { recursive: true, force: true }));
+  async function readObservations() {
+    const raw = await readFile(evidence.directory + "/observations.json", "utf8");
+    return { raw, saved: readApiObservations(raw) };
+  }
+  return { evidence, readObservations };
 }
 
 export function registerConnectedEgressInputPreflightCases(): void {
@@ -625,13 +648,14 @@ export function registerConnectedEgressInputPreflightCases(): void {
     ];
     let selected: (typeof cases)[number] | undefined;
     let pending: ConnectedApiOperation | undefined;
-    const port = await listen(
+    const progress: Parameters<typeof createRunEvidence>[2] = {};
+    const { evidence, readObservations } = await createHttpRunEvidence(
       t,
-      createServer(async (request, response) => {
+      serviceKey,
+      progress,
+      async (request, response) => {
         assert.equal(request.headers["x-api-key"], serviceKey);
-        const saved = readApiObservations(
-          await readFile(evidence.directory + "/observations.json", "utf8"),
-        );
+        const { saved } = await readObservations();
         pending = saved.lastApi;
         assert.equal(pending.outcome, "unknown", "the attempt must be durable before dispatch");
         if (request.method === "DELETE") {
@@ -647,19 +671,8 @@ export function registerConnectedEgressInputPreflightCases(): void {
             data: sentinel,
           }),
         );
-      }),
-    );
-    const progress: Parameters<typeof createRunEvidence>[2] = {};
-    const evidence = await createRunEvidence(
-      t,
-      {
-        input: { images: {} },
-        controller: { apiOrigin: `http://127.0.0.1:${port}`, serviceKey },
       },
-      progress,
     );
-    const directory = evidence.directory;
-    t.after(() => rm(directory, { recursive: true, force: true }));
     const route = `/namespaces/ns_${randomUUID()}/agents/agt_${randomUUID()}`;
     let firstFailure: ConnectedApiOperation | undefined;
     for (selected of cases) {
@@ -679,8 +692,7 @@ export function registerConnectedEgressInputPreflightCases(): void {
       };
       firstFailure ??= expected;
       await evidence.request("DELETE", route, undefined, true);
-      const raw = await readFile(directory + "/observations.json", "utf8");
-      const saved = readApiObservations(raw);
+      const { raw, saved } = await readObservations();
       assert.deepEqual(
         saved.apiOperations.at(-2),
         expected,
@@ -694,7 +706,7 @@ export function registerConnectedEgressInputPreflightCases(): void {
       assert.equal(raw.includes(serviceKey), false);
       assert.equal(raw.includes(route), false);
     }
-    const saved = readApiObservations(await readFile(directory + "/observations.json", "utf8"));
+    const { saved } = await readObservations();
     assert.ok(firstFailure);
     const { operationId: firstId } = firstFailure;
     assert.deepEqual(
@@ -710,14 +722,15 @@ export function registerConnectedEgressInputPreflightCases(): void {
     const faults = ["malformed", "disconnected", "malformed-with-ledger-failure"] as const;
     let fault: (typeof faults)[number] | undefined;
     const received: (string | undefined)[] = [];
-    const port = await listen(
+    const progress = { stage: "deploy-request" };
+    const { evidence, readObservations } = await createHttpRunEvidence(
       t,
-      createServer(async (request, response) => {
+      `fixture-${randomUUID()}`,
+      progress,
+      async (request, response) => {
         received.push(request.method);
         if (request.method === "DELETE") {
-          const saved = readApiObservations(
-            await readFile(evidence.directory + "/observations.json", "utf8"),
-          );
+          const { saved } = await readObservations();
           assert.equal(saved.lastApi.method, "DELETE");
           assert.equal(saved.lastApi.outcome, "unknown", "cleanup must checkpoint before dispatch");
           response.writeHead(204).end();
@@ -731,21 +744,8 @@ export function registerConnectedEgressInputPreflightCases(): void {
           // This is a faulting HTTP peer, not a substitute for a valid product response.
           response.end("{malformed:" + sentinel);
         }
-      }),
-    );
-    const progress = { stage: "deploy-request" };
-    const evidence = await createRunEvidence(
-      t,
-      {
-        input: { images: {} },
-        controller: {
-          apiOrigin: `http://127.0.0.1:${port}`,
-          serviceKey: `fixture-${randomUUID()}`,
-        },
       },
-      progress,
     );
-    t.after(() => rm(evidence.directory, { recursive: true, force: true }));
     const route = `/namespaces/ns_${randomUUID()}/agents/agt_${randomUUID()}`;
     for (fault of faults.slice(0, 2)) {
       await assert.rejects(
@@ -753,8 +753,7 @@ export function registerConnectedEgressInputPreflightCases(): void {
         fault === "malformed" ? SyntaxError : TypeError,
       );
       await evidence.request("DELETE", route, undefined, true);
-      const raw = await readFile(evidence.directory + "/observations.json", "utf8");
-      const saved = readApiObservations(raw);
+      const { raw, saved } = await readObservations();
       const operation = saved.apiOperations.at(-2);
       assert.ok(operation, "the uncertain initiating operation must survive cleanup");
       assert.equal(operation.outcome, "unknown", "status alone must not settle write custody");
@@ -768,23 +767,20 @@ export function registerConnectedEgressInputPreflightCases(): void {
     // decoder error or imply that the already-dispatched write can be replayed.
     fault = "malformed-with-ledger-failure";
     await assert.rejects(evidence.request("POST", route + "/deploy", {}), SyntaxError);
-    const saved = readApiObservations(
-      await readFile(evidence.directory + "/observations.json", "utf8"),
-    );
+    const { saved } = await readObservations();
     assert.equal(saved.lastApi.outcome, "unknown");
     assert.equal(saved.lastApi.status, null, "the durable pre-dispatch record must survive");
     const failedPostId = saved.lastApi.operationId;
-    const beforeCleanup = [...received];
+    const expectedBeforeCleanup = ["POST", "DELETE", "POST", "DELETE", "POST"];
+    assert.deepEqual(received, expectedBeforeCleanup, "unexpected requests before blocked cleanup");
     await assert.rejects(evidence.request("DELETE", route, undefined, true), { code: "EISDIR" });
-    assert.deepEqual(received, beforeCleanup, "a failed checkpoint must prevent dispatch");
+    assert.deepEqual(received, expectedBeforeCleanup, "a failed checkpoint must prevent dispatch");
     // Repair only the fixture's filesystem obstruction. The next independent cleanup
     // gets a new checkpoint; the failed POST must never be sent again.
     await rm(evidence.directory + "/observations.pending.json", { recursive: true });
     await evidence.request("DELETE", route, undefined, true);
-    assert.deepEqual(received, [...beforeCleanup, "DELETE"]);
-    const recovered = readApiObservations(
-      await readFile(evidence.directory + "/observations.json", "utf8"),
-    );
+    assert.deepEqual(received, [...expectedBeforeCleanup, "DELETE"]);
+    const { saved: recovered } = await readObservations();
     const failedPost = recovered.apiOperations.find(
       ({ operationId }) => operationId === failedPostId,
     );
@@ -798,26 +794,18 @@ export function registerConnectedEgressInputPreflightCases(): void {
     const serviceKey = randomUUID();
     const protectedValue = randomUUID();
     let reflected: string | undefined;
-    const port = await listen(
+    const { evidence, readObservations } = await createHttpRunEvidence(
       t,
-      createServer((_request, response) => {
-        response.writeHead(204, { "x-request-id": `req_${reflected}` }).end();
-      }),
-    );
-    const evidence = await createRunEvidence(
-      t,
-      {
-        input: { images: {} },
-        controller: { apiOrigin: `http://127.0.0.1:${port}`, serviceKey },
-      },
+      serviceKey,
       { stage: "request" },
+      (_request, response) => {
+        response.writeHead(204, { "x-request-id": `req_${reflected}` }).end();
+      },
     );
-    t.after(() => rm(evidence.directory, { recursive: true, force: true }));
     evidence.protect(protectedValue);
     for (reflected of [serviceKey, protectedValue]) {
       await assert.rejects(evidence.request("GET", "/installation"), { code: "ERR_ASSERTION" });
-      const raw = await readFile(evidence.directory + "/observations.json", "utf8");
-      const saved = readApiObservations(raw);
+      const { raw, saved } = await readObservations();
       assert.equal(raw.includes(reflected), false);
       assert.equal(saved.lastApi.requestId, null);
       assert.equal(saved.lastApi.outcome, "unknown");
