@@ -1,6 +1,18 @@
 # Upgrade surface dispositions
 
-This table belongs to the [upgrade checklist](upgrade-checklist.md). After you
+This table belongs to the [upgrade checklist](upgrade-checklist.md).
+
+Before restarting an OpenClaw Agent, pause active goals. In each requesting
+chat, run `/subagents list`, then `/subagents info <number>` for each listed
+worker. Record **Session** and **SessionId**. If a worker is waiting on a
+child, check that worker's chat or ask someone with access to check it.
+
+If an older Gateway stops recognizing a resumed worker's run ID, use
+`/subagents info <full-session-key>` in the requesting chat. A session can
+host another task. Match the session ID and task, check **Delivery**, and
+confirm the parent received the intended result.
+
+After you
 [record the starting state](upgrade-checklist.md#record-the-starting-state),
 assign every surface a disposition and plan its required operator action before
 you [apply the release](upgrade-checklist.md#apply-the-release-in-dependency-order).
