@@ -167,13 +167,18 @@ function presetWrites(namespaceId: string, presetId: string) {
 }
 const agentsPath = (namespaceId: string) => `/namespaces/${namespaceId}/agents`;
 // The list route returns summaries without templates (finding 1323).
-const listPresets = async (fixture: Fixture, namespaceId: string) =>
-  fixture.fixtureResponse(
-    await fixture.request("GET", collection(namespaceId)),
-    200,
-    PresetListResponse,
-    "list Presets",
-  ).data;
+async function listPresets(
+  fixture: Fixture,
+  namespaceId: string,
+  session?: Awaited<ReturnType<Fixture["signIn"]>>,
+) {
+  const response = await fixture.request("GET", collection(namespaceId), { session });
+  const { data } = fixture.fixtureResponse(response, 200, PresetListResponse, "list Presets");
+  for (const preset of data) {
+    assert.equal(preset.namespaceId, namespaceId);
+  }
+  return data;
+}
 const presetSummary = ({ id, namespaceId, name, createdAt }: PresetSummary) => ({
   id,
   namespaceId,
@@ -187,14 +192,41 @@ const listPresetDocuments = async (fixture: Fixture, namespaceId: string) =>
   );
 const presetNames = async (fixture: Fixture, namespaceId: string) =>
   (await listPresets(fixture, namespaceId)).map((preset) => preset.name).sort();
-async function readPreset(fixture: Fixture, namespaceId: string, presetId: string) {
-  const response = await fixture.request("GET", presetPath(namespaceId, presetId));
-  const data = presetDocument(
-    fixture.fixtureResponse(response, 200, PresetResponse, "read Preset").data,
+function presetResponse(
+  fixture: Fixture,
+  response: Pick<HttpResponse, "status" | "body">,
+  namespaceId: string,
+  expected: { id: string } | { name: string },
+): PresetWire {
+  const status = "id" in expected ? 200 : 201;
+  const { data } = fixture.fixtureResponse(
+    response,
+    status,
+    PresetResponse,
+    status === 201 ? "create Preset" : "read or update Preset",
   );
   assert.equal(data.namespaceId, namespaceId);
-  assert.equal(data.id, presetId);
+  if ("id" in expected) {
+    assert.equal(data.id, expected.id);
+  } else {
+    assert.equal(data.name, expected.name);
+    assert.match(data.id, /^pre_[0-9a-f-]+$/);
+  }
   return data;
+}
+
+async function readPresetWire(
+  fixture: Fixture,
+  namespaceId: string,
+  presetId: string,
+  session?: Awaited<ReturnType<Fixture["signIn"]>>,
+) {
+  const response = await fixture.request("GET", presetPath(namespaceId, presetId), { session });
+  return presetResponse(fixture, response, namespaceId, { id: presetId });
+}
+
+async function readPreset(fixture: Fixture, namespaceId: string, presetId: string) {
+  return presetDocument(await readPresetWire(fixture, namespaceId, presetId));
 }
 const auditFrom = (fixture: Fixture, source: string) =>
   fixture.audit.events.filter((event) => event.details?.source === source);
@@ -208,11 +240,7 @@ async function createPreset(
   const response = await fixture.request("POST", collection(namespaceId), {
     body: { name, template },
   });
-  assert.equal(response.status, 201, JSON.stringify(response.body));
-  const preset = presetDocument(
-    fixture.fixtureResponse(response, 201, PresetResponse, "create Preset").data,
-  );
-  return preset;
+  return presetDocument(presetResponse(fixture, response, namespaceId, { name }));
 }
 
 // Replaces a Preset's template by PATCH.
@@ -225,11 +253,7 @@ async function patchTemplate(
   const response = await fixture.request("PATCH", presetPath(namespaceId, presetId), {
     body: { template },
   });
-  assert.equal(response.status, 200, JSON.stringify(response.body));
-  const preset = presetDocument(
-    fixture.fixtureResponse(response, 200, PresetResponse, "update Preset").data,
-  );
-  return preset;
+  return presetDocument(presetResponse(fixture, response, namespaceId, { id: presetId }));
 }
 
 async function deletePreset(fixture: Fixture, namespaceId: string, presetId: string) {
@@ -257,9 +281,8 @@ async function archivedDefault(file: string, version: string) {
 async function installShipped(fixture: Fixture, namespaceId: string, file: string) {
   const artifact = await shippedPreset(file);
   const response = await fixture.request("POST", collection(namespaceId), { body: artifact });
-  assert.equal(response.status, 201, JSON.stringify(response.body));
   const data = presetDocument(
-    fixture.fixtureResponse(response, 201, PresetResponse, "install Preset").data,
+    presetResponse(fixture, response, namespaceId, { name: artifact.name }),
   );
   return { artifact, installed: { ...response, data } };
 }
@@ -273,7 +296,6 @@ async function createAgentConfiguration(
   const response = await fixture.request("POST", `/namespaces/${namespaceId}/configurations`, {
     body: { kind: "agent", ...rendered.configuration },
   });
-  assert.equal(response.status, 201, JSON.stringify(response.body));
   const data = fixture.fixtureResponse(
     response,
     201,
@@ -340,7 +362,6 @@ async function presetReaderRole(fixture: Fixture, namespaceId: string) {
   const role = await fixture.request("POST", `/namespaces/${namespaceId}/iam/roles`, {
     body: { name: "Preset reader", permissions: [{ action: "read", resourceKind: "preset" }] },
   });
-  assert.equal(role.status, 201, JSON.stringify(role.body));
   return fixture.fixtureResponse(role, 201, IAMRoleResponse, "create Role").data;
 }
 
@@ -358,7 +379,6 @@ async function bindPreset(
       resourceId: presetId,
     },
   });
-  assert.equal(binding.status, 201, JSON.stringify(binding.body));
   return fixture.fixtureResponse(binding, 201, IAMAccessBindingResponse, "create AccessBinding")
     .data;
 }
@@ -444,13 +464,8 @@ function failPresetAuthorization(t: CleanupRegistrar, iam: IAMDriver, action: st
 // Installs a shipped standard Preset and reads it back from the catalog, as the console chooser does.
 async function installFromCatalog(fixture: Fixture, namespaceId: string, file: string) {
   const { artifact, installed } = await installShipped(fixture, namespaceId, file);
-  const catalog = await fixture.request("GET", collection(namespaceId));
-  assert.equal(catalog.status, 200);
-  const listed = required(
-    fixture
-      .fixtureResponse(catalog, 200, PresetListResponse, "list Presets")
-      .data.find(({ id }) => id === installed.data.id),
-  );
+  const catalog = await listPresets(fixture, namespaceId);
+  const listed = required(catalog.find(({ id }) => id === installed.data.id));
   // The catalog lists a summary; the template comes from the exact Preset.
   assert.deepEqual(listed, presetSummary(installed.data));
   const preset = await readPreset(fixture, namespaceId, listed.id);
@@ -470,7 +485,6 @@ async function launchWithKey(
   const agent = await postAgent(fixture, namespaceId, rendered, configuration, {
     harnessAuth: { method: field(rendered.agent, "harnessAuth", "method"), source: secret.ref },
   });
-  assert.equal(agent.status, 201, JSON.stringify(agent.body));
   const data = fixture.fixtureResponse(agent, 201, AgentResponse, "create Agent").data;
   assert.deepEqual(data.harnessAuth, { method: "api_key", source: secret.ref });
   assert.deepEqual(data.plugins, {});
@@ -518,10 +532,8 @@ describe("Presets", { concurrency: 2 }, () => {
     const alpha = await fixture.createNamespace("Preset Alpha", { ready: true });
     const beta = await fixture.createNamespace("Preset Beta", { ready: true });
     const visible = await createPreset(fixture, alpha.id, "Shared name");
-    assert.match(visible.id, /^pre_[0-9a-f-]+$/);
-    assert.equal(visible.namespaceId, alpha.id);
     const hidden = await createPreset(fixture, alpha.id, "Hidden");
-    await createPreset(fixture, beta.id, "Shared name");
+    const other = await createPreset(fixture, beta.id, "Shared name");
 
     // The caller chose only the name, so the conflict says the name is taken here.
     for (const [method, path, body] of [
@@ -559,17 +571,12 @@ describe("Presets", { concurrency: 2 }, () => {
       namespaceId: alpha.id,
       permissions: { namespace: ["read"] },
     });
-    const readable = await fixture.request("GET", collection(alpha.id), { session });
-    assert.equal(readable.status, 200, JSON.stringify(readable.body));
+    const readable = await listPresets(fixture, alpha.id, session);
     assert.deepEqual(
-      fixture
-        .fixtureResponse(readable, 200, PresetListResponse, "list Presets")
-        .data.map((preset) => preset.id),
+      readable.map((preset) => preset.id),
       [visible.id],
     );
-    const exact = await fixture.request("GET", presetPath(alpha.id, visible.id), { session });
-    assert.equal(exact.status, 200);
-    assert.deepEqual(exact.data, visible);
+    assert.deepEqual(await readPresetWire(fixture, alpha.id, visible.id, session), visible);
     for (const [method, path, body] of [
       ["GET", presetPath(alpha.id, hidden.id)],
       ["PATCH", presetPath(alpha.id, visible.id), { name: "Unauthorized rename" }],
@@ -594,32 +601,29 @@ describe("Presets", { concurrency: 2 }, () => {
     const renamed = await fixture.request("PATCH", presetPath(alpha.id, visible.id), {
       body: { name: "Renamed" },
     });
-    assert.equal(renamed.status, 200);
-    const renamedPreset = fixture.fixtureResponse(
-      renamed,
-      200,
-      PresetResponse,
-      "rename Preset",
-    ).data;
+    const renamedPreset = presetResponse(fixture, renamed, alpha.id, { id: visible.id });
     assert.equal(renamedPreset.name, "Renamed");
     assert.deepEqual(renamedPreset.template, {});
     await deletePreset(fixture, alpha.id, visible.id);
     assert.equal((await fixture.request("GET", presetPath(alpha.id, visible.id))).status, 404);
-    // Each successful write leaves exactly one attributable mutation row.
+    // Match every generated ID to its own create event, even for the shared name.
+    const created = [visible, hidden, other];
     assert.deepEqual(
       fixture.audit.events
         .filter(
           (event) =>
             event.kind === "mutation" &&
             event.resource.kind === "preset" &&
-            event.resource.id === visible.id &&
+            created.some((preset) => event.resource.id === preset.id) &&
             event.outcome === "success",
         )
-        .map((event) => [event.action, event.resource.namespaceId]),
+        .map(({ action, resource }) => [action, resource.namespaceId, resource.id]),
       [
-        ["openclaw.presets.create", alpha.id],
-        ["openclaw.presets.update", alpha.id],
-        ["openclaw.presets.delete", alpha.id],
+        ["openclaw.presets.create", alpha.id, visible.id],
+        ["openclaw.presets.create", alpha.id, hidden.id],
+        ["openclaw.presets.create", beta.id, other.id],
+        ["openclaw.presets.update", alpha.id, visible.id],
+        ["openclaw.presets.delete", alpha.id, visible.id],
       ],
     );
   });
@@ -671,7 +675,11 @@ describe("Presets", { concurrency: 2 }, () => {
         body: encoded,
       }),
     );
-    assert.equal(escaped.status, 201, await escaped.text());
+    const body: unknown = await escaped.json();
+    const escapedPreset = presetResponse(fixture, { status: escaped.status, body }, namespace.id, {
+      name: "Escaped JSON",
+    });
+    assert.deepEqual(escapedPreset.template, template);
 
     const oversized = structuredClone(template);
     oversized.variables.guidance.default += "x";
@@ -793,9 +801,8 @@ describe("Presets", { concurrency: 2 }, () => {
       );
       assert.equal(bindings.includes(binding), false, method);
       // The same caller can still read the whole Preset before we restore the write grant.
-      const read = await fixture.request("GET", presetPath(namespace.id, existing.id), { session });
       assert.deepEqual(
-        fixture.fixtureResponse(read, 200, PresetResponse, method).data,
+        await readPresetWire(fixture, namespace.id, existing.id, session),
         existing,
         method,
       );
@@ -891,7 +898,6 @@ describe("Presets", { concurrency: 2 }, () => {
       executionMode: "embedded",
       plugins: {},
     });
-    assert.equal(created.status, 201, JSON.stringify(created.body));
     const createdAgent = fixture.fixtureResponse(created, 201, AgentResponse, "create Agent").data;
     assert.equal(createdAgent.name, 'My "Agent"');
     assert.equal(createdAgent.configurationId, configuration.data.id);
@@ -968,6 +974,14 @@ describe("Presets", { concurrency: 2 }, () => {
         },
       },
     });
+    assert.deepEqual(
+      field(preset.template, "configuration", "secretBindings", "SLACK_BOT_TOKEN", "source"),
+      {
+        kind: "secret",
+        namespaceId: alpha.id,
+        id: "{{ vars.secretId }}",
+      },
+    );
     const rejectedUpdate = await fixture.request("PATCH", presetPath(alpha.id, preset.id), {
       body: { template: nullRepositoryTemplate },
     });
@@ -987,8 +1001,7 @@ describe("Presets", { concurrency: 2 }, () => {
       },
     );
     const session = await fixture.signIn(reader.credentials);
-    const selected = await fixture.request("GET", presetPath(alpha.id, preset.id), { session });
-    assert.equal(selected.status, 200);
+    await readPresetWire(fixture, alpha.id, preset.id, session);
     const createConfiguration = (
       configuration: PresetLaunchSettings["configuration"],
       options: Parameters<Fixture["request"]>[2] = {},
@@ -1004,7 +1017,6 @@ describe("Presets", { concurrency: 2 }, () => {
     const invalid = await createConfiguration(wrongScope.configuration);
     assert.equal(invalid.status, 404, JSON.stringify(invalid.body));
     const admitted = await createConfiguration(rendered.configuration);
-    assert.equal(admitted.status, 201, JSON.stringify(admitted.body));
     assert.deepEqual(
       field(
         fixture.fixtureResponse(admitted, 201, ConfigurationResponse, "create Configuration").data
@@ -1115,16 +1127,9 @@ describe("Presets", { concurrency: 2 }, () => {
         body: { name: "Rejected", template },
       });
       assertApiError(rejected, 400, "INVALID_REQUEST");
-      assert.equal(
-        fixture.fixtureResponse(rejected, rejected.status, ErrorResponse, "error response").error
-          .message,
-        message,
-      );
-      assert.deepEqual(
-        fixture.fixtureResponse(rejected, rejected.status, ErrorResponse, "error response").error
-          .details,
-        details,
-      );
+      const { error } = fixture.fixtureResponse(rejected, 400, ErrorResponse, "reject Preset");
+      assert.equal(error.message, message);
+      assert.deepEqual(error.details, details);
     }
     assert.deepEqual(await listPresets(fixture, namespace.id), []);
   });
@@ -1244,7 +1249,6 @@ describe("Presets", { concurrency: 2 }, () => {
     const created = await postAgent(fixture, namespace.id, rendered, configuration, {
       harnessAuth: { method: "codex_pat", source: secret.ref },
     });
-    assert.equal(created.status, 201, JSON.stringify(created.body));
     assert.deepEqual(
       fixture.fixtureResponse(created, 201, AgentResponse, "create Agent").data.harnessAuth,
       { method: "codex_pat", source: secret.ref },
@@ -1300,7 +1304,6 @@ describe("Presets", { concurrency: 2 }, () => {
       "GET",
       `/namespaces/${namespace.id}/iam/access-bindings`,
     );
-    assert.equal(remaining.status, 200);
     assert.deepEqual(
       fixture
         .fixtureResponse(remaining, 200, IAMAccessBindingListResponse, "list AccessBindings")
@@ -1752,7 +1755,6 @@ describe("Presets", { concurrency: 2 }, () => {
       resourceKind: "preset",
     });
     const permitted = await createDeniedDefaults();
-    assert.equal(permitted.status, 201);
     const permittedNamespace = fixture.fixtureResponse(
       permitted,
       201,
@@ -1858,7 +1860,6 @@ describe("Presets", { concurrency: 2 }, () => {
       presetId: required(seeded[0]).id,
     });
     const deleted = await fixture.request("DELETE", `/namespaces/${pristine.id}`);
-    assert.equal(deleted.status, 202, JSON.stringify(deleted.body));
     assert.equal(
       fixture.fixtureResponse(deleted, 202, NamespaceResponse, "delete Namespace").data.status,
       "deleting",
