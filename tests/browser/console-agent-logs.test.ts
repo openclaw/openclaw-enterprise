@@ -606,6 +606,42 @@ test("the Logs tab shows runtime status, sanitized output and follows with a cur
   assert.equal(await card.getByText("Earlier warnings.", { exact: false }).count(), 0);
   const pane = page.getByRole("log", { name: "Runtime log output" });
   await pane.getByText("runtime.startup_phase").waitFor();
+
+  // Selecting a word in the summary should leave its fields open for reference.
+  const row = pane.locator("details", { hasText: "runtime.startup_phase" });
+  const summary = row.locator("summary");
+  const message = summary.getByText("runtime.startup_phase", { exact: true });
+  const field = row.getByText("config", { exact: true });
+  await summary.click();
+  await field.waitFor();
+  await message.scrollIntoViewIfNeeded();
+  const word = "startup";
+  const { left, right, y } = await message.evaluate((span, word) => {
+    const text = span.firstChild;
+    if (!(text instanceof Text)) {
+      throw new Error("Expected a log message");
+    }
+    const start = text.data.indexOf(word);
+    const range = globalThis.document.createRange();
+    range.setStart(text, start);
+    range.setEnd(text, start + word.length);
+    const { left, right, top, height } = range.getBoundingClientRect();
+    return { left, right, y: top + height / 2 };
+  }, word);
+  await page.mouse.move(left + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(right - 1, y, { steps: 8 });
+  await page.mouse.up();
+  assert.equal(await page.evaluate(() => globalThis.getSelection()?.toString()), word);
+  assert.equal(await field.isVisible(), true, "selecting the message leaves its fields visible");
+
+  await summary.press("Enter");
+  assert.equal(await field.isVisible(), false);
+  await summary.press("Space");
+  assert.equal(await field.isVisible(), true);
+  await message.click();
+  assert.equal(await field.isVisible(), false, "a separate click still closes the row");
+
   await pane.getByText("pushing with [redacted:token]").waitFor();
   // The reason code in parentheses is the one `occ agent logs` prints for the same rows.
   await pane.getByText("1 structured output line withheld (unrecognised_structured)").waitFor();
