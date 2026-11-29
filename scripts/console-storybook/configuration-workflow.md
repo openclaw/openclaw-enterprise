@@ -69,17 +69,14 @@ Agent. Capture the error and successful retry; this is simulated UI evidence onl
 
 ## Keep keyboard focus during a Configuration save
 
-Open **Pages → Agent detail → Edit Configuration** in its own preview tab. Make
-a valid change and use the keyboard to activate **Save Configuration**. Do not
-move focus while it saves. Check that **Edit Configuration** receives focus
-after success.
+Open **Pages → Agent detail → Edit Configuration** in its own tab. Change
+a setting. Press Enter on **Save Configuration**. Focus returns to
+**Edit Configuration**.
 
-Save another change. While the save is pending, press Shift+Tab until the
-model key link has focus. After the save finishes, check that the same link
-still has focus. Press Enter. In Storybook, check that a new tab requests
-the Credentials page for that key. The static preview cannot serve that page.
-In the signed-in Console, check that the new tab shows the key’s details
-and lists the Agent that uses it.
+Repeat, but Shift+Tab to the model key link while saving. Focus stays
+there after the save. Press Enter. In Storybook, verify the new tab
+requests that key’s Credentials page. In the signed-in Console, verify
+the page opens the key’s dialog and lists the Agent.
 
 ## Return to an offscreen Configuration selection
 
