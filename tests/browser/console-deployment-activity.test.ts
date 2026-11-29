@@ -1026,6 +1026,7 @@ test("Refresh record stays under the pointer when a newer deployment appears", a
       );
     await page.mouse.move(point.x, point.y);
     assert.equal(await hitsRefresh(), true, "the reader aims at Refresh record");
+    const originalHeight = await activity.evaluate((panel) => panel.getBoundingClientRect().height);
 
     let recordReads = 0;
     let writes = 0;
@@ -1058,12 +1059,21 @@ test("Refresh record stays under the pointer when a newer deployment appears", a
       .getByRole("region", { name: "Agent state at a glance" })
       .locator(".stat")
       .filter({ hasText: "Latest visible deployment" });
-    await latest.getByRole("link", { name: "v2", exact: true }).waitFor();
-    assert.equal(await hitsRefresh(), true, "the aimed click still reaches Refresh while v2 loads");
-
+    // The summary names the new version before its record is available.
+    // Measure now, then let the request finish even on the failing implementation.
+    await latest.locator(".stat-value").filter({ hasText: /^v2 ·/ }).waitFor();
+    const hitWhileLoading = await hitsRefresh();
+    const loadingHeight = await activity.evaluate((panel) => panel.getBoundingClientRect().height);
+    const namesNewVersion = await activity
+      .getByText("Reading deployment details for v2…")
+      .isVisible();
     releaseNext.resolve();
+    await latest.getByRole("link", { name: "v2", exact: true }).waitFor();
     await activity.getByText("Recorded status: Queued", { exact: true }).waitFor();
     await waitForIdleFetches(page);
+    assert.equal(hitWhileLoading, true, "the aimed click still reaches Refresh while v2 loads");
+    assert.ok(Math.abs(loadingHeight - originalHeight) <= 1, "the open panel did not collapse");
+    assert.equal(namesNewVersion, true, "the loading row identifies the new version");
     assert.equal(await hitsRefresh(), true, "Refresh still stays at that point after v2 arrives");
     assert.equal(recordReads, 0, "the background update did not refresh the selected record");
     const refreshed = responseTo(page, "GET", url);
