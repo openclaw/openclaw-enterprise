@@ -1012,10 +1012,26 @@ test("Refresh record stays under the pointer when a newer deployment appears", a
     const record = page.locator(".version-deployment-record");
     const outcome = record.getByText("Recorded outcome: Completed", { exact: true });
     const refresh = record.getByRole("button", { name: "Refresh record", exact: true });
-    // Bring the record into view, then aim once. A locator click after the
-    // update would follow the button and hide a missed click.
-    await outcome.click();
-    await refresh.hover();
+    // Read partway down the page, with the outcome just below the middle.
+    // Centering the button automatically can put a different element at the
+    // top of the viewport, which changes the browser's scroll anchor.
+    await outcome.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const scroll = await outcome.evaluate((line) => {
+      const delta = Math.round(line.getBoundingClientRect().top - innerHeight * 0.6);
+      return { delta, target: scrollY + delta };
+    });
+    await page.mouse.move(720, 450);
+    await page.mouse.wheel(0, scroll.delta);
+    await waitForCondition(
+      () => page.evaluate((target) => Math.abs(scrollY - target) <= 2, scroll.target),
+      "the reader reaches the selected record",
+    );
+    const line = await outcome.boundingBox();
+    assert.ok(line);
+    await page.mouse.click(line.x + line.width / 2, line.y + line.height / 2);
+
+    // Aim once. A locator click after the update would follow a displaced button.
     const box = await refresh.boundingBox();
     assert.ok(box);
     const point = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) };
