@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: 2026-11-25
-last_updated_session: authoring-run/dadb5e9f-d65b-4fae-8fe3-20232e7d6f5c
+updated: 2026-11-29
+last_updated_session: authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2
 ---
 
 # Platform console request flow
@@ -178,6 +178,12 @@ response bodies without replay.
 retains 403s. Reused deployment cells show **Reading deployment…** after 250 ms
 for at least 150 ms and regain focus. Pending or failed reads resume. Search
 cancels hidden reads (`collection.mts:retireHidden`). Redisplayed rows read once.
+
+If a version link had focus when you switched tabs and the Agents list rebuilds
+on return, focus waits in the original version column. Enter does nothing during the read.
+`collection.mts:fillRevisionCell` focuses the link if it still opens the same
+Agent revision. Otherwise it focuses the Agent name. If the row disappeared,
+`console.mts:focusInShownView` focuses the heading. Moving focus cancels restoration.
 
 Changed users or session keys clear private state. Missing sessions
 [open sign-in](platform-console/sign-in-return.md).
@@ -382,6 +388,7 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)
 - 2026-11-25 21:19: Blocked repository navigation. (authoring-run/dadb5e9f-d65b-4fae-8fe3-20232e7d6f5c - 2fece6e5c56d39aa228648a166e4d4e6cbc664e9)
 - 2026-11-25 11:30: Trace Namespace Source discovery and write-only registration in Console. (authoring-run/b55a110d-b732-438a-9cbf-aa5480016db9 - 105ffee9962176cf42fc7cfe013b8b94831435db)
 
@@ -390,20 +397,5 @@ gateway startup and file availability.
 - 2026-11-25 02:20: Trace failed replacement refresh. (authoring-run/edcfef1d-bfa1-402e-bb5b-bf1e12d2fe12 - cdd3ab41242cce4734163c6edc4abe115fd90f83)
 
 - 2026-11-24 10:55: Trace Secret consumer return. (authoring-run/98a91bb0-a61e-44aa-99a8-48df79e1e388 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
-
-- 2026-11-22 11:39: Trace Namespace cleanup and keyboard focus. (authoring-run/7befa996-8a20-4b54-9c7c-5d7d18dd0095 - 5768ebdac724be812904dba59ae1c31f749f6bec)
-
-- 2026-11-22 11:28: Clarify Namespace list results. (authoring-run/d86bdf09-8b77-410f-8646-4feb7a9071cf - 5aa97a22d8d7d1ed8ca31a18d9892ad0313e24c6)
-
-- 2026-11-22 11:22: Trace Namespace search and return focus. (authoring-run/25d72135-b5b4-456b-a1c3-25c6dfee5cb1 - d687874b7213584ff916a22cdfccdce48bfe1fc8)
-
-- 2026-11-22 11:17: Trace Secrets search restoration. (authoring-run/6a1f921d-e68d-4ad9-a9b0-733f9344099e - b4bf1f79813c391977b4f58eb92e5241a8eaa8b8)
-
-- 2026-11-22 11:16: Trace the read after Namespace creation. (authoring-run/4f0bae81-577e-4c6c-b34e-daa95bc82a3c - ad54d29adb562767e830020c504302479159c578)
-
-- 2026-11-22 08:59: Trace keyboard search. (authoring-run/d7fa729b-2fe9-40b9-be53-eb2e0051e95c - f3996c521e94d8bf18ff9018069c699dda6913c6)
-
-- 2026-11-22 02:59: Refresh the active Sandbox observation on Agent refocus. (authoring-run/2adc51f8-4b63-4436-af89-e2e8c4bb112b - 72a9006ec8c4b7a6e40947d75938f1518c7da364)
-- 2026-11-21 19:15: Bind lookup. (authoring-run/71c8077a-06c3-42e4-9baf-a6bed016ab3d - e263cecbf94cb066d7c1b7879c57f47906ad495b)
 
 [Platform console request documentation history](platform-console/history.md) preserves the older dated entries.
