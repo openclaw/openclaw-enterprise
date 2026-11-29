@@ -57,25 +57,32 @@ type StartupPreflightCases = {
 const privateStatusAdvisory =
   /^Upgrade: .*network\.pluginStatusProxySourceCidrs.*docs\/guides\/operate\/network-isolation\.md#check-the-status-port\./m;
 
-function commandStderr(error: unknown): string {
-  const stderr = asRecord(error)?.stderr;
-  assert.ok(typeof stderr === "string");
-  return stderr;
+// On failure, report the expected pattern without printing possibly sensitive command output.
+function matchOutput(output: string, pattern: RegExp) {
+  assert.ok(pattern.test(output), `missing expected output matching ${pattern}`);
 }
 
-function commandStdout(error: unknown): string {
-  const stdout = asRecord(error)?.stdout;
-  assert.ok(typeof stdout === "string");
-  return stdout;
+function excludeOutput(output: string, pattern: RegExp) {
+  assert.ok(!pattern.test(output), `unexpected output matching ${pattern}`);
 }
 
-async function runForFailure(run: (...args: string[]) => Promise<unknown>, ...args: string[]) {
+async function runForFailure(command: Promise<unknown>) {
   try {
-    await run(...args);
+    await command;
   } catch (error) {
-    const code = asRecord(error)?.code;
-    assert.ok(typeof code === "number");
-    return { code, stderr: commandStderr(error), error };
+    assert.ok(error instanceof Error, "expected an upgrade command error");
+    const { code, signal, stdout, stderr } = asRecord(error) ?? {};
+    assert.ok(
+      signal === null || signal === undefined,
+      "upgrade command was terminated by a signal",
+    );
+    assert.ok(
+      typeof code === "number" && Number.isInteger(code) && code > 0,
+      "expected a positive exit code",
+    );
+    assert.ok(typeof stdout === "string", "expected upgrade command stdout");
+    assert.ok(typeof stderr === "string", "expected upgrade command stderr");
+    return { code, stdout, stderr };
   }
   assert.fail("expected the upgrade command to reject");
 }
@@ -695,13 +702,10 @@ exec "$0.fixture" "$@"
           );
           assert.match(stdout, /Migration check passed/);
         }
-        await assert.rejects(f.run(), (error: unknown) => {
-          assert.ok(error instanceof Error && "code" in error && "stderr" in error);
-          assert.equal(error.code, 1);
-          assert.match(String(error.stderr), refusal);
-          assert.doesNotMatch(String(error.stderr), /private detail/);
-          return true;
-        });
+        const { code, stderr } = await runForFailure(f.run());
+        assert.equal(code, 1);
+        matchOutput(stderr, refusal);
+        excludeOutput(stderr, /private detail/);
         await assertStoppedBeforeWriters(f, [], originalSecrets);
         const observed = await f.state();
         assert.equal(observed.helmSubmissions ?? 0, 0);
@@ -928,9 +932,9 @@ exec "$0.fixture" "$@"
             },
           }),
         );
-        const failure = await runForFailure(attempt);
+        const failure = await runForFailure(attempt());
         assert.equal(failure.code, 1);
-        assert.match(
+        matchOutput(
           failure.stderr,
           /preflight create acknowledged, but local identity evidence could not be confirmed/i,
         );
@@ -983,13 +987,13 @@ exec "$0.fixture" "$@"
         assert.equal(await f.readEvidence(intentPath), intent);
         assert.equal(await f.readEvidence(manifestPath), manifest);
         assert.equal(await f.readEvidence(obstacle), uid + "\n");
-        assert.match(failure.stderr, /Both OCC writers \(API and worker\) are stopped/);
-        assert.match(
+        matchOutput(failure.stderr, /Both OCC writers \(API and worker\) are stopped/);
+        matchOutput(
           failure.stderr,
           /preserve the original evidence directory .*sibling migration journal/i,
         );
-        assert.match(failure.stderr, /keep writers stopped/i);
-        assert.doesNotMatch(failure.stderr, /no OCC writer was stopped/i);
+        matchOutput(failure.stderr, /keep writers stopped/i);
+        excludeOutput(failure.stderr, /no OCC writer was stopped/i);
       },
     );
 
@@ -1364,14 +1368,11 @@ exec "$0.fixture" "$@"
           },
         }),
       );
-      await assert.rejects(attempt(), (error: Error & { stderr?: string }) => {
-        const message = error.stderr ?? "";
-        assert.match(message, /MIGRATION_DATABASE_BUSY/);
-        assert.match(message, /migration-deploy-apply\/preflight-migration\.log/);
-        assert.match(message, /Do not replay the Job/);
-        assert.equal(message.includes(marker), false);
-        return true;
-      });
+      const { stderr: message } = await runForFailure(attempt());
+      matchOutput(message, /MIGRATION_DATABASE_BUSY/);
+      matchOutput(message, /migration-deploy-apply\/preflight-migration\.log/);
+      matchOutput(message, /Do not replay the Job/);
+      assert.equal(message.includes(marker), false);
       assert.equal(field((await readMigrationStages(f)).apply, "state"), "creating");
       await assert.rejects(attempt(), /evidence directory is locked/);
       await assertHeld(1);
@@ -1549,16 +1550,13 @@ exec "$0.fixture" "$@"
             // Helm renders the real theme mount. The generated Pod command runs real source
             // loaders against actual files; only external cluster command protocols are fixtures.
             if (failure) {
-              await assert.rejects(f.run("--preflight-only"), (error) => {
-                const stderr = commandStderr(error);
-                return (
-                  /the selected controller image cannot start the api with the candidate Installation:/.test(
-                    stderr,
-                  ) &&
-                  /No OCC writer was stopped/.test(stderr) &&
-                  failure.test(stderr)
-                );
-              });
+              const { stderr } = await runForFailure(f.run("--preflight-only"));
+              matchOutput(
+                stderr,
+                /the selected controller image cannot start the api with the candidate Installation:/,
+              );
+              matchOutput(stderr, /No OCC writer was stopped/);
+              matchOutput(stderr, failure);
               const state = await assertStoppedBeforeWriters(f);
               assert.deepEqual(
                 list(requireRecoveryPreflight(state).deleted, "preflight deletions")
@@ -1608,12 +1606,11 @@ exec "$0.fixture" "$@"
         }),
       },
     });
-    await assert.rejects(f.run(), (error) => {
-      const stderr = commandStderr(error);
-      return /cannot start the api with the candidate Installation: .*Preset file \/app\/deploy\/presets\/devday\.json is unavailable\..*No OCC writer was stopped/s.test(
-        stderr,
-      );
-    });
+    const { stderr } = await runForFailure(f.run());
+    matchOutput(
+      stderr,
+      /cannot start the api with the candidate Installation: .*Preset file \/app\/deploy\/presets\/devday\.json is unavailable\..*No OCC writer was stopped/s,
+    );
     // All three preflight Jobs and their dependencies are removed after the refusal.
     const state = await assertStoppedBeforeWriters(f);
     // Both components fail the same way, and both logs are saved (finding 447).
@@ -1647,22 +1644,19 @@ exec "$0.fixture" "$@"
         },
       },
     });
-    await assert.rejects(f.run(), (error) => {
-      const stderr = commandStderr(error);
-      assert.match(
-        stderr,
-        /cannot start the api with the candidate Installation: .*DRIVER_CONFIGURATION_INVALID.*No OCC writer was stopped/s,
-      );
-      assert.doesNotMatch(stderr, /Bad_Class/);
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run());
+    matchOutput(
+      stderr,
+      /cannot start the api with the candidate Installation: .*DRIVER_CONFIGURATION_INVALID.*No OCC writer was stopped/s,
+    );
+    excludeOutput(stderr, /Bad_Class/);
     await assertStoppedBeforeWriters(f);
     for (const component of ["api", "worker"]) {
       const log = await f.readEvidence(`preflight-${component}.log`);
       const line = log
         .split("\n")
         .find((line) => line.startsWith("DRIVER_CONFIGURATION_INVALID: "));
-      assert.ok(line, log);
+      assert.ok(line, "missing driver configuration diagnostic");
       assert.deepEqual(JSON.parse(line.slice("DRIVER_CONFIGURATION_INVALID: ".length)), [
         {
           path: "/runtime/gatewayStorageClassName",
@@ -1702,18 +1696,15 @@ exec "$0.fixture" "$@"
         installationName,
         chart: { installation: (installation) => installation },
       });
-      await assert.rejects(f.run(...flags), (error) => {
-        const stderr = commandStderr(error);
-        for (const stopped of ["api", "worker"]) {
-          assert.match(
-            stderr,
-            new RegExp(
-              `the ${stopped} startup preflight stopped: The stored Installation name breaks the Name rule: 1 to 200 characters, .*\\. \\(INSTALLATION_NAME_INVALID\\) No OCC writer was stopped; the old release keeps serving\\. Rename the Installation as in docs/guides/deploy/production-upgrade-recovery\\.md#correct-an-invalid-installation-name`,
-            ),
-          );
-        }
-        return true;
-      });
+      const { stderr } = await runForFailure(f.run(...flags));
+      for (const stopped of ["api", "worker"]) {
+        matchOutput(
+          stderr,
+          new RegExp(
+            `the ${stopped} startup preflight stopped: The stored Installation name breaks the Name rule: 1 to 200 characters, .*\\. \\(INSTALLATION_NAME_INVALID\\) No OCC writer was stopped; the old release keeps serving\\. Rename the Installation as in docs/guides/deploy/production-upgrade-recovery\\.md#correct-an-invalid-installation-name`,
+          ),
+        );
+      }
       await assertStoppedBeforeWriters(f);
       const pod = await readPreflightPod(f, component);
       const container = podContainers(pod.spec)[0];
@@ -1741,18 +1732,15 @@ exec "$0.fixture" "$@"
       installationName: null,
       chart: { installation: (installation) => installation },
     });
-    await assert.rejects(f.run(), (error) => {
-      const stderr = commandStderr(error);
-      assert.match(
-        stderr,
-        /upgrade-startup-preflight: OCC did not return the stored Installation name\./,
-      );
-      assert.match(
-        stderr,
-        /cannot build the api startup preflight Job from the rendered chart; no OCC writer was stopped\./,
-      );
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run());
+    matchOutput(
+      stderr,
+      /upgrade-startup-preflight: OCC did not return the stored Installation name\./,
+    );
+    matchOutput(
+      stderr,
+      /cannot build the api startup preflight Job from the rendered chart; no OCC writer was stopped\./,
+    );
     // Only the NetworkPolicy and Secret were created, and both are removed again.
     const state = await assertStoppedBeforeWriters(f);
     assert.deepEqual(
@@ -1790,11 +1778,8 @@ exec "$0.fixture" "$@"
         },
       },
     });
-    await assert.rejects(f.run("--preflight-only"), (error) => {
-      const stderr = commandStderr(error);
-      assert.match(stderr, /OpenShell bearer token file must be readable in this Pod/);
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run("--preflight-only"));
+    matchOutput(stderr, /OpenShell bearer token file must be readable in this Pod/);
     for (const component of ["api", "worker"]) {
       const log = await f.readEvidence(`preflight-${component}.log`);
       assert.match(log, /OpenShell bearer token file must be readable/);
@@ -1863,18 +1848,15 @@ exec "$0.fixture" "$@"
         },
       ],
     });
-    await assert.rejects(f.run(), (error) => {
-      const stderr = commandStderr(error);
-      for (const component of ["api", "worker"]) {
-        assert.match(
-          stderr,
-          new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: Existing split-layout Gateway storage prevents this single-cluster upgrade\\..* No OCC writer was stopped; the old release keeps serving\\. See docs/reference/drivers/kubernetes-compute\\.md#existing-split-layout-installations\\.`,
-          ),
-        );
-      }
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run());
+    for (const component of ["api", "worker"]) {
+      matchOutput(
+        stderr,
+        new RegExp(
+          `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: Existing split-layout Gateway storage prevents this single-cluster upgrade\\..* No OCC writer was stopped; the old release keeps serving\\. See docs/reference/drivers/kubernetes-compute\\.md#existing-split-layout-installations\\.`,
+        ),
+      );
+    }
     // Each Pod refused the layout during Compute preflight, before the database identity check.
     assert.equal(f.databaseSessions.length, 0);
     assert.equal(f.kubernetesReads.filter((path) => path === "/api/v1/namespaces").length, 2);
@@ -1892,19 +1874,16 @@ exec "$0.fixture" "$@"
       chart: { installation: (installation) => installation },
       kubernetesDenied: true,
     });
-    await assert.rejects(f.run(), (error) => {
-      const stderr = commandStderr(error);
-      for (const component of ["api", "worker"]) {
-        assert.match(
-          stderr,
-          new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: .* No OCC writer was stopped; the old release keeps serving\\. The Pod uses the installed release's service account and RBAC`,
-          ),
-        );
-      }
-      assert.doesNotMatch(stderr, /refused the candidate release|split-layout/);
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run());
+    for (const component of ["api", "worker"]) {
+      matchOutput(
+        stderr,
+        new RegExp(
+          `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: .* No OCC writer was stopped; the old release keeps serving\\. The Pod uses the installed release's service account and RBAC`,
+        ),
+      );
+    }
+    excludeOutput(stderr, /refused the candidate release|split-layout/);
     await assertStoppedBeforeWriters(f);
   });
 
@@ -1958,21 +1937,18 @@ exec "$0.fixture" "$@"
       chart: { installation: (installation) => installation },
       executionCluster: { namespaces: tenantNamespaces, allows: tenantGrants(releaseTenantRules) },
     });
-    await assert.rejects(f.run(), (error) => {
-      const stderr = commandStderr(error);
-      for (const [component, missing] of [
-        ["api", "get pods/log, get events, list events"],
-        ["worker", "patch pods, get jobs, create jobs, delete jobs"],
-      ]) {
-        assert.match(
-          stderr,
-          new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: The execution cluster's tenant ${component} grant in Namespace oce-tenant lacks ${missing}\\. Upgrade the openclaw-execution chart before this release\\. No OCC writer was stopped; the old release keeps serving\\. Upgrade the execution release as in docs/testing/kubernetes\\.md#upgrade-the-execution-chart`,
-          ),
-        );
-      }
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run());
+    for (const [component, missing] of [
+      ["api", "get pods/log, get events, list events"],
+      ["worker", "patch pods, get jobs, create jobs, delete jobs"],
+    ]) {
+      matchOutput(
+        stderr,
+        new RegExp(
+          `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: The execution cluster's tenant ${component} grant in Namespace oce-tenant lacks ${missing}\\. Upgrade the openclaw-execution chart before this release\\. No OCC writer was stopped; the old release keeps serving\\. Upgrade the execution release as in docs/testing/kubernetes\\.md#upgrade-the-execution-chart`,
+        ),
+      );
+    }
     // The unbound tenant Namespace was skipped after its baseline review.
     assert.deepEqual(
       f.accessReviews
@@ -2036,19 +2012,16 @@ exec "$0.fixture" "$@"
         allows: () => ({ allowed: false, evaluationError: "webhook authorizer unavailable" }),
       },
     });
-    await assert.rejects(f.run(), (error) => {
-      const stderr = commandStderr(error);
-      for (const component of ["api", "worker"]) {
-        assert.match(
-          stderr,
-          new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: The execution cluster tenant grant review failed: could not evaluate .* in Namespace oce-unbound: webhook authorizer unavailable No OCC writer was stopped; the old release keeps serving\\. The Pod used its execution cluster kubeconfig, which must list Namespaces and create SelfSubjectAccessReviews there`,
-          ),
-        );
-      }
-      assert.doesNotMatch(stderr, /refused the candidate release|openclaw-execution chart/);
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run());
+    for (const component of ["api", "worker"]) {
+      matchOutput(
+        stderr,
+        new RegExp(
+          `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: The execution cluster tenant grant review failed: could not evaluate .* in Namespace oce-unbound: webhook authorizer unavailable No OCC writer was stopped; the old release keeps serving\\. The Pod used its execution cluster kubeconfig, which must list Namespaces and create SelfSubjectAccessReviews there`,
+        ),
+      );
+    }
+    excludeOutput(stderr, /refused the candidate release|openclaw-execution chart/);
     assert.deepEqual(
       f.accessReviews.map((review) => review.allowed),
       [false, false],
@@ -2135,19 +2108,16 @@ exec "$0.fixture" "$@"
         migration: { phase: "Failed", log: "migration history is inconsistent\n" },
       },
     });
-    await assert.rejects(f.run(), (error) => {
-      const stderr = commandStderr(error);
-      assert.match(
-        stderr,
-        /the api startup preflight Pod cannot start \(ImagePullBackOff\); no OCC writer was stopped\./,
-      );
-      assert.match(
-        stderr,
-        /cannot start the worker with the candidate Installation: loading drivers worker cannot load the Installation No OCC writer was stopped/,
-      );
-      assert.match(stderr, /could not confirm database migration compatibility/);
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run());
+    matchOutput(
+      stderr,
+      /the api startup preflight Pod cannot start \(ImagePullBackOff\); no OCC writer was stopped\./,
+    );
+    matchOutput(
+      stderr,
+      /cannot start the worker with the candidate Installation: loading drivers worker cannot load the Installation No OCC writer was stopped/,
+    );
+    matchOutput(stderr, /could not confirm database migration compatibility/);
     const status = await readStatus(f, "preflight-api-status.json");
     const statuses = evidenceArray(status.containerStatuses, "container statuses");
     const container = evidenceObject(statuses[0], "API container status");
@@ -2196,20 +2166,19 @@ exec "$0.fixture" "$@"
         worker: { phase: "Failed", log: "loading drivers\nworker cannot load the Installation\n" },
       },
     });
-    await assert.rejects(f.run(), (error) => {
-      const lines = commandStderr(error).split("\n");
-      const api = lines.find((line) => line.includes("cannot start the api"));
-      const worker = lines.find((line) => line.includes("cannot start the worker"));
-      assert.ok(api !== undefined && worker !== undefined, commandStderr(error));
-      assert.ok(api.includes(connection), api);
-      assert.match(
-        api,
-        /No OCC writer was stopped; correct the database, the chart's database values \(database\.cidrs\) or the network policies that admit this Pod's database egress, then start again with a new evidence directory\.$/,
-      );
-      assert.doesNotMatch(api, /correct the Installation/);
-      assert.match(worker, /No OCC writer was stopped; correct the Installation and start again/);
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run());
+    const lines = stderr.split("\n");
+    const api = lines.find((line) => line.includes("cannot start the api"));
+    const worker = lines.find((line) => line.includes("cannot start the worker"));
+    assert.ok(api !== undefined, "missing API database refusal");
+    assert.ok(worker !== undefined, "missing worker startup refusal");
+    assert.ok(api.includes(connection), "missing API database connection diagnostic");
+    matchOutput(
+      api,
+      /No OCC writer was stopped; correct the database, the chart's database values \(database\.cidrs\) or the network policies that admit this Pod's database egress, then start again with a new evidence directory\.$/,
+    );
+    excludeOutput(api, /correct the Installation/);
+    matchOutput(worker, /No OCC writer was stopped; correct the Installation and start again/);
     await assertStoppedBeforeWriters(f);
   });
 
@@ -2253,9 +2222,9 @@ exec "$0.fixture" "$@"
         worker: { phase: "Succeeded", log: "installation-startup-ready\n" },
       },
     });
-    const failure = await runForFailure(f.run, "--preflight-only");
+    const failure = await runForFailure(f.run("--preflight-only"));
     assert.equal(failure.code, 1);
-    assert.ok(failure.stderr.includes(guidance), failure.stderr);
+    assert.ok(failure.stderr.includes(guidance), "missing API CA assembler guidance");
     assert.equal(await f.readEvidence("preflight-api.log"), guidance + "\n");
     assert.equal(existsSync(join(f.evidence, "startup-preflight-passed")), false);
     await assertStoppedBeforeWriters(f);
@@ -2359,15 +2328,12 @@ exec "$0.fixture" "$@"
         worker: { phase: "Failed", log: "worker cannot load the Installation\n" },
       },
     });
-    await assert.rejects(f.run("--timeout-seconds", "3"), (error) => {
-      const stderr = commandStderr(error);
-      assert.match(
-        stderr,
-        /the api startup preflight did not finish before the timeout \(Unschedulable: 0\/3 nodes are available: Insufficient cpu\)/,
-      );
-      assert.match(stderr, /cannot start the worker with the candidate Installation/);
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run("--timeout-seconds", "3"));
+    matchOutput(
+      stderr,
+      /the api startup preflight did not finish before the timeout \(Unschedulable: 0\/3 nodes are available: Insufficient cpu\)/,
+    );
+    matchOutput(stderr, /cannot start the worker with the candidate Installation/);
     assert.equal(
       await f.readEvidence("preflight-worker.log"),
       "worker cannot load the Installation\n",
@@ -2612,14 +2578,11 @@ exec "$0.fixture" "$@"
           cfg_agt_test: { security: { preset: "corporate" }, tools: { exec: { mode: "full" } } },
         },
       });
-      await assert.rejects(f.run(...(preflightOnly ? ["--preflight-only"] : [])), (error) => {
-        const stderr = commandStderr(error);
-        assert.match(
-          stderr,
-          /the selected controller image refuses to deploy 1 recorded Agent draft\(s\):\n {2}- Agent agt_test "Mail triage" in Namespace ns_test: Configuration setting security\.preset must be removed: the OpenClaw runtime retired it \(configure the individual security controls explicitly\)\.\nNo OCC writer was stopped; the old release keeps serving\./,
-        );
-        return true;
-      });
+      const { stderr } = await runForFailure(f.run(...(preflightOnly ? ["--preflight-only"] : [])));
+      matchOutput(
+        stderr,
+        /the selected controller image refuses to deploy 1 recorded Agent draft\(s\):\n {2}- Agent agt_test "Mail triage" in Namespace ns_test: Configuration setting security\.preset must be removed: the OpenClaw runtime retired it \(configure the individual security controls explicitly\)\.\nNo OCC writer was stopped; the old release keeps serving\./,
+      );
       const state = await assertStoppedBeforeWriters(f);
       assert.equal(state.dispatches, 0);
       assert.equal(existsSync(join(f.evidence, "prepared")), false);
@@ -3087,11 +3050,12 @@ exec "$0.fixture" "$@"
           await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
         }
         const failure = await runForFailure(
-          f.run,
-          "--candidate-values",
-          join(candidate, "values.yaml"),
-          "--candidate-installation",
-          installation,
+          f.run(
+            "--candidate-values",
+            join(candidate, "values.yaml"),
+            "--candidate-installation",
+            installation,
+          ),
         );
         if (twoCluster) {
           assert.ok(f.executionReads.includes("/api/v1/namespaces"));
@@ -3107,7 +3071,7 @@ exec "$0.fixture" "$@"
         if (scenario === "worker-patch-denied") {
           assert.deepEqual(f.stopRequests, []);
           assert.equal(failure.code, 1);
-          assert.match(
+          matchOutput(
             failure.stderr,
             /Kubernetes denied patch on worker Deployment system\/openclaw-enterprise-worker\. Obtain patch access before resuming\./u,
           );
@@ -3123,20 +3087,20 @@ exec "$0.fixture" "$@"
             failure.stderr.includes(
               `Server-side dry-run of the ${writer} stop failed for system/openclaw-enterprise-${denyAdmission}.`,
             ),
-            failure.stderr,
+            "missing server-side dry-run refusal",
           );
           const previewError = await f.readEvidence(`quiescence-${denyAdmission}-preview.err`);
           assert.ok(
             previewError.includes(
               `admission webhook "writer-policy.test" denied the ${writer} stop`,
             ),
-            previewError,
+            "missing admission webhook denial in saved preview",
           );
           await assertStoppedBeforeWriters(f);
           assert.equal(existsSync(join(f.evidence, "helm-started")), false);
         } else if (foreignExecution) {
           assert.deepEqual(f.stopRequests, []);
-          assert.match(
+          matchOutput(
             failure.stderr,
             /Could not resolve an owned Kubernetes Namespace for the saved Agent drafts/,
           );
@@ -3151,18 +3115,18 @@ exec "$0.fixture" "$@"
             failure.stderr.includes(
               `Channel direct-egress guard preflight refused the candidate: ${placement} ${reason}.`,
             ),
-            failure.stderr,
+            "missing namespace ownership or activity refusal",
           );
           await assertStoppedBeforeWriters(f);
         } else if (scenario === "no-result") {
           assert.deepEqual(f.stopRequests, []);
-          assert.match(
+          matchOutput(
             failure.stderr,
             /the worker startup preflight succeeded without reporting the channel direct-egress guard result/,
           );
           await assertStoppedBeforeWriters(f);
         } else if (conflict) {
-          assert.match(failure.stderr, /recorded Agents' drafts do not fit/);
+          matchOutput(failure.stderr, /recorded Agents' drafts do not fit/);
           // This assertion distinguishes a real preflight refusal from later failure at Stop.
           assert.deepEqual(f.stopRequests, []);
           const reason = unspecified
@@ -3172,7 +3136,7 @@ exec "$0.fixture" "$@"
             failure.stderr.includes(
               `Channel direct-egress guard preflight refused the candidate: Candidate Worker would refuse channel activation at its direct-egress guard in Kubernetes Namespace ${targetNamespace}: ${reason}. Inspect NetworkPolicy UID ${uid}. No Agent or OCC writer was stopped.`,
             ),
-            failure.stderr,
+            "missing direct-egress guard refusal",
           );
           assert.equal(existsSync(join(f.evidence, "inventory", "agent-drafts.json.gz")), false);
           const targets = gunzipSync(
@@ -3194,13 +3158,13 @@ exec "$0.fixture" "$@"
             /extra-gateway-egress|supervisor|0\.0\.0\.0\/0|172\.0\.0\.0\/8/,
           );
         } else {
-          assert.match(failure.stderr, /Agent Stop is incomplete/);
+          matchOutput(failure.stderr, /Agent Stop is incomplete/);
           if (scenario === "listener-conflict") {
             assert.ok(
               failure.stderr.includes(
                 "The channel direct-egress forecast covers a single Worker guard. Activation checks Envoy inspection and listener conflicts after Agent Stop.",
               ),
-              failure.stderr,
+              "missing listener-conflict guidance",
             );
           }
           assert.equal(f.stopRequests.length, 1);
@@ -3217,13 +3181,13 @@ exec "$0.fixture" "$@"
           ]);
           assert.match(await f.readEvidence("preflight-api.log"), /^agent-drafts-accepted$/m);
           if (apiOnly) {
-            assert.match(
+            matchOutput(
               failure.stderr,
               /channel direct-egress guard forecast was skipped because its targets do not fit in the startup preflight Secret beside the candidate Installation and the recorded Agents' drafts\./,
             );
-            assert.doesNotMatch(failure.stderr, /recorded Agents' drafts do not fit/);
+            excludeOutput(failure.stderr, /recorded Agents' drafts do not fit/);
           } else if (scenario === "older") {
-            assert.match(
+            matchOutput(
               failure.stderr,
               /the selected controller image cannot forecast the channel direct-egress guard/,
             );
@@ -3293,14 +3257,11 @@ exec "$0.fixture" "$@"
         cfg_agt_test: { models: { providers: { openai: { baseUrl: "ftp://models.example/v1" } } } },
       },
     });
-    await assert.rejects(f.run("--preflight-only"), (error) => {
-      const stderr = commandStderr(error);
-      assert.match(
-        stderr,
-        /refuses to deploy 1 recorded Agent draft\(s\):\n {2}- Agent agt_test "Mail triage" in Namespace ns_test: Configuration field \/models\/providers\/openai\/baseUrl must be an absolute http or https URL\.\n/,
-      );
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run("--preflight-only"));
+    matchOutput(
+      stderr,
+      /refuses to deploy 1 recorded Agent draft\(s\):\n {2}- Agent agt_test "Mail triage" in Namespace ns_test: Configuration field \/models\/providers\/openai\/baseUrl must be an absolute http or https URL\.\n/,
+    );
     await assertStoppedBeforeWriters(f);
   });
 
@@ -3352,21 +3313,18 @@ exec "$0.fixture" "$@"
           assert.equal((await f.state()).dispatches, 1);
           assert.match(await f.readEvidence("preflight-api.log"), /^agent-drafts-accepted$/m);
         } else {
-          await assert.rejects(f.run(), (error) => {
-            const stderr = commandStderr(error);
-            assert.match(
-              stderr,
-              /Agent agt_test "Mail triage" in Namespace ns_test: Configuration setting models\.providers\.openai\.models may list only entries whose id names a primary or fallback model set in agents\.defaults\.model or agents\.entries\./,
-            );
-            assert.match(stderr, /No OCC writer was stopped; the old release keeps serving\./);
-            assert.doesNotMatch(commandStdout(error) + stderr, /synthetic-/);
-            return true;
-          });
+          const { stdout, stderr } = await runForFailure(f.run());
+          matchOutput(
+            stderr,
+            /Agent agt_test "Mail triage" in Namespace ns_test: Configuration setting models\.providers\.openai\.models may list only entries whose id names a primary or fallback model set in agents\.defaults\.model or agents\.entries\./,
+          );
+          matchOutput(stderr, /No OCC writer was stopped; the old release keeps serving\./);
+          excludeOutput(stdout + stderr, /synthetic-/);
           const state = await assertStoppedBeforeWriters(f);
           assert.equal(state.dispatches, 0);
           assert.equal(existsSync(join(f.evidence, "prepared")), false);
           const log = await f.readEvidence("preflight-api.log");
-          assert.doesNotMatch(log, /synthetic-|agent-drafts-accepted/);
+          excludeOutput(log, /synthetic-|agent-drafts-accepted/);
         }
       });
     }
@@ -3388,21 +3346,18 @@ exec "$0.fixture" "$@"
       configurationValues: { cfg_agt_test: {} },
       unavailableDraftResolver: true,
     });
-    await assert.rejects(f.run(), (error) => {
-      const stderr = commandStderr(error);
-      assert.match(
-        stderr,
-        /upgrade-production-images: the selected controller image could not check saved Agent drafts because its configured Harness resolver is unavailable\. No OCC writer was stopped; the old release keeps serving\. Select a corrected controller image and start again with a new evidence directory\./,
-      );
-      assert.doesNotMatch(
-        commandStdout(error) + stderr,
-        /correct the Installation|cannot start the api|refuses to deploy|cannot check Agent drafts before the upgrade|agent-drafts-accepted|installation-startup-ready/,
-      );
-      return true;
-    });
+    const { stdout, stderr } = await runForFailure(f.run());
+    matchOutput(
+      stderr,
+      /upgrade-production-images: the selected controller image could not check saved Agent drafts because its configured Harness resolver is unavailable\. No OCC writer was stopped; the old release keeps serving\. Select a corrected controller image and start again with a new evidence directory\./,
+    );
+    excludeOutput(
+      stdout + stderr,
+      /correct the Installation|cannot start the api|refuses to deploy|cannot check Agent drafts before the upgrade|agent-drafts-accepted|installation-startup-ready/,
+    );
     const log = await f.readEvidence("preflight-api.log");
-    assert.match(log, /^Agent draft check could not load the configured Harness resolver\.$/m);
-    assert.doesNotMatch(
+    matchOutput(log, /^Agent draft check could not load the configured Harness resolver\.$/m);
+    excludeOutput(
       log,
       /agent-draft-check-unavailable|agent-drafts-accepted|Agent draft refused:|installation-startup-ready/,
     );
@@ -3529,16 +3484,16 @@ exec "$0.fixture" "$@"
         preflightResults: { api: { status: unscheduledPod, log: "unbound-log-sentinel\n" } },
       });
       const flags = mode === "replace-during-logs" ? ["--timeout-seconds", "1"] : [];
-      const failure = await runForFailure(f.run, "--preflight-only", ...flags);
+      const failure = await runForFailure(f.run("--preflight-only", ...flags));
       assert.equal(failure.code, 1);
-      assert.match(
+      matchOutput(
         failure.stderr,
         mode === "replace-during-logs"
           ? /cannot bind the api startup preflight logs to the original child Pod; discarded unconfirmed output/
           : /cannot establish the api startup preflight child Pod identity/,
       );
-      assert.match(failure.stderr, /original Pod.*Unschedulable: .*Insufficient cpu/);
-      assert.match(failure.stderr, /no OCC writer was stopped/i);
+      matchOutput(failure.stderr, /original Pod.*Unschedulable: .*Insufficient cpu/);
+      matchOutput(failure.stderr, /no OCC writer was stopped/i);
       const state = await f.state();
       assert.equal(
         list(requireRecoveryPreflight(state).logRequests ?? [], "preflight log requests").includes(
@@ -3552,8 +3507,8 @@ exec "$0.fixture" "$@"
         }
         return "";
       });
-      assert.doesNotMatch(log, /unbound-log-sentinel/);
-      assert.doesNotMatch(commandStdout(failure.error) + failure.stderr, /unbound-log-sentinel/);
+      excludeOutput(log, /unbound-log-sentinel/);
+      excludeOutput(failure.stdout + failure.stderr, /unbound-log-sentinel/);
       assert.equal(existsSync(join(f.evidence, "startup-preflight-passed")), false);
       assert.deepEqual(await f.events(), []);
     });
@@ -3564,7 +3519,7 @@ exec "$0.fixture" "$@"
       controllerOnly: true,
       preflightFault: { target: "api", mode: "job-deadline" },
     });
-    const failure = await runForFailure(f.run, "--preflight-only");
+    const failure = await runForFailure(f.run("--preflight-only"));
     assert.equal(failure.code, 1);
     const jobStatus = await readStatus(f, "preflight-api-job-status.json");
     assert.deepEqual(jobStatus.conditions, [
@@ -3580,7 +3535,7 @@ exec "$0.fixture" "$@"
       controllerOnly: true,
       preflightFault: { target: "api", mode: "no-child" },
     });
-    const failure = await runForFailure(f.run, "--preflight-only", "--timeout-seconds", "1");
+    const failure = await runForFailure(f.run("--preflight-only", "--timeout-seconds", "1"));
     assert.equal(failure.code, 1);
     for (const file of ["preflight-api-job-status.json", "preflight-api-pods.json"]) {
       assert.ok(failure.stderr.includes(file));
@@ -3588,7 +3543,7 @@ exec "$0.fixture" "$@"
         JSON.parse(readFileSync(join(f.evidence, file), "utf8"));
       });
     }
-    assert.doesNotMatch(failure.stderr, /preflight-api-status\.json/);
+    excludeOutput(failure.stderr, /preflight-api-status\.json/);
     assert.equal(existsSync(join(f.evidence, "preflight-api-status.json")), false);
     assert.equal(existsSync(join(f.evidence, "startup-preflight-passed")), false);
     await assertStoppedBeforeWriters(f);
