@@ -1130,10 +1130,16 @@ export function renderAgentLogs(
 
   // Client-side only: filters narrow the rows already loaded, never the server read.
   function applyFilters() {
+    // Check before changing row visibility, while the scroll position still reflects where the reader was.
+    const keepAtBottom =
+      following && rows > 0 && pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
     for (const row of pane.children as HTMLCollectionOf<HTMLElement>) {
       row.hidden = !rowVisible(row);
     }
     updateFilterStatus();
+    if (keepAtBottom) {
+      pane.scrollTop = pane.scrollHeight;
+    }
   }
 
   // The status is a live region: unchanged text is not written again, so a Follow poll that
