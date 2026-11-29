@@ -65,11 +65,15 @@ deployment or clipboard permissions in a real browser profile.
 
    Tab back to the unchanged editor and check that the selected word is visible before typing.
 
+In a disposable Controller, filter the list. Press Down Arrow until a test Agent scrolls into view. Switch tabs while another test user deletes that Agent. Once deletion finishes, return. The **Agents** heading should have a visible focus ring. Enter should leave you on the list.
+
+Repeat after scrolling the focused name out of view before switching tabs. In a separate run, scroll to a different position while the list reloads and stay there. Neither run should jump to the heading. If you tab to **Namespace** while waiting, check that focus stays there.
+
 The stock Row navigation story has two rows and no built-in return delay. To check the slow return in the standalone story, supply extra rows and a delayed successful reply.
 
 The signed-in browser tests hold successful responses automatically. Install the Console browser test prerequisites before running them.
 
 ```sh
-node --test --test-name-pattern="Back keeps the keyboard-focused Agent in view when the filtered list changes" tests/browser/console-refocus-focus.test.ts
+node --test --test-name-pattern="Back keeps the keyboard-focused Agent in view when the filtered list changes|refocusing after a refused row" tests/browser/console-refocus-focus.test.ts
 node --test --test-name-pattern="Switching Namespace|Back across Namespaces" tests/browser/console-retained-revalidation.test.ts
 ```

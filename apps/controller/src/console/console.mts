@@ -1031,17 +1031,18 @@ function clearPasswordInputs() {
     });
 }
 
+function inViewport(control: Element) {
+  const { top, bottom, left, right } = control.getBoundingClientRect();
+  return bottom > 0 && top < window.innerHeight && right > 0 && left < window.innerWidth;
+}
+
 // Detaching the live editor preserves its selection but resets its internal scroll.
 function rememberAgentControl(view: HTMLElement, control: HTMLElement) {
-  const inViewport = () => {
-    const { top, bottom, left, right } = control.getBoundingClientRect();
-    return bottom > 0 && top < window.innerHeight && right > 0 && left < window.innerWidth;
-  };
   const usable = () =>
     view.contains(control) &&
     !control.closest('[inert], :disabled, [aria-disabled="true"], [aria-hidden="true"]') &&
     control.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true });
-  if (!usable() || !inViewport()) {
+  if (!usable() || !inViewport(control)) {
     return null;
   }
   const { clientHeight, clientWidth, scrollHeight, scrollWidth, scrollTop, scrollLeft } = control;
@@ -1066,7 +1067,7 @@ function rememberAgentControl(view: HTMLElement, control: HTMLElement) {
       control.focus({ preventScroll: true });
       if (document.activeElement === control) {
         control.scrollTo(scrollLeft, scrollTop);
-        if (!inViewport()) {
+        if (!inViewport(control)) {
           control.scrollIntoView({ block: "nearest", inline: "nearest" });
         }
       }
@@ -1347,7 +1348,7 @@ function focusInShownView() {
   const key = inView ? (focused.dataset?.refocusKey ?? null) : null;
   const fallbackKey = key ? (focused.dataset.refocusFallback ?? null) : null;
   return {
-    restore(remounted: HTMLElement, { rebuilt = false } = {}) {
+    restore(remounted: HTMLElement, { rebuilt = false, revealHeading = false } = {}) {
       if (!document.hasFocus() || document.activeElement !== document.body) {
         return;
       }
@@ -1376,7 +1377,9 @@ function focusInShownView() {
       if (!target) {
         return;
       }
-      target.focus({ preventScroll: true });
+      // The heading is the fallback when neither the control nor its row survived.
+      const headingFallback = revealHeading && target.dataset.refocusKey === undefined;
+      target.focus({ preventScroll: !headingFallback });
       if (
         rebuilt &&
         document.activeElement === target &&
@@ -1397,6 +1400,7 @@ function focusInShownView() {
       // deleting adds its badge above the row's icons. The restored icon then sat cut off at the
       // viewport's bottom with its row note below the fold (finding 2976). Keep the control's
       // area (the cell with its note) in view, moving the page only as far as that needs.
+      // If the row is gone, the fallback heading can need the same reveal.
       if (rebuilt && target.dataset.refocusKey !== undefined) {
         (target.closest("[data-refocus-area]") ?? target).scrollIntoView({ block: "nearest" });
       }
@@ -2090,11 +2094,20 @@ async function loadPage({
       shownPage === null &&
       shownAgentScope === current.namespace &&
       focused?.matches(".content h1") === true);
-  // On refocus, restore the reader’s place only if we reuse the view (finding 1654).
+  // Capture the reader's place before the held view blurs its control (finding 1654).
   let refocused = resumingView && !resumingAgentHeading ? focusInShownView() : null;
   const listRoute =
     current.feature === "agents" && current.namespace && !current.agentId && !current.creating
       ? routeKey(current)
+      : null;
+  // A reader who already scrolled away from the focused row should keep their place.
+  const rowScroll =
+    refocused &&
+    listRoute !== null &&
+    previousMountedRouteKey === listRoute &&
+    focused?.matches(".agent-table [data-refocus-key]") &&
+    inViewport(focused)
+      ? { x: window.scrollX, y: window.scrollY }
       : null;
   const trackDeletionLanding =
     agentsLanding === "deletion-status-unavailable" && listRoute !== null;
@@ -2170,9 +2183,12 @@ async function loadPage({
     !(trackSecretReturn || returningToDraft) ||
     (!returnFocusMoved && document.hasFocus() && (!returningToDraft || !document.hidden));
   const onFocus = (event: FocusEvent) => {
-    // Chrome can refocus the same holding heading before or after visibilitychange.
+    // Chrome can refocus the same control before or after visibilitychange.
     // A move to any other control still cancels the return, even if focus comes back here.
-    if (returningToDraft && event.target === heldHeading) {
+    if (
+      (returningToDraft && event.target === heldHeading) ||
+      (rowScroll && event.target === focused)
+    ) {
       return;
     }
     if (event.target !== expectedHeading && event.target !== document.body) {
@@ -2186,7 +2202,7 @@ async function loadPage({
       }
     }
   };
-  if (search || trackSecretReturn || returningToDraft || trackDeletionLanding) {
+  if (search || trackSecretReturn || returningToDraft || trackDeletionLanding || rowScroll) {
     document.addEventListener("focusin", onFocus, { capture: true, signal: lifetime.signal });
   }
   if (returningToDraft && retainedView?.agentReturnControl && shownPage?.agentId === agentId) {
@@ -2822,6 +2838,12 @@ async function loadPage({
     }
     // The destination rebuilds: a retained view that did not match is stale from here on.
     forgetRetainedView(taken);
+    // Check before replacing the list. A shorter list can clamp the scroll position.
+    const revealRefocusHeading =
+      rowScroll !== null &&
+      restoreFocus !== null &&
+      rowScroll.x === window.scrollX &&
+      rowScroll.y === window.scrollY;
     // An Agent page renders hidden behind what is on screen (the opening panel, a held page or
     // a loading status), whose shell stays until the overview reveals. The Agent's shell,
     // heading, toolbar and overview then replace it in one frame, however the Agent was
@@ -3336,7 +3358,8 @@ async function loadPage({
       // a row's name or icon returns to the same control in the rebuilt row instead of falling
       // to the body (finding D814).
       const rebuiltView = shell.view;
-      restoreRefocus = () => refocused?.restore(rebuiltView, { rebuilt: true });
+      restoreRefocus = () =>
+        refocused?.restore(rebuiltView, { rebuilt: true, revealHeading: revealRefocusHeading });
     } else if (current.feature === "namespaces") {
       renderNamespaces(
         {
