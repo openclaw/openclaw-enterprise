@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { after, type TestContext } from "node:test";
-import pg, { type QueryResult } from "pg";
+import pg from "pg";
 import type { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts";
 import { OpenShellAdmissionLimitError } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import type {
@@ -48,6 +48,7 @@ type AgentIdentity = Pick<Agent, "id">;
 type RevisionIdentity = Pick<WorkIdentity, "id">;
 type ConvergenceFixture = Pick<
   RevisionFixture,
+  | "activePointer"
   | "actor"
   | "admitInitialRevision"
   | "advanceMaintenance"
@@ -66,7 +67,6 @@ type ConvergenceFixture = Pick<
   | "work"
   | "workResult"
 > & {
-  activePointer(owner: AgentIdentity): Promise<QueryResult<ActiveRevisionRow>>;
   deploymentStatus(
     owner: AgentIdentity,
     revision: RevisionIdentity,
@@ -107,7 +107,6 @@ function revisionTest(
 }
 
 type WorkStateRow = { state: ControllerWorkState };
-type ActiveRevisionRow = { active_revision_id: string | null };
 type PendingAttempt = NonNullable<DeploymentStatusResult["progress"]>["lastAttempt"];
 type RepositoryGitMaterialState = Awaited<
   ReturnType<NonNullable<ControllerWorkerOptions["repositoryGitMaterial"]>>
@@ -143,15 +142,12 @@ async function retirementStates(
 }
 
 async function activeRevisionId(
-  fixture: Pick<ConvergenceFixture, "namespace" | "observerPool">,
+  fixture: Pick<ConvergenceFixture, "activePointer">,
   owner: AgentIdentity,
 ) {
   const {
     rows: [row],
-  } = await fixture.observerPool.query<ActiveRevisionRow, [string, string]>(
-    "SELECT active_revision_id FROM occ.agents WHERE namespace_id = $1 AND id = $2",
-    [fixture.namespace.id, owner.id],
-  );
+  } = await fixture.activePointer(owner);
   assert.ok(row, "missing persisted Agent");
   return row.active_revision_id;
 }

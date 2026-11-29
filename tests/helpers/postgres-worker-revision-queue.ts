@@ -32,6 +32,13 @@ interface ObserverFixture {
   observerPool: WorkPool;
 }
 
+export function readActiveRevisionPointer(pool: WorkPool, namespaceId: string, agentId: string) {
+  return pool.query<{ active_revision_id: string | null }, [string, string]>(
+    "SELECT active_revision_id FROM occ.agents WHERE namespace_id = $1 AND id = $2",
+    [namespaceId, agentId],
+  );
+}
+
 interface RevisionQueueFixture<Revision extends RevisionIdentity> extends ObserverFixture {
   advanceMaintenance(revision: Revision): Promise<unknown>;
 }

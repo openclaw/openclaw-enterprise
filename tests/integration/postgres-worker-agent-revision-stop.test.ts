@@ -37,7 +37,10 @@ import {
   workPasses as stopPasses,
   type WorkerEvent,
 } from "../helpers/postgres-worker-revision-queue.ts";
-import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
+import {
+  createWorkerRevisionFixtures,
+  type StrictWorkerRevisionStartOptions,
+} from "../helpers/postgres-worker-revision-fixture.mjs";
 import {
   advanceCleanupRetries,
   completedPasses,
@@ -84,12 +87,7 @@ type Fixture = Omit<RawFixture, "compute" | "start" | "admitInitialRevision"> & 
   compute: ComputeDriver;
   start: (
     compute: ComputeDriver | IncompleteCredentialCompute,
-    options?: Omit<NonNullable<Parameters<RawFixture["start"]>[1]>, "transformDrivers"> &
-      Pick<ControllerWorkerOptions, "convergenceTimeoutMs"> & {
-        transformDrivers?: (
-          drivers: NonNullable<ControllerWorkerOptions["drivers"]>,
-        ) => NonNullable<ControllerWorkerOptions["drivers"]> | undefined;
-      },
+    options?: StrictWorkerRevisionStartOptions,
   ) => ReturnType<RawFixture["start"]>;
 };
 type SetupOptions = NonNullable<Parameters<typeof fixtures.setup>[1]> &

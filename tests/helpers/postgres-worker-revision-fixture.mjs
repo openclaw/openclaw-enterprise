@@ -10,6 +10,7 @@ import {
   ensureInstallation,
   requiresPostgres,
 } from "./postgres-backend-state.mjs";
+import { expireWorkLease, readActiveRevisionPointer } from "./postgres-worker-revision-queue.ts";
 import { waitFor } from "./wait-for.ts";
 import { installationDriverConfigurations } from "../../apps/controller/src/composition/installation-config.ts";
 import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
@@ -27,6 +28,18 @@ import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
  * @typedef {{ idempotency_key: string, actor_id: string, attempt_count: number }} MaintenanceRow
  * @typedef {{ reason_code: string | null, result_data: NonNullable<ControllerWork["resultData"]> | null }} WorkResultRow
  * @typedef {NonNullable<ControllerWorkerOptions["drivers"]>} RuntimeDrivers
+ * @typedef {{
+ *   emit?: ControllerWorkerOptions["emit"],
+ *   convergenceTimeoutMs?: number | undefined,
+ *   providers?: Parameters<typeof createBackendWorkerDrivers>[1],
+ *   pool?: Pool,
+ *   transformDrivers?: (drivers: RuntimeDrivers) => object | undefined,
+ *   repositoryGitMaterial?: ControllerWorkerOptions["repositoryGitMaterial"]
+ * }} RevisionFixtureStartOptions
+ * @typedef {Omit<RevisionFixtureStartOptions, "transformDrivers"> &
+ *   Pick<ControllerWorkerOptions, "convergenceTimeoutMs"> & {
+ *   transformDrivers?: (drivers: RuntimeDrivers) => RuntimeDrivers | undefined
+ * }} StrictWorkerRevisionStartOptions
  * @typedef {RuntimeDrivers["installation"]["drivers"]} DriverSelections
  * @typedef {Partial<{ [Key in keyof DriverSelections]: Partial<DriverSelections[Key]> }>} DriverOverrides
  * @typedef {Pick<RevisionWork, "idempotencyKey"> & Partial<Pick<RevisionWork, "id">>} WorkLookup
@@ -833,14 +846,7 @@ export function createWorkerRevisionFixtures(
 
     /**
      * @param {ComputeDriver} computeDriver
-     * @param {{
-     *   emit?: ControllerWorkerOptions["emit"],
-     *   convergenceTimeoutMs?: number | undefined,
-     *   providers?: Parameters<typeof createBackendWorkerDrivers>[1],
-     *   pool?: Pool,
-     *   transformDrivers?: (drivers: RuntimeDrivers) => object | undefined,
-     *   repositoryGitMaterial?: ControllerWorkerOptions["repositoryGitMaterial"]
-     * }} [options]
+     * @param {RevisionFixtureStartOptions} [options]
      */
     function start(
       computeDriver,
@@ -910,11 +916,9 @@ export function createWorkerRevisionFixtures(
       return state.read((view) => view.agents.findAgent(namespace.id, owner.id));
     }
 
+    /** @param {Pick<Agent, "id">} owner */
     function activePointer(owner) {
-      return observerPool.query(
-        "SELECT active_revision_id FROM occ.agents WHERE namespace_id = $1 AND id = $2",
-        [namespace.id, owner.id],
-      );
+      return readActiveRevisionPointer(observerPool, namespace.id, owner.id);
     }
 
     function deploymentStatus(owner, candidate) {
@@ -937,12 +941,7 @@ export function createWorkerRevisionFixtures(
      * @param {string} claimToken
      */
     function expireClaim(candidate, claimToken) {
-      return observerPool.query(
-        `UPDATE occ.controller_work
-         SET lease_expires_at = clock_timestamp() - interval '1 second'
-         WHERE idempotency_key = $1 AND claim_token = $2::uuid`,
-        [candidate.idempotencyKey, claimToken],
-      );
+      return expireWorkLease(observerPool, { key: candidate.idempotencyKey, claimToken });
     }
 
     // Provisions actorId with the fixture actor's direct bindings. withoutActions binds each

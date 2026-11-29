@@ -509,12 +509,13 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
           );
         }
         if (capability === "refused after stop began") {
-          await fixture.start(computeSupportingRepositoryPolicy(compute));
           const queue = new PostgresWorkQueue(fixture.observerPool);
-          // Entering Compute does not release the claim. Park the candidate only after
-          // its recorded deferral, in the same update that checks it is unclaimed.
+          const readLatestAttempt = () => queue.findWorkAttempt(candidate.idempotencyKey);
+          assert.equal(await readLatestAttempt(), undefined);
+          await fixture.start(computeSupportingRepositoryPolicy(compute));
+          // Require the latest recorded deferral and park only queued, unclaimed work.
           await waitFor("the prepared candidate to defer and release its claim", async () => {
-            if (!(await queue.findWorkAttempt(candidate.idempotencyKey, "REVISION_INCOMPLETE"))) {
+            if ((await readLatestAttempt())?.code !== "REVISION_INCOMPLETE") {
               return;
             }
             const parked = await fixture.observerPool.query(
@@ -526,6 +527,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
           });
           assert.ok(prepared.includes(candidate.id));
           await fixture.stop();
+          assert.equal((await readLatestAttempt())?.code, "REVISION_INCOMPLETE");
           const replacement = await fixture.state.read((view) =>
             view.agents.findPredecessorReplacement(fixture.namespace.id, owner.id),
           );

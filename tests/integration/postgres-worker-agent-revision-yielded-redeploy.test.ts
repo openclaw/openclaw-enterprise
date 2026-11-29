@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
 import test, { after, type TestContext, type TestOptions } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { QueryResult } from "pg";
 import type {
   Agent,
   AgentRevision,
   ComputeDriver,
   IAMDriver,
 } from "../../packages/contracts/src/index.ts";
-import type { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts";
 import {
   ComputeStopYieldedError,
   computeStopShouldYield,
@@ -16,7 +14,10 @@ import {
 } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
-import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
+import {
+  createWorkerRevisionFixtures,
+  type StrictWorkerRevisionStartOptions,
+} from "../helpers/postgres-worker-revision-fixture.mjs";
 import {
   checkedWorkerEvent,
   type WorkerEvent,
@@ -41,19 +42,11 @@ import {
 const fixtures = createWorkerRevisionFixtures(import.meta.url);
 type RawFixture = Awaited<ReturnType<typeof fixtures.setup>>;
 type WorkIdentity = Awaited<ReturnType<RawFixture["requestStop"]>>;
-type Fixture = Omit<RawFixture, "compute" | "start" | "activePointer"> & {
-  activePointer: (
-    owner: Pick<Agent, "id">,
-  ) => Promise<QueryResult<{ active_revision_id: string | null }>>;
+type Fixture = Omit<RawFixture, "compute" | "start"> & {
   compute: ComputeDriver;
   start: (
     compute: ComputeDriver,
-    options?: Omit<NonNullable<Parameters<RawFixture["start"]>[1]>, "transformDrivers"> &
-      Pick<ControllerWorkerOptions, "convergenceTimeoutMs"> & {
-        transformDrivers?: (
-          drivers: NonNullable<ControllerWorkerOptions["drivers"]>,
-        ) => NonNullable<ControllerWorkerOptions["drivers"]> | undefined;
-      },
+    options?: StrictWorkerRevisionStartOptions,
   ) => ReturnType<RawFixture["start"]>;
 };
 const setup = fixtures.setup as (
