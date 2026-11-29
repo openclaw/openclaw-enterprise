@@ -127,11 +127,13 @@ Press Enter. The list should return with **Search plugins** focused. Open anothe
 plugin and move focus to **Done** while its tools load. Check that focus stays
 on **Done**.
 
-At 1440 px and again at 390 px, open a plugin with a saved tool override.
-Tab to **Tool policy** while the tool still shows its ID. When its name appears,
-press Enter. The same tool's policy should open. Repeat, pressing Shift+Tab to
-move back to **Filter tools** before the name appears. Focus should stay in the
-filter.
+At 1440 and 390 px, open a plugin with a saved tool override. Tab to
+**Tool policy** while the tool shows its ID. When its name appears, Enter
+should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
+Focus should stay there.
+
+Press the tool ID. When its name appears, release without moving. Its policy
+should open. Repeat, releasing over another tool. Neither policy should open.
 
 In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
 Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**

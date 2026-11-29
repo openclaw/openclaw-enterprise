@@ -763,7 +763,7 @@ test("Back keeps focus when saved plugin tools finish loading", async (t) => {
   await ui.checkDraft();
 });
 
-test("Tool policy keeps keyboard focus when saved plugin tools finish loading", async (t) => {
+async function heldSavedPluginTools(t: TestContext, result: "same" | "insert" | "omit") {
   const { fixture, namespace, agent, driver, page, catalogUrl } = await savedCodexPluginFixture(t);
   const entry = {
     id: "codex-plugin:alpha@openai-curated-remote",
@@ -774,8 +774,8 @@ test("Tool policy keeps keyboard focus when saved plugin tools finish loading", 
   const tool = { id: "app_hosted/search", name: "Search Alpha", ownerId: "app_hosted" };
   const other = { id: "app_hosted/list", name: "List Alpha", ownerId: "app_hosted" };
   driver.discoverCatalog = async () => ({ plugins: [entry], nextCursor: null });
-  // The saved tool acquires a name and is no longer the first row.
-  driver.getCatalogPlugin = async () => ({ ...entry, tools: [other, tool] });
+  const tools = { same: [tool], insert: [other, tool], omit: [] };
+  driver.getCatalogPlugin = async () => ({ ...entry, tools: tools[result] });
   await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
     plugins: { [entry.id]: { enabled: true, tools: { [tool.id]: { enabled: true } } } },
@@ -795,7 +795,28 @@ test("Tool policy keeps keyboard focus when saved plugin tools finish loading", 
 
   const row = dialog.locator(`details[data-tool="${tool.id}"]`);
   const summary = row.locator(":scope > summary");
-  await summary.getByText(tool.id, { exact: true }).waitFor();
+  const savedToolName = summary.getByText(tool.id, { exact: true });
+  await savedToolName.waitFor();
+  return {
+    page,
+    dialog,
+    row,
+    summary,
+    savedToolName,
+    pluginId: entry.id,
+    tool,
+    other,
+    detailsUrl,
+    held,
+  };
+}
+
+test("Tool policy keeps keyboard focus when saved plugin tools finish loading", async (t) => {
+  // The saved tool acquires a name and is no longer the first row.
+  const { page, dialog, row, summary, tool, detailsUrl, held } = await heldSavedPluginTools(
+    t,
+    "insert",
+  );
   await dialog.getByRole("searchbox", { name: "Filter tools" }).press("Tab");
   const focused = (node: Element) => node === node.ownerDocument.activeElement;
   assert.equal(await summary.evaluate(focused), true, "Tab reaches the saved tool");
@@ -806,6 +827,80 @@ test("Tool policy keeps keyboard focus when saved plugin tools finish loading", 
   assert.equal(await summary.evaluate(focused), true, "Tool policy keeps focus");
   await page.keyboard.press("Enter");
   assert.equal(await row.getAttribute("open"), "", "Enter opens the same tool's policy");
+});
+
+test("Tool policy opens on mouse release when the saved tool name loads during the press", async (t) => {
+  const { page, dialog, row, summary, savedToolName, pluginId, tool, detailsUrl, held } =
+    await heldSavedPluginTools(t, "same");
+  assert.equal(await row.getAttribute("open"), null);
+  // Press inside the name. Its lower edge can move when the loading message clears.
+  await savedToolName.hover({ position: { x: 8, y: 4 } });
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, detailsUrl, async () => held.release());
+    await summary.getByText(tool.name, { exact: true }).waitFor();
+    await nextFrames(page);
+    assert.ok(
+      await summary.evaluate((node) => node.matches(":hover")),
+      "the stationary pointer is still inside this disclosure",
+    );
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await row.getAttribute("open"), "", "The first gesture opens the same tool");
+  const enabled = row.getByLabel("Search Alpha enabled override", { exact: true });
+  assert.equal(await enabled.isChecked(), true, "the loaded name describes the saved override");
+  const filter = dialog.getByRole("searchbox", { name: "Filter tools" });
+  await filter.fill("unrelated");
+  assert.equal(await row.isVisible(), false);
+  await filter.fill(tool.name);
+  assert.equal(await row.isVisible(), true);
+
+  // The checkbox still edits this tool in the draft after its label changes.
+  await enabled.click();
+  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+    [pluginId]: { enabled: true, tools: { [tool.id]: { enabled: false } } },
+  });
+});
+
+test("Releasing a tool press over a newly discovered tool leaves both closed", async (t) => {
+  const { page, dialog, row, savedToolName, other, detailsUrl, held } = await heldSavedPluginTools(
+    t,
+    "insert",
+  );
+  const otherRow = dialog.locator(`details[data-tool="${other.id}"]`);
+  await savedToolName.hover();
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, detailsUrl, async () => held.release());
+    await otherRow.locator(":scope > summary").getByText(other.name, { exact: true }).hover();
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await row.getAttribute("open"), null, "Leaving the pressed disclosure cancels it");
+  assert.equal(
+    await otherRow.getAttribute("open"),
+    null,
+    "Releasing over another tool leaves it closed",
+  );
+});
+
+test("A saved override does not inherit the press when discovery omits the tool", async (t) => {
+  const { page, dialog, row, savedToolName, detailsUrl, held } = await heldSavedPluginTools(
+    t,
+    "omit",
+  );
+  await savedToolName.hover();
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, detailsUrl, async () => held.release());
+    await dialog.getByText("Loading tools…", { exact: true }).waitFor({ state: "detached" });
+    // The saved ID still has a disclosure. Releasing over it must not activate it.
+    await savedToolName.hover();
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await row.getAttribute("open"), null);
 });
 
 test("Saved plugin details conflict offers manual retry and keeps the draft", async (t) => {
