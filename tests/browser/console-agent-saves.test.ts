@@ -25,7 +25,7 @@ import type {
 } from "../../packages/contracts/src/api/resources.ts";
 
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { apiErrorResponse } from "../helpers/api-error-response.ts";
+import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { responseTo } from "./console-action-helpers.ts";
 import {
@@ -2044,17 +2044,22 @@ test("carried channel Source choices survive the page load after a failed reread
   assert.deepEqual(saved.secretBindings.SLACK_APP_TOKEN, envBinding(otherApp));
 });
 
-// After Save Configuration the rebuilt summary showed "Bound Secret · sec_… · Loading
-// metadata…" on two lines until the Secret was reread, then collapsed to its name and moved the
-// cards below (CLS 0.073, finding 1482). A reader who reaches the link while saving can still
-// follow it after the rebuild and the metadata reread.
-test("a Configuration save keeps the focused Summary model key link through the Secret reread", async (t) => {
+// Hold the real save's answer and the metadata reread separately so readers can reach the
+// Summary link while saving and move again before the reread completes.
+async function holdSummaryModelKeySave(
+  t: TestContext,
+  {
+    viewport,
+    metadataUnavailable = false,
+  }: { viewport?: Viewport; metadataUnavailable?: boolean } = {},
+) {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Summary Name");
   const model = await fixture.createSecret(namespace.id, "Summary model key", "hidden-model");
   const agent = await fixture.createAgent(namespace.id, "Summary Name", nativeValues("before"), {
     harnessAuth: { method: "api_key", source: model.ref },
   });
   const page = await openTab(t, fixture, namespace, agent, "configuration", {
+    viewport,
     beforeLogin: trackSettledFetches,
   });
   await page.getByRole("heading", { name: "Summary Name" }).waitFor();
@@ -2084,7 +2089,11 @@ test("a Configuration save keeps the focused Summary model key link through the 
     afterServer: true,
   });
   const secretPath = `/namespaces/${namespace.id}/secrets/${model.id}`;
-  const metadata = await holdRequests(t, page, `**${secretPath}`, { once: true, method: "GET" });
+  const metadata = await holdRequests(t, page, `**${secretPath}`, {
+    once: true,
+    method: "GET",
+    fulfill: metadataUnavailable ? proxyErrorResponse(503) : null,
+  });
   await page.getByRole("button", { name: "Save Configuration" }).focus();
   await page.keyboard.press("Enter");
   assert.equal((await patch.requested)?.status(), 200);
@@ -2093,23 +2102,44 @@ test("a Configuration save keeps the focused Summary model key link through the 
   await page.keyboard.press("Shift+Tab");
   assert.equal(await linkIsFocused(), true, "the model key link is reachable while saving");
 
-  patch.release();
-  await page.getByRole("status").filter({ hasText: "Configuration saved." }).waitFor();
-  await metadata.requested;
-  assert.equal(await link.isVisible(), true);
-  assert.equal(await link.getAttribute("href"), href);
-  assert.deepEqual(await metadataLoading.jsonValue(), []);
-  assert.equal(
-    await linkIsFocused(),
-    true,
-    "the rebuilt Summary keeps focus on the model key link",
-  );
+  return {
+    page,
+    origin: fixture.origin,
+    link,
+    href,
+    linkIsFocused,
+    model,
+    agent,
+    async refresh() {
+      patch.release();
+      await page.getByRole("status").filter({ hasText: "Configuration saved." }).waitFor();
+      await metadata.requested;
+      assert.equal(await link.isVisible(), true);
+      assert.equal(await link.getAttribute("href"), href);
+      assert.deepEqual(await metadataLoading.jsonValue(), []);
+      assert.equal(
+        await linkIsFocused(),
+        true,
+        "the rebuilt Summary keeps focus on the model key link",
+      );
+    },
+    async finishReread() {
+      const priorReads = await settledFetches(page, secretPath);
+      const response = responseTo(page, "GET", fixture.origin + secretPath);
+      metadata.release();
+      assert.equal((await response).status(), metadataUnavailable ? 503 : 200);
+      await waitForSettledFetches(page, secretPath, priorReads + 1);
+    },
+  };
+}
 
-  const priorReads = await settledFetches(page, secretPath);
-  const metadataResponse = responseTo(page, "GET", fixture.origin + secretPath);
-  metadata.release();
-  assert.equal((await metadataResponse).status(), 200);
-  await waitForSettledFetches(page, secretPath, priorReads + 1);
+// The cached name avoids "Loading metadata…" moving the cards below during a save
+// (CLS 0.073, finding 1482). The reader can still follow the link after the reread.
+test("a Configuration save keeps the focused Summary model key link through the Secret reread", async (t) => {
+  const { page, link, href, linkIsFocused, model, agent, refresh, finishReread } =
+    await holdSummaryModelKeySave(t);
+  await refresh();
+  await finishReread();
   assert.equal(await link.getAttribute("href"), href);
   assert.equal(
     await linkIsFocused(),
@@ -2125,6 +2155,77 @@ test("a Configuration save keeps the focused Summary model key link through the 
     .getByRole("link", { name: agent.name, exact: true })
     .waitFor();
   await metadataPage.close();
+});
+
+test("a Configuration save keeps the reader below the focused Summary model key after scrolling away", async (t) => {
+  const viewport = { width: 1280, height: 360 };
+  const { page, link, linkIsFocused, refresh, finishReread } = await holdSummaryModelKeySave(t, {
+    viewport,
+  });
+  const keyIsAboveViewport = () => link.evaluate((node) => node.getBoundingClientRect().bottom < 0);
+  // Wheel over the page margin to read the lower cards while the key still holds keyboard focus.
+  await page.mouse.move(viewport.width - 10, viewport.height - 40);
+  const pageHeight = await page.evaluate(() => globalThis.document.documentElement.scrollHeight);
+  await page.mouse.wheel(0, pageHeight);
+  await page.waitForFunction(() => {
+    const root = globalThis.document.scrollingElement;
+    return root !== null && root.scrollHeight - root.scrollTop - root.clientHeight <= 1;
+  });
+  assert.equal(await keyIsAboveViewport(), true, "the wheel moved the key above the viewport");
+  assert.equal(await linkIsFocused(), true);
+
+  await refresh();
+  await finishReread();
+  assert.equal(await linkIsFocused(), true);
+  assert.equal(
+    await keyIsAboveViewport(),
+    true,
+    "restoring focus keeps the key above the viewport",
+  );
+});
+
+test("a failed Summary model key reread focuses its unavailable status without offering an action", async (t) => {
+  const { page, origin, link, refresh, finishReread } = await holdSummaryModelKeySave(t, {
+    metadataUnavailable: true,
+  });
+  await refresh();
+  await finishReread();
+  const status = page.getByRole("status").filter({ hasText: "Metadata unavailable" });
+  await status.waitFor();
+  assert.equal(await link.count(), 0, "the failed reread removes the cached link");
+  assert.equal(
+    await status.evaluate((node) => node === globalThis.document.activeElement),
+    true,
+    "the reader stays on the model key status when its focused link disappears",
+  );
+
+  const requests = apiRequests(page, origin);
+  const url = page.url();
+  const pageCount = page.context().pages().length;
+  await page.keyboard.press("Enter");
+  assert.equal(await status.evaluate((node) => node === globalThis.document.activeElement), true);
+  assert.equal(page.url(), url);
+  assert.equal(page.context().pages().length, pageCount, "Enter does not open Secret metadata");
+  assert.deepEqual(nonAuthWriteRequests(requests), [], "Enter does not send another save");
+});
+
+test("a failed Summary model key reread leaves focus where the reader moved it", async (t) => {
+  const { page, link, linkIsFocused, refresh, finishReread } = await holdSummaryModelKeySave(t, {
+    metadataUnavailable: true,
+  });
+  await refresh();
+  await page.keyboard.press("Tab");
+  const elsewhere = await page.locator(":focus:not(body)").elementHandle();
+  assert.equal(await linkIsFocused(), false, "Tab moves focus to another control");
+
+  await finishReread();
+  await page.getByRole("status").filter({ hasText: "Metadata unavailable" }).waitFor();
+  assert.equal(await link.count(), 0);
+  assert.equal(
+    await elsewhere.evaluate((node) => node === globalThis.document.activeElement),
+    true,
+    "the asynchronous status leaves the reader's new focus alone",
+  );
 });
 
 // A channel save's own state clears before the saved draft refreshes, so only the refresh keeps

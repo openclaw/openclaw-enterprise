@@ -5564,7 +5564,10 @@ export async function renderAgentDetail(
             ?.querySelector<HTMLAnchorElement>(".secret-reference a[href]")
         : null;
     const key = modelKeyLink();
-    const focusedKeyUrl = key && key === document.activeElement ? key.href : null;
+    const focusedKey = key === document.activeElement ? key : null;
+    const focusedKeyUrl = focusedKey?.href;
+    const keyBounds = focusedKey?.getBoundingClientRect();
+    const keyWasInView = keyBounds && keyBounds.bottom > 0 && keyBounds.top < window.innerHeight;
     try {
       await renderTab();
     } finally {
@@ -5597,7 +5600,10 @@ export async function renderAgentDetail(
     if (focusedKeyUrl && document.activeElement === document.body) {
       const link = modelKeyLink();
       if (link?.href === focusedKeyUrl && !isUnavailable(link)) {
-        link.focus();
+        link.focus({ preventScroll: true });
+        if (keyWasInView) {
+          link.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+        }
       }
     }
     // Disabling Save or replacing its editor can leave focus on the body. Restore it then, but
