@@ -1,6 +1,6 @@
 ---
 created: "2026-09-18"
-updated: "2026-11-26"
+updated: "2026-11-29"
 last_updated_session: "authoring-run/fd01c3e0-3bce-4cdd-aa5d-9f6d48f928f3"
 ---
 
@@ -244,7 +244,7 @@ Embedded `repositoryNativeConfiguration` puts the `gh` router first in
 `allow_login_shell=false` and `shell_environment_policy.set.PATH` and retains
 the Pod's `NODE_EXTRA_CA_CERTS` for sandboxed commands. Model authentication
 persists. Consumer material excludes App keys, JWTs, installation tokens and
-the control socket. See the [networking contract](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).
+the control socket.
 Codex checks the named profile at thread start, resume, fork and turns.
 
 ### 5. Authenticate native Git and route GitHub CLI commands
@@ -253,8 +253,9 @@ Codex checks the named profile at thread start, resume, fork and turns.
 With PR authority, Compute loads `github-repository-rest` from
 `/usr/local/lib/oce/skills` and remaps `github` selections. Both Harnesses use the
 catalog. Codex calls `skills_read`. The binding supplies the placeholder.
-Dedicated Codex with a legacy, non-prepared Repository grant uses this skill with existing
-client and route limits.
+Dedicated Codex with a legacy, non-prepared Repository grant uses this skill with
+existing limits.
+A retained revision with the skill keeps its ConfigMap.
 
 Configuration routes canonical HTTPS hosts to the Gateway. The helper checks
 host, path, generation and deadline before returning a bearer.
@@ -262,8 +263,7 @@ host, path, generation and deadline before returning a bearer.
 `pushRefAllowlist` selects image-owned hooks. `scripts/build-repository-credentials.ts:stage`
 builds launchers that resolve dispatcher URLs through symlinks and relocations.
 `apps/controller/src/drivers/repo/github/access/client/hook-dispatch.ts:checkPush`
-rejects disallowed refs before updates and forwards arguments and input to
-common-directory hooks. See [hook limits](../reference/repository-credentials/push-ref-guardrail.md).
+rejects disallowed refs before updates and forwards arguments and input to hooks. See [hook limits](../reference/repository-credentials/push-ref-guardrail.md).
 
 `apps/controller/src/drivers/repo/github/access/client/router.ts:routeRepositoryClient`
 routes `gh` by target or effective remote, pins generation, ref and session,
