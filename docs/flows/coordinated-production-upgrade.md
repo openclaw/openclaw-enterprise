@@ -150,7 +150,7 @@ Admission failure retains protected diagnostics and prevents shutdown.
 `scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
 images, credentials, mounts, deadline and zero retries. `preflight_startup`
 refuses changed UIDs or multiple children. Job failure overrides child success.
-A refusal reports an unstarted Pod's last Warning event, also after a Job deadline.
+A refusal reports an unstarted Pod's last Warning event.
 
 `migrationMode` reads the rendered initialization Job. `--require-current`
 selects separate mode. Invalid and new-install invocations fail. `migrationJob`
