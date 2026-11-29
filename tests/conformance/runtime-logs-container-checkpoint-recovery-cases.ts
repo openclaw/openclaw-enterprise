@@ -3,7 +3,6 @@ import test from "node:test";
 
 import { gatewayJson, logsRoute } from "../helpers/runtime-logs-content.ts";
 import {
-  boundedPage,
   cutPage,
   gapCount,
   iso,
@@ -33,7 +32,7 @@ async function rotatedWindow(
   route.state.lines = rows;
   const first = await cutPage(route, { tailLines: 100 });
   route.state.lines = rotate(route.state.lines);
-  const second = await boundedPage(route, { tailLines: 100, cursor: first.data.cursor });
+  const second = await readPage(route, { tailLines: 100, cursor: first.data.cursor });
   return [first.data, second.data] as const;
 }
 
@@ -68,7 +67,7 @@ export function registerContainerCheckpointRecoveryCases() {
         const offset = route.state.lines.length;
         route.state.lines.push(...range(3).map((index) => ordinaryRow(start, offset + index)));
       }
-      const response = await boundedPage(route, { tailLines: 100, cursor });
+      const response = await readPage(route, { tailLines: 100, cursor });
       const rows = rowIds(response.data);
       seen.push(...rows);
       counts.push(rows.length);
