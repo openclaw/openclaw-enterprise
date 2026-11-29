@@ -30,6 +30,7 @@ import {
 } from "../../packages/occ/src/controller-work-result.ts";
 import type { RuntimeDiagnosticCheck } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import { kubernetesRuntimeSources } from "../helpers/kubernetes-runtime-sources.ts";
 
 // Findings 1660 and 1673-1675: the runtime failure vocabulary lives in the contract. The
 // Kubernetes runtime programs get it injected and refuse anything else, and OCC records, and
@@ -38,9 +39,7 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 
 const runtimeSources = [
   "../../apps/controller/src/drivers/compute/gateway-tool-policy.ts",
-  "../../apps/controller/src/drivers/compute/kubernetes/codex-output-helpers.ts",
-  "../../apps/controller/src/drivers/compute/kubernetes/model-authentication-probe.ts",
-  "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts",
+  ...kubernetesRuntimeSources.map((path) => `../../${path}`),
   "../../apps/controller/src/drivers/compute/runtime-startup.ts",
 ];
 const driverRoot = new URL("../../apps/controller/src/drivers/", import.meta.url);
