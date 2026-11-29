@@ -5422,7 +5422,8 @@ html:has(#create-agent-form) {
 }
 .log-pane {
   --log-pane-max-height: 60vh;
-  min-height: min(var(--log-filter-min-height, 0px), var(--log-pane-max-height));
+  --log-filter-min-height: 0px;
+  min-height: min(var(--log-filter-min-height), var(--log-pane-max-height));
   max-height: var(--log-pane-max-height);
   overflow: auto;
   border-top: 1px solid var(--line);
