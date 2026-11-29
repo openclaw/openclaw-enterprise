@@ -1503,10 +1503,28 @@ test("level chips and the text filter narrow only the loaded window; download sa
   // The text filter is case-insensitive over message, subsystem and fields.
   await filters.getByRole("button", { name: "info", exact: true }).click();
   await filters.getByRole("button", { name: "unknown", exact: true }).click();
+  // At the bottom of the page, shortening the log used to move Filter away from the pointer.
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => {
+    const root = globalThis.document.documentElement;
+    return root.scrollTop > 0 && root.scrollHeight - root.scrollTop <= root.clientHeight + 1;
+  });
+  const filter = page.getByRole("searchbox", { name: "Filter" });
+  const box = await filter.boundingBox();
+  assert.ok(box);
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.click(point.x, point.y);
+  const atPointer = () =>
+    filter.evaluate(
+      (input, { x, y }) => input === globalThis.document.elementFromPoint(x, y),
+      point,
+    );
+  assert.ok(await atPointer(), "the pointer starts over Filter");
   await page.getByLabel("Filter", { exact: true }).fill("SLACK");
   await pane.getByText("model call failed").waitFor({ state: "hidden" });
   assert.equal(await pane.getByText("slow channel").isVisible(), true);
   await page.getByText(/^Showing 1 of 5 loaded lines\./).waitFor();
+  assert.ok(await atPointer(), "Filter stays under the pointer with one match");
   // Filtering never asks the server again.
   assert.equal(logRequests(requests, revisionId).length, reads);
   await page.getByLabel("Filter", { exact: true }).fill("");
