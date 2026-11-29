@@ -92,17 +92,30 @@ steps. The script prints named stages, timing, assertions, and failure diagnosti
 An image build alone is not a passing lifecycle check. Verify that the run
 completes, including cleanup, before reporting success.
 
-Search for `wait observed` and the deployment label. Each line
-records the first poll that sees `deployment-succeeded`, `active-revision`, or
-a selected previous-attempt code. The selected codes are
+Search for `wait observed` and the deployment label. Each line records the first
+poll that sees a signal. Signals include `deployment-succeeded`, `active-revision`,
+and selected previous-attempt codes. The selected codes are
 `PREDECESSOR_STOP_YIELDED`, `REVISION_INCOMPLETE`, `WORKSPACE_NODE_PENDING`, and
 `WORKSPACE_NODE_BINDING_PENDING`. `elapsedMs` is the time since the wait started.
 Each poll reads the deployment and Agent separately, so the responses are not an
 atomic snapshot. The wait completes when the same poll reports deployment status
 `succeeded` and the intended revision in the Agent's `activeRevisionId`. A
 previous-attempt code describes an earlier report, not the current cause of
-delay. These observations have polling granularity. They do not measure phase
-durations or prove that the Agent can serve requests.
+delay.
+
+When the last attempt yielded while stopping the previous revision, the
+deployment can report `running` in either state below.
+
+- `predecessor-stop-retry-queued` means the poll saw a queued retry.
+  `nextAttemptAt` says when the Worker may claim it. That time can already have
+  passed.
+- `predecessor-stop-retry-claimed` means the poll saw a claim. Here
+  `nextAttemptAt` is explicitly `null`. The lease may already have expired.
+
+A missing field produces neither signal. Polling can miss a state, and a later
+attempt can queue the work again. Subtracting the two times does not tell you
+how long the retry waited in the queue. Neither signal proves the Agent can
+serve requests.
 
 If a channel proxy deployment is slow, find its `wait` time in the log. Look
 for `sampled gateway Pod intervals` with the same deployment label. The three
