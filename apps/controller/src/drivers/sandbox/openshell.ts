@@ -5988,31 +5988,10 @@ export class OpenShellSandboxDriver implements SandboxDriver {
    */
   async observeHarness(context: SandboxLogContext): Promise<SandboxHarnessObservation> {
     this.requireLegacyIntegration("observe a Harness");
-    if (
-      context.revision.namespaceId !== context.namespace.id ||
-      context.revision.sandboxDriverId !== this.id ||
-      context.revision.harness.mode !== "dedicated"
-    ) {
-      throw new OpenShellSandboxConfigurationFailure(
-        "Refusing to observe a Sandbox outside its selected dedicated AgentRevision and Namespace.",
-      );
-    }
-    const sandbox = this.sandboxRef(context);
-    // Only the phase, the restart state and the ownership annotation of the record are used.
-    const existing = await openShellSandboxObserver(
-      this.gatewayClientForNamespace(sandbox.namespaceName),
-    ).getSandbox(
-      { name: sandbox.resourceName, workspace: workspaceName(context.namespace) },
-      context.signal,
+    const { existing } = await this.readDedicatedSandbox(
+      context,
+      "Refusing to observe a Sandbox outside its selected dedicated AgentRevision and Namespace.",
     );
-    if (
-      existing !== undefined &&
-      existing.annotations["openclaw.dev/revision-id"] !== context.revision.id
-    ) {
-      throw new OpenShellSandboxConfigurationFailure(
-        `Refusing OpenShell Sandbox ${sandbox.resourceName} without exact AgentRevision ownership.`,
-      );
-    }
     return harnessObservation(existing);
   }
 
@@ -6027,14 +6006,31 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     context: SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> },
   ): Promise<Readonly<Record<string, string>> | undefined> {
     this.requireLegacyIntegration("resolve a workspace-node peer");
+    const { resourceName, existing } = await this.readDedicatedSandbox(
+      context,
+      "Refusing to resolve a workspace-node peer outside its selected dedicated AgentRevision and Namespace.",
+    );
+    if (existing === undefined) {
+      return undefined;
+    }
+    if (existing.id === undefined || !KUBERNETES_LABEL_VALUE.test(existing.id)) {
+      throw new OpenShellSandboxConfigurationFailure(
+        `OpenShell Sandbox ${resourceName} has no ID usable as a supervisor Pod label.`,
+      );
+    }
+    return Object.freeze({
+      [OPENSHELL_SANDBOX_ID_LABEL]: existing.id,
+      [OPENSHELL_BOUNDARY_ROLE_LABEL]: "supervisor",
+    });
+  }
+
+  private async readDedicatedSandbox(context: SandboxLogContext, contextError: string) {
     if (
       context.revision.namespaceId !== context.namespace.id ||
       context.revision.sandboxDriverId !== this.id ||
       context.revision.harness.mode !== "dedicated"
     ) {
-      throw new OpenShellSandboxConfigurationFailure(
-        "Refusing to resolve a workspace-node peer outside its selected dedicated AgentRevision and Namespace.",
-      );
+      throw new OpenShellSandboxConfigurationFailure(contextError);
     }
     const sandbox = this.sandboxRef(context);
     const existing = await openShellSandboxObserver(
@@ -6043,23 +6039,15 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       { name: sandbox.resourceName, workspace: workspaceName(context.namespace) },
       context.signal,
     );
-    if (existing === undefined) {
-      return undefined;
-    }
-    if (existing.annotations["openclaw.dev/revision-id"] !== context.revision.id) {
+    if (
+      existing !== undefined &&
+      existing.annotations["openclaw.dev/revision-id"] !== context.revision.id
+    ) {
       throw new OpenShellSandboxConfigurationFailure(
         `Refusing OpenShell Sandbox ${sandbox.resourceName} without exact AgentRevision ownership.`,
       );
     }
-    if (existing.id === undefined || !KUBERNETES_LABEL_VALUE.test(existing.id)) {
-      throw new OpenShellSandboxConfigurationFailure(
-        `OpenShell Sandbox ${sandbox.resourceName} has no ID usable as a supervisor Pod label.`,
-      );
-    }
-    return Object.freeze({
-      [OPENSHELL_SANDBOX_ID_LABEL]: existing.id,
-      [OPENSHELL_BOUNDARY_ROLE_LABEL]: "supervisor",
-    });
+    return { resourceName: sandbox.resourceName, existing };
   }
 
   close(): void {
