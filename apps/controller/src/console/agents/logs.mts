@@ -11,6 +11,7 @@ import {
   element,
   replaceChildrenIfChanged,
   setDescription,
+  setHidden,
   setText,
   setUnavailable,
   statusBlock,
@@ -538,18 +539,24 @@ export function renderAgentLogs(
     tabindex: "0",
     "aria-label": "Runtime log output",
   });
-  const followHint = element(
-    "span",
-    { id: "runtime-log-follow-hint" },
-    " Log updates paused. Press End in the log or scroll to the bottom to resume.",
-  );
+  const followHint = element("span", {
+    className: "hint",
+    id: "runtime-log-follow-hint",
+    role: "status",
+    hidden: true,
+  });
+  // Keep the hint in place while following so a skipped poll doesn't move the line being read.
   function showFollowPause(paused: boolean) {
-    if (paused && !followHint.parentNode) {
-      logStatus.append(followHint);
-    } else if (!paused) {
-      followHint.remove();
-    }
-    setDescription(pane, followHint.id, paused);
+    const enabled =
+      following && !unavailable.get(followButton) && logStatus.textContent !== NO_POD_STATUS;
+    setText(
+      followHint,
+      paused && enabled
+        ? "Paused. Press End or scroll to the bottom."
+        : "Updates pause when you scroll up.",
+    );
+    setHidden(followHint, !enabled);
+    setDescription(pane, followHint.id, enabled && paused);
   }
   // The view is built before it is shown: size the time column once the pane is laid out.
   const timeColumn = new ResizeObserver(() => {
@@ -1304,9 +1311,7 @@ export function renderAgentLogs(
       const scrolledUp = pane.scrollTop + pane.clientHeight < pane.scrollHeight - 24;
       // The preference stays on while the reader looks at earlier lines.
       if (!document.hidden && !reading) {
-        showFollowPause(
-          scrolledUp && !unavailable.get(followButton) && logStatus.textContent !== NO_POD_STATUS,
-        );
+        showFollowPause(scrolledUp);
       }
       if (document.hidden || scrolledUp) {
         scheduleFollow(FOLLOW_POLL_MS);
@@ -1518,6 +1523,7 @@ export function renderAgentLogs(
           ),
           element("div", { className: "log-actions" }, followButton, refreshButton, downloadButton),
         ),
+        followHint,
         previousHint,
         element(
           "div",

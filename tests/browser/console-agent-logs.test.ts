@@ -3364,17 +3364,21 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   await page.clock.runFor(4_000);
   await waitForIdleFetches(page);
   assert.equal(await settledFetches(page, path), readsBeforePause);
-  const pause = page.getByRole("status").filter({ hasText: "Log updates paused." });
+  const pause = page.getByRole("status").filter({ hasText: "Paused. Press End" });
   assert.equal(await pause.isVisible(), true, "the reader can see why log updates paused");
-  assert.match(await accessibleDescription(pane), /Press End in the log or scroll to the bottom/u);
+  assert.match(await accessibleDescription(pane), /Press End or scroll to the bottom/u);
   assert.equal(await pane.evaluate((node) => node === document.activeElement), true);
+  const paneTop = () => pane.evaluate((node) => node.getBoundingClientRect().top);
+  const pausedTop = await paneTop();
   await page.keyboard.press("End");
   await waitForCondition(() => pane.evaluate(atBottom), "End reaches the newest loaded line");
+  await pause.waitFor({ state: "hidden" });
+  assert.equal(await paneTop(), pausedTop, "the hint leaves the log pane in place");
   await page.clock.runFor(2_000);
   await waitForSettledFetches(page, path, readsBeforePause + 1);
   await pane.getByText("waiting while the reader scrolls", { exact: true }).waitFor();
   assert.equal(await pause.isVisible(), false);
-  assert.doesNotMatch(await accessibleDescription(pane), /Log updates paused/u);
+  assert.doesNotMatch(await accessibleDescription(pane), /Paused\. Press End/u);
   await filter.fill("keep");
 
   // Reading earlier lines pauses automatic updates, but a manual Refresh is still active.
@@ -3383,6 +3387,8 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
     () => pane.evaluate((node) => node.scrollTop === 0),
     "the oldest log line",
   );
+  await page.clock.runFor(2_000);
+  assert.equal(await pause.isVisible(), true);
   computeDriver.state.lines = [];
   const refresh = await holdRequests(t, page, (url) => url.pathname === path, {
     once: true,
@@ -3394,7 +3400,8 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
     assert.equal((await refresh.requested)?.status(), 200);
     await page.clock.runFor(2_000);
     assert.equal(await page.locator(".log-output-status").textContent(), "Reading output…");
-    assert.doesNotMatch(await accessibleDescription(pane), /Log updates paused/u);
+    assert.equal(await pause.isVisible(), false);
+    assert.doesNotMatch(await accessibleDescription(pane), /Paused\. Press End/u);
     await page.getByRole("button", { name: "Following", exact: true }).click();
   } finally {
     refresh.release();
