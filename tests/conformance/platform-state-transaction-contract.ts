@@ -112,6 +112,15 @@ async function verifyRevisionOrder(
     store.transact(async ({ revisions }) => {
       await revisions.createRevision(last);
       await assertLists(revisions, [...expected, identity(last)]);
+      const newest = await revisions.pageRevisionSummaries(namespaceId, agentId, { limit: 1 });
+      assert.deepEqual(newest.revisions.map(identity), [identity(last)]);
+      assert.equal(newest.nextBefore, last.revision);
+      const older = await revisions.pageRevisionSummaries(namespaceId, agentId, {
+        before: newest.nextBefore,
+        limit: expected.length,
+      });
+      assert.deepEqual(older.revisions.map(identity), [...expected].reverse());
+      assert.equal(older.nextBefore, undefined);
       throw rollback;
     }),
     (error: unknown) => error === rollback,
