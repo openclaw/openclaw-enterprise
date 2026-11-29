@@ -1286,10 +1286,13 @@ test("a selected historical refusal leaves the latest deployment readable", asyn
   );
   await page.getByRole("tab", { name: "Deployment", exact: true, selected: true }).waitFor();
   const card = page.locator(".version-deployment-record");
+  const recordHeading = card.getByRole("heading", { level: 3 });
   const activity = page.getByRole("region", { name: "Deployment activity" });
   await card.getByText("Recorded outcome: Queued", { exact: true }).waitFor();
   assert.equal(await page.getByLabel("Viewing version").inputValue(), revisionId);
   await activity.getByText("Recorded status: Queued", { exact: true }).waitFor();
+  await activity.getByText("Most recent visible deployment · v2", { exact: true }).waitFor();
+  assert.equal(await recordHeading.innerText(), "v1 deployment record");
   denyRevisionRead(fixture, namespace, { id: revisionId });
   const denied = page.waitForResponse(url);
   await card.getByRole("button", { name: "Refresh record", exact: true }).click();
@@ -1305,10 +1308,12 @@ test("a selected historical refusal leaves the latest deployment readable", asyn
   await activity.getByText("Recorded status: Queued", { exact: true }).waitFor();
   await card.getByRole("alert").waitFor();
   assert.doesNotMatch(await card.innerText(), /Recorded outcome:/);
+  assert.equal(await recordHeading.innerText(), "Deployment record");
   fixture.policy.restrictions.pop();
   control.claimed = true;
   await card.getByRole("button", { name: "Refresh record", exact: true }).click();
   await card.getByText("Recorded outcome: In progress", { exact: true }).waitFor();
+  assert.equal(await recordHeading.innerText(), "v1 deployment record");
   await activity.getByText("Recorded status: Queued", { exact: true }).waitFor();
 });
 

@@ -843,7 +843,7 @@ export function createDeploymentStatusPanel(
 export function createVersionDeploymentEvidence(
   context: DeploymentContext,
   path: string,
-  revisionId: string,
+  revision: Pick<AgentRevisionSummaryWire, "id" | "revision">,
   {
     shared,
     operateAllowed,
@@ -876,7 +876,7 @@ export function createVersionDeploymentEvidence(
   const diagnostics = createVersionDiagnostics(
     context,
     path,
-    revisionId,
+    revision.id,
     () => status,
     operateAllowed,
     isCurrentVersion,
@@ -896,7 +896,7 @@ export function createVersionDeploymentEvidence(
     let fresh: Deployment | null = null;
     render();
     try {
-      const next = await readDeployment(context, path, revisionId);
+      const next = await readDeployment(context, path, revision.id);
       if (context.isCurrent() && started === generation) {
         status = next;
         fresh = next;
@@ -980,7 +980,7 @@ export function createVersionDeploymentEvidence(
       element(
         "div",
         { className: "deployment-heading" },
-        element("h3", {}, "This version’s deployment record"),
+        element("h3", {}, status ? `v${revision.revision} deployment record` : "Deployment record"),
         button(loading ? "Refreshing…" : "Refresh record", () => void load(), {
           tone: "ghost",
           size: "sm",
