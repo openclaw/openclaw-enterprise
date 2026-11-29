@@ -420,10 +420,6 @@ export function createDeploymentStatusPanel(
     loading = true;
     polling = poll;
     error = null;
-    if (refreshAgent) {
-      overviewUnavailable = false;
-      overviewError = null;
-    }
     render();
     try {
       const statusRead = Promise.allSettled([
@@ -492,7 +488,10 @@ export function createDeploymentStatusPanel(
             return;
           }
         }
+        // A matching record may publish while the retry is held. Keep the previous
+        // overview result until both reads settle and can be applied together.
         const [agentResult, revisionsResult] = overview;
+        overviewError = null;
         if (
           agentResult.status === "fulfilled" &&
           agentResult.value &&
@@ -505,6 +504,7 @@ export function createDeploymentStatusPanel(
               revisionsResult.value,
               lastRecord?.status === "succeeded",
             );
+            overviewUnavailable = false;
           } catch {
             // An overview that does not identify this Agent cannot invalidate its deployment record.
             overviewUnavailable = true;
@@ -715,7 +715,7 @@ export function createDeploymentStatusPanel(
         { className: "muted" },
         `Most recent visible deployment · v${revision.revision}`,
       ),
-      ...(record
+      ...(record && (error || !overviewUnavailable)
         ? [
             element(
               "p",
