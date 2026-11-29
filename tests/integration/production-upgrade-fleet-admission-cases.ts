@@ -5,7 +5,12 @@ import { join } from "node:path";
 import test from "node:test";
 import type { InstallationDeploymentInventoryAgent } from "@openclaw-enterprise/contracts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { runWithInjectedFault } from "../helpers/production-upgrade-recovery-evidence.ts";
+import {
+  excludeOutput,
+  matchOutput,
+  runForFailure,
+  runWithInjectedFault,
+} from "../helpers/production-upgrade-recovery-evidence.ts";
 import type { RecoveryFixtureFactory } from "../helpers/production-upgrade-recovery-fixture.ts";
 import {
   controller,
@@ -31,18 +36,6 @@ function requireArray(value: unknown): unknown[] {
 function computeConfiguration(installation: Record<string, unknown>): Record<string, unknown> {
   const drivers = requireObject(installation.drivers);
   return requireObject(requireObject(drivers.compute).configuration);
-}
-
-function commandStderr(error: unknown, code?: number): string {
-  assert.ok(
-    error instanceof Error && "stderr" in error && typeof error.stderr === "string",
-    "expected a command failure with stderr",
-  );
-  if (code !== undefined) {
-    assert.ok("code" in error, "expected a command exit code");
-    assert.equal(error.code, code);
-  }
-  return error.stderr;
 }
 
 function capabilityProbe(dispatches: number) {
@@ -93,12 +86,10 @@ export function registerFleetAdmissionCases({
     // recovery before it tries the candidate alternative or repeats a write.
     for (const content of ["", `${original}\n---\n`, `42\n---\n${original}`]) {
       await writeFile(path, content);
-      await assert.rejects(f.run("--resume"), (error) => {
-        const stderr = commandStderr(error, 1);
-        assert.match(stderr, /Cannot compare upgrade YAML:.*only YAML mappings/);
-        assert.doesNotMatch(stderr, /protected Helm values changed|jq:|Error:/);
-        return true;
-      });
+      const { code, stderr } = await runForFailure(f.run("--resume"));
+      assert.equal(code, 1);
+      matchOutput(stderr, /Cannot compare upgrade YAML:.*only YAML mappings/);
+      excludeOutput(stderr, /protected Helm values changed|jq:|Error:/);
       assert.deepEqual(await f.events(), events);
     }
   });
@@ -127,15 +118,13 @@ export function registerFleetAdmissionCases({
           await assert.rejects(readFile(output), { code: "EACCES" });
         }
       }
-      await assert.rejects(f.run("--resume"), (error) => {
-        const stderr = commandStderr(error, 1);
-        assert.match(
-          stderr,
-          mode === 0o400 ? /Cannot compare upgrade YAML/ : /protected Helm values changed/,
-        );
-        assert.doesNotMatch(stderr, /jq:|Permission denied/);
-        return true;
-      });
+      const { code, stderr } = await runForFailure(f.run("--resume"));
+      assert.equal(code, 1);
+      matchOutput(
+        stderr,
+        mode === 0o400 ? /Cannot compare upgrade YAML/ : /protected Helm values changed/,
+      );
+      excludeOutput(stderr, /jq:|Permission denied/);
       assert.equal(await readFile(path, "utf8"), changed);
       assert.deepEqual(await f.events(), events);
     }
@@ -150,12 +139,10 @@ export function registerFleetAdmissionCases({
         // Real yq must reject the trailing empty document before a projection
         // misreports it as a protected-setting or Plugin Driver change.
         await writeFile(path, content);
-        await assert.rejects(f.run(), (error) => {
-          const stderr = commandStderr(error, 1);
-          assert.match(stderr, /Cannot compare upgrade YAML:.*only YAML mappings/);
-          assert.doesNotMatch(stderr, /protected setting|Plugin Driver|jq:|Error:/);
-          return true;
-        });
+        const { code, stderr } = await runForFailure(f.run());
+        assert.equal(code, 1);
+        matchOutput(stderr, /Cannot compare upgrade YAML:.*only YAML mappings/);
+        excludeOutput(stderr, /protected setting|Plugin Driver|jq:|Error:/);
         assert.equal(await readFile(path, "utf8"), content);
         assert.deepEqual(await f.events(), []);
       });
@@ -550,9 +537,7 @@ export function registerFleetAdmissionCases({
           agt_stranded_3: 42,
         },
       });
-      const stderr = await f
-        .run()
-        .then(() => assert.fail("the upgrade must refuse"), commandStderr);
+      const { stderr } = await runForFailure(f.run());
       assert.deepEqual(upgradeDiagnosticLines(stderr), [
         "upgrade-production-images: the deployment inventory contains a running Agent without an active revision; resolve its initial deployment first. No cluster changes were made.",
         '  - Agent agt_stranded_1 "Mail \\"triage\\"\\nbot\\u007f?" in Namespace ns_alpha "Team Alpha"',
@@ -697,16 +682,13 @@ export function registerFleetAdmissionCases({
               simulatePair: true,
               capabilityReplies: scenario.replies,
             });
-            await assert.rejects(f.run(), (error) => {
-              // The sender translates the Unix client's refusal; a direct-client bypass does not.
-              const stderr = commandStderr(error);
-              assert.match(
-                stderr,
-                /DependencyUnavailableError: Repository credential control is unavailable\./,
-              );
-              assert.match(stderr, scenario.failure);
-              return true;
-            });
+            // The sender translates the Unix client's refusal; a direct-client bypass does not.
+            const { stderr } = await runForFailure(f.run());
+            matchOutput(
+              stderr,
+              /DependencyUnavailableError: Repository credential control is unavailable\./,
+            );
+            matchOutput(stderr, scenario.failure);
             const state = await f.state();
             assert.equal(state.dispatches, scenario.dispatches);
             // The second read follows the sole dispatch; a refusal cannot report completion.

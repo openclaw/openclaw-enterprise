@@ -29,6 +29,9 @@ import {
   assertHelmIntent,
   assertPrivateReceipt,
   assertStoppedBeforeWriters,
+  excludeOutput,
+  matchOutput,
+  runForFailure,
   runWithInjectedFault,
 } from "../helpers/production-upgrade-recovery-evidence.ts";
 import type {
@@ -55,23 +58,6 @@ import {
 } from "../helpers/upgrade-doctor-observations.ts";
 
 const doctorPod = createDoctorPodFixture(runtime);
-
-function readUpgradeFailure(error: unknown) {
-  assert.ok(error instanceof Error);
-  assert.ok("code" in error && typeof error.code === "number");
-  assert.ok("stderr" in error && typeof error.stderr === "string");
-  assert.ok("stdout" in error && typeof error.stdout === "string");
-  return { code: error.code, stdout: error.stdout, stderr: error.stderr };
-}
-
-async function expectUpgradeFailure(result: Promise<unknown>, message: string) {
-  try {
-    await result;
-  } catch (error) {
-    return readUpgradeFailure(error);
-  }
-  assert.fail(message);
-}
 
 function doctorTargets(contents: string) {
   return contents
@@ -250,7 +236,7 @@ exec "$real_python" "$@"
 
         const run = (...args: string[]) => f.run("--channel-egress-one-off", ...args);
         if (refusal) {
-          const result = await expectUpgradeFailure(run(), "the writer fence must refuse");
+          const result = await runForFailure(run(), "the writer fence must refuse");
           const events = await f.events();
           assert.deepEqual(
             events.filter((event) => event === "channel-agent-stop"),
@@ -263,7 +249,7 @@ exec "$real_python" "$@"
             [],
           );
           assert.equal(result.code, 1);
-          assert.match(result.stderr, refusal);
+          matchOutput(result.stderr, refusal);
           const held = await f.state();
           assert.equal(held.version, 1);
           assert.equal(held.helmSubmissions ?? 0, 0);
@@ -324,9 +310,9 @@ exec "$real_python" "$@"
           const diagnostic = access
             ? /Kubernetes denied patch on worker Deployment/u
             : /Server-side dry-run of the Worker stop failed/u;
-          const late = await expectUpgradeFailure(run(), "policy changed during Agent Stop");
-          assert.match(late.stderr, diagnostic);
-          assert.match(late.stderr, /Agent Stop was confirmed/u);
+          const late = await runForFailure(run(), "policy changed during Agent Stop");
+          matchOutput(late.stderr, diagnostic);
+          matchOutput(late.stderr, /Agent Stop was confirmed/u);
           const originalJournal = await readFile(journal, "utf8");
           const [agent] = list(
             field(JSON.parse(originalJournal), "targets"),
@@ -492,10 +478,9 @@ exec "$real_python" "$@"
     const args = list(field(containers[0], "args"), "preflight migration arguments");
     assert.deepEqual(args.slice(-2), ["--check-for-installation", "ins_test"]);
     const resume = ["--resume", "--migration-history-checked"];
-    await assert.rejects(f.run(...resume), (error: unknown) => {
-      const failure = readUpgradeFailure(error);
-      return failure.code === 3 && /separate database deployment/.test(failure.stderr);
-    });
+    const handoffFailure = await runForFailure(f.run(...resume));
+    assert.equal(handoffFailure.code, 3);
+    matchOutput(handoffFailure.stderr, /separate database deployment/);
     const stopped = await f.state();
     assert.deepEqual([stopped.api, stopped.worker], [0, 0]);
     assert.equal(stopped.helmSubmissions ?? 0, 0);
@@ -529,14 +514,14 @@ exec "$real_python" "$@"
         requireRecoveryPreflight(await f.state()).created,
         "preflight creations before managed migration",
       );
-      const failure = await expectUpgradeFailure(
+      const failure = await runForFailure(
         f.run("--migration-apply-only"),
         "managed migration requires the original private worker stop receipt",
       );
       assert.equal(failure.code, 1);
-      assert.match(failure.stderr, unconfirmedStop);
-      assert.match(failure.stderr, fencedGuidance);
-      assert.doesNotMatch(failure.stderr, /\b(?:restore|restart)\b/i);
+      matchOutput(failure.stderr, unconfirmedStop);
+      matchOutput(failure.stderr, fencedGuidance);
+      excludeOutput(failure.stderr, /\b(?:restore|restart)\b/i);
 
       const held = await f.state();
       assert.deepEqual([held.api, held.worker], [0, 0]);
@@ -556,14 +541,14 @@ exec "$real_python" "$@"
     };
     await rename(receipt, savedReceipt);
     try {
-      const failure = await expectUpgradeFailure(
+      const failure = await runForFailure(
         f.run(...resume),
         "the separate migration handoff requires the original worker stop receipt",
       );
       assert.equal(failure.code, 1);
-      assert.match(failure.stderr, unconfirmedStop);
-      assert.match(failure.stderr, fencedGuidance);
-      assert.doesNotMatch(failure.stderr, /\b(?:restore|restart)\b/i);
+      matchOutput(failure.stderr, unconfirmedStop);
+      matchOutput(failure.stderr, fencedGuidance);
+      excludeOutput(failure.stderr, /\b(?:restore|restart)\b/i);
       const missingReceipt = await f.state();
       assert.deepEqual([missingReceipt.api, missingReceipt.worker], [0, 0]);
       assert.deepEqual(missingReceipt.deploymentIdentities, stopped.deploymentIdentities);
@@ -605,12 +590,12 @@ exec "$real_python" "$@"
     const originalSettings = await settings();
     const originalMigrationCheck = await f.readEvidence("preflight-migration.log");
     await f.failNext("edit-stopped-api-after-drain");
-    const apiDrift = await expectUpgradeFailure(
+    const apiDrift = await runForFailure(
       f.run(...resume),
       "API generation drift after drain must block the first Helm submission",
     );
     assert.equal(apiDrift.code, 1);
-    assert.match(
+    matchOutput(
       apiDrift.stderr,
       /the api Deployment changed during the separate database deployment/u,
     );
@@ -666,19 +651,16 @@ exec "$real_python" "$@"
     // A valid migration check must not authorize replacing services on another DB.
     await writeFile(stateFile, JSON.stringify({ ...stopped, denyWorkerPatch: true }));
     databaseId = "ins_other";
-    await assert.rejects(f.run(...resume), (error: unknown) => {
-      const { stderr } = readUpgradeFailure(error);
-      assert.match(stderr, /does not identify the incumbent Installation/);
-      assert.doesNotMatch(stderr, /old release keeps serving/);
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run(...resume));
+    matchOutput(stderr, /does not identify the incumbent Installation/);
+    excludeOutput(stderr, /old release keeps serving/);
     const refused = await f.state();
     assert.equal(refused.helmSubmissions ?? 0, 0);
     assert.deepEqual([refused.api, refused.worker], [0, 0]);
     databaseId = "ins_test";
     // A rejected submission leaves both writers fenced at the original Helm revision.
     await f.failNext("reject-helm-submission");
-    const rejection = await expectUpgradeFailure(
+    const rejection = await runForFailure(
       f.run(...resume),
       "the injected Helm rejection must fail the upgrade",
     );
@@ -729,13 +711,13 @@ exec "$real_python" "$@"
     }
 
     const assertHelmRetryRefused = async (unsafeReceipt: "missing" | "public permissions") => {
-      const failure = await expectUpgradeFailure(
+      const failure = await runForFailure(
         f.run(...resume),
         "the recorded handoff must refuse a worker stop receipt with " + unsafeReceipt,
       );
       assert.equal(failure.code, 1);
-      assert.match(failure.stderr, fencedGuidance);
-      assert.doesNotMatch(failure.stderr, /\b(?:restore|restart)\b/i);
+      matchOutput(failure.stderr, fencedGuidance);
+      excludeOutput(failure.stderr, /\b(?:restore|restart)\b/i);
       const held = await f.state();
       assert.deepEqual(
         [held.api, held.worker, held.version, held.helmSubmissions, held.dispatches],
@@ -863,10 +845,7 @@ exec "$real_python" "$@"
     const initial = await f.state();
     initial.denyWorkerPatch = true;
     await writeFile(join(f.directory, "state.json"), JSON.stringify(initial));
-    const failure = await expectUpgradeFailure(
-      f.run(),
-      "the worker patch denial must stop the upgrade",
-    );
+    const failure = await runForFailure(f.run(), "the worker patch denial must stop the upgrade");
     const { api, worker, version } = await f.state();
     const events = await f.events();
     t.diagnostic(JSON.stringify({ api, worker, version, events }));
@@ -874,7 +853,7 @@ exec "$real_python" "$@"
       { api, worker, version, events },
       { api: 1, worker: 1, version: 1, events: [] },
     );
-    assert.match(
+    matchOutput(
       failure.stderr,
       /Kubernetes denied patch on worker Deployment system\/openclaw-enterprise-worker/,
     );
@@ -887,9 +866,9 @@ exec "$real_python" "$@"
     const state = await f.state();
     state.denyWorkerAdmission = true;
     await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
-    const failure = await expectUpgradeFailure(f.run(), "admission must stop quiescence");
-    assert.match(failure.stderr, /Server-side dry-run of the Worker stop failed/);
-    assert.doesNotMatch(failure.stderr, /Could not verify patch access/);
+    const failure = await runForFailure(f.run(), "admission must stop quiescence");
+    matchOutput(failure.stderr, /Server-side dry-run of the Worker stop failed/);
+    excludeOutput(failure.stderr, /Could not verify patch access/);
     assert.match(
       await f.readEvidence("quiescence-worker-preview.err"),
       /admission webhook "writer-policy\.test" denied the Worker stop/,
@@ -924,12 +903,9 @@ exec "$real_python" "$@"
     state.denyWorkerPatch = true;
     state.wrongWorkerReview = true;
     await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
-    await assert.rejects(f.run(), (error: unknown) => {
-      const { stderr } = readUpgradeFailure(error);
-      assert.match(stderr, /Could not verify patch access to the worker Deployment/);
-      assert.match(stderr, /Server-side dry-run of the Worker stop failed/);
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run());
+    matchOutput(stderr, /Could not verify patch access to the worker Deployment/);
+    matchOutput(stderr, /Server-side dry-run of the Worker stop failed/);
     assert.match(
       await f.readEvidence("quiescence-worker-preview.err"),
       /Forbidden: cannot patch the worker Deployment/,
@@ -1025,12 +1001,12 @@ exec "$real_python" "$@"
     const before = await f.state();
     const originalCheck = await readFile(join(f.evidence, "preflight-migration.log"));
     fault.mode = "interrupt";
-    const failure = await expectUpgradeFailure(
+    const failure = await runForFailure(
       f.run("--resume"),
       "the interrupted helper must stop the upgrade",
     );
     assert.equal(failure.code, 143);
-    assert.match(failure.stderr, /upgrade interrupted/);
+    matchOutput(failure.stderr, /upgrade interrupted/);
     assert.ok(existsSync(join(f.evidence, ".upgrade-lock")));
     const [retry] = (await readdir(f.evidence)).filter((name) =>
       name.startsWith("upgrade-preflight-resume."),
@@ -1092,14 +1068,14 @@ exec "$real_python" "$@"
     const originalFailures = await readFile(join(f.evidence, "native-command-failures.tsv"));
     before.preflightFault = { target: "migration", mode: "lost" };
     await writeFile(join(f.directory, "state.json"), JSON.stringify(before));
-    const failure = await expectUpgradeFailure(
+    const failure = await runForFailure(
       f.run("--resume"),
       "the lost acknowledgement must stop the upgrade",
     );
     assert.equal(failure.code, 1);
-    assert.match(failure.stderr, /ownership unconfirmed/);
-    assert.doesNotMatch(failure.stderr, /fresh evidence directory|This run stopped no OCC writer/);
-    assert.match(failure.stderr, /reconcil[ei].*--resume.*original evidence directory/i);
+    matchOutput(failure.stderr, /ownership unconfirmed/);
+    excludeOutput(failure.stderr, /fresh evidence directory|This run stopped no OCC writer/);
+    matchOutput(failure.stderr, /reconcil[ei].*--resume.*original evidence directory/i);
     const [retry] = (await readdir(f.evidence)).filter((name) =>
       name.startsWith("upgrade-preflight-resume."),
     );
@@ -1138,10 +1114,7 @@ exec "$real_python" "$@"
       await t.test(fault, async (t) => {
         const f = await fixture(t);
         await f.failNext(fault);
-        const failure = await expectUpgradeFailure(
-          f.run(),
-          "the changed worker must refuse scaling",
-        );
+        const failure = await runForFailure(f.run(), "the changed worker must refuse scaling");
         const state = await f.state();
         const events = await f.events();
         t.diagnostic(JSON.stringify({ api: state.api, worker: state.worker, events }));
@@ -1207,7 +1180,7 @@ exec "$real_python" "$@"
           const status = sink
             ? (await f.runWithStderr(sink.fd)).status
             : (
-                await expectUpgradeFailure(
+                await runForFailure(
                   stderr === "pipe" ? f.runWithBrokenPipe() : f.run(),
                   "worker scale must fail",
                 )
@@ -1279,7 +1252,7 @@ exec "$real_python" "$@"
       const lock = join(f.evidence, ".upgrade-lock");
       await mkdir(lock);
       const calls = f.commands.length;
-      const refusal = await expectUpgradeFailure(
+      const refusal = await runForFailure(
         f.run("--resume", "--evidence-dir", copy),
         "the stale evidence copy must be refused",
       );
@@ -1288,7 +1261,7 @@ exec "$real_python" "$@"
         1,
         "a stale copy must not replay the accepted dispatch",
       );
-      assert.match(refusal.stderr, /resume evidence directory/);
+      matchOutput(refusal.stderr, /resume evidence directory/);
       assert.equal(f.commands.length, calls, "reject before external commands, including reads");
       assert.ok(existsSync(lock), "a copy must not remove the original's held lock");
       await rm(lock, { recursive: true });
@@ -1482,12 +1455,9 @@ exec "$real_python" "$@"
       const state = await f.state();
       state.deployFailures = { agt_test: error };
       await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
-      const failure = await expectUpgradeFailure(
-        f.run(),
-        "the upgrade must stop at the failed deploy",
-      );
+      const failure = await runForFailure(f.run(), "the upgrade must stop at the failed deploy");
       const prefix = join(f.evidence, "dispatch/ns_test--agt_test");
-      assert.doesNotMatch(failure.stderr, /agt_ok/);
+      excludeOutput(failure.stderr, /agt_ok/);
       assert.equal(existsSync(join(f.evidence, "dispatch/ns_test--agt_ok.json")), true);
       const diagnostic = upgradeDiagnosticLines(failure.stderr);
       if (!refusal) {
@@ -1587,7 +1557,7 @@ exec "$real_python" "$@"
     // Free MiB per read: a low read resets the count of good reads.
     await scriptGatewayMemory(f, ["transient", 700, 300, 700, 640]);
     await f.failNext("doctor-oom");
-    const oom = await expectUpgradeFailure(
+    const oom = await runForFailure(
       f.run(),
       "the upgrade must stop when the gateway is OOM-killed",
     );
@@ -1599,26 +1569,26 @@ exec "$real_python" "$@"
       "gateway-memory 640",
       doctorCommand(384),
     ]);
-    assert.doesNotMatch(oom.stderr, /without checking its free memory/);
-    assert.match(
+    excludeOutput(oom.stderr, /without checking its free memory/);
+    matchOutput(
       oom.stderr,
       /OpenClaw Doctor was killed \(exit 137\) in Agent agt_test's gateway\.\n.*Agent agt_test's gateway container was OOM-killed and restarted 1 time\(s\) after it became Ready/,
     );
-    assert.match(oom.stderr, /OpenClaw Doctor failed for at least one replacement gateway/);
+    matchOutput(oom.stderr, /OpenClaw Doctor failed for at least one replacement gateway/);
     // Resume runs Doctor again without a new deploy. Kubernetes kills the container for
     // another reason now: exit 137 again, but no OOM kill. Only the restart after this
     // run's Ready gateway counts; the earlier OOM restart predates it.
     await scriptGatewayMemory(f, [null]);
     await f.failNext("doctor-killed");
-    const killed = await expectUpgradeFailure(
+    const killed = await runForFailure(
       f.run("--resume"),
       "the upgrade must stop when Doctor is killed",
     );
-    assert.match(
+    matchOutput(
       killed.stderr,
       /OpenClaw Doctor was killed \(exit 137\) in Agent agt_test's gateway\.\n.*Agent agt_test's gateway container restarted 1 time\(s\) after it became Ready \(last termination: Error\)\./,
     );
-    assert.doesNotMatch(killed.stderr, /OOM-killed and restarted/);
+    excludeOutput(killed.stderr, /OOM-killed and restarted/);
     // A gateway without a memory limit (memory.max reads "max") has room.
     await scriptGatewayMemory(f, ["unlimited"]);
     await f.run("--resume");
@@ -1653,7 +1623,7 @@ exec "$real_python" "$@"
       state.gatewayRestarts = 1;
       await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
       await f.failNext("doctor-hold");
-      const failure = await expectUpgradeFailure(
+      const failure = await runForFailure(
         f.run("--timeout-seconds", "3"),
         "the upgrade must stop at the memory timeout",
       );
@@ -1712,7 +1682,7 @@ exec "$real_python" "$@"
         if (resume) {
           await writeFile(snapshot, JSON.stringify({ id: "agt_test", name: "Unscoped Agent" }));
         }
-        const failure = await expectUpgradeFailure(
+        const failure = await runForFailure(
           f.run("--timeout-seconds", "8", ...(resume ? ["--resume"] : [])),
           "the upgrade must stop at the timeout",
         );
@@ -1757,7 +1727,7 @@ exec "$real_python" "$@"
       const f = await fixture(t, { agent: true });
       // The low read and the slow read both start well before the 8 s deadline.
       await scriptGatewayMemory(f, [300, "slow:2048"]);
-      const failure = await expectUpgradeFailure(
+      const failure = await runForFailure(
         f.run("--timeout-seconds", "8"),
         "the upgrade must stop at the timeout",
       );
@@ -1807,7 +1777,7 @@ exec "$real_python" "$@"
       Array.from({ length: 3 }, () => "transient"),
     );
     const result = await f.run();
-    assert.match(result.stderr, /running OpenClaw Doctor without checking its free memory/);
+    matchOutput(result.stderr, /running OpenClaw Doctor without checking its free memory/);
     assert.deepEqual(await doctorEvents(f), [
       ...Array.from({ length: 3 }, () => "gateway-memory transient"),
       doctorCommand(384),
@@ -1857,12 +1827,9 @@ exec "$real_python" "$@"
     });
     // The incumbent name and administrator are unchanged. Only the candidate
     // database's singleton ID differs. Real bootstrap/SQL proof is separate.
-    await assert.rejects(f.run(), (error: unknown) => {
-      const { stderr } = readUpgradeFailure(error);
-      assert.match(stderr, /does not identify the incumbent Installation/);
-      assert.doesNotMatch(stderr, /ins_other|fixture-only|postgresql:\/\//);
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run());
+    matchOutput(stderr, /does not identify the incumbent Installation/);
+    excludeOutput(stderr, /ins_other|fixture-only|postgresql:\/\//);
     await assertStoppedBeforeWriters(f);
     assert.equal(f.databaseSessions.length, 2);
     for (const session of f.databaseSessions) {
@@ -1996,29 +1963,29 @@ exec "$real_python" "$@"
             const f = await fixture(t, { agent: true });
             await updateDoctorFixtureState(f, { gatewayReady: ready, gatewayAfter: after });
             await f.failNext("doctor-error");
-            const failure = await expectUpgradeFailure(
+            const failure = await runForFailure(
               f.run(),
               "Doctor command failure must stop the upgrade",
             );
-            assert.match(failure.stderr, /OpenClaw Doctor failed \(exit 1\)/);
+            matchOutput(failure.stderr, /OpenClaw Doctor failed \(exit 1\)/);
             if (comparable === "restart") {
-              assert.match(
+              matchOutput(
                 failure.stderr,
                 /restarted 1 time\(s\) after it became Ready \(last termination: none\)/,
               );
-              assert.doesNotMatch(
+              excludeOutput(
                 failure.stderr,
                 /did not restart|OOM-killed and restarted|history since Ready is unknown/,
               );
             } else if (comparable) {
-              assert.match(
+              matchOutput(
                 failure.stderr,
                 /gateway container did not restart after it became Ready/,
               );
-              assert.doesNotMatch(failure.stderr, /restart history since Ready is unknown/);
+              excludeOutput(failure.stderr, /restart history since Ready is unknown/);
             } else {
-              assert.match(failure.stderr, /restart history since Ready is unknown/);
-              assert.doesNotMatch(failure.stderr, /did not restart|OOM-killed and restarted/);
+              matchOutput(failure.stderr, /restart history since Ready is unknown/);
+              excludeOutput(failure.stderr, /did not restart|OOM-killed and restarted/);
             }
           }),
         );
@@ -2068,21 +2035,21 @@ exec "$real_python" "$@"
           t.test(name, async (t) => {
             const f = await fixture(t, { agent: true });
             await updateDoctorFixtureState(f, { afterDoctor });
-            const failure = await expectUpgradeFailure(
+            const failure = await runForFailure(
               f.run(),
               "a gateway changed after Doctor must stop the upgrade",
             );
-            assert.match(
+            matchOutput(
               failure.stderr,
               new RegExp(
                 `Agent agt_test's gateway Pod tenant/gateway ${change.source} after it became Ready for OpenClaw Doctor\\.`,
               ),
             );
-            assert.match(
+            matchOutput(
               failure.stderr,
               /repeat the command with --resume and the same evidence directory/,
             );
-            assert.doesNotMatch(failure.stdout, /Upgraded/);
+            excludeOutput(failure.stdout, /Upgraded/);
             assert.deepEqual(
               (await f.events()).filter((event) => event.startsWith("doctor ")),
               [doctorCommand(384)],
@@ -2102,7 +2069,7 @@ exec "$real_python" "$@"
       await updateDoctorFixtureState(f, { afterDoctor: { revisionPods: [retiring, replacement] } });
       await assert.rejects(f.run(), /is being deleted/);
       const resumed = await f.run("--resume", "--timeout-seconds", "10");
-      assert.match(resumed.stdout, /Upgraded runtime image/);
+      matchOutput(resumed.stdout, /Upgraded runtime image/);
       assert.equal((await f.state()).dispatches, 1);
       assert.deepEqual(
         (await f.events()).filter((event) => event.startsWith("doctor ")),
@@ -2118,17 +2085,17 @@ exec "$real_python" "$@"
       const killed = await fixture(t, { agent: true });
       await updateDoctorFixtureState(killed, { afterDoctor: afterEviction });
       await killed.failNext("doctor-evicted");
-      const failure = await expectUpgradeFailure(
+      const failure = await runForFailure(
         killed.run(),
         "a Doctor killed by an eviction must stop the upgrade",
       );
-      assert.match(failure.stderr, /OpenClaw Doctor was killed \(exit 137\)/);
-      assert.match(
+      matchOutput(failure.stderr, /OpenClaw Doctor was killed \(exit 137\)/);
+      matchOutput(
         failure.stderr,
         /Agent agt_test's gateway Pod tenant\/gateway was evicted \(phase Failed\) after it became Ready for OpenClaw Doctor\./,
       );
-      assert.match(failure.stderr, /OpenClaw Doctor failed for at least one replacement gateway/);
-      assert.doesNotMatch(failure.stdout, /Upgraded/);
+      matchOutput(failure.stderr, /OpenClaw Doctor failed for at least one replacement gateway/);
+      excludeOutput(failure.stdout, /Upgraded/);
       // A dedicated Agent serves through its gateway and Codex agent Pods, and the readiness
       // wait requires both. Node memory pressure during the Doctors evicts only the agent Pod
       // (finding 2755): Doctor in the untouched gateway passes, but the upgrade must name the
@@ -2166,22 +2133,19 @@ exec "$real_python" "$@"
           ],
         },
       });
-      const agentFailure = await expectUpgradeFailure(
+      const agentFailure = await runForFailure(
         dedicated.run(),
         "an agent Pod evicted during Doctor must stop the upgrade",
       );
-      assert.match(
+      matchOutput(
         agentFailure.stderr,
         /Agent agt_test's agent Pod tenant\/agent was evicted \(phase Failed\) after it became Ready for OpenClaw Doctor\./,
       );
-      assert.doesNotMatch(
-        agentFailure.stderr,
-        /gateway Pod tenant\/gateway|OpenClaw Doctor failed/,
-      );
-      assert.match(agentFailure.stderr, /did not stay on the same Ready Pod without restarts/);
-      assert.doesNotMatch(agentFailure.stdout, /Upgraded/);
+      excludeOutput(agentFailure.stderr, /gateway Pod tenant\/gateway|OpenClaw Doctor failed/);
+      matchOutput(agentFailure.stderr, /did not stay on the same Ready Pod without restarts/);
+      excludeOutput(agentFailure.stdout, /Upgraded/);
       const resumedDedicated = await dedicated.run("--resume");
-      assert.match(resumedDedicated.stdout, /Upgraded runtime image/);
+      matchOutput(resumedDedicated.stdout, /Upgraded runtime image/);
       assert.equal((await dedicated.state()).dispatches, 1);
       const [dedicatedTarget] = doctorTargets(
         await readFile(join(dedicated.evidence, "doctor-targets.jsonl"), "utf8"),
@@ -2252,12 +2216,12 @@ exec "$real_python" "$@"
     const f = await fixture(t, { agent: true });
     await scriptGatewayMemory(f, ["missing"]);
     await f.failNext("doctor-heap");
-    const failure = await expectUpgradeFailure(
+    const failure = await runForFailure(
       f.run(),
       "the upgrade must stop when Doctor runs out of heap",
     );
-    assert.match(failure.stderr, /running OpenClaw Doctor without checking its free memory/);
-    assert.match(
+    matchOutput(failure.stderr, /running OpenClaw Doctor without checking its free memory/);
+    matchOutput(
       failure.stderr,
       /OpenClaw Doctor ran out of its 384 MiB heap in Agent agt_test's gateway\. Repeat the command with --resume and a larger --doctor-heap-mib/,
     );

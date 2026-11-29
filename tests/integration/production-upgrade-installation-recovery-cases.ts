@@ -13,6 +13,9 @@ import {
   assertHelmIntent,
   assertPrivateReceipt,
   assertStoppedBeforeWriters,
+  excludeOutput,
+  matchOutput,
+  runForFailure,
   runWithInjectedFault,
 } from "../helpers/production-upgrade-recovery-evidence.ts";
 import type {
@@ -59,11 +62,6 @@ function mappingAt(value: unknown, ...keys: string[]): Record<string, unknown> {
     current = mapping(current[key]);
   }
   return current;
-}
-
-function commandStderr(error: unknown): string {
-  assert.ok(error instanceof Error && "stderr" in error && typeof error.stderr === "string");
-  return error.stderr;
 }
 
 function decodedInstallation(encoded: unknown): string {
@@ -156,15 +154,12 @@ export function registerInstallationRecoveryCases({
       await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
       const installation = join(f.directory, "installation.json");
       const before = await readFile(installation);
-      await assert.rejects(f.run(...(preflightOnly ? ["--preflight-only"] : [])), (error) => {
-        const stderr = commandStderr(error);
-        assert.match(
-          stderr,
-          /Kubernetes denied update on Installation Secret system\/occ-installation-startup/,
-        );
-        assert.doesNotMatch(stderr, /private self-review reason/);
-        return true;
-      });
+      const { stderr } = await runForFailure(f.run(...(preflightOnly ? ["--preflight-only"] : [])));
+      matchOutput(
+        stderr,
+        /Kubernetes denied update on Installation Secret system\/occ-installation-startup/,
+      );
+      excludeOutput(stderr, /private self-review reason/);
       assert.deepEqual(await f.events(), []);
       const after = await f.state();
       assert.equal(after.installationUpdateReviews, 1);
@@ -198,14 +193,11 @@ export function registerInstallationRecoveryCases({
       const state = await f.state();
       mapping(state.secret).immutable = true;
       await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
-      await assert.rejects(f.run(...(preflightOnly ? ["--preflight-only"] : [])), (error) => {
-        const stderr = commandStderr(error);
-        assert.match(stderr, /Installation Secret .* is immutable/);
-        assert.match(stderr, /stage a versioned immutable successor/i);
-        assert.match(stderr, /--candidate-values.*installation\.secretName/);
-        assert.match(stderr, /immutable-installation-upgrade\.md/);
-        return true;
-      });
+      const { stderr } = await runForFailure(f.run(...(preflightOnly ? ["--preflight-only"] : [])));
+      matchOutput(stderr, /Installation Secret .* is immutable/);
+      matchOutput(stderr, /stage a versioned immutable successor/i);
+      matchOutput(stderr, /--candidate-values.*installation\.secretName/);
+      matchOutput(stderr, /immutable-installation-upgrade\.md/);
       assert.deepEqual(await f.events(), []);
       const after = await f.state();
       assert.deepEqual(after.secret, state.secret);
@@ -236,18 +228,15 @@ export function registerInstallationRecoveryCases({
     const state = await f.state();
     mapping(state.secret).immutable = true;
     await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
-    await assert.rejects(f.run("--resume"), (error) => {
-      const stderr = commandStderr(error);
-      assert.match(stderr, /Installation Secret .* is immutable/);
-      assert.match(stderr, /prepared upgrade.*recorded Installation Secret/);
-      assert.match(stderr, /Keep the maintenance freeze/);
-      assert.match(
-        stderr,
-        /production-upgrade-command\.md#stop-when-the-recorded-installation-secret-is-immutable/,
-      );
-      assert.doesNotMatch(stderr, /--candidate-values|stage a versioned immutable successor/i);
-      return true;
-    });
+    const { stderr } = await runForFailure(f.run("--resume"));
+    matchOutput(stderr, /Installation Secret .* is immutable/);
+    matchOutput(stderr, /prepared upgrade.*recorded Installation Secret/);
+    matchOutput(stderr, /Keep the maintenance freeze/);
+    matchOutput(
+      stderr,
+      /production-upgrade-command\.md#stop-when-the-recorded-installation-secret-is-immutable/,
+    );
+    excludeOutput(stderr, /--candidate-values|stage a versioned immutable successor/i);
     assert.deepEqual(await f.events(), events);
     const after = await f.state();
     assert.equal(after.helmSubmissions ?? 0, 0);
@@ -363,14 +352,9 @@ export function registerInstallationRecoveryCases({
         const state = await f.state();
         state.replaceInstallationDuringPreflight = key;
         await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
-        await assert.rejects(f.run("--preflight-only"), (error) => {
-          assert.match(commandStderr(error), /Installation Secret identity or data changed/);
-          assert.ok(
-            error instanceof Error && "stdout" in error && typeof error.stdout === "string",
-          );
-          assert.doesNotMatch(error.stdout, /Preflight passed/);
-          return true;
-        });
+        const { stdout, stderr } = await runForFailure(f.run("--preflight-only"));
+        matchOutput(stderr, /Installation Secret identity or data changed/);
+        excludeOutput(stdout, /Preflight passed/);
         await assertStoppedBeforeWriters(f);
         const after = await f.state();
         const beforeSecret = state[key];
@@ -816,12 +800,9 @@ export function registerInstallationRecoveryCases({
       await t.test(fault, async (subtest) => {
         const f = await fixture(subtest);
         await f.failNext(fault);
-        await assert.rejects(f.run(), (error) => {
-          assert.ok(error instanceof Error && "code" in error);
-          assert.equal(error.code, 9);
-          assert.match(commandStderr(error), new RegExp(`${operation}.*${component}.*9`));
-          return true;
-        });
+        const { code, stderr } = await runForFailure(f.run());
+        assert.equal(code, 9);
+        matchOutput(stderr, new RegExp(`${operation}.*${component}.*9`));
         const receipt = `${operation}\t${component}\t9\n`;
         const path = join(f.evidence, "native-command-failures.tsv");
         await assertPrivateReceipt(path, receipt);
@@ -907,10 +888,8 @@ export function registerInstallationRecoveryCases({
         await writeFile(path, JSON.stringify({ previousRevision: 1, expectedRevision: 2 }));
         await chmod(path, 0o644);
       }
-      await assert.rejects(f.run("--resume"), (error) => {
-        assert.match(commandStderr(error), /regular file|group or other permissions/);
-        return true;
-      });
+      const { stderr } = await runForFailure(f.run("--resume"));
+      matchOutput(stderr, /regular file|group or other permissions/);
       assert.equal((await f.state()).helmSubmissions ?? 0, 0);
       assert.deepEqual(await f.events(), events);
       assert.equal(existsSync(join(f.evidence, "completed")), false);
