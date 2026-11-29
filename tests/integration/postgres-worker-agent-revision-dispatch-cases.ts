@@ -289,8 +289,11 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         }
         await fixture.start(compute);
         const refused = await settledRevision(fixture, candidate);
+        assert.equal(refused.state, "failed_permanent");
+        assert.equal(refused.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
         const evidence = await queue.findWorkAttempt(candidate.idempotencyKey);
         assert.ok(evidence);
+        assert.equal(evidence.code, refused.reasonCode);
         assert.equal(evidence.candidateNotStarted, deferred ? undefined : true);
         assert.deepEqual(prepared, [previous.id]);
         const key = (await fixture.advanceMaintenance(previous)).rows[0]?.idempotency_key;
@@ -300,12 +303,10 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         );
         assert.ok(attempt);
         if (deferred) {
-          assert.equal(refused.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
           assert.equal(attempt.code, "SUCCESSOR_EXECUTION_ADMISSION_UNAVAILABLE");
           assert.deepEqual(prepared, [previous.id]);
         } else {
           assert.deepEqual(prepared, [previous.id, previous.id]);
-          assert.equal(refused.reasonCode, "REPOSITORY_POLICY_HISTORY_INCOMPATIBLE");
         }
         assert.equal((await fixture.currentAgent(owner))?.activeRevisionId, previous.id);
       },
