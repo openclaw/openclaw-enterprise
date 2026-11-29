@@ -308,6 +308,10 @@ button[aria-busy="true"] {
 :where(button:focus-visible) {
   scroll-margin-block: var(--space-1);
 }
+/* Keep the focus ring in view when a pending version link is revealed at the viewport edge. */
+:where(.agent-current-version, .agent-deployment) > [data-refocus-key] {
+  scroll-margin-block: var(--space-2);
+}
 .focus-inset:focus-visible,
 .focus-inset:has(input:focus-visible),
 .agent-tabs button:focus-visible,

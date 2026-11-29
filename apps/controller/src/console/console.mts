@@ -1347,8 +1347,11 @@ function focusInShownView() {
     null;
   const key = inView ? (focused.dataset?.refocusKey ?? null) : null;
   const fallbackKey = key ? (focused.dataset.refocusFallback ?? null) : null;
+  // A version link can be replaced by a pending control with the same key and a row fallback.
+  const pendingLink = key && href && fallbackKey ? { key, href, fallbackKey } : null;
   return {
-    restore(remounted: HTMLElement, { rebuilt = false, revealHeading = false } = {}) {
+    pendingLink,
+    restore(remounted: HTMLElement, { rebuilt = false, revealRowTarget = false } = {}) {
       if (!document.hasFocus() || document.activeElement !== document.body) {
         return;
       }
@@ -1377,8 +1380,14 @@ function focusInShownView() {
       if (!target) {
         return;
       }
+      // A second refocus can replace the pending deployment. Keep the original
+      // link identity on that holder until the read settles.
+      if (!rebuilt && pendingLink && target.dataset.returnFocusHref === pendingLink.href) {
+        target.dataset.refocusKey = pendingLink.key;
+        target.dataset.refocusFallback = pendingLink.fallbackKey;
+      }
       // The heading is the fallback when neither the control nor its row survived.
-      const headingFallback = revealHeading && target.dataset.refocusKey === undefined;
+      const headingFallback = revealRowTarget && target.dataset.refocusKey === undefined;
       target.focus({ preventScroll: !headingFallback });
       if (
         rebuilt &&
@@ -1401,7 +1410,7 @@ function focusInShownView() {
       // viewport's bottom with its row note below the fold (finding 2976). Keep the control's
       // area (the cell with its note) in view, moving the page only as far as that needs.
       // If the row is gone, the fallback heading can need the same reveal.
-      if (rebuilt && target.dataset.refocusKey !== undefined) {
+      if (rebuilt && target.dataset.refocusKey !== undefined && (!pendingLink || revealRowTarget)) {
         (target.closest("[data-refocus-area]") ?? target).scrollIntoView({ block: "nearest" });
       }
     },
@@ -2839,7 +2848,7 @@ async function loadPage({
     // The destination rebuilds: a retained view that did not match is stale from here on.
     forgetRetainedView(taken);
     // Check before replacing the list. A shorter list can clamp the scroll position.
-    const revealRefocusHeading =
+    const revealRefocusTarget =
       rowScroll !== null &&
       restoreFocus !== null &&
       rowScroll.x === window.scrollX &&
@@ -3350,6 +3359,10 @@ async function loadPage({
         items,
         permissions: firstPermissions,
         resumed: resumingView,
+        refocusLink:
+          owner === previousOwner && previousMountedRouteKey === listRoute
+            ? (restoreFocus?.pendingLink ?? null)
+            : null,
       });
       showChatLinkFailure(shell.view, chatLinkFailure);
       updateDeletionStatusNotice(shell.view, showDeletionStatusNotice);
@@ -3359,7 +3372,7 @@ async function loadPage({
       // to the body (finding D814).
       const rebuiltView = shell.view;
       restoreRefocus = () =>
-        refocused?.restore(rebuiltView, { rebuilt: true, revealHeading: revealRefocusHeading });
+        refocused?.restore(rebuiltView, { rebuilt: true, revealRowTarget: revealRefocusTarget });
     } else if (current.feature === "namespaces") {
       renderNamespaces(
         {
