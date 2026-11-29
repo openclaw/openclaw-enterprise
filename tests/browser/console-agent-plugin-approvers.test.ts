@@ -148,6 +148,7 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
       .waitFor();
     await dialog.getByRole("heading", { name: "Tools", exact: true }).waitFor();
     await dialog.getByText(/per-tool policies are not supported/i).waitFor();
+    assert.equal(await dialog.locator("details.plugin-tool-row").count(), 0);
   }
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
@@ -722,6 +723,51 @@ test("Back keeps focus when saved plugin tools finish loading", async (t) => {
   await ui.checkDraft();
 });
 
+test("Tool policy keeps keyboard focus when saved plugin tools finish loading", async (t) => {
+  const { fixture, namespace, agent, driver, page, catalogUrl } = await savedCodexPluginFixture(t);
+  const entry = {
+    id: "codex-plugin:alpha@openai-curated-remote",
+    remoteId: "remote-alpha",
+    name: "Alpha",
+    tools: null,
+  };
+  const tool = { id: "app_hosted/search", name: "Search Alpha", ownerId: "app_hosted" };
+  const other = { id: "app_hosted/list", name: "List Alpha", ownerId: "app_hosted" };
+  driver.discoverCatalog = async () => ({ plugins: [entry], nextCursor: null });
+  // The saved tool acquires a name and is no longer the first row.
+  driver.getCatalogPlugin = async () => ({ ...entry, tools: [other, tool] });
+  await fixture.updateAgent(namespace.id, agent.id, {
+    configurationId: agent.configurationId,
+    plugins: { [entry.id]: { enabled: true, tools: { [tool.id]: { enabled: true } } } },
+  });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  const detailsUrl = `${catalogUrl}/details`;
+  const held = await holdRequests(t, page, detailsUrl, {
+    method: "POST",
+    once: true,
+    afterServer: true,
+  });
+  await dialog.getByRole("button", { name: entry.name, exact: true }).click();
+  const response = await within(held.requested, "the saved plugin details response");
+  assert.equal(response?.status(), 200);
+
+  const row = dialog.locator(`details[data-tool="${tool.id}"]`);
+  const summary = row.locator(":scope > summary");
+  await summary.getByText(tool.id, { exact: true }).waitFor();
+  await dialog.getByRole("searchbox", { name: "Filter tools" }).press("Tab");
+  const focused = (node: Element) => node === node.ownerDocument.activeElement;
+  assert.equal(await summary.evaluate(focused), true, "Tab reaches the saved tool");
+  assert.equal(await row.getAttribute("open"), null);
+
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  await summary.getByText(tool.name, { exact: true }).waitFor();
+  assert.equal(await summary.evaluate(focused), true, "Tool policy keeps focus");
+  await page.keyboard.press("Enter");
+  assert.equal(await row.getAttribute("open"), "", "Enter opens the same tool's policy");
+});
+
 test("Saved plugin details conflict offers manual retry and keeps the draft", async (t) => {
   const ui = await savedPluginConflictFixture(t);
   await ui.loadDetails("Beta");
@@ -956,7 +1002,10 @@ test("Unreadable Plugin selections JSON keeps tool details without claiming inhe
   await page.keyboard.press("Backspace");
   assert.equal(await input.inputValue(), draft.slice(0, -1));
   await configure.click();
-  await dialog.getByRole("alert").filter({ hasText: "Fix Plugin selections JSON" }).waitFor();
+  assert.equal(
+    await dialog.getByRole("alert").textContent(),
+    `Invalid JSON at line ${draft.split("\n").length}, column 1. Enter a valid JSON object. Your JSON has been kept.`,
+  );
   assert.equal(await filter.isEnabled(), true, "Tool search stays available during repair");
   assert.equal(await filter.inputValue(), "Alphaz");
   await tool.waitFor({ state: "hidden" });
@@ -2301,8 +2350,17 @@ test("Managed MCP tool approval is saved per selected tool and removed when the 
       ["none", false],
     ],
   );
-  assert.equal(await toolRow.getByLabel("slack_search_public reviewer").isDisabled(), true);
+  const reviewer = toolRow.getByRole("combobox", { name: "slack_search_public reviewer" });
+  assert.equal(await reviewer.isDisabled(), true);
+  assert.equal(await reviewer.locator("option:checked").textContent(), "Not supported");
   await approval.selectOption("all_actions");
+  assert.equal(await reviewer.isDisabled(), true);
+  assert.equal(await reviewer.inputValue(), "human");
+  assert.equal(await reviewer.locator("option:checked").textContent(), "Human");
+  assert.equal(
+    await toolRow.getByRole("button", { name: "Set reviewer for all tools", exact: true }).count(),
+    0,
+  );
   const input = page.locator("#agent-plugins");
   const selected = record(JSON.parse(await input.inputValue()));
   assert.deepEqual(record(selected["occ-plugin:slack@1.0.0"]).tools, {
@@ -2675,17 +2733,19 @@ test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
   const add = card.getByRole("button", { name: "Add Alpha", exact: true });
   await add.waitFor();
 
+  const draft = '{“alpha":{"enabled":true}}';
   const invalid =
-    "Fix Plugin selections JSON to use the controls. Check plugin enablement and tool policies. Your JSON has been kept.";
-  await page.evaluate(() => globalThis.showPluginPage2("["));
-  await dialog.getByText(invalid, { exact: true }).waitFor();
+    'Invalid JSON at line 1, column 2: replace the curly quote “ there with a straight quote ("). Your JSON has been kept.';
+  const alert = dialog.getByRole("alert");
+  await page.evaluate((raw) => globalThis.showPluginPage2(raw), draft);
+  assert.equal(await alert.textContent(), invalid);
   assert.deepEqual(await liveWrites(), [invalid]);
-  assert.deepEqual(await statusTone(dialog.getByText(invalid, { exact: true })), {
+  assert.deepEqual(await statusTone(alert), {
     className: "status",
     tone: "danger",
     role: "alert",
   });
-  await page.evaluate(() => globalThis.showPluginPage2("["));
+  await page.evaluate((raw) => globalThis.showPluginPage2(raw), draft);
   assert.deepEqual(await liveWrites(), []);
 
   // Alpha can still be browsed, but neither view knows whether it is selected.
@@ -2722,7 +2782,7 @@ test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
   assert.equal(await betaCard.locator(".plugin-detail-header .badge").textContent(), "Unavailable");
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   const input = page.locator("#plugin-live-selections");
-  assert.equal(await input.inputValue(), "[");
+  assert.equal(await input.inputValue(), draft);
 
   // A typo should neither insert nor remove the setup reminder above the editor.
   const reminder = page.locator(".plugin-setup-reminder");
@@ -3524,12 +3584,18 @@ test("Codex Agents offer only default plugin approvers", async (t) => {
   );
   const pluginId = "codex-plugin:calendar@openai-curated-remote";
   const toolId = "app_calendar/create_event";
+  const toolPolicy = { enabled: true };
+  const selection = { enabled: true, tools: { [toolId]: toolPolicy } };
+  const saved = { [pluginId]: { ...selection, toolDefaults: { reviewer: "human" as const } } };
   await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
-    plugins: { [pluginId]: { enabled: true, tools: { [toolId]: { enabled: true } } } },
+    plugins: saved,
   });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const { page } = await newPage(t, fixture, { browser });
+  await page.setViewportSize({ width: 1280, height: 900 });
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
+  const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, url);
   // Codex approval requests carry no plugin or tool identity, so the API refuses those
   // overrides and the Console must not offer them. The Agent default stays available.
@@ -3542,6 +3608,96 @@ test("Codex Agents offer only default plugin approvers", async (t) => {
   await toolRow.getByLabel(`${toolId} require approval for`).waitFor();
   assert.equal(await pluginDialog.getByLabel(`${pluginId} plugin approvers mode`).count(), 0);
   assert.equal(await toolRow.getByLabel(`${toolId} tool approvers mode`).count(), 0);
+
+  const pluginPolicies = pluginDialog.getByRole("group", { name: "Plugin policies", exact: true });
+  // The saved plugin ID wraps in two labels while the approval label fits on one line.
+  const fields = await pluginPolicies.getByRole("combobox").evaluateAll(async (controls) => {
+    await document.fonts.ready;
+    return controls.map((control) => ({
+      labelHeight: control.closest("label")?.getBoundingClientRect().height ?? 0,
+      bottom: control.getBoundingClientRect().bottom,
+    }));
+  });
+  assert.equal(fields.length, 3);
+  const heights = fields.map((field) => field.labelHeight);
+  assert.ok(
+    Math.min(...heights) > 0 && Math.max(...heights) - Math.min(...heights) > 1,
+    "Policy labels have different heights",
+  );
+  const bottoms = fields.map((field) => field.bottom);
+  assert.equal(
+    Math.max(...bottoms) - Math.min(...bottoms) <= 1,
+    true,
+    "Plugin policy selectors align below labels that wrap",
+  );
+
+  const defaultReviewer = pluginPolicies.getByRole("combobox", { name: / default reviewer$/ });
+  const toolReviewer = toolRow.getByRole("combobox", {
+    name: `${toolId} reviewer`,
+    exact: true,
+  });
+  const input = page.getByLabel("Plugin selections JSON", { exact: true });
+  async function checkReviewer(value: "" | "human" | "auto", label: string) {
+    assert.equal(await defaultReviewer.inputValue(), value);
+    assert.equal(await toolReviewer.isDisabled(), true);
+    assert.equal(await toolReviewer.inputValue(), "");
+    assert.equal(await toolReviewer.locator("option:checked").textContent(), label);
+    assert.deepEqual(JSON.parse(await input.inputValue()), {
+      [pluginId]: value ? { ...selection, toolDefaults: { reviewer: value } } : selection,
+    });
+  }
+  await waitForEnabled(defaultReviewer);
+  await checkReviewer("human", "Human");
+  await toolRow
+    .getByRole("button", { name: "Set reviewer for all tools", exact: true })
+    .press("Enter");
+  assert.equal(
+    await defaultReviewer.evaluate((control) => control === document.activeElement),
+    true,
+  );
+
+  await defaultReviewer.selectOption("auto");
+  await checkReviewer("auto", "Automatic review");
+
+  const pluginEnabled = pluginDialog.getByRole("checkbox", {
+    name: `Enable ${pluginId}`,
+    exact: true,
+  });
+  await pluginEnabled.uncheck();
+  assert.equal(await toolReviewer.locator("option:checked").textContent(), "Not supported");
+  await pluginEnabled.check();
+  await checkReviewer("auto", "Automatic review");
+
+  await defaultReviewer.selectOption("");
+  await checkReviewer("", "Harness default");
+  await pluginDialog.getByRole("button", { name: "Done", exact: true }).click();
+
+  // A stale tool reviewer pasted into the JSON remains visible and can be cleared.
+  await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  await input.fill(
+    JSON.stringify({
+      [pluginId]: {
+        ...saved[pluginId],
+        tools: { [toolId]: { ...toolPolicy, reviewer: "auto" } },
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  assert.equal(await toolReviewer.inputValue(), "auto");
+  assert.equal(await toolReviewer.locator("option:checked").textContent(), "auto (unsupported)");
+  await toolReviewer.selectOption("");
+  await checkReviewer("human", "Human");
+  await pluginDialog.getByRole("button", { name: "Done", exact: true }).click();
+
+  await settlePageRequests(page);
+  const writes = requests.filter(
+    ({ method, path: target }) =>
+      /^(POST|PUT|PATCH|DELETE)$/.test(method) &&
+      (target === path || target.startsWith(`${path}/`)) &&
+      !(method === "POST" && [`${path}/plugins`, `${path}/plugins/details`].includes(target)),
+  );
+  assert.deepEqual(writes, [], "reviewer draft edits must not write the Agent");
+  assert.deepEqual(responseData(await fixture.request("GET", path)).plugins, saved);
 });
 
 test("No Slack approvers does not ask the operator to select hidden people", async (t) => {
@@ -3857,6 +4013,7 @@ test("Plugin JSON drafts refuse out-of-range numbers before requests or picker e
   const configure = page.getByRole("button", { name: "Configure plugins", exact: true });
   const done = dialog.getByRole("button", { name: "Done", exact: true });
   const configured = dialog.getByRole("button", { name: "Configured plugins", exact: true });
+  const alert = dialog.getByRole("alert");
   const status = dialog.locator(".plugin-browser-status [role=status]");
   const counts = page.locator(".plugin-fields > p.hint");
   const empty = dialog.getByText("No plugins configured. Choose Available plugins to add one.");
@@ -3869,6 +4026,7 @@ test("Plugin JSON drafts refuse out-of-range numbers before requests or picker e
   assert.equal(await status.textContent(), "0 configured plugins");
   await done.click();
 
+  const beforePicker = agentRequests().length;
   await input.fill(bad);
   assert.equal(
     await counts.textContent(),
@@ -3876,17 +4034,26 @@ test("Plugin JSON drafts refuse out-of-range numbers before requests or picker e
   );
   await configure.click();
   await configured.click();
-  await dialog
-    .getByText(
-      "Fix Plugin selections JSON to use the controls. Check plugin enablement and tool policies. Your JSON has been kept.",
-      { exact: true },
-    )
-    .waitFor();
+  assert.equal(await alert.textContent(), `${numberError} Your JSON has been kept.`);
   assert.equal(await input.inputValue(), bad);
   assert.equal(await dialog.evaluate((node) => node.contains(document.activeElement)), true);
   assert.doesNotMatch((await status.textContent()) ?? "", /\b\d+ configured plugins?\b/);
   assert.equal(await empty.count(), 0);
   await done.click();
+
+  // A well-formed draft with an unsupported tool policy still needs policy guidance.
+  const unsupported = JSON.stringify({
+    [id]: { ...valid[id], toolDefaults: { approval: "unsupported" } },
+  });
+  await input.fill(unsupported);
+  await configure.click();
+  assert.equal(
+    await alert.textContent(),
+    "Fix Plugin selections JSON to use the controls. Check plugin enablement and tool policies. Your JSON has been kept.",
+  );
+  await done.click();
+  assert.equal(await input.inputValue(), unsupported);
+  assert.equal(agentRequests().length, beforePicker);
 
   // Repair to a disabled selection: disabled is still configured.
   await input.fill(JSON.stringify({ [id]: { enabled: false } }));

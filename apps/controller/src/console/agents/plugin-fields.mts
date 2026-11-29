@@ -471,8 +471,7 @@ export function createPluginFields({
     }
   }
 
-  function selections() {
-    const diagnostic = jsonObjectDiagnostic(input.value);
+  function selections(diagnostic = jsonObjectDiagnostic(input.value)) {
     // Keep the original object, including Driver-specific and unrecognized fields.
     return diagnostic.kind === "valid" && isPluginSelections(diagnostic.value)
       ? diagnostic.value
@@ -666,9 +665,10 @@ export function createPluginFields({
     options: readonly Choice<Value>[],
     onChange: (value: Value) => void,
     supported = true,
+    unsupportedLabel = "Not supported",
   ) {
     const choices: readonly Choice<Value>[] =
-      !supported && capabilities && !value ? [[value, "Not supported"]] : options;
+      !supported && capabilities && !value ? [[value, unsupportedLabel]] : options;
     const control = element(
       "select",
       { "aria-label": label },
@@ -756,6 +756,7 @@ export function createPluginFields({
       allowInheritance?: boolean;
       fixedReviewer?: PluginReviewer;
       reviewerDisabledReason?: string;
+      reviewerDisabledLabel?: string;
     } = {},
   ) {
     const defaults = scope === "toolDefaults";
@@ -774,6 +775,7 @@ export function createPluginFields({
       ],
       (value) => writePolicy("reviewer", value || undefined),
       Boolean(capabilities) && canSelectReviewer,
+      options.reviewerDisabledLabel,
     );
     if (!canSelectReviewer && options.reviewerDisabledReason) {
       reviewer.append(element("span", { className: "hint" }, options.reviewerDisabledReason));
@@ -786,6 +788,13 @@ export function createPluginFields({
       (value) => writePolicy("approval", value || undefined),
       allowInheritance,
     );
+    let defaultReviewerLabel: string | undefined;
+    if (defaults && reviewers.length > 0) {
+      defaultReviewerLabel =
+        policy.reviewer === undefined
+          ? "Harness default"
+          : reviewers.find(([mode]) => mode === policy.reviewer)?.[1];
+    }
     return {
       controls: element(
         "div",
@@ -807,6 +816,7 @@ export function createPluginFields({
       hint: approvalHint(policy.approval, supported?.approval ?? []),
       approval,
       reviewer,
+      defaultReviewerLabel,
     };
   }
 
@@ -926,6 +936,7 @@ export function createPluginFields({
     managed,
     expanded,
     defaultReviewer,
+    defaultReviewerLabel,
     hasDefaultReviewers,
     hasToolReviewers,
   }: {
@@ -935,6 +946,7 @@ export function createPluginFields({
     managed: ManagedTools | undefined;
     expanded: boolean;
     defaultReviewer: HTMLLabelElement | null;
+    defaultReviewerLabel: string | undefined;
     hasDefaultReviewers: boolean;
     hasToolReviewers: boolean;
   }) {
@@ -1029,8 +1041,13 @@ export function createPluginFields({
         }
       }
     };
+    const reviewerAtPluginScope = !managed && selected && !hasToolReviewers && hasDefaultReviewers;
     const fields = toolPolicyFields(tool.name, policy, "tools", supported, writeTool, {
       allowInheritance: !managed,
+      ...(reviewerAtPluginScope &&
+        selected.enabled &&
+        tool.available !== false &&
+        defaultReviewerLabel !== undefined && { reviewerDisabledLabel: defaultReviewerLabel }),
       ...(managed && policy.approval === "all_actions" && { fixedReviewer: "human" as const }),
       reviewerDisabledReason: managed
         ? "Human approval is the only supported reviewer."
@@ -1047,7 +1064,7 @@ export function createPluginFields({
         element("span", { className: "hint" }, "Enable this tool to configure approval."),
       );
     }
-    if (!managed && selected && !hasToolReviewers && hasDefaultReviewers) {
+    if (reviewerAtPluginScope) {
       fields.controls.append(
         button("Set reviewer for all tools", () =>
           defaultReviewer?.querySelector("select")?.focus(),
@@ -1133,7 +1150,9 @@ export function createPluginFields({
     const focusedTool = active?.closest<HTMLElement>("[data-tool]")?.dataset.tool;
     const focusedHeading = active?.matches(".plugin-detail h3");
     const focusedBack = active?.matches(".plugin-back");
-    const values = selections();
+    const focusedToolDisclosure = active?.matches(".plugin-tool-row > summary");
+    const diagnostic = jsonObjectDiagnostic(input.value);
+    const values = selections(diagnostic);
     const catalogLoading = !configuredOnly && catalog?.status === "loading";
     const reloadRequired = catalog?.reloadRequired === true;
     // Recovery controls must stay visible when a narrow layout shows only the detail pane.
@@ -1155,14 +1174,15 @@ export function createPluginFields({
     );
     const hasDefaultReviewers = Boolean(capabilities?.toolDefaults.reviewer?.length);
     const hasToolReviewers = Boolean(capabilities?.tools.reviewer?.length);
-    setText(
-      feedback,
-      values === null
-        ? "Fix Plugin selections JSON to use the controls. Check plugin enablement and tool policies. Your JSON has been kept."
-        : "",
-    );
     if (values === null) {
+      const problem =
+        diagnostic.kind === "valid"
+          ? "Fix Plugin selections JSON to use the controls. Check plugin enablement and tool policies."
+          : diagnostic.message;
+      setText(feedback, `${problem} Your JSON has been kept.`);
       json.open = true;
+    } else {
+      setText(feedback, "");
     }
     const entries = new Map(
       (catalog?.knownEntries ?? catalog?.entries ?? []).map((entry) => [entry.id, entry]),
@@ -1240,6 +1260,7 @@ export function createPluginFields({
     if (entry) {
       const selected = values?.[entry.id];
       let defaultReviewer: HTMLLabelElement | null = null;
+      let defaultReviewerLabel: string | undefined;
       const details = element(
         "div",
         { className: "plugin-card", "data-plugin": entry.id },
@@ -1474,6 +1495,7 @@ export function createPluginFields({
             : { reviewerDisabledReason: "Plugin defaults are not supported for this plugin." },
         );
         defaultReviewer = fields.reviewer;
+        defaultReviewerLabel = fields.defaultReviewerLabel;
         details.append(
           element(
             "fieldset",
@@ -1773,6 +1795,7 @@ export function createPluginFields({
           managed: managedTools,
           expanded: open.has(tool.id),
           defaultReviewer,
+          defaultReviewerLabel,
           hasDefaultReviewers,
           hasToolReviewers,
         });
@@ -1814,11 +1837,14 @@ export function createPluginFields({
       }
     } else if ((focusedHeading || focusedBack) && focusedPlugin === tabState().activeId) {
       detail.querySelector<HTMLElement>(focusedBack ? ".plugin-back" : "h3")?.focus();
-    } else if (focused) {
-      // Detail refreshes replace focused controls; keep the search caret in place.
-      const control = [...detail.querySelectorAll<HTMLElement>("[aria-label]")].find(
+    } else if (focused || focusedToolDisclosure) {
+      // Details can supply a tool's name after its disclosure already has focus.
+      const selector = focusedToolDisclosure
+        ? ".plugin-tool-row:not([hidden]) > summary"
+        : "[aria-label]";
+      const control = [...detail.querySelectorAll<HTMLElement>(selector)].find(
         (node) =>
-          node.getAttribute("aria-label") === focused &&
+          (focusedToolDisclosure || node.getAttribute("aria-label") === focused) &&
           node.closest<HTMLElement>(".plugin-card")?.dataset.plugin === focusedPlugin &&
           node.closest<HTMLElement>("[data-tool]")?.dataset.tool === focusedTool,
       );

@@ -11,8 +11,8 @@ last_verified: "2026-11-04"
 
 First Agent Smoke installs the Kubernetes platform from images built from the checkout
 and exercises embedded OpenClaw and dedicated Codex Agents. It uses a simulated
-model provider, so it tests deployment, chat, logs, and stop/start without proving access to a
-real model service.
+model provider, so it tests deployment, chat, logs, stop/start, and saved workspace edits
+without proving access to a real model service.
 
 <a id="when-it-runs"></a>
 
@@ -46,7 +46,7 @@ it does not use a suite manifest.
 | Create an embedded OpenClaw Agent and a dedicated Codex Agent; send chat requests. | Both Agents return the expected simulated-provider response.                                                                                                                              | [First-Agent helper](../../../scripts/first-agent.ts) and smoke script: `chatTurn`. |
 | Read gateway logs and dedicated Agent logs through the CLI.                        | `occ agent logs` returns nonempty logs for the selected sources.                                                                                                                          | Smoke script: `readLogs`.                                                           |
 | Withdraw public Git reader access and deploy a revision without that access.       | The old workload and policy are removed and open connections close. The retired revision and the successor without reader access make no further reads; the control Agent retains access. | Smoke script: `proveRetirement`.                                                    |
-| Stop and start both Agents, then chat again.                                       | Stopped Pods terminate, starting the Agents creates new revisions, and both chat turns succeed.                                                                                           | Smoke script: `stopAgent`, `deployAgent`, and `chatTurn`.                           |
+| Write and read Codex `USER.md`, then stop and start both Agents.                   | Stopped Pods terminate and new revisions start. Before another write, the Codex file matches the saved edit. A new edit also reads back exactly, and both Agents can chat.                | `checkCodexWorkspaceFile`, `stopAgent`, `deployAgent`, and `chatTurn`.              |
 
 <a id="run-it"></a>
 
@@ -113,6 +113,72 @@ different clocks. The test reads the selected Pod after deployment and omits
 intervals it cannot measure. A failed deployment can have no sample. The
 intervals exclude work before Pod creation and can extend past the deployment
 wait if readiness changed again.
+
+To see where the time before Gateway creation went, compare three log fields
+for the same deployment. Each measures milliseconds since PostgreSQL recorded
+the Agent revision.
+
+| Field                               | Event                                                    |
+| ----------------------------------- | -------------------------------------------------------- |
+| `revisionToHarnessPodCreationMs`    | Kubernetes created the sampled Harness Pod.              |
+| `revisionToHarnessPodLatestReadyMs` | The Harness Pod last became Ready, if it is still Ready. |
+| `revisionToPodCreationMs`           | Kubernetes created the sampled Gateway Pod.              |
+
+For example, if the Harness Pod appeared at 2 seconds, became Ready at 18 seconds,
+and the Gateway Pod appeared at 20 seconds, look first at Harness startup. The
+Gateway can also appear first. The test reports Harness timings only when one
+live Harness Pod matches the Agent and revision in the same Pod list.
+
+When available, `sampled gateway configuration snapshot offsets` splits
+`revisionToPodCreationMs` at the creation timestamp of the immutable ConfigMap
+found at the name referenced by the Ready Gateway's volume when sampled. If
+`revisionToGatewayConfigMapCreationMs` is long, investigate controller queueing,
+the dedicated predecessor sweep, retries, or earlier preparation. If
+`gatewayConfigMapToPodCreationMs` is long, investigate remaining preparation,
+channel policy reconciliation, workload creation, or retries. The timestamp
+does not prove a phase start or historical object identity; the snapshot can be
+reused or recreated. Neither interval measures stop or channel duration. The
+test makes one optional named lookup after deployment where applicable.
+`kubectl` can receive the whole object internally, but the command outputs
+selected fields and the test logs only timings.
+
+Two existing deployments show how long the same Codex Agent takes before channels
+are configured. `reader-successor` deploys after the test has withdrawn public
+reader access and removed the old Harness Pod. `codex-after-stop` starts the
+Agent alongside an embedded Agent after both were stopped. Each samples the
+same configuration and Pod timestamps as the channel deployments. The optional
+metadata read happens during the reader retirement or post-start chat check,
+outside the deployment wait. Neither sample adds an artifact phase. The starting
+states differ, so subtracting the timings cannot isolate the cost of channels.
+
+Either Pod can be a replacement. Timestamps come from different clocks, and
+Pod timestamps have whole-second precision. These samples cannot establish
+which component waited for another or how long users lost access. The test omits
+missing or invalid values and offsets outside 0–60 minutes.
+
+Find the `workspace reads` lines for `channel-proxy-initial-deploy` and
+`channel-proxy-move-deploy`. They sample Agent A's saved `USER.md` through the
+workspace API while A and B deploy together, then while A alone moves from an
+HTTP to an HTTPS proxy. Each phase requires a matching baseline before deployment.
+`baselineConfirmed=1` records that check. The `duringConfirmed`, `duringUnconfirmed`,
+and `duringMismatch` counts classify reads started during deployment. Confirmed
+reads match the saved edit. A transport error or unsuccessful HTTP status leaves the
+read unconfirmed. A malformed success response or the wrong file name or content
+counts as a mismatch. After a successful deployment, the script tries
+up to three reads, retrying unconfirmed results, and reports `afterConfirmed`,
+`afterUnconfirmed`, and `afterMismatch`. Any sampled mismatch or failure to confirm
+a post-check fails the phase. A failed baseline stops the phase before its summary.
+A deployment failure skips post-checks and can still print a summary.
+
+`firstUnconfirmedReadCompletedMs` records when the first unconfirmed read completed,
+in milliseconds from the observation start after the baseline.
+`firstConfirmedAfterUnconfirmedReadCompletedMs` records when the first later
+confirmed read completed, including a post-check. Either field is `-1` when its
+observation is absent. Reads run sequentially with a two-second delay between
+samples during deployment, and an in-flight read can finish after deployment.
+The phases also use different proxy configurations and deployment concurrency.
+These samples cannot identify the cause of a failed read, establish continuous
+availability, or determine exact downtime.
 
 For tests with real model providers and browser interaction, use [QA Matrix Advisory](qa-advisory.md).
 A skipped job does not verify the installed Agent workflow.
