@@ -1,7 +1,6 @@
 # Review the Agent detail layout
 
-Start on desktop, then test at 390 px. These stories simulate API responses and
-cannot verify persistence or live runtime behavior.
+Test desktop first, then 390 px. Simulations cannot verify persistence or runtime behavior.
 
 Open **Pages / Agent detail / First version** at desktop width. Focus the selected tab,
 then press End and Left to focus the tab before last. Narrow the window to
@@ -254,13 +253,16 @@ was requested and cleanup could not be confirmed. The row still shows **Deleting
 Open **Namespaces**, then return to **Agents** and check that the notice has cleared.
 Use **Reset story** to repeat the simulated status response.
 
-11. Open **Components / Stop Agent / First Deployment Failed**. The Agent has no
-    selected version and its latest readable deployment failed. Check that **Stop
-    Agent** remains enabled: a newer queued deployment can be unreadable. Open the
-    confirmation, then Cancel. Check **Denied** still offers no Stop control.
-    These stories do not prove revision filtering or Stop authorization; the mixed-history
-    browser regression exercises those through the Controller and Native IAM.
-    Confirm Stop: its result replaces the action description, without repeating it.
-    In **First deployment queued**, confirm Stop and check **Deployment cancellation
-    requested**, not a claim that cleanup finished. The lifecycle browser regression
-    covers another actor deploying and stopping later; that read must remove the old result.
+11. In **Components / Stop Agent / First Deployment Failed**, **Stop Agent** stays
+    enabled despite no selection and a failed latest readable deployment.
+    Newer queued work may be hidden. Open, cancel, then reopen and confirm.
+    The result replaces the action description without repeating it. **Denied**
+    has no Stop control. In **First deployment queued**, confirm Stop and check
+    **Deployment cancellation requested**
+    without claiming cleanup finished. Controller and Native IAM tests cover mixed-history filtering,
+    Stop authorization and clearing the result after another actor deploys and stops.
+
+**New version completes, Agent reread fails** opens v7 **Configuration**.
+When v7 completes, check **Deployed version** and **Last known selection** (v6).
+In **Deployment**, choose **Refresh deployment**. **Selected for service** changes
+to v7. **Viewing version** stays v7.

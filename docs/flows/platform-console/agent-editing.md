@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-11-26
-last_updated_session: authoring-run/a8ef2827-b4dd-41f7-8bc3-34d620545a0d
+updated: 2026-11-29
+last_updated_session: authoring-run/4d4edc1f-7036-4717-b1fd-1dc18806010a
 ---
 
 # Console Agent editing and runtime requests
@@ -85,8 +85,11 @@ polls pending deployments/cleanup across tabs and outages. `show` never calls
 `onFreshRecord`, which retries failed overviews on fresh matching terminal reads.
 `terminalOverview` shares per-outcome reads. `recordGeneration` rejects stale records.
 After success, `detail.mts:versionNotice` awaits selection. Unknown status shows
-read-only. Only post-success Agent reads confirm newer hidden selections.
-Failed refreshes preserve confirmation for the same selection.
+read-only. A newly failed Agent/history pair emits `overviewReadFailed` and marks
+**Last known selection**. `overviewUnavailable` retains the warning. A cleanup-only
+poll cannot reinstate the qualifier. A successful pair or accepted Agent update,
+including Stop, confirms the returned selection. Only post-success Agent reads confirm
+newer hidden selections. Failed refreshes preserve that confirmation for the same selection.
 Refusals clear caches/reads, opening details. Matching errors share alerts. `401` expires sessions.
 Revision changes replace **View deployment**. Otherwise focus stays.
 
@@ -330,6 +333,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
+- 2026-11-29 19:35: Selection freshness and cleanup polls. (authoring-run/4d4edc1f-7036-4717-b1fd-1dc18806010a - f2fd88d2be10fad32a68b461af4e4e144b431f8c)
 - 2026-11-25 03:23: Version notices. (authoring-run/d934978e-9431-406a-9237-dbffc2d7d88b - 6850c03bd0f10b154eed337d8598417d53b62499)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.
