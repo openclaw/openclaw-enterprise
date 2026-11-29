@@ -188,6 +188,7 @@ Create a private evidence directory and record these values before mutation.
       Gateway resources, storage classes, seccomp profiles, and supporting
       controller or sidecar versions.
 - [ ] PVC names and UIDs, PV names, representative workspace file hashes,
+      saved OpenClaw chat providers and models (including workers),
       session counts, and gateway state. Back up volumes when recovery could
       require restoring Agent data. For a streamed backup, compare source and
       destination byte counts and SHA-256 digests for the same archive, and
@@ -296,6 +297,8 @@ and database migrations to retained volumes and local profile state.
 - [ ] The configured sign-in paths work and expected operations appear in the
       audit ledger. Check that configured metrics, traces, and test alerts
       reach their destinations.
+- [ ] Before resuming, compare each idle chat’s selection with the baseline.
+      If Doctor changed the provider, reselect the intended pair.
 - [ ] For each execution mode and provider in use, verify the expected Agent
       revision, allowed and denied gateway access, and a fresh reply from the
       intended model provider.
