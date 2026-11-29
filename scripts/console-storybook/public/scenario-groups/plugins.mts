@@ -7,6 +7,7 @@ import type {
 import type { StoryAction } from "../../story-action.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
+  calendarPlugin,
   pluginCapabilities,
   pluginCatalog,
   pluginDiscovery,
@@ -14,6 +15,7 @@ import {
   pluginSelectionState,
   projectTrackerPlugin,
 } from "../plugin-scenario-data.mts";
+import type { createFixtureFetch } from "../preview-rules.mts";
 
 type PluginScenario = {
   name: string;
@@ -37,6 +39,7 @@ type PluginScenario = {
       agentPlugins: PluginDesiredState;
       agentPluginApprovers: PluginApprovers;
       pluginDiscovery: typeof pluginDiscovery;
+      rules?: Parameters<typeof createFixtureFetch>[0];
     }
 );
 
@@ -336,29 +339,56 @@ export function pluginApproverScenarios(draft: string) {
       approvers: [{ channel: "teams", id: "person-1" }],
     } satisfies PluginDesiredSelection,
   };
+  const pluginApproversInherited = {
+    group: "Pages/Agent detail",
+    name: "Plugin approver inheritance",
+    path: draft,
+    slack: true,
+    auth: "oauth",
+    agentPlugins: structuredClone(pluginSelectionState),
+    agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
+    pluginCapabilities: overrideApproverCapabilities,
+    pluginDiscovery,
+    actions: [
+      click("Plugins"),
+      click("Configure plugins"),
+      { selector: 'button[aria-label="Calendar"]', click: true },
+      {
+        selector: 'details.plugin-tool-row[data-tool="app_calendar/create_event"] > summary',
+        click: true,
+      },
+    ],
+    description:
+      "The Agent default has one workspace-qualified Slack user. Calendar inherits that list, and Create event inherits Calendar. Clearing a plugin or tool override restores inheritance.",
+    gap: overrideApproverGap,
+  } satisfies PluginScenario;
   return {
-    pluginApproversInherited: {
-      group: "Pages/Agent detail",
-      name: "Plugin approver inheritance",
-      path: draft,
-      slack: true,
-      auth: "oauth",
-      agentPlugins: structuredClone(pluginSelectionState),
-      agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
-      pluginCapabilities: overrideApproverCapabilities,
-      pluginDiscovery,
-      actions: [
-        click("Plugins"),
-        click("Configure plugins"),
-        { selector: 'button[aria-label="Calendar"]', click: true },
-        {
-          selector: 'details.plugin-tool-row[data-tool="app_calendar/create_event"] > summary',
-          click: true,
-        },
-      ],
+    pluginApproversInherited,
+    savedToolPolicyWhileLoading: {
+      ...pluginApproversInherited,
+      name: "Tool policy while saved tools load",
       description:
-        "The Agent default has one workspace-qualified Slack user. Calendar inherits that list, and Create event inherits Calendar. Clearing a plugin or tool override restores inheritance.",
-      gap: overrideApproverGap,
+        "Selecting Calendar gives you ten seconds to press a closed tool policy before the simulated catalog returns the saved tools' names.",
+      actions: [click("Plugins"), click("Configure plugins")],
+      rules: [{ suffix: "/plugins/details", method: "POST", delayMs: 10_000 }],
+      pluginDiscovery: {
+        ...pluginDiscovery,
+        details: {
+          ...pluginDiscovery.details,
+          [calendarPlugin.remoteId]: {
+            ...calendarPlugin,
+            // Keep the saved rows in place when their names arrive.
+            tools: calendarPlugin.tools.filter((tool) =>
+              Object.hasOwn(calendarSelection.tools, tool.id),
+            ),
+          },
+        },
+      },
+      steps: [
+        "Try each gesture at 1440 px and 390 px. Select Calendar, then scroll to the tool rows if needed. While Loading tools… is visible and both policies are closed, press and hold the primary mouse button on the app_calendar/create_event label. Keep clear of the enablement switch.",
+        "Wait for Create event and Delete event to appear. Release without moving the pointer. Only Create event should open.",
+        "Reset story or reload the standalone preview. Select Calendar and press and hold the same tool ID again. When the names appear, move to the Delete event summary with the button still held, then release. Both policies should remain closed.",
+      ],
     },
     pluginApproversOverrides: {
       group: "Pages/Agent detail",

@@ -132,8 +132,17 @@ At 1440 and 390 px, open a plugin with a saved tool override. Tab to
 should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
 Focus should stay there.
 
-Press the tool ID. When its name appears, release without moving. Its policy
-should open. Repeat, releasing over another tool. Neither policy should open.
+For the mouse checks, open the simulated **Pages → Agent detail → Tool policy
+while saved tools load** story at each width. Click **Calendar**. As soon as
+**Loading tools…** appears, press and hold the primary mouse button on the
+`app_calendar/create_event` summary, away from its enablement switch. Keep the
+pointer still until the tool names appear, then release. Only **Create event**
+should open.
+
+Choose **Reset story** or reload the standalone preview. Click **Calendar** and
+press and hold the same tool ID while **Loading tools…** is visible. When the
+names appear, keep holding the button, move onto the **Delete event** summary,
+and release. Both policies should remain closed.
 
 In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
 Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**

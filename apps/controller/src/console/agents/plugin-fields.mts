@@ -1157,7 +1157,7 @@ export function createPluginFields({
     );
   }
 
-  function render(focusRefusal = false) {
+  function render(focusRefusal = false, previousCatalog?: PluginFieldCatalog | null) {
     rememberExpandedTools();
     const active = document.activeElement;
     const hadDialogFocus = focusRefusal && dialog.open && dialog.contains(active);
@@ -1287,7 +1287,6 @@ export function createPluginFields({
         {
           className: "plugin-card",
           "data-plugin": entry.id,
-          "data-loading-tools": String(entry.toolStatus === "loading"),
         },
         button(
           "Back to plugins",
@@ -1814,21 +1813,27 @@ export function createPluginFields({
         }
         details.append(element("div", { className: "form-field" }, filter, toolFilterStatus));
       }
-      // Chromium cancels the click if the pressed summary leaves the document.
-      // Only a successful name lookup for this picker can keep the original target.
-      const loadedTools =
+      // A sibling's lookup keeps this entry unchanged. Our own lookup can
+      // replace it, but the pressed tool must still be in the returned catalog.
+      const previousEntry = (previousCatalog?.knownEntries ?? previousCatalog?.entries)?.find(
+        (item) => item.id === entry.id,
+      );
+      const sameEntry = previousEntry === entry;
+      const finishedLoading =
+        previousEntry?.toolStatus === "loading" && entry.toolStatus === "loaded";
+      const card =
         samePlugin &&
-        entry.toolStatus === "loaded" &&
+        focusedToolDisclosure &&
+        focusedPlugin === entry.id &&
+        (sameEntry || finishedLoading) &&
         !entry.toolError &&
         entry.available !== false &&
         !hasManagedTools &&
         !disabled &&
         !focusRefusal &&
         !catalog?.access &&
-        !reloadRequired;
-      const card =
-        loadedTools && focusedToolDisclosure && focusedPlugin === entry.id
-          ? detail.querySelector<HTMLDivElement>(':scope > .plugin-card[data-loading-tools="true"]')
+        !reloadRequired
+          ? detail.querySelector<HTMLDivElement>(":scope > .plugin-card")
           : null;
       const pressed =
         card?.contains(active) && active?.matches(":active")
@@ -1836,14 +1841,13 @@ export function createPluginFields({
               ".plugin-tool-row:not([hidden], [data-tool-unavailable])",
             )
           : null;
-      // Saved overrides can outlive discovery. A fallback row with the same ID
-      // must not inherit a press on a tool that has gone away.
-      const discovered = pressed && entry.tools?.find((item) => item.id === focusedTool);
+      // Chromium cancels the click if the pressed summary leaves the document.
+      const pressedTool = pressed && focusedTool ? tools.get(focusedTool) : undefined;
       const retained =
-        discovered &&
-        tools.get(discovered.id) === discovered &&
-        discovered.available !== false &&
-        matchesTool(discovered, tabState().toolQuery.toLowerCase())
+        pressedTool &&
+        (sameEntry || entry.tools?.some((tool) => tool === pressedTool)) &&
+        pressedTool.available !== false &&
+        matchesTool(pressedTool, tabState().toolQuery.toLowerCase())
           ? pressed
           : null;
       if (retained && card) {
@@ -1853,7 +1857,6 @@ export function createPluginFields({
           }
         }
         card.prepend(...details.children);
-        card.dataset.loadingTools = "false";
         card.style.minBlockSize = "";
         details = card;
       }
@@ -1991,6 +1994,7 @@ export function createPluginFields({
       render();
     },
     setCatalog(value: PluginFieldCatalog, transition?: "refusal") {
+      const previousCatalog = catalog;
       const resumeSearch = !configuredOnly && !catalog?.canLoad && tabs[0].query.trim() !== "";
       const load =
         dialog.open &&
@@ -2002,7 +2006,7 @@ export function createPluginFields({
         showConfigured(false);
         loadOrWaitForCatalog();
       } else {
-        render(transition === "refusal");
+        render(transition === "refusal", previousCatalog);
       }
     },
   };
