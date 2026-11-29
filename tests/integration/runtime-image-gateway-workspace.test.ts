@@ -74,14 +74,29 @@ function callWorkspaceFile(
   );
 }
 
-function assertWorkspaceFileRefused(method: string, result: PromiseSettledResult<unknown>) {
-  assert.ok(result.status === "rejected", `${method} succeeded before workspace node enrollment`);
-  const error: unknown = result.reason;
-  assert.ok(error instanceof Error && "code" in error && error.code === 1);
-  assert.ok(
-    /\bWorkspace access is stopped or not ready\b/u.test(error.message),
-    `${method} did not report workspace access unavailable`,
-  );
+async function workspaceFileOutcome(command: Promise<unknown>) {
+  try {
+    await command;
+    return "succeeded";
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error) || error.code !== 1) {
+      return "unexpected-command-failure";
+    }
+    if (/\bWorkspace access is stopped or not ready\b/u.test(error.message)) {
+      return "workspace-unavailable";
+    }
+    // Keep the CLI's failure text private. All other outcomes fail the test.
+    if (/ECONNREFUSED|gateway closed/iu.test(error.message)) {
+      return "connection-error-reported";
+    }
+    if (/unauthorized|pairing required/iu.test(error.message)) {
+      return "authentication-error-reported";
+    }
+    if (/SQLITE_BUSY|database is locked/iu.test(error.message)) {
+      return "database-busy-reported";
+    }
+    return "unexpected-exit-1";
+  }
 }
 
 async function workspaceConfigWriteFixture(t: TestContext) {
@@ -256,18 +271,31 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
       const name = "AGENTS.md";
       const path = `${workspace}/${name}`;
       const initialContent = `Gateway-only workspace fixture ${randomUUID()}\n`;
-      await runDocker(["exec", "-i", containerName, "tee", path], {}, initialContent);
+      const matchesSeed = () =>
+        runDocker(["exec", containerName, "cat", path]).then(
+          ({ stdout }) => stdout === initialContent,
+          () => false,
+        );
+      const seeded = await runDocker(
+        ["exec", "-i", containerName, "tee", path],
+        {},
+        initialContent,
+      ).then(matchesSeed, () => false);
+      assert.ok(seeded, "Could not verify the seeded Gateway workspace file");
 
       // An existing local file would allow both operations if the Gateway fell
-      // back to disk. Check the file even if the save reports an error.
-      const [read, save] = await Promise.allSettled([
+      // back to disk. Collect both outcomes in order before checking the file.
+      const read = await workspaceFileOutcome(
         callWorkspaceFile(containerName, "agents.files.get", name),
+      );
+      const save = await workspaceFileOutcome(
         callWorkspaceFile(containerName, "agents.files.set", name, "unexpected local save\n"),
-      ]);
-      const { stdout: onDisk } = await runDocker(["exec", containerName, "cat", path]);
-      assert.equal(onDisk, initialContent, "save before enrollment changed the Gateway file");
-      assertWorkspaceFileRefused("agents.files.get", read);
-      assertWorkspaceFileRefused("agents.files.set", save);
+      );
+      const diskMatchesSeed = await matchesSeed();
+      assert.ok(
+        read === "workspace-unavailable" && save === "workspace-unavailable" && diskMatchesSeed,
+        `Workspace access before enrollment (read=${read}, save=${save}, diskMatchesSeed=${diskMatchesSeed})`,
+      );
     },
   );
 
