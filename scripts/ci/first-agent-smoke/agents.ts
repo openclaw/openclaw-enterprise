@@ -189,6 +189,8 @@ interface SubmittedAgentRevision {
   readonly createdAt: unknown;
 }
 
+type GatewayTimingContext = ChannelProxyDeployment | "reader-successor" | "codex-after-stop";
+
 function revisionTimestamp(value: unknown): number | undefined {
   // Local Setup serializes PostgreSQL revision times as UTC ISO strings with milliseconds.
   if (typeof value !== "string" || value.length !== 24) {
@@ -228,7 +230,7 @@ function podInterval(start: number | undefined, end: number | undefined): number
 }
 
 function logPodTiming(
-  context: ChannelProxyDeployment,
+  context: GatewayTimingContext,
   message: string,
   intervals: readonly [name: string, elapsed: number | undefined][],
 ) {
@@ -240,7 +242,7 @@ function logPodTiming(
   }
 }
 
-function logGatewayPodIntervals(pod: Pod, context: ChannelProxyDeployment) {
+function logGatewayPodIntervals(pod: Pod, context: GatewayTimingContext) {
   const created = kubernetesTimestamp(pod.metadata.creationTimestamp);
   const scheduled = podConditionTimestamp(pod, "PodScheduled");
   const containerStatuses = pod.status?.containerStatuses;
@@ -271,7 +273,7 @@ function logHarnessPodOffsets(
   agentId: string,
   revisionId: string,
   revisionCreated: number | undefined,
-  context: ChannelProxyDeployment,
+  context: GatewayTimingContext,
 ) {
   const harnesses = pods.filter(
     ({ metadata: { labels } }) =>
@@ -376,7 +378,7 @@ export async function readyGateway(
   stack: LocalSetup,
   agentId: string,
   revision: string | SubmittedAgentRevision,
-  context?: ChannelProxyDeployment,
+  context?: GatewayTimingContext,
 ): Promise<GatewayPod> {
   const revisionId = typeof revision === "string" ? revision : revision.id;
   const pods = await agentPods(stack, agentId);
@@ -397,7 +399,9 @@ export async function readyGateway(
   const gateway = gateways[0]!;
   const { namespace, name } = gateway.metadata;
   if (
-    isChannelProxyDeployment(context) &&
+    (context === "reader-successor" ||
+      context === "codex-after-stop" ||
+      isChannelProxyDeployment(context)) &&
     gateway.metadata.labels?.["openclaw.dev/agent"] === agentId
   ) {
     try {
@@ -517,13 +521,19 @@ export async function gatewayChat(
   return result;
 }
 
-export async function chatTurn(stack: SmokeStack, agent: SmokeAgent, revisionId: string) {
-  const gateway = await readyGateway(stack, agent.id, revisionId);
+export async function chatTurn(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  revision: string | SubmittedAgentRevision,
+  context?: "codex-after-stop",
+) {
+  const gateway = await readyGateway(stack, agent.id, revision, context);
   const nonce = `OCE_SMOKE_${randomUUID()}`;
   const prompt = `Reply with exactly this nonce and no other text: ${nonce}`;
   const result = await gatewayChat(stack, gateway, prompt);
   assertChatReply(result, nonce, agent.label);
   const transport = await assertModelAnswered(nonce, agent.label);
+  const revisionId = typeof revision === "string" ? revision : revision.id;
   log(`${agent.label}: chat turn on ${revisionId} answered over ${transport}`);
 }
 

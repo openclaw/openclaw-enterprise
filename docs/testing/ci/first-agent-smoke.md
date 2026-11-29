@@ -142,6 +142,15 @@ test makes one optional named lookup after deployment where applicable.
 `kubectl` can receive the whole object internally, but the command outputs
 selected fields and the test logs only timings.
 
+Two existing deployments show how long the same Codex Agent takes before channels
+are configured. `reader-successor` deploys after the test has withdrawn public
+reader access and removed the old Harness Pod. `codex-after-stop` starts the
+Agent alongside an embedded Agent after both were stopped. Each samples the
+same configuration and Pod timestamps as the channel deployments. The optional
+metadata read happens during the reader retirement or post-start chat check,
+outside the deployment wait. Neither sample adds an artifact phase. The starting
+states differ, so subtracting the timings cannot isolate the cost of channels.
+
 Either Pod can be a replacement. Timestamps come from different clocks, and
 Pod timestamps have whole-second precision. These samples cannot establish
 which component waited for another or how long users lost access. The test omits
