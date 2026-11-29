@@ -813,9 +813,13 @@ export function createDeploymentStatusPanel(
       openedForReplacement = true;
       details.open = true;
       const loading = element(
-        "p",
-        { className: "deployment-evidence-loading muted" },
-        `Reading deployment details for v${revision.revision}…`,
+        "div",
+        { className: "deployment-evidence-wait" },
+        element(
+          "p",
+          { className: "muted" },
+          `Reading deployment details for v${revision.revision}…`,
+        ),
       );
       loading.style.minHeight = `${Math.max(0, previousHeight - section.offsetHeight)}px`;
       content.append(loading);

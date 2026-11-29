@@ -2227,6 +2227,19 @@ select:not([multiple])[size="1"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The old details can be taller than the screen. Keep the loading
+   message in the visible part of that space while the reader scrolls. */
+.deployment-evidence-wait {
+  display: grid;
+  align-items: center;
+  text-align: center;
+}
+.deployment-evidence-wait > p {
+  position: sticky;
+  inset-block: var(--space-3);
+  margin: 0;
+  padding-block: var(--space-3);
+}
 /* An unavailable control that has a reason stays focusable so the reason is reachable (the
    Open Agent UI, finding 2714; dom.mts setUnavailable, finding 2878). It looks like
    button:disabled, but its label, fill and edge fade instead of the button, so its focus ring
