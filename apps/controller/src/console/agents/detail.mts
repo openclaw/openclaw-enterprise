@@ -3152,7 +3152,7 @@ export async function renderAgentDetail(
         label ?? (latestDeploymentUnavailable ? "Unavailable" : "Loading…"),
         latestDeploymentStatus ? DEPLOYMENT_OUTCOME_TONES[latestDeploymentStatus] : undefined,
       );
-      let note = latestDeploymentUnavailable ? "Update delayed." : "Latest update received.";
+      let note = latestDeploymentUnavailable ? "Update delayed." : "";
       if (neutral) {
         note =
           latestDeploymentStatus === "stopped"
@@ -3166,7 +3166,11 @@ export async function renderAgentDetail(
           note = latestDeploymentUnavailable ? `Update delayed. Last recorded: ${wait}` : wait;
         }
       }
-      setText(latestDeploymentNote, note);
+      if (latestOverviewUnavailable) {
+        const warning = "Current version and history may be out of date.";
+        note = note ? `${warning} ${note}` : warning;
+      }
+      setText(latestDeploymentNote, note || "Latest update received.");
     }
     const mayBeOffline = replacementFailed || selectedFailed;
     // Even the entry read may have started before this failure. Check once per replacement.

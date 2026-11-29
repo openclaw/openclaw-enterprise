@@ -313,6 +313,20 @@ test(
     );
     const card = page.locator(".version-deployment-record");
     const refresh = card.getByRole("button", { name: "Refresh record", exact: true });
+    const summary = page.getByRole("region", { name: "Agent state at a glance" });
+    const latestDeployment = summary
+      .locator(".stat")
+      .filter({ hasText: "Latest visible deployment" });
+    const warning = latestDeployment.getByText("Current version and history may be out of date.", {
+      exact: true,
+    });
+    const completed = latestDeployment.getByText("Completed", { exact: true });
+    const summarySuccess = latestDeployment.getByText("Latest update received.", { exact: true });
+    const activity = page.getByRole("region", { name: "Deployment activity" });
+    const failure = activity.getByText(
+      /Current version and version history could not be refreshed/,
+    );
+    const detailsSuccess = activity.getByText("Latest update received", { exact: true });
     await card.getByText("Recorded outcome: Queued", { exact: true }).waitFor();
     await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 100));
     await waitForIdleFetches(page);
@@ -350,31 +364,47 @@ test(
     // Pending cleanup keeps genuine automatic record reads running after completion.
     control.cleanup = "queued";
     await refresh.press("Enter");
-    const failure = page
-      .getByRole("region", { name: "Deployment activity" })
-      .getByText(/Current version and version history could not be refreshed/);
     await failure.waitFor();
+    assert.equal(await warning.isVisible(), true);
+    assert.equal(
+      await latestDeployment.getByRole("link", { name: "v1", exact: true }).isVisible(),
+      true,
+    );
+    assert.equal(await completed.isVisible(), true);
+    assert.equal(await summarySuccess.count(), 0);
+    assert.equal(await detailsSuccess.count(), 0);
     await waitForIdleFetches(page);
     await page.clock.runFor(DEPLOYMENT_POLL_MS);
     await waitForIdleFetches(page);
     assert.deepEqual([recordReads, overviewReads, revisionReads], [2, 1, 1]);
     await failure.waitFor();
+    assert.equal(await warning.isVisible(), true);
 
     // Only an explicit fresh record retries the failed overview. Another successful
     // record while that pair is held shares it instead of discarding or duplicating it.
     await refresh.press("Enter");
     await held.reached();
-    const repeated = page.waitForResponse(url);
+    // The new cleanup outcome proves the overlapping record has already reached the UI.
+    control.cleanup = "succeeded";
+    const repeated = responseTo(page, "GET", url);
     await refresh.press("Enter");
     assert.equal((await repeated).status(), 200);
+    await activity
+      .getByText("Revision cleanup completed for this version.", { exact: true })
+      .waitFor();
     assert.deepEqual([recordReads, overviewReads, revisionReads], [4, 2, 2]);
+    assert.equal(await warning.isVisible(), true);
+    assert.equal(await failure.isVisible(), true);
+    assert.equal(await completed.isVisible(), true);
+    assert.equal(await summarySuccess.count(), 0);
+    assert.equal(await detailsSuccess.count(), 0);
     release.resolve();
     await waitForIdleFetches(page);
     await failure.waitFor({ state: "detached" });
-    assert.match(
-      await page.getByRole("region", { name: "Agent state at a glance" }).innerText(),
-      /Selected for service\s+v1/,
-    );
+    assert.equal(await warning.count(), 0);
+    assert.equal(await summarySuccess.isVisible(), true);
+    assert.equal(await detailsSuccess.isVisible(), true);
+    assert.match(await summary.innerText(), /Selected for service\s+v1/);
     await refresh.press("Enter");
     await waitForIdleFetches(page);
     assert.deepEqual([recordReads, overviewReads, revisionReads], [5, 2, 2]);

@@ -2268,7 +2268,8 @@ export function createAgentDetailScenarios({
           "v7's deployment completes, but the Agent reread that would make it current fails. The notice says the deployment completed and that the current version could not be refreshed, rather than Deploying beside Completed. The deployment and the failure are simulated.",
         steps: [
           'On arrival the notice begins "Deploying version" and Selected for service reads v6.',
-          'Within about 5 s Latest visible deployment reads "v7 · Completed", the page says the current version and version history could not be refreshed, and the notice reads "Deployed version · read-only admitted snapshot. Its deployment completed, but the current version could not be refreshed."',
+          'Within about 5 s the notice reads "Deployed version · read-only admitted snapshot. Its deployment completed, but the current version could not be refreshed."',
+          'Open Deployment. Latest visible deployment reads "v7 · Completed" and the summary warns "Current version and history may be out of date." Deployment details says the current version and version history could not be refreshed.',
         ],
       },
       deploymentStatusReadRecovers: {

@@ -66,8 +66,8 @@ the provider reporting a rate limit or the check process exiting with an error
 ([causes](../../reference/agents/deployment.md#model-check-failure-cause)). Plugin warnings describe that attempt. An unavailable record has
 unknown status. While the record is `queued` or `running`, the panel rereads it
 every few seconds, through outages, until `succeeded`, `failed`, a denial, or a missing record.
-**Refresh deployment** rereads it, the selected version, and its
-deployment record without retrying work.
+**Refresh deployment** checks deployment status, the current version, and
+version history without restarting work.
 
 Pending work shows its **Last recorded result** and **Since**, when OCC first
 recorded that result; repeated identical readiness checks are not recorded again.
@@ -99,10 +99,10 @@ Configuration generation. Browsing does not deploy or activate a version.
 
 Open **Deployment** for the latest visible deployment activity, the viewed
 version's own record, and diagnostics. Pending work, startup warnings, and
-incomplete cleanup also show a message above the tabs. A failed refresh of the
-current version or history keeps a notice there with a link to Deployment.
-Failed deployments keep
-their recovery message above the summary. These records do not prove live health.
+incomplete cleanup appear above the tabs. If the summary warns that version
+information may be out of date, choose **Refresh deployment**. From other tabs,
+choose **View deployment** first. Failed deployments keep their recovery message
+above the summary. These records do not prove live health.
 
 **Run diagnostics for this version** requests fresh, on-demand observations of
 the viewed version. A failed version that is not current has no runtime to check,
