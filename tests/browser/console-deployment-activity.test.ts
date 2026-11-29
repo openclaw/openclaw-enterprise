@@ -14,6 +14,7 @@ import {
   hasFocus,
   revokeMemberGrant,
   login,
+  loginThroughForm,
   nativeValues,
   newPage,
   waitForCondition,
@@ -1269,14 +1270,25 @@ test("a selected historical refusal leaves the latest deployment readable", asyn
   assert.notEqual(newest.id, revisionId);
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, revisionId, "deployment").href,
+  const target = detailUrl(fixture, namespace.id, agent.id, revisionId, "deployment");
+  const incoming = new URL(target);
+  incoming.searchParams.set("unrelated", "discard");
+  await loginThroughForm(page, fixture, incoming);
+  const agentHeading = page.getByRole("heading", { name: "Keyboard reader", exact: true });
+  const listHeading = page.getByRole("heading", { name: "Agents", exact: true });
+  await agentHeading.or(listHeading).first().waitFor();
+  const landed = new URL(page.url());
+  assert.equal(landed.origin, target.origin);
+  assert.equal(landed.pathname, target.pathname);
+  assert.deepEqual(
+    Object.fromEntries(landed.searchParams),
+    Object.fromEntries(target.searchParams),
   );
+  await page.getByRole("tab", { name: "Deployment", exact: true, selected: true }).waitFor();
   const card = page.locator(".version-deployment-record");
   const activity = page.getByRole("region", { name: "Deployment activity" });
   await card.getByText("Recorded outcome: Queued", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Viewing version").inputValue(), revisionId);
   await activity.getByText("Recorded status: Queued", { exact: true }).waitFor();
   denyRevisionRead(fixture, namespace, { id: revisionId });
   const denied = page.waitForResponse(url);
