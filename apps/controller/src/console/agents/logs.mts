@@ -578,6 +578,9 @@ export function renderAgentLogs(
     () => {
       if (pane.isConnected) {
         paneScrollTop = pane.scrollTop;
+        if (paneScrollTop !== deferredTailTop) {
+          deferredTailTop = undefined;
+        }
         paneAtBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
       }
     },
@@ -588,6 +591,7 @@ export function renderAgentLogs(
   let cursor: string | null = null;
   let following = false;
   let followTimer: number | undefined;
+  let deferredTailTop: number | undefined;
   let statusTimer: number | undefined;
   let reading = false;
   // Counts status reads. A newer read supersedes one in flight: its answer, success or
@@ -1158,6 +1162,7 @@ export function renderAgentLogs(
       return;
     }
     const atBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
+    const keepTextStill = atBottom && following && rows > 0 && pane.matches(":active");
     for (const row of records) {
       row.hidden = !rowVisible(row);
       pane.append(row);
@@ -1169,7 +1174,10 @@ export function renderAgentLogs(
     }
     // New rows were filtered as they were added; the rows already shown keep their state.
     updateFilterStatus();
-    if (atBottom) {
+    if (keepTextStill) {
+      // Catch up after release unless the reader scrolls away.
+      deferredTailTop = pane.scrollTop;
+    } else if (atBottom) {
       pane.scrollTop = pane.scrollHeight;
     }
   }
@@ -1258,6 +1266,7 @@ export function renderAgentLogs(
   }
 
   function setFollow(next: boolean) {
+    deferredTailTop = undefined;
     following = next && !logsDenied && !previous.checked;
     followButton.setAttribute("aria-pressed", String(following));
     followButton.textContent = following ? "Following" : "Follow";
@@ -1273,6 +1282,13 @@ export function renderAgentLogs(
       if (!current() || !following) {
         return;
       }
+      if (deferredTailTop !== undefined && !document.hidden && !pane.matches(":active")) {
+        // A reader who scrolled away during the drag keeps their place.
+        if (pane.scrollTop === deferredTailTop) {
+          pane.scrollTop = pane.scrollHeight;
+        }
+        deferredTailTop = undefined;
+      }
       // Pause while hidden or while the reader scrolled up; resume on the next tick.
       const scrolledUp = pane.scrollTop + pane.clientHeight < pane.scrollHeight - 24;
       if (document.hidden || scrolledUp) {
@@ -1284,6 +1300,9 @@ export function renderAgentLogs(
   }
 
   async function readLogs({ restart }: { restart: boolean }) {
+    if (restart) {
+      deferredTailTop = undefined;
+    }
     const source = selectedSource();
     const pod = selectedPod();
     if (reading && restart) {

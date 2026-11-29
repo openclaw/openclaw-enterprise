@@ -189,6 +189,21 @@ const browser = fileBrowser();
 
 const atBottom = (node: Element) => node.scrollTop + node.clientHeight >= node.scrollHeight - 24;
 
+function logWordBounds(message: Locator, word: string) {
+  return message.evaluate((span, word) => {
+    const text = span.firstChild;
+    if (!(text instanceof Text)) {
+      throw new Error("Expected a log message");
+    }
+    const start = text.data.indexOf(word);
+    const range = globalThis.document.createRange();
+    range.setStart(text, start);
+    range.setEnd(text, start + word.length);
+    const { left, right, top, height } = range.getBoundingClientRect();
+    return { left, right, y: top + height / 2 };
+  }, word);
+}
+
 function logRequests(requests: ReturnType<typeof apiRequests>, revisionId: string) {
   return requests.filter(({ path }) => path.includes(`/deployments/${revisionId}/runtime/logs`));
 }
@@ -616,18 +631,7 @@ test("the Logs tab shows runtime status, sanitized output and follows with a cur
   await field.waitFor();
   await message.scrollIntoViewIfNeeded();
   const word = "startup";
-  const { left, right, y } = await message.evaluate((span, word) => {
-    const text = span.firstChild;
-    if (!(text instanceof Text)) {
-      throw new Error("Expected a log message");
-    }
-    const start = text.data.indexOf(word);
-    const range = globalThis.document.createRange();
-    range.setStart(text, start);
-    range.setEnd(text, start + word.length);
-    const { left, right, top, height } = range.getBoundingClientRect();
-    return { left, right, y: top + height / 2 };
-  }, word);
+  const { left, right, y } = await logWordBounds(message, word);
   await page.mouse.move(left + 1, y);
   await page.mouse.down();
   await page.mouse.move(right - 1, y, { steps: 8 });
@@ -3965,6 +3969,7 @@ test("a Logs view that loads before its Agent page reveals opens at the newest o
   const { fixture, computeDriver, namespace, agent, revisionId } = await logsFixture(t);
   computeDriver.state.lines = [...earlierOutput(120), line(1, "newest before reveal")];
   const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
   // The overview reveals once its deployment read settles: hold that read.
   const deployment = await holdRequests(
     t,
@@ -3991,6 +3996,49 @@ test("a Logs view that loads before its Agent page reveals opens at the newest o
   await page.clock.runFor(2_000);
   await pane.getByText("followed output").waitFor();
   assert.equal(await pane.evaluate(atBottom), true);
+
+  // Deliver the next page halfway through selecting a word in the visible tail.
+  const logUrl = (value: URL) =>
+    value.origin === fixture.origin &&
+    value.pathname.endsWith(`/deployments/${revisionId}/runtime/logs`) &&
+    value.searchParams.has("cursor");
+  const held = await holdRequests(t, page, logUrl, {
+    method: "GET",
+    once: true,
+    afterServer: true,
+  });
+  computeDriver.state.lines.push(
+    ...Array.from({ length: 48 }, (_, i) => line(3 + i, `burst ${i + 1}`)),
+  );
+  await page.clock.runFor(2_000);
+  const upstream = await held.requested;
+  assert.equal(upstream?.status(), 200);
+  const message = pane.getByText("earlier output 119", { exact: true });
+  await message.scrollIntoViewIfNeeded();
+  assert.equal(await pane.evaluate(atBottom), true);
+  const { left, right, y } = await logWordBounds(message, "output");
+  const selection = () => page.evaluate(() => globalThis.getSelection()?.toString());
+  const top = () => pane.evaluate((node) => node.scrollTop);
+  const before = await top();
+  await page.mouse.move(left + 1, y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move((left + right) / 2, y, { steps: 4 });
+    assert.equal(await selection(), "out");
+    held.release();
+    await pane.getByText("burst 48", { exact: true }).waitFor();
+    assert.equal(await top(), before, "the drag keeps the same text under the pointer");
+    await page.mouse.move(right - 1, y, { steps: 4 });
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await selection(), "output");
+  await waitForIdleFetches(page);
+  computeDriver.state.lines.push(line(51, "after selection"));
+  await page.clock.runFor(2_000);
+  await pane.getByText("after selection", { exact: true }).waitFor();
+  assert.equal(await pane.evaluate(atBottom), true);
+  assert.equal(await selection(), "output");
 });
 
 // Records the window's scroll offset whenever the Agent page is shown, from before the console's
