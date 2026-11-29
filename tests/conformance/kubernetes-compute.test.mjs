@@ -292,25 +292,7 @@ import {
 } from "./kubernetes-resource-storage-cases.ts";
 import {
   checkContainmentRetirementRetry,
-  checkContainmentStopOrder,
-  checkCredentialSourceCleanupOrder,
-  checkFailedHarnessStopEndsWait,
-  checkForeignWorkloadPodRefusal,
-  checkGatewayDrainYield,
-  checkIncompleteGatewayPodListOnImageRead,
-  checkIncompleteGatewayPodListOnStop,
-  checkNativeHarnessStopsAtOnce,
-  checkOtherHarnessStopsDoNotWait,
-  checkProviderStopTermination,
-  checkRefusedCandidateStopOrder,
-  checkRevisionStopNamespaceOwnership,
-  checkServingHarnessStopsAtOnce,
-  checkStartingHarnessStopBound,
-  checkStartingHarnessStopWaitsForServing,
-  checkStartingHarnessStopYields,
-  checkStopPreservesReplacement,
-  checkStopRetainsAgentStorage,
-  checkUnreadHarnessStopsAtOnce,
+  registerRevisionStopCases,
 } from "./kubernetes-revision-stop-cases.ts";
 import {
   assertExecStringsWithinBudget,
@@ -4457,15 +4439,8 @@ test("dedicated OpenClaw gateway receives Agent plugin approvers without plugin 
   assert.equal(env.includes("OPENCLAW_PLUGIN_STATUS_PORT"), false);
 });
 
-test("dedicated OpenClaw renders an enrolled Harness without exposing model credentials to its gateway", async () => {
-  const driverOptions = routedOptions({
-    runtime: {
-      transportSecretPrefix: "transport",
-      gatewayStorageClassName: "local-path",
-      nativeOpenClawSessionCapacity: 12,
-    },
-  });
-  const sandboxDriver = {
+function nativeWorkerSandbox() {
+  return {
     id: "sandbox-native-worker",
     implementation: "test/native-worker",
     capability: "sandbox",
@@ -4474,6 +4449,17 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
     async provisionHarness() {},
     async cleanup() {},
   };
+}
+
+test("dedicated OpenClaw renders an enrolled Harness without exposing model credentials to its gateway", async () => {
+  const driverOptions = routedOptions({
+    runtime: {
+      transportSecretPrefix: "transport",
+      gatewayStorageClassName: "local-path",
+      nativeOpenClawSessionCapacity: 12,
+    },
+  });
+  const sandboxDriver = nativeWorkerSandbox();
   const driver = new KubernetesComputeDriver(driverOptions, { sandboxDriver, nodeEnrollment: {} });
   const namespace = kubernetesNamespaceName(tenant.id);
   const namespaceAddress = { name: namespace, plane: "execution" };
@@ -4979,6 +4965,23 @@ test(
   checkChannelPolicyDiagnostic,
 );
 
+// Admission writes to the Harness and Compute records. Give each case its own copies and
+// let the caller decide when to admit, especially when checking foreign ownership.
+function dedicatedCodexRevisionCore({ id, implementation }) {
+  return {
+    namespaceId: tenant.id,
+    revision: 1,
+    executionAdmission: { version: 2, mode: "unprotected" },
+    configurationId: "cfg_00000000-0000-4000-8000-000000000001",
+    configurationKind: "agent",
+    configurationGeneration: 1,
+    harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
+    harnessAuth: apiKeyAuth,
+    compute: { id, implementation },
+    createdAt: tenant.createdAt,
+  };
+}
+
 test("native channel settings require readable Credential Source bindings", async () => {
   const driver = new KubernetesComputeDriver(
     routedOptions({
@@ -4992,19 +4995,10 @@ test("native channel settings require readable Credential Source bindings", asyn
   );
   const agentId = "agent-a";
   const revision = {
+    ...dedicatedCodexRevisionCore(driver),
     id: "revision-a-1",
-    namespaceId: tenant.id,
     agentId,
-    revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
-    configurationId: "cfg_00000000-0000-4000-8000-000000000001",
-    configurationKind: "agent",
-    configurationGeneration: 1,
-    harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
-    harnessAuth: apiKeyAuth,
-    compute: { id: driver.id, implementation: driver.implementation },
     servicePrincipalId: "service-principal-agent-a",
-    createdAt: tenant.createdAt,
   };
   revision.configuration = createHarnessConfiguration("codex", "gpt-5");
   admitRevisionHarness(driver, revision);
@@ -5302,22 +5296,25 @@ test(
   checkProviderFencedRuntimeStatus,
 );
 
+function projectedRuntimeOptions(runtimeOverrides = {}) {
+  return {
+    runtime: {
+      transportSecretPrefix: "transport",
+      gatewayStorageClassName: "local-path",
+      ...runtimeOverrides,
+    },
+    servicePrincipalCredentials: {
+      mode: "projectedServiceAccountToken",
+      audience: "openclaw-controller",
+      expirationSeconds: 900,
+    },
+  };
+}
+
 async function exerciseEmbeddedReplacement(scenario) {
   const { providerId, model, environmentName, api, baseUrl, predecessorManagedMode } = scenario;
   const modelRef = `${providerId}/${model}`;
-  const driver = createKubernetesComputeDriver(
-    routedOptions({
-      runtime: {
-        transportSecretPrefix: "transport",
-        gatewayStorageClassName: "local-path",
-      },
-      servicePrincipalCredentials: {
-        mode: "projectedServiceAccountToken",
-        audience: "openclaw-controller",
-        expirationSeconds: 900,
-      },
-    }),
-  );
+  const driver = createKubernetesComputeDriver(routedOptions(projectedRuntimeOptions()));
   const namespace = kubernetesNamespaceName(tenant.id);
   const agentId = "agent-embedded-recovery";
   const suffix = createHash("sha256").update(agentId).digest("hex").slice(0, 12);
@@ -5755,6 +5752,19 @@ test("Kubernetes lifecycle owners cannot be replaced after their first operation
   assert.throws(() => driver.setLifecycleDrivers([]), /owners cannot change.*operations begin/i);
 });
 
+function lifecycleConfiguration() {
+  return {
+    agents: { defaults: { model: "codex/gpt-5" } },
+    gateway: { controlUi: { enabled: false } },
+    logging: {
+      level: "info",
+      consoleLevel: "info",
+      consoleStyle: "json",
+    },
+    diagnostics: { otel: { logs: false } },
+  };
+}
+
 test("Kubernetes lifecycle hooks never run before cluster ownership and workload identity checks", async () => {
   const calls = [];
   const selected = {
@@ -5781,29 +5791,14 @@ test("Kubernetes lifecycle hooks never run before cluster ownership and workload
     { lifecycleDrivers: [selected] },
   );
   const foreignRevision = {
+    ...dedicatedCodexRevisionCore({
+      id: "another-driver",
+      implementation: "another-implementation",
+    }),
     id: "revision-foreign-1",
-    namespaceId: tenant.id,
     agentId: "agent-foreign",
-    revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
-    configurationId: "cfg_00000000-0000-4000-8000-000000000001",
-    configurationKind: "agent",
-    configurationGeneration: 1,
-    configuration: {
-      agents: { defaults: { model: "codex/gpt-5" } },
-      gateway: { controlUi: { enabled: false } },
-      logging: {
-        level: "info",
-        consoleLevel: "info",
-        consoleStyle: "json",
-      },
-      diagnostics: { otel: { logs: false } },
-    },
-    harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
-    harnessAuth: apiKeyAuth,
-    compute: { id: "another-driver", implementation: "another-implementation" },
     servicePrincipalId: "service-principal-agent-foreign",
-    createdAt: tenant.createdAt,
+    configuration: lifecycleConfiguration(),
   };
 
   // Hooks cannot prepare or revoke tenant infrastructure until its cluster ownership is verified.
@@ -5912,20 +5907,8 @@ test(
 );
 
 test("provider-owned Harness requirements preserve the exact projected ServicePrincipal identity", () => {
-  const runtime = {
-    transportSecretPrefix: "transport",
-    gatewayStorageClassName: "local-path",
-  };
-  const driver = createKubernetesComputeDriver(
-    options({
-      runtime,
-      servicePrincipalCredentials: {
-        mode: "projectedServiceAccountToken",
-        audience: "openclaw-controller",
-        expirationSeconds: 900,
-      },
-    }),
-  );
+  const projected = projectedRuntimeOptions();
+  const driver = createKubernetesComputeDriver(options(projected));
   const ownership = {
     namespaceId: tenant.id,
     agentId: "agt_00000000-0000-4000-8000-000000000001",
@@ -5977,21 +5960,12 @@ test("provider-owned Harness requirements preserve the exact projected ServicePr
     },
   });
 
-  const withoutProjection = createKubernetesComputeDriver(options({ runtime }));
+  const withoutProjection = createKubernetesComputeDriver(options({ runtime: projected.runtime }));
   assert.equal(launch(withoutProjection).workloadIdentity, undefined);
 });
 
 test("the OpenShell gateway allowlist admits every label Compute puts on a Harness Pod", () => {
-  const driver = createKubernetesComputeDriver(
-    options({
-      runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
-      servicePrincipalCredentials: {
-        mode: "projectedServiceAccountToken",
-        audience: "openclaw-controller",
-        expirationSeconds: 900,
-      },
-    }),
-  );
+  const driver = createKubernetesComputeDriver(options(projectedRuntimeOptions()));
   // Every optional ownership field is set, so the Harness carries the widest label set.
   const agentId = "agt_00000000-0000-4000-8000-000000000002";
   const launch = driver.harnessLaunch({
@@ -6156,30 +6130,12 @@ test(
 test("revision lifecycle rejects invalid ownership and unsupported workloads before cluster access", async (t) => {
   const driver = createKubernetesComputeDriver(options());
   const revision = {
+    ...dedicatedCodexRevisionCore(driver),
     id: "revision-a-1",
-    namespaceId: tenant.id,
     agentId: "agent-a",
-    revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
-    configurationId: "cfg_00000000-0000-4000-8000-000000000001",
-    configurationKind: "agent",
-    configurationGeneration: 1,
-    gatewayManagedMode: false,
-    configuration: {
-      agents: { defaults: { model: "codex/gpt-5" } },
-      gateway: { controlUi: { enabled: false } },
-      logging: {
-        level: "info",
-        consoleLevel: "info",
-        consoleStyle: "json",
-      },
-      diagnostics: { otel: { logs: false } },
-    },
-    harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
-    harnessAuth: apiKeyAuth,
-    compute: { id: driver.id, implementation: driver.implementation },
     servicePrincipalId: "service-principal-agent-a",
-    createdAt: tenant.createdAt,
+    gatewayManagedMode: false,
+    configuration: lifecycleConfiguration(),
   };
 
   admitRevisionHarness(driver, revision);
@@ -6268,30 +6224,8 @@ test("revision lifecycle rejects invalid ownership and unsupported workloads bef
   }
 
   const production = new KubernetesComputeDriver(
-    routedOptions({
-      runtime: {
-        transportSecretPrefix: "transport",
-        gatewayStorageClassName: "local-path",
-        channelEgress: channelEgressOptions,
-      },
-      servicePrincipalCredentials: {
-        mode: "projectedServiceAccountToken",
-        audience: "openclaw-controller",
-        expirationSeconds: 900,
-      },
-    }),
-    {
-      nodeEnrollment: {},
-      sandboxDriver: {
-        id: "sandbox-native-worker",
-        implementation: "test/native-worker",
-        capability: "sandbox",
-        supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-        facets: ["networking", "filesystem", "process"],
-        async provisionHarness() {},
-        async cleanup() {},
-      },
-    },
+    routedOptions(projectedRuntimeOptions({ channelEgress: channelEgressOptions })),
+    { nodeEnrollment: {}, sandboxDriver: nativeWorkerSandbox() },
   );
   assertDedicatedOpenClawCatalog(production);
   await assertKubernetesOperatorCredentials(production, revision);
@@ -6772,103 +6706,7 @@ test(
   checkGatewayPrivateStateClaimOwnership,
 );
 
-test(
-  "stopping a Kubernetes revision and retiring its predecessor retains Agent storage",
-  checkStopRetainsAgentStorage,
-);
-
-for (const cutover of ["already deployed", "during Deployment deletion", "during route deletion"]) {
-  test(`stopping a predecessor preserves its replacement ${cutover}`, () =>
-    checkStopPreservesReplacement(cutover));
-}
-
-test(
-  "stop and retirement check both namespaces before cleaning up a separate Gateway",
-  checkRevisionStopNamespaceOwnership,
-);
-
-test(
-  "stopping a containment-only Kubernetes revision removes its workload before Sandbox cleanup",
-  checkContainmentStopOrder,
-);
-
-// The termination wait refuses a listed Pod outside its selector at once instead of waiting
-// for it to end (finding 1581). The Pod would be gone after two polls, so a wait that accepts
-// it finishes the stop instead.
-test(
-  "a workload termination wait refuses a Pod of another revision",
-  checkForeignWorkloadPodRefusal,
-);
-
-test(
-  "an ordinary stop leaves the Agent Deployment intact on an incomplete empty Gateway Pod list",
-  checkIncompleteGatewayPodListOnStop,
-);
-
-test(
-  "a runtime image read refuses an incomplete empty Gateway Pod list before listing Agent Pods",
-  checkIncompleteGatewayPodListOnImageRead,
-);
-
-test(
-  "a refused candidate's stop deletes its Harness before the Gateway drains",
-  checkRefusedCandidateStopOrder,
-);
-
-test(
-  "an Agent stop's Gateway drain yields to due work and keeps the Harness until it ends",
-  checkGatewayDrainYield,
-);
-
-test(
-  "stopping a provider-owned Kubernetes revision waits for Sandbox workload termination",
-  checkProviderStopTermination,
-);
-
-test(
-  "an ordinary stop lets a starting OpenShell Harness finish before its Sandbox is deleted",
-  checkStartingHarnessStopWaitsForServing,
-);
-
-test(
-  "an ordinary stop deletes an OpenShell Harness once it reports a held startup failure",
-  checkFailedHarnessStopEndsWait,
-);
-
-test(
-  "an ordinary stop deletes a serving OpenShell Harness at once",
-  checkServingHarnessStopsAtOnce,
-);
-
-test(
-  "a failed OpenShell Harness status read does not hold an ordinary stop",
-  checkUnreadHarnessStopsAtOnce,
-);
-
-test(
-  "the wait for a starting OpenShell Harness yields to due work",
-  checkStartingHarnessStopYields,
-);
-
-test(
-  "the wait for a starting OpenShell Harness ends 120 s after its first starting read",
-  checkStartingHarnessStopBound,
-);
-
-test(
-  "deleting an Agent and stopping a refused candidate do not wait for a starting Harness",
-  checkOtherHarnessStopsDoNotWait,
-);
-
-test(
-  "an ordinary stop deletes a dedicated OpenClaw worker's Sandbox without waiting for its Harness",
-  checkNativeHarnessStopsAtOnce,
-);
-
-test(
-  "stop and retirement end credential-source access through Sandbox cleanup",
-  checkCredentialSourceCleanupOrder,
-);
+registerRevisionStopCases(test);
 
 test(
   "retiring a running embedded revision waits for gateway Pods and removes owned artifacts",
@@ -7437,12 +7275,7 @@ test(
 test("SandboxDriver Harness Pods get transport ingress and only workspace-node egress", () => {
   const options = routedOptions({
     network: { pluginStatusProxySourceCidrs: ["192.0.2.20/32"] },
-    runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
-    servicePrincipalCredentials: {
-      mode: "projectedServiceAccountToken",
-      audience: "openclaw-controller",
-      expirationSeconds: 900,
-    },
+    ...projectedRuntimeOptions(),
   });
   const driver = new KubernetesComputeDriver(options, {
     sandboxDriver: { id: "sandbox-provider", async provisionHarness() {} },

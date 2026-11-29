@@ -1442,3 +1442,107 @@ export async function checkOtherHarnessStopsDoNotWait() {
     ["cleanup"],
   );
 }
+
+export function registerRevisionStopCases(test: typeof import("node:test").test) {
+  test(
+    "stopping a Kubernetes revision and retiring its predecessor retains Agent storage",
+    checkStopRetainsAgentStorage,
+  );
+
+  for (const cutover of [
+    "already deployed",
+    "during Deployment deletion",
+    "during route deletion",
+  ] as const) {
+    test(`stopping a predecessor preserves its replacement ${cutover}`, () =>
+      checkStopPreservesReplacement(cutover));
+  }
+
+  test(
+    "stop and retirement check both namespaces before cleaning up a separate Gateway",
+    checkRevisionStopNamespaceOwnership,
+  );
+
+  test(
+    "stopping a containment-only Kubernetes revision removes its workload before Sandbox cleanup",
+    checkContainmentStopOrder,
+  );
+
+  // The termination wait refuses a listed Pod outside its selector at once instead of waiting
+  // for it to end (finding 1581). The Pod would be gone after two polls, so a wait that accepts
+  // it finishes the stop instead.
+  test(
+    "a workload termination wait refuses a Pod of another revision",
+    checkForeignWorkloadPodRefusal,
+  );
+
+  test(
+    "an ordinary stop leaves the Agent Deployment intact on an incomplete empty Gateway Pod list",
+    checkIncompleteGatewayPodListOnStop,
+  );
+
+  test(
+    "a runtime image read refuses an incomplete empty Gateway Pod list before listing Agent Pods",
+    checkIncompleteGatewayPodListOnImageRead,
+  );
+
+  test(
+    "a refused candidate's stop deletes its Harness before the Gateway drains",
+    checkRefusedCandidateStopOrder,
+  );
+
+  test(
+    "an Agent stop's Gateway drain yields to due work and keeps the Harness until it ends",
+    checkGatewayDrainYield,
+  );
+
+  test(
+    "stopping a provider-owned Kubernetes revision waits for Sandbox workload termination",
+    checkProviderStopTermination,
+  );
+
+  test(
+    "an ordinary stop lets a starting OpenShell Harness finish before its Sandbox is deleted",
+    checkStartingHarnessStopWaitsForServing,
+  );
+
+  test(
+    "an ordinary stop deletes an OpenShell Harness once it reports a held startup failure",
+    checkFailedHarnessStopEndsWait,
+  );
+
+  test(
+    "an ordinary stop deletes a serving OpenShell Harness at once",
+    checkServingHarnessStopsAtOnce,
+  );
+
+  test(
+    "a failed OpenShell Harness status read does not hold an ordinary stop",
+    checkUnreadHarnessStopsAtOnce,
+  );
+
+  test(
+    "the wait for a starting OpenShell Harness yields to due work",
+    checkStartingHarnessStopYields,
+  );
+
+  test(
+    "the wait for a starting OpenShell Harness ends 120 s after its first starting read",
+    checkStartingHarnessStopBound,
+  );
+
+  test(
+    "deleting an Agent and stopping a refused candidate do not wait for a starting Harness",
+    checkOtherHarnessStopsDoNotWait,
+  );
+
+  test(
+    "an ordinary stop deletes a dedicated OpenClaw worker's Sandbox without waiting for its Harness",
+    checkNativeHarnessStopsAtOnce,
+  );
+
+  test(
+    "stop and retirement end credential-source access through Sandbox cleanup",
+    checkCredentialSourceCleanupOrder,
+  );
+}
