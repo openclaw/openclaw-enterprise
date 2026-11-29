@@ -2250,6 +2250,7 @@ export function createAgentDetailScenarios({
           "Press Enter while that poll is pending. The button becomes busy and keeps focus. When the refresh discovers v8 and replaces the panel, its Refresh deployment button keeps focus in the same position.",
           "Wait for the v8 retry notice. Refresh deployment is enabled again and remains focused. Confirm the lower heading still reads v7 deployment record. Reset the story to repeat.",
           "Reset and repeat the refresh. While it is pending, press Shift+Tab to focus Deployment details. When the v8 retry notice appears, Enter folds the focused disclosure and Space reopens it.",
+          "Reset and leave Deployment details open. During v7's quiet poll, press Refresh deployment, then aim at Refresh record in the v7 record. Keep the pointer still as v8 appears and shows its retry notice. Click once and confirm the v7 record refreshes. Reset and repeat, clicking while v8 is still loading.",
         ],
         gap: "Storybook simulates the version list and the failed deployment read. The Controller browser regression covers the real version discovery and read failure.",
       },

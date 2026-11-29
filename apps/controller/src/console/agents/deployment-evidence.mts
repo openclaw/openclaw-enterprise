@@ -335,6 +335,7 @@ export function createDeploymentStatusPanel(
     details,
     refresh,
   );
+  let openedForReplacement = false;
   let previousEvidence: string | undefined;
   // The settled facts of the last record read: its outcome once final, whether its cleanup is
   // pending or how it ended, and its warning count.
@@ -695,9 +696,13 @@ export function createDeploymentStatusPanel(
           heightObserver?.disconnect();
           content.style.removeProperty("min-height");
         }
+        // A reader may have folded the loading row. Routine progress can
+        // stay folded, but a failure or a notice still needs to be seen.
+        const foldedPending =
+          openedForReplacement && !details.open && !error && deploymentPending(outcome);
         details.open = Boolean(
           previousEvidence !== undefined ||
-          (outcome !== "succeeded" && !late) ||
+          (outcome !== "succeeded" && !late && !foldedPending) ||
           overviewUnavailable ||
           cleanup ||
           warnings?.length ||
@@ -802,6 +807,19 @@ export function createDeploymentStatusPanel(
   // It is not a user refresh of an unsuccessful read.
   return Object.assign(section, {
     invalidate,
+    showLoadingDetails(previousHeight: number) {
+      // Only the loading row holds the old panel's space. The first response
+      // replaces it, so the new record measures its own height.
+      openedForReplacement = true;
+      details.open = true;
+      const loading = element(
+        "p",
+        { className: "deployment-evidence-loading muted" },
+        `Reading deployment details for v${revision.revision}…`,
+      );
+      loading.style.minHeight = `${Math.max(0, previousHeight - section.offsetHeight)}px`;
+      content.append(loading);
+    },
     // Called only for a fresh independent GET, never for a stale shared fallback.
     accept(next: Deployment) {
       if (!context.isCurrent() || next.deploymentId !== revision.id) {

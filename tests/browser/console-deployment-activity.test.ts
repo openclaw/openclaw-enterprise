@@ -971,6 +971,118 @@ test("View deployment opens the new latest revision without taking focus", async
   await assertDeploymentOpened(next.id);
 });
 
+test("Refresh record stays under the pointer when a newer deployment appears", async (t) => {
+  const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
+  await fixture.activateRevision(namespace.id, agent.id, revisionId, undefined);
+  control.succeeded = true;
+  const { page } = await newPage(t, fixture, {
+    context: { viewport: { width: 1440, height: 900 } },
+  });
+  await trackSettledFetches(page);
+
+  // Let the first history read show v1, then hold the automatic terminal reread
+  // until another operator has queued v2. Both reads go to the real Controller.
+  const agentUrl = url.slice(0, url.lastIndexOf("/deployments/"));
+  const historyRequested = callbackGate("automatic history read started");
+  const releaseHistory = callbackGate("release automatic history read");
+  const nextCaptured = callbackGate("new deployment record received");
+  const releaseNext = callbackGate("release new deployment record");
+  let historyReads = 0;
+  await page.route(`${agentUrl}/revisions`, async (route) => {
+    if (++historyReads === 2) {
+      historyRequested.resolve();
+      await releaseHistory.reached();
+    }
+    await route.continue();
+  });
+
+  try {
+    await login(
+      page,
+      fixture,
+      detailUrl(fixture, namespace.id, agent.id, revisionId, "deployment"),
+    );
+    const selectedUrl = page.url();
+    await historyRequested.reached();
+    const activity = page.getByRole("region", { name: "Deployment activity" });
+    const details = activity.locator("details");
+    if (!(await details.evaluate((element: HTMLDetailsElement) => element.open))) {
+      await details.locator("summary").click();
+    }
+    const record = page.locator(".version-deployment-record");
+    const outcome = record.getByText("Recorded outcome: Completed", { exact: true });
+    const refresh = record.getByRole("button", { name: "Refresh record", exact: true });
+    // Bring the record into view, then aim once. A locator click after the
+    // update would follow the button and hide a missed click.
+    await outcome.click();
+    await refresh.hover();
+    const box = await refresh.boundingBox();
+    assert.ok(box);
+    const point = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) };
+    const hitsRefresh = () =>
+      refresh.evaluate(
+        (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+        point,
+      );
+    await page.mouse.move(point.x, point.y);
+    assert.equal(await hitsRefresh(), true, "the reader aims at Refresh record");
+
+    let recordReads = 0;
+    let writes = 0;
+    page.on("request", (request) => {
+      if (request.method() === "GET" && request.url() === url) {
+        recordReads++;
+      }
+      if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method())) {
+        writes++;
+      }
+    });
+    const next = await fixture.deployAgent(namespace.id, agent.id);
+    const nextUrl = `${agentUrl}/deployments/${next.id}`;
+    await page.route(
+      nextUrl,
+      (route) =>
+        nextCaptured.run(async () => {
+          const response = await route.fetch();
+          assert.equal(response.status(), 200);
+          assert.equal((await response.json()).data.deploymentId, next.id);
+          nextCaptured.resolve();
+          await releaseNext.reached();
+          await route.fulfill({ response });
+        }),
+      { times: 1 },
+    );
+    releaseHistory.resolve();
+    await nextCaptured.reached();
+    const latest = page
+      .getByRole("region", { name: "Agent state at a glance" })
+      .locator(".stat")
+      .filter({ hasText: "Latest visible deployment" });
+    await latest.getByRole("link", { name: "v2", exact: true }).waitFor();
+    assert.equal(await hitsRefresh(), true, "the aimed click still reaches Refresh while v2 loads");
+
+    releaseNext.resolve();
+    await activity.getByText("Recorded status: Queued", { exact: true }).waitFor();
+    await waitForIdleFetches(page);
+    assert.equal(await hitsRefresh(), true, "Refresh still stays at that point after v2 arrives");
+    assert.equal(recordReads, 0, "the background update did not refresh the selected record");
+    const refreshed = responseTo(page, "GET", url);
+    await page.mouse.click(point.x, point.y);
+    const response = await refreshed;
+    assert.equal(response.status(), 200);
+    assert.equal((await response.json()).data.deploymentId, revisionId);
+    await waitForIdleFetches(page);
+    assert.equal(recordReads, 1);
+    assert.equal(writes, 0);
+    assert.equal(page.url(), selectedUrl);
+    assert.equal(await page.getByLabel("Viewing version").inputValue(), revisionId);
+    await outcome.waitFor();
+  } finally {
+    releaseHistory.resolve();
+    releaseNext.resolve();
+  }
+});
+
 // A failed deploy keeps polling while its retire cleanup is pending. Its cleanup's progress and a
 // recovered read are routine: the reader's fold and focus stay; the cleanup's result reveals.
 test("a pending cleanup after a final outcome keeps the reader's fold until it ends", async (t) => {

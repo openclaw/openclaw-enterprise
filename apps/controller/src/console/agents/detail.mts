@@ -3410,8 +3410,14 @@ export async function renderAgentDetail(
           const summarySelector = ":scope > details > summary";
           const summaryFocused =
             focused !== null && focused === activityPanel.querySelector(summarySelector);
+          const openHeight = activityPanel.querySelector(":scope > details[open]")
+            ? activityPanel.offsetHeight
+            : 0;
           activityPanel.replaceWith(panel);
           activityPanel = panel;
+          if (openHeight) {
+            nextActivity?.showLoadingDetails(openHeight);
+          }
           // The panel's direct button refreshes whichever deployment is now shown.
           if (refreshFocused) {
             panel

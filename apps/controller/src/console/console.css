@@ -2548,6 +2548,12 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .agent-deployment-panels > .deployment-evidence {
   overflow-anchor: none;
 }
+/* When the reader is using this deployment record, let it anchor the page
+   as the latest deployment above it changes. */
+.agent-version-layout:has(.version-evidence:is(:hover, :focus-within))
+  :is(.revision-selector, .agent-version-summary, .agent-tabs):not(:hover, :focus-within) {
+  overflow-anchor: none;
+}
 .agent-deployment-panels > .deployment-evidence > button {
   top: 18px;
   right: 24px;
