@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import test, { type TestContext } from "node:test";
 import { setImmediate as drainTurn, setTimeout as delay } from "node:timers/promises";
 
@@ -19,12 +19,14 @@ const peerId = "synthetic-agent-b";
 const key = "synthetic-api-key";
 const savedEdit = "synthetic saved workspace edit\n";
 const peerEdit = "synthetic peer workspace edit\n";
+const peerReplacementEdit = "synthetic replacement peer workspace edit\n";
 const responseDetail = "synthetic response detail";
 const agentPath = `/namespaces/${namespaceId}/agents/${agentId}/workspace/files/USER.md`;
 const peerPath = `/namespaces/${namespaceId}/agents/${peerId}/workspace/files/USER.md`;
 
 type ReadReply =
   | "saved"
+  | "replacement"
   | "unconfirmed"
   | "mismatch"
   | "invalid-json"
@@ -37,31 +39,61 @@ async function workspaceFixture(
   reads: PlannedRead[],
   {
     peerReads = [],
+    peerPut,
     onReport,
-  }: { peerReads?: PlannedRead[]; onReport?: (line: string) => void } = {},
+  }: {
+    peerReads?: PlannedRead[];
+    peerPut?: "acknowledge" | "lose-response";
+    onReport?: (line: string) => void;
+  } = {},
 ) {
-  const requests: Array<{
+  type Request = {
     method: string | undefined;
     path: string | undefined;
     key: string | string[] | undefined;
-  }> = [];
+    body?: string;
+  };
+  const requests: Request[] = [];
   let agentRequests = 0;
   let peerRequests = 0;
+  let peerWrittenEdit: unknown;
   const port = await listen(
     t,
     createServer(async (request, response) => {
       const isPeer = request.url === peerPath;
-      const reply = isPeer ? peerReads[peerRequests++] : reads[agentRequests++];
-      requests.push({
+      const received: Request = {
         method: request.method,
         path: request.url,
         key: request.headers["x-api-key"],
-      });
+      };
+      requests.push(received);
+      if (request.method === "PUT") {
+        request.setEncoding("utf8");
+        let body = "";
+        for await (const chunk of request) {
+          body += String(chunk);
+        }
+        received.body = body;
+        if (!isPeer || !peerPut) {
+          response.writeHead(500).end(JSON.stringify({ error: { message: responseDetail } }));
+          return;
+        }
+        peerWrittenEdit = (JSON.parse(body) as { content?: unknown }).content;
+        if (peerPut === "lose-response") {
+          // Apply the edit but lose its response to exercise the ambiguous outcome.
+          response.destroy();
+        } else {
+          response.end(JSON.stringify({ data: { name: "USER.md", content: peerWrittenEdit } }));
+        }
+        return;
+      }
+      const reply = isPeer ? peerReads[peerRequests++] : reads[agentRequests++];
       const outcome = typeof reply === "function" ? await reply() : reply;
-      if (outcome === "saved" || outcome === "mismatch") {
+      if (outcome === "saved" || outcome === "mismatch" || outcome === "replacement") {
         const expectedEdit = isPeer ? peerEdit : savedEdit;
         const wrongEdit = isPeer ? savedEdit : responseDetail;
-        const content = outcome === "saved" ? expectedEdit : wrongEdit;
+        const originalContent = outcome === "saved" ? expectedEdit : wrongEdit;
+        const content = outcome === "replacement" ? peerWrittenEdit : originalContent;
         response.end(
           JSON.stringify({
             data: { name: "USER.md", content },
@@ -83,6 +115,7 @@ async function workspaceFixture(
   const api = createApi(`http://127.0.0.1:${port}`, key);
   const recoveryResponded = Promise.withResolvers<void>();
   const peerProbeResponded = Promise.withResolvers<void>();
+  const peerSaveResponded = Promise.withResolvers<void>();
   let agentReplies = 0;
   let peerReplies = 0;
   const observation = observeChannelProxyWorkspaceReads(
@@ -97,14 +130,22 @@ async function workspaceFixture(
           if (path === agentPath && ++agentReplies === 3) {
             recoveryResponded.resolve();
           }
-          if (path === peerPath && ++peerReplies === 2) {
-            peerProbeResponded.resolve();
+          if (path === peerPath) {
+            if (method === "GET" && ++peerReplies === 2) {
+              peerProbeResponded.resolve();
+            }
+            if (
+              (method === "GET" && peerReplies === 3) ||
+              (method === "PUT" && peerPut === "lose-response")
+            ) {
+              peerSaveResponded.resolve();
+            }
           }
         }
       },
     },
     { agent: { id: agentId }, savedEdit },
-    { agent: { id: peerId }, savedEdit: peerEdit },
+    { agent: { id: peerId }, savedEdit: peerEdit, replacementEdit: peerReplacementEdit },
     {
       intervalMs: 1,
       report: (line) => {
@@ -119,16 +160,26 @@ async function workspaceFixture(
     reports,
     recoveryResponded: recoveryResponded.promise,
     peerProbeResponded: peerProbeResponded.promise,
+    peerSaveResponded: peerSaveResponded.promise,
     requestCount: () => requests.length,
     assertRequests() {
-      const expected = (path: string) => ({ method: "GET", path, key });
+      const expected = (path: string): Request => ({ method: "GET", path, key });
+      const expectedPeer = peerReads.map(() => expected(peerPath));
+      if (peerPut) {
+        expectedPeer.splice(2, 0, {
+          method: "PUT",
+          path: peerPath,
+          key,
+          body: JSON.stringify({ content: peerReplacementEdit }),
+        });
+      }
       assert.deepEqual(
         requests.filter(({ path }) => path !== peerPath),
         reads.map(() => expected(agentPath)),
       );
       assert.deepEqual(
         requests.filter(({ path }) => path === peerPath),
-        peerReads.map(() => expected(peerPath)),
+        expectedPeer,
       );
     },
   };
@@ -149,6 +200,47 @@ function heldRead(t: TestContext) {
 }
 
 export function registerWorkspaceReadCases() {
+  test("smoke API sends one JSON PUT and fails on HTTP 421", { timeout: 5_000 }, async (t) => {
+    const edit = { content: "synthetic workspace edit café 🐾\n" };
+    const expectedBytes = Buffer.from(JSON.stringify(edit));
+    const misdirected = { error: { message: "misdirected request" } };
+    const requests: IncomingMessage[] = [];
+    const chunks: Buffer[] = [];
+    const server = createServer((request, response) => {
+      // Record arrivals before reading the body so an empty replay also fails the test.
+      requests.push(request);
+      request.on("error", () => response.destroy());
+      response.on("error", () => request.destroy());
+      response.setHeader("content-type", "application/json");
+      if (requests.length > 1) {
+        request.resume();
+        response.end(JSON.stringify({ data: { name: "USER.md", content: edit.content } }));
+        return;
+      }
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => response.writeHead(421).end(JSON.stringify(misdirected)));
+    });
+    const port = await listen(t, server);
+    const api = createApi(`http://127.0.0.1:${port}`, key);
+    const failure = await api("PUT", peerPath, edit).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    // Drain connections the server accepted before counting received requests.
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    assert.equal(requests.length, 1);
+    const request = requests[0];
+    assert.ok(request);
+    assert.equal(request.method, "PUT");
+    assert.equal(request.url, peerPath);
+    assert.equal(request.headers["x-api-key"], key);
+    assert.equal(request.headers["content-type"], "application/json");
+    assert.equal(request.headers["content-length"], String(expectedBytes.length));
+    assert.deepEqual(Buffer.concat(chunks), expectedBytes);
+    assert.ok(failure instanceof Error);
+    assert.equal(failure.message, `PUT ${peerPath}: HTTP 421 ${JSON.stringify(misdirected.error)}`);
+  });
+
   test(
     "workspace reads observe paired and solo channel proxy deployments through the smoke API",
     { timeout: 5_000 },
@@ -212,7 +304,7 @@ export function registerWorkspaceReadCases() {
       assert.equal(await fixture.step("channel-proxy-clear-deploy", () => "clear"), "clear");
       fixture.assertComplete();
       fixture.assertRequests();
-      assert.equal(fixture.reports.length, 3);
+      assert.equal(fixture.reports.length, 4);
       const observed =
         /^channel-proxy-initial-deploy workspace reads baselineConfirmed=1 duringConfirmed=1 duringUnconfirmed=1 duringMismatch=0 afterConfirmed=1 afterUnconfirmed=1 afterMismatch=0 firstUnconfirmedReadCompletedMs=(\d+) firstConfirmedAfterUnconfirmedReadCompletedMs=(\d+)$/;
       const offsets = observed.exec(fixture.reports[0] ?? "");
@@ -224,7 +316,12 @@ export function registerWorkspaceReadCases() {
       );
       assert.equal(
         fixture.reports[2],
-        `${move} peer file check baselineConfirmed=1 during=not-attempted after=confirmed peerReadCompletedMs=-1`,
+        `${move} peer file check baselineConfirmed=1 during=not-attempted after=confirmed ` +
+          "peerReadCompletedMs=-1",
+      );
+      assert.equal(
+        fixture.reports[3],
+        `${move} peer save check save=not-attempted peerSaveCompletedMs=-1`,
       );
     },
   );
@@ -323,10 +420,57 @@ export function registerWorkspaceReadCases() {
 
   const peerScenarios = [
     {
-      label: "confirms the peer while A's deployment is in flight",
+      label: "saves and reads back a new edit on B while A's deployment is in flight",
       reply: "saved",
       timing: "inside-action",
       expected: "confirmed-inside-action",
+      save: { reply: "replacement", timing: "inside-action", expected: "confirmed-inside-action" },
+      post: "replacement",
+    },
+    {
+      label: "saves and reads back on B after A recovers while A's deployment is in flight",
+      reply: "saved",
+      timing: "inside-action",
+      recoverBeforePeerRead: true,
+      expected: "confirmed-inside-action",
+      save: { reply: "replacement", timing: "inside-action", expected: "confirmed-inside-action" },
+      post: "replacement",
+    },
+    {
+      label: "classifies a confirmed save as late when its readback outlasts the action",
+      reply: "saved",
+      timing: "inside-action",
+      expected: "confirmed-inside-action",
+      save: { reply: "replacement", timing: "late", expected: "confirmed-late" },
+      post: "replacement",
+    },
+    {
+      label: "fails a stale immediate readback even when the new peer edit is visible later",
+      reply: "saved",
+      timing: "inside-action",
+      expected: "confirmed-inside-action",
+      save: { reply: "saved", timing: "inside-action", expected: "failed" },
+      post: "replacement",
+      error: "peer workspace save and readback could not be confirmed",
+    },
+    {
+      label: "rejects the old peer edit after a confirmed save",
+      reply: "saved",
+      timing: "inside-action",
+      expected: "confirmed-inside-action",
+      save: { reply: "replacement", timing: "inside-action", expected: "confirmed-inside-action" },
+      post: "saved",
+      after: "mismatch",
+      error: "peer workspace read after deployment mismatch",
+    },
+    {
+      label: "fails a lost PUT response without replay even when the new edit persisted",
+      reply: "saved",
+      timing: "inside-action",
+      expected: "confirmed-inside-action",
+      save: { reply: "lost", timing: "inside-action", expected: "failed" },
+      post: "replacement",
+      error: "peer workspace save and readback could not be confirmed",
     },
     {
       label: "rejects A's edit in the peer response even after A recovers",
@@ -363,20 +507,40 @@ export function registerWorkspaceReadCases() {
       expected: "mismatch-late",
       failDeployment: true,
     },
+    {
+      label: "drains an in-flight save failure and preserves the original deployment failure",
+      reply: "saved",
+      timing: "inside-action",
+      expected: "confirmed-inside-action",
+      save: { reply: "saved", timing: "late", expected: "failed" },
+      failDeployment: true,
+    },
   ] as const;
   for (const scenario of peerScenarios) {
     test(`workspace observer ${scenario.label}`, { timeout: 5_000 }, async (t) => {
       const recovery = heldRead(t);
+      const afterRecovery = "recoverBeforePeerRead" in scenario ? heldRead(t) : undefined;
       const peerProbe = heldRead(t);
+      const save = "save" in scenario ? scenario.save : undefined;
+      const readback = save && save.reply !== "lost" ? heldRead(t) : undefined;
       const failDeployment = "failDeployment" in scenario;
       const post = "post" in scenario ? scenario.post : "saved";
       const agentReads: PlannedRead[] = ["saved", "unconfirmed", recovery.respond];
       const peerReads: PlannedRead[] = ["saved", peerProbe.respond];
+      if (afterRecovery) {
+        agentReads.push(afterRecovery.respond);
+      }
+      if (readback) {
+        peerReads.push(readback.respond);
+      }
       if (!failDeployment) {
         agentReads.push("saved");
         peerReads.push(post);
       }
-      const fixture = await workspaceFixture(t, agentReads, { peerReads });
+      const fixture = await workspaceFixture(t, agentReads, {
+        peerReads,
+        ...(save ? { peerPut: save.reply === "lost" ? "lose-response" : "acknowledge" } : {}),
+      });
       const action = Promise.withResolvers<string>();
       t.signal.addEventListener("abort", () => action.resolve("moved-revision"), { once: true });
       const failure = new Error("synthetic deployment failure");
@@ -390,14 +554,25 @@ export function registerWorkspaceReadCases() {
         (value) => ({ value }),
         (error: unknown) => ({ error }),
       );
-      // The next A read stays pending so its sampling cadence cannot consume
-      // the post-action reply while the test controls the peer response.
+      // Keep an A read pending so its cadence cannot consume the post-action reply.
       await peerProbe.started;
       await recovery.started;
+      if (afterRecovery) {
+        // Once A starts the next read, it has processed recovery while B's probe is pending.
+        recovery.release("saved");
+        await afterRecovery.started;
+      }
       assert.equal(fixture.timings.length, 0);
       if (scenario.timing === "inside-action") {
         peerProbe.release(scenario.reply);
         await fixture.peerProbeResponded;
+        await readback?.started;
+        if (save?.timing === "inside-action") {
+          if (save.reply !== "lost") {
+            readback?.release(save.reply);
+          }
+          await fixture.peerSaveResponded;
+        }
         await drainTurn();
       }
       if (failDeployment) {
@@ -406,14 +581,19 @@ export function registerWorkspaceReadCases() {
         action.resolve("moved-revision");
       }
       await drainTurn();
-      recovery.release("saved");
-      if (scenario.timing === "late") {
+      (afterRecovery ?? recovery).release("saved");
+      if (scenario.timing === "late" || save?.timing === "late") {
         await fixture.recoveryResponded;
         await drainTurn();
         assert.equal(fixture.timings[0]?.status, failDeployment ? "failed" : "ok");
         assert.equal(settled, false);
-        assert.equal(fixture.requestCount(), 5);
-        peerProbe.release(scenario.reply);
+        assert.equal(fixture.requestCount(), readback ? 7 : 5);
+        if (scenario.timing === "late") {
+          peerProbe.release(scenario.reply);
+        }
+        if (save?.timing === "late") {
+          readback?.release(save.reply);
+        }
       }
       const completed = await outcome;
       if (failDeployment) {
@@ -429,14 +609,37 @@ export function registerWorkspaceReadCases() {
       fixture.assertRequests();
       const peerLine = fixture.reports[1] ?? "";
       const peerTime = / peerReadCompletedMs=(\d+)$/.exec(peerLine);
-      const firstMiss = / firstUnconfirmedReadCompletedMs=(\d+)/.exec(fixture.reports[0] ?? "");
-      assert.ok(peerTime && firstMiss);
-      assert.ok(Number(peerTime[1]) >= Number(firstMiss[1]));
-      const after = post === "saved" ? "confirmed" : post;
+      const saveTime = / peerSaveCompletedMs=(-?\d+)$/.exec(fixture.reports[2] ?? "");
+      const agentTimes =
+        / firstUnconfirmedReadCompletedMs=(\d+) firstConfirmedAfterUnconfirmedReadCompletedMs=(\d+)$/.exec(
+          fixture.reports[0] ?? "",
+        );
+      assert.ok(peerTime && saveTime && agentTimes);
+      const peerReadMs = Number(peerTime[1]);
+      const peerSaveMs = Number(saveTime[1]);
+      const recoveryMs = Number(agentTimes[2]);
+      assert.ok(peerReadMs >= Number(agentTimes[1]));
+      if (afterRecovery) {
+        assert.ok(peerReadMs >= recoveryMs);
+      }
+      if (save) {
+        assert.ok(peerSaveMs >= peerReadMs);
+        if (!afterRecovery) {
+          assert.ok(save.timing === "late" ? peerSaveMs >= recoveryMs : peerSaveMs <= recoveryMs);
+        }
+      } else {
+        assert.equal(peerSaveMs, -1);
+      }
+      const defaultAfter = post === "mismatch" ? post : "confirmed";
+      const after = "after" in scenario ? scenario.after : defaultAfter;
       assert.equal(
         fixture.reports[1],
         `${move} peer file check baselineConfirmed=1 during=${scenario.expected} ` +
-          `after=${failDeployment ? "not-attempted" : after} peerReadCompletedMs=${peerTime[1]}`,
+          `after=${failDeployment ? "not-attempted" : after} peerReadCompletedMs=${peerReadMs}`,
+      );
+      assert.equal(
+        fixture.reports[2],
+        `${move} peer save check save=${save?.expected ?? "not-attempted"} peerSaveCompletedMs=${peerSaveMs}`,
       );
       assert.doesNotMatch(fixture.reports.join("\n"), /synthetic|USER\.md/);
     });

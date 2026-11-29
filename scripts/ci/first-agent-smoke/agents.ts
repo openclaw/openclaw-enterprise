@@ -571,8 +571,8 @@ export async function readCodexWorkspaceFile(
 }
 
 export async function checkCodexWorkspaceFile(
-  stack: SmokeStack,
-  agent: SmokeAgent,
+  stack: Pick<SmokeStack, "api" | "namespaceId">,
+  agent: Pick<SmokeAgent, "id">,
   content: string,
   { write = false } = {},
 ) {

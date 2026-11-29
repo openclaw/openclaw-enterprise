@@ -183,6 +183,7 @@ async function smoke() {
     );
     assert.ok(modelDirectory, "First Agent smoke has no controlled provider directory");
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;
+    const controlWorkspaceDuringMove = `<!-- First Agent Smoke during peer move ${randomUUID()} -->\n`;
     await step("write and read the control Agent's workspace before channel setup", () =>
       checkCodexWorkspaceFile(stack, control.agent, controlWorkspace, { write: true }),
     );
@@ -190,7 +191,11 @@ async function smoke() {
       smokeStep,
       stack,
       { agent: codex.agent, savedEdit: workspaceAfterStart },
-      { agent: control.agent, savedEdit: controlWorkspace },
+      {
+        agent: control.agent,
+        savedEdit: controlWorkspace,
+        replacementEdit: controlWorkspaceDuringMove,
+      },
     );
     await smokeStep("controlled-channel-proxy", async () => {
       await proveControlledChannelProxy(
