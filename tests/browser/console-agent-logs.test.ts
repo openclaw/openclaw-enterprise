@@ -3320,11 +3320,41 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   await status.filter({ hasText: /^Filters search only/u }).waitFor();
   const unfiltered = await recordWrites(page, [[".log-filter-status", content]]);
   computeDriver.state.lines.push(line(5, "keep unfiltered"));
+  for (let second = 6; second <= 53; second++) {
+    computeDriver.state.lines.push(line(second, `keep batch ${second}`));
+  }
   await page.clock.runFor(2_000);
   await waitForSettledFetches(page, path, before + 3);
   await pane.getByText("keep unfiltered").waitFor();
   assert.deepEqual(await unfiltered.jsonValue(), []);
   await unfiltered.dispose();
+
+  // Clearing a filter while following the tail should keep the next line in view.
+  const filter = page.getByRole("searchbox", { name: "Filter" });
+  await filter.fill("keep first");
+  assert.equal(await pane.locator("[data-level]:not([hidden])").count(), 1);
+  await filter.press("ControlOrMeta+a");
+  await filter.press("Backspace");
+  assert.equal(await filter.inputValue(), "");
+  const overflows = (node: Element) => node.scrollHeight > node.clientHeight;
+  assert.equal(await pane.evaluate(overflows), true);
+  assert.equal(await pane.evaluate(atBottom), true, "clearing Filter keeps Follow live");
+
+  computeDriver.state.lines.push(line(54, "newest after clearing Filter"));
+  await page.clock.runFor(2_000);
+  await pane.getByText("newest after clearing Filter").waitFor();
+  assert.equal(await pane.evaluate(atBottom), true);
+
+  // A reader who scrolled up keeps their place when more rows become visible.
+  await filter.fill("keep");
+  assert.equal(await pane.evaluate(overflows), true);
+  await pane.press("Home");
+  await waitForCondition(
+    () => pane.evaluate((node) => node.scrollTop === 0),
+    "the oldest log line",
+  );
+  await filter.fill("");
+  assert.equal(await pane.evaluate((node) => node.scrollTop), 0);
   await page.locator("#runtime-log-filter").fill("keep");
 
   // A refresh whose tail is now empty still recounts the cleared pane.
