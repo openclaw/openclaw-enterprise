@@ -883,6 +883,42 @@ test("Saved tool checkbox keeps keyboard focus when its name loads", async (t) =
   });
 });
 
+test("The first click toggles a saved tool when its name loads during the press", async (t) => {
+  const { page, row, pluginId, tool, detailsUrl, held } = await heldSavedPluginTools(t, "same");
+  const checkbox = (name: string) =>
+    row.getByRole("checkbox", { name: `${name} enabled override`, exact: true });
+  const saved = checkbox(tool.id);
+  const renamed = checkbox(tool.name);
+  assert.equal(await saved.isChecked(), true);
+  // The switch moves up when the loading message clears. Press where both positions overlap.
+  await saved.hover();
+  const box = await saved.boundingBox();
+  assert.ok(box);
+  const point = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + 4) };
+  const hit = (control: Locator) =>
+    control.evaluate(
+      (node, { x, y }) =>
+        node.matches(":enabled:hover") && node.ownerDocument.elementFromPoint(x, y) === node,
+      point,
+    );
+  await page.mouse.move(point.x, point.y);
+  assert.ok(await hit(saved), "press over the enabled saved switch");
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, detailsUrl, async () => held.release());
+    await renamed.waitFor();
+    await nextFrames(page);
+    assert.ok(await hit(renamed), "release over the same tool's enabled switch");
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await renamed.isChecked(), false);
+  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+    [pluginId]: { enabled: true, tools: { [tool.id]: { enabled: false } } },
+  });
+  assert.equal(await row.getAttribute("open"), null);
+});
+
 test("Tool policy opens on mouse release when the saved tool name loads during the press", async (t) => {
   const { page, dialog, row, summary, savedToolName, pluginId, tool, detailsUrl, held } =
     await heldSavedPluginTools(t, "same");
