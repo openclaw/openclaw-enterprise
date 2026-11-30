@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import type { IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { Readable } from "node:stream";
 
 import type {
   AdmittedRepositoryBinding,
@@ -69,6 +72,27 @@ function gitRules(repository: string, access: GiteaAccess): readonly GiteaGitRul
   );
 }
 
+function repositoryResponse(
+  plan: GiteaGitBinding,
+  credential: string,
+  signal: AbortSignal,
+): Promise<IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const request = httpsRequest(
+      plan.origin + "/api/v1/repos/" + plan.repository,
+      {
+        method: "GET",
+        headers: { accept: "application/json", authorization: "Bearer " + credential },
+        rejectUnauthorized: true,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      },
+      resolve,
+    );
+    request.once("error", reject);
+    request.end();
+  });
+}
+
 export class GiteaRepositoryDriver implements RepositoryPolicyDriver {
   static readonly configurationSchema: JSONSchema = {
     type: "object",
@@ -113,7 +137,11 @@ export class GiteaRepositoryDriver implements RepositoryPolicyDriver {
     this.#sessionDurationSeconds = configuration.sessionDurationSeconds;
   }
 
-  async listOptions({ namespaceId }: { readonly namespaceId: string }): Promise<RepositoryOptions> {
+  listOptions(input: { readonly namespaceId: string }): Promise<RepositoryOptions> {
+    return this.listCatalog(input);
+  }
+
+  async listCatalog({ namespaceId }: { readonly namespaceId: string }): Promise<RepositoryOptions> {
     const options = this.#registry.repositories.flatMap((entry) => {
       const authority = entry.namespaces.find(
         (registered) => registered.namespaceId === namespaceId,
@@ -133,7 +161,14 @@ export class GiteaRepositoryDriver implements RepositoryPolicyDriver {
     return { options };
   }
 
-  resolve({
+  resolve(input: {
+    readonly namespaceId: string;
+    readonly bindings: readonly RepositoryBindingRequest[];
+  }): RepositoryCredentialResolution {
+    return this.resolveBindings(input);
+  }
+
+  resolveBindings({
     namespaceId,
     bindings,
   }: {
@@ -193,16 +228,12 @@ export class GiteaRepositoryDriver implements RepositoryPolicyDriver {
       return false;
     }
     try {
-      const response = await fetch(plan.origin + "/api/v1/repos/" + plan.repository, {
-        headers: { accept: "application/json", authorization: "Bearer " + input.credential },
-        redirect: "error",
-        signal: AbortSignal.any([input.signal, AbortSignal.timeout(10_000)]),
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
+      const response = await repositoryResponse(plan, input.credential, input.signal);
+      if (response.statusCode !== 200) {
+        response.destroy();
         return false;
       }
-      const bytes = await readCappedBody(response.body, 64 * 1024);
+      const bytes = await readCappedBody(Readable.toWeb(response), 64 * 1024);
       if (!bytes) {
         return false;
       }

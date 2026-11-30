@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import type { IncomingMessage } from "node:http";
+import https, { type RequestOptions } from "node:https";
+import { syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { GiteaRepositoryDriver } from "../../apps/controller/src/drivers/repo/gitea/index.ts";
@@ -130,22 +135,41 @@ test("provider verification refuses a recreated or public repository at the same
   }).bindings;
   assert.ok(binding);
   let identity = { id: 41, private: true, full_name: "Team/App" };
-  const fetch = context.mock.method(globalThis, "fetch", async (url, request) => {
-    assert.equal(url, "https://forge.example.test:8443/api/v1/repos/team/app");
-    assert.equal(request?.redirect, "error");
-    return Response.json(identity);
-  });
+  const request = context.mock.method(
+    https,
+    "request",
+    (url: string, options: RequestOptions, respond: (response: IncomingMessage) => void) => {
+      assert.equal(url, "https://forge.example.test:8443/api/v1/repos/team/app");
+      assert.equal(options.rejectUnauthorized, true);
+      return Object.assign(new EventEmitter(), {
+        end() {
+          const response = Object.assign(new PassThrough(), { statusCode: 200 });
+          respond(response as unknown as IncomingMessage);
+          response.end(JSON.stringify(identity));
+        },
+      });
+    },
+  );
+  syncBuiltinESMExports();
   const scope = {
     namespaceId: "team",
     binding,
     credential: "fixture-only",
     signal: new AbortController().signal,
   };
-  assert.equal(await driver.verifyRepositoryIdentity(scope), true);
-  identity = { ...identity, id: 55 };
-  assert.equal(await driver.verifyRepositoryIdentity(scope), false);
-  identity = { ...identity, id: 41, private: false };
-  assert.equal(await driver.verifyRepositoryIdentity(scope), false);
-  assert.equal(await driver.verifyRepositoryIdentity({ ...scope, namespaceId: "platform" }), false);
-  assert.equal(fetch.mock.callCount(), 3);
+  try {
+    assert.equal(await driver.verifyRepositoryIdentity(scope), true);
+    identity = { ...identity, id: 55 };
+    assert.equal(await driver.verifyRepositoryIdentity(scope), false);
+    identity = { ...identity, id: 41, private: false };
+    assert.equal(await driver.verifyRepositoryIdentity(scope), false);
+    assert.equal(
+      await driver.verifyRepositoryIdentity({ ...scope, namespaceId: "platform" }),
+      false,
+    );
+    assert.equal(request.mock.callCount(), 3);
+  } finally {
+    request.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
