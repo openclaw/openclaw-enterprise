@@ -106,14 +106,14 @@ more. Focus should stay where you put it.
 Repeat this resize check in **Pages → Agent detail → Plugins Required Fields**.
 Enter a typo in **Plugin selections JSON** and press **Save plugin selections**.
 
-In **Pages → Agent detail → Plugins Draft**, set **Plugin selections JSON** to
-`{}`. Check that the summary reports zero. Open **Configure plugins** and
-check that **Configured** also reports zero. Choose **Done** and replace the
-draft with `[`. The summary should tell you which field to fix. Reopen the
-picker. **Configured** should explain the missing catalog credential without
-showing a count or inviting you to add a plugin. Choose **Done**, enter
-`{"sample":{"enabled":false}}`, and check that the summary and **Configured**
-both count the disabled plugin once.
+In **Pages → Agent detail → Plugins Tool Refusal**, start after the simulated
+save fails. Edit **Plugin selections JSON**. After each edit, check the summary
+and **Configure plugins → Configured**. Choose **Done** to return to JSON.
+
+- Enter `{}`. Both report zero.
+- Enter `[`. The summary identifies the field to fix. **Configured** explains
+  the missing catalog credential without a count or invitation to add a plugin.
+- Enter `{"sample":{"enabled":false}}`. Both count the disabled plugin once.
 
 On a saved Agent with a working catalog, repeat the invalid edit at 390 px.
 **Configured** should direct you to **Done** and the JSON editor. In **Available**,
