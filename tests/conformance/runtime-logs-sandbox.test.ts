@@ -1665,7 +1665,10 @@ async function readWirePage(
   cursor?: string | null,
 ) {
   const response = await fixture.read(query, cursor);
-  assert.equal(response.status, 200);
+  if (response.status !== 200) {
+    const code = Check(ErrorResponse, response.body) ? response.body.error.code : "unknown error";
+    assert.fail(`Expected HTTP 200 for the log page, got ${response.status} (${code})`);
+  }
   assert.ok(Buffer.byteLength(response.text, "utf8") <= 512 * 1024);
   return response;
 }

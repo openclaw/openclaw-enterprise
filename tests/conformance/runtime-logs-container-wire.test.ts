@@ -582,8 +582,7 @@ test("container byte-window baselines reset when the Driver observes an instance
     } else {
       state.readRestartCount = 1;
     }
-    const replaced = await readPage(route, { tailLines: 60, cursor: initial.data.cursor });
-    assert.equal(replaced.data.truncated, true);
+    const replaced = await cutPage(route, { tailLines: 60, cursor: initial.data.cursor });
     assert.ok(gapCount(replaced.data, "stream_replaced") > 0);
     if (changed === "uid") {
       assert.ok(state.readPodUid);
@@ -609,8 +608,7 @@ test("container expanded byte-windows preserve valid conservative PEM cursors", 
     }));
     const current = wireContainerRows(time);
     route.state.lines = [...older, ...current];
-    const first = await readPage(route, { tailLines: 60, cursor: prime.data.cursor });
-    assert.equal(first.data.truncated, true);
+    const first = await cutPage(route, { tailLines: 60, cursor: prime.data.cursor });
     if (changed === "empty") {
       route.state.lines = [];
     }
@@ -719,8 +717,7 @@ test("container checkpoint windows remain stable when relative seconds round out
       { time: iso(now - skew - 10050), raw: gatewayJson("older than original window") },
       ...rows,
     ];
-    const first = await readPage(route, { tailLines: 61, sinceSeconds: 10 });
-    assert.equal(first.data.truncated, true);
+    const first = await cutPage(route, { tailLines: 61, sinceSeconds: 10 });
     // A fraction of a second passes, so the resumed relative window rounds outward.
     t.mock.timers.tick(400);
     const rest = await readPage(route, { tailLines: 61, cursor: first.data.cursor });

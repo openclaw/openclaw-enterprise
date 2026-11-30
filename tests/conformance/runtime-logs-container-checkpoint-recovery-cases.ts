@@ -119,7 +119,7 @@ export function registerContainerCheckpointRecoveryCases() {
       range(80).map((index) => ordinaryRow(start, index)),
       (lines) => lines.slice(-5),
     );
-    assert.equal(lineRecords(second).length, 5);
+    assert.deepEqual(rowIds(second), [75, 76, 77, 78, 79]);
     assert.ok(gapCount(second, "window_exceeded") > 0);
   });
 
@@ -135,7 +135,12 @@ export function registerContainerCheckpointRecoveryCases() {
           raw: gatewayJson(`new=${index}`),
         })),
     );
-    assert.equal(lineRecords(second).length, 80);
+    const rows = lineRecords(second);
+    assert.equal(rows.length, 80);
+    assert.ok(
+      rows.every(({ message }, index) => message === `new=${index}`),
+      "expected the replacement rows in order",
+    );
     assert.equal(gapCount(second, "window_exceeded"), 1);
   });
 
