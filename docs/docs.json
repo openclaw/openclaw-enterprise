@@ -1209,6 +1209,10 @@
                     "label": "Configuration"
                   },
                   {
+                    "page": "release/receipts",
+                    "label": "Release Receipts"
+                  },
+                  {
                     "group": "Advanced",
                     "pages": [
                       {

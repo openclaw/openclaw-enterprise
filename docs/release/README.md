@@ -30,15 +30,27 @@ the release code; the workflow SHA identifies the protected workflow that tested
 
 ## Publish and verify
 
-Dispatch a fresh **Release OCE** run with the reviewed inputs and `publish: true`.
-Approve it and wait for its own qualification and publication to succeed. Verify:
+Dispatch a fresh **Release OCE** run with the reviewed inputs, `publish: true`, and
+`images_only: false`. Approve it and require successful qualification and publication.
+The workflow publishes in this order. The image paths below are the configured GHCR destinations:
 
-- controller and runtime: verified multi-platform digests at `sha-<source_sha>` and `<version>`;
-- chart: matching version, appVersion, and image digests; [pull and inspect it](chart-publication.md#pull-and-install);
-- CLI: public GitHub Release `v<version>` at the source SHA, four macOS/Linux binaries and `SHA256SUMS`;
-- alias: both images point to the verified digests. The workflow moves aliases after chart and CLI verification.
+| Output                     | Published location and verification                                                                                                                                                                                   |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Controller image           | `ghcr.io/openclaw/openclaw-enterprise-controller`, Linux amd64/arm64 index at `sha-<source_sha>` and `<version>`; compare the digest with the image receipt.                                                          |
+| Runtime image              | `ghcr.io/openclaw/openclaw-enterprise-runtime`, with the same platforms and tag rules.                                                                                                                                |
+| Helm chart                 | `oci://ghcr.io/openclaw/charts/openclaw-enterprise:<version>`; verify version, appVersion, source SHA, and both image digests against the chart receipt. [Pull and inspect](chart-publication.md#pull-and-install).   |
+| Git tag and GitHub Release | [`v<version>`](https://github.com/openclaw/openclaw-enterprise/releases), with the tag pointing to `source_sha` and release notes identifying the source commit. GitHub also provides source archives for the tag.    |
+| OCC CLI downloads          | `occ-v<version>-darwin-amd64`, `occ-v<version>-darwin-arm64`, `occ-v<version>-linux-amd64`, `occ-v<version>-linux-arm64`, and `SHA256SUMS`, attached to that GitHub Release. [Download and verify](../guides/cli.md). |
+| Image alias                | Both images receive `latest` or the selected custom alias after the chart and CLI pass verification. Compare both alias digests with the final image receipt.                                                         |
 
-If any step fails, inspect the public outputs before retrying or [recovering](#recover-a-partial-release).
+The public GHCR packages and GitHub Release assets do not have the Actions artifact
+expiration period. They remain available unless removed. The prepared CLI copy in
+Actions expires after 30 days; the published CLI downloads do not.
+
+Open the run's **Artifacts** list for qualification, preparation, and publication
+records. See [release receipts](receipts.md) for artifact names, retention periods,
+and raw JSON. If publication stops, inspect the public outputs before
+[recovering](#recover-a-partial-release).
 
 ## Recover a partial release
 
