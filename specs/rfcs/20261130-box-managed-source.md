@@ -9,7 +9,7 @@ author: freeqaz-openai
 - **ID:** RFC-20261130-box-managed-source
 - **Created:** 2026-11-30
 - **Last updated:** 2026-11-30
-- **RFC PR:** Pending
+- **RFC PR:** [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
 - **Implementation plan:** [Strands Box protected execution in #6505](https://github.com/openclaw/openclaw-enterprise/blob/e914420d1a9acec7a744c7033be108b2453944a4/specs/plans/20261118-strands-box.md)
 - **Related:** [Dedicated launcher decision #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370) · [Box 0.3.3 launcher #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) · [Managed Source implementation proposal #7382](https://github.com/openclaw/openclaw-enterprise/pull/7382)
 
