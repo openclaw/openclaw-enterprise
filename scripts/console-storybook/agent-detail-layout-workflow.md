@@ -224,12 +224,11 @@ On slow returns, “Still checking…” stays visible until **Credentials** ope
    those Controller responses.
 
 9. Open **Authentication failed, binding editor cannot deploy**
-   (`credentialRejectedBindingEditor`). Check that recovery reports a startup
-   authentication failure without claiming a provider response. It must offer
-   **Open Credentials** and ask for Agent deploy without telling the editor to
-   deploy. Follow the link, check tab focus, and save the authentication source.
-   Agent update, Configuration read and source operate permit this binding edit.
-   Secret update is separate. Deployment remains unavailable. Repeat at phone width.
+   (`credentialRejectedBindingEditor`). Expect a startup authentication error
+   without a provider status. Follow **Open Credentials**, check focus and save.
+   Agent update, Configuration read and source operate permit this edit.
+   Secret update is separate. Expect a request for Agent deploy. Deployment
+   remains unavailable. Repeat at phone width.
 10. Open **Authentication failed, hidden Secret updater cannot rebind**
     (`credentialRejectedHiddenSecretUpdater`). Recovery and draft guidance must
     explain Secret update for replacement and source operate for rebinding and
