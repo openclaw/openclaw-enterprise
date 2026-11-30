@@ -36,6 +36,8 @@ type Marker = {
   createdAt: number;
 };
 
+type ReadMarkers = (name: string) => Promise<Marker[]>;
+
 type History = {
   previousFull: PreviousFull;
   mainSha: string;
@@ -104,9 +106,8 @@ function rows(response: unknown, key: string): Json[] {
   return values.map(record);
 }
 
-async function markers(read: ReadGithub, name: string): Promise<Marker[]> {
-  const query = new URLSearchParams({ name, per_page: String(pageSize) });
-  const page = record(await read(`/actions/artifacts?${query}`));
+function markerPage(response: unknown, name: string) {
+  const page = record(response);
   const items = page.artifacts;
   const count = page.total_count;
   requireValid(
@@ -117,32 +118,76 @@ async function markers(read: ReadGithub, name: string): Promise<Marker[]> {
       count >= items.length,
   );
   const results = [];
+  const artifactIds = new Set<number>();
   for (const value of items) {
     const item = record(value);
     requireValid(item.name === name && typeof item.expired === "boolean");
+    const artifactId = id(item.id);
+    // Even rows outside the schedule scope must represent distinct artifacts.
+    requireValid(!artifactIds.has(artifactId));
+    artifactIds.add(artifactId);
     if (item.expired) {
       continue;
     }
     const run = record(item.workflow_run);
+    const runRepositoryId = id(run.repository_id);
+    const headRepositoryId = id(run.head_repository_id);
+    const headBranch = run.head_branch;
+    requireValid(
+      typeof headBranch === "string" && headBranch.length > 0 && !/[ \t\r\n\v\f]/u.test(headBranch),
+    );
     if (
-      run.repository_id !== repositoryId ||
-      run.head_repository_id !== repositoryId ||
-      run.head_branch !== "main"
+      runRepositoryId !== repositoryId ||
+      headRepositoryId !== repositoryId ||
+      headBranch !== "main"
     ) {
       continue;
     }
     results.push({
-      id: id(item.id),
+      id: artifactId,
       runId: id(run.id),
       sha: sha(run.head_sha),
       createdAt: timestamp(item.created_at),
     });
   }
   requireValid(new Set(results.map((item) => item.runId)).size === results.length);
-  if (count > items.length) {
-    throw new HistoryError("incomplete-artifact-list");
-  }
-  return results.sort((a, b) => b.createdAt - a.createdAt || b.id - a.id);
+  return { total: count, complete: count === items.length, markers: results };
+}
+
+function createMarkerReader(read: ReadGithub): ReadMarkers {
+  let canRecheck = true;
+  return async (name) => {
+    const query = new URLSearchParams({ name, per_page: String(pageSize) });
+    const path = `/actions/artifacts?${query}`;
+    const first = markerPage(await read(path), name);
+    let markers = first.markers;
+    if (!first.complete) {
+      if (!canRecheck || first.total > pageSize) {
+        throw new HistoryError("incomplete-artifact-list");
+      }
+      canRecheck = false;
+      const second = markerPage(await read(path), name);
+      // A replacement must account for the declared total and keep every
+      // active marker already observed. Only a complete page feeds admission.
+      const byRun = new Map(second.markers.map((marker) => [marker.runId, marker]));
+      if (
+        !second.complete ||
+        second.total < first.total ||
+        !first.markers.every((marker) => {
+          const current = byRun.get(marker.runId);
+          return (
+            current?.id === marker.id &&
+            current.sha === marker.sha &&
+            current.createdAt === marker.createdAt
+          );
+        })
+      ) {
+        throw new HistoryError("incomplete-artifact-list");
+      }
+      markers = second.markers;
+    }
+    return markers.sort((a, b) => b.createdAt - a.createdAt || b.id - a.id);
+  };
 }
 
 async function officialAttempt(read: ReadGithub, marker: Marker): Promise<Json | null> {
@@ -384,10 +429,11 @@ async function readUnmarkedClock(
 
 async function readPrevious(
   read: ReadGithub,
+  readMarkers: ReadMarkers,
   currentRunId: number,
   markedManualRuns: Set<number>,
 ): Promise<PreviousFull> {
-  const previous = await markers(read, admissionName);
+  const previous = await readMarkers(admissionName);
   let clock: PreviousFull = { status: "none" };
   for (const marker of previous) {
     requireValid(marker.runId !== currentRunId);
@@ -427,10 +473,11 @@ async function readPrevious(
 
 async function readCovered(
   read: ReadGithub,
+  readMarkers: ReadMarkers,
   mainSha: string,
   currentRunId: number,
 ): Promise<string | null> {
-  for (const marker of await markers(read, exercisedName(mainSha))) {
+  for (const marker of await readMarkers(exercisedName(mainSha))) {
     requireValid(marker.runId !== currentRunId && marker.sha === mainSha);
     const run = await officialAttempt(read, marker);
     if (!run) {
@@ -497,6 +544,7 @@ export async function readScheduleHistory(
     attemptReads.set(path, pending);
     return pending;
   };
+  const readMarkers = createMarkerReader(readHistory);
   try {
     const firstMain = await readMain();
     operation = "event-context";
@@ -508,7 +556,7 @@ export async function readScheduleHistory(
     }
     operation = "admission-markers";
     const markedManualRuns = new Set<number>();
-    const marked = await readPrevious(readHistory, currentRunId, markedManualRuns);
+    const marked = await readPrevious(readHistory, readMarkers, currentRunId, markedManualRuns);
     // Receipt-only deployment was best effort. An older marker cannot hide a
     // more recent legacy push that executed with no admission marker.
     operation = "push-history";
@@ -539,7 +587,7 @@ export async function readScheduleHistory(
       cadence.result === "skip" &&
       (cadence.reason === "active-full" || cadence.reason === "cooldown")
         ? null
-        : await readCovered(readHistory, firstMain, currentRunId);
+        : await readCovered(readHistory, readMarkers, firstMain, currentRunId);
     operation = "main-ref";
     const mainSha = await readMain();
     return { previousFull, mainSha, lastExercisedSha };

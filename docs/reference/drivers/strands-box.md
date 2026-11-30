@@ -137,6 +137,13 @@ Test a denied host or port separately. Confirm that the request through Box
 fails and that the denied server receives no request.
 Box records denied destinations in its network policy audit.
 
+During [Namespace deletion](namespace-lifecycle.md), Kubernetes can remove the
+tenant namespace and its RoleBindings between cleanup attempts. If Strands can
+no longer access its resources, it checks the backing namespace. Only a
+`NotFound` response for that namespace lets Strands treat its cleanup as complete
+after an access denial. The remaining Drivers and Compute still run their
+deletion steps.
+
 ## Stock launcher preview
 
 Use a separate, operator-controlled installation for this preview. In the
