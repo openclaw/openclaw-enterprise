@@ -144,49 +144,42 @@ test("required kuberc rejects invalid policy or a conflicting opt-out before any
   }
   const path = join(directory, "kuberc");
   const valid = JSON.stringify(denyAll);
-  // An inherited opt-out cannot override even an empty or relative selection.
-  for (const [selection, gate] of [
-    ["", "false"],
-    ["policy.json", "false"],
-    ["off", "true"],
-  ]) {
+  async function expectRefusal(selection: string, gate: string | undefined, reason: RegExp) {
     const stderr = expectInventoryFailure(join(directory, "kubeconfig"), {
       PATH: directory,
       KUBERC: selection,
       KUBECTL_KUBERC: gate,
     });
-    assert.match(stderr, /requires an absolute KUBERC path/u);
+    assert.match(stderr, reason);
     await assert.rejects(readFile(calls), { code: "ENOENT" });
   }
-  for (const [contents, gate] of [
-    [valid.slice(0, -1), undefined],
-    [`{"credentialPluginPolicy":"AllowAll",${valid.slice(1)}`, undefined],
-    [
-      JSON.stringify({
-        ...denyAll,
-        defaults: [{ command: "proxy", options: [{ name: "address", default: "0.0.0.0" }] }],
-      }),
-      undefined,
-    ],
-    [
-      JSON.stringify({
-        ...denyAll,
-        credentialPluginPolicy: "Allowlist",
-        credentialPluginAllowlist: [{ command: "aws" }],
-      }),
-      undefined,
-    ],
-    [valid, "false"],
+
+  // An inherited opt-out cannot override even an empty or relative selection.
+  for (const [selection, gate] of [
+    ["", "false"],
+    ["policy.json", "false"],
+    ["off", "true"],
   ] as const) {
-    await writeFile(path, contents);
-    const stderr = expectInventoryFailure(join(directory, "kubeconfig"), {
-      PATH: directory,
-      KUBERC: path,
-      KUBECTL_KUBERC: gate,
-    });
-    assert.match(stderr, gate ? /KUBECTL_KUBERC unset or true/u : /policy-only/u);
-    await assert.rejects(readFile(calls), { code: "ENOENT" });
+    await expectRefusal(selection, gate, /requires an absolute KUBERC path/u);
   }
+  for (const contents of [
+    valid.slice(0, -1),
+    `{"credentialPluginPolicy":"AllowAll",${valid.slice(1)}`,
+    JSON.stringify({
+      ...denyAll,
+      defaults: [{ command: "proxy", options: [{ name: "address", default: "0.0.0.0" }] }],
+    }),
+    JSON.stringify({
+      ...denyAll,
+      credentialPluginPolicy: "Allowlist",
+      credentialPluginAllowlist: [{ command: "aws" }],
+    }),
+  ]) {
+    await writeFile(path, contents);
+    await expectRefusal(path, undefined, /policy-only/u);
+  }
+  await writeFile(path, valid);
+  await expectRefusal(path, "false", /KUBECTL_KUBERC unset or true/u);
 });
 
 test("required kuberc rejects unqualified kubectl releases and platforms before reading the selected context", async (t) => {

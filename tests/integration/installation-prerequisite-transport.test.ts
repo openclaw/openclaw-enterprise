@@ -763,16 +763,20 @@ fi
           ["v1.36.2", "v1.36.4"].includes(clientVersion.gitVersion)));
     const policyClient = { skip: supportsPolicy ? false : "requires a qualified kubectl" };
 
+    async function prepareAllowedPlugin() {
+      await writeFile(path, execConfig, { mode: 0o600 });
+      await writeFile(policyFile, JSON.stringify(allowlist(pluginPath)));
+      await rm(pluginMarker, { force: true });
+      httpsRequests.length = 0;
+      httpRequests.length = 0;
+    }
+
     const denyAll = JSON.stringify({ ...preference, credentialPluginPolicy: "DenyAll" });
     if (!supportsPolicy) {
       await t.test(
         "an unqualified client refuses required policy before authentication",
         async () => {
-          await writeFile(path, execConfig, { mode: 0o600 });
-          await writeFile(policyFile, JSON.stringify(allowlist(pluginPath)));
-          await rm(pluginMarker, { force: true });
-          httpsRequests.length = 0;
-          httpRequests.length = 0;
+          await prepareAllowedPlugin();
           const result = await collect({ KUBERC: policyFile }, true, policyArgs).result;
           assert.equal(result.code, 2);
           assert.equal(result.stdout, "");
@@ -829,11 +833,7 @@ fi
       "a change to required kuberc at proxy startup stops the first authenticated read",
       policyClient,
       async () => {
-        await writeFile(path, execConfig, { mode: 0o600 });
-        await writeFile(policyFile, JSON.stringify(allowlist(pluginPath)));
-        await rm(pluginMarker, { force: true });
-        httpsRequests.length = 0;
-        httpRequests.length = 0;
+        await prepareAllowedPlugin();
         // Change only the source after the pre-spawn check. The real proxy starts
         // with an unchanged private policy that still permits the plugin.
         const bin = join(directory, "proxy-start-bin");
@@ -863,13 +863,7 @@ exec "$TEST_KUBECTL" "$@"
           policyArgs,
         ).result;
         assert.equal(await readFile(policyFile, "utf8"), replacement);
-        assert.deepEqual(
-          httpsRequests.map(({ path, bearer }) => ({
-            path,
-            authenticated: bearer === `Bearer ${token}`,
-          })),
-          [],
-        );
+        assert.equal(httpsRequests.length, 0);
         assert.equal(httpRequests.length, 0);
         await assert.rejects(stat(pluginMarker), { code: "ENOENT" });
         assert.equal(code, 2);
@@ -881,11 +875,7 @@ exec "$TEST_KUBECTL" "$@"
       "a change to required kuberc stops later authenticated reads",
       policyClient,
       async () => {
-        await writeFile(path, execConfig, { mode: 0o600 });
-        await writeFile(policyFile, JSON.stringify(allowlist(pluginPath)));
-        await rm(pluginMarker, { force: true });
-        httpsRequests.length = 0;
-        httpRequests.length = 0;
+        await prepareAllowedPlugin();
         firstServiceRead = () => {
           // The replacement also allows this plugin. Only a check for a change
           // to the original policy can stop the next read.

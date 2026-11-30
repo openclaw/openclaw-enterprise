@@ -10,13 +10,11 @@ context, or run commands inside Pods.
 ## Keep the credential plugin policy in force
 
 Set `KUBERC` to the absolute path of the policy-only JSON file approved by
-the credential owner. Diagnosis and EKS inventory enforce that policy
-automatically. Do not convert a managed YAML file or copy selected rules into
-a weaker policy.
-
-Leave `KUBECTL_KUBERC` unset or set it to `true`. An empty path or a
-conflicting opt-out stops the run. Add `--require-kuberc` to stop even if
-the path disappears from the environment and the context uses a static token.
+the credential owner. Both commands honor an inherited path and can run an
+allowed plugin under your account. Leave `KUBECTL_KUBERC` unset or set it to
+`true`, which requires a policy path. An empty path or conflicting opt-out
+stops the run. Use `--require-kuberc` in automation so a missing path stops
+even a token-only run.
 
 ```bash
 KUBERC=/secure/occ/operator-policy.json TMPDIR="$RUN_DIR" \
@@ -38,8 +36,7 @@ Use unescaped ASCII letters, digits, dots, underscores,
 plus signs or hyphens in each path component. Do not use `.` or `..` as
 components. Do not set aliases, command defaults or other options.
 
-For example, the native JSON structure for an EKS policy that permits only the
-`aws` plugin is shown below. Use the policy your credential owner supplies.
+This example permits only the `aws` plugin.
 
 ```json
 {
@@ -62,8 +59,8 @@ If the result is unknown, check with the policy owner that the selected plugin
 is allowed. A connection failure can produce the same result.
 
 If your policy needs other settings, a managed YAML file or immediate revocation,
-use the infrastructure owner's inventory. Never disable a required policy to
-work around a refusal.
+use the infrastructure owner's inventory. Never convert managed YAML, drop
+rules or disable a required policy to work around a refusal.
 
 ## Collect EKS addresses
 
@@ -201,11 +198,11 @@ Use an exec plugin, token or client certificate in place of a built-in
 kubeconfig `auth-provider`. The command refuses built-in providers before
 making requests because their refresh can replace credentials in a kubeconfig.
 
-With both variables unset, diagnosis disables kubectl preferences and refuses
-exec plugins. It accepts tokens and client certificates. Neither command reads
-`~/.kube/kuberc` implicitly. Check for inherited `KUBECTL_KUBERC=false` or
-`KUBERC=off`. Either permits unrestricted exec during diagnosis. Use these
-settings only with the credential owner's approval.
+With `KUBERC` and `KUBECTL_KUBERC` unset and no `--require-kuberc`, diagnosis
+accepts tokens and client certificates but refuses exec plugins. Neither command
+loads `~/.kube/kuberc` implicitly. When no policy is selected or required,
+`KUBECTL_KUBERC=false` or `KUBERC=off` permits unrestricted exec during diagnosis.
+Check for inherited opt-outs and use them only with the credential owner's approval.
 
 The operator needs named reads of the GatewayClass, Deployments,
 CRDs, namespace and `default/kubernetes` Service, and list access to that
