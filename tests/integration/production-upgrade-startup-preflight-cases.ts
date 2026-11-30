@@ -338,11 +338,13 @@ async function stopAtApplyCleanup(prepared: Awaited<ReturnType<typeof prepareSep
       ...stopped,
       preflightFault: { target: "job.batch", mode: "delete-refused" },
       preflightResults: {
-        migration: {
+        "--apply-for-installation": {
           phase: "Succeeded",
-          log:
-            '{"event":"migration.completed","history":"preAuthenticationStates"}\n' +
-            '{"event":"migration.checked","history":"completed"}\n',
+          log: '{"event":"migration.completed","history":"preAuthenticationStates"}\n',
+        },
+        "--require-current-for-installation": {
+          phase: "Succeeded",
+          log: '{"event":"migration.checked","history":"completed"}\n',
         },
       },
     }),
