@@ -35,9 +35,13 @@ Each server in a release has a fixed HTTPS URL. Register an approved
 [Connection Template](connection-templates.md) and select a compatible
 [Credential Source](credential-sources.md) in the Agent's Namespace.
 A static bearer Template must permit POST to the server path. An OAuth Template
-uses MCP discovery. Its server URL must match the published endpoint. Its
-resource must be the server URL or its origin. OAuth discovery and authenticated
-tool discovery require DNS names that resolve only to public addresses.
+uses MCP discovery. Its server URL must match the published endpoint exactly.
+The protected resource must have the same HTTPS origin as the server. Its path
+can be the server path or any parent path, including `/`. For example, a
+resource at `/team` covers `/team/mcp` but does not cover `/teammate/mcp`.
+The resource URL cannot contain credentials or a fragment. OAuth discovery and
+authenticated tool discovery require DNS names that resolve only to public
+addresses.
 Publication neither creates credentials nor grants access to them.
 
 For API clients, use the digest from the preview and the server name from the
