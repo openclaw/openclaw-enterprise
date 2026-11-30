@@ -29,6 +29,8 @@
     "resolveJsonModule": true
   },
   "include": [
+    "integration/metrics-monitoring-readiness.test.ts",
+    "integration/occ-metrics-monitoring.test.ts",
     "integration/ci-prepare-advisory-cases.ts",
     "integration/docker-compute-compose-cases.ts",
     "integration/credential-source-endpoint-cases.ts",
