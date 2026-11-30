@@ -1,5 +1,5 @@
 import test from "node:test";
-import { verifyOpenShellProviderReplacement } from "../helpers/openshell-provider-replacement.mjs";
+import { verifyOpenShellProviderReplacement } from "../helpers/openshell-provider-replacement.ts";
 
 test(
   "OpenShell managed replacement preserves shared sources and updates network policy",

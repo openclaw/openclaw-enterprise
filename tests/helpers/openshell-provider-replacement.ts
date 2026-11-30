@@ -1,77 +1,194 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import Type, { type Static, type TSchema } from "typebox";
+import { Check } from "typebox/value";
 import {
   CredentialSourceId,
   NamespaceId,
+  NamespaceSchema,
+  SandboxNetworkGrantsSchema,
   sandboxNetworkGrantsWithinCeiling,
 } from "../../packages/contracts/src/index.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import {
+  GrpcOpenShellGatewayClient,
+  type OpenShellGatewayClientOptions,
+  type OpenShellSandboxResponse,
+} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import {
   openShellProviderName,
   openShellWorkspaceName,
 } from "../../apps/controller/src/backends/openshell.ts";
+import { isRecord, parseJson } from "./egress-observation-values.ts";
 import { protectedText } from "./qa-secrets.ts";
 import { validateExplicitK3dLoopbackContext } from "./kubernetes-real.ts";
 import { createOpenShellKubernetesFixture } from "./openshell-kubernetes-real.mjs";
 
-async function readInput(path) {
+const string = Type.String();
+const strings = Type.Array(string);
+const object = Type.Record(string, Type.Unknown());
+const gatewayOptions = Type.Object({
+  endpoint: string,
+  auth: Type.Optional(
+    Type.Union([
+      Type.Object({ mode: Type.Literal("unauthenticated") }),
+      Type.Object({ mode: Type.Literal("bearerTokenFile"), path: string }),
+      Type.Object({
+        mode: Type.Union([Type.Literal("mtls"), Type.Literal("mutualTls")]),
+        certificatePath: string,
+        privateKeyPath: string,
+      }),
+    ]),
+  ),
+  requestTimeoutMs: Type.Optional(Type.Number()),
+  sandboxDeleteTimeoutMs: Type.Optional(Type.Number()),
+  rootCertificatePath: Type.Optional(string),
+});
+const inputSchema = Type.Object({
+  namespaceId: NamespaceId,
+  modelSourceId: CredentialSourceId,
+  apiUrl: string,
+  serviceKeyFile: string,
+  gatewayClient: gatewayOptions,
+  gatewayNamespace: string,
+  configurationId: string,
+  model: string,
+  disposable: Type.Optional(Type.Unknown()),
+  existingCluster: Type.Optional(Type.Unknown()),
+  git: Type.Optional(Type.Unknown()),
+});
+const gitInputSchema = Type.Object({
+  repositoryRef: string,
+  additionalRepositoryRef: string,
+  profile: Type.Optional(Type.Union([Type.Literal("github-repository"), Type.Null()])),
+  url: string,
+  additionalUrl: string,
+});
+const resourceId = Type.Object({ id: string });
+const resourceIds = Type.Array(resourceId);
+const sourceData = Type.Object({
+  id: string,
+  type: string,
+  state: Type.Optional(string),
+  ownerCapability: Type.Optional(string),
+  config: Type.Optional(Type.Unknown()),
+  secrets: Type.Optional(Type.Unknown()),
+  egress: Type.Optional(Type.Unknown()),
+});
+const podMetadata = Type.Object({
+  name: string,
+  uid: string,
+  deletionTimestamp: Type.Optional(Type.Unknown()),
+  labels: Type.Optional(Type.Record(string, string)),
+  annotations: Type.Optional(Type.Record(string, string)),
+  ownerReferences: Type.Optional(
+    Type.Array(
+      Type.Object({
+        name: string,
+        uid: string,
+        kind: string,
+        controller: Type.Optional(Type.Boolean()),
+      }),
+    ),
+  ),
+});
+const containerResources = Type.Object({ requests: object, limits: object });
+const networkPolicy = Type.Object({
+  additions: Type.Array(Type.Unknown()),
+  version: Type.Number(),
+});
+const versioned = Type.Object({ version: Type.Number() });
+
+type Input = Static<typeof inputSchema>;
+type ResourceId = Static<typeof resourceId>;
+type RepositoryBinding = { repositoryRef: string; profile: "github-repository" };
+type Selection = Parameters<typeof validateExplicitK3dLoopbackContext>[0];
+type CleanupContext = Pick<TestContext, "after">;
+
+// Read only the host-side fields used by these probes. Do not include input or
+// response bodies in validation failures: they may contain credential material.
+function checked<Schema extends TSchema>(
+  schema: Schema,
+  value: unknown,
+  label: string,
+): Static<Schema> {
+  assert.ok(Check(schema, value), `Invalid ${label}`);
+  return value;
+}
+
+async function readInput(path: string | undefined) {
   assert.ok(path, "Select the prepared installation input file");
-  return JSON.parse(await readFile(path, "utf8"));
+  return checked(
+    inputSchema,
+    parseJson(await readFile(path, "utf8")),
+    "replacement installation input",
+  );
+}
+
+function readGitInput(value: unknown) {
+  const git = checked(gitInputSchema, value, "Git replacement input");
+  assert.ok(git.repositoryRef, "Select an enrolled repository reference");
+  assert.ok(git.additionalRepositoryRef, "Select a second enrolled repository reference");
+  assert.notEqual(git.repositoryRef, git.additionalRepositoryRef);
+  for (const address of [git.url, git.additionalUrl]) {
+    const url = new URL(address);
+    assert.equal(url.origin, "https://github.com");
+    assert.equal(url.username + url.password + url.search + url.hash, "");
+    assert.match(url.pathname, /^\/[a-z0-9_.-]+\/[a-z0-9_.-]+\.git$/);
+  }
+  assert.notEqual(git.url, git.additionalUrl);
+  return git;
+}
+
+function sandboxProviders(sandbox: OpenShellSandboxResponse) {
+  return checked(strings, sandbox.spec?.providers, "Sandbox Providers");
 }
 
 async function prepareInstallation(
-  context,
-  input,
-  { selection, cloneSources = false, gitReplacement = false },
+  context: CleanupContext,
+  input: Input,
+  {
+    selection,
+    cloneSources = false,
+    gitReplacement = false,
+  }: {
+    selection: Selection;
+    cloneSources?: boolean;
+    gitReplacement?: boolean;
+  },
 ) {
-  // Validate file-supplied path segments before reading credentials or contacting the cluster.
-  assert.ok(
-    typeof input.namespaceId === "string" &&
-      new RegExp(NamespaceId.pattern, "u").test(input.namespaceId),
-    "Invalid replacement Namespace ID",
-  );
-  assert.ok(
-    typeof input.modelSourceId === "string" &&
-      new RegExp(CredentialSourceId.pattern, "u").test(input.modelSourceId),
-    "Invalid replacement Credential Source ID",
-  );
-  if (gitReplacement) {
-    assert.ok(input.git?.repositoryRef, "Select an enrolled repository reference");
-    assert.ok(input.git.additionalRepositoryRef, "Select a second enrolled repository reference");
-    assert.notEqual(input.git.repositoryRef, input.git.additionalRepositoryRef);
-    assert.equal(
-      input.git.profile ?? "github-repository",
-      "github-repository",
-      "Multiple repositories require the github-repository profile",
-    );
-    for (const address of [input.git.url, input.git.additionalUrl]) {
-      const url = new URL(address);
-      assert.equal(url.origin, "https://github.com");
-      assert.equal(url.username + url.password + url.search + url.hash, "");
-      assert.match(url.pathname, /^\/[a-z0-9_.-]+\/[a-z0-9_.-]+\.git$/);
-    }
-    assert.notEqual(input.git.url, input.git.additionalUrl);
-  }
   const fixture = createOpenShellKubernetesFixture(selection);
   if (input.existingCluster) {
     // Existing-cluster runs require operator approval and pin both the endpoint
     // and cluster identity before creating any API resources.
-    assert.ok(selection.kubeconfigPath, "Select an explicit kubeconfig");
-    assert.ok(input.existingCluster.context);
-    assert.equal(selection.kubernetesContext, input.existingCluster.context);
-    assert.equal(new URL(input.existingCluster.server).protocol, "https:");
-    assert.ok(input.existingCluster.kubeSystemUid);
-    const config = JSON.parse(await fixture.kubectl("config", "view", "--minify", "-o", "json"));
-    assert.equal(config.contexts?.length, 1);
-    assert.equal(config.contexts[0].name, input.existingCluster.context);
-    assert.equal(config.clusters?.length, 1);
-    assert.equal(config.clusters[0].cluster.server, input.existingCluster.server);
-    const system = JSON.parse(
-      await fixture.kubectl("get", "namespace", "kube-system", "-o", "json"),
+    const existingCluster = checked(
+      Type.Object({ context: string, server: string, kubeSystemUid: string }),
+      input.existingCluster,
+      "existing cluster selection",
     );
-    assert.equal(system.metadata.uid, input.existingCluster.kubeSystemUid);
+    assert.ok(selection.kubeconfigPath, "Select an explicit kubeconfig");
+    assert.ok(existingCluster.context);
+    assert.equal(selection.kubernetesContext, existingCluster.context);
+    assert.equal(new URL(existingCluster.server).protocol, "https:");
+    assert.ok(existingCluster.kubeSystemUid);
+    const config = checked(
+      Type.Object({
+        contexts: Type.Tuple([Type.Object({ name: string })]),
+        clusters: Type.Tuple([Type.Object({ cluster: Type.Object({ server: string }) })]),
+      }),
+      parseJson(await fixture.kubectl("config", "view", "--minify", "-o", "json")),
+      "selected kubeconfig",
+    );
+    assert.equal(config.contexts[0].name, existingCluster.context);
+    assert.equal(config.clusters[0].cluster.server, existingCluster.server);
+    const system = checked(
+      Type.Object({ metadata: Type.Object({ uid: string }) }),
+      parseJson(await fixture.kubectl("get", "namespace", "kube-system", "-o", "json")),
+      "kube-system identity",
+    );
+    assert.equal(system.metadata.uid, existingCluster.kubeSystemUid);
   } else {
     assert.equal(input.disposable, true, "Explicitly select a disposable installation");
     await validateExplicitK3dLoopbackContext(selection);
@@ -91,7 +208,13 @@ async function prepareInstallation(
   );
   assert.ok(origin && apiUrl.origin === origin, "Select the approved replacement API origin");
   const serviceKey = await protectedText(input.serviceKeyFile, "replacement service key");
-  const api = async (method, path, body, allowMissing = false) => {
+  type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+  const api = async (
+    method: Method,
+    path: string,
+    body?: unknown,
+    allowMissing = false,
+  ): Promise<unknown> => {
     const destination = new URL(origin);
     destination.pathname = path;
     assert.ok(destination.pathname.startsWith("/namespaces/"));
@@ -110,17 +233,28 @@ async function prepareInstallation(
     }
     // Do not put credential source bodies or server diagnostics into failure output.
     assert.ok(response.ok, `${method} ${path}: HTTP ${response.status}`);
-    return response.status === 204 ? undefined : (await response.json()).data;
+    if (response.status === 204) {
+      return undefined;
+    }
+    const payload: unknown = await response.json();
+    return checked(object, payload, `${method} ${path} envelope`).data;
   };
+  const apiData = async <Schema extends TSchema>(
+    schema: Schema,
+    method: Method,
+    path: string,
+    body?: unknown,
+  ) => checked(schema, await api(method, path, body), `${method} ${path} data`);
   const base = `/namespaces/${input.namespaceId}`;
-  const namespace = await api("GET", base);
+  const namespace = await apiData(NamespaceSchema, "GET", base);
   assert.equal(namespace.status, "ready");
   // Compute passes the mapped Kubernetes Namespace name to the OpenShell Drivers.
   const workspace = openShellWorkspaceName({ ...namespace, name: input.gatewayNamespace });
-  const gateway = new GrpcOpenShellGatewayClient(input.gatewayClient);
+  const options: OpenShellGatewayClientOptions = input.gatewayClient;
+  const gateway = new GrpcOpenShellGatewayClient(options);
   context.after(() => gateway.close());
   const signal = () => AbortSignal.timeout(30_000);
-  const wait = async (label, observe) => {
+  const wait = async <Result>(label: string, observe: () => Promise<Result>) => {
     const deadline = Date.now() + 600_000;
     while (Date.now() < deadline) {
       const result = await observe();
@@ -131,35 +265,39 @@ async function prepareInstallation(
     }
     throw new Error(`Timed out: ${label}`);
   };
-  const agents = [];
-  const sources = [];
-  const createdSources = [];
-  const bindings = [];
-  let role;
+  const agents: ResourceId[] = [];
+  const sources: ResourceId[] = [];
+  const createdSources: ResourceId[] = [];
+  const bindings: ResourceId[] = [];
+  const cleanup: { role?: ResourceId } = {};
   context.after(async () => {
     // Delete only resources created by this run. Wait for Agent cleanup before
     // deleting its credential sources; the prepared source and Namespace survive.
     for (const agent of agents) {
       await api("DELETE", `${base}/agents/${agent.id}`, undefined, true);
       await wait("Agent deletion", async () => {
-        const remaining = await api("GET", `${base}/agents`);
+        const remaining = await apiData(resourceIds, "GET", `${base}/agents`);
         return !remaining.some((entry) => entry.id === agent.id);
       });
     }
-    const remainingBindings = await api("GET", `${base}/iam/access-bindings`);
+    const remainingBindings = await apiData(resourceIds, "GET", `${base}/iam/access-bindings`);
     for (const binding of bindings) {
       if (remainingBindings.some((entry) => entry.id === binding.id)) {
         await api("DELETE", `${base}/iam/access-bindings/${binding.id}`);
       }
     }
-    if (role) {
-      await api("DELETE", `${base}/iam/roles/${role.id}`, undefined, true);
+    if (cleanup.role) {
+      await api("DELETE", `${base}/iam/roles/${cleanup.role.id}`, undefined, true);
     }
     for (const source of createdSources) {
       await api("DELETE", `${base}/credential-sources/${source.id}`, undefined, true);
     }
   });
-  const seed = await api("GET", `${base}/credential-sources/${input.modelSourceId}`);
+  const seed = await apiData(
+    sourceData,
+    "GET",
+    `${base}/credential-sources/${input.modelSourceId}`,
+  );
   assert.ok(["openai", "codex-pat"].includes(seed.type));
   if (gitReplacement) {
     // The Git-only Proxy refuses new model source registration. Reuse the
@@ -178,7 +316,7 @@ async function prepareInstallation(
     // Clone references to an authorized existing Secret, never its value. Distinct
     // source identities produce different Providers with the same credential key.
     for (const suffix of ["a", "b"]) {
-      const source = await api("POST", `${base}/credential-sources`, {
+      const source = await apiData(resourceId, "POST", `${base}/credential-sources`, {
         name: `replacement-${suffix}-${randomUUID()}`,
         type: seed.type,
         config: seed.config,
@@ -188,21 +326,30 @@ async function prepareInstallation(
       sources.push(source);
     }
   }
-  role = await api("POST", `${base}/iam/roles`, {
+  const role = await apiData(resourceId, "POST", `${base}/iam/roles`, {
     name: `Replacement sources ${randomUUID()}`,
     permissions: [{ action: "operate", resourceKind: "credential_source" }],
   });
-  const deploy = async (agent) => {
-    const revision = await api("POST", `${base}/agents/${agent.id}/deploy`);
+  cleanup.role = role;
+  const deploy = async (agent: ResourceId) => {
+    const revision = await apiData(resourceId, "POST", `${base}/agents/${agent.id}/deploy`);
     await wait("revision activation", async () => {
-      const status = await api("GET", `${base}/agents/${agent.id}/deployments/${revision.id}`);
+      const status = await apiData(
+        Type.Object({ status: string }),
+        "GET",
+        `${base}/agents/${agent.id}/deployments/${revision.id}`,
+      );
       assert.ok(!["failed", "cancelled"].includes(status.status), `Deployment ${status.status}`);
       return status.status === "succeeded";
     });
     return revision;
   };
-  const turn = async (agent, revision) => {
-    const pods = await fixture.resources("pods", input.gatewayNamespace);
+  const turn = async (agent: ResourceId, revision: ResourceId) => {
+    const pods = checked(
+      Type.Array(Type.Object({ metadata: podMetadata })),
+      await fixture.resources("pods", input.gatewayNamespace),
+      "Gateway Pods",
+    );
     const pod = pods.find(
       (entry) =>
         !entry.metadata.deletionTimestamp &&
@@ -241,31 +388,40 @@ async function prepareInstallation(
     });
     const nonce = `replacement-${randomUUID()}`;
     const result = await fixture.requestCodexTurnFromGatewayPod({
+      container: undefined,
       namespace: input.gatewayNamespace,
       gatewayPod: pod.metadata.name,
       providerModel: input.model,
       prompt: `Reply with exactly ${nonce}.`,
     });
-    assert.ok(result.assistant.includes(nonce), "The real model turn must return its nonce");
+    const { assistant } = checked(Type.Object({ assistant: string }), result, "Codex turn receipt");
+    assert.ok(assistant.includes(nonce), "The real model turn must return its nonce");
   };
-  const createAgent = async (repositoryBindings) => {
-    const agent = await api("POST", `${base}/agents`, {
+  const createAgent = async (repositoryBindings?: RepositoryBinding[]) => {
+    const [source] = sources;
+    assert.ok(source);
+    const agent = await apiData(resourceId, "POST", `${base}/agents`, {
       name: `provider-replacement-${randomUUID()}`,
       configurationId: input.configurationId,
       executionMode: "dedicated",
-      harnessAuth: { method: "credential_source", sourceId: sources[0].id },
-      credentialSources: [{ sourceId: sources[0].id }],
+      harnessAuth: { method: "credential_source", sourceId: source.id },
+      credentialSources: [{ sourceId: source.id }],
       ...(repositoryBindings
         ? { repositoryAccess: { defaultProfile: "git-write", repositories: repositoryBindings } }
         : {}),
     });
     agents.push(agent);
+    const { servicePrincipalId } = checked(
+      Type.Object({ servicePrincipalId: string }),
+      agent,
+      "Agent service principal",
+    );
     await api("POST", `${base}/agents/${agent.id}/runtime-credentials`, {});
     for (const source of sources) {
       bindings.push(
-        await api("POST", `${base}/iam/access-bindings`, {
+        await apiData(resourceId, "POST", `${base}/iam/access-bindings`, {
           subjectKind: "identity",
-          subjectId: agent.servicePrincipalId,
+          subjectId: servicePrincipalId,
           roleId: role.id,
           resourceKind: "credential_source",
           resourceId: source.id,
@@ -276,6 +432,7 @@ async function prepareInstallation(
   };
   return {
     api,
+    apiData,
     base,
     fixture,
     gateway,
@@ -289,21 +446,42 @@ async function prepareInstallation(
   };
 }
 
-export async function verifyOpenShellTemplateResources(context, inputFile, workspaceMode) {
+export async function verifyOpenShellTemplateResources(
+  context: CleanupContext,
+  inputFile: string | undefined,
+  workspaceMode: "operator" | "managed",
+) {
   const input = await readInput(inputFile);
   assert.equal(input.disposable, true, "Resource proof requires a disposable installation");
   assert.equal(input.existingCluster, undefined);
   assert.ok(["operator", "managed"].includes(workspaceMode));
-  assert.ok(input.expectedResources, "Supply independently expected Agent container resources");
-  if (workspaceMode === "operator") {
-    assert.ok(input.expectedMounts?.length, "Select the approved operator mounts");
-    for (const mount of input.expectedMounts) {
+  const { kubeconfigPath, kubernetesContext, harnessNamespace, expectedResources, expectedMounts } =
+    checked(
+      Type.Object({
+        kubeconfigPath: string,
+        kubernetesContext: string,
+        harnessNamespace: string,
+        expectedResources: containerResources,
+        expectedMounts: Type.Optional(Type.Unknown()),
+      }),
+      input,
+      "template resource input",
+    );
+  const operatorMounts =
+    workspaceMode === "operator"
+      ? checked(
+          Type.Array(Type.Object({ mountPath: string, subPath: string }), { minItems: 1 }),
+          expectedMounts,
+          "operator mounts",
+        )
+      : undefined;
+  if (operatorMounts) {
+    for (const mount of operatorMounts) {
       assert.ok(mount.mountPath?.startsWith("/sandbox/"));
       assert.ok(mount.subPath, "Select the approved PVC subpath, not just its mount path");
     }
   }
 
-  const { kubeconfigPath, kubernetesContext, harnessNamespace } = input;
   assert.ok(
     kubeconfigPath && kubernetesContext,
     "Select this installation's kubeconfig and context",
@@ -313,7 +491,24 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
     await prepareInstallation(context, input, { selection: { kubeconfigPath, kubernetesContext } });
   const agent = await createAgent();
   const revision = await deploy(agent);
-  const pods = await fixture.resources("pods", harnessNamespace);
+  const pods = checked(
+    Type.Array(
+      Type.Object({
+        metadata: podMetadata,
+        spec: Type.Object({
+          containers: Type.Array(
+            Type.Object({
+              name: string,
+              resources: Type.Optional(Type.Unknown()),
+              volumeMounts: Type.Optional(Type.Unknown()),
+            }),
+          ),
+        }),
+      }),
+    ),
+    await fixture.resources("pods", harnessNamespace),
+    "Harness Pods",
+  );
   const candidates = pods.filter(
     (entry) =>
       !entry.metadata.deletionTimestamp &&
@@ -322,20 +517,30 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
   );
   assert.equal(candidates.length, 1, "OpenShell must create one real Agent Pod");
   const [pod] = candidates;
+  assert.ok(pod);
   const owner = pod.metadata.ownerReferences?.find(
     (ref) => ref.controller && ref.kind === "Sandbox",
   );
   assert.ok(owner?.uid);
-  const { metadata } = JSON.parse(
-    await fixture.kubectl(
-      "get",
-      "sandboxes.agents.x-k8s.io",
-      owner.name,
-      "--namespace",
-      harnessNamespace,
-      "-o",
-      "json",
+  const { metadata } = checked(
+    Type.Object({
+      metadata: Type.Object({
+        uid: string,
+        annotations: Type.Optional(Type.Record(string, string)),
+      }),
+    }),
+    parseJson(
+      await fixture.kubectl(
+        "get",
+        "sandboxes.agents.x-k8s.io",
+        owner.name,
+        "--namespace",
+        harnessNamespace,
+        "-o",
+        "json",
+      ),
     ),
+    "Sandbox resource identity",
   );
   assert.equal(metadata.uid, owner.uid);
   const name = metadata.annotations?.["openshell.ai/sandbox-name"];
@@ -344,13 +549,28 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
   assert.ok(current?.id);
   assert.equal(current.id, pod.metadata.annotations?.["openshell.ai/sandbox-id"]);
   assert.equal(current.annotations["openclaw.dev/revision-id"], revision.id);
-  assert.ok(current.spec.template.resources, "OpenShell must retain template sizing");
+  const spec = checked(
+    Type.Object({
+      template: Type.Object({
+        image: string,
+        resources: Type.Optional(Type.Unknown()),
+        driver_config: Type.Optional(Type.Unknown()),
+      }),
+      environment: Type.Record(string, string),
+      policy: Type.Optional(Type.Unknown()),
+    }),
+    current.spec,
+    "Sandbox template spec",
+  );
+  assert.ok(spec.template.resources, "OpenShell must retain template sizing");
   const container = pod.spec.containers.find((entry) => entry.name === "agent");
-  assert.deepEqual(container.resources, input.expectedResources);
-  assert.equal(container.resources.requests["ephemeral-storage"], "256Mi");
-  assert.equal(container.resources.limits["ephemeral-storage"], "1Gi");
+  assert.ok(container);
+  const resources = checked(containerResources, container.resources, "Agent container resources");
+  assert.deepEqual(resources, expectedResources);
+  assert.equal(resources.requests["ephemeral-storage"], "256Mi");
+  assert.equal(resources.limits["ephemeral-storage"], "1Gi");
   if (workspaceMode === "managed") {
-    assert.equal(current.spec.template.driver_config, undefined);
+    assert.equal(spec.template.driver_config, undefined);
     // A negative control distinguishes disabled caller config from merely omitting
     // it in a permissive installation. Cleanup removes an unexpectedly accepted probe.
     const probeName = `rp-${randomUUID().slice(0, 12)}`;
@@ -367,9 +587,9 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
             serviceExposures: [],
             spec: {
               command: ["/bin/true"],
-              policy: current.spec.policy,
+              policy: spec.policy,
               template: {
-                image: current.spec.template.image,
+                image: spec.template.image,
                 driver_config: {
                   fields: {
                     kubernetes: {
@@ -384,7 +604,10 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
           },
           signal(),
         ),
-        (error) => error.requestDiagnostic?.validationCategory === "CALLER_DRIVER_CONFIG_DISABLED",
+        (error: unknown) =>
+          isRecord(error) &&
+          isRecord(error.requestDiagnostic) &&
+          error.requestDiagnostic.validationCategory === "CALLER_DRIVER_CONFIG_DISABLED",
       );
     } finally {
       const probe = await gateway.getSandbox({ workspace, name: probeName }, signal());
@@ -394,10 +617,12 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
       }
     }
   } else {
-    assert.ok(current.spec.template.driver_config);
-    for (const expected of input.expectedMounts) {
+    assert.ok(spec.template.driver_config);
+    assert.ok(operatorMounts);
+    const mounts = checked(Type.Array(object), container.volumeMounts, "Agent container mounts");
+    for (const expected of operatorMounts) {
       assert.ok(
-        container.volumeMounts.some((mount) =>
+        mounts.some((mount) =>
           Object.entries(expected).every(([key, value]) => mount[key] === value),
         ),
         "Operator mount must survive resource serialization",
@@ -405,8 +630,8 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
     }
   }
   const nonce = randomUUID();
-  const workspacePath = current.spec.environment.OPENCLAW_WORKSPACE_DIR;
-  assert.ok(workspacePath?.startsWith("/sandbox/"));
+  const workspacePath = spec.environment.OPENCLAW_WORKSPACE_DIR;
+  assert.ok(workspacePath && workspacePath.startsWith("/sandbox/"));
   assert.equal(
     await gateway.execSandbox(
       {
@@ -420,6 +645,7 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
           `${workspacePath}/resources-${nonce}`,
           nonce,
         ],
+        environment: {},
         stdin: "",
         timeoutSeconds: 25,
       },
@@ -434,36 +660,53 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
     agentId: agent.id,
     revisionId: revision.id,
     podUid: pod.metadata.uid,
-    resources: container.resources,
+    resources,
   };
 }
 
-export async function verifyOpenShellProviderReplacement(context, { gitReplacement = false } = {}) {
+export async function verifyOpenShellProviderReplacement(
+  context: CleanupContext,
+  { gitReplacement = false }: { gitReplacement?: boolean } = {},
+) {
   const input = await readInput(process.env.OCC_TEST_OPENSHELL_REPLACEMENT_INPUT_FILE);
   const selection = {
     kubeconfigPath: process.env.OCC_TEST_KUBERNETES_KUBECONFIG,
     kubernetesContext: process.env.OCC_TEST_KUBERNETES_CONTEXT,
   };
-  const { api, base, gateway, workspace, signal, wait, sources, deploy, turn, createAgent } =
-    await prepareInstallation(context, input, {
-      selection,
-      cloneSources: !gitReplacement,
-      gitReplacement,
-    });
-  const peerRepositories = gitReplacement
+  const git = gitReplacement ? readGitInput(input.git) : undefined;
+  const {
+    api,
+    apiData,
+    base,
+    gateway,
+    workspace,
+    signal,
+    wait,
+    sources,
+    deploy,
+    turn,
+    createAgent,
+  } = await prepareInstallation(context, input, {
+    selection,
+    cloneSources: !gitReplacement,
+    gitReplacement,
+  });
+  const peerRepositories: RepositoryBinding[] | undefined = git
     ? [
         {
-          repositoryRef: input.git.repositoryRef,
-          profile: input.git.profile ?? "github-repository",
+          repositoryRef: git.repositoryRef,
+          profile: git.profile ?? "github-repository",
         },
       ]
     : undefined;
-  const agents = [await createAgent(), await createAgent(peerRepositories)];
-  const sandbox = (agent) => {
+  const agents = [await createAgent(), await createAgent(peerRepositories)] as const;
+  const sandbox = async (agent: ResourceId) => {
     const name = `oc-${createHash("sha256").update(agent.id).digest("hex").slice(0, 16)}`;
-    return gateway.getSandbox({ workspace, name }, signal());
+    const current = await gateway.getSandbox({ workspace, name }, signal());
+    assert.ok(current, "The Agent must have a managed Sandbox");
+    return current;
   };
-  if (gitReplacement) {
+  if (git) {
     // Read-only Git against explicitly selected repositories. Exercise the regular
     // API/worker revision lifecycle; no token is read or installed by the test.
     let first = await deploy(agents[0]);
@@ -472,7 +715,7 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
     assert.ok(before?.id);
     const path = `/sandbox/oce/workspace/git-replacement-${randomUUID()}`;
     const nonce = randomUUID();
-    const execute = async (agent, command) =>
+    const execute = async (agent: ResourceId, command: string[]) =>
       gateway.execSandbox(
         {
           workspace,
@@ -491,19 +734,26 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
         'test "$(cat "$1/retained")" = "$3"; git -C "$1" init -q; git -C "$1" remote add origin "$2"; git -C "$1" fetch -q --depth=1 origin HEAD',
         "git-replacement",
         path,
-        input.git.url,
+        git.url,
         nonce,
       ]);
-    const denied = (url) => execute(agents[0], ["/usr/bin/git", "ls-remote", url]);
-    const assertGitSettings = async (current, enabled) => {
+    const denied = (url: string) => execute(agents[0], ["/usr/bin/git", "ls-remote", url]);
+    const gitMiddleware = (policy: Readonly<Record<string, unknown>>) => {
+      const middlewares = policy.network_middlewares;
+      return middlewares == null
+        ? undefined
+        : checked(object, middlewares, "Sandbox network middlewares")["oce-prepared-git"];
+    };
+    const assertGitSettings = async (current: OpenShellSandboxResponse, enabled: boolean) => {
       assert.equal(Boolean(current.annotations["openclaw.dev/git-scope"]), enabled);
-      assert.equal(current.spec.environment.GIT_CONFIG_COUNT !== undefined, enabled);
+      const environment = checked(object, current.spec?.environment, "Sandbox environment");
+      assert.equal(environment.GIT_CONFIG_COUNT !== undefined, enabled);
       const status = await gateway.getPolicyStatus({ workspace, sandbox: current.name }, signal());
       assert.equal(status.state, "POLICY_STATUS_LOADED");
       assert.equal(status.activeVersion, status.version);
-      assert.equal(Boolean(status.policy.network_middlewares?.["oce-prepared-git"]), enabled);
+      assert.equal(Boolean(gitMiddleware(status.policy)), enabled);
       const providers = await Promise.all(
-        current.spec.providers.map((name) => gateway.getProvider(workspace, name, signal())),
+        sandboxProviders(current).map((name) => gateway.getProvider(workspace, name, signal())),
       );
       assert.equal(
         providers.filter((provider) => provider?.labels["openclaw.dev/git-revision-id"]).length,
@@ -511,13 +761,15 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
       );
       const runtime = providers.find((provider) => provider?.name.startsWith("oce-runtime-"));
       assert.ok(runtime);
-      assert.equal(Boolean(JSON.parse(runtime.config.runtime_json).egressEnrollment), enabled);
+      const runtimeJson = checked(string, runtime.config.runtime_json, "Provider runtime config");
+      const runtimeConfig = checked(object, parseJson(runtimeJson), "Provider runtime record");
+      assert.equal(Boolean(runtimeConfig.egressEnrollment), enabled);
       return status;
     };
     // Start without Git so the Sandbox creation policy cannot supply an old Git
     // binding. Enabling must prepare new authority while retaining the same files.
     await assertGitSettings(before, false);
-    assert.notEqual(await denied(input.git.url), 0, "Git must be denied before enablement");
+    assert.notEqual(await denied(git.url), 0, "Git must be denied before enablement");
     assert.equal(
       await execute(agents[0], [
         "/bin/sh",
@@ -535,7 +787,7 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
       configurationId: input.configurationId,
       repositoryAccess: {
         defaultProfile: "git-write",
-        repositories: [{ repositoryRef: input.git.repositoryRef, profile: "github-repository" }],
+        repositories: [{ repositoryRef: git.repositoryRef, profile: "github-repository" }],
       },
     });
     first = await deploy(agents[0]);
@@ -543,17 +795,13 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
     assert.equal(enabled.id, before.id, "Enabling Git retains the original Sandbox");
     await assertGitSettings(enabled, true);
     assert.equal(await fetch(), 0, "Enabled revision must fetch the admitted repository");
-    assert.notEqual(
-      await denied(input.git.additionalUrl),
-      0,
-      "Unselected repository must be denied",
-    );
+    assert.notEqual(await denied(git.additionalUrl), 0, "Unselected repository must be denied");
     await turn(agents[0], first);
     await turn(agents[1], peer);
     // Terminate only the run-owned Harness supervisor through OpenShell exec. This is
     // automatic runtime recovery, not StopSandbox/StartSandbox or an OCE revision change.
     const beforeRecovery = await sandbox(agents[0]);
-    assert.equal(beforeRecovery.spec.restart_policy, "SANDBOX_RESTART_POLICY_ALWAYS");
+    assert.equal(beforeRecovery.spec?.restart_policy, "SANDBOX_RESTART_POLICY_ALWAYS");
     const terminate = String.raw`
       const fs = require("node:fs");
       // OpenShell exec cannot read the Harness's protected /proc/<pid>/exe links.
@@ -595,16 +843,21 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
         return undefined;
       }
       try {
-        return (await execute(agents[0], ["/usr/bin/git", "ls-remote", input.git.url])) === 0
+        return (await execute(agents[0], ["/usr/bin/git", "ls-remote", git.url])) === 0
           ? current
           : undefined;
       } catch {
         return undefined;
       }
     });
-    assert.equal((await api("GET", `${base}/agents/${agents[0].id}`)).activeRevisionId, first.id);
+    const active = await apiData(
+      Type.Object({ activeRevisionId: string }),
+      "GET",
+      `${base}/agents/${agents[0].id}`,
+    );
+    assert.equal(active.activeRevisionId, first.id);
     assert.notEqual(
-      await denied(input.git.additionalUrl),
+      await denied(git.additionalUrl),
       0,
       "Recovery must retain repository restrictions",
     );
@@ -614,11 +867,11 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
     // Change scope, remove all Git access, then enable it again. Every revision
     // keeps local files while replacing remote authority independently of the peer.
     for (const repositories of [
-      [input.git.repositoryRef],
-      [input.git.repositoryRef, input.git.additionalRepositoryRef],
-      [input.git.additionalRepositoryRef],
+      [git.repositoryRef],
+      [git.repositoryRef, git.additionalRepositoryRef],
+      [git.additionalRepositoryRef],
       [],
-      [input.git.repositoryRef],
+      [git.repositoryRef],
     ]) {
       const current = await sandbox(agents[0]);
       const oldPolicy = await gateway.getPolicyStatus(
@@ -626,7 +879,7 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
         signal(),
       );
       const oldProviders = [];
-      for (const name of current.spec.providers) {
+      for (const name of sandboxProviders(current)) {
         const provider = await gateway.getProvider(workspace, name, signal());
         if (provider?.labels["openclaw.dev/git-revision-id"] === previous.id) {
           oldProviders.push(provider);
@@ -647,12 +900,9 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
       const after = await sandbox(agents[0]);
       assert.equal(after.id, before.id, "Git replacement retains the Sandbox and workspace");
       const policy = await assertGitSettings(after, repositories.length > 0);
-      assert.notDeepEqual(
-        policy.policy.network_middlewares?.["oce-prepared-git"],
-        oldPolicy.policy.network_middlewares?.["oce-prepared-git"],
-      );
+      assert.notDeepEqual(gitMiddleware(policy.policy), gitMiddleware(oldPolicy.policy));
       for (const provider of oldProviders) {
-        assert.equal(after.spec.providers.includes(provider.name), false);
+        assert.equal(sandboxProviders(after).includes(provider.name), false);
         assert.equal(await gateway.getProvider(workspace, provider.name, signal()), undefined);
         assert.equal(
           await gateway.getProviderProfile(workspace, provider.type, signal()),
@@ -672,9 +922,9 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
         0,
       );
       for (const [repositoryRef, url] of [
-        [input.git.repositoryRef, input.git.url],
-        [input.git.additionalRepositoryRef, input.git.additionalUrl],
-      ]) {
+        [git.repositoryRef, git.url],
+        [git.additionalRepositoryRef, git.additionalUrl],
+      ] as const) {
         if (repositories.includes(repositoryRef)) {
           assert.equal(
             await execute(agents[0], [
@@ -695,12 +945,12 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
         }
       }
       assert.equal(
-        await execute(agents[1], ["/usr/bin/git", "ls-remote", input.git.url]),
+        await execute(agents[1], ["/usr/bin/git", "ls-remote", git.url]),
         0,
         "Peer Git access must survive replacement",
       );
       assert.notEqual(
-        await execute(agents[1], ["/usr/bin/git", "ls-remote", input.git.additionalUrl]),
+        await execute(agents[1], ["/usr/bin/git", "ls-remote", git.additionalUrl]),
         0,
         "Adding a repository must not broaden the peer's access",
       );
@@ -721,7 +971,11 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
     host: "example.org",
     ports: [{ from: 443, to: 443 }],
   };
-  const policySetup = await api("GET", policyPath);
+  const policySetup = await apiData(
+    Type.Object({ ceiling: SandboxNetworkGrantsSchema }),
+    "GET",
+    policyPath,
+  );
   assert.ok(
     sandboxNetworkGrantsWithinCeiling([networkGrant], policySetup.ceiling),
     "The Installation sandboxNetworkPolicyCeiling must delegate /usr/bin/curl to example.org:443",
@@ -732,23 +986,25 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
   assert.ok(before?.id, "The installation must use a stable managed Sandbox per Agent");
   await turn(agents[0], first);
   await turn(agents[1], peer);
-  const providerA = openShellProviderName(sources[0].id);
-  const providerB = openShellProviderName(sources[1].id);
+  const [sourceA, sourceB] = sources;
+  assert.ok(sourceA && sourceB, "Model replacement requires two credential sources");
+  const providerA = openShellProviderName(sourceA.id);
+  const providerB = openShellProviderName(sourceB.id);
   await api("PATCH", `${base}/agents/${agents[0].id}`, {
     configurationId: input.configurationId,
-    harnessAuth: { method: "credential_source", sourceId: sources[1].id },
-    credentialSources: [{ sourceId: sources[1].id }],
+    harnessAuth: { method: "credential_source", sourceId: sourceB.id },
+    credentialSources: [{ sourceId: sourceB.id }],
   });
   const successor = await deploy(agents[0]);
   const after = await sandbox(agents[0]);
   assert.equal(after.id, before.id, "Source replacement must retain the Sandbox");
-  assert.equal(after.spec.providers.includes(providerA), false);
-  assert.equal(after.spec.providers.includes(providerB), true);
+  assert.equal(sandboxProviders(after).includes(providerA), false);
+  assert.equal(sandboxProviders(after).includes(providerB), true);
   await turn(agents[0], successor);
   // The old source belongs to the Namespace, not the replacing Agent. Its
   // Provider and the peer's attachment must remain usable after detachment.
   assert.ok(await gateway.getProvider(workspace, providerA, signal()));
-  assert.ok((await sandbox(agents[1])).spec.providers.includes(providerA));
+  assert.ok(sandboxProviders(await sandbox(agents[1])).includes(providerA));
   await turn(agents[1], peer);
   const unchanged = await deploy(agents[0]);
   assert.equal((await sandbox(agents[0])).id, before.id);
@@ -756,7 +1012,7 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
   // Save through the Agent policy API, then deploy. Do not use live apply:
   // the worker must update the retained Sandbox's policy during replacement.
   await api("PATCH", `${policyPath}/editing`, { enabled: true });
-  const probe = async (agent) => {
+  const probe = async (agent: ResourceId) => {
     const current = await sandbox(agent);
     return gateway.execSandbox(
       {
@@ -779,25 +1035,30 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
       signal(),
     );
   };
-  const assertPolicy = async (present, provider = providerB) => {
+  const assertPolicy = async (present: boolean, provider = providerB) => {
     const current = await sandbox(agents[0]);
     assert.equal(current.id, before.id);
     assert.deepEqual(
-      [...current.spec.providers].sort(),
-      [...after.spec.providers.filter((name) => name !== providerB), provider].sort(),
+      [...sandboxProviders(current)].sort(),
+      [...sandboxProviders(after).filter((name) => name !== providerB), provider].sort(),
     );
     const status = await gateway.getPolicyStatus({ workspace, sandbox: current.name }, signal());
     assert.equal(status.state, "POLICY_STATUS_LOADED");
     assert.equal(status.activeVersion, status.version);
     assert.equal(
-      Object.hasOwn(status.policy.network_policies, "oce-agent-replacement-probe"),
+      Object.hasOwn(
+        checked(object, status.policy.network_policies, "Sandbox network policies"),
+        "oce-agent-replacement-probe",
+      ),
       present,
     );
   };
   assert.notEqual(await probe(agents[0]), 0, "The probe route must initially be denied");
-  const policy = (await api("GET", policyPath)).policy;
+  const readPolicy = async () =>
+    (await apiData(Type.Object({ policy: networkPolicy }), "GET", policyPath)).policy;
+  const policy = await readPolicy();
   assert.deepEqual(policy.additions, []);
-  const granted = await api("PUT", policyPath, {
+  const granted = await apiData(versioned, "PUT", policyPath, {
     expectedVersion: policy.version,
     additions: [networkGrant],
   });
@@ -814,15 +1075,15 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
   // Change both inputs before deployment so the regular worker must reconcile
   // policy and Provider membership together on the same retained Sandbox.
   for (const [source, present] of [
-    [sources[0], true],
-    [sources[1], false],
-  ]) {
+    [sourceA, true],
+    [sourceB, false],
+  ] as const) {
     await api("PATCH", `${base}/agents/${agents[0].id}`, {
       configurationId: input.configurationId,
       harnessAuth: { method: "credential_source", sourceId: source.id },
       credentialSources: [{ sourceId: source.id }],
     });
-    const current = (await api("GET", policyPath)).policy;
+    const current = await readPolicy();
     await api("PUT", policyPath, {
       expectedVersion: current.version,
       additions: present ? [networkGrant] : [],
@@ -833,7 +1094,7 @@ export async function verifyOpenShellProviderReplacement(context, { gitReplaceme
     await turn(agents[0], combined);
   }
   assert.notEqual(await probe(agents[1]), 0, "Combined replacement must not alter the peer policy");
-  assert.ok((await sandbox(agents[1])).spec.providers.includes(providerA));
+  assert.ok(sandboxProviders(await sandbox(agents[1])).includes(providerA));
   await turn(agents[1], peer);
   return {
     outcome:

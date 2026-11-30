@@ -403,7 +403,7 @@ test(
       git ? selection.gitReplacement : selection.providerReplacement,
     )) {
       const { verifyOpenShellProviderReplacement } =
-        await import("../helpers/openshell-provider-replacement.mjs");
+        await import("../helpers/openshell-provider-replacement.ts");
       await stage(
         context,
         "kubernetes/Codex/OpenShell",
@@ -417,7 +417,7 @@ test(
         await readFile(process.env.OCC_TEST_OPENSHELL_RESOURCES_INPUT_FILE, "utf8"),
       );
       const { verifyOpenShellTemplateResources } =
-        await import("../helpers/openshell-provider-replacement.mjs");
+        await import("../helpers/openshell-provider-replacement.ts");
       for (const workspaceMode of ["operator", "managed"]) {
         assert.ok(inputs[workspaceMode], `Select the prepared ${workspaceMode} installation`);
         await stage(
