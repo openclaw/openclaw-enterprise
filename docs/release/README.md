@@ -1,45 +1,12 @@
 # Release OpenClaw Enterprise
 
-Use **Release OCE** to publish from one reviewed commit in protected `main`. Choose:
-
-- [Publish images only](#publish-images-only): controller and runtime images, without Full Integration.
-- [Rehearse a full release](#rehearse-a-release), then [publish and verify](#publish-and-verify): images, Helm chart, and OCC CLI.
-- [Recover an image-only publication](#recover-an-image-only-publication) or [a full release](#recover-a-partial-release).
+Use **Release OCE** for a full release of the controller image, runtime image,
+Helm chart, and OCC CLI from one reviewed commit in protected `main`.
+[Rehearse the release](#rehearse-a-release), then [publish and verify it](#publish-and-verify).
+If publication stops, use [full-release recovery](#recover-a-partial-release).
 
 <a id="overview"></a>
 <a id="release-guides"></a>
-
-## Publish images only
-
-1. Check [release configuration](configuration.md) and [GHCR package setup](configuration.md#bootstrap-ghcr-packages).
-   Select a reviewed commit in `main` history. No version change or previous push CI run is required.
-2. Dispatch [Release OCE](../../.github/workflows/release-oce.yml) on `main` with the full
-   40-character `source_sha`, `publish: true`, and `images_only: true`. Leave
-   `recovery_run_id` empty. **A blank `image_tag` updates `latest` for both images.**
-   Use a [custom alias](containers.md#prepare-and-publish) to leave `latest` unchanged.
-   There is no image-only rehearsal.
-3. Check the SHA and alias in the summary, then approve through `integration-main-approval`.
-   Require the native Linux amd64 and arm64 checks for both images.
-4. Compare both `sha-<source_sha>` tags and selected aliases with the digests in
-   `container-publication-<run-id>-1`. The receipt expires after 30 days.
-   If publication stops, [recover it](#recover-an-image-only-publication).
-
-This mode skips Full Integration. It publishes no version tags, Helm chart, OCC CLI,
-or GitHub Release. Docker Hub promotion and Staging Release Qualification do not accept this run.
-
-### Recover an image-only publication
-
-If publication fails, times out, or is cancelled, inspect both source tags and aliases.
-Use digest references if the aliases differ.
-
-1. Keep the original run at attempt 1. Its prepared images and
-   `release-image-baseline-<run-id>-1` expire after seven days.
-2. Dispatch **Release OCE** on `main` with the original `source_sha` and `image_tag`,
-   `publish: true`, `images_only: true`, and `recovery_run_id` set to the original run ID.
-   Approve the new run.
-3. Check the new receipt and both aliases. Recovery reuses the original bytes and
-   accepts each alias only at its previous or intended digest. A conflict stops recovery;
-   preserve the evidence and contact a release maintainer.
 
 ## Rehearse a release
 
@@ -92,8 +59,42 @@ conflicts to a release maintainer.
 
 ## Advanced
 
-Use these procedures when you need to publish an individual component or copy
-released images to another registry:
+Use these procedures for image-only or standalone publication, or to copy released
+images to another registry.
+
+### Publish images only
+
+1. Check [release configuration](configuration.md) and [GHCR package setup](configuration.md#bootstrap-ghcr-packages).
+   Select a reviewed commit in `main` history. No version change or previous push CI run is required.
+2. Dispatch [Release OCE](../../.github/workflows/release-oce.yml) on `main` with the full
+   40-character `source_sha`, `publish: true`, and `images_only: true`. Leave
+   `recovery_run_id` empty. **A blank `image_tag` updates `latest` for both images.**
+   Use a [custom alias](containers.md#prepare-and-publish) to leave `latest` unchanged.
+   There is no image-only rehearsal.
+3. Check the SHA and alias in the summary, then approve through `integration-main-approval`.
+   Require the native Linux amd64 and arm64 checks for both images.
+4. Compare both `sha-<source_sha>` tags and selected aliases with the digests in
+   `container-publication-<run-id>-1`. The receipt expires after 30 days.
+   If publication stops, [recover it](#recover-an-image-only-publication).
+
+This mode skips Full Integration. It publishes no version tags, Helm chart, OCC CLI,
+or GitHub Release. Docker Hub promotion and Staging Release Qualification do not accept this run.
+
+#### Recover an image-only publication
+
+If publication fails, times out, or is cancelled, inspect both source tags and aliases.
+Use digest references if the aliases differ.
+
+1. Keep the original run at attempt 1. Its prepared images and
+   `release-image-baseline-<run-id>-1` expire after seven days.
+2. Dispatch **Release OCE** on `main` with the original `source_sha` and `image_tag`,
+   `publish: true`, `images_only: true`, and `recovery_run_id` set to the original run ID.
+   Approve the new run.
+3. Check the new receipt and both aliases. Recovery reuses the original bytes and
+   accepts each alias only at its previous or intended digest. A conflict stops recovery;
+   preserve the evidence and contact a release maintainer.
+
+### Standalone procedures
 
 - [Publish container images independently](containers.md#prepare-and-publish)
 - [Publish images with a Helm chart](chart-publication.md#publish)
