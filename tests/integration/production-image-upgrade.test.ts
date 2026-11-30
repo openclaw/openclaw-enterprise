@@ -882,8 +882,8 @@ case "$*" in
     if [[ "$1" == get ]]; then
       [[ $# == 4 && "$3" == --output && "$4" == json ]] || exit 91
       read_writer "$component"
-      printf '{"metadata":{"uid":"fixture-%s","generation":%s,"resourceVersion":"%s","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"%s"}},"spec":{"replicas":%s}}\\n' \\
-        "$component" "$generation" "$generation" "$component" "$replicas"
+      printf '{"metadata":{"name":"openclaw-enterprise-%s","uid":"fixture-%s","generation":%s,"resourceVersion":"%s","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"%s"}},"spec":{"replicas":%s}}\\n' \\
+        "$component" "$component" "$generation" "$generation" "$component" "$replicas"
       exit
     fi
     [[ "$1" == patch && "$3" == --type && "$4" == json && "$5" == --patch-file && -f "$6" && "$6" != -* ]] || exit 91

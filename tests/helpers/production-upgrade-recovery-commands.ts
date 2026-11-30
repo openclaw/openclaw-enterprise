@@ -1196,7 +1196,8 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
             return io.exit(0);
           }
           Object.assign(identity, document.metadata);
-          state[component] = replicas;
+          state[component] =
+            component === "api" && take("retain-live-api-replica") ? priorReplicas : replicas;
         } else {
           state[component] = 0;
         }

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-11-25
-last_updated_session: authoring-run/a52b8fcb-6ec3-4ae1-b6f2-ea12cf9120ae
+updated: 2026-11-30
+last_updated_session: authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d
 ---
 
 # Production image upgrade flow
@@ -230,8 +230,8 @@ Stop other writers and autoscalers. Keep nodes reachable.
 `observe_quiescence_writers` saves live Deployments separately from PATCH inputs.
 
 At zero Worker replicas, resume requires private `worker-stop-confirmed.json`
-matching attempt, UID and generation. Missing or invalid receipts block before
-Agent Stop and preserve PATCH inputs. Valid receipts skip Worker PATCH and inventory.
+matching attempt, UID and generation before Agent Stop. Preserve PATCH inputs.
+Skip Worker PATCH and inventory.
 
 For a [one-off channel transition](channel-egress.md#0-install-or-upgrade-channel-routing),
 check running Worker patch access. Preview each running writer's PATCH before
@@ -239,18 +239,17 @@ Agent Stop. With both writers stopped, verify recorded Stops instead.
 Reread Deployments and recheck the receipt. UID, generation or replica changes
 block. Use fresh resource versions.
 
-Before writer shutdown, check named patch access and refresh inventory if the
-Worker runs. Denials block. Inconclusive reviews warn. Only recorded channel
-Stops may change inventory. If both writers run, `preview_writer_stop` checks
-the Worker PATCH before API shutdown. Server dry runs must return zero replicas.
+If the Worker runs, check named patch access and refresh inventory.
+Denials block. Inconclusive reviews warn. Only recorded channel Stops may
+change inventory. Preview Worker shutdown before API shutdown. Previews require zero replicas.
 
-Live PATCHes test UID, resource version and replicas. Conflicts can leave the
-API stopped. The Worker response must confirm UID, next generation and zero
-replicas. After drain, recheck UIDs, zero replicas and receipt. Separate
-handoff also requires both generations before Helm.
+PATCHes test UID, resource version and replicas. Before stopping the Worker,
+`observe_stopped_writer` confirms zero replicas on the original API Deployment.
+Conflicts can leave the API stopped. Worker acknowledgement requires UID,
+next generation and zero replicas. After drain, recheck Deployments and receipt.
 
-Separate mode rechecks Secret identities, records writer UIDs and generations,
-and exits 3. Keep writers stopped. Managed apply requires irreversible SQL
+Separate mode verifies Secret identities, records writer UIDs and generations,
+and exits 3. Both generations must match before Helm. Keep writers stopped. Managed apply requires irreversible SQL
 approval. Recheck both writers and the Worker receipt before new intent or a
 SQL-capable Job. Unknown effects retain the lock and kubeconfig. Retry requires
 cleanup of failed verification. Resume requires completed verification and
@@ -367,6 +366,7 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-11-30 03:58: Confirm API shutdown. (authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d - 139c81c2b30a4f5aa157afec986947cc7e58ec85)
 - 2026-11-25 04:17: Refuse staged replacements. (authoring-run/a52b8fcb-6ec3-4ae1-b6f2-ea12cf9120ae - 105ffee9962176cf42fc7cfe013b8b94831435db)
 
 - 2026-11-24 19:54: Clarify writer previews. (authoring-run/46f01900-6b22-479c-9e19-3ea5a6e7eaaa - 071f8b1ec12648ce2d755e86323cb958a3c005f5)
