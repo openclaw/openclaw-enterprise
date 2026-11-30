@@ -23,7 +23,11 @@ interface RunnerSummary {
   files: {
     path: string;
     nodeExitCode: number | null;
-    tests: { name: string; status: string }[];
+    tests: {
+      name: string;
+      status: string;
+      error?: { location?: { file: string; line: number; column: number } };
+    }[];
     cleanup: { status: string };
   }[];
   issues: {
@@ -371,6 +375,7 @@ test("run fails missing expected tests, skipped expected tests, skips, todos, an
       'import test, { describe } from "node:test";',
       'test("ordinary pass", () => assert.equal(1, 1));',
       'test("expected but skipped", { skip: "not allowed for expected" }, () => {});',
+      'test("expected but skipped", () => {});',
       'test("unexpected skipped case", { skip: "missing prerequisite" }, () => {});',
       'test("todo case", { todo: "missing prerequisite" }, () => {});',
       // A skipped suite reports no test event for the cases it never registered.
@@ -404,6 +409,7 @@ test("run fails missing expected tests, skipped expected tests, skips, todos, an
     [
       ["ordinary pass", "passed"],
       ["expected but skipped", "skipped"],
+      ["expected but skipped", "passed"],
       ["unexpected skipped case", "skipped"],
       ["todo case", "todo"],
     ],
@@ -431,7 +437,7 @@ test("run fails missing expected tests, skipped expected tests, skips, todos, an
   }
 
   // Match Node's file argument even if the temporary directory is a symlink.
-  const pass = { path, expectedTests: ["ordinary pass"] };
+  const pass = { path, expectedTests: [path] };
   for (const [kind, declaration] of [
     [
       "suite",
@@ -441,43 +447,90 @@ test("run fails missing expected tests, skipped expected tests, skips, todos, an
     ],
     ["skip", 'test(name, { skip: "missing [case].*" }, () => {});'],
     ["todo", 'test(name, { todo: "pending [case].*" });'],
+    ["throwing-todo", 'test(name, { todo: true }, () => { throw new Error("pending"); });'],
+    ["relative-skip", `test.skip(${JSON.stringify(path)}, () => {});`],
   ] as const) {
     const fixture = await createRunnerFixture(t);
     await writeCleanupFixture(fixture);
     await writeRunnerManifest(fixture, { lanes: { [lane]: { files: [pass] } } });
     const source = `import test, { describe } from "node:test";
       const name = ${JSON.stringify(join(fixture, path))};
-      test("ordinary pass", () => {});
+      test(${JSON.stringify(path)}, () => {});
       ${declaration}\n`;
     await writeFile(join(fixture, path), source);
     const { result, summary: evidence } = await runCaseLane(fixture, lane, kind);
-    assert.ok(!result.stderr.includes(fixture), `${kind}: issue log exposed the fixture root`);
     assert.equal(result.status, 1, result.stderr);
+    let logText = result.stderr;
+    if (kind === "throwing-todo") {
+      // A thrown error has a separate diagnostics artifact. Only its locator is absolute.
+      const diagnostic = join(fixture, "state", `${lane}.jsonl.diagnostics.json`);
+      const locator = `are in ${diagnostic} (artifact diagnostics-`;
+      assert.ok(logText.includes(locator));
+      await access(diagnostic);
+      const location = evidence.files[0]?.tests[1]?.error?.location;
+      assert.equal(location?.file, path);
+      assert.ok(location.line > 0 && location.column > 0);
+      logText = logText.replace(locator, "");
+    }
+    assert.ok(!logText.includes(fixture), `${kind}: issue log exposed the fixture root`);
     assert.equal(evidence.scope, "full");
     assert.equal(evidence.status, "failed");
     const files = evidence.files.map((file) => [file.path, file.nodeExitCode, file.cleanup.status]);
     assert.deepEqual(files, [[path, 0, "passed"]]);
 
-    const disposition = kind === "todo" ? "todo" : "skipped";
+    assert.ok(evidence.files[0] && !Object.hasOwn(evidence.files[0], "fileFailure"));
+    const pending = kind === "todo" || kind === "throwing-todo";
+    const disposition = pending ? "todo" : "skipped";
+    const expectedIssues = [["unexpected-skip", path, path, disposition]];
+    if (kind === "relative-skip") {
+      expectedIssues.unshift(["expected-test-not-passed", path, path, "skipped"]);
+    }
     assert.deepEqual(
       evidence.issues.map(({ code, file, name, status }) => [code, file, name, status]),
-      [["unexpected-skip", path, path, disposition]],
+      expectedIssues,
     );
-    const rows = [["ordinary pass", "passed"]];
+    const rows = [[path, "passed"]];
     if (kind === "suite") {
       assertSuiteSource(evidence.issues[0]);
     } else {
-      assert.equal(evidence.issues[0]?.source, undefined);
+      const skip = evidence.issues.find(({ code }) => code === "unexpected-skip");
+      assert.equal(skip?.source, undefined);
       rows.push([path, disposition]);
     }
-    const cases = evidence.files[0]?.tests.map(({ name, status }) => [name, status]);
+    const tests = evidence.files[0]?.tests;
+    assert.ok(tests);
+    const cases = tests.map(({ name, status }) => [name, status]);
     assert.deepEqual(cases, rows);
-    const skipped = Number(kind === "skip");
-    const todo = Number(kind === "todo");
+    assert.ok(!JSON.stringify(tests).includes(fixture), `${kind}: tests exposed the fixture root`);
+    const skipped = Number(kind === "skip" || kind === "relative-skip");
+    const todo = Number(pending);
     assert.deepEqual(evidence.counts, { passed: 1, failed: 0, skipped, todo, total: rows.length });
     const issueLog = `run-tests: issue unexpected-skip ${path}: `;
     const log = result.stderr.split("\n").find((line) => line.startsWith(issueLog));
     assert.ok(log?.endsWith(`: ${path}`), `missing ${kind} issue for ${path}`);
+
+    if (kind !== "suite") {
+      // Force aggregate to revalidate the recorded cases, even with contradictory success.
+      for (const status of ["failed", "passed"]) {
+        await writeJson(join(fixture, "results", `${lane}.json`), {
+          ...evidence,
+          status: "passed",
+          exitCode: 0,
+          files: evidence.files.map((file) => ({ ...file, status })),
+        });
+        const aggregate = readAggregateReceipt(runRunnerSync(aggregateArgs(fixture, lane)), 1);
+        const expected = status === "failed" ? ["lane-file-failed"] : [];
+        if (kind === "relative-skip") {
+          expected.push("expected-test-not-passed");
+        } else if (status === "passed") {
+          expected.push("invalid-test-evidence");
+        }
+        assert.deepEqual(
+          aggregate.issues.map(({ code }) => code),
+          expected,
+        );
+      }
+    }
   }
 
   // Filesystem traversal follows the symlink before '..'; lexical normalization

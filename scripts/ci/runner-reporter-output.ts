@@ -37,6 +37,7 @@ type TestStatus = "passed" | "failed" | "skipped" | "todo";
 type TestCase = {
   name: unknown;
   status: TestStatus;
+  nameWasAbsolutePath?: true;
   assertionFailure?: true;
   file: string;
   line: unknown;
@@ -250,6 +251,10 @@ function upstreamReplacement(
   return { checkpoint, outcome };
 }
 
+function isTodo(flag: unknown): boolean {
+  return flag === true || typeof flag === "string";
+}
+
 function isTerminalEvent(event: unknown, absolutePath: string): event is TerminalEvent {
   const type = reporterField(event, "type");
   if (type !== "test:pass" && type !== "test:fail") {
@@ -259,8 +264,8 @@ function isTerminalEvent(event: unknown, absolutePath: string): event is Termina
   if (!isRecord(data)) {
     return false;
   }
-  // Node also uses the file path as a wrapper name, but a flagged pass is a real skip or TODO.
-  const skippedCase = type === "test:pass" && (data.skip !== undefined || data.todo !== undefined);
+  // Node also uses the file path as a wrapper name, but a TODO can emit either pass or fail.
+  const skippedCase = isTodo(data.todo) || (type === "test:pass" && data.skip !== undefined);
   return (
     data.testType === "suite" ||
     (Number.isInteger(data.line) && (data.name !== absolutePath || skippedCase))
@@ -269,7 +274,7 @@ function isTerminalEvent(event: unknown, absolutePath: string): event is Termina
 
 function testStatus(event: TerminalEvent): TestStatus {
   if (event.type === "test:fail") {
-    return "failed";
+    return isTodo(event.data.todo) ? "todo" : "failed";
   }
   if (event.data.skip !== undefined) {
     return "skipped";
@@ -370,7 +375,8 @@ export function readFileEvidence(
     const data = reporterField(event, "data");
     return (
       optionalReporterField(data, "file") === absolutePath &&
-      reporterField(data, "name") === absolutePath
+      reporterField(data, "name") === absolutePath &&
+      !isTodo(optionalReporterField(data, "todo"))
     );
   });
   if (rootFailure) {
@@ -471,16 +477,25 @@ export function readFileEvidence(
         code: "ERR_INVALID_ARG_TYPE",
       });
     }
+    const status = testStatus(event);
+    const namedAfterFile = name === absolutePath;
+    const detail = failureError(error);
+    if (namedAfterFile && isRecord(detail) && isRecord(detail.location)) {
+      detail.location = { ...detail.location, file: caseFile };
+    }
     return {
-      name: name === absolutePath ? relativePath : name,
-      status: testStatus(event),
+      name: namedAfterFile ? relativePath : name,
+      ...(namedAfterFile && (status === "skipped" || status === "todo")
+        ? { nameWasAbsolutePath: true }
+        : {}),
+      status,
       ...(coverageAssertions?.has(event) ? { assertionFailure: true } : {}),
       file: caseFile,
       line,
       column,
       skip,
       todo,
-      error: failureError(error),
+      error: detail,
       durationMs,
     };
   });
@@ -576,6 +591,16 @@ export function validateExpectedTests(
         }),
       );
       return;
+    }
+    // The relative path only labels this skip or TODO in the receipt. A sibling
+    // can have that literal name and must satisfy its own manifest entry.
+    if (
+      testCase.nameWasAbsolutePath === true &&
+      testCase.name === path &&
+      ((testCase.status === "skipped" && testCase.skip !== undefined) ||
+        (testCase.status === "todo" && testCase.todo !== undefined))
+    ) {
+      continue;
     }
     const previousStatus = statusByName.get(testCase.name);
     // A pass cannot erase a non-passing occurrence of the same required name.
