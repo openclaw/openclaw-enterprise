@@ -4284,7 +4284,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .plugin-workspace {
   display: grid;
-  grid-template-columns: minmax(15rem, 20rem) minmax(0, 1fr);
+  grid-template-columns: minmax(15rem, 21rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
   /* Let the dialog scroll when the keyboard or expanded guidance leaves little room. */
@@ -4369,6 +4369,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-color: var(--accent);
 }
 .plugin-list-item {
+  flex-wrap: wrap;
   border: 0;
   border-inline-start: var(--space-1) solid transparent;
   border-bottom: 1px solid var(--line);
