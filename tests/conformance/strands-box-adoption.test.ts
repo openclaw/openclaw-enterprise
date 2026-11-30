@@ -8,7 +8,10 @@ import {
   type KubernetesObject,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
-import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
+import {
+  providerEndpointFixture,
+  tlsPinnedWorkspaceSetupCode,
+} from "../fixtures/kubernetes-provider-endpoint.mjs";
 import { gatewayRouting, routedRevision, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 
 type Resource = KubernetesObject & {
@@ -344,10 +347,20 @@ test("Strands Box resumes a receiver from the previous Worker's immutable Config
   for (const name of ["OPENCLAW_NODE_SETUP_CODE", "APP_SERVER_TOKEN"]) {
     const entry = prepared.requirements.environment.find((item) => item.name === name);
     assert.ok(entry && "valueFrom" in entry);
-    const secretName = entry.valueFrom.secretKeyRef.name;
-    const secret = await fixture.core.readNamespacedSecret({ name: secretName });
+    const { name: secretName, key } = entry.valueFrom.secretKeyRef;
+    const secret = await fixture.core.readNamespacedSecret({
+      name: secretName,
+      namespace: prepared.namespace.name,
+    });
     assert.ok(secret.metadata);
-    f.resources.set(`Secret/${secretName}`, { ...secret, metadata: secret.metadata });
+    const data: Record<string, string> = { ...secret.data };
+    if (name === "OPENCLAW_NODE_SETUP_CODE") {
+      const { namespaceId, agentId } = prepared.revision;
+      const url = `wss://${routing.hostname}/namespaces/${namespaceId}/agents/${agentId}/node`;
+      const setup = tlsPinnedWorkspaceSetupCode(url, Date.now() + 600_000);
+      data[key] = Buffer.from(setup).toString("base64");
+    }
+    f.resources.set(`Secret/${secretName}`, { ...secret, metadata: secret.metadata, data });
   }
 
   // Interrupt preparation after the ConfigMap, before any Service or Deployment was created.
