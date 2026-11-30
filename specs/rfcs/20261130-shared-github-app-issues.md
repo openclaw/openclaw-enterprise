@@ -67,7 +67,7 @@ Reuse grants, `apiLimits`, the shared Source and Template. Add no toggle, issuer
 
 ## Delivery order
 
-1. **Read one known issue.** Save the per-repository limit, show the effective grant, and persist the numbered detail match. After the visibility decision below, verify a real Agent can read a known issue in A and B. Deny C before forwarding. With Issues set to `none`, deny that same read. Repeat after replacement. Keep list and POST absent.
+1. **Read one known issue.** Save the per-repository limit, show the effective grant, and persist the numbered detail match. Verify a real Agent can read a known issue in A and B. Deny C before forwarding. With Issues set to `none`, deny that same read. Repeat after replacement. Keep list and POST absent.
 2. **List issues.** Add the collection read only after both Drivers enforce the pagination rules. Check the list and numbered detail expose only the approved repository, including the agreed treatment of PR issue records.
 3. **Create an issue.** Add POST only where both reads work and the sender can validate the full body. Independently verify the new issue on B and zero forbidden writes on A and C.
 
@@ -84,7 +84,9 @@ A missing later operation does not block an earlier one. Show only the operation
 
 ## Decisions before rollout
 
-Review whether a deliberate deployment may give an existing eligible grant access to **all** issues in that repository, including future issues, and creation by default for Contributors. This includes the PR issue records visible through both read routes even when direct PR reads are denied. Approve that visibility explicitly before rollout.
+Issue reads can return a PR's issue record. This is part of the read grant. It never overrides a restriction on direct PR routes. A shared read setting is acceptable only if it preserves that restriction. Issue creation and PR writes stay independent.
+
+Decide when existing eligible grants acquire new issue reads, including access to future issues. In particular, is a deliberate deployment after reviewing the effective grants sufficient? Confirm the proposed Contributor creation default separately before enabling POST. Restart and renewal alone cannot expand access.
 
 A name can be reassigned while a token still covers the new owner of that name. Demonstrate that every request still targets the verified ID, even if the name changes between renewals. Otherwise leave the affected routes disabled.
 
