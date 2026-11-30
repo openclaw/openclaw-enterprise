@@ -152,10 +152,13 @@ namespace (`SANDBOX_HARNESS_UNSUPPORTED`).
 
 1. Establish the exact Kubernetes namespace name before configuring the stock
    launcher:
-   - Create an OCE-managed Namespace and read its generated Kubernetes
-     namespace name (`oce-<15-hex>`), or
-   - Pre-create a Kubernetes namespace labeled
-     `pod-security.kubernetes.io/enforce: restricted` and register it with
+   - For an OCE-managed Namespace, [look up the generated Kubernetes namespace
+     name](../../guides/deploy/production-agents.md#use-a-driver-managed-kubernetes-namespace)
+     (`oce-<15-hex>`).
+   - To use an existing Kubernetes namespace, [prepare it for Kubernetes
+     Compute](kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation)
+     with the external ownership annotation, all three Restricted labels, and
+     the tenant RoleBindings. Then register it with
      [`existingNamespace`](../namespaces.md#ownership-and-supported-operations).
 
    Do not enter the OCE Namespace display name (for example, `team-test`) or
