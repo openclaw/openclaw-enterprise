@@ -321,10 +321,8 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     draftState?: PlatformUnitOfWork,
   ): Promise<void> {
     const client = draftState
-      ? await draftState.connectionTemplates.lockCredentialClient(clientId)
-      : await dependencies.transactions.read((state) =>
-          state.connectionTemplates.findCredentialClient(clientId),
-        );
+      ? await draftState.credentialClients.lock(clientId)
+      : await dependencies.transactions.read((state) => state.credentialClients.find(clientId));
     if (
       client?.kind !== "github-app" ||
       (appId !== undefined && client.appId !== appId) ||
@@ -792,7 +790,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       const blocking = await state.credentialSources.findBlockingReference(namespaceId, source.id);
       if (blocking === "reference") {
         throw new ResourceStateConflictError(
-          "An Agent, active revision, pending deployment, or provisioning request still references the credential source.",
+          "A Configuration, Agent, active revision, pending deployment, or provisioning request still references the credential source.",
         );
       }
       if (blocking === "withdrawal_work") {
@@ -803,7 +801,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         (await savedPluginsReferenceSource(state, namespaceId, source.id))
       ) {
         throw new ResourceStateConflictError(
-          "An Agent, active revision, pending deployment, or provisioning request still references the credential source.",
+          "A Configuration, Agent, active revision, pending deployment, or provisioning request still references the credential source.",
         );
       }
       const deleting =
