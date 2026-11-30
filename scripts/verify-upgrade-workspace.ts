@@ -144,7 +144,9 @@ function pinKubeconfig(kubeconfig: string, context: string): number {
       "Check that the Linux host has procfs and a writable temp directory.",
     );
   } finally {
-    if (fd !== undefined) closeSync(fd);
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
   }
 }
 
