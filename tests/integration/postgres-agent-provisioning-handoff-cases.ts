@@ -214,7 +214,11 @@ async function expectOtherDestinationToWait(
     computeConfiguration: { runtime: { transportSecretPrefix: "other-" } },
     leaseDurationMs: 3_000,
     stopWorkerAfter(event) {
-      if (event.event !== "worker.completed" || event.agentId !== targetId) {
+      if (
+        event.event !== "worker.completed" ||
+        event.agentId !== targetId ||
+        event.operation !== "agent.delete"
+      ) {
         return false;
       }
       observed = event;
