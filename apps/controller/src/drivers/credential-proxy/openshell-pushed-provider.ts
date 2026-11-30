@@ -339,7 +339,7 @@ export async function prepareOccTokenServiceProviderCopy(input: {
     }
     refuse();
   }
-  if (!resolved.credential || !resolved.version) {
+  if (!resolved.credential || /[\0\r\n]/.test(resolved.credential) || !resolved.version) {
     refuse();
   }
   signal.throwIfAborted();
@@ -433,6 +433,7 @@ export async function updateOccTokenServiceProviderCopy(input: {
   signal.throwIfAborted();
   if (
     !resolved.credential ||
+    /[\0\r\n]/.test(resolved.credential) ||
     !resolved.version ||
     (input.version !== undefined && input.version !== resolved.version)
   ) {
