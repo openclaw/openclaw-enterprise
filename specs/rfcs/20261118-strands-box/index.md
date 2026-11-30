@@ -20,10 +20,11 @@ author: freeqaz-openai
 
 ## Summary
 
-A saved Codex Agent should be able to push a fix, open a draft, and keep
-chatting after an operator withdraws Git access. Grant model and Git access separately. Box
-would hold both credentials outside the contained workload. No Agent process or child may read,
-reconstruct or exfiltrate either credential.
+Grant model and Git access separately so a saved Codex Agent can push a fix and open a draft.
+For the first release, the operator can use Stop, verify retirement and deploy a new revision
+that keeps model access but removes or narrows Git access. Withdrawal in the same execution
+and conversation is a stretch goal. Box would hold both credentials outside the contained
+workload. No Agent process or child may read, reconstruct or exfiltrate either credential.
 
 ## Motivation
 
@@ -32,7 +33,7 @@ and [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373). Installe
 qualification on released Box 0.3.3 is pending. [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
 proposes managed model grants with Box-specific activation for
 [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382). This RFC requires Compute to verify
-delivery of both grants to one execution before releasing the child.
+delivery of the selected grants to one execution before releasing the child.
 
 <a id="interim-preview-for-a-dedicated-codex-api-key"></a>
 <a id="split-pod-supervisor-preview"></a>
@@ -58,7 +59,7 @@ of both grants.
 
 <a id="goal-journey"></a>
 
-- **Journey.** Withdraw Git and keep inference on installed ARM64 Helm.
+- **Journey.** Withdraw or narrow Git access and verify inference on installed ARM64 Helm.
 
 <a id="design"></a>
 <a id="from-deployment-to-git-withdrawal"></a>
@@ -83,9 +84,9 @@ config:
 flowchart TB
   Start["<b>Worker deploys</b><br/>Parent holds child"] -.->|stale copy| Held["<b>No release</b>"]
   Start -.->|verified release and activation| Work["<b>Agent</b><br/>Model reply, push, draft PR"]
-  Work -.-> Remove["<b>Operator</b><br/>Withdraw Git grant"]
-  Remove -.->|stale copy| Unknown["<b>Withdrawal unconfirmed</b>"]
-  Remove -.->|all copies enforce withdrawal| Result["<b>Same conversation</b><br/>Fresh push denied<br/>Next model reply succeeds"]
+  Work -.-> Remove["<b>Operator</b><br/>Stop Agent and verify retirement"]
+  Remove -.->|cleanup uncertain| Unknown["<b>Withdrawal pending</b>"]
+  Remove -.->|retirement confirmed| Result["<b>Deploy new revision</b><br/>Fresh push denied<br/>Model reply succeeds"]
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532
   classDef pending fill:#F3F4F6,stroke:#98A2AE,color:#44505F,stroke-dasharray:4 4
   class Held,Unknown gate
@@ -97,9 +98,10 @@ Compute signs for the authenticated, contained child after the launcher acknowle
 The parent checks identity, challenge and current versions at release. Activation also requires
 serving, readiness, transport and routing checks.
 
-Box sends directly over verified TLS only when both permissions hold. Confirm withdrawal only
-after every applicable copy enforces it. An already authorized send can start afterward.
-Read back uncertain GitHub effects without replay.
+Box sends directly over verified TLS only with route and credential permission. While Stop is pending,
+report the last possible use of the old grant, or say it is unknown. Confirm withdrawal only
+after [verified cleanup](strands-box-held-launch.md#ownership-and-release). Read back uncertain
+GitHub effects without replay.
 
 ## Interface changes
 
@@ -170,9 +172,16 @@ through Installation, Worker, paired Drivers and real Box. Use invented containm
 - **AC-5** ([Journey](#goal-journey)). On clean ARM64 Helm with reviewed images and authorized
   providers, reject unsupported pairs before provisioning. With both grants on one saved revision,
   get a real reply, push to the assigned repository, open a draft and verify both at GitHub. Push
-  after renewal from the same running revision and verify the ref at GitHub. Test withdrawal and expiry separately with fresh grants. After confirmed
-  withdrawal, verify GitHub still accepts the token. In both cases, require authorization to deny a fresh push of a different
-  commit, verify the ref is unchanged and get another reply in the same conversation.
+  after renewal from the same running revision and verify the ref at GitHub. Test withdrawal and
+  expiry separately with fresh grants.
+  - **Withdrawal.** Stop, verify retirement and deploy the same saved Agent with model access and
+    the push grant removed or narrowed. From the new revision, try to push a new child of the last
+    accepted commit to the same ref. Require an authorization denial, unchanged GitHub refs and a
+    fresh model reply from that revision. Independently verify GitHub still accepts the original
+    token for that repository. Reject any stale copy, rollback or redeployment that would restore
+    withdrawn access.
+  - **Expiry without renewal.** On the same running revision, deny a fresh push of a different
+    commit, verify the ref is unchanged and get another reply in the same conversation.
 
 ## Delivery and verification
 

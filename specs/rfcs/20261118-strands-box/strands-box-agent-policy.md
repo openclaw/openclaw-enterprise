@@ -95,8 +95,9 @@ redeployment. Hold if uncertain. Revoke and replace any key the old execution co
 
 Follow [release and withdrawal](strands-box-held-launch.md#ownership-and-release) and
 [containment](strands-box-held-launch.md#trust-boundary). Grants cannot release a child. Audit
-admission, use, denial, version changes and withdrawal by execution and scope. Omit secrets and
-executable attribution.
+admission, use, denial, version changes and withdrawal by execution and scope. For Stop and
+redeployment, record retirement of the old execution and the grants admitted for the new revision.
+Omit secrets and executable attribution.
 
 ## Acceptance criteria
 

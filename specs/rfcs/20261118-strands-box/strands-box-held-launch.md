@@ -86,7 +86,7 @@ flowchart TB
    target incarnation, process and fresh challenge. Compute checks diagnostics against that identity.
    Missing, forged, stale, foreign, ambiguous or unauthenticated status holds startup.
 2. **Release.** CredentialProxy verifies committed TokenService versions and policy on the target and
-   every applicable copy. Both grants must name the same execution and recipient. The launcher
+   every applicable copy. All selected grants must name the same execution and recipient. The launcher
    acknowledges the reviewed projections. Compute checks tools, network, proxy and workload before
    signing. At use, Sandbox verifies the full identity and current authoritative versions.
    A transport bearer cannot release. If version 2 commits but delivery fails before the proxy
@@ -94,14 +94,18 @@ flowchart TB
    stronger startup check leaves general deferred detection unchanged. Its wire format remains open.
 3. **Maintain.** Lost authorization, revocation, expiry, replacement, companion loss or unreadable
    current version blocks release and use at the next check. Acknowledge delivery, policy, rotation
-   or withdrawal only when every applicable copy reports and enforces the version. Missing, stale,
-   foreign or ambiguous readback leaves delivery unconfirmed. Rejected withdrawal remains incomplete.
-   Under [RFC-0023](../0023-egress-proxy-credential-lifecycle/protocol.md#withdraw-and-recover),
+   or live withdrawal only when every applicable copy reports and enforces the version. Missing,
+   stale, foreign or ambiguous readback leaves delivery unconfirmed. Rejected withdrawal remains
+   incomplete. Under [RFC-0023](../0023-egress-proxy-credential-lifecycle/protocol.md#withdraw-and-recover),
    an already authorized send can start after acknowledgment.
+   For Stop, block issuance and renewal for the withdrawn scope. Keep withdrawal pending and
+   report the last possible use, or mark it unknown. Confirm only after verifying that the old
+   execution has stopped, all its credential copies are gone and no restart can reuse its grant.
+   Only then deploy a new revision with the remaining grants.
 4. **Recover.** After Worker or reply loss, check incarnation and delivery before adoption or release.
    A replacement rejects the old challenge, projections, acknowledgment and release. Verify fresh
-   installation and delivery before signing. Read back uncertain GitHub refs. Never replay unknown
-   effects or bypass the proxy.
+   installation and delivery before signing. Reject rollback or redeployment with withdrawn grants
+   or stale copies. Read back uncertain GitHub refs. Never replay unknown effects or bypass the proxy.
 
 ## Receiver profile for the split Pod
 

@@ -12,9 +12,10 @@ rfc: ../rfcs/20261118-strands-box/index.md
 ## Outcome and scope
 
 One saved Codex Agent on clean ARM64 Helm gets a real model reply, pushes a fix to its assigned
-GitHub repository and opens a draft. After the operator withdraws Git, a fresh push fails and
-the same conversation continues. V1 admits HTTP API-key inference. Refuse personal access
-tokens, interactive login and WebSocket credential delivery.
+GitHub repository and opens a draft. The operator can use Stop, verify retirement and deploy a
+new revision with model access but no permission to push to the original ref. Keeping the
+same execution and conversation through withdrawal is a stretch goal. V1 admits HTTP API-key
+inference. Refuse personal access tokens, interactive login and WebSocket credential delivery.
 
 ## Credential and execution boundary
 
@@ -30,8 +31,8 @@ tokens, interactive login and WebSocket credential delivery.
   needs separate approval.
 - **Both grants, proposed.** Verify delivery to the same execution before release. Measure and
   document the longest withdrawal delay and how to end access before piloting Git. A short,
-  documented delay need not block the model upgrade. Keep withdrawal pending until every serving
-  copy enforces it.
+  documented delay need not block the model upgrade. During Stop, report the last possible use
+  or mark it unknown. Keep withdrawal pending until cleanup is verified.
 
 The [evidence summary](../rfcs/20261118-strands-box/index.md#delivery-and-verification)
 distinguishes the hosted draft from standalone stock Box renewal. An earlier controlled
@@ -75,10 +76,14 @@ each behavior change. Verify the [criteria](../rfcs/20261118-strands-box/index.m
      out of Agent arguments, configuration, inference, responses and logs.
 4. **Rotate and withdraw (AC-2, AC-4, AC-5).** Exercise [failed delivery, stale copies, rejected withdrawal and lost replies](../rfcs/20261118-strands-box/strands-box-held-launch.md#ownership-and-release).
    Start separate withdrawal and expiry trials with fresh grants and authorized pushes. Test a
-   send authorized before withdrawal that starts after acknowledgment. Read back uncertain effects
-   without replay. After confirmed withdrawal, independently verify GitHub still accepts the token.
-   After each cutoff, require an authorization denial for a fresh push of a different commit,
-   an unchanged ref and another reply in the same revision and conversation. Verify both providers independently.
+   send authorized before withdrawal that starts after acknowledgment. Track its last possible
+   use and read back uncertain effects without replay.
+   - **Withdrawal.** Stop and verify retirement. Reject attempts to restore access via stale copies,
+     rollback or redeployment. Remove or narrow Git, retain model access and deploy the same saved
+     Agent. Record both revision IDs. Run the [denied push and model reply checks](../rfcs/20261118-strands-box/index.md#ac-5)
+     from the new revision. Independently verify GitHub still accepts the original token.
+   - **Expiry without renewal.** Deny a fresh push of a different commit. Verify the unchanged ref
+     and another reply in the same revision and conversation. Check both providers independently.
 5. **Qualify the installation (AC-0–AC-5).** On clean ARM64, install the chart and Worker built from
    the reviewed commit. Verify the running image digests against those builds. Check installer egress, RBAC, DNS, bootstrap and held-start diagnostics.
    Run the [journey](#outcome-and-scope), denials, rotation, withdrawal, recovery and cleanup.
@@ -108,3 +113,4 @@ inference as planned.
 
 - 2026-11-18 — Record the v1 decision and delivery order against the source baseline above.
 - 2026-11-19 — Select the direct native Box parent experiment and retain conditional descriptor-handoff requirements.
+- 2026-11-30 — Propose verified Stop and redeployment for Git withdrawal in the first release.
