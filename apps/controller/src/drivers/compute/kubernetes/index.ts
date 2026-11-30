@@ -99,6 +99,12 @@ import {
 } from "node:crypto";
 import { BlockList, isIP } from "node:net";
 import { isAbsolute, posix } from "node:path";
+import {
+  newestRuntimePodEvents,
+  projectRuntimePodStatus,
+  RUNTIME_LOG_MAX_EVENTS,
+  validKubernetesTime,
+} from "./runtime-status.ts";
 import { gatewayRoutingHostname } from "./gateway-routing-hostname.ts";
 import { isKubernetesNamespaceName, isKubernetesResourceName } from "./resource-name.ts";
 import {
@@ -137,7 +143,6 @@ import type {
   AgentNetworkProxy,
   HarnessExecutionMode,
   SandboxHarnessObservation,
-  AgentRuntimeContainerStatus,
   AgentRuntimeDescribeOptions,
   AgentRuntimeDescription,
   AgentRuntimeEvent,
@@ -236,7 +241,6 @@ import {
   SandboxPodQuotaExceededError,
   SandboxWorkspaceSetupRefusedError,
   TransientDependencyError,
-  validRuntimeLogFrontierTime,
   waitsOnVariable,
 } from "@openclaw-enterprise/occ";
 import {
@@ -1366,38 +1370,8 @@ const REQUEST_RETRY_BUDGET_MS = 2_000;
 /** Each Kubernetes call on the runtime log path; the service bounds the whole request. */
 const RUNTIME_LOG_CALL_TIMEOUT_MS = 5_000;
 const RUNTIME_LOG_MAX_PODS = 8;
-const RUNTIME_LOG_MAX_EVENTS = 100;
 const RUNTIME_LOG_RETENTION =
   "Kubernetes keeps only the current and the previous instance of each container; older output and output from deleted Pods is gone.";
-// Kubelet Events name their container as `spec.containers{name}` (or init/ephemeral).
-const RUNTIME_EVENT_CONTAINER_FIELD_PATH =
-  /^spec\.(?:containers|initContainers|ephemeralContainers)\{([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)\}$/;
-
-function runtimeEventContainer(fieldPath: unknown): string | null {
-  return typeof fieldPath === "string"
-    ? (RUNTIME_EVENT_CONTAINER_FIELD_PATH.exec(fieldPath)?.[1] ?? null)
-    : null;
-}
-
-// The scheduler's PVC bind lost an optimistic-concurrency race (usually with the PV
-// controller) and retried: a fresh Agent's workspace claim often shows this once. Only
-// this exact message, and only once the Pod has a node, is dropped from runtime status;
-// every other FailedScheduling Event is kept.
-const SETTLED_VOLUME_BINDING_CONFLICT =
-  /^running PreBind plugin "VolumeBinding": Operation cannot be fulfilled on persistentvolumeclaims "[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?": the object has been modified; please apply your changes to the latest version and try again$/;
-
-function settledSchedulingConflict(
-  event: Record<string, unknown> | undefined,
-  scheduled: boolean,
-): boolean {
-  return (
-    scheduled &&
-    event?.type === "Warning" &&
-    event.reason === "FailedScheduling" &&
-    typeof event.message === "string" &&
-    SETTLED_VOLUME_BINDING_CONFLICT.test(event.message)
-  );
-}
 
 const WORKLOAD_TERMINATION_POLL_MS = 100;
 // A yielding stop asks the queue whether other Work waits at most once a second.
@@ -5676,12 +5650,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
       sources.push({
         id: role,
         kind: "container",
-        pods: described.flatMap((pod, index) =>
-          this.runtimeLogContainerNames(observed[index]!).map((container) => ({
+        pods: described.flatMap((pod) =>
+          pod.containers.map((container) => ({
             name: pod.name,
             uid: pod.uid,
-            container,
-            restartCount: pod.containers.find(({ name }) => name === container)?.restartCount ?? 0,
+            container: container.name,
+            restartCount: container.restartCount,
           })),
         ),
         available: described.length > 0,
@@ -5854,63 +5828,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
     role: RuntimeLogContainerSourceId,
     namespace: KubernetesNamespaceAddress,
   ): Omit<AgentRuntimePodStatus, "events"> {
-    const metadata = asRecord(pod.metadata) ?? {};
-    const status = asRecord(pod.status) ?? {};
-    const conditions = Array.isArray(status.conditions) ? status.conditions : [];
-    const ready = conditions.some((condition) => {
-      const value = asRecord(condition);
-      return value?.type === "Ready" && value.status === "True";
-    });
-    const statuses = [
-      ...(Array.isArray(status.initContainerStatuses) ? status.initContainerStatuses : []),
-      ...(Array.isArray(status.containerStatuses) ? status.containerStatuses : []),
-    ]
-      .map((entry) => asRecord(entry))
-      .filter((entry): entry is Record<string, unknown> => isNonEmptyString(entry?.name));
-    return {
-      role,
-      cluster:
-        namespace.plane === "execution" && this.options.executionCluster !== undefined
-          ? "execution"
-          : "control",
-      name: String(metadata.name),
-      uid: String(metadata.uid),
-      phase: isNonEmptyString(status.phase) ? status.phase : "Unknown",
-      ready,
-      createdAt: isNonEmptyString(metadata.creationTimestamp)
-        ? String(metadata.creationTimestamp)
-        : metadata.creationTimestamp instanceof Date
-          ? metadata.creationTimestamp.toISOString()
-          : null,
-      containers: this.runtimeLogContainerNames(pod).map((name) =>
-        this.runtimeContainerStatus(statuses.find((entry) => entry.name === name) ?? { name }),
-      ),
-    };
-  }
-
-  private runtimeContainerStatus(entry: Record<string, unknown>): AgentRuntimeContainerStatus {
-    const state = asRecord(entry.state) ?? {};
-    const [kind, detail] = (["waiting", "running", "terminated"] as const)
-      .map((name) => [name, asRecord(state[name])] as const)
-      .find(([, value]) => value !== undefined) ?? ["unknown" as const, undefined];
-    // A currently terminated instance is the latest exit; lastState is the prior one.
-    const last = kind === "terminated" ? detail : asRecord(asRecord(entry.lastState)?.terminated);
-    return {
-      name: String(entry.name),
-      state: kind,
-      reason: isNonEmptyString(detail?.reason) ? detail.reason : null,
-      ready: entry.ready === true,
-      restartCount: Number.isSafeInteger(entry.restartCount) ? (entry.restartCount as number) : 0,
-      startedAt: kubernetesTime(detail?.startedAt),
-      lastTermination:
-        last === undefined
-          ? null
-          : {
-              reason: isNonEmptyString(last.reason) ? last.reason : null,
-              exitCode: Number.isSafeInteger(last.exitCode) ? (last.exitCode as number) : null,
-              finishedAt: kubernetesTime(last.finishedAt),
-            },
-    };
+    const cluster =
+      namespace.plane === "execution" && this.options.executionCluster !== undefined
+        ? "execution"
+        : "control";
+    return projectRuntimePodStatus(pod, role, cluster, this.runtimeLogContainerNames(pod));
   }
 
   private async runtimePodEvents(
@@ -5919,7 +5841,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     scheduled: boolean,
   ): Promise<readonly AgentRuntimeEvent[]> {
     const clients = await this.clients(namespace.plane);
-    const events: AgentRuntimeEvent[] = [];
+    let events: readonly AgentRuntimeEvent[] = [];
     let continuation: string | undefined;
     // Kubernetes pages in storage order. Keep the newest results across all pages;
     // the surrounding runtimeLogStep applies one deadline to this entire operation.
@@ -5940,50 +5862,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
           "The Kubernetes client returned an invalid Event list.",
         );
       }
-      const page = list.items
-        .map((item) => asRecord(item))
-        .filter((event): event is Record<string, unknown> => {
-          // The field selector is advisory to this code: keep only this Pod's Events.
-          const involved = asRecord(event?.involvedObject);
-          return (
-            involved?.uid === podUid &&
-            involved.kind === "Pod" &&
-            (involved.namespace === undefined || involved.namespace === namespace.name) &&
-            (event?.type === "Normal" || event?.type === "Warning") &&
-            !settledSchedulingConflict(event, scheduled)
-          );
-        })
-        .map((event) => {
-          const series = asRecord(event.series);
-          return {
-            type: event.type as "Normal" | "Warning",
-            container: runtimeEventContainer(asRecord(event.involvedObject)?.fieldPath),
-            reason: isNonEmptyString(event.reason) ? event.reason : "Unknown",
-            message: typeof event.message === "string" ? event.message : "",
-            count: Math.max(
-              1,
-              Number.isSafeInteger(series?.count)
-                ? (series!.count as number)
-                : Number.isSafeInteger(event.count)
-                  ? (event.count as number)
-                  : 1,
-            ),
-            lastObservedAt:
-              kubernetesTime(series?.lastObservedTime) ??
-              kubernetesTime(event.lastTimestamp) ??
-              kubernetesTime(event.eventTime) ??
-              kubernetesTime(event.firstTimestamp),
-          };
-        })
-        .sort((left, right) =>
-          (right.lastObservedAt ?? "").localeCompare(left.lastObservedAt ?? ""),
-        )
-        .slice(0, RUNTIME_LOG_MAX_EVENTS);
-      events.push(...page);
-      events.sort((left, right) =>
-        (right.lastObservedAt ?? "").localeCompare(left.lastObservedAt ?? ""),
-      );
-      events.splice(RUNTIME_LOG_MAX_EVENTS);
+      events = newestRuntimePodEvents(events, list.items, {
+        podUid,
+        namespace: namespace.name,
+        scheduled,
+      });
       const metadata = asRecord(list.metadata);
       const next = metadata?._continue ?? metadata?.continue;
       if (next !== undefined && typeof next !== "string") {
@@ -19135,28 +19018,4 @@ export function createKubernetesComputeDriver(
   options: KubernetesComputeDriverOptions,
 ): KubernetesComputeDriver {
   return new KubernetesComputeDriver(options);
-}
-
-/**
- * Kubernetes clients return `Date` objects or RFC 3339 UTC strings for timestamps.
- * A string must pass the runtime-log frontier rule (UTC, 0-9 fraction digits, a real
- * calendar time), so an impossible date is refused rather than rolled over by `Date`.
- */
-function validKubernetesTime(value: unknown): string | undefined {
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? undefined : value.toISOString();
-  }
-  return validRuntimeLogFrontierTime(value) ? new Date(value).toISOString() : undefined;
-}
-
-/** An absent time is `null`; a present, refused one makes the observation unavailable. */
-function kubernetesTime(value: unknown): string | null {
-  if (value === undefined || value === null) {
-    return null;
-  }
-  const time = validKubernetesTime(value);
-  if (time === undefined) {
-    throw new DependencyUnavailableError("The Kubernetes client returned an invalid timestamp.");
-  }
-  return time;
 }
