@@ -2,18 +2,85 @@
 
 Build the provider layer from [its Dockerfile](../../deploy/runtime/strands-box/Dockerfile) against the OCE runtime for the target architecture. In the build context, supply the reviewed `strands-box`, `strands-box-sock-alias` and `strands-box-contain-trampoline` binaries. Put the matching bridge modules in `bridge/`. Set the build arguments `OCE_RUNTIME_IMAGE` and `STRANDS_BOX_SOURCE_REVISION`. The image runs as `node`. The Sandbox Driver owns Pod creation and admission.
 
-## Startup and transport
+## Default receiver startup and transport
 
 1. The supervisor reads the mounted manifest and runs Box with `/etc/strands-box/box.toml`. [outer.mjs](../../deploy/runtime/strands-box/outer.mjs) owns the child lifetime. Box supplies the private PID namespace. Its standard input and output carry framed channel messages. Child logs go to standard error.
 2. The contained [bootstrap](../../deploy/runtime/strands-box/inner.mjs) opens the projected files named by `secretEnvironment` and starts the admitted `command` in `workspace`. Model credentials belong to that process. Keep their values out of the manifest and Box configuration.
 3. The [listener initializer](../../deploy/runtime/strands-box/initialize-listener.mjs) creates a certificate for the Pod. The Gateway and worker verify the admitted certificate before sending credentials. The [supervisor](../../deploy/runtime/strands-box/supervisor.mjs) validates the revision bearer before passing native traffic to the contained process. The diagnostic listener accepts the revision readiness request and cannot upgrade to a native session. The [handshake](../../deploy/runtime/strands-box/handshake.mjs) checks native initialization. Readiness retains capacity when session channels are full.
 4. The contained proxy forwards the configured Gateway address over the private stream. Other destinations use Box's policy proxy. A failed connection closes the channel. A normal EOF lets the destination finish its queued writes.
 
+## Stock launcher
+
+The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
+uses the unmodified Box v0.3.3 release for Linux ARM64. Kubernetes supplies the
+provider key to the trusted launcher, which passes it to Box. The Agent and its
+children run inside Box in the same container. They must be unable to read the
+key from either process. The workspace node connects to the Gateway. The Agent
+has no Gateway tunnel. Its model traffic goes through Box to OpenAI.
+
+Use the release distribution `box-v0.3.3-linux-arm64.tar.gz` from the
+[Box v0.3.3 release](https://github.com/strands-agents/box/releases/tag/v0.3.3).
+Verify the archive and each extracted file against these SHA-256 digests before building.
+
+| Artifact                         | SHA-256                                                            |
+| -------------------------------- | ------------------------------------------------------------------ |
+| `box-v0.3.3-linux-arm64.tar.gz`  | `a36fd2509929d4732ca0f8f91676b8b342517e9fe8c54e018dd6af0d2c437bd0` |
+| `box` (supply as `strands-box`)  | `1f8093dc66e89c1c5dbb972429ae57c2b2a219d5a62c3cb721fe136d23a8d6c6` |
+| `strands-box-contain-trampoline` | `f9fdcb0f0388ce19d2fccba2fa142004c684afc5e2bdae998baf84eaa3f7a7be` |
+| `strands-box-sock-alias`         | `a5c41441fb5d79e7c84e0b1e71bb6c7fe4b70ead6e4ec1574c20d37e14904fe6` |
+
+The existing `oce-strands-box-v0.3.1` AppArmor and seccomp profile names identify
+the unchanged policy. Keep those profiles and the RuntimeClass guard intact.
+Before using v0.3.3, verify that the profiles are enforced, the procfs masks
+are restored and launch requires a matching listener certificate receipt. Test the
+Agent and a child process as described below.
+Artifact verification alone does not qualify an installation.
+
+**Use an isolated cluster.** The `oce-strands-box` RuntimeClass requires a
+Pod Security exemption. An exemption skips every Pod Security check for that
+class across the cluster. Keep tenant labels Restricted. A separate validating
+policy must remain in force for the full lifetime of the exemption.
+
+1. Pin the provider image by digest and verify the Box release binaries.
+   Restrict scheduling to reviewed nodes. Install the
+   [node profiles](../../deploy/runtime/strands-box/profiles/README.md) in enforce mode.
+   The seccomp generator requires the OCI Linux specification from an ordinary
+   Restricted container using the reviewed containerd defaults.
+2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.mjs)
+   for the tenant name, exact image and ReplicaSet controller ServiceAccount.
+   Verify policy status before installing the class and its exemption.
+   Only trusted operators may change policy, bindings, the class or node profiles.
+   Keep workload templates, configuration, Secrets and exec or attach access
+   exclusive to trusted operators and OCE. Exclude untrusted mutating webhooks.
+   The Pod creator check identifies the controller, not the Deployment author.
+3. Check [admission](../../deploy/runtime/strands-box/admission/check.mjs)
+   against the generated Deployment. The lab uses the
+   `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path access inside Box
+   and in a child process with a Restricted container on the same node.
+   Use a disposable test value. Confirm the launcher received it and passed
+   it to Box. Check that neither the Agent nor its child can recover that
+   value from either process, even after the launcher deletes its JavaScript
+   environment entry. Verify that a request through Box still succeeds.
+   Repeat qualification after Box, node or runtime upgrades.
+4. Stop the Agent and confirm its Pods are gone before teardown. Remove the
+   exemption before removing the guard. Deleting the policy or binding first
+   removes protection even with `failurePolicy: Fail`.
+
+Box starts the workload in private Linux namespaces. The launcher replaces
+present sensitive procfs entries with empty mounts. Startup checks the masks
+and enforced profiles. No application sandbox is required. The listener waits
+up to 180 seconds for its pinned certificate receipt. A mismatch prevents
+Box from starting. The launcher then has 60 seconds to connect over the
+private socket for Harness frames. Loss of supervision ends the
+workload. The key remains a startup snapshot.
+
 ## Kubernetes startup convergence
 
-[Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) requests the Harness endpoint, then reads its status. The [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box.ts) records the Deployment UID, Pod UID and pinned certificate in an owned, immutable listener receipt. Compute reports `running` only for the recorded Pod with one running supervisor on its first start and a single `Ready=True` condition. A replacement Deployment or Pod, or a confirmed supervisor exit even during `Pending`, means the execution is `lost`. Failed reads and ambiguous status evidence leave its state `unknown`. Endpoint discovery keeps the original certificate pinned across Pod replacement.
+[Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) requests the Harness endpoint, then reads its status. The [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box.ts) records the Deployment UID, Pod UID and pinned certificate in an owned, immutable listener receipt. Endpoint discovery keeps the original certificate pinned across Pod replacement.
 
-Before the first receipt exists, startup is pending only for an empty Pod list or one revision-labelled Pod with a valid UID, no deletion request and a verified controller chain through its ReplicaSet to the expected Deployment. Its phase must be absent, `Pending` or `Running`. The initializer must be absent, running, or waiting with no reason, `ContainerCreating` or `PodInitializing`. A terminal Pod or a supervisor that exited or restarted cannot establish the first pin, even if its initializer succeeded. After initializer success, discovery can pin the certificate before the supervisor status appears or while the supervisor waits to start.
+Compute reports `running` only when the recorded Pod is the sole match and has one `Ready=True` condition. The TLS supervisor (`agent`) must be running on its first start. If the Pod has a separate Box launcher (`box-workload`), that container must also be running on its first start. A missing pinned Pod, a replacement Deployment or a confirmed exit of either process means the execution is `lost`. Compute checks for exit even during `Pending`. Failed reads and ambiguous observations return `unknown`.
+
+Before the first receipt exists, startup is pending only for an empty Pod list or one revision-labelled Pod with a valid UID, no deletion request and a verified controller chain through its ReplicaSet to the expected Deployment. Its phase must be absent, `Pending` or `Running`. The initializer must be absent, running, or waiting with no reason, `ContainerCreating` or `PodInitializing`. A terminal Pod cannot establish the first pin. Neither can a Pod whose supervisor or separate Box launcher has exited or restarted. After initializer success, discovery can pin the certificate while these containers are waiting to start or before their statuses appear.
 
 Pending startup raises `TransientDependencyError` without creating a receipt or granting readiness. A successful initializer must provide a certificate matching the Pod UID and both Service hostnames, with a valid self-signature and non-CA status. Ownership, state and certificate failures refuse discovery. Endpoint preparation spends an attempt on these refusals. The later status read also treats `DependencyUnavailableError` as transient.
 

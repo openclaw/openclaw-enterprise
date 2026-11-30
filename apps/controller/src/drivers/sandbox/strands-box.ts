@@ -13,6 +13,7 @@ import { networkPolicyToSdk } from "../kubernetes/network-policy.ts";
 import type { KubernetesAuthentication } from "../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../compute/workspace-setup-runtime.ts";
 import { withComputeAbortSignal } from "../compute/operation-context.ts";
+import { stockModelKey, validStockConfiguration } from "./strands-box-model.ts";
 import {
   strandsBoxResources,
   strandsBoxService,
@@ -53,6 +54,7 @@ import { setTimeout as delay } from "node:timers/promises";
 export interface StrandsBoxOptions {
   readonly kubernetes: {
     readonly seccompProfile: string;
+    readonly stockLauncher?: { readonly namespace: string };
     readonly nodeSelector: Readonly<Record<string, string>>;
     readonly controlPlanePeer: {
       readonly namespace: string;
@@ -76,6 +78,12 @@ export const configurationSchema = Object.freeze({
       required: ["seccompProfile", "nodeSelector", "controlPlanePeer"],
       additionalProperties: false,
       properties: {
+        stockLauncher: {
+          type: "object",
+          additionalProperties: false,
+          required: ["namespace"],
+          properties: { namespace: { type: "string", minLength: 1, maxLength: 63 } },
+        },
         seccompProfile: { type: "string", minLength: 1, maxLength: 240 },
         controlPlanePeer: {
           type: "object",
@@ -140,6 +148,14 @@ export const configurationSchema = Object.freeze({
 
 export function validateConfiguration(input: Readonly<StrandsBoxOptions>): readonly ErrorDetail[] {
   const errors: ErrorDetail[] = [];
+  if (input.kubernetes?.stockLauncher !== undefined && !validStockConfiguration(input)) {
+    errors.push({
+      path: "/kubernetes/stockLauncher",
+      code: "INVALID_VALUE",
+      message:
+        "Stock Box requires a tenant namespace, oce-strands-box-v0.3.1.json and only api.openai.com:443.",
+    });
+  }
   const profile = input.kubernetes?.seccompProfile;
   if (
     typeof profile !== "string" ||
@@ -203,7 +219,10 @@ function normalContainerWait(waiting: unknown): boolean {
   );
 }
 
-function supervisorState(statuses: unknown = []): "starting" | "running" | "exited" {
+function executionState(
+  pod: KubernetesObject,
+  statuses: unknown = [],
+): "starting" | "running" | "exited" {
   if (!Array.isArray(statuses)) {
     throw new DependencyUnavailableError("Invalid Strands container statuses.");
   }
@@ -211,23 +230,46 @@ function supervisorState(statuses: unknown = []): "starting" | "running" | "exit
   if (containers.some((entry) => typeof entry?.name !== "string" || !entry.name)) {
     throw new DependencyUnavailableError("Invalid Strands container statuses.");
   }
-  const supervisors = containers.filter((entry) => entry?.name === "agent");
-  if (supervisors.length > 1) {
-    throw new DependencyUnavailableError("Ambiguous Strands supervisor status.");
+  // The TLS supervisor and the Box launcher can live in separate containers.
+  // A missing status for a declared launcher cannot establish readiness.
+  const declared = asRecord(asRecord(pod)?.spec)?.containers;
+  const hasLauncher =
+    containers.some((entry) => entry?.name === "box-workload") ||
+    (Array.isArray(declared) && declared.some((entry) => asRecord(entry)?.name === "box-workload"));
+  const states = [containerState(containers, "agent")];
+  if (hasLauncher) {
+    states.push(containerState(containers, "box-workload"));
   }
-  const supervisor = supervisors[0];
-  if (!supervisor) {
+  // A confirmed exit in either role takes precedence over an unfamiliar wait.
+  if (states.includes("exited")) {
+    return "exited";
+  }
+  if (states.includes("unknown")) {
+    throw new DependencyUnavailableError("Invalid Strands execution container status.");
+  }
+  return states.includes("starting") ? "starting" : "running";
+}
+
+function containerState(
+  containers: (Record<string, unknown> | undefined)[],
+  name: string,
+): "starting" | "running" | "exited" | "unknown" {
+  const matches = containers.filter((entry) => entry?.name === name);
+  if (matches.length > 1) {
+    throw new DependencyUnavailableError("Ambiguous Strands container status.");
+  }
+  const container = matches[0];
+  if (!container) {
     return "starting";
   }
-  const { restartCount, state = {}, lastState = {} } = supervisor;
+  const { restartCount, state = {}, lastState = {} } = container;
   const current = asRecord(state);
   const previous = asRecord(lastState);
   const exited = (state: Record<string, unknown> | undefined) =>
     state &&
     Object.keys(state).length === 1 &&
     Number.isSafeInteger(asRecord(state.terminated)?.exitCode);
-  // A supervisor consumes its Pod-local TLS key when it starts. Kubelet can
-  // restart the container on this Pod, but that process cannot serve this pin.
+  // A container restart keeps the Pod UID but replaces the original execution.
   if (
     (typeof restartCount === "number" && Number.isSafeInteger(restartCount) && restartCount > 0) ||
     exited(current) ||
@@ -244,7 +286,7 @@ function supervisorState(statuses: unknown = []): "starting" | "running" | "exit
       return "starting";
     }
   }
-  throw new DependencyUnavailableError("Invalid Strands supervisor status.");
+  return "unknown";
 }
 
 function listenerReceipt(ref: SandboxResourceRef): KubernetesObject {
@@ -541,14 +583,17 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       if (status?.phase === "Succeeded") {
         return { state: "lost", code: "HARNESS_EXITED" };
       }
-      const supervisor = supervisorState(status?.containerStatuses);
-      if (supervisor === "exited") {
+      const execution = executionState(pod, status?.containerStatuses);
+      if (execution === "exited") {
         return { state: "lost", code: "HARNESS_EXITED" };
+      }
+      if (pods.length !== 1) {
+        return { state: "unknown" };
       }
       if (status?.phase === "Pending") {
         return { state: "starting" };
       }
-      if (status?.phase !== "Running" || pods.length !== 1 || !Array.isArray(status.conditions)) {
+      if (status?.phase !== "Running" || !Array.isArray(status.conditions)) {
         return { state: "unknown" };
       }
       const ready = status.conditions.filter((entry) => asRecord(entry)?.type === "Ready");
@@ -558,7 +603,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       if (asRecord(ready[0])?.status !== "True") {
         return { state: "starting" };
       }
-      return supervisor === "running" ? { state: "running" } : { state: "unknown" };
+      return execution === "running" ? { state: "running" } : { state: "unknown" };
     } catch {
       signal.throwIfAborted();
       return { state: "unknown" };
@@ -625,6 +670,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         "This Strands Box driver supports ordinary dedicated Codex revisions only.",
       );
     }
+    // Recheck the revision and tenant before adopting an existing deployment.
+    stockModelKey(context, this.options);
     const hash = sha256Hex(
       JSON.stringify([4, context.requirements, this.options, this.dns, this.routing]),
     );
@@ -1067,8 +1114,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       }
       throw new DependencyUnavailableError("Awaiting Strands listener certificate.");
     }
-    if (supervisorState(status?.containerStatuses) === "exited") {
-      throw new DependencyUnavailableError("The Strands supervisor has exited.");
+    if (executionState(pod, status?.containerStatuses) === "exited") {
+      throw new DependencyUnavailableError("A Strands execution container has exited.");
     }
     const cert = listenerLeaf(terminated.message, pod.metadata.uid, ref);
     // Concurrent workers may observe different Pods. A single create wins.

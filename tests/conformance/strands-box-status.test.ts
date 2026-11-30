@@ -315,6 +315,7 @@ test("Compute observes only the Strands execution identity pinned by endpoint di
   const originalPem = podCertificate(originalUid, hostname, statusHostname);
   const replacementPem = podCertificate(replacementUid, hostname, statusHostname);
   const running = { name: "agent", restartCount: 0, state: { running: {} } };
+  const launcher = { ...running, name: "box-workload" };
   const pod = (uid: string, certificate: string) => ({
     apiVersion: "v1",
     kind: "Pod",
@@ -325,6 +326,7 @@ test("Compute observes only the Strands execution identity pinned by endpoint di
       uid,
       ownerReferences: [replicaSetOwner],
     },
+    spec: { containers: [{ name: "agent" }] },
     status: {
       phase: "Running",
       conditions: [{ type: "Ready", status: "True" }],
@@ -343,6 +345,11 @@ test("Compute observes only the Strands execution identity pinned by endpoint di
   };
   const original = pod(originalUid, originalPem);
   const replacement = pod(replacementUid, replacementPem);
+  const splitPod = (containerStatuses: unknown[]) => ({
+    ...original,
+    spec: { containers: [{ name: "agent" }, { name: "box-workload" }] },
+    status: { ...original.status, containerStatuses },
+  });
   let pods: Array<KubernetesObject & { status?: unknown }> = [original];
   let deployments = [deployment];
   let receipt: Receipt | undefined;
@@ -443,6 +450,55 @@ test("Compute observes only the Strands execution identity pinned by endpoint di
       assert.deepEqual(receipts, []);
     });
   }
+  await t.test("a restarted Box launcher cannot reserve the first certificate", async () => {
+    receipt = undefined;
+    receipts.length = 0;
+    pods = [splitPod([running, { ...launcher, restartCount: 1 }])];
+    await assert.rejects(endpoint(), { name: "DependencyUnavailableError" });
+    assert.deepEqual(receipts, []);
+  });
+  await t.test("a separate Box launcher must still be on its first execution", async () => {
+    receipt = undefined;
+    receipts.length = 0;
+    pods = [splitPod([running, launcher])];
+    const bound = await endpoint();
+    assert.equal(bound.tlsPeerCertificate, new X509Certificate(originalPem).toString());
+    assert.deepEqual(await observe(), { state: "running" });
+    pods = [splitPod([running])];
+    assert.deepEqual(await observe(), { state: "unknown" });
+    pods = [splitPod([running, launcher, launcher])];
+    assert.deepEqual(await observe(), { state: "unknown" });
+    pods = [splitPod([running, { ...launcher, restartCount: 1 }])];
+    assert.deepEqual(await observe(), { state: "lost", code: "HARNESS_EXITED" });
+    pods = [splitPod([running, { ...launcher, lastState: terminated.state }])];
+    assert.deepEqual(await observe(), { state: "lost", code: "HARNESS_EXITED" });
+    assert.equal((await endpoint()).tlsPeerCertificate, bound.tlsPeerCertificate);
+    assert.equal(receipts.length, 1);
+  });
+  await t.test("a confirmed exit takes precedence over the other role's wait", async () => {
+    const pending = (statuses: unknown[]) => {
+      const pod = splitPod(statuses);
+      return { ...pod, status: { ...pod.status, phase: "Pending", conditions: [] } };
+    };
+    const blocked = { ...running, state: { waiting: { reason: "CreateContainerConfigError" } } };
+    const blockedLauncher = { ...blocked, name: "box-workload" };
+    const restartedLauncher = { ...launcher, restartCount: 1 };
+    receipt = undefined;
+    receipts.length = 0;
+    // The listener can finish and pin its certificate before either role starts.
+    pods = [pending([])];
+    const bound = await endpoint();
+    assert.equal(bound.tlsPeerCertificate, new X509Certificate(originalPem).toString());
+    pods = [pending([blocked, restartedLauncher])];
+    assert.deepEqual(await observe(), { state: "lost", code: "HARNESS_EXITED" });
+    pods = [pending([restarted, blockedLauncher])];
+    assert.deepEqual(await observe(), { state: "lost", code: "HARNESS_EXITED" });
+    pods = [pending([blocked, launcher])];
+    assert.deepEqual(await observe(), { state: "unknown" });
+    pods = [pending([blocked, launcher, restartedLauncher])];
+    assert.deepEqual(await observe(), { state: "unknown" });
+    assert.equal(receipts.length, 1);
+  });
   await t.test(
     "endpoint discovery accepts an owned Pod waiting for its first supervisor",
     async () => {
@@ -552,6 +608,11 @@ test("Compute observes only the Strands execution identity pinned by endpoint di
   }
   await t.test("a Ready replacement cannot cause running or overwrite the stored pin", async () => {
     pods = [original, replacement];
+    assert.deepEqual(await observe(), { state: "unknown" });
+    pods = [
+      { ...original, status: { ...original.status, phase: "Pending", conditions: [] } },
+      replacement,
+    ];
     assert.deepEqual(await observe(), { state: "unknown" });
     pods = [replacement];
     assert.deepEqual(await observe(), { state: "lost", code: "SANDBOX_MISSING" });
