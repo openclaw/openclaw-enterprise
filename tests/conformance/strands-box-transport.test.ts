@@ -30,6 +30,7 @@ import {
   connectStockControl,
   pipeStockBox,
 } from "../../deploy/runtime/strands-box/stock-launch-transport.mjs";
+import { holdStockKey } from "../../deploy/runtime/strands-box/stock-stage.mjs";
 import { serveHarness } from "../../deploy/runtime/strands-box/supervisor.mjs";
 
 type Frame =
@@ -65,8 +66,15 @@ function tcpPort(server: Pick<Server, "address">): number {
   return address.port;
 }
 
-async function supervisor(t: TestContext) {
-  const tls = await harnessTlsFixture(t);
+async function supervisor(
+  t: TestContext,
+  staged?: {
+    tls: Awaited<ReturnType<typeof harnessTlsFixture>>;
+    control: Socket;
+    target: { configurationId: string; sourceId: string };
+  },
+) {
+  const tls = staged?.tls ?? (await harnessTlsFixture(t));
   const probePath = join(tls.directory, "probe.sock");
   const reader = new PassThrough();
   const writer = new PassThrough();
@@ -99,11 +107,13 @@ async function supervisor(t: TestContext) {
       statusPort: 0,
       revisionId: "test-revision",
       transportHash: createHash("sha256").update(token).digest("hex"),
-      gateway: { host: "127.0.0.1", port: tcpPort(gateway) },
+      ...(staged
+        ? { stockTransport: true, stockStaged: staged.target }
+        : { gateway: { host: "127.0.0.1", port: tcpPort(gateway) } }),
     },
     {
-      reader,
-      writer,
+      reader: staged?.control ?? reader,
+      writer: staged?.control ?? writer,
       tls,
       probePath,
       status: async () => ({ state: "starting" }),
@@ -154,6 +164,27 @@ async function supervisor(t: TestContext) {
     await ended;
     return response;
   }
+  const read = async (
+    path: string,
+    port = tcpPort(serving.diagnostics),
+    bearer: string = token,
+  ) => {
+    const socket = tlsConnect({
+      host: "127.0.0.1",
+      port,
+      servername: "localhost",
+      ca: tls.caBundle,
+    });
+    socket.write(
+      `GET ${path} HTTP/1.1\r\nAuthorization: Bearer ${bearer}\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n`,
+    );
+    const chunks: Buffer[] = [];
+    for await (const chunk of socket) {
+      assert.ok(Buffer.isBuffer(chunk));
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString();
+  };
   async function pendingHandshake(listener: Server) {
     const accepted = once(listener, "connection");
     const socket = connect({ host: "127.0.0.1", port: tcpPort(listener) });
@@ -163,7 +194,18 @@ async function supervisor(t: TestContext) {
     await accepted;
     return { socket, closed };
   }
-  return { ...serving, client, diagnostic, pendingHandshake, token, reader, frames, gateway, tls };
+  return {
+    ...serving,
+    read,
+    client,
+    diagnostic,
+    pendingHandshake,
+    token,
+    reader,
+    frames,
+    gateway,
+    tls,
+  };
 }
 
 test(
@@ -964,3 +1006,93 @@ test("stock bootstrap refuses missing or overridden placeholders without logging
     assert.equal(child.stdout, "");
   }
 });
+test(
+  "only Worker diagnostics expose held versions and a fresh challenge on the pinned control channel",
+  { timeout: 10000 },
+  async (t) => {
+    const tls = await harnessTlsFixture(t);
+    const { directory, cert, certPath } = tls;
+    const path = join(directory, "control.sock");
+    const [listener, launcher] = await Promise.all([
+      acceptStockControl(cert, path, certPath),
+      connectStockControl(path),
+    ]);
+    t.after(() => {
+      listener.destroy();
+      launcher.destroy();
+    });
+    const target = { sourceId: `cs_${randomUUID()}`, configurationId: `cfg_${randomUUID()}` };
+    const owner = {
+      configurationId: target.configurationId,
+      podUid: randomUUID(),
+      sandboxId: randomUUID(),
+    };
+    const delivery = { sourceId: target.sourceId, version: randomUUID(), value: randomUUID() };
+    const { read, server, diagnostics } = await supervisor(t, { tls, control: listener, target });
+    const route = "/revisions/test-revision/readiness";
+    const status = async () => {
+      const response = await read(route);
+      assert.match(response, /200 OK/u);
+      assert.equal(response.includes(delivery.value), false);
+      return JSON.parse(response.split("\r\n\r\n")[1]!) as {
+        state: string;
+        staged?: {
+          released: boolean;
+          challenge: string;
+          configHash: string;
+          policyHash: string;
+          versions: Record<string, string>;
+        };
+      };
+    };
+    assert.deepEqual(await status(), { state: "starting" });
+    const materialPath = join(directory, "material.json");
+    const releasePath = join(directory, "release");
+    const hold = (control: Socket) =>
+      holdStockKey(control, target, owner.podUid, "config", "policy", materialPath, releasePath);
+    await writeFile(materialPath, JSON.stringify({ ...owner, deliveries: [delivery] }));
+    const stagedRecord = once(listener, "data");
+    const pending = hold(launcher);
+    await stagedRecord;
+    assert.match(await read(route, tcpPort(server)), /404 Not Found/u);
+    assert.match(await read(route, tcpPort(diagnostics), "wrong"), /401 Unauthorized/u);
+    assert.match(await read("/", tcpPort(server)), /503 Service Unavailable/u);
+    const { staged } = await status();
+    assert.ok(staged);
+    const { released, ...receipt } = staged;
+    assert.equal(released, false);
+    assert.match(receipt.challenge, /^[a-f0-9]{64}$/u);
+    assert.equal(receipt.configHash, createHash("sha256").update("config").digest("hex"));
+    assert.equal(receipt.policyHash, createHash("sha256").update("policy").digest("hex"));
+    assert.deepEqual(receipt.versions, { [target.sourceId]: delivery.version });
+    const releasedRecord = once(listener, "data");
+    await writeFile(releasePath, JSON.stringify({ ...owner, ...receipt }));
+    assert.equal(await pending, delivery.value);
+    await releasedRecord;
+    // Release alone cannot assert native readiness. Workload frames cannot change the receipt.
+    assert.deepEqual(await status(), { state: "starting", staged: { ...receipt, released: true } });
+    const closed = once(server, "close");
+    launcher.write(JSON.stringify(receipt) + "\n");
+    await closed;
+
+    // Even a fresh control connection with the same files cannot replay the first release.
+    const nextPath = join(directory, "next.sock");
+    const [nextListener, nextLauncher] = await Promise.all([
+      acceptStockControl(cert, nextPath, certPath),
+      connectStockControl(nextPath),
+    ]);
+    t.after(() => {
+      nextListener.destroy();
+      nextLauncher.destroy();
+    });
+    await assert.rejects(hold(nextLauncher), /Invalid stock Strands Box release/u);
+    for (const invalid of [
+      { ...owner, podUid: randomUUID(), deliveries: [delivery] },
+      { ...owner, deliveries: [{ ...delivery, sourceId: randomUUID() }] },
+      { ...owner, deliveries: [{ ...delivery, expiresAt: Date.now() + 3600000 }] },
+    ]) {
+      await writeFile(materialPath, JSON.stringify(invalid));
+      await assert.rejects(hold(nextLauncher), /Invalid stock Strands Box delivery/u);
+    }
+  },
+);

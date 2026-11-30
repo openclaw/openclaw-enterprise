@@ -49,7 +49,11 @@ authentication for the model and workspace workflow.
 Omit `stockLauncher` to use the default receiver. It requires a matched Box
 build with the container-agent feature.
 
-Managed Codex plugins require a ChatGPT workspace credential. The contained
+## Default container receiver
+
+The receiver requires a Box build with the container-agent feature. The
+contained Agent can read its model credential. Managed Codex plugins require a
+ChatGPT workspace credential. The contained
 launcher can install a selected plugin on first boot. A model turn also requires
 the workspace to permit the Harness permission profile, `:danger-full-access`.
 End-to-end qualification with managed plugins is pending.
@@ -177,11 +181,9 @@ the Agent a placeholder and substitutes the key only for HTTPS
 Agent can use this route. The caller chooses the model, body and hosted tools.
 Set spending limits on the dedicated provider project.
 
-The saved revision uses a distinct Sandbox identity and ordinary
-`unprotected` admission. Git, GitHub App issuance, staged Sources, additional
-endpoints, standalone search and managed plugins are unavailable. The preview
-has no managed credential issuer or per-Agent grant to withdraw.
-
+The dedicated-key revision uses a distinct Sandbox identity and ordinary
+`unprotected` admission. Git, GitHub App issuance, additional endpoints,
+standalone search and managed plugins are unavailable in either stock mode.
 Before switching launchers, stop the old Agent and confirm retirement with the
 original Worker. Keep that Worker available for cleanup, which can revisit
 earlier revisions, including previews that used the ordinary Driver ID. Use a
@@ -190,4 +192,39 @@ fresh Agent and key for the stock preview. Revoke any previously exposed key.
 Stop ends that Agent’s execution. Prevent redeployment with the same key if
 you intend to end its access. To rotate the key, replace it after retirement
 and deploy a new revision. For immediate cutoff, revoke the key at OpenAI.
-Revocation affects everyone who uses that key.
+Revocation affects everyone who uses that key. Omit `stockLauncher` to keep the receiver.
+
+### Use a managed OpenAI Source
+
+Apply migration 0101 and upgrade the controllers and Workers before enabling
+this mode. Select the `occ` TokenService, register a static OpenAI Source and
+save the dedicated Codex Agent with that Source for model access. Keep it
+stopped. The deployer and the Agent must each be authorized to use the Source.
+
+Add one grant under `kubernetes.stockLauncher`, using the saved IDs.
+
+```yaml
+agentGrants:
+  - agentId: <saved Agent ID>
+    sourceId: <OpenAI Source ID>
+    profile: openai-responses
+```
+
+Apply the same configuration to the API and Worker, then deploy the Agent.
+This switches the installation to v8 `standalone` admission and staged
+delivery. It accepts only the named
+Agent and Source and still requires the exact endpoint above. Leave other
+network and repository ceilings empty. Executable-specific rules cannot
+authorize a whole Agent.
+
+Stop the Agent and confirm retirement before changing the grant or key.
+Withdrawing a required model Source blocks new OCE HTTP chats. A running
+process can still use the installed key until an operator with Stop permission
+retires the execution. Preserve the original API, Worker and grant until cleanup
+finishes. Removing the pair disables its checks for retained copies.
+To rotate the static key, update the existing Source after retirement,
+then deploy a fresh revision under the same registration.
+
+Before switching registrations, confirm that Stop completed under the
+original registration and plan to use a new Agent. Deployment and Stop
+revisit earlier revisions and can fail if their registration differs.
