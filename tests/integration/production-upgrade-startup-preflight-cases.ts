@@ -1415,6 +1415,11 @@ exec "$0.fixture" "$@"
     const completed = '{"event":"migration.completed","history":"completed"}\n';
     for (const [name, phase, log] of [
       ["busy migration names the lock while keeping the original Job", "Failed", busy],
+      [
+        "a check result alongside completion holds the original apply Job",
+        "Succeeded",
+        completed + '{"event":"migration.checked","history":"providerCompleted"}\n',
+      ],
       ["conflicting apply receipts hold a successful Job", "Succeeded", completed + busy],
       ["conflicting apply receipts do not diagnose a lock", "Failed", busy + completed],
     ] as const) {
@@ -2396,6 +2401,8 @@ exec "$0.fixture" "$@"
       '{"event":"migration.completed","history":"providerCompleted"}\n',
       '{"event":"migration.checked","history":"completed"}\n' +
         '{"event":"migration.checked","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":"completed"}\n' +
+        '{"event":"migration.completed","history":"providerCompleted"}\n',
       '{"event":"migration.checked","history":" "}\n',
       '{"event":"migration.checked","history":null}\n',
       '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' +
