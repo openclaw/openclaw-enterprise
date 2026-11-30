@@ -107,6 +107,10 @@ import {
   checkQuotaWorkloadTopology,
 } from "./kubernetes-workload-pending-cases.ts";
 import {
+  checkParallelManifestFailureAndCancellation,
+  checkParallelManifestReconciliation,
+} from "./kubernetes-parallel-preparation-cases.ts";
+import {
   checkAccountLoginProviderIsolation,
   checkExplicitCodexProviderProjection,
   checkNonPrimaryModelQualification,
@@ -7913,3 +7917,9 @@ test("Namespace provider routing grants exact revision ingress peers and retires
   wrongOwner = true;
   await assert.rejects(render(), /exact revision/);
 });
+
+test("prepareRevision reconciles independent pre-Deployment manifests concurrently before Deployments", (t) =>
+  checkParallelManifestReconciliation(dedicatedFirstDeployFixture, t));
+
+test("prepareRevision surfaces parallel wave failures and caller cancellations cleanly without unhandled rejections", () =>
+  checkParallelManifestFailureAndCancellation(dedicatedFirstDeployFixture));
