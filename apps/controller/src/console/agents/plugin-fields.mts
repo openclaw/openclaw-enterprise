@@ -1842,12 +1842,6 @@ export function createPluginFields({
         previousEntry?.toolStatus === "loading" && entry.toolStatus === "loaded";
       const card =
         samePlugin &&
-        (focusedToolDisclosure ||
-          (focusedToolSwitch &&
-            active?.matches(":enabled") &&
-            selected?.enabled &&
-            capabilities?.tools.enabled)) &&
-        focusedPlugin === entry.id &&
         (sameEntry || finishedLoading) &&
         !entry.toolError &&
         entry.available !== false &&
@@ -1859,7 +1853,14 @@ export function createPluginFields({
           ? detail.querySelector<HTMLDivElement>(":scope > .plugin-card")
           : null;
       const pressed =
-        card?.contains(active) && active?.matches(":active")
+        (focusedToolDisclosure ||
+          (focusedToolSwitch &&
+            active?.matches(":enabled") &&
+            selected?.enabled &&
+            capabilities?.tools.enabled)) &&
+        focusedPlugin === entry.id &&
+        card?.contains(active) &&
+        active?.matches(":active")
           ? active.closest<HTMLDetailsElement>(
               ".plugin-tool-row:not([hidden], [data-tool-unavailable])",
             )
@@ -1873,13 +1874,51 @@ export function createPluginFields({
         matchesTool(pressedTool, tabState().toolQuery.toLowerCase())
           ? pressed
           : null;
-      if (retained && card) {
+      // Pressing the label text need not focus its checkbox. Keep both connected
+      // only while the same enabled control still edits the same plugin.
+      const pressedEnable =
+        !retained &&
+        dialog.open &&
+        credentialSlots.length === 0 &&
+        catalog?.status === "ready" &&
+        catalog.canLoad !== false &&
+        previousCatalog?.status === "ready" &&
+        previousCatalog.canLoad !== false &&
+        !previousCatalog.access &&
+        !previousCatalog.reloadRequired &&
+        previousEntry?.available !== false &&
+        !previousEntry?.toolError &&
+        card?.dataset.plugin === entry.id
+          ? card.querySelector<HTMLInputElement>(
+              ":scope > .plugin-controls > .plugin-toggle:active > input:enabled",
+            )
+          : null;
+      const pressedControls =
+        pressedEnable &&
+        pressedEnable.checked === selected?.enabled &&
+        !pressedEnable.closest("[hidden], [inert]") &&
+        pressedEnable.checkVisibility({ visibilityProperty: true })
+          ? pressedEnable.closest<HTMLElement>(".plugin-controls")
+          : null;
+      const nextControls =
+        pressedControls && details.querySelector(":scope > .plugin-controls:has(> .plugin-toggle)");
+      const kept = retained ?? (nextControls && pressedControls);
+      if (kept && card) {
         for (const child of [...card.children]) {
-          if (child !== retained) {
+          if (child !== kept) {
             child.remove();
           }
         }
-        card.prepend(...details.children);
+        let before: Element | null = kept;
+        for (const child of [...details.children]) {
+          if (child === nextControls) {
+            // Both actions read the current selection by plugin ID.
+            patchChildren(kept, [...child.childNodes]);
+            before = null;
+          } else {
+            card.insertBefore(child, before);
+          }
+        }
         card.style.minBlockSize = "";
         details = card;
       }
@@ -1906,7 +1945,7 @@ export function createPluginFields({
         }
       }
       filterTools();
-      if (!retained) {
+      if (!kept) {
         detail.replaceChildren(details);
       }
     } else if (configuredOnly && values === null) {
