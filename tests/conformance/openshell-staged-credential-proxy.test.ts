@@ -38,6 +38,7 @@ import {
 } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { OpenShellGatewayFailure } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-errors.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell.ts";
 import type {
   Backend,
   DeploymentRequestMatch,
@@ -60,9 +61,11 @@ import {
   CredentialWithdrawalRefusedError,
   DependencyUnavailableError,
   SandboxGatewayUnauthorizedError,
+  TokenServiceSourceInputError,
 } from "../../packages/occ/src/errors.ts";
 import { InstalledDriver } from "../../packages/occ/src/installed-driver.ts";
 import { repositoryAccessAuthorizesStagedRevision } from "../../packages/occ/src/index.ts";
+import { InMemoryPlatformState } from "../../packages/occ/src/state/platform-state.ts";
 
 type Wire = Record<string, unknown>;
 type Handler = (request: Wire) => Wire | undefined;
@@ -164,8 +167,12 @@ function policyUsesProvider(policy: unknown, provider: string): boolean {
   );
 }
 
-async function fixture(t: TestContext, workspaceNamespace: string = namespace.name) {
-  const placedNamespace = { ...namespace, name: workspaceNamespace };
+async function fixture(
+  t: TestContext,
+  workspaceNamespace: string = namespace.name,
+  namespaceId: string = namespace.id,
+) {
+  const placedNamespace = { ...namespace, id: namespaceId, name: workspaceNamespace };
   const sandbox = {
     metadata: {
       id: configuration.targetRef.sandboxId as string,
@@ -300,11 +307,32 @@ async function fixture(t: TestContext, workspaceNamespace: string = namespace.na
       }
       return { sandbox: target };
     },
-    GetWorkspace: () => {
+    GetGatewayInfo: () => ({
+      extensions: [
+        {
+          kind: 2,
+          configured_name: "openshell-driver-db-credstore",
+          implementation_name: "openshell/openshell-driver-db-credstore",
+        },
+      ],
+    }),
+    GetWorkspace: (input) => {
       if (state.workspaceDenied) {
         throw Object.assign(new Error("Workspace role denied"), {
           code: grpc.status.PERMISSION_DENIED,
         });
+      }
+      if (String(input.name) === "default") {
+        return {
+          workspace: {
+            metadata: {
+              id: "f1d7e6c5-1b2a-4c3d-8e9f-102938475600",
+              name: "default",
+              labels: {},
+            },
+            status: { phase: "WORKSPACE_PHASE_ACTIVE" },
+          },
+        };
       }
       return {
         workspace: {
@@ -313,9 +341,10 @@ async function fixture(t: TestContext, workspaceNamespace: string = namespace.na
             name: placedNamespace.name,
             labels: {
               "app.kubernetes.io/managed-by": "openclaw-enterprise",
-              "openclaw.dev/namespace-id": namespace.id,
+              "openclaw.dev/namespace-id": placedNamespace.id,
             },
           },
+          status: { phase: "WORKSPACE_PHASE_ACTIVE" },
         },
       };
     },
@@ -3661,6 +3690,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     source: oneRepoSource,
     bindings: [secondBinding],
     grants: [{ repository: "fixture/second", access: "write" }],
+    ceiling,
   });
   assert.ok(admittedExact);
   assert.ok(
@@ -3679,6 +3709,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     source: twoRepoSource,
     bindings: [secondBinding],
     grants: [{ repository: "fixture/second", access: "write" }],
+    ceiling,
   });
   assert.ok(admittedSuperset);
   assert.equal(
@@ -3810,4 +3841,148 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     ),
     false,
   );
+});
+
+test("OpenShell TokenService rejects static credentials containing CR, LF, or NUL before mutating state or the Gateway", async (t) => {
+  const ownedNamespace = { ...namespace, id: `ns_${randomUUID()}` };
+  const f = await fixture(t, ownedNamespace.name, ownedNamespace.id);
+  const tokenServiceId = "openshell";
+  const tokenServiceInstanceId = randomUUID();
+  const backend: Backend<OpenShellGateway> = {
+    ...f.backend,
+    drivers: { ...f.backend.drivers, token_service: tokenServiceId },
+  };
+  const storeIdentity = await OpenShellTokenServiceDriver.readStoreIdentity(backend, t.signal);
+  const platformState = new InMemoryPlatformState();
+  await platformState.transact(async ({ installations, namespaces }) => {
+    await installations.createInstallation({
+      id: "installation",
+      name: "Test",
+      createdAt: ownedNamespace.createdAt,
+    });
+    await installations.selectTokenServiceInstance({
+      id: tokenServiceInstanceId,
+      driverId: tokenServiceId,
+      storeIdentity,
+    });
+    await namespaces.createNamespace({ ...ownedNamespace, status: "ready" });
+  });
+  const driver = new OpenShellTokenServiceDriver({
+    id: tokenServiceId,
+    tokenServiceInstanceId,
+    backend,
+    storeIdentity,
+    state: platformState,
+    resolveNamespace: async () => ownedNamespace,
+  });
+
+  // OpenShell rejects CR, LF, and NUL at binding time; TokenService must refuse them at enrollment
+  // before writing any Source record, Provider Profile, or Provider.
+  for (const [invalid, expectedReason] of [
+    ["synthetic-token\n", "line_break_not_allowed"],
+    ["synthetic-token\r", "line_break_not_allowed"],
+    ["synthetic-token\r\n", "line_break_not_allowed"],
+    ["line1\nline2", "line_break_not_allowed"],
+    ["synthetic-token\0", undefined],
+  ] as const) {
+    await assert.rejects(
+      driver.createSource(
+        {
+          type: "static",
+          namespaceId: ownedNamespace.id,
+          name: "Rejected static key",
+          secret: invalid,
+          lifecycleConfig: { settings: {} },
+          config: { provider_preset: "openai" },
+        },
+        t.signal,
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof TokenServiceSourceInputError);
+        assert.equal(error.reason, expectedReason);
+        return true;
+      },
+    );
+  }
+  assert.equal(f.state.creates.length, 0);
+  assert.equal(f.state.profile, undefined);
+  assert.deepEqual(
+    await platformState.read((view) =>
+      view.credentialSources.listCredentialSources(ownedNamespace.id),
+    ),
+    [],
+  );
+
+  const created = await driver.createSource(
+    {
+      type: "static",
+      namespaceId: ownedNamespace.id,
+      name: "Valid static key",
+      secret: "synthetic-valid-token",
+      lifecycleConfig: { settings: {} },
+      config: { provider_preset: "openai" },
+    },
+    t.signal,
+  );
+  assert.equal(f.state.creates.length, 1);
+
+  const instance = {
+    sourceRef: {
+      kind: "credential_source" as const,
+      namespaceId: ownedNamespace.id,
+      id: created.id,
+    },
+    tokenServiceInstanceId,
+  };
+  for (const [invalid, expectedReason] of [
+    ["synthetic-rotated\n", "line_break_not_allowed"],
+    ["synthetic-rotated\r", "line_break_not_allowed"],
+    ["synthetic-rotated\r\n", "line_break_not_allowed"],
+    ["line1\nline2", "line_break_not_allowed"],
+    ["synthetic-rotated\0", undefined],
+    ["", undefined],
+  ] as const) {
+    await assert.rejects(
+      driver.updateSource(instance, { secret: invalid }, t.signal),
+      (error: unknown) => {
+        assert.ok(error instanceof TokenServiceSourceInputError);
+        assert.equal(error.reason, expectedReason);
+        return true;
+      },
+    );
+  }
+  assert.equal(f.state.updates.length, 0);
+
+  await driver.updateSource(instance, { secret: "synthetic-rotated-token" }, t.signal);
+  assert.equal(f.state.updates.length, 1);
+});
+
+test("staged OpenShell Proxy refuses pushed credentials containing CR, LF, or NUL before writing a Provider", async (t) => {
+  const f = await fixture(t);
+  for (const invalid of [
+    "synthetic-material\n",
+    "synthetic-material\r",
+    "synthetic-material\r\n",
+    "synthetic-material\0",
+  ]) {
+    f.setResolvedCredential(invalid, "source-v1");
+    await assert.rejects(f.configure(), OpenShellCredentialDeliveryRefusedError);
+  }
+  assert.equal(f.state.creates.length, 0);
+
+  f.setResolvedCredential("synthetic-material", "source-v1");
+  await f.configure();
+  assert.equal(f.state.creates.length, 1);
+  f.observeServing();
+
+  for (const invalid of [
+    "synthetic-rotated\n",
+    "synthetic-rotated\r",
+    "synthetic-rotated\r\n",
+    "synthetic-rotated\0",
+  ]) {
+    f.setResolvedCredential(invalid, "source-v2");
+    await assert.rejects(f.notify("source-v2"), OpenShellCredentialDeliveryRefusedError);
+  }
+  assert.equal(f.state.updates.length, 0);
 });

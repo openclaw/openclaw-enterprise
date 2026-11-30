@@ -48,7 +48,7 @@ export async function prepareFixture({
   const fixture = await createInjectedControllerFixture(
     {
       recordOperations: true,
-      channelDriver,
+      channelDrivers: [{ provider: "slack", driver: channelDriver }],
       secretDriver,
       gatewayStartupSourceDelivery: (compute, owner) =>
         compute.id === "compute-integration" && owner instanceof OCCTokenServiceDriver,

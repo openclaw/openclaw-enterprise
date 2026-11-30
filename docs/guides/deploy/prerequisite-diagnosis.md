@@ -7,6 +7,75 @@ namespace and prerequisite controllers through your infrastructure workflow firs
 The command does not create resources, update policies, change your current
 context, or run commands inside Pods.
 
+## Keep the credential plugin policy in force
+
+Run `node scripts/diagnose-kubernetes-prerequisites.ts --help` to see both commands.
+A read-only cluster check can still run a login program on your machine. For
+example, your kubeconfig may ask kubectl to run `aws` to get an EKS token.
+
+`KUBERC` selects the policy. `--require-kuberc` makes the command stop if it
+cannot use that policy. Use the flag in automation.
+
+Human-readable diagnosis prints the selected policy mode on stderr. With
+`--json` or `--inventory-eks`, stdout carries only the JSON result. The policy
+notice appears only if stderr is a terminal, even when you save stdout to a file.
+
+| Environment                               | Diagnosis                                                    | EKS address inventory             |
+| ----------------------------------------- | ------------------------------------------------------------ | --------------------------------- |
+| `KUBERC` names an approved policy         | Honors the policy, including when inherited                  | Same                              |
+| Both variables and the flag unset         | Accepts a token or client certificate. Refuses exec plugins. | Stops before collecting addresses |
+| Policy is required but missing or invalid | Stops before authentication                                  | Same                              |
+
+Set `KUBERC` to the absolute path of the policy-only JSON file approved by
+the credential owner. Leave `KUBECTL_KUBERC` unset or set it to `true`.
+An empty path or conflicting opt-out stops the run.
+
+```bash
+KUBERC=/secure/occ/operator-policy.json TMPDIR="$RUN_DIR" \
+  node scripts/diagnose-kubernetes-prerequisites.ts --require-kuberc \
+  --config "$RUN_DIR/prerequisites.json"
+```
+
+Use the stock Linux amd64 build of kubectl v1.35.0, v1.36.2, or v1.36.4.
+This mode rejects other builds based on the version and platform the client
+reports. Verify the binary yourself and use a trusted kubeconfig, PATH, and
+credential program.
+
+The policy must be a regular file of at most 64 KiB, without a final symlink.
+It must contain a single `kubectl.config.k8s.io/v1beta1` `Preference`. Only
+`DenyAll` or `Allowlist` with a nonempty list of executable names or absolute
+paths is supported. Each allowlist entry must use the `name` field. This
+mode rejects the `command` field because v1.35.0 does not support it.
+Use unescaped ASCII letters, digits, dots, underscores,
+plus signs or hyphens in each path component. Do not use `.` or `..` as
+components. Do not set aliases, command defaults or other options.
+
+This example permits only the `aws` plugin.
+
+```json
+{
+  "apiVersion": "kubectl.config.k8s.io/v1beta1",
+  "kind": "Preference",
+  "credentialPluginPolicy": "Allowlist",
+  "credentialPluginAllowlist": [{ "name": "aws" }]
+}
+```
+
+A plugin policy controls which program kubectl runs. It does not approve the
+program’s arguments or restrict other programs such as direct AWS CLI calls.
+
+The command rechecks the original policy and its private copy during the run.
+If either changes, stop and verify the policy before starting again. A change
+cannot revoke a request already in progress. `DenyAll` blocks credential plugins.
+A context using only a token or client certificate can still authenticate.
+A context combining an exec plugin and another credential is rejected.
+If the result is unknown, check with the policy owner that the selected plugin
+is allowed. A connection failure can produce the same result.
+
+If your policy needs other settings, a managed YAML file or immediate revocation,
+use the infrastructure owner's inventory. Never convert managed YAML, drop
+rules or disable a required policy to work around a refusal.
+
 ## Collect EKS addresses
 
 Use the cluster ARN from your infrastructure outputs and the intended kubeconfig
@@ -15,18 +84,19 @@ exist. You need AWS CLI access to call `sts get-caller-identity`,
 `eks describe-cluster`, and `ec2 describe-network-interfaces`. The Kubernetes
 identity needs to read the `default/kubernetes` Service and list its EndpointSlices.
 
-Address collection pins the verified server and CA in a private temporary
-kubeconfig. It requires `KUBECTL_KUBERC=false` for the command, including for
-token and client certificate credentials. This disables all `kuberc` rules,
-including credential plugin rules. Use the command only with a trusted
-kubeconfig and context and the credential owner's permission. If policy requires
-kubectl preferences, collect the addresses through the infrastructure workflow.
-Set `TMPDIR` to an existing private directory before running the command.
+Address collection pins the verified server and CA in a private kubeconfig.
+Set `TMPDIR` to an existing private directory. Supply the
+[approved policy](#keep-the-credential-plugin-policy-in-force).
 
 ```bash
-KUBECTL_KUBERC=false TMPDIR=/secure/occ/prerequisite-run node scripts/diagnose-kubernetes-prerequisites.ts \
+KUBERC=/secure/occ/operator-policy.json TMPDIR=/secure/occ/prerequisite-run \
+  node scripts/diagnose-kubernetes-prerequisites.ts --require-kuberc \
   --inventory-eks "$EKS_CLUSTER_ARN" --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT"
 ```
+
+Inventory requires a policy or an explicit opt-out, even for static credentials.
+Only with the credential owner's approval, unset `KUBERC`, omit
+`--require-kuberc` and set `KUBECTL_KUBERC=false` for this command.
 
 Success prints JSON with `apiCidrs` for API egress and `eks.webhookCidrs` for
 webhook ingress. Each address is IPv4 with a `/32` prefix. API address
@@ -142,17 +212,11 @@ Use an exec plugin, token or client certificate in place of a built-in
 kubeconfig `auth-provider`. The command refuses built-in providers before
 making requests because their refresh can replace credentials in a kubeconfig.
 
-Diagnosis disables all kubectl preferences so defaults cannot change the
-verified target. An approved token or client certificate works without an
-exec plugin exception. For an exec plugin, follow the credential owner's
-procedure. If it permits running the plugin without kubectl preferences for
-the trusted kubeconfig and context, prefix this command with
-`KUBECTL_KUBERC=false`. The command does not apply any `kuberc` rules,
-including a credential plugin policy. An inherited `KUBECTL_KUBERC=false` or
-`KUBERC=off` also permits the diagnostic to run the plugin. Check with the
-credential owner before using that environment. If policy requires those rules for
-the plugin, use an approved credential without a plugin. If policy requires
-kubectl preferences for every call, use the infrastructure workflow.
+With `KUBERC` and `KUBECTL_KUBERC` unset and no `--require-kuberc`, diagnosis
+accepts tokens and client certificates but refuses exec plugins. Neither command
+loads `~/.kube/kuberc` implicitly. When no policy is selected or required,
+`KUBECTL_KUBERC=false` or `KUBERC=off` permits unrestricted exec during diagnosis.
+Check for inherited opt-outs and use them only with the credential owner's approval.
 
 The operator needs named reads of the GatewayClass, Deployments,
 CRDs, namespace and `default/kubernetes` Service, and list access to that
@@ -163,7 +227,7 @@ check needs `get` access to the named Service and NetworkPolicy.
 ## Run and interpret the checks
 
 Set `RUN_DIR` to an existing private directory that contains `prerequisites.json`.
-Use the command-local `KUBECTL_KUBERC=false` prefix when approved for an exec plugin.
+For an exec plugin, [supply the approved policy](#keep-the-credential-plugin-policy-in-force).
 
 ```bash
 RUN_DIR=/secure/occ/prerequisite-run

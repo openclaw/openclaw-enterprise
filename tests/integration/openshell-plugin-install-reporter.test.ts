@@ -16,7 +16,7 @@ import {
 
 const reporter = new URL("../helpers/openshell-plugin-install-reporter.ts", import.meta.url).href;
 const stages = new URL("../helpers/openshell-stage.ts", import.meta.url).href;
-const progress = new URL("../../scripts/ci/openshell-progress.mjs", import.meta.url).href;
+const progress = new URL("../../scripts/ci/openshell-progress.ts", import.meta.url).href;
 const installationFields = new URL(
   "../../apps/controller/src/composition/installation-fields.ts",
   import.meta.url,

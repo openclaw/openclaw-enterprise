@@ -203,16 +203,20 @@ Create a private evidence directory and record these values before mutation.
       Before starting restored services, block production traffic and outbound
       access to production repository, channel, and model providers. A restored
       worker can otherwise revoke credentials still in use or send live
-      deliveries. Use isolated test endpoints and credentials for checks that
-      need a provider. If you restored Configuration values, read a known saved
-      Configuration through the restored application by its exact Namespace and
-      Configuration IDs. Compare its generation and a representative nonsecret
-      value with the source baseline. Through the same application, verify a
-      known Agent revision and compare a nonsecret setting with that revision's
-      baseline. PostgreSQL stores the revision's immutable configuration
-      snapshot, which can differ from the current draft. Do not print or record
-      sensitive Configuration or Secret material. Reopen an existing session
-      and check a known workspace file. Record the recovery time.
+      deliveries. Use isolated test endpoints and credentials.
+      If you restored an Agent, compare a nonsecret revision setting with
+      the baseline through the application. PostgreSQL stores immutable
+      revision snapshots that can differ from drafts. Never print or record
+      sensitive Configuration or Secret material. Reopen an existing session,
+      check a known workspace file and record recovery time.
+      For recovery after production writes,
+      [take a fresh archive of the retained candidate database](upgrade-baseline.md).
+- [ ] If you restored a Configuration, keep production blocked. Read it through
+      the application by exact Namespace and Configuration IDs. Compare its
+      generation and a representative nonsecret setting with the baseline.
+      On this copy, use the candidate controller to save representative release
+      settings. Switch to the intended recovery controller. Save those same
+      values and deploy a test Agent from that Configuration.
 - [ ] Authentication origin, cookie domain, auth-secret identity, TLS material,
       bootstrap key storage, service-principal and service-key identities,
       repository registry metadata, broker sessions, and external provider or

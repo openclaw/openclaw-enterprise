@@ -60,17 +60,18 @@ type OpenShellRepositorySourceSelection = {
   readonly namespaceId: string;
   readonly source: Readonly<GitHubAppInstallationCredentialSource>;
   readonly bindings: readonly AdmittedRepositoryBinding[];
+  readonly ceiling: RepositoryNetworkPolicyCeiling;
 };
 
 function selectedSourceRepositories(
   registry: GitHubRepositoryRegistry,
-  { namespaceId, source, bindings }: OpenShellRepositorySourceSelection,
+  { namespaceId, source, bindings, ceiling }: OpenShellRepositorySourceSelection,
   selected = resolveSelectedRepositoryScope(registry, namespaceId, bindings),
 ): RepositoryNetworkPolicyCeiling {
   if (
     source.namespaceId !== namespaceId ||
     source.state !== "ready" ||
-    !isGitHubAppSourceScopeCurrent(source, registry)
+    !isGitHubAppSourceScopeCurrent(source, registry, ceiling)
   ) {
     return [];
   }
@@ -90,7 +91,7 @@ function selectedSourceRepositories(
 /** Qualify Installation limits using only GitHub identities in this authorized Source. */
 export function openShellRepositorySourceCeiling(
   registry: GitHubRepositoryRegistry,
-  input: OpenShellRepositorySourceSelection & { readonly ceiling: RepositoryNetworkPolicyCeiling },
+  input: OpenShellRepositorySourceSelection,
 ): RepositoryNetworkPolicyCeiling {
   try {
     return selectedSourceRepositories(registry, input).flatMap((selected) => {
@@ -147,7 +148,12 @@ export function prepareOpenShellRepositorySource(
       appId: registry.appId,
       installationId: registry.githubInstallationId,
       resolveGrants(source) {
-        const verified = selectedSourceRepositories(registry, { namespaceId, source, bindings });
+        const verified = selectedSourceRepositories(registry, {
+          namespaceId,
+          source,
+          bindings,
+          ceiling,
+        });
         if (
           source.scope.repositories.length !== requested.length ||
           verified.length !== requested.length

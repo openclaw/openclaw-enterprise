@@ -112,7 +112,7 @@ export function candidateDeploymentError(
     return {
       code: "RUNTIME_AUTHENTICATION_FAILED",
       message:
-        "The model provider rejected this version's credential (HTTP 401 or 403). Check that the key or token is valid and can use the selected model, update or replace the Agent's model credential, then deploy a new version.",
+        "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.",
     };
   }
   if (scenario.candidateModelProbeCause) {
