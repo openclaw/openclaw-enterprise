@@ -1671,13 +1671,14 @@ run_preflight_jobs() {
                 select(.event | strings | startswith("migration.")) | [.event, .code]] |
               if . == [["migration.failed", "MIGRATION_HISTORY_UNSUPPORTED"]] then "unsupported"
               elif . == [["migration.failed", "MIGRATION_DEVICE_LOGIN_PENDING"]] then "login"
+              elif . == [["migration.failed", "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"]] then "cutover"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"]] then "oauth"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CONNECTIONS_PENDING"]] then "connections"
               else empty end
             ' "$evidence_dir/preflight-migration.log" 2>/dev/null) || migration_failure=''
           fi
           # A failed child can be observed before the Job reaches a terminal condition.
-          if [[ "$migration_failure" == login || "$migration_failure" == oauth || "$migration_failure" == connections ]] && ! jq -e '
+          if [[ "$migration_failure" == login || "$migration_failure" == cutover || "$migration_failure" == oauth || "$migration_failure" == connections ]] && ! jq -e '
             [.status.conditions[]? | select(.status == "True") | .type] |
             any(. == "Failed") and all(. != "Complete" and . != "SuccessCriteriaMet")
           ' "$evidence_dir/preflight-migration-job-status.json" >/dev/null 2>&1; then
@@ -1687,6 +1688,8 @@ run_preflight_jobs() {
             message="retained OAuth consent or template-backed Sources block migration 0097 (MIGRATION_OAUTH_CONNECTIONS_PENDING). No ${writer_qualifier}OCC writer was stopped. Ask the credential owner to retire affected Sources on the installed release and confirm consent cleanup before retrying. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == oauth ]]; then
             message="confidential OAuth Clients block migration 0097 (MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED). No ${writer_qualifier}OCC writer was stopped. Ask the Client owner to remove affected Clients on the installed release and confirm private-material cleanup before retrying. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == cutover ]]; then
+            message="unresolved credential cutover prerequisites block migration 0095 (MIGRATION_CREDENTIAL_CUTOVER_BLOCKED). No ${writer_qualifier}OCC writer was stopped. Retire active Credential Gateway delivery, settle pending work, revoke legacy ServiceAccount PATs, and resolve any retained OAuth custody or standalone Repository revisions on the installed release as in docs/guides/deploy/production-upgrade-credentials.md before retrying. See preflight-migration.log in $evidence_dir. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == login ]]; then
             message="outstanding Codex device logins block the upgrade (MIGRATION_DEVICE_LOGIN_PENDING). No ${writer_qualifier}OCC writer was stopped. Cancel the logins if the old controller is available or wait for them to expire. Keep any stopped writers stopped."
           elif [[ "$component" == migration && -n "${guarded_migration_id:-}" ]]; then
