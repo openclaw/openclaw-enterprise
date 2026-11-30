@@ -256,12 +256,6 @@ export function validateLaneInputsBeforeSideEffects(
   if (prepare.k3d && !isOpenShellLane(name) && effectiveEnv.OPENCLAW_CI_K3S_IMAGE) {
     assertImmutableImageReference(effectiveEnv.OPENCLAW_CI_K3S_IMAGE, "OPENCLAW_CI_K3S_IMAGE");
   }
-  const openShellApiKeyWorkflowFile = [
-    "tests/integration/openshell-upstream-real.test.ts",
-    "tests/integration/openshell-refresh-real.test.ts",
-    "tests/integration/openshell-withdrawal-real.test.ts",
-    "tests/integration/openshell-gateway-tool-policy-real.test.ts",
-  ].some((path) => path === file);
   // Custom keys must not reach sibling tests that register the public provider.
   if (isOpenShellLane(name)) {
     const endpoint = effectiveEnv.OCC_TEST_OPENSHELL_MODEL_BASE_URL?.trim();
@@ -271,8 +265,14 @@ export function validateLaneInputsBeforeSideEffects(
     }
     const customEndpoint =
       parsedEndpoint && parsedEndpoint.href.replace(/\/$/u, "") !== "https://api.openai.com/v1";
-    if (customEndpoint && !openShellApiKeyWorkflowFile) {
-      throw new Error("Custom OpenShell model endpoints require a focused gateway workflow file.");
+    if (
+      customEndpoint &&
+      file !== "tests/integration/openshell-upstream-real.test.ts" &&
+      file !== "tests/integration/openshell-refresh-real.test.ts"
+    ) {
+      throw new Error(
+        "Custom OpenShell model endpoints require a focused upstream or refresh workflow file.",
+      );
     }
     if (effectiveEnv.OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE) {
       if (

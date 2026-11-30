@@ -1,17 +1,26 @@
 import assert from "node:assert/strict";
 import type { ChildProcessEventMap, SpawnOptions } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { writeSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
+import type { Server as NetServer } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import vm from "node:vm";
 
 import { EXITED_OPENCLAW_STATE_STOP_WAIT_MS as STOP_WAIT_MS } from "../../apps/controller/src/drivers/compute/embedded-gateway-owner.ts";
-import { AGENT_WITH_NODE_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import {
+  AGENT_WITH_NODE_ENTRYPOINT,
+  RUNTIME_WRAPPER_COMMAND,
+  codexLaunchEntrypoint,
+  splitBoxWorkspaceLaunch,
+} from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { OPENCLAW_STATE_DATABASE_SCHEMA_VERSION as STATE_CURRENT } from "../../apps/controller/src/drivers/compute/runtime-startup.ts";
+import { readWorkspaceOutcome } from "../../deploy/runtime/strands-box/supervisor.mjs";
+import { containerProgram } from "./kubernetes-workload-program-cases.ts";
 import {
   finishDoctor,
   readVersion,
@@ -68,6 +77,8 @@ type LockCommandResult = { status: number | null; stdout: string; error?: Error 
 
 interface HarnessOptions {
   env?: NodeJS.ProcessEnv;
+  entrypoint?: string;
+  outcomeSocketPath?: string;
   setup?: (options: SetupOptions) => SetupResult;
   bindError?: string;
   // OpenClaw's read-only lock inspection, and the own-namespace release of an exited child:
@@ -110,6 +121,8 @@ async function runHarness(
   doctor: HarnessDoctor = () => assert.fail("Doctor must not run"),
   {
     env = {},
+    entrypoint = AGENT_WITH_NODE_ENTRYPOINT,
+    outcomeSocketPath,
     setup = () => ({ status: 0 }),
     bindError,
     lockInspection = freeLock,
@@ -124,6 +137,7 @@ async function runHarness(
   const stopHandlers: Array<() => void> = [];
   const errors: string[] = [];
   const servers: CapturedServer[] = [];
+  const outcomeServers: NetServer[] = [];
   const fixtureFailure = Promise.withResolvers<never>();
   let holds = 0;
   let stopped = false;
@@ -188,6 +202,39 @@ async function runHarness(
       if (specifier === "node:http") {
         return { createServer: (handler: RequestHandler) => listener(servers, handler, bindError) };
       }
+      if (specifier === "node:fs" && outcomeSocketPath !== undefined) {
+        const realFs = nodeRequire("node:fs") as typeof import("node:fs");
+        return {
+          ...realFs,
+          rmSync(
+            path: Parameters<typeof realFs.rmSync>[0],
+            options?: Parameters<typeof realFs.rmSync>[1],
+          ) {
+            return realFs.rmSync(
+              path === "/run/oce-workspace/outcome.sock" ? outcomeSocketPath : path,
+              options,
+            );
+          },
+        };
+      }
+      if (specifier === "node:net" && outcomeSocketPath !== undefined) {
+        const realNet = nodeRequire("node:net") as typeof import("node:net");
+        return {
+          ...realNet,
+          createServer(connectionListener?: Parameters<typeof realNet.createServer>[0]) {
+            const server = realNet.createServer(connectionListener);
+            outcomeServers.push(server);
+            const originalListen = server.listen.bind(server);
+            server.listen = ((...args: unknown[]) => {
+              if (args[0] === "/run/oce-workspace/outcome.sock") {
+                return originalListen(outcomeSocketPath);
+              }
+              return (originalListen as (...listenArgs: unknown[]) => NetServer)(...args);
+            }) as typeof server.listen;
+            return server;
+          },
+        };
+      }
       if (specifier !== "node:child_process") {
         return nodeRequire(specifier);
       }
@@ -245,17 +292,20 @@ async function runHarness(
     },
   };
   vm.runInNewContext(
-    AGENT_WITH_NODE_ENTRYPOINT.replace("\ninitializeRuntimeAssets();\n", "\n").replace(
-      "\npublishAgentPluginSkillPath();\n",
-      "\n",
-    ),
+    entrypoint
+      .replace("\ninitializeRuntimeAssets();\n", "\n")
+      .replace("\npublishAgentPluginSkillPath();\n", "\n"),
     context,
   );
   const synchronous = spawned.map(({ name }) => name);
-  for (let turn = 0; turn < 100 && holds === 0 && spawned.length < 3; turn += 1) {
+  for (
+    let turn = 0;
+    turn < 100 && holds === 0 && outcomeServers.length === 0 && spawned.length < 3;
+    turn += 1
+  ) {
     await Promise.race([nextTurn(), fixtureFailure.promise]);
   }
-  return { spawned, synchronous, errors, holds, servers, lockCalls, ends };
+  return { spawned, synchronous, errors, holds, servers, outcomeServers, lockCalls, ends };
 }
 
 test("Harness starts current and fresh workspace node state without Doctor", async (t) => {
@@ -721,5 +771,116 @@ test("Harness releases a native setup that did not exit 0 and never one that did
       lockInspection: heldLock,
     });
     assert.deepEqual(outcome.ends, ends, JSON.stringify(result));
+  }
+});
+
+test("Strands split file-node publishes gateway-state-lock to workspace outcome after lock inspection", async (t) => {
+  const combined = [
+    ...RUNTIME_WRAPPER_COMMAND,
+    ...nodeProgramArguments(
+      codexLaunchEntrypoint({
+        providerOwned: true,
+        protected: false,
+        withNode: true,
+        explicitProxy: true,
+        strandsBox: true,
+      }),
+    ),
+  ];
+  const split = splitBoxWorkspaceLaunch(combined, "");
+  assert.ok(split);
+  const fileNodeProgram = containerProgram({
+    args: split.fileNode.slice(RUNTIME_WRAPPER_COMMAND.length),
+  });
+
+  // The file-node must classify the lock before it publishes the check.
+  // The supervisor serves that check to the Worker over the diagnostic route.
+  const cases: Array<{
+    label: string;
+    version: number | undefined;
+    options: HarnessOptions;
+    withHolder: boolean;
+    expectedCheck: string | undefined;
+  }> = [
+    {
+      label: "state migration with unverifiable lock holder",
+      version: STATE_CURRENT - 1,
+      options: {},
+      withHolder: true,
+      expectedCheck: "gateway-state-lock",
+    },
+    {
+      label: "workspace baseline with unverifiable lock holder",
+      version: undefined,
+      options: { setup: () => ({ status: 1, signal: null }) },
+      withHolder: true,
+      expectedCheck: "gateway-state-lock",
+    },
+    {
+      label: "state migration without lock holder",
+      version: STATE_CURRENT - 1,
+      options: {},
+      withHolder: false,
+      expectedCheck: "state-migration",
+    },
+    {
+      label: "workspace baseline without lock holder",
+      version: undefined,
+      options: { setup: () => ({ status: 1, signal: null }) },
+      withHolder: false,
+      expectedCheck: "workspace-baseline",
+    },
+    {
+      label: "clean workspace ready",
+      version: undefined,
+      options: {},
+      withHolder: false,
+      expectedCheck: undefined,
+    },
+  ];
+
+  for (const scenario of cases) {
+    await t.test(scenario.label, async (t) => {
+      const directory = await workspaceNodeDirectory(t, scenario.version);
+      const outcomeSocketPath = join(directory, "outcome.sock");
+      const holder = nodeStateHolder(directory);
+      const outcome = await runHarness(
+        directory,
+        scenario.version === undefined ? undefined : (child) => child.emit("close", 1, null),
+        {
+          ...scenario.options,
+          entrypoint: fileNodeProgram,
+          outcomeSocketPath,
+          lockInspection: scenario.withHolder ? inspection([holder]) : freeLock,
+          exitRelease: scenario.withHolder ? keptLocks : released,
+        },
+      );
+      assert.equal(outcome.outcomeServers.length, 1);
+      const [server] = outcome.outcomeServers;
+      assert.ok(server);
+      t.after(() => server.close());
+      if (!server.listening) {
+        await once(server, "listening");
+      }
+      const reported = await readWorkspaceOutcome(outcomeSocketPath);
+      if (scenario.expectedCheck === undefined) {
+        assert.equal(reported, undefined);
+        assert.equal(outcome.holds, 0);
+        assert.deepEqual(
+          outcome.spawned.map(({ name }) => name),
+          ["setup", "node"],
+        );
+      } else {
+        assert.equal(outcome.holds, 1);
+        assert.ok(reported && typeof reported === "object");
+        assert.equal(reported.component, "agent");
+        assert.equal(reported.check, scenario.expectedCheck);
+        assert.equal(reported.code, "UNAVAILABLE");
+        assert.ok(Number.isFinite(Date.parse(reported.checkedAt)));
+        if (scenario.withHolder) {
+          assert.equal(outcome.errors.at(-1), lockHoldLine(holder, "Harness"));
+        }
+      }
+    });
   }
 });

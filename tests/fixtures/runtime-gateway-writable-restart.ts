@@ -559,8 +559,12 @@ export async function runWritableGatewayRestart(t: TestContext) {
   // namespace and cannot verify that the holder stopped, so OpenClaw refuses to read the
   // configuration. The wrapper must hold that refusal under its own check and name the
   // lock, not report a tool policy failure (finding 2864). Recovery stays with the operator.
+  // The exec'd process is in the container's PID namespace, and OpenClaw records its own
+  // namespace the same way. /proc/1/ns/pid is not used: `docker run --detach` and `docker start`
+  // can return while PID 1 is still runc's non-dumpable init, which the image's non-root user
+  // cannot read (readlink exits 1 without output). `-v` names the error of a failed read.
   const pidNamespace = async (name: string) =>
-    (await runDocker(["exec", name, "readlink", "/proc/1/ns/pid"])).stdout.trim();
+    (await runDocker(["exec", name, "readlink", "-v", "/proc/self/ns/pid"])).stdout.trim();
   const killedNamespace = await pidNamespace(replacement.containerName);
   await killContainer(replacement.containerName);
   // The kernel hands out the lowest free namespace inode number, so a container started at
