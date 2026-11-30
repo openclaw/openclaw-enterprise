@@ -11,10 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -137,7 +135,23 @@ func (transport *k3dOrderingTransport) RoundTrip(request *http.Request) (*http.R
 }
 
 func TestK3dCodexPreflightOrdering(t *testing.T) {
-	for _, scenario := range []string{"refused", "invalid result", "cleanup failure", "cancelled", "accepted", "API failure", "OpenShell routing", "routing and rollback failure", "routing and probe cleanup failure", "controller import failure", "network check failure", "keep on failure"} {
+	for _, scenario := range []string{
+		"refused",
+		"invalid result",
+		"cleanup failure",
+		"cancelled",
+		"accepted",
+		"API failure",
+		"OpenShell routing",
+		"routing and rollback failure",
+		"routing and probe cleanup failure",
+		"controller import failure",
+		"controller fails during runtime import",
+		"runtime import failure",
+		"network check failure",
+		"danger-full-access overlaps runtime and routing",
+		"keep on failure",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			state := filepath.Join(root, "state")
@@ -163,13 +177,17 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				imageList += staging + " application/vnd.oci.image.manifest.v1+json " + profileTestDigest + "\n"
 			}
 			probePID := filepath.Join(root, "probe.pid")
+			probeReady := filepath.Join(root, "probe.ready")
+			runtimeImportPID := filepath.Join(root, "runtime-import.pid")
+			runtimeImportReady := filepath.Join(root, "runtime-import.ready")
 			controllerPresent := ":"
 			// The network check starts once the controller image is imported and
 			// runs alongside the Codex check and the routing install. Its first
 			// probe resource waits here until a sibling's outcome cancels it.
 			networkProbe := "while :; do :; done"
+			runtimeImportCommand := `[ "$KUBECONFIG" = ` + shellQuote(filepath.Join(state, "kubeconfig")) + ` ] && [ -f "$KUBECONFIG" ] && [ -f ` + shellQuote(filepath.Join(state, "container-kubeconfig")) + ` ]`
 			// Clear optional lifecycle inputs without reading or recording credentials.
-			for _, key := range []string{"DOCKER_CONTEXT", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentImageRegistrySetting, "OCC_DEVELOPMENT_OPENSHELL_HELM_CHART", "OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART", "OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST"} {
+			for _, key := range []string{"DOCKER_CONTEXT", "OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE", "OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY", "OCC_DEVELOPMENT_REPOSITORY_IMAGE", developmentImageRegistrySetting, "OCC_DEVELOPMENT_OPENSHELL_HELM_CHART", "OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART", "OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST"} {
 				t.Setenv(key, "")
 			}
 			for key, value := range map[string]string{
@@ -193,6 +211,9 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				// The inspection override must keep the failed stack instead of
 				// rolling it back, and must tell the operator how to clean up.
 				t.Setenv("OCC_DEVELOPMENT_KEEP_ON_FAILURE", "1")
+			}
+			if scenario == "danger-full-access overlaps runtime and routing" {
+				t.Setenv("OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE", "danger-full-access")
 			}
 			transport := &k3dOrderingTransport{certManagerOnly: true}
 			chartResult := "exit 45"
@@ -228,11 +249,26 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				// PATH holds only fixtures, so both wait with shell builtins.
 				probe = "echo $$ > " + shellQuote(probePID) + "; while :; do :; done"
 				controllerPresent = "while [ ! -s " + shellQuote(probePID) + " ]; do :; done; exit 1"
+			case "controller fails during runtime import":
+				// The selected runtime image imports concurrently with controller
+				// import, so controller failure stops the in-flight runtime import.
+				runtimeImportCommand = "echo $$ > " + shellQuote(runtimeImportPID) + "; : > " + shellQuote(runtimeImportReady) + "; while :; do :; done"
+				controllerPresent = "while [ ! -f " + shellQuote(runtimeImportReady) + " ]; do :; done; exit 1"
+			case "runtime import failure":
+				// The runtime import fails only once the sibling network check is
+				// running, proving both overlap and runtime failure stops the probe.
+				networkProbe = "echo $$ > " + shellQuote(probePID) + "; : > " + shellQuote(probeReady) + "; while :; do :; done"
+				runtimeImportCommand = "while [ ! -f " + shellQuote(probeReady) + " ]; do :; done; exit 47"
 			case "network check failure":
 				// The first probe resource fails only once the Codex check is
 				// running, so the check failure must stop the Codex check.
 				probe = "echo $$ > " + shellQuote(probePID) + "; while :; do :; done"
 				networkProbe = "while [ ! -s " + shellQuote(probePID) + " ]; do :; done; exit 1"
+			case "danger-full-access overlaps runtime and routing":
+				// In danger-full-access mode the Codex check is skipped, so routing
+				// starts while the image branch imports the runtime image.
+				runtimeImportCommand = "echo $$ > " + shellQuote(runtimeImportPID) + "; : > " + shellQuote(runtimeImportReady) + "; while :; do :; done"
+				transport.waitFor = runtimeImportReady
 			}
 			deleteResult := ":"
 			if scenario == "cleanup failure" || scenario == "routing and rollback failure" {
@@ -259,6 +295,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				"k3d": `"cluster list -o json") if [ -f ` + shellQuote(filepath.Join(root, "created")) + ` ]; then echo '[{"name":"occ-dev-order"}]'; else echo '[]'; fi ;;
 "cluster create occ-dev-order "*) : > ` + shellQuote(filepath.Join(root, "created")) + ` ;;
 "kubeconfig get occ-dev-order") printf '%s\n' 'contexts:' '- name: k3d-occ-dev-order' '  context:' '    cluster: owned' 'clusters:' '- name: owned' '  cluster:' '    server: https://127.0.0.1:6443' ;;
+"image import --mode direct ` + filepath.Join(state, developmentImportArchive(staging)) + ` "*) ` + runtimeImportCommand + ` ;;
 "image import --mode direct "*) [ "$KUBECONFIG" = ` + shellQuote(filepath.Join(state, "kubeconfig")) + ` ] && [ -f "$KUBECONFIG" ] && [ -f ` + shellQuote(filepath.Join(state, "container-kubeconfig")) + ` ] ;;
 "cluster delete occ-dev-order") ` + deleteResult + ` ;;`,
 				"kubectl": `"--kubeconfig "*" --context k3d-occ-dev-order get --raw=/version") ` + apiResult + ` ;;
@@ -299,11 +336,11 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			calls := commands()
 			primary, cleanupFailed := "unknown", false
 			switch scenario {
-			case "accepted", "OpenShell routing":
+			case "accepted", "OpenShell routing", "danger-full-access overlaps runtime and routing":
 				primary = "routing"
 			case "routing and rollback failure", "routing and probe cleanup failure":
 				primary, cleanupFailed = "routing", true
-			case "controller import failure":
+			case "controller import failure", "controller fails during runtime import":
 				primary = "controller-image-import"
 			case "network check failure":
 				primary = "network-verification"
@@ -324,7 +361,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 
 			wantError := "dedicated Codex sandbox preparation failed"
 			switch scenario {
-			case "accepted":
+			case "accepted", "danger-full-access overlaps runtime and routing":
 				wantError = "fixture routing download refused"
 			case "invalid result":
 				wantError = "invalid dedicated Codex sandbox preparation result"
@@ -332,8 +369,10 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				wantError = "exit status 44"
 			case "OpenShell routing", "routing and rollback failure", "routing and probe cleanup failure":
 				wantError = "fixture routing download refused"
-			case "controller import failure":
+			case "controller import failure", "controller fails during runtime import":
 				wantError = "import the development controller image: explicitly selected controller image must already exist locally"
+			case "runtime import failure":
+				wantError = "k3d failed: exit status 47"
 			case "network check failure":
 				wantError = "kubectl create -f " + filepath.Join(state, "network-probe-")
 			}
@@ -352,23 +391,22 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			if scenario == "network check failure" && !strings.Contains(output.String(), "Verifying Kubernetes network isolation before configuring gateway trust...") {
 				t.Fatalf("the network check did not start: %s", &output)
 			}
-			if scenario == "controller import failure" || scenario == "network check failure" {
-				// The import or network check failure, not the test deadline,
-				// stopped the Codex check, and its process exited before setup returned.
+			if scenario == "danger-full-access overlaps runtime and routing" && !strings.Contains(output.String(), "Workspace-write sandbox proof is not applicable and was not performed: danger-full-access was explicitly selected.") {
+				t.Fatalf("missing danger-full-access notice: %s", &output)
+			}
+			if scenario == "controller import failure" || scenario == "network check failure" || scenario == "runtime import failure" {
+				// The failing sibling, not the test deadline, stopped the held
+				// command, and its process exited before setup returned.
 				if ctx.Err() != nil {
-					t.Fatalf("the Codex check outlived the failed import: %v", ctx.Err())
+					t.Fatalf("the sibling outlived the failure: %v", ctx.Err())
 				}
-				data, err := os.ReadFile(probePID)
-				if err != nil {
-					t.Fatal(err)
+				assertExited(t, probePID)
+			}
+			if scenario == "controller fails during runtime import" || scenario == "danger-full-access overlaps runtime and routing" {
+				if ctx.Err() != nil {
+					t.Fatalf("the runtime import outlived the failure: %v", ctx.Err())
 				}
-				pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-					t.Fatalf("the canceled Codex check left process %d behind: %v", pid, err)
-				}
+				assertExited(t, runtimeImportPID)
 			}
 			index := func(prefix string) int {
 				result := -1
@@ -385,7 +423,12 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 			previous := -1
 			stages := []string{"k3d cluster create ", "docker exec k3d-occ-dev-order-server-0 nslookup ", "k3d kubeconfig get ", "kubectl --kubeconfig "}
 			runtimeImport := "k3d image import --mode direct " + filepath.Join(state, developmentImportArchive(staging)) + " "
-			if driver == "none" && scenario != "API failure" {
+			if scenario == "controller fails during runtime import" || scenario == "runtime import failure" || scenario == "danger-full-access overlaps runtime and routing" {
+				stages = append(stages, "docker tag "+runtimeImage, runtimeImport)
+				if index("node ") >= 0 {
+					t.Fatal("Codex check ran despite aborted runtime import or danger-full-access mode")
+				}
+			} else if driver == "none" && scenario != "API failure" {
 				stages = append(stages, "docker tag "+runtimeImage, runtimeImport, "docker exec k3d-occ-dev-order-server-0 ctr -n k8s.io images tag "+staging+" ", "node scripts/prepare-development-codex-seccomp.ts ")
 			} else if scenario == "routing and rollback failure" {
 				if index(runtimeImport) < 0 || index("helm show chart ") < 0 || index("node ") >= 0 {
@@ -413,7 +456,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				previous = i
 			}
 			requests := transport.requests.Load()
-			if scenario == "accepted" || scenario == "OpenShell routing" || scenario == "routing and rollback failure" || scenario == "routing and probe cleanup failure" {
+			if scenario == "accepted" || scenario == "OpenShell routing" || scenario == "routing and rollback failure" || scenario == "routing and probe cleanup failure" || scenario == "danger-full-access overlaps runtime and routing" {
 				// A refusal cancels its sibling: either or both independent downloads
 				// can have started. Neither may run before a refused sandbox check.
 				if requests < 1 || requests > 2 {
@@ -456,6 +499,98 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				t.Fatalf("rollback retained state: %v", err)
 			}
 		})
+	}
+}
+
+// Source-built runtime and controller images must stay serial in workspace-write
+// mode so two concurrent engine builds cannot compete on the developer host.
+func TestK3dSourceRuntimeBuildStaysSerialWithControllerBuild(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "state")
+	if err := os.MkdirAll(filepath.Join(root, "deploy", "runtime"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sourceIdentity := `{"commit":"0123456789abcdef0123456789abcdef01234567","sourceArchiveSha256":"` + hex64 + `","buildTimestamp":"2026-10-01T00:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(root, "deploy", "runtime", "openclaw-source.json"), []byte(sourceIdentity), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const runtimeTag = "openclaw-enterprise-runtime:kubernetes-quickstart"
+	runtimeImported := "docker.io/library/openclaw-enterprise-runtime@" + profileTestDigest
+	runtimeBuilt := filepath.Join(root, "runtime-built")
+	probePID := filepath.Join(root, "probe.pid")
+	probeReady := filepath.Join(root, "probe.ready")
+	for _, key := range []string{
+		"DOCKER_CONTEXT",
+		"OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE",
+		"OCC_DEVELOPMENT_CONTROLLER_IMAGE",
+		"OCC_KUBERNETES_RUNTIME_IMAGE",
+		"OCC_DEVELOPMENT_BUILD_CA_FILE",
+		"OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY",
+		"OCC_DEVELOPMENT_REPOSITORY_IMAGE",
+		developmentImageRegistrySetting,
+	} {
+		t.Setenv(key, "")
+	}
+	for key, value := range map[string]string{
+		"OCC_DEVELOPMENT_STATE_DIRECTORY":                   state,
+		"OCC_DEVELOPMENT_KUBERNETES_CLUSTER":                "occ-dev-serial",
+		"OCC_DEVELOPMENT_KUBERNETES_NAMESPACE":              "oce-system",
+		"OCC_DEVELOPMENT_CONTAINER_ENGINE":                  "docker",
+		"DOCKER_HOST":                                       "unix:///fixture/docker.sock",
+		"OCC_DEVELOPMENT_K3D_DNS_RESOLVER":                  "k3d",
+		"OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS":           "41",
+		"OCC_DEVELOPMENT_KUBERNETES_DISK_THRESHOLD_PERCENT": "5",
+		"OPENCLAW_DEV_PORT":                                 "3000",
+		"OCC_DEVELOPMENT_KUBERNETES_API_PORT":               "6443",
+		"OCC_DEVELOPMENT_BROWSER_PORT":                      "8443",
+	} {
+		t.Setenv(key, value)
+	}
+	t.Setenv("PATH", t.TempDir())
+	commands := fakeProfileCommands(t, map[string]string{
+		"git": `"rev-parse --verify HEAD") echo 0123456789abcdef0123456789abcdef01234567 ;;`,
+		"docker": `"version --format {{json .Server}}") echo '{"Platform":{"Name":"Docker"}}' ;;
+"info") ;;
+"exec k3d-occ-dev-serial-server-0 nslookup registry-1.docker.io") ;;
+"image inspect --format {{.Id}} ` + runtimeTag + `") echo sha256:fixture ;;
+"build -f deploy/runtime/Dockerfile "*) : > ` + shellQuote(runtimeBuilt) + ` ;;
+"image inspect --format {{json .RepoTags}} ` + runtimeTag + `") echo '["` + runtimeTag + `"]' ;;
+"image inspect --format {{.Os}}/{{.Architecture}} ` + runtimeTag + `") echo linux/amd64 ;;
+"image save --platform linux/amd64 --output "*) ;;
+"exec k3d-occ-dev-serial-server-0 ctr -n k8s.io images list") printf '%s\n' '` + runtimeTag + ` application/vnd.oci.image.manifest.v1+json ` + profileTestDigest + `' ;;
+"exec k3d-occ-dev-serial-server-0 ctr -n k8s.io images tag ` + runtimeTag + ` ` + runtimeImported + `") ;;
+"build --target runtime "*) [ -f ` + shellQuote(runtimeBuilt) + ` ] || exit 98; while [ ! -f ` + shellQuote(probeReady) + ` ]; do :; done; exit 48 ;;`,
+		"k3d": `"cluster list -o json") if [ -f ` + shellQuote(filepath.Join(root, "created")) + ` ]; then echo '[{"name":"occ-dev-serial"}]'; else echo '[]'; fi ;;
+"cluster create occ-dev-serial "*) : > ` + shellQuote(filepath.Join(root, "created")) + ` ;;
+"kubeconfig get occ-dev-serial") printf '%s\n' 'contexts:' '- name: k3d-occ-dev-serial' '  context:' '    cluster: owned' 'clusters:' '- name: owned' '  cluster:' '    server: https://127.0.0.1:6443' ;;
+"image import --mode direct "*) ;;
+"cluster delete occ-dev-serial") ;;`,
+		"kubectl": `"--kubeconfig "*" --context k3d-occ-dev-serial get --raw=/version") ;;`,
+		"helm":    `"show chart "*) exit 45 ;;`,
+		"node":    `"scripts/prepare-development-codex-seccomp.ts ` + state + ` ` + runtimeImported + ` 41") echo $$ > ` + shellQuote(probePID) + `; : > ` + shellQuote(probeReady) + `; while :; do :; done ;;`,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var output, diagnostic bytes.Buffer
+	err := upK3d(ctx, Options{Repository: root, Out: &output, Err: &diagnostic}, "none", nil, nil)
+	calls := commands()
+	if err == nil || !strings.Contains(err.Error(), "import the development controller image: ") || !strings.Contains(err.Error(), "exit status 48") {
+		t.Fatalf("want controller build exit 48 after serial runtime build, got %v; commands: %v", err, calls)
+	}
+	assertExited(t, probePID)
+	index := func(prefix string) int {
+		for i, call := range calls {
+			if strings.HasPrefix(call, prefix) {
+				return i
+			}
+		}
+		return -1
+	}
+	runtimeBuild := index("docker build -f deploy/runtime/Dockerfile ")
+	runtimeImport := index("k3d image import --mode direct " + filepath.Join(state, developmentImportArchive(runtimeTag)) + " ")
+	controllerBuild := index("docker build --target runtime ")
+	if runtimeBuild < 0 || runtimeImport <= runtimeBuild || controllerBuild <= runtimeImport {
+		t.Fatalf("source-built runtime must finish importing before controller build starts: runtimeBuild=%d runtimeImport=%d controllerBuild=%d; calls=%v", runtimeBuild, runtimeImport, controllerBuild, calls)
 	}
 }
 

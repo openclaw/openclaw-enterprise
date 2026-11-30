@@ -69,11 +69,9 @@ graph TD
   KPre --> KControl{"Control plane"}
   KControl -->|Kubernetes default| KOwned["Create cluster<br/>check DNS and API<br/>select kubeconfig"]
   KOwned --> KDriver{"Sandbox Driver"}
-  KDriver -->|none default| KRuntime["Import runtime"]
-  KRuntime --> KCodex["Verify Codex sandbox<br/>if workspace-write (default)"]
-  KCodex --> KRouting["Install routing"]
-  KRuntime --> KImages["Import images<br/>check network isolation"]
-  KRouting --> KJoin["Join setup"]
+  KDriver -->|none default| KCodex["Import selected runtime & verify<br/>Codex sandbox; install routing"]
+  KDriver -->|none default| KImages["Import images & full-access<br/>runtime; check isolation"]
+  KCodex --> KJoin["Join setup"]
   KImages --> KJoin
   KDriver -->|OpenShell| KOpenPrep["Import images and runtime<br/>prepare assets and routing<br/>check network isolation"]
   KOpenPrep --> KJoin
@@ -186,13 +184,13 @@ networks in place because the Compose project does not own them. See
 follows profile selection, the private Compose snapshot, k3d creation, runtime
 import, authenticated readiness, and cleanup through the recorded engine.
 
-`internal/occdev/openshell_k3d.go:upK3d` creates the owned cluster, checks DNS
-and selects its kubeconfig. Sandbox Driver `none` imports runtime, verifies
-[Codex confinement](docker-compose-development/startup.md#kubernetes-only-startup),
-then installs private routing. Explicit full-access mode skips this check.
-Controller import precedes network checks, which overlap PostgreSQL and optional
-repository image imports. Failure cancels siblings and triggers default rollback
-of owned resources.
+`internal/occdev/openshell_k3d.go:upK3d` creates the cluster, checks DNS, and
+selects kubeconfig. With Sandbox Driver `none`, source-built runtimes import
+first to serialize builds; selected runtimes import in the
+[Codex](docker-compose-development/startup.md#kubernetes-only-startup) branch
+before routing. Full-access mode skips Codex checks and imports runtime in the
+image branch alongside routing. Controller import precedes network checks,
+overlapping remaining imports. Failure cancels siblings and rolls back.
 `OCC_DEVELOPMENT_KEEP_ON_FAILURE` retains the failed stack for `occ dev down`.
 Both Drivers join before platform installation and authenticated readiness.
 Gateway Namespace isolation follows bootstrap Namespace readiness.
