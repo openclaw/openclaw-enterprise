@@ -493,6 +493,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       scope: { ...scope, repositories: installationToken.repositories },
       createdAt: new Date().toISOString(),
     };
+    const storedRef = this.storageRef(ref);
+    let storedCreated = false;
     try {
       return await this.state.transact(async (state) => {
         const namespace = await state.namespaces.lockNamespace(ref.namespaceId);
@@ -507,12 +509,16 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         );
         await state.credentialSources.createCredentialSource(source);
         const { stored } = encodeGitHubAppCredential(installationToken);
-        await withComputeAbortSignal(signal, () => this.store.create(this.storageRef(ref), stored));
+        await withComputeAbortSignal(signal, () => this.store.create(storedRef, stored));
+        storedCreated = true;
         signal.throwIfAborted();
         return source;
       });
     } catch (error) {
       if (!(error instanceof PostgresCommitOutcomeUnknownError)) {
+        if (storedCreated) {
+          await withoutMutationDeadline(() => this.store.delete(storedRef)).catch(() => undefined);
+        }
         await this.githubAppIssuer
           .revoke(installationToken.credential, AbortSignal.timeout(3_000))
           .catch(() => false);
@@ -820,58 +826,131 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   ): Promise<boolean> {
     const ref = source.sourceRef;
     const stored = this.storageRef(ref);
-    const committed = await this.state.transact(
-      async ({ namespaces, credentialClients, credentialSources }) => {
-        const namespace = await namespaces.findNamespace(ref.namespaceId);
-        const current = this.ownedSource(
-          await credentialSources.lockCredentialSource(ref.namespaceId, ref.id),
-        );
-        if (
-          namespace?.status !== "ready" ||
-          current?.type !== "github-app-installation" ||
-          current.state !== "ready"
-        ) {
-          if (mode === "forced") {
-            throw new ResourceStateConflictError("The GitHub App Source is unavailable.");
-          }
-          return undefined;
+    let mintedCredential: string | undefined;
+    let previousRaw: string | undefined;
+    let storedUpdated = false;
+    let committed:
+      | {
+          readonly version: string;
+          readonly minted: boolean;
+          readonly superseded?: {
+            readonly credential: string;
+            readonly providerExpiresAt: string;
+          };
         }
-        this.assertCurrentGitHubAppRegistryScope(current);
-        if (mode === "due") {
-          const receipt = await withComputeAbortSignal(signal, () =>
-            this.store.withValue(stored, async (value) => decodeGitHubAppSourceCredential(value)),
+      | undefined;
+    try {
+      committed = await this.state.transact(
+        async ({ namespaces, credentialClients, credentialSources }) => {
+          const namespace = await namespaces.findNamespace(ref.namespaceId);
+          const current = this.ownedSource(
+            await credentialSources.lockCredentialSource(ref.namespaceId, ref.id),
           );
-          if (Date.parse(receipt.expiresAt) - Date.now() > githubAppRenewalLeadMs) {
-            return receipt.deliveryPending
-              ? { version: receipt.version, minted: false }
-              : undefined;
+          if (
+            namespace?.status !== "ready" ||
+            current?.type !== "github-app-installation" ||
+            current.state !== "ready"
+          ) {
+            if (mode === "forced") {
+              throw new ResourceStateConflictError("The GitHub App Source is unavailable.");
+            }
+            return undefined;
           }
+          this.assertCurrentGitHubAppRegistryScope(current);
+          let previous: ReturnType<typeof decodeGitHubAppSourceCredential> | undefined;
+          if (mode === "due") {
+            previous = await withComputeAbortSignal(signal, () =>
+              this.store.withValue(stored, async (value) => {
+                previousRaw = value;
+                return decodeGitHubAppSourceCredential(value);
+              }),
+            );
+            if (Date.parse(previous.expiresAt) - Date.now() > githubAppRenewalLeadMs) {
+              return previous.deliveryPending
+                ? { version: previous.version, minted: false }
+                : undefined;
+            }
+          } else {
+            previous = await withComputeAbortSignal(signal, () =>
+              this.store.withValue(stored, async (value) => {
+                previousRaw = value;
+                return decodeGitHubAppSourceCredential(value);
+              }),
+            ).catch(() => {
+              signal.throwIfAborted();
+              return undefined;
+            });
+          }
+          const client = await credentialClients.find(current.clientId);
+          this.assertGitHubAppClient(client, current.namespaceId, current.scope.appId);
+          const signingKeyRef = this.clientSecretRef(client);
+          const installationToken = await withComputeAbortSignal(signal, () =>
+            this.store.withValue(signingKeyRef, (privateKey) =>
+              this.githubAppIssuer.mintInstallationToken(current.scope, privateKey, signal),
+            ),
+          );
+          mintedCredential = installationToken.credential;
+          const replacement = encodeGitHubAppCredential(
+            installationToken,
+            this.credentialProxy !== undefined,
+          );
+          await withComputeAbortSignal(signal, () => this.store.update(stored, replacement.stored));
+          storedUpdated = true;
+          signal.throwIfAborted();
+          return {
+            version: replacement.version,
+            minted: true,
+            ...(previous !== undefined && {
+              superseded: {
+                credential: previous.credential,
+                providerExpiresAt: previous.providerExpiresAt,
+              },
+            }),
+          };
+        },
+      );
+    } catch (error) {
+      if (mintedCredential !== undefined && !(error instanceof PostgresCommitOutcomeUnknownError)) {
+        let shouldRevoke = !storedUpdated;
+        if (storedUpdated && previousRaw !== undefined) {
+          const restore = previousRaw;
+          shouldRevoke = await withoutMutationDeadline(() =>
+            this.store.update(stored, restore),
+          ).then(
+            () => true,
+            () => false,
+          );
         }
-        const client = await credentialClients.find(current.clientId);
-        this.assertGitHubAppClient(client, current.namespaceId, current.scope.appId);
-        const signingKeyRef = this.clientSecretRef(client);
-        const installationToken = await withComputeAbortSignal(signal, () =>
-          this.store.withValue(signingKeyRef, (privateKey) =>
-            this.githubAppIssuer.mintInstallationToken(current.scope, privateKey, signal),
-          ),
-        );
-        const replacement = encodeGitHubAppCredential(
-          installationToken,
-          this.credentialProxy !== undefined,
-        );
-        await withComputeAbortSignal(signal, () => this.store.update(stored, replacement.stored));
-        return { version: replacement.version, minted: true };
-      },
-    );
+        if (shouldRevoke) {
+          await this.githubAppIssuer
+            .revoke(mintedCredential, AbortSignal.timeout(3_000))
+            .catch(() => false);
+        }
+      }
+      throw error;
+    }
     if (committed === undefined) {
       return false;
     }
-    const { version, minted } = committed;
+    const { version, minted, superseded } = committed;
+    const revokeSuperseded = async () => {
+      if (
+        superseded !== undefined &&
+        superseded.credential !== mintedCredential &&
+        Date.parse(superseded.providerExpiresAt) + providerClockSkewMs > Date.now()
+      ) {
+        await this.githubAppIssuer
+          .revoke(superseded.credential, AbortSignal.timeout(3_000))
+          .catch(() => false);
+      }
+    };
     if (this.credentialProxy === undefined) {
+      await revokeSuperseded();
       return minted;
     }
     // Keep the pending version in custody so another API pass can retry a failed push.
     await this.notifyCredentialUpdated(source, version, signal);
+    await revokeSuperseded();
     await this.state.transact(async ({ namespaces, credentialSources }) => {
       const namespace = await namespaces.findNamespace(ref.namespaceId);
       const current = this.ownedSource(

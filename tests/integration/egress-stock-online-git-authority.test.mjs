@@ -887,6 +887,27 @@ test("repository API credential issuance is refused while ordinary collaboration
       ).decision,
       1,
     );
+    // Double .git suffixes and empty repo slugs must be denied before Git route classification.
+    for (const [path, allowed] of [
+      ["/example/project/info/refs", true],
+      ["/example/project.git/info/refs", true],
+      ["/example/project.git.git/info/refs", false],
+      ["/example/project.GIT.git/info/refs", false],
+      ["/example/.git/info/refs", false],
+    ]) {
+      const before = approvals;
+      const discovery = request(path, "GET", Buffer.alloc(0));
+      discovery.target.query = "service=git-upload-pack";
+      const result = await send(discovery);
+      assert.deepEqual(
+        [result.decision, approvals - before],
+        allowed ? [1, 1] : [2, 0],
+        `${scope}: ${path}`,
+      );
+      if (!allowed) {
+        assert.equal(result.reason_code, "request_not_allowed");
+      }
+    }
   }
 
   await t.test("bounded selected REST bodies retain transport and authority limits", async () => {

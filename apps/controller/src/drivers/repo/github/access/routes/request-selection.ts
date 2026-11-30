@@ -326,19 +326,21 @@ function operation(
     }
     // The operator granted the installation, not one named repository. Still require exactly a
     // smart HTTP request; GitHub owns repository membership, ref protection and token permissions.
-    const repo = /^\/([a-zA-Z0-9_-]{1,100}\/[a-zA-Z0-9_.-]{1,100})(?:\.git)?\//.exec(
-      request.target.path,
-    )?.[1];
+    const raw = /^\/([a-zA-Z0-9_-]{1,100}\/[a-zA-Z0-9_.-]{1,104})\//.exec(request.target.path)?.[1];
+    if (!raw || /\.git\.git$/i.test(raw)) {
+      return { denied: "route_unsupported" };
+    }
+    const repo = raw.replace(/\.git$/i, "");
+    if (!/^[a-zA-Z0-9_-]{1,100}\/[a-zA-Z0-9_.-]{1,100}$/.test(repo)) {
+      return { denied: "route_unsupported" };
+    }
     if (
       binding.scope === "github-repository" &&
-      (!repo ||
-        !binding.repositories.some(
-          (r) => r.repository.toLowerCase() === repo.replace(/\.git$/, "").toLowerCase(),
-        ))
+      !binding.repositories.some((r) => r.repository.toLowerCase() === repo.toLowerCase())
     ) {
       return { denied: "route_unsupported" };
     }
-    return repo ? gitOperation(request, head, repo) : { denied: "route_unsupported" };
+    return gitOperation(request, head, repo);
   }
   if (request.target.path.startsWith("/repos/")) {
     if (head.contentEncoding !== "identity") {
