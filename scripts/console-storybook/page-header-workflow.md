@@ -65,6 +65,19 @@ deployment or clipboard permissions in a real browser profile.
 
    Tab back to the unchanged editor and check that the selected word is visible before typing.
 
+Open **Pages / Agents / Latest deployment failed** on desktop or **Latest deployment failed on mobile** on a phone. Tab to v6 under **Current version**. Switch windows and return. Check that v6 still has focus before pressing Enter, then check that v6 opens. Repeat with v7 under **Latest deployment**. The story simulates an unchanged list.
+
+Open **Pages / Agents / Refocus after a replacement deployment** in its own tab.
+Try 1440 × 1000 and 390 × 844. Tab to **Latest deployment** for **Research assistant**.
+On a phone, scroll until the link is near the top and the name is above the screen.
+Switch tabs and return. **Apricot assistant** disappears. Press Enter while
+**Reading deployment…** has focus. You should stay on the list. Wait without
+scrolling. When v2 appears, the full focus ring should be visible on **Research assistant**.
+Repeat in **Refocus on the same deployment**. This time, focus should return to the v1
+deployment link. Press Enter to check that the focused link opens in each story.
+
+On a signed-in disposable Controller, focus either version link and switch tabs. Have another user add an Agent above that row. Return and check that focus comes back to the same link, even when both columns point to the same version. Enter should do nothing while the version is loading. If a different version replaces it, focus should move to the Agent name. If you move to **Search Agents** while waiting, focus should stay there.
+
 In a disposable Controller, filter the list. Press Down Arrow until a test Agent scrolls into view. Switch tabs while another test user deletes that Agent. Once deletion finishes, return. The **Agents** heading should have a visible focus ring. Enter should leave you on the list.
 
 Repeat after scrolling the focused name out of view before switching tabs. In a separate run, scroll to a different position while the list reloads and stay there. Neither run should jump to the heading. If you tab to **Namespace** while waiting, check that focus stays there.
@@ -74,6 +87,6 @@ The stock Row navigation story has two rows and no built-in return delay. To che
 The signed-in browser tests hold successful responses automatically. Install the Console browser test prerequisites before running them.
 
 ```sh
-node --test --test-name-pattern="Back keeps the keyboard-focused Agent in view when the filtered list changes|refocusing after a refused row" tests/browser/console-refocus-focus.test.ts
+node --test --test-name-pattern="Back keeps the keyboard-focused Agent in view when the filtered list changes|refocusing after a refused row|Agents list refocus" tests/browser/console-refocus-focus.test.ts
 node --test --test-name-pattern="Switching Namespace|Back across Namespaces" tests/browser/console-retained-revalidation.test.ts
 ```

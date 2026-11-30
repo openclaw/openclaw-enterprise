@@ -78,6 +78,7 @@ interface AgentListContext extends AgentNavigation {
   onResume?(resume: () => void): void;
   /** A refocus recheck rebuilds this list (not Refresh or a navigation). */
   resumed?: boolean;
+  refocusLink?: { key: string; href: string } | null;
   request(
     path: string,
     options: RequestOptions & {
@@ -163,8 +164,14 @@ async function currentRevision(
 // focusable holder wraps stays readable to a screen reader meanwhile.
 const readingDeployment = (className = "delayed-status") =>
   element("span", { className }, "Reading deployment…");
-// A row's current version until that read finds its number, on the same 250 ms rule.
-const readingVersion = () => element("span", { className: "delayed-status" }, "Reading version…");
+const readingVersion = (className = "delayed-status") =>
+  element("span", { className }, "Reading version…");
+
+type RevisionColumn = "current" | "deployment";
+function revisionFocus(id: string, column: RevisionColumn, href: string) {
+  // Both columns can point to the same revision. Neither the URL nor the row alone identifies the link.
+  return { refocusKey: `${id} ${column} ${href}`, refocusFallback: `${id} name` };
+}
 // With a dozen rows, reads that landed just after the 250 ms rule's delay (console.css
 // .delayed-status and .delayed-text) replaced the text a frame or a few after it showed (16-133
 // ms, finding 1683), so once shown it stays at least READING_SHOWN_MS.
@@ -206,6 +213,12 @@ function retireHidden<Read>(
       reads.delete(id);
     }
   }
+}
+
+// On a narrow desktop the table pans independently of the page.
+export function agentListScrollPosition(control: Element) {
+  const left = control.closest(".table-scroll")?.scrollLeft ?? 0;
+  return `${window.scrollX},${window.scrollY},${left}`;
 }
 
 function agentNameLink(item: AgentRead, context: AgentNavigation) {
@@ -449,15 +462,42 @@ export function renderAgentList(context: AgentListContext) {
       }, wait);
     };
   }
-  // Fills a row's deployment cell. Focus in the cell moves to its new link, or to the row's Agent
-  // link when it has none.
-  function fillDeployment(deployment: HTMLTableCellElement, ...content: (Node | string)[]) {
-    const focused = deployment.contains(deployment.ownerDocument.activeElement);
-    deployment.replaceChildren(...content);
-    if (focused) {
-      (deployment.querySelector("a") ?? deployment.closest("tr")?.querySelector("a"))?.focus({
-        preventScroll: true,
-      });
+  // Only the link the reader left needs a focusable placeholder. The address is
+  // for matching focus, never an active link while the read is pending.
+  function pendingRevision(id: string, column: RevisionColumn) {
+    const reading = column === "current" ? readingVersion : readingDeployment;
+    const previous = context.refocusLink;
+    if (!previous || revisionFocus(id, column, previous.href).refocusKey !== previous.key) {
+      return reading();
+    }
+    const holder = element(
+      "span",
+      { tabindex: "-1", "data-return-focus-href": previous.href },
+      reading("delayed-text"),
+    );
+    Object.assign(holder.dataset, revisionFocus(id, column, previous.href));
+    return holder;
+  }
+  function fillRevisionCell(cell: HTMLTableCellElement, ...content: (Node | string)[]) {
+    const focused = cell.ownerDocument.activeElement;
+    const hadFocus = cell.contains(focused);
+    const reveal =
+      hadFocus &&
+      focused instanceof HTMLElement &&
+      focused.dataset.refocusScroll !== undefined &&
+      focused.dataset.refocusScroll === agentListScrollPosition(focused);
+    cell.replaceChildren(...content);
+    if (hadFocus) {
+      const wanted = focused instanceof HTMLElement ? focused.dataset.refocusKey : undefined;
+      const link = cell.querySelector("a");
+      const target =
+        link && (!wanted || link.dataset.refocusKey === wanted)
+          ? link
+          : cell.closest("tr")?.querySelector("a");
+      target?.focus({ preventScroll: true });
+      if (reveal && target && cell.ownerDocument.activeElement === target) {
+        target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
     }
   }
   // Fills a row's Current version cell: the version's number once its row's read finds it
@@ -473,14 +513,10 @@ export function renderAgentList(context: AgentListContext) {
         setText(shown, text);
         return;
       }
-      // A retained row's link gives way to the words; focus on it moves to the row's Agent link.
-      const focused = current.contains(current.ownerDocument.activeElement);
-      current.replaceChildren(
+      fillRevisionCell(
+        current,
         element("span", { className: "muted agent-version-unreadable" }, text),
       );
-      if (focused) {
-        current.closest("tr")?.querySelector("a")?.focus({ preventScroll: true });
-      }
       return;
     }
     const label = active ? `v${active.revision}` : shortId(item.activeRevisionId);
@@ -492,7 +528,8 @@ export function renderAgentList(context: AgentListContext) {
     }
     const version = link(label, `agents/${item.id}?revision=${item.activeRevisionId}`, context);
     version.classList.toggle("agent-revision-link", !active);
-    current.replaceChildren(version);
+    Object.assign(version.dataset, revisionFocus(item.id, "current", version.href));
+    fillRevisionCell(current, version);
   }
   function showDeployment(
     item: AgentRead,
@@ -506,10 +543,10 @@ export function renderAgentList(context: AgentListContext) {
     }
     // The cell's "Reading deployment…" (or its focusable holder).
     const fill = fillAfterReading<(Node | string)[]>(deployment.firstElementChild, (...content) =>
-      fillDeployment(deployment, ...content),
+      fillRevisionCell(deployment, ...content),
     );
     const fillVersion = fillAfterReading(
-      current.querySelector(".delayed-status"),
+      current.querySelector(".delayed-status, .delayed-text"),
       (active: CurrentVersion) => fillCurrent(current, item, active),
     );
     // A read a search retired fails here; its row is no longer shown, so it paints nothing.
@@ -536,12 +573,14 @@ export function renderAgentList(context: AgentListContext) {
             ? (result.credentialAsk ?? result.status.error?.message ?? "Deployment failed.")
             : null;
         // A long failure fits one line; its title and the Agent page give the whole text.
+        const version = link(
+          `v${result.revision.revision} · ${outcomeLabel(deploymentOutcome(result.status))}`,
+          `agents/${item.id}?revision=${result.revision.id}`,
+          context,
+        );
+        Object.assign(version.dataset, revisionFocus(item.id, "deployment", version.href));
         fill(
-          link(
-            `v${result.revision.revision} · ${outcomeLabel(deploymentOutcome(result.status))}`,
-            `agents/${item.id}?revision=${result.revision.id}`,
-            context,
-          ),
+          version,
           element(
             "span",
             {
@@ -1140,14 +1179,14 @@ export function renderAgentList(context: AgentListContext) {
       const current = element(
         "td",
         { className: "agent-current-version", "data-label": "Current version" },
-        item.activeRevisionId ? readingVersion() : "No current version",
+        item.activeRevisionId ? pendingRevision(item.id, "current") : "No current version",
       );
       // The cell keeps its column's width once its read lands, and its outcome link and one
       // note line fit the two lines the Agent cell already gives the row (finding 1488).
       const deployment = element(
         "td",
         { className: "agent-deployment", "data-label": "Latest deployment" },
-        readingDeployment(),
+        pendingRevision(item.id, "deployment"),
       );
       cells.set(deployment, { item, current });
       showDeployment(item, deployment, current);
