@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { type TestOptions } from "node:test";
 
 import { requiresNativeAdminRouting } from "../helpers/harness-topology-k3d-real.mjs";
 import {
@@ -6,14 +6,16 @@ import {
   runSharedNativeScenario,
 } from "../helpers/native-admin-browser.mjs";
 
+const nativeAdminOptions: TestOptions = { ...requiresNativeAdminRouting, timeout: 1_200_000 };
+
 test(
   "production native admin UI opens through OCC and preserves Agent boundaries",
-  { ...requiresNativeAdminRouting, timeout: 1_200_000 },
+  nativeAdminOptions,
   runNativeAdminScenario,
 );
 
 test(
   "two people share an embedded native Gateway with selective stream withdrawal",
-  { ...requiresNativeAdminRouting, timeout: 1_200_000 },
+  nativeAdminOptions,
   runSharedNativeScenario,
 );
