@@ -348,11 +348,9 @@ test("Strands Box resumes a receiver from the previous Worker's immutable Config
     const entry = prepared.requirements.environment.find((item) => item.name === name);
     assert.ok(entry && "valueFrom" in entry);
     const { name: secretName, key } = entry.valueFrom.secretKeyRef;
-    const secret = await fixture.core.readNamespacedSecret({
-      name: secretName,
-      namespace: prepared.namespace.name,
-    });
+    const secret = await fixture.core.readNamespacedSecret({ name: secretName });
     assert.ok(secret.metadata);
+    assert.equal(secret.metadata.namespace, prepared.namespace.name);
     const data: Record<string, string> = { ...secret.data };
     if (name === "OPENCLAW_NODE_SETUP_CODE") {
       const { namespaceId, agentId } = prepared.revision;
