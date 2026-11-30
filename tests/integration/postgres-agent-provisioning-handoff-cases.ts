@@ -9,7 +9,7 @@ import {
   AgentResponse,
   AgentRevisionResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import type { ProvisionAgentBody } from "../../packages/contracts/src/index.ts";
+import type { ProvisionAgentBody, SandboxDriver } from "../../packages/contracts/src/index.ts";
 import type { AgentProvisioningRecord, ControllerWorkState } from "../../packages/occ/src/index.ts";
 import { provisioningConfigurationId } from "./postgres-agent-provisioning-retry-cases.ts";
 import type {
@@ -21,6 +21,7 @@ import { handedOff, readPendingEffect, required } from "./postgres-agent-provisi
 
 import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { assertApiError } from "../helpers/api-error.ts";
+import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter, withNamespaceLockHeld } from "../helpers/postgres-locks.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -461,9 +462,10 @@ export function registerStopAndDeleteCases() {
   );
 }
 
-function replacementSandbox(): import("../../packages/contracts/src/index.ts").SandboxDriver {
+function replacementSandbox(): SandboxDriver {
   return {
     id: "sandbox-after-transport",
+    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
     capability: "sandbox",
     implementation: "openshell",
     facets: ["networking", "filesystem", "process"],
@@ -502,7 +504,9 @@ export function registerTransportCases() {
         secretDriver: original.secretDriver,
         sandboxDriver: replacementSandbox(),
         stopWorkerAfter(event) {
-          if (event.event !== "worker.completed" || event.workId !== workId) return false;
+          if (event.event !== "worker.completed" || event.workId !== workId) {
+            return false;
+          }
           completed = event;
           return true;
         },

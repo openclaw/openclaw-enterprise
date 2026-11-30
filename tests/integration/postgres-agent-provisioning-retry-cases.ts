@@ -812,7 +812,7 @@ export function registerConfigurationAndAccountCases() {
             },
             executionMode: body.executionMode,
             drivers: {
-              compute: fixture.computeDriver.id,
+              execution: { compute: fixture.computeDriver.id, sandbox: null },
               configuration: fixture.configurationDriver.id,
               iam: "native-iam",
             },
@@ -919,7 +919,7 @@ export function registerConfigurationAndAccountCases() {
             executionMode: body.executionMode,
             gatewayManagedMode: true,
             drivers: {
-              compute: fixture.computeDriver.id,
+              execution: { compute: fixture.computeDriver.id, sandbox: null },
               configuration: fixture.configurationDriver.id,
               iam: "native-iam",
             },
