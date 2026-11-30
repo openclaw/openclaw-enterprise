@@ -821,8 +821,44 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
       }
       return { ok: false, code: "MIGRATION_HISTORY_UNSUPPORTED" };
     }
+    if (code === 1 && output.includes('"code":"MIGRATION_OAUTH_CONNECTIONS_PENDING"')) {
+      assert.ok(stdout === "", "A blocked migration must not report success.");
+      assert.ok(
+        output.includes('"event":"migration.failed"'),
+        "Expected a migration failure event.",
+      );
+      if (refusal !== undefined) {
+        assert.ok(refusal.test(output), "Expected the OAuth preflight to identify the blocker.");
+      }
+      return { ok: false, code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" };
+    }
+    if (code === 1 && output.includes('"code":"MIGRATION_DATABASE_BUSY"')) {
+      assert.ok(stdout === "", "A blocked migration must not report success.");
+      assert.ok(
+        output.includes('"event":"migration.failed"'),
+        "Expected a migration failure event.",
+      );
+      if (refusal !== undefined) {
+        assert.ok(refusal.test(output), "Expected recovery instructions for a busy database.");
+      }
+      return { ok: false, code: "MIGRATION_DATABASE_BUSY" };
+    }
     if (code === 1 && output.includes('"code":"MIGRATION_HISTORY_PENDING"')) {
       return { ok: false, code: "MIGRATION_HISTORY_PENDING" };
+    }
+    if (code === 1 && output.includes('"code":"MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"')) {
+      assert.ok(stdout === "", "A blocked credential cutover must not report migration success.");
+      assert.ok(
+        output.includes('"event":"migration.failed"'),
+        "Expected a migration failure event.",
+      );
+      if (refusal !== undefined) {
+        assert.ok(
+          refusal.test(output),
+          "Expected the credential cutover preflight to identify the blocker.",
+        );
+      }
+      return { ok: false, code: "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED" };
     }
     if (code === 1 && output.includes('"code":"MIGRATION_DEVICE_LOGIN_PENDING"')) {
       assert.ok(stdout === "", "A blocked migration must not report success.");
@@ -841,6 +877,13 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
         assert.ok(refusal.test(output), "Expected a safe TokenService registration diagnostic.");
       }
       return { ok: false, code: "MIGRATION_REGISTRATION_PENDING" };
+    }
+    if (code === 1 && output.includes('"code":"MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"')) {
+      assert.ok(stdout === "", "A blocked OAuth Client must not report migration success.");
+      if (refusal !== undefined) {
+        assert.ok(refusal.test(output), "Expected an OAuth Client cleanup diagnostic.");
+      }
+      return { ok: false, code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" };
     }
     if (code === 1 && output.includes('"code":"MIGRATION_HISTORY_NOT_EMPTY"')) {
       assert.ok(
@@ -2482,6 +2525,151 @@ test(
   },
 );
 
+/** @param {pg.Client} client @param {string} instanceId */
+async function insertConfidentialOAuthClient(client, instanceId) {
+  const confidentialId = `ccr_${randomUUID()}`;
+  await client.query(
+    `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_url,token_endpoint_auth_method,token_service_instance_id,created_at)
+     VALUES($1,'oauth2','Confidential','https://accounts.google.com','confidential','https://oauth2.googleapis.com/token','client_secret_post',$2,now())`,
+    [confidentialId, instanceId],
+  );
+  return confidentialId;
+}
+
+test(
+  "OAuth endpoint authority preflight refuses retained consent and template-backed Sources independently",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "oauth_preflight", { prefix: 96 });
+    const installationId = `ins_${randomUUID()}`;
+    const namespaceId = `ns_${randomUUID()}`;
+    const actorId = `usr_${randomUUID()}`;
+    const instanceId = randomUUID();
+    const clientId = `ccr_${randomUUID()}`;
+    const stateId = createHash("sha256").update(randomUUID()).digest("hex");
+    const sourceId = `cs_${randomUUID()}`;
+    await db.app.query(
+      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'OAuth fixture',now())",
+      [installationId],
+    );
+    await db.app.query(
+      "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'OAuth fixture','ready',now())",
+      [namespaceId],
+    );
+    await db.app.query(
+      "INSERT INTO occ.iam_identities(id,kind,issuer,subject) VALUES($1,'principal','migration-fixture',$1)",
+      [actorId],
+    );
+    await db.app.query(
+      "INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity) VALUES($1,$2,'occ','fixture')",
+      [installationId, instanceId],
+    );
+    const template = (
+      await db.app.query(
+        `SELECT t.id,v.version,v.issuer,v.token_url,v.revocation_url,v.scopes
+         FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v
+           ON v.template_id=t.id AND v.version=t.current_oauth_version
+         WHERE t.namespace_id IS NULL AND t.display_name='Google OAuth'`,
+      )
+    ).rows[0];
+    await db.app.query(
+      `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_url,revocation_url,token_endpoint_auth_method,created_at)
+       VALUES($1,'oauth2','Public',$2,'public',$3,$4,'none',now())`,
+      [clientId, template.issuer, template.token_url, template.revocation_url],
+    );
+
+    const before = await historySnapshot(db);
+    const refused = { ok: false, code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" };
+    // Even expired consent blocks 0097 until the old release removes the row.
+    await db.app.query(
+      `INSERT INTO occ.authentication_states(id,kind,namespace_id,actor_id,expires_at,created_at,
+         connection_template_id,connection_template_version,oauth_client_id,binding)
+       VALUES($1,'oauth_connection',$2,$3,now()-interval '1 minute',now()-interval '11 minutes',$4,$5,$6,$7::jsonb)`,
+      [
+        stateId,
+        namespaceId,
+        actorId,
+        template.id,
+        template.version,
+        clientId,
+        JSON.stringify({
+          pkceVerifier: createHash("sha256").update(randomUUID()).digest("base64url"),
+          selectedScopes: template.scopes,
+          issuerRequired: false,
+          sessionId: randomUUID(),
+          redirectUri: "https://occ-connections.test/oauth/callback",
+        }),
+      ],
+    );
+    assert.deepEqual(
+      await runHistoryCommand(
+        db,
+        "production",
+        "--check-for-installation",
+        /retained OAuth consent/u,
+        installationId,
+      ),
+      refused,
+    );
+    assert.deepEqual(await historySnapshot(db), before);
+    const consent = await db.app.query("DELETE FROM occ.authentication_states WHERE id=$1", [
+      stateId,
+    ]);
+    assert.equal(consent.rowCount, 1, "Preflight must leave consent in place.");
+
+    // A Source can outlive the consent that created it.
+    await db.app.query(
+      `INSERT INTO occ.credential_sources
+         (id,namespace_id,name,type,config,state,created_at,owner_capability,token_service_instance_id,
+          connection_template_id,oauth_consent_version,oauth_client_id,oauth_provenance,
+          oauth_owner_principal_id,oauth_requested_scopes,oauth_granted_scopes)
+       VALUES($1,$2,'Connection','oauth2-refresh-token','{}','ready',now(),'token_service',$3,
+              $4,$5,$6,'connection_template',$7,$8::text[],$8::text[])`,
+      [
+        sourceId,
+        namespaceId,
+        instanceId,
+        template.id,
+        template.version,
+        clientId,
+        actorId,
+        template.scopes,
+      ],
+    );
+    assert.deepEqual(
+      await runHistoryCommand(db, "production", "--check", /template-backed OAuth Sources/u),
+      refused,
+    );
+    // With both blockers present, report the Source first, as the shipped migration does.
+    const confidentialId = await insertConfidentialOAuthClient(db.app, instanceId);
+    assert.deepEqual(
+      await runHistoryCommand(db, "production", "--check", /template-backed OAuth Sources/u),
+      refused,
+    );
+    assert.deepEqual(
+      await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+        assert.ok(error instanceof Error);
+        const failure = error.cause ?? error;
+        assert.ok(failure instanceof Error && "code" in failure);
+        assert.equal(failure.code, "55000");
+        assert.match(failure.message, /Retire Template-backed OAuth Sources and pending consent/u);
+      }),
+      { ok: false, code: "MIGRATION_FAILED" },
+    );
+    assert.deepEqual(await historySnapshot(db), before);
+    const source = await db.app.query("DELETE FROM occ.credential_sources WHERE id=$1", [sourceId]);
+    assert.equal(source.rowCount, 1, "Preflight and failed apply must leave the Source in place.");
+
+    // The public Client alone is safe to upgrade.
+    await db.app.query("DELETE FROM occ.oauth_clients WHERE id=$1", [confidentialId]);
+    assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+      ok: true,
+      history: "preOAuthEndpointAuthority",
+    });
+  },
+);
+
 test(
   "OAuth endpoint authority refuses confidential Client custody before dropping its address",
   requiresHistoryPostgres,
@@ -2491,7 +2679,6 @@ test(
     const installationId = `ins_${randomUUID()}`;
     const namespaceId = `ns_${randomUUID()}`;
     const instanceId = randomUUID();
-    const confidentialId = `ccr_${randomUUID()}`;
     await db.app.query(
       "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'OAuth fixture',now())",
       [installationId],
@@ -2504,12 +2691,26 @@ test(
       "INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity) VALUES($1,$2,'occ','fixture')",
       [installationId, instanceId],
     );
+    const confidentialId = await insertConfidentialOAuthClient(db.app, instanceId);
+    const publicId = `ccr_${randomUUID()}`;
     await db.app.query(
-      `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_url,token_endpoint_auth_method,token_service_instance_id,created_at)
-       VALUES($1,'oauth2','Confidential','https://accounts.google.com','confidential','https://oauth2.googleapis.com/token','client_secret_post',$2,now())`,
-      [confidentialId, instanceId],
+      `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_url,token_endpoint_auth_method,created_at)
+       VALUES($1,'oauth2','Public','https://accounts.google.com','public','https://oauth2.googleapis.com/token','none',now())`,
+      [publicId],
     );
     const before = await historySnapshot(db);
+    // Both upgrade paths must refuse while the installed release can still clean up.
+    const checks = /** @type {const} */ ([
+      ["--check", undefined],
+      ["--check-for-installation", installationId],
+    ]);
+    for (const [flag, owner] of checks) {
+      assert.deepEqual(
+        await runHistoryCommand(db, "production", flag, /complete private-material cleanup/, owner),
+        { ok: false, code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
+      );
+    }
+    assert.deepEqual(await historySnapshot(db), before);
     assert.deepEqual(
       await runHistoryMigration(db, "production", undefined, undefined, (error) => {
         const failure = error.cause ?? error;
@@ -2527,6 +2728,13 @@ test(
 
     // Simulate the old release completing private-material cleanup before removing the row.
     await db.app.query("DELETE FROM occ.oauth_clients WHERE id=$1", [confidentialId]);
+    for (const [flag, owner] of checks) {
+      assert.deepEqual(await runHistoryCommand(db, "production", flag, undefined, owner), {
+        ok: true,
+        history: "preOAuthEndpointAuthority",
+      });
+    }
+    assert.deepEqual(await historySnapshot(db), before);
     assert.deepEqual(await runHistoryMigration(db, "production"), {
       ok: true,
       history: "preOAuthEndpointAuthority",
@@ -2537,11 +2745,6 @@ test(
       )
     ).rows[0];
     assert.equal(starter.issuer_verification, null);
-    const publicId = `ccr_${randomUUID()}`;
-    await db.app.query(
-      "INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_endpoint_auth_method,created_at) VALUES($1,'oauth2','Public','https://accounts.google.com','public','none',now())",
-      [publicId],
-    );
     const matches = async (version) =>
       (
         await db.app.query("SELECT occ.oauth_client_matches_template($1,$2,$3,$4) AS matches", [
@@ -2629,6 +2832,18 @@ test(
       constraint: "oauth_clients_kind_shape",
     });
     const previous = await historyReceipts(db.migrator);
+    // 0095 is the first schema with TokenService custody for confidential Clients.
+    // The same instance can own a GitHub App, which must survive 0097.
+    const confidentialId = await insertConfidentialOAuthClient(db.app, instanceId);
+    assert.deepEqual(
+      await runHistoryCommand(db, "production", "--check", /complete private-material cleanup/),
+      { ok: false, code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
+    );
+    await db.app.query("DELETE FROM occ.oauth_clients WHERE id=$1", [confidentialId]);
+    assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+      ok: true,
+      history: "preNamespaceGitHubAppClients",
+    });
     assert.deepEqual(await runHistoryCommand(db, "production"), {
       ok: true,
       history: "preNamespaceGitHubAppClients",
@@ -2918,6 +3133,19 @@ test(
     const sourceBefore = await sourceData();
     assert.equal(before.receipts.length, prefix);
     assert.equal(sourceBefore.length, 1);
+    // Refuse during preflight before writer shutdown while OAuth custody still exists.
+    assert.deepEqual(
+      await runHistoryCommand(
+        db,
+        "production",
+        "--check-for-installation",
+        /existing OAuth custody/u,
+        installationId,
+      ),
+      { ok: false, code: "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED" },
+    );
+    assert.deepEqual(await historySnapshot(db), before);
+    assert.deepEqual(await sourceData(), sourceBefore);
     // The exact PostgreSQL cause distinguishes the explicit preflight from a later failing CHECK.
     assert.deepEqual(
       await runHistoryMigration(db, "production", undefined, undefined, (error) => {
@@ -3074,6 +3302,316 @@ test(
       (await db.app.query("SELECT id FROM occ.secrets WHERE namespace_id=$1", [namespaceId])).rows,
       [{ id: channelSecretId }],
     );
+  },
+);
+
+test(
+  "Credential cutover preflight catches 0095 blockers across pre-cutover histories before writer shutdown",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "cutover_preflight", { prefix: 94 });
+    const namespaceId = await seedCanonicalData(db, {
+      preset: true,
+      computeAdmission: true,
+      executionAdmission: true,
+      harnessSettings: true,
+    });
+    const installationId = (await db.app.query("SELECT id FROM occ.installation")).rows[0].id;
+    const original = (
+      await db.app.query(
+        "SELECT id,agent_id,admitted_spec FROM occ.agent_revisions WHERE namespace_id=$1 ORDER BY revision_number LIMIT 1",
+        [namespaceId],
+      )
+    ).rows[0];
+    const actorId = `usr_${randomUUID()}`;
+    await db.app.query(
+      "INSERT INTO occ.iam_identities(id,kind,issuer,subject) VALUES($1,'principal','migration-fixture',$1)",
+      [actorId],
+    );
+
+    // 1. Active credential_gateway Agent revision blocks 0095 during preflight before writers stop.
+    const gatewaySourceId = `cs_${randomUUID()}`;
+    const gatewayRevisionId = `rev_${randomUUID()}`;
+    await db.app.query(
+      `INSERT INTO occ.credential_sources(id,namespace_id,name,type,config,driver_id,owner_capability,state,created_at)
+       VALUES($1,$2,'Active Gateway Source','openai','{}','openshell','credential_gateway','ready',now())`,
+      [gatewaySourceId, namespaceId],
+    );
+    await db.app.query(
+      `INSERT INTO occ.agent_revisions(id,namespace_id,agent_id,revision_number,backend_id,admitted_spec,admitted_at)
+       SELECT $1,namespace_id,agent_id,2,backend_id,$2::jsonb,now()
+       FROM occ.agent_revisions WHERE id=$3`,
+      [
+        gatewayRevisionId,
+        JSON.stringify({
+          ...original.admitted_spec,
+          sandbox_driver_id: "openshell",
+          harness_auth: {
+            method: "credential_source",
+            sourceId: gatewaySourceId,
+            credentialGatewayId: "openshell",
+            sourceType: "openai",
+            loginMode: "api_key",
+          },
+          credential_sources: [
+            {
+              sourceId: gatewaySourceId,
+              credentialGatewayId: "openshell",
+              sourceType: "openai",
+            },
+          ],
+        }),
+        original.id,
+      ],
+    );
+    await db.app.query("UPDATE occ.agents SET active_revision_id=$1 WHERE id=$2", [
+      gatewayRevisionId,
+      original.agent_id,
+    ]);
+    const before = await historySnapshot(db);
+    assert.deepEqual(
+      await runHistoryCommand(
+        db,
+        "production",
+        "--check-for-installation",
+        /active Credential Gateway delivery or pending work/u,
+        installationId,
+      ),
+      { ok: false, code: "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED" },
+    );
+    assert.deepEqual(await historySnapshot(db), before);
+    // Apply still enforces the same guard atomically inside 0095.
+    assert.deepEqual(
+      await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+        assert.ok(error instanceof Error);
+        const failure = error.cause ?? error;
+        assert.ok(failure instanceof Error && "code" in failure);
+        assert.equal(failure.code, "55000");
+        assert.equal(
+          failure.message,
+          "Credential cutover requires retiring active Gateway credential delivery and settling its pending work",
+        );
+      }),
+      { ok: false, code: "MIGRATION_FAILED" },
+    );
+
+    // 2. Retiring the active revision while leaving a pending withdrawal still blocks preflight.
+    await db.app.query("UPDATE occ.agents SET active_revision_id=NULL WHERE id=$1", [
+      original.agent_id,
+    ]);
+    await db.app.query(
+      `INSERT INTO occ.credential_withdrawals(namespace_id,agent_id,revision_id,credential_source_id,state,requested_by,requested_at)
+       VALUES($1,$2,$3,$4,'pending',$5,now())`,
+      [namespaceId, original.agent_id, gatewayRevisionId, gatewaySourceId, actorId],
+    );
+    assert.deepEqual(
+      await runHistoryCommand(
+        db,
+        "production",
+        "--check",
+        /active Credential Gateway delivery or pending work/u,
+      ),
+      { ok: false, code: "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED" },
+    );
+    await db.app.query(
+      `UPDATE occ.credential_withdrawals SET state='revoked', completed_at=now()
+       WHERE namespace_id=$1 AND revision_id=$2 AND credential_source_id=$3`,
+      [namespaceId, gatewayRevisionId, gatewaySourceId],
+    );
+    assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+      ok: true,
+      history: "preTokenServiceCredentialSources",
+    });
+
+    // 3. Issued legacy ServiceAccount access-token credentials block preflight.
+    const serviceAccountId = `sa_${randomUUID()}`;
+    await db.app.query(
+      `INSERT INTO occ.service_accounts(id,namespace_id,name,credential)
+       VALUES($1,$2,'Legacy PAT SA',$3::jsonb)`,
+      [
+        serviceAccountId,
+        namespaceId,
+        JSON.stringify({ kind: "access_token", secretRef: { name: "sa-pat", key: "token" } }),
+      ],
+    );
+    assert.deepEqual(
+      await runHistoryCommand(
+        db,
+        "production",
+        "--check",
+        /issued ServiceAccount access-token credentials/u,
+      ),
+      { ok: false, code: "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED" },
+    );
+    await db.app.query("UPDATE occ.service_accounts SET credential=NULL WHERE id=$1", [
+      serviceAccountId,
+    ]);
+
+    // 4. Pre-cutover confidential OAuth Clients block preflight.
+    const confidentialClientId = `ccr_${randomUUID()}`;
+    await db.app.query(
+      `INSERT INTO occ.oauth_clients
+         (id,namespace_id,display_name,issuer,client_id,token_url,token_endpoint_auth_method,secret_driver_id,created_at)
+       VALUES($1,$2,'Confidential Client','https://issuer.example.test','legacy-client',
+         'https://issuer.example.test/token','client_secret_post','secrets',now())`,
+      [confidentialClientId, namespaceId],
+    );
+    assert.deepEqual(
+      await runHistoryCommand(db, "production", "--check", /confidential OAuth Clients/u),
+      { ok: false, code: "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED" },
+    );
+    await db.app.query("DELETE FROM occ.oauth_clients WHERE id=$1", [confidentialClientId]);
+
+    // 5. Multiple blockers (including a pending device login) are reported together; once the
+    // other blockers clear, the device login alone still returns MIGRATION_DEVICE_LOGIN_PENDING.
+    const deviceLoginSourceId = `cs_${randomUUID()}`;
+    const deviceLoginId = `sec_${randomUUID()}`;
+    await db.app.query(
+      `INSERT INTO occ.credential_sources(id,namespace_id,name,type,config,driver_id,owner_capability,state,created_at)
+       VALUES($1,$2,'Legacy Codex Device Login','codex-oauth','{}','credential-gateway-openshell','credential_gateway','ready',now())`,
+      [deviceLoginSourceId, namespaceId],
+    );
+    await db.app.query(
+      `INSERT INTO occ.authentication_states
+         (id,kind,namespace_id,actor_id,expires_at,binding,phase,next_poll_at,encrypted_challenge,private_state,version)
+       VALUES($1,'device_authorization',$2,$3,now()+interval '1 hour',$4::jsonb,'pending',now(),
+         'sealed-challenge','sealed-poll-state',1)`,
+      [
+        deviceLoginId,
+        namespaceId,
+        actorId,
+        JSON.stringify({
+          harnessId: "codex",
+          credentialGatewayId: "credential-gateway-openshell",
+          credentialRefreshId: "credential-refresh-openshell",
+          sourceId: deviceLoginSourceId,
+          intervalSeconds: 5,
+        }),
+      ],
+    );
+    await db.app.query("UPDATE occ.service_accounts SET credential=$1::jsonb WHERE id=$2", [
+      JSON.stringify({ kind: "access_token", secretRef: { name: "sa-pat", key: "token" } }),
+      serviceAccountId,
+    ]);
+    await db.app.query("UPDATE occ.agents SET active_revision_id=$1 WHERE id=$2", [
+      gatewayRevisionId,
+      original.agent_id,
+    ]);
+    assert.deepEqual(
+      await runHistoryCommand(
+        db,
+        "production",
+        "--check",
+        /issued ServiceAccount access-token credentials.*active Credential Gateway delivery or pending work.*outstanding Codex device logins/u,
+      ),
+      { ok: false, code: "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED" },
+    );
+    await db.app.query("UPDATE occ.service_accounts SET credential=NULL WHERE id=$1", [
+      serviceAccountId,
+    ]);
+    await db.app.query("UPDATE occ.agents SET active_revision_id=NULL WHERE id=$1", [
+      original.agent_id,
+    ]);
+    assert.deepEqual(
+      await runHistoryCommand(
+        db,
+        "production",
+        "--check",
+        /Cancel or let outstanding Codex device logins expire before cutover/u,
+      ),
+      { ok: false, code: "MIGRATION_DEVICE_LOGIN_PENDING" },
+    );
+    await db.app.query(
+      `UPDATE occ.authentication_states SET phase='cancelled', encrypted_challenge=NULL,
+         private_state=NULL, version=version+1 WHERE id=$1`,
+      [deviceLoginId],
+    );
+    assert.deepEqual(
+      await runHistoryCommand(
+        db,
+        "production",
+        "--check-for-installation",
+        undefined,
+        installationId,
+      ),
+      { ok: true, history: "preTokenServiceCredentialSources" },
+    );
+    assert.deepEqual(await runHistoryMigration(db, "production"), {
+      ok: true,
+      history: "preTokenServiceCredentialSources",
+    });
+
+    // 6. Older pre-0060 schemas lack owner_capability, egress_installations, oauth_clients, and
+    // authentication_states; preflight must stay schema-safe and still catch active Gateway use.
+    const db59 = await historyDatabase(context, fixture, "cutover_preflight_59", { prefix: 59 });
+    const ns59 = await seedCanonicalData(db59, { preset: true, computeAdmission: true });
+    const rev59 = (
+      await db59.app.query(
+        "SELECT id,agent_id,admitted_spec FROM occ.agent_revisions WHERE namespace_id=$1 ORDER BY revision_number LIMIT 1",
+        [ns59],
+      )
+    ).rows[0];
+    const src59 = `cs_${randomUUID()}`;
+    const activeRev59 = `rev_${randomUUID()}`;
+    await db59.app.query(
+      `INSERT INTO occ.credential_sources(id,namespace_id,name,type,config,driver_id,state,created_at)
+       VALUES($1,$2,'Legacy Pre-0060 Source','openai','{}','openshell','ready',now())`,
+      [src59, ns59],
+    );
+    await db59.app.query(
+      `INSERT INTO occ.agent_revisions(id,namespace_id,agent_id,revision_number,backend_id,admitted_spec,admitted_at)
+       SELECT $1,namespace_id,agent_id,2,backend_id,$2::jsonb,now()
+       FROM occ.agent_revisions WHERE id=$3`,
+      [
+        activeRev59,
+        JSON.stringify({
+          ...rev59.admitted_spec,
+          sandbox_driver_id: "openshell",
+          harness_auth: {
+            method: "credential_source",
+            sourceId: src59,
+            credentialGatewayId: "openshell",
+            sourceType: "openai",
+            loginMode: "api_key",
+          },
+        }),
+        rev59.id,
+      ],
+    );
+    await db59.app.query("UPDATE occ.agents SET active_revision_id=$1 WHERE id=$2", [
+      activeRev59,
+      rev59.agent_id,
+    ]);
+    assert.deepEqual(
+      await runHistoryCommand(
+        db59,
+        "production",
+        "--check",
+        /active Credential Gateway delivery or pending work/u,
+      ),
+      { ok: false, code: "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED" },
+    );
+    await db59.app.query("UPDATE occ.agents SET active_revision_id=NULL WHERE id=$1", [
+      rev59.agent_id,
+    ]);
+    assert.deepEqual(await runHistoryCommand(db59, "production", "--check"), {
+      ok: true,
+      history: "preCredentialProxy",
+    });
+
+    // 7. Pre-0084 schemas have occ.egress_installations without the retired column.
+    const db83 = await historyDatabase(context, fixture, "cutover_preflight_83", { prefix: 83 });
+    await seedCanonicalData(db83, {
+      preset: true,
+      computeAdmission: true,
+      executionAdmission: true,
+      harnessSettings: true,
+    });
+    assert.deepEqual(await runHistoryCommand(db83, "production", "--check"), {
+      ok: true,
+      history: "preRevisionEgressInstallations",
+    });
   },
 );
 

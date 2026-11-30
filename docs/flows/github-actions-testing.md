@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-11-26 09:22"
-last_updated_session: "authoring-run/c0252158-2b99-4167-b929-2fb7bb342dbc"
+updated: "2026-11-30 14:50"
+last_updated_session: "authoring-run/6830ae68-f134-4ba2-a5da-9e0f03056776"
 ---
 
 # GitHub Actions testing flow
@@ -102,6 +102,13 @@ Focused jobs verify SHA and ordered PR parents. QA materializes only the
 cadence and receipts under lock. Cooldown skips coverage lookup.
 `readUnmarkedClock` skips explicitly targeted live work.
 Scheduled GETs share one 502/503/504 retry. `Retry-After` or zero quota suppresses it.
+Admission and coverage share one recheck for short artifact lists of up to 100 entries.
+Starting work or claiming coverage requires a complete replacement with no smaller total
+and all eligible artifact IDs, run IDs, SHAs and creation times preserved.
+If both admission lists stay short but agree on totals and eligible markers,
+preflight checks the newest marker. Confirmed admission, a running lane step
+and a fresh check that the scheduled first attempt remains active allow only a skip.
+Otherwise preflight stops.
 “Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
 Reruns require [fresh approved dispatch](../testing/ci/configuration.md#environments)
 (dispatcher, team, environment). Slack Live runs one job at a time across the repository.
@@ -292,6 +299,10 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 14:50: Explain the active-run check on short admission lists. (authoring-run/6830ae68-f134-4ba2-a5da-9e0f03056776 - 476bc692bf95f80e7f82d809b7128cefbd9ee672)
+
+- 2026-11-30 08:42: Document the shared artifact-list recheck. (authoring-run/580938b0-18ec-4176-a950-2860ae7f66df - 1c914695e19ca748087d706eb4b4a4b6cd88098d)
 
 - 2026-11-26 09:22: Correct QA and Slack job ordering after preflight. (authoring-run/c0252158-2b99-4167-b929-2fb7bb342dbc - c388219bf7ca532d031a8c49c83029c135cc6a55)
 

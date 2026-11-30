@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
@@ -20,10 +20,16 @@ import {
   MAX_BUFFER,
   MAX_FRAME,
   MAX_CHANNELS,
+  PROBE_CHANNELS,
 } from "../../deploy/runtime/strands-box/transport.mjs";
 import { connect as tlsConnect } from "node:tls";
 import { bindReservedPortInProcess, reservePort } from "../helpers/available-port.ts";
 import { harnessTlsFixture } from "../helpers/harness-tls.ts";
+import {
+  acceptStockControl,
+  connectStockControl,
+  pipeStockBox,
+} from "../../deploy/runtime/strands-box/stock-launch-transport.mjs";
 import { serveHarness } from "../../deploy/runtime/strands-box/supervisor.mjs";
 
 type Frame =
@@ -129,7 +135,35 @@ async function supervisor(t: TestContext) {
     await accepted;
     return socket;
   }
-  return { ...serving, client, token, reader, frames, gateway, tls };
+  async function diagnostic(path = "/revisions/test-revision/readiness") {
+    const tlsOptions = {
+      host: "127.0.0.1",
+      port: tcpPort(serving.diagnostics),
+      servername: "localhost",
+      ca: tls.caBundle,
+      allowHalfOpen: true,
+    };
+    const socket = tlsConnect(tlsOptions);
+    t.after(() => socket.destroy());
+    const ended = once(socket, "end");
+    let response = "";
+    socket.on("data", (data: Buffer) => (response += data.toString()));
+    socket.write(
+      `GET ${path} HTTP/1.1\r\nAuthorization: Bearer ${token}\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n`,
+    );
+    await ended;
+    return response;
+  }
+  async function pendingHandshake(listener: Server) {
+    const accepted = once(listener, "connection");
+    const socket = connect({ host: "127.0.0.1", port: tcpPort(listener) });
+    socket.on("error", () => {});
+    t.after(() => socket.destroy());
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    await accepted;
+    return { socket, closed };
+  }
+  return { ...serving, client, diagnostic, pendingHandshake, token, reader, frames, gateway, tls };
 }
 
 test(
@@ -163,29 +197,85 @@ test(
   },
 );
 
-test("the worker port allows readiness but refuses native upgrades with the same valid bearer", async (t) => {
-  const { diagnostics, tls, token, frames } = await supervisor(t);
-  const read = async (path: string) => {
-    const socket = tlsConnect({
-      host: "127.0.0.1",
-      port: tcpPort(diagnostics),
-      servername: "localhost",
-      ca: tls.caBundle,
-    });
-    socket.write(
-      `GET ${path} HTTP/1.1\r\nAuthorization: Bearer ${token}\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n`,
-    );
-    const chunks: Buffer[] = [];
-    for await (const chunk of socket) {
-      assert.ok(Buffer.isBuffer(chunk));
-      chunks.push(chunk);
+test(
+  "the worker port allows readiness but refuses native upgrades with the same valid bearer",
+  { timeout: 5000 },
+  async (t) => {
+    const { diagnostic, frames } = await supervisor(t);
+    // Leave each client's write half open past the listener's capacity.
+    for (let i = 0; i <= PROBE_CHANNELS; i++) {
+      assert.match(await diagnostic(), /200 OK[\s\S]*starting/u);
     }
-    return Buffer.concat(chunks).toString();
-  };
-  assert.match(await read("/revisions/test-revision/readiness"), /200 OK[\s\S]*starting/u);
-  assert.match(await read("/"), /404 Not Found/u);
-  assert.equal(frames.length, 0);
-});
+    assert.match(await diagnostic("/"), /404 Not Found/u);
+    assert.equal(frames.length, 0);
+  },
+);
+
+test(
+  "Strands TLS listeners reclaim stalled handshakes at capacity while preserving an authenticated channel",
+  { timeout: 9000 },
+  async (t) => {
+    const harness = await supervisor(t);
+    const client = await harness.client();
+    client.write(`GET / HTTP/1.1\r\nAuthorization: Bearer ${harness.token}\r\n\r\n`);
+    for (let i = 0; harness.frames.length < 2 && i < 100; i++) {
+      await delay(10);
+    }
+    const channel = harness.frames[0];
+    assert.equal(channel?.type, "open");
+    assert.equal(harness.frames[1]?.type, "data");
+
+    const closures: Promise<void>[] = [];
+    for (const [listener, capacity] of [
+      [harness.server, MAX_CHANNELS + PROBE_CHANNELS - 1],
+      [harness.diagnostics, PROBE_CHANNELS],
+    ] as const) {
+      for (let i = 0; i < capacity; i++) {
+        const { socket, closed } = await harness.pendingHandshake(listener);
+        closures.push(closed);
+        if (i === 0) {
+          // Start a TLS record and keep its body incomplete while sending bytes.
+          socket.write(Buffer.from([0x16, 0x03, 0x03, 0x10, 0x00]));
+          const trickle = setInterval(() => socket.write(Buffer.alloc(1)), 100);
+          socket.once("close", () => clearInterval(trickle));
+        }
+      }
+    }
+    // Wait past the handshake deadline even if a stalled peer closes early.
+    await Promise.all([...closures, delay(5100, undefined, { signal: t.signal })]);
+    const reply = "channel survives the handshake deadline";
+    harness.reader.write(
+      JSON.stringify({
+        id: channel.id,
+        type: "data",
+        data: Buffer.from(reply).toString("base64"),
+      }) + "\n",
+    );
+    let received = "";
+    for await (const chunk of client.iterator({ destroyOnReturn: false })) {
+      assert.ok(Buffer.isBuffer(chunk));
+      received += chunk.toString();
+      if (received.length >= reply.length) {
+        break;
+      }
+    }
+    assert.equal(received, reply);
+
+    assert.match(await harness.diagnostic(), /200 OK[\s\S]*starting/u);
+  },
+);
+
+test(
+  "Strands shutdown closes pending TLS handshakes on both listeners",
+  { timeout: 3000 },
+  async (t) => {
+    const harness = await supervisor(t);
+    const native = await harness.pendingHandshake(harness.server);
+    const diagnostic = await harness.pendingHandshake(harness.diagnostics);
+    harness.stop();
+    await Promise.all([native.closed, diagnostic.closed]);
+  },
+);
 
 test(
   "Strands shutdown closes clients still reading headers and refuses queued Gateway opens",
@@ -557,6 +647,40 @@ test(
   },
 );
 
+test("Strands preserves promisified execFile results and routing with a reduced environment", async () => {
+  const preload = new URL("../../deploy/runtime/strands-box/proxy-preload.mjs", import.meta.url);
+  const script = `
+    import assert from "node:assert/strict";
+    import { execFile } from "node:child_process";
+    import { promisify } from "node:util";
+    const run = promisify(execFile);
+    const print = 'printf "%s" "$HTTPS_PROXY"; printf diagnostic >&2';
+    const pending = run("/bin/sh", ["-c", print], { env: {} });
+    const result = await pending;
+    assert.deepEqual(result, { stdout: process.env.HTTPS_PROXY, stderr: "diagnostic" });
+    assert.equal(typeof pending.child.pid, "number");
+    for (const args of [[{ env: {} }], [undefined, { env: {} }]]) {
+      const { stdout } = await run("/usr/bin/env", ...args);
+      assert.ok(stdout.split("\\n").includes("HTTPS_PROXY=" + process.env.HTTPS_PROXY));
+      assert.ok(!stdout.includes("UNRELATED_PARENT_VALUE="));
+    }
+    await assert.rejects(run("/bin/sh", ["-c", print + "; exit 7"], { env: {} }), (error) => {
+      assert.equal(error.code, 7);
+      assert.equal(error.stdout, process.env.HTTPS_PROXY);
+      assert.equal(error.stderr, "diagnostic");
+      return true;
+    });
+  `;
+  await promisify(execFile)(
+    process.execPath,
+    ["--jitless", "--import", preload.href, "--input-type=module", "-e", script],
+    {
+      env: { HTTPS_PROXY: "http://127.0.0.1:18790", UNRELATED_PARENT_VALUE: "parent-only" },
+      timeout: 10_000,
+    },
+  );
+});
+
 test("Strands routing keeps explicit connection factories on the provider proxy", async (t) => {
   const observed: Array<string | undefined> = [];
   const proxy = createServer((request, response) => {
@@ -769,3 +893,74 @@ test(
     assert.equal(requests, attempts);
   },
 );
+
+test(
+  "stock control waits for its pin, connects once and stops the child on loss",
+  { timeout: 5000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "stock-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "control.sock");
+    const receipt = join(directory, "certificate");
+    const { cert } = await harnessTlsFixture(t);
+    const waiting = acceptStockControl(cert, path, receipt, 3000);
+    await assert.rejects(connectStockControl(path, 25), /timed out/u);
+    await writeFile(receipt, cert);
+    const [workload, trusted] = await Promise.all([connectStockControl(path, 3000), waiting]);
+    const child = spawn(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], {
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const { done, stop } = pipeStockBox(workload, child);
+    t.after(() => {
+      trusted.destroy();
+      stop();
+    });
+    await assert.rejects(connectStockControl(path, 15), /timed out/u);
+    const response = once(trusted, "data");
+    trusted.write("probe\n");
+    assert.equal((await response)[0].toString(), "probe\n");
+    trusted.end();
+    assert.equal(await done, 1);
+    assert.equal(child.signalCode, "SIGTERM");
+  },
+);
+
+test("a missing pin or a replacement Pod cannot activate stock control", async (t) => {
+  const first = await harnessTlsFixture(t);
+  const replacement = await harnessTlsFixture(t);
+  const path = join(first.directory, "control.sock");
+  const receipt = join(first.directory, "receipt");
+  await assert.rejects(acceptStockControl(first.cert, path, receipt, 10), /receipt timed out/u);
+  await writeFile(receipt, first.cert);
+  await assert.rejects(acceptStockControl(replacement.cert, path, receipt), /receipt mismatch/u);
+  await assert.rejects(connectStockControl(path, 15), /timed out/u);
+});
+
+test("stock bootstrap refuses missing or overridden placeholders without logging credentials", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "stock-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const manifest = join(directory, "workload.json");
+  const secret = "synthetic-model-credential";
+  const placeholder = { OPENAI_API_KEY: `strands_box_${"a".repeat(64)}` };
+  for (const { env, environment, secretEnvironment } of [
+    { env: {}, environment: {} },
+    { env: { OPENAI_API_KEY: secret }, environment: {} },
+    { env: { ...placeholder, OCE_STRANDS_OPENAI_KEY: secret }, environment: {} },
+    { env: placeholder, environment: { OPENAI_API_KEY: secret } },
+    { env: placeholder, environment: {}, secretEnvironment: { OPENAI_API_KEY: "/private/key" } },
+  ]) {
+    await writeFile(
+      manifest,
+      JSON.stringify({ stockTransport: true, environment, secretEnvironment }),
+    );
+    const child = spawnSync(process.execPath, ["deploy/runtime/strands-box/inner.mjs", manifest], {
+      env,
+      encoding: "utf8",
+      timeout: 3000,
+    });
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, /Invalid Strands Box credential environment/u);
+    assert.ok(!child.stderr.includes(secret));
+    assert.equal(child.stdout, "");
+  }
+});

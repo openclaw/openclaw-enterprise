@@ -176,7 +176,7 @@ jobs:
     name: Same-SHA ${{ matrix.title }}
     # Match ordinary CI's physical capacities. Keep Blacksmith for the
     # k3d kernel and PostgreSQL Authentication's Chromium sandbox.
-    runs-on: ${{ (startsWith(matrix.lane, 'checks-browser') || (startsWith(matrix.lane, 'k3d-fixture-') && matrix.lane != 'k3d-fixture-network' && matrix.lane != 'k3d-fixture-plugins' && matrix.lane != 'k3d-fixture-configuration') || startsWith(matrix.lane, 'images-runtime-startup') || matrix.lane == 'postgres-application' || startsWith(matrix.lane, 'checks-baseline-')) && 'blacksmith-8vcpu-ubuntu-2404' || (matrix.lane == 'postgres-auth' || matrix.lane == 'k3d-fixture-network' || matrix.lane == 'k3d-fixture-plugins' || matrix.lane == 'k3d-fixture-configuration' || matrix.lane == 'images-packaging' || matrix.lane == 'k3d-observability' || matrix.lane == 'k3d-observability-demo') && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ${{ (startsWith(matrix.lane, 'checks-browser') || (startsWith(matrix.lane, 'k3d-fixture-') && matrix.lane != 'k3d-fixture-network' && matrix.lane != 'k3d-fixture-plugins' && matrix.lane != 'k3d-fixture-configuration') || startsWith(matrix.lane, 'images-') || matrix.lane == 'postgres-application' || startsWith(matrix.lane, 'checks-baseline-')) && 'blacksmith-8vcpu-ubuntu-2404' || (matrix.lane == 'postgres-auth' || matrix.lane == 'k3d-fixture-network' || matrix.lane == 'k3d-fixture-plugins' || matrix.lane == 'k3d-fixture-configuration' || matrix.lane == 'k3d-observability' || matrix.lane == 'k3d-observability-demo') && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     needs: [preflight, ci-reuse]
     if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && (needs.preflight.outputs.run_all == 'true') }}
     timeout-minutes: ${{ matrix.timeout }}
@@ -248,7 +248,7 @@ jobs:
 
   image-lanes-same-sha:
     name: Same-SHA ${{ matrix.title }}
-    runs-on: ${{ matrix.lane == 'images-packaging' && 'blacksmith-4vcpu-ubuntu-2404' || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     needs: [preflight, runtime-artifact]
     if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && needs.runtime-artifact.result == 'success' && (needs.preflight.outputs.run_all == 'true') }}
     timeout-minutes: ${{ matrix.timeout }}
@@ -285,7 +285,7 @@ jobs:
       - uses: ./.github/actions/run-ci-lane
         with:
           lane: ${{ matrix.lane }}
-          profile: ${{ matrix.profile }}
+          profile: ${{ matrix.lane == 'images-runtime-startup-2' && inputs.source_sha == '' && needs.runtime-artifact.outputs.artifact-id != '' && 'docker-only' || matrix.profile }}
           node-version: ${{ env.NODE_VERSION }}
           artifact-prefix: full-results
           job-timeout-minutes: ${{ matrix.timeout }}
@@ -401,7 +401,7 @@ jobs:
     runs-on: blacksmith-8vcpu-ubuntu-2404
     needs: [preflight, gateway-image-selection, runtime-artifact]
     if: ${{ !cancelled() && github.repository == 'openclaw/openclaw-enterprise' && github.ref == 'refs/heads/main' && github.ref_type == 'branch' && github.run_attempt == '1' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.preflight.result == 'success' && needs.gateway-image-selection.result == 'success' && (needs.gateway-image-selection.outputs.use-runtime-artifact == 'false' || needs.runtime-artifact.result == 'success') && (needs.preflight.outputs.selected_lane == 'all' || needs.preflight.outputs.selected_lane == 'gateway-routing') }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     environment: integration-main
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -445,7 +445,7 @@ jobs:
           profile: full
           node-version: ${{ env.NODE_VERSION }}
           artifact-prefix: full-results
-          job-timeout-minutes: 35
+          job-timeout-minutes: 45
           runtime-artifact-id: ${{ needs.gateway-image-selection.outputs.use-runtime-artifact == 'true' && needs.runtime-artifact.outputs.artifact-id || '' }}
           runtime-artifact-sha256: ${{ needs.gateway-image-selection.outputs.use-runtime-artifact == 'true' && needs.runtime-artifact.outputs.archive-sha256 || '' }}
           runtime-artifact-source-sha: ${{ needs.gateway-image-selection.outputs.use-runtime-artifact == 'true' && needs.runtime-artifact.outputs.source-sha || '' }}

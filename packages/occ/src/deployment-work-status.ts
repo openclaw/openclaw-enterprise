@@ -297,7 +297,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
     case "HARNESS_CREDENTIAL_BOOTSTRAP_TIMEOUT":
       return "Harness credential initialization exceeded its deadline. Correct the cause and deploy again.";
     case "RUNTIME_AUTHENTICATION_FAILED":
-      return "The model provider rejected this version's credential (HTTP 401 or 403). Check that the key or token is valid and can use the selected model, update or replace the Agent's model credential, then deploy a new version.";
+      return "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.";
     case "RUNTIME_CPU_STARVED":
       return "Deployment runtime did not get enough CPU to finish its startup model check, because of a CPU limit below one core or a busy node. Ask an Installation administrator to raise the limit, or an operator to free node capacity, then deploy a new version.";
     // Model-probe codes come from the runtime wrapper's startup model check

@@ -84,8 +84,8 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
       compute,
       configurationDriver,
       secretDriver,
-      channel,
     ]);
+    controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
     const instanceId = await controller.activateTokenServiceInstance(ownerId, storeIdentity);
     const owner = new OCCTokenServiceDriver(
       ownerId,
