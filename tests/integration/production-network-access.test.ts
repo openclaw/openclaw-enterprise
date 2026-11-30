@@ -214,26 +214,21 @@ test(
               "managementGitWrongPort",
               "unexpected",
             ];
-            // Both probes are read-only against the same installed repository egress policy:
-            // verify management grants and confirm the Agent's tenant gateway does not inherit
-            // management-only API or Git grants even though repository_network also emits
-            // supervisor policies.
-            await runBounded(
-              [
-                { source: "management", allow: allowed, deny: denied },
-                {
-                  source: "gateway0",
-                  deny: [
-                    "managementApi",
-                    "withdrawnManagementApi",
-                    "managementGit",
-                    "managementGitService",
-                  ],
-                },
+            // Observe the newly installed management egress policy before sampling
+            // gateway denials so CNI propagation cannot let the gateway check pass
+            // against the previous policy.
+            await access.verify({ source: "management", allow: allowed, deny: denied });
+            // The Agent's tenant gateway must not inherit management-only API or Git
+            // grants even though repository_network also emits supervisor policies.
+            await access.verify({
+              source: "gateway0",
+              deny: [
+                "managementApi",
+                "withdrawnManagementApi",
+                "managementGit",
+                "managementGitService",
               ],
-              probeConcurrency,
-              (scenario) => access.verify(scenario),
-            );
+            });
             await access.withdrawManagementApiEndpoint();
             await access.verify({
               source: "management",
