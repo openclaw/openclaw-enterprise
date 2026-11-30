@@ -27,6 +27,7 @@ import { Check } from "typebox/value";
 
 const digestPattern = /^sha256:[a-f0-9]{64}$/u;
 const commitPattern = /^[a-f0-9]{40}$/u;
+const immutableImagePattern = /^\S+@(sha256:[a-f0-9]{64})$/u;
 
 const gatewayContinuityReceipt = Type.Object({
   namespaceId: Type.String(),
@@ -258,7 +259,6 @@ export function returnedAgentSnapshot(value: unknown) {
     harnessAuth: agent.harnessAuth,
     plugins: agent.plugins,
     pluginApprovers: agent.pluginApprovers,
-    repositoryBindings: agent.repositoryBindings,
     repositoryAccess: agent.repositoryAccess,
     credentialSources: agent.credentialSources,
   };
@@ -293,6 +293,35 @@ export function assertDistinctControllers(
     "controller platform configs must differ",
   );
   assert.notEqual(previous.revision, candidate.revision, "controller source commits must differ");
+}
+
+export function selectIndependentUpgradeImages(
+  current: { controller: string; runtime: string },
+  env: NodeJS.ProcessEnv,
+) {
+  const controller = env.OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE;
+  const runtime = env.OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE;
+  if (!controller && !runtime) {
+    return;
+  }
+
+  function changedImage(role: "controller" | "runtime", candidate: string | undefined) {
+    // The caller has already validated the installed references.
+    const digest = candidate && immutableImagePattern.exec(candidate)?.[1];
+    assert.ok(
+      digest,
+      `OCC_TEST_PRODUCTION_UPGRADE_${role.toUpperCase()}_IMAGE must select a real immutable image`,
+    );
+    assert.ok(
+      !current[role].endsWith(`@${digest}`),
+      `${role} upgrade image must change the digest`,
+    );
+    return candidate;
+  }
+  return {
+    controller: changedImage("controller", controller),
+    runtime: changedImage("runtime", runtime),
+  };
 }
 
 export function assertLocalRehearsalSelection(env: NodeJS.ProcessEnv) {
