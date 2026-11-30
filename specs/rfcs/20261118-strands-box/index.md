@@ -20,11 +20,12 @@ author: freeqaz-openai
 
 ## Summary
 
-Grant model and Git access separately so a saved Codex Agent can push a fix and open a draft.
-For the first release, the operator can use Stop, verify retirement and deploy a new revision
-that keeps model access but removes or narrows Git access. Withdrawal in the same execution
-and conversation is a stretch goal. Box would hold both credentials outside the contained
-workload. No Agent process or child may read, reconstruct or exfiltrate either credential.
+Grant model and Git access separately so a saved Codex Agent can get a model reply, push a fix,
+and open a draft PR. In the first release, Git withdrawal uses verified Stop, confirmed retirement,
+and redeployment of a new revision that keeps model access while removing or narrowing Git access.
+In-place Git withdrawal on the same running execution and conversation without Stop is a stretch
+goal. Box holds both credentials outside the contained workload. No Agent process or child may
+read, reconstruct, or exfiltrate either credential.
 
 ## Motivation
 
@@ -59,7 +60,8 @@ of both grants.
 
 <a id="goal-journey"></a>
 
-- **Journey.** Withdraw or narrow Git access and verify inference on installed ARM64 Helm.
+- **Journey.** Withdraw or narrow Git access via verified Stop and redeployment while keeping model
+  inference on installed ARM64 Helm.
 
 <a id="design"></a>
 <a id="from-deployment-to-git-withdrawal"></a>
@@ -82,11 +84,11 @@ config:
     padding: 12
 ---
 flowchart TB
-  Start["<b>Worker deploys</b><br/>Parent holds child"] -.->|stale copy| Held["<b>No release</b>"]
-  Start -.->|verified release and activation| Work["<b>Agent</b><br/>Model reply, push, draft PR"]
-  Work -.-> Remove["<b>Operator</b><br/>Stop Agent and verify retirement"]
-  Remove -.->|cleanup uncertain| Unknown["<b>Withdrawal pending</b>"]
-  Remove -.->|retirement confirmed| Result["<b>Deploy new revision</b><br/>Fresh push denied<br/>Model reply succeeds"]
+  Start["<b>Worker deploys</b><br/>Parent holds child"] -.->|stale copy or version skew| Held["<b>No release</b><br/>Child stays held"]
+  Start -.->|verified release and activation| Work["<b>Running revision</b><br/>Model reply, push, draft PR"]
+  Work -.->|first-release MVP path| Remove["<b>Stop and withdraw Git</b><br/>Block renewal; retire Pod,<br/>route, and credential copies"]
+  Remove -.->|retirement unverified| Unknown["<b>Withdrawal pending</b><br/>Report last possible use<br/>or record unknown"]
+  Remove -.->|retirement confirmed| Result["<b>New revision</b><br/>Git removed or narrowed<br/>Push denied; model reply works"]
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532
   classDef pending fill:#F3F4F6,stroke:#98A2AE,color:#44505F,stroke-dasharray:4 4
   class Held,Unknown gate
@@ -94,14 +96,20 @@ flowchart TB
 ```
 
 TokenService issues credentials. CredentialProxy verifies delivery to every serving copy.
-Compute signs for the authenticated, contained child after the launcher acknowledges installation.
-The parent checks identity, challenge and current versions at release. Activation also requires
-serving, readiness, transport and routing checks.
+Compute signs release for the authenticated, contained child after the launcher acknowledges
+installation. The parent checks identity, challenge, and current versions at release. Activation
+also requires serving, readiness, transport, and routing checks.
 
-Box sends directly over verified TLS only with route and credential permission. While Stop is pending,
-report the last possible use of the old grant, or say it is unknown. Confirm withdrawal only
-after [verified cleanup](strands-box-held-launch.md#ownership-and-release). Read back uncertain
-GitHub effects without replay.
+Box sends directly over verified TLS only when both route and credential permissions hold. For
+first-release Git withdrawal, OCE stops the running execution, blocks new issuance and renewal for
+the withdrawn scope, and keeps withdrawal `pending` until
+[retirement verification](strands-box-held-launch.md#ownership-and-release) confirms that the Pod,
+execution, route, and all delivered credential copies are retired. While pending and at
+confirmation, OCE must report the last possible credential-use timestamp, or explicitly record
+`unknown` when it cannot prove the retirement or use boundary. OCE must refuse stale copies,
+rollback to a pre-withdrawal revision, and any redeployment that would silently restore withdrawn
+Git access. Read back uncertain GitHub effects without replay. In-place withdrawal on the same
+running execution and conversation without Stop remains a stretch goal.
 
 ## Interface changes
 
@@ -151,9 +159,10 @@ through Installation, Worker, paired Drivers and real Box. Use invented containm
 
 <a id="ac-2"></a>
 
-- **AC-2** ([Startup](#goal-startup)). Verify both grants against authoritative Source versions for
-  one execution and recipient. After a commit unseen by the proxy, hold startup even if all copies
-  agree. Reject the old signature at use. Test one stale copy and a lost reply.
+- **AC-2** ([Startup](#goal-startup)). Verify all selected grants (including both model and Git when
+  paired) against authoritative Source versions for one execution and recipient. After a commit
+  unseen by the proxy, hold startup even if all copies agree. Reject the old signature at use. Test
+  one stale copy and a lost reply.
 
 <a id="ac-3"></a>
 
@@ -171,24 +180,36 @@ through Installation, Worker, paired Drivers and real Box. Use invented containm
 
 - **AC-5** ([Journey](#goal-journey)). On clean ARM64 Helm with reviewed images and authorized
   providers, reject unsupported pairs before provisioning. With both grants on one saved revision,
-  get a real reply, push to the assigned repository, open a draft and verify both at GitHub. Push
-  after renewal from the same running revision and verify the ref at GitHub. Test withdrawal and
-  expiry separately with fresh grants.
-  - **Withdrawal.** Stop, verify retirement and deploy the same saved Agent with model access and
-    the push grant removed or narrowed. From the new revision, try to push a new child of the last
-    accepted commit to the same ref. Require an authorization denial, unchanged GitHub refs and a
-    fresh model reply from that revision. Independently verify GitHub still accepts the original
-    token for that repository. Reject any stale copy, rollback or redeployment that would restore
-    withdrawn access.
-  - **Expiry without renewal.** On the same running revision, deny a fresh push of a different
-    commit, verify the ref is unchanged and get another reply in the same conversation.
+  get a real model reply, push to the assigned repository, open a draft PR, and verify both at
+  GitHub. Renew the Git token and push from the same running revision, then verify the ref at
+  GitHub. Test withdrawal and expiry separately, each starting from fresh grants and an authorized
+  push.
+  - **Withdrawal (first-release path).** Stop the Agent and block new issuance and renewal for the
+    withdrawn Git scope. Keep withdrawal `pending` until OCE verifies that the Pod, execution,
+    route, and all delivered credential copies are retired, and report the last possible
+    credential-use timestamp (or `unknown` when OCE cannot prove that boundary). Refuse any stale
+    copy, rollback to a pre-withdrawal revision, or redeployment that would silently restore
+    withdrawn Git access. Deploy a new revision of the same saved Agent with model access kept and
+    the Git push grant removed or narrowed, and record both revision IDs. On that new revision, try
+    to push a distinct child commit of the last accepted commit to the same ref and require:
+    1. an authorization denial for the push,
+    2. unchanged GitHub refs,
+    3. an independent check that GitHub still accepts the original installation token for that
+       repository (proving OCE’s withdrawal, not external token expiry, caused the denial), and
+    4. a fresh model reply proving model access still works.
+  - **Expiry without renewal (single running revision).** Without stopping or redeploying, let the
+    Git token expire on the same running revision. Try to push a distinct commit to the same ref,
+    require an authorization denial, verify the GitHub ref is unchanged, and get another model reply
+    in the same running revision and conversation.
 
 ## Delivery and verification
 
 | Build                                          | What passed                                                                                                                  |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Earlier private Worker adapter and model relay | Real GitHub push and draft. OCE withdrew Git, denied a fresh push and kept the conversation running.                         |
+| Earlier private Worker adapter and model relay | Real GitHub push and draft PR. OCE withdrew Git, denied a fresh push, and kept the conversation running.                     |
 | Standalone stock Box 0.3.3 on macOS ARM64      | With a synthetic issuer, one workload pushed to a local Git origin before and after token expiry. Only Contributor advanced. |
 
-One installed stock Box Agent must still demonstrate both grants, hosted inference, GitHub publication,
-renewal and withdrawal. See the [ordered delivery plan](../../plans/20261118-strands-box.md#ordered-pull-requests).
+One installed stock Box Agent must still demonstrate both grants, hosted inference, GitHub
+publication, token renewal and expiry on a running revision, and first-release withdrawal through
+verified Stop, confirmed retirement, and redeployment. See the
+[ordered delivery plan](../../plans/20261118-strands-box.md#ordered-pull-requests).

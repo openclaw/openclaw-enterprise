@@ -92,20 +92,29 @@ flowchart TB
    A transport bearer cannot release. If version 2 commits but delivery fails before the proxy
    learns it, unanimous version 1 still holds startup and invalidates the old signature. This
    stronger startup check leaves general deferred detection unchanged. Its wire format remains open.
-3. **Maintain.** Lost authorization, revocation, expiry, replacement, companion loss or unreadable
-   current version blocks release and use at the next check. Acknowledge delivery, policy, rotation
-   or live withdrawal only when every applicable copy reports and enforces the version. Missing,
-   stale, foreign or ambiguous readback leaves delivery unconfirmed. Rejected withdrawal remains
-   incomplete. Under [RFC-0023](../0023-egress-proxy-credential-lifecycle/protocol.md#withdraw-and-recover),
-   an already authorized send can start after acknowledgment.
-   For Stop, block issuance and renewal for the withdrawn scope. Keep withdrawal pending and
-   report the last possible use, or mark it unknown. Confirm only after verifying that the old
-   execution has stopped, all its credential copies are gone and no restart can reuse its grant.
-   Only then deploy a new revision with the remaining grants.
-4. **Recover.** After Worker or reply loss, check incarnation and delivery before adoption or release.
-   A replacement rejects the old challenge, projections, acknowledgment and release. Verify fresh
-   installation and delivery before signing. Reject rollback or redeployment with withdrawn grants
-   or stale copies. Read back uncertain GitHub refs. Never replay unknown effects or bypass the proxy.
+3. **Maintain.** Lost authorization, revocation, expiry, replacement, companion loss, or an
+   unreadable current version blocks release and use at the next check.
+   - **First-release Git withdrawal (verified Stop and redeployment).** When withdrawing Git access
+     through Stop, TokenService must block new issuance and renewal for the withdrawn scope.
+     Withdrawal must remain `pending` (never marked confirmed) until Compute and CredentialProxy
+     verify that the stopped Pod and execution have terminated, the withdrawn route is retired, all
+     delivered credential copies are removed, and no restart can reuse the withdrawn grant. While
+     pending and at confirmation, OCE must report the last possible credential-use timestamp, or
+     explicitly record `unknown` when it cannot prove the retirement or use boundary. Only after
+     confirmed retirement may Worker deploy a new revision with the remaining selected grants (for
+     example, model access kept and Git removed or narrowed).
+   - **Live updates and stretch-goal in-place withdrawal.** Acknowledge delivery, policy changes,
+     rotation, or future in-place live withdrawal (same running execution and conversation without
+     Stop) only when every applicable serving copy reports and enforces the new version. Missing,
+     stale, foreign, or ambiguous readback leaves delivery unconfirmed, and a rejected withdrawal
+     remains incomplete. Under
+     [RFC-0023](../0023-egress-proxy-credential-lifecycle/protocol.md#withdraw-and-recover), a send
+     authorized before withdrawal can start after acknowledgment.
+4. **Recover.** After Worker or reply loss, check incarnation and delivery before adoption or
+   release. A replacement rejects the old challenge, projections, acknowledgment, and release.
+   Verify fresh installation and delivery before signing. Refuse stale copies, rollback to a
+   pre-withdrawal revision, and any redeployment that would silently restore withdrawn Git access.
+   Read back uncertain GitHub refs. Never replay unknown effects or bypass the proxy.
 
 ## Receiver profile for the split Pod
 
@@ -170,7 +179,7 @@ Extend maintained integration coverage through the real Agent.
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | AC-0 — Selection (P0) | Exercise OCC Installation, installed package loader and Worker/Compute. Verify both selections, default legacy Git success and denial, one typed owner and all [selection checks](#credentialproxy-contract-selection), counts and cleanup.                                                                |
 | AC-1 — Observation    | Read pending and validated terminal status while unready. No activation. Reject forged, cross-revision, stale and replacement reports.                                                                                                                                                                     |
-| AC-2 — Release        | Prove [release through activation](#ownership-and-release). Commit before failed delivery. Hold on unanimous stale versions or one stale peer. Reject stale signatures at use and other startups’ authority. Match both grants to one execution and recipient. Reconcile failures and lost replies.        |
+| AC-2 — Release        | Prove [release through activation](#ownership-and-release). Commit before failed delivery. Hold on unanimous stale versions or one stale peer. Reject stale signatures at use and other startups’ authority. Match all selected grants (including both model and Git when paired) to one execution and recipient. Reconcile failures and lost replies. |
 | AC-3 — Authority      | Verify native caller and child, provenance, binding, file identity, read-only CA and cleanup. Reject substitution, replacement, stale release, unintended inherited descriptors and writable aliases. Check both endpoints if transferring a descriptor.                                                   |
 | AC-4 — Containment    | Probe the [boundary](#trust-boundary) with sentinels. Test Policy permit, deny and absence independently of OCE. Exercise [pilot criteria](strands-box-agent-policy.md#acceptance-criteria), including executable and port limits. Preserve OpenShell success, refusal, readiness and exposure withdrawal. |
 | AC-5 — Installation   | Complete the [clean ARM64 Helm journey](../../plans/20261118-strands-box.md#outcome-and-scope) and [installation checks](../../plans/20261118-strands-box.md#ordered-pull-requests) with reviewed source, images and independent provider readback.                                                        |
@@ -194,3 +203,4 @@ Kubernetes bootstrap remains open. Qualify any future proxy Pod or stronger node
 
 - 2026-11-18 — Propose a generic held-start observation and release boundary for RFC-20261118-strands-box.
 - 2026-11-19 — Select the unqualified native Box parent experiment and make descriptor-transfer requirements conditional.
+- 2026-11-30 — Define verified Stop, retirement confirmation, last-possible-use reporting, and rollback or redeployment refusal for first-release Git withdrawal.
