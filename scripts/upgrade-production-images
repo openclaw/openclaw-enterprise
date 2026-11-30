@@ -3437,7 +3437,7 @@ PYTHON
   fi
   for component in api worker; do
     observe_stopped_writer "$component" ||
-      die "OCC identity or replicas changed during quiescence; migration was not started."
+      die "Could not confirm zero replicas for the original OCC $component Deployment after drain. This attempt stopped before migration or Helm submission. Preserve the evidence and reconcile writer status before resuming."
     if ((existing_handoff)); then
       require_migration_handoff_writer "$component" "$evidence_dir/quiescence-$component-deployment.json"
     fi
