@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: "2026-11-25"
-last_updated_session: "authoring-run/260fe853-dd79-4ddc-b8cf-541f4c2fd13e"
+last_updated_session: "authoring-run/57102818-ae10-4101-97ab-94643c12fcf3"
 ---
 
 # Production Startup Flow
@@ -81,16 +81,17 @@ options, reads TLS files, and checks IP-host certificates. On failover, restart,
 
 `scripts/diagnose-kubernetes-prerequisites.ts:diagnose`
 [checks prerequisites](../guides/deploy/prerequisite-diagnosis.md).
-It pins kubeconfig and rejects redirects. `--require-kuberc` pins the operator's
-credential plugin policy. Otherwise preferences are disabled and exec requires
-opt-in. Each read connects to the private proxy, rechecks any required policy
-and sends one GET. A disconnect never triggers another GET. Service checks compare NetworkPolicy grants.
+It pins kubeconfig and any selected `KUBERC` policy.
+`--require-kuberc` rejects a missing policy. Without one, exec requires
+`KUBECTL_KUBERC=false`. Each read connects to the private proxy, rechecks
+policy and sends one GET without redirects or retries. Service checks compare
+NetworkPolicy egress grants.
 [EKS inventory](../guides/deploy/prerequisite-diagnosis.md#collect-eks-addresses)
 verifies account, ARN, endpoint and CA before reading Service and EndpointSlice addresses.
 
-`projectCheck` isolates controller and certificate reads under the same
-policy. It returns only the result. If the client workload UID or
-`resourceVersion` changes during the Secret read, the result is `unknown`.
+`projectCheck` isolates controller and certificate reads under the same policy.
+It returns only findings. Client workload UID or `resourceVersion` changes
+during Secret reads yield `unknown`.
 
 `deploy/helm/openclaw-enterprise/values.yaml:1`
 
@@ -168,13 +169,15 @@ On SIGINT/SIGTERM a second connection terminates the uniquely named session.
 Cancellation failure logs `migration.cancellation-failed` and awaits completion.
 Cleanup ignores repeated signals.
 
-The advisory lock covers verification of [history](../reference/settings/operations.md#migration-history),
+Under the advisory lock, the migrator verifies [history](../reference/settings/operations.md#migration-history),
 roles, catalogs and grants against native or reviewed restore digests before
-DDL or bootstrap. For 0085, check and apply refuse unfinished managed TokenService
-registrations with `MIGRATION_REGISTRATION_PENDING`. A SQL constraint guards
-later writes. After option checks, completed apply skips Drizzle only with
-`transaction_read_only` off. Drizzle handles pending migrations and read-only
-refusals. Cleanup releases the lock and client.
+DDL or bootstrap. Unfinished managed TokenService registrations block check
+and apply on 0085 (`MIGRATION_REGISTRATION_PENDING`). SQL enforces this constraint.
+Unexpired, unfinished Codex device logins block [credential cutover](../../migrations/0095_credential_cutover.sql)
+during [upgrade preflight](coordinated-production-upgrade.md), before writer
+shutdown (`MIGRATION_DEVICE_LOGIN_PENDING`). The transaction rechecks for new logins.
+Apply skips Drizzle only for completed history with `transaction_read_only` off.
+Cleanup releases the lock and client.
 
 `scripts/lib/bootstrap-configuration.ts:bootstrapConfiguration` requires an HTTPS
 Console origin before database access, including during `--verify-existing`.
@@ -359,6 +362,9 @@ The shell initializes the missing annotation, patches with UID and
 
 ## Changelog
 
+- 2026-11-25 06:36: Enforce the selected kuberc policy. (authoring-run/57102818-ae10-4101-97ab-94643c12fcf3 - 29b45bfd01d545b39cdc53e093990a0f326348e1)
+- 2026-11-25 06:36: Enforce the selected kuberc policy. (authoring-run/57102818-ae10-4101-97ab-94643c12fcf3 - 895e90b817f3279fef3440363074657a811b0c0d)
+- 2026-11-25 06:34: Trace device login refusal. (authoring-run/0ad789eb-4f86-4c27-93c3-08f6e51106f7 - 738d973508be39f8c8f426d7e4688d209d094404)
 - 2026-11-25 04:09: Apply the same policy to isolated reads. (authoring-run/260fe853-dd79-4ddc-b8cf-541f4c2fd13e - 96274fd324d5555f267bc068c882fbba845bcd00)
 - 2026-11-25 04:07: Wait for the private proxy before a read. (authoring-run/178ebf38-4eb3-485d-9582-a65c54236dbf - 5d3ecae51db52a4b559e0731cf6b6801617f5761)
 - 2026-11-24 23:03: Check the selected credential plugin policy before Kubernetes reads. (authoring-run/16c42be4-2ccf-4749-aa31-ff8545237a2d - a012271e4e3b5d6688fcfb49c2803e4c7faf4390)

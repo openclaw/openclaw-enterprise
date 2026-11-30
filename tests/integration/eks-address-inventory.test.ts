@@ -144,6 +144,20 @@ test("required kuberc rejects invalid policy or a conflicting opt-out before any
   }
   const path = join(directory, "kuberc");
   const valid = JSON.stringify(denyAll);
+  // An inherited opt-out cannot override even an empty or relative selection.
+  for (const [selection, gate] of [
+    ["", "false"],
+    ["policy.json", "false"],
+    ["off", "true"],
+  ]) {
+    const stderr = expectInventoryFailure(join(directory, "kubeconfig"), {
+      PATH: directory,
+      KUBERC: selection,
+      KUBECTL_KUBERC: gate,
+    });
+    assert.match(stderr, /requires an absolute KUBERC path/u);
+    await assert.rejects(readFile(calls), { code: "ENOENT" });
+  }
   for (const [contents, gate] of [
     [valid.slice(0, -1), undefined],
     [`{"credentialPluginPolicy":"AllowAll",${valid.slice(1)}`, undefined],
@@ -165,12 +179,12 @@ test("required kuberc rejects invalid policy or a conflicting opt-out before any
     [valid, "false"],
   ] as const) {
     await writeFile(path, contents);
-    const stderr = expectInventoryFailure(
-      join(directory, "kubeconfig"),
-      { PATH: directory, KUBERC: path, KUBECTL_KUBERC: gate },
-      "--require-kuberc",
-    );
-    assert.match(stderr, /kuberc/iu);
+    const stderr = expectInventoryFailure(join(directory, "kubeconfig"), {
+      PATH: directory,
+      KUBERC: path,
+      KUBECTL_KUBERC: gate,
+    });
+    assert.match(stderr, gate ? /KUBECTL_KUBERC unset or true/u : /policy-only/u);
     await assert.rejects(readFile(calls), { code: "ENOENT" });
   }
 });
