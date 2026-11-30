@@ -215,6 +215,8 @@ function readSkillFiles(files: Files, dir: string): ImportedPluginSkill["files"]
       parts.length > 16 ||
       parts.some(
         (part) =>
+          // Linux checks NAME_MAX in bytes for each directory and file name.
+          Buffer.byteLength(part, "utf8") > 255 ||
           part !== part.normalize("NFC") ||
           /[<>|"*?]|[ .]$/u.test(part) ||
           /^(?:\.git|node_modules|\.openclaw)$/iu.test(part) ||

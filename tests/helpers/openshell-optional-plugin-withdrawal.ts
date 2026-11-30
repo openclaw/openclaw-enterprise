@@ -199,7 +199,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const createdNamespace = await inject("POST", "/namespaces", {
     name: `Optional Plugin ${randomUUID()}`,
   });
-  assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
+  assert.equal(createdNamespace.statusCode, 201, "Could not create the test Namespace.");
   const namespace = createdNamespace.json().data;
   const tenantNamespace = kubernetesNamespaceName(namespace.id);
   resources.tenantNamespace = tenantNamespace;
@@ -261,7 +261,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const app = createApp(native);
   const request = async (method: string, path: string, body?: unknown, expected = 200) => {
     const response = await inject(method, path, body, app);
-    assert.equal(response.statusCode, expected, response.body);
+    // Never print an API response body. Credential Source and plugin requests can carry secrets.
+    assert.equal(response.statusCode, expected, `${method} ${path} returned an unexpected status`);
     return response.json().data;
   };
   const base = `/namespaces/${namespace.id}`;
@@ -512,89 +513,98 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     revision: admitted,
   });
   const submit = (method: string, path: string, body: unknown) => inject(method, path, body, app);
-  await verifyImportedSkill({
-    fixture,
-    tenantNamespace,
-    gatewayNamespace: tenantNamespace,
-    revision: admitted,
-    agentId: agent.id,
-    skillMarker,
-    inject: submit,
+  // Keep all three results visible, even if another runtime check fails.
+  await t.test(
+    "Native MCP call reaches the imported server with its selected credential",
+    async () => {
+      // Check a real named native tool and the independent receiver's receipt. A model
+      // response alone cannot establish a successful, authenticated call.
+      const nativeResult = await performImportedTurn(
+        "Invoke the configured MCP tool get_allowed with {}. If needed use tool_search for get_allowed, then dispatch_action with its returned action id. Return the tool result verbatim.",
+        agent.id,
+        submit,
+      );
+      assert.ok(
+        nativeResult.includes(peer.marker),
+        "the Agent did not return the controlled MCP result",
+      );
+      assert.ok(
+        (await peer.receipts()).some(
+          (row: { name: string; authenticated: boolean }) =>
+            row.name === "get_allowed" && row.authenticated,
+        ),
+        "the controlled peer did not receive an authorized tool call",
+      );
+    },
+  );
+  await t.test("MCP policy forwards the selected tool and blocks the excluded tool", async () => {
+    // The receiver accepts both names. A scripted call tries the unselected name under
+    // the same credential, to prove enforcement beyond the tools advertised to the model.
+    const pod = await fixture.waitForProviderHarnessPod(tenantNamespace, admitted);
+    const workerName = asRecord(asRecord(pod)?.metadata)?.name;
+    assert.ok(typeof workerName === "string" && workerName.length > 0);
+    const podExec = (...args: string[]) =>
+      fixture.kubectl("exec", "-n", tenantNamespace, workerName, "-c", "agent", "--", ...args);
+    const workerDirectory = async (variable: string) => {
+      const value = (
+        await podExec(
+          "node",
+          "-e",
+          'const fs=require("node:fs");process.stdout.write(fs.realpathSync(process.env[process.argv[1]]))',
+          variable,
+        )
+      ).trim();
+      assert.ok(isAbsolute(value));
+      return value;
+    };
+    const workspace = await workerDirectory("OPENCLAW_WORKSPACE_DIR");
+    const nodeConfig = join(await workerDirectory("OPENCLAW_NODE_STATE_DIR"), "openclaw.json");
+    const nonce = randomUUID();
+    const file = join(workspace, `probe-${nonce}.mjs`);
+    const receiptStart = (await peer.receipts()).length;
+    await podExec(
+      "node",
+      "-e",
+      'require("node:fs").writeFileSync(process.argv[1],process.argv[2],{mode:0o444,flag:"wx"})',
+      file,
+      importedMcpProbeScript(peer.url, credentialEnvironment, nonce, nodeConfig),
+    );
+    try {
+      const control = await performImportedTurn(
+        `Use the exec tool to run precisely /usr/local/bin/node --use-env-proxy ${file} and return its output.`,
+        agent.id,
+        submit,
+      );
+      assert.ok(
+        control.includes(`${nonce}_MCP_CONTROL_200_EXCLUDED_403`),
+        "missing MCP policy result",
+      );
+      const received = (await peer.receipts()).slice(receiptStart);
+      assert.ok(
+        received.some(
+          (row: { name: string; id: string; authenticated: boolean }) =>
+            row.name === "get_allowed" && row.id === `${nonce}-control` && row.authenticated,
+        ),
+      );
+      assert.equal(
+        received.some((row: { name: string }) => row.name === "get_denied"),
+        false,
+      );
+    } finally {
+      await podExec("rm", "-f", file);
+    }
   });
-  // Check a real named native tool and the independent receiver's receipt. A model
-  // response alone cannot establish a successful, authenticated call.
-  const nativeResult = await performImportedTurn(
-    "Invoke the configured MCP tool get_allowed with {}. If needed use tool_search for get_allowed, then dispatch_action with its returned action id. Return the tool result verbatim.",
-    agent.id,
-    submit,
-  );
-  assert.ok(
-    nativeResult.includes(peer.marker),
-    "the Agent did not return the controlled MCP result",
-  );
-  assert.ok(
-    (await peer.receipts()).some(
-      (row: { name: string; authenticated: boolean }) =>
-        row.name === "get_allowed" && row.authenticated,
-    ),
-    "the controlled peer did not receive an authorized tool call",
-  );
-
-  // The receiver accepts both names. A scripted call tries the unselected name under
-  // the same credential, to prove enforcement beyond the tools advertised to the model.
-  const pod = await fixture.waitForProviderHarnessPod(tenantNamespace, admitted);
-  const workerName = asRecord(asRecord(pod)?.metadata)?.name;
-  assert.ok(typeof workerName === "string" && workerName.length > 0);
-  const podExec = (...args: string[]) =>
-    fixture.kubectl("exec", "-n", tenantNamespace, workerName, "-c", "agent", "--", ...args);
-  const workerDirectory = async (variable: string) => {
-    const value = (
-      await podExec(
-        "node",
-        "-e",
-        'const fs=require("node:fs");process.stdout.write(fs.realpathSync(process.env[process.argv[1]]))',
-        variable,
-      )
-    ).trim();
-    assert.ok(isAbsolute(value));
-    return value;
-  };
-  const workspace = await workerDirectory("OPENCLAW_WORKSPACE_DIR");
-  const nodeConfig = join(await workerDirectory("OPENCLAW_NODE_STATE_DIR"), "openclaw.json");
-  const nonce = randomUUID();
-  const file = join(workspace, `probe-${nonce}.mjs`);
-  const receiptStart = (await peer.receipts()).length;
-  await podExec(
-    "node",
-    "-e",
-    'require("node:fs").writeFileSync(process.argv[1],process.argv[2],{mode:0o444,flag:"wx"})',
-    file,
-    importedMcpProbeScript(peer.url, credentialEnvironment, nonce, nodeConfig),
-  );
-  try {
-    const control = await performImportedTurn(
-      `Use the exec tool to run precisely /usr/local/bin/node --use-env-proxy ${file} and return its output.`,
-      agent.id,
-      submit,
-    );
-    assert.ok(
-      control.includes(`${nonce}_MCP_CONTROL_200_EXCLUDED_403`),
-      "missing MCP policy result",
-    );
-    const received = (await peer.receipts()).slice(receiptStart);
-    assert.ok(
-      received.some(
-        (row: { name: string; id: string; authenticated: boolean }) =>
-          row.name === "get_allowed" && row.id === `${nonce}-control` && row.authenticated,
-      ),
-    );
-    assert.equal(
-      received.some((row: { name: string }) => row.name === "get_denied"),
-      false,
-    );
-  } finally {
-    await podExec("rm", "-f", file);
-  }
+  await t.test("The mixed package mounts and runs the imported skill", async () => {
+    await verifyImportedSkill({
+      fixture,
+      tenantNamespace,
+      gatewayNamespace: tenantNamespace,
+      revision: admitted,
+      agentId: agent.id,
+      skillMarker,
+      inject: submit,
+    });
+  });
   const check = async (withdrawn: boolean) => {
     const sandbox = await service.getSandbox(
       { workspace: tenantNamespace, name: target.resourceName },

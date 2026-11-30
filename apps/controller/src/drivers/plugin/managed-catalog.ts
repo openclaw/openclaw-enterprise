@@ -832,12 +832,22 @@ export function managedPluginCredentials(
       );
       return [...bundled, ...imported];
     },
-    async validate(selections, sources, modelSourceId, templates, releases = {}) {
+    async validate(selections, sources, modelSourceId, templates, releases = {}, savedSlot) {
       const sourcesById = new Map(sources.map((source) => [source.id, source]));
       const effective = managedSelectionsForImportedReleases(selections, releases);
       const installs = managedInstallsForReleases(releases);
       for (const [pluginId, selection] of Object.entries(effective)) {
         const install = installs.find(({ id }) => id === pluginId);
+        // Selection validity is checked above for the complete release. A saved
+        // discovery grant belongs only to its server, even if a sibling lost access.
+        if (
+          savedSlot !== undefined &&
+          install?.kind === "mcp" &&
+          install.importedPluginId !== undefined &&
+          install.slotId !== savedSlot
+        ) {
+          continue;
+        }
         const unavailable = () =>
           new ConfigurationHarnessError(
             `Select a ready ${install?.entry.name ?? pluginId} account that matches the reviewed credential slot.`,

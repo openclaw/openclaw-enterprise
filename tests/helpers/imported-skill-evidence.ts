@@ -20,8 +20,27 @@ export async function performImportedTurn(
     messages: [{ role: "user", content: prompt }],
     stream: false,
   });
-  // Never print a provider error or an unexpected model reply: either can carry private material.
-  assert.equal(response.statusCode, 200, "Imported plugin HTTP turn must complete successfully.");
+  // Classify failures using only known public labels. Raw replies can carry credentials or prompts.
+  if (response.statusCode !== 200) {
+    let stage = "unclassified upstream response";
+    try {
+      const error = asRecord(asRecord(response.json())?.error);
+      if (error?.code === "BAD_GATEWAY") {
+        stage = "OCC Gateway relay interrupted";
+      } else if (error?.code === "GATEWAY_TIMEOUT") {
+        stage = "OCC Gateway relay deadline";
+      } else if (error?.code === "DEPENDENCY_UNAVAILABLE") {
+        stage = "OCC Gateway endpoint unavailable";
+      } else if (error?.type === "api_error") {
+        stage = "native OpenClaw turn failed";
+      } else if (error?.type === "invalid_request_error") {
+        stage = "native OpenClaw request rejected";
+      }
+    } catch {
+      stage = "non-JSON Gateway response";
+    }
+    assert.fail(`Imported plugin chat returned HTTP ${response.statusCode} (${stage}).`);
+  }
   const choices = asRecord(response.json())?.choices;
   assert.ok(Array.isArray(choices) && choices.length > 0, "Expected a completion choice.");
   const text = asRecord(asRecord(choices[0])?.message)?.content;

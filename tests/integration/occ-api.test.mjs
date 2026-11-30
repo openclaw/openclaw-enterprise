@@ -60,6 +60,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { buffer } from "node:stream/consumers";
 import { promisify } from "node:util";
 import { realpathSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -868,6 +869,42 @@ test("plugin preview and publication share an upload budget per authenticated pr
   );
   assert.ok(denied.some((response) => response.status === 403));
   assert.ok(denied.some((response) => response.status === 429));
+});
+
+test("plugin preview checks PAX skill directory and file names against the Linux byte limit", async () => {
+  const { controller, fixture, namespace } = await readyNamespaceFixture("plugin-pax");
+  fixture.controller.installPluginDrivers([new OCCPluginDriver(), new CodexPluginDriver()]);
+  const { pack } = createRequire(new URL("../../apps/controller/package.json", import.meta.url))(
+    "tar-stream",
+  );
+  // Construct a PAX archive in memory. The local filesystem can refuse these names before upload.
+  const preview = async (relative) => {
+    const archive = pack();
+    const packed = buffer(archive);
+    archive.entry(
+      { name: "plugin.json" },
+      JSON.stringify({
+        $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        name: "tiny",
+      }),
+    );
+    archive.entry(
+      { name: "skills/tiny/SKILL.md" },
+      "---\nname: tiny\ndescription: A small test skill.\n---\n",
+    );
+    archive.entry({ name: `skills/tiny/${relative}`, pax: {} }, "supporting file");
+    archive.finalize();
+    return controller.request("POST", `/namespaces/${namespace.id}/plugin-releases/preview`, {
+      body: { archiveBase64: (await packed).toString("base64") },
+    });
+  };
+  const allowed = await preview("é".repeat(127) + "x");
+  assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
+  for (const invalid of ["x".repeat(256), "é".repeat(128) + "/file.txt"]) {
+    const rejected = await preview(invalid);
+    assertApiError(rejected, 422, "INVALID_REQUEST");
+    assert.match(rejected.body.error.message, /path the dedicated worker cannot materialize/u);
+  }
 });
 
 test("a Namespace publisher admits an immutable plugin release only for Agents in that Namespace", async (t) => {

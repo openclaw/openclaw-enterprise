@@ -74,6 +74,8 @@ export interface PluginDriver extends Driver {
       modelSourceId?: string,
       templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
       releases?: Readonly<Record<string, PluginConnectionRelease>>,
+      /** Saved discovery may authorize one imported server. Admission always checks all slots. */
+      savedSlot?: string,
     ): void | Promise<void>;
   };
   /** Checks policy support without installing plugins or performing authenticated discovery. */

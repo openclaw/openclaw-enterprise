@@ -741,10 +741,11 @@ test(
       method: "GET" | "POST",
       suffix: string,
       payload?: Record<string, unknown>,
+      agentUrl = url,
     ) =>
       app.inject({
         method,
-        url: `${url}${suffix}`,
+        url: `${agentUrl}${suffix}`,
         headers: { host: new URL(session.origin).host, ...authenticatedHeaders(session) },
         ...(payload === undefined ? {} : { payload }),
       });
@@ -1163,9 +1164,10 @@ test(
 
     // A different server is absent from the bundled catalog. Publish its descriptor and
     // skill, then resolve a real TokenService Source for just this endpoint through the API.
-    const publishImport = async (endpoint: string, withSkill: boolean) => {
+    const publishImport = async (endpoint: string, withSkill: boolean, secondMcpUrl?: string) => {
       const archiveBase64 = await importedPluginPackage(t, "marker-only-in-the-archive", {
         mcpUrl: endpoint,
+        ...(secondMcpUrl ? { secondMcpUrl } : {}),
         skillName: withSkill ? "import-probe" : null,
       });
       const releases = `${path}/plugin-releases`;
@@ -1359,6 +1361,95 @@ test(
       view.revisions.findRevision(namespaceId, customId, selectedRevision.id),
     );
     assert.deepEqual(prior?.credentialDeployment, selectedRevision.credentialDeployment);
+
+    // The editor has no personal operate grant for either Source. Revoking the
+    // Agent's grant for one server must not also hide or revoke the other.
+    const pair = await publishImport(importedUrl, false, slack.url);
+    const paired = await inject(
+      "PATCH",
+      customPath,
+      {
+        configurationId,
+        plugins: {
+          [pair.id]: {
+            enabled: true,
+            driverPolicy: {
+              releaseSha256: pair.digest,
+              servers: {
+                probe: { sourceId: importedSourceId, toolNames: ["get_allowed"] },
+                secondary: { sourceId, toolNames: ["slack_search_public"] },
+              },
+            },
+          },
+        },
+      },
+      app,
+    );
+    assert.equal(paired.statusCode, 200, paired.body);
+    await grant("agent", customId);
+    const discoverPair = (slot: string, source: string) =>
+      memberRequest(
+        "POST",
+        "/plugins/details",
+        { pluginId: pair.id, managedConnection: { slot, sourceId: source } },
+        customPath,
+      );
+    const savedPair = async () => {
+      const response = await memberRequest("GET", "/plugins/capabilities", undefined, customPath);
+      assert.equal(response.statusCode, 200, response.body);
+      const slots: { pluginId: string; id: string; boundSourceId?: string }[] =
+        response.json().data.credentialSlots;
+      return Object.fromEntries(
+        slots
+          .filter((item) => item.pluginId === pair.id)
+          .map((item) => [item.id, item.boundSourceId]),
+      );
+    };
+    assert.deepEqual(await savedPair(), { probe: importedSourceId, secondary: sourceId });
+    const beforeRevocation = await discoverPair("secondary", sourceId);
+    assert.equal(beforeRevocation.statusCode, 200, beforeRevocation.body);
+    const secondaryGrant = await pool.query(
+      `SELECT id FROM occ.iam_access_bindings
+       WHERE namespace_id=$1 AND identity_subject_id=$2
+         AND resource_kind='credential_source' AND resource_id=$3`,
+      [namespaceId, customAgent.json().data.servicePrincipalId, sourceId],
+    );
+    assert.equal(secondaryGrant.rowCount, 1);
+    const revokedSecondary = await inject(
+      "DELETE",
+      `${path}/iam/access-bindings/${secondaryGrant.rows[0]!.id}`,
+      undefined,
+      app,
+    );
+    assert.equal(revokedSecondary.statusCode, 204, revokedSecondary.body);
+    assert.deepEqual(await savedPair(), { probe: importedSourceId, secondary: undefined });
+    const stillAuthorized = await discoverPair("probe", importedSourceId);
+    assert.equal(stillAuthorized.statusCode, 200, stillAuthorized.body);
+    assert.deepEqual(
+      stillAuthorized.json().data.tools.map((tool: { name: string }) => tool.name),
+      ["get_allowed", "get_denied"],
+    );
+    const callsBeforeDenial = peerMethods.length;
+    const lostAccess = await discoverPair("secondary", sourceId);
+    assert.equal(lostAccess.statusCode, 403, lostAccess.body);
+    assert.equal(
+      peerMethods.length,
+      callsBeforeDenial,
+      "revoked discovery must not reach the peer",
+    );
+    const callsBeforeUnselected = importedMethods.length;
+    const unselectedRelease = await memberRequest(
+      "POST",
+      "/plugins/details",
+      { pluginId: custom.id, managedConnection: { slot: "probe", sourceId: importedSourceId } },
+      customPath,
+    );
+    assert.equal(unselectedRelease.statusCode, 403, unselectedRelease.body);
+    assert.equal(
+      importedMethods.length,
+      callsBeforeUnselected,
+      "an old release cannot reuse a saved grant",
+    );
 
     // Once the Agent clears its saved selections, its queued revisions still protect
     // the Google Source from revocation and preserve the original token custody.

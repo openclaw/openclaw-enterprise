@@ -523,31 +523,47 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     if (!driver.credentials) {
       return slots;
     }
-    const bound = new Map<string, Readonly<Record<string, Readonly<Record<string, string>>>>>();
+    const bound = new Map<AgentPluginCredentialSlot, string>();
     for (const [pluginId, selection] of Object.entries(agent.plugins ?? {})) {
-      if (!selection.enabled || !slots.some((slot) => slot.pluginId === pluginId)) {
+      if (!selection.enabled) {
         continue;
       }
+      const pluginSlots = slots.filter((slot) => slot.pluginId === pluginId);
+      if (pluginSlots.length === 0) {
+        continue;
+      }
+      let release: PluginConnectionRelease | undefined;
       try {
-        const selected = await verifiedSavedPluginBindings(
-          state,
-          namespaceId,
-          driver,
-          agent,
-          pluginId,
-          await discoveryRelease(state, principalId, namespaceId, driver, pluginId),
-        );
-        if (selected) {
-          bound.set(pluginId, selected);
-        }
+        release = await discoveryRelease(state, principalId, namespaceId, driver, pluginId);
       } catch (error) {
-        if (!(error instanceof DependencyUnavailableError)) {
-          throw error;
+        if (error instanceof DependencyUnavailableError) {
+          continue;
+        }
+        throw error;
+      }
+      for (const slot of pluginSlots) {
+        try {
+          const sourceId = await verifiedSavedPluginBinding(
+            state,
+            namespaceId,
+            driver,
+            agent,
+            pluginId,
+            slot.id,
+            release,
+          );
+          if (sourceId !== undefined) {
+            bound.set(slot, sourceId);
+          }
+        } catch (error) {
+          if (!(error instanceof DependencyUnavailableError)) {
+            throw error;
+          }
         }
       }
     }
     return slots.map((slot) => {
-      const sourceId = bound.get(slot.pluginId)?.[slot.id]?.default;
+      const sourceId = bound.get(slot);
       return sourceId === undefined ? slot : { ...slot, boundSourceId: sourceId };
     });
   }
@@ -573,14 +589,15 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     return { name: release.name, digest, mcpServers: release.mcpServers };
   }
 
-  async function verifiedSavedPluginBindings(
+  async function verifiedSavedPluginBinding(
     state: PlatformReadView,
     namespaceId: string,
     driver: PluginDriver,
     agent: Readonly<Agent>,
     pluginId: string,
+    slot: string,
     release?: PluginConnectionRelease,
-  ): Promise<Readonly<Record<string, Readonly<Record<string, string>>>> | undefined> {
+  ): Promise<string | undefined> {
     const credentials = driver.credentials;
     const selection = agent.plugins?.[pluginId];
     if (!credentials || !selection?.enabled) {
@@ -588,9 +605,15 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
     try {
       const selected = credentials.selectedBindings({ pluginId, selection });
+      const accountsForSlot = selected[slot];
+      const bound = accountsForSlot?.default;
+      if (!accountsForSlot || !bound) {
+        return undefined;
+      }
       const sources = new Map<string, StoredCredentialSource>();
       const templates = new Map<string, ConnectionTemplateVersion>();
-      for (const accounts of Object.values(selected)) {
+      const bindings = release ? [accountsForSlot] : Object.values(selected);
+      for (const accounts of bindings) {
         for (const sourceId of Object.values(accounts)) {
           if (sources.has(sourceId)) {
             continue;
@@ -620,8 +643,9 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         modelBinding?.method === "credential_source" ? modelBinding.sourceId : undefined,
         templates,
         release ? { [pluginId]: release } : undefined,
+        release ? slot : undefined,
       );
-      return selected;
+      return bound;
     } catch (error) {
       if (
         error instanceof ConfigurationHarnessError ||
@@ -892,9 +916,15 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       }
       const saved =
         agent &&
-        (await verifiedSavedPluginBindings(state, namespaceId, driver, agent, pluginId, release))?.[
-          connection.slot
-        ]?.default === sourceRef.id;
+        (await verifiedSavedPluginBinding(
+          state,
+          namespaceId,
+          driver,
+          agent,
+          pluginId,
+          connection.slot,
+          release,
+        )) === sourceRef.id;
       if (agent && saved) {
         await authorize(agent.servicePrincipalId, "operate", sourceRef);
       } else {
