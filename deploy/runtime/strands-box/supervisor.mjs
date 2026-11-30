@@ -58,7 +58,8 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
     for (const socket of [...channels.values(), ...accepted]) {
       socket.destroy();
     }
-    for (const { socket } of pending.values()) {
+    for (const { socket, cleanup } of [...pending.values()]) {
+      cleanup();
       socket.destroy();
     }
     terminate();
@@ -196,15 +197,14 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
     },
   );
   server.prependListener("connection", (socket) => {
-    if (stopping) {
+    if (stopping || socket.destroyed) {
       socket.destroy();
       return;
     }
     // Node's handshake timeout is based on socket activity. Bound total time
     // from TCP acceptance even while a peer keeps the TLS record incomplete.
     const key = connectionKey(socket);
-    const deadline = setTimeout(() => socket.destroy(), HANDSHAKE_TIMEOUT_MS);
-    deadline.unref();
+    let deadline;
     const cleanup = () => {
       clearTimeout(deadline);
       socket.removeListener("close", cleanup);
@@ -212,6 +212,11 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
         pending.delete(key);
       }
     };
+    deadline = setTimeout(() => {
+      cleanup();
+      socket.destroy();
+    }, HANDSHAKE_TIMEOUT_MS);
+    deadline.unref();
     pending.set(key, { socket, cleanup });
     socket.once("close", cleanup);
   });
@@ -219,7 +224,7 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
   // Port-level NetworkPolicies keep the worker on its read-only route. Pass
   // those TCP sockets to the same TLS server; localPort survives the TLS wrap.
   const diagnostics = createServer((socket) => {
-    if (stopping) {
+    if (stopping || socket.destroyed) {
       socket.destroy();
       return;
     }

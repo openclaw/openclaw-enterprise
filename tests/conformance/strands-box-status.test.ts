@@ -4,10 +4,14 @@ import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 import assert from "node:assert/strict";
 import type { RequestListener } from "node:http";
 import { createServer } from "node:https";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import type { KubernetesAuthentication } from "../../apps/controller/src/drivers/kubernetes/authentication.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import { listen } from "../helpers/listen.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
+import { recordingApiServer, writeKubeconfig } from "./kubernetes-client-fixture.ts";
 import {
   KubernetesObjectApi,
   type KubernetesObject,
@@ -121,7 +125,7 @@ test("a replacement at the same readiness endpoint receives no bearer or request
   assert.equal(requests, 0);
 });
 
-function strandsDriver() {
+function strandsDriver(authentication: KubernetesAuthentication = { mode: "inCluster" }) {
   return new StrandsBoxSandboxDriver(
     {
       kubernetes: {
@@ -133,7 +137,7 @@ function strandsDriver() {
     },
     {
       id: "strands",
-      authentication: { mode: "inCluster" },
+      authentication,
       dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
       routing: gatewayRouting,
     },
@@ -627,4 +631,127 @@ test("Compute observes only the Strands execution identity pinned by endpoint di
     await assert.rejects(endpoint(), /receipt ownership changed/);
     assert.equal(receipts.length, 1);
   });
+});
+
+test("Box observer recovers after a transient Kubernetes client initialization failure", async (t) => {
+  const directory = await temporaryDirectory(t, "strands-observer-recovery-");
+  const kubeconfigPath = join(directory, "kubeconfig");
+  const sandbox = strandsDriver({ mode: "kubeconfig", kubeconfigPath, context: "target" });
+  const {
+    driver: compute,
+    revision,
+    namespace: namespaceName,
+    core,
+  } = providerEndpointFixture({
+    sandboxDriver: sandbox,
+  });
+  const namespace = { ...tenant, name: namespaceName, status: "ready" } as const;
+  const { resourceName } = sandbox.harnessResource({ revision, namespace });
+  const hostname = `${resourceName}.${namespaceName}.svc`;
+  const statusHostname = `${resourceName}-status.${namespaceName}.svc`;
+  const labels = {
+    "openclaw.dev/strands-box": digest(sandbox.id, 20),
+    "openclaw.dev/namespace": namespace.id,
+    "openclaw.dev/agent": revision.agentId,
+    "openclaw.dev/revision": revision.id,
+    "openclaw.dev/workload-role": "agent",
+  };
+  const deploymentUid = "deployment-a";
+  const podUid = "00000000-0000-4000-8000-000000000001";
+  const certificate = podCertificate(podUid, hostname, statusHostname);
+  const deployment = {
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: { name: resourceName, namespace: namespaceName, labels, uid: deploymentUid },
+  };
+  const receipt = {
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: { name: `${resourceName}-listener`, namespace: namespaceName, labels },
+    immutable: true,
+    data: { deploymentUid, podUid, certificate },
+  };
+  const pod = {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: { name: `${resourceName}-1`, namespace: namespaceName, labels, uid: podUid },
+    spec: { containers: [{ name: "agent" }] },
+    status: {
+      phase: "Running",
+      conditions: [{ type: "Ready", status: "True" }],
+      containerStatuses: [{ name: "agent", restartCount: 0, state: { running: {} } }],
+    },
+  };
+  const api = await recordingApiServer(t, directory, (request, response) => {
+    const pathname = new URL(request.url ?? "/", "https://127.0.0.1").pathname;
+    response.setHeader("content-type", "application/json");
+    if (pathname === "/apis/apps/v1") {
+      response.end(
+        JSON.stringify({
+          kind: "APIResourceList",
+          groupVersion: "apps/v1",
+          resources: [
+            { name: "deployments", namespaced: true, kind: "Deployment", verbs: ["get", "list"] },
+          ],
+        }),
+      );
+      return;
+    }
+    if (pathname === "/api/v1") {
+      response.end(
+        JSON.stringify({
+          kind: "APIResourceList",
+          groupVersion: "v1",
+          resources: [
+            { name: "configmaps", namespaced: true, kind: "ConfigMap", verbs: ["get", "list"] },
+            { name: "pods", namespaced: true, kind: "Pod", verbs: ["get", "list"] },
+          ],
+        }),
+      );
+      return;
+    }
+    if (pathname === `/apis/apps/v1/namespaces/${namespaceName}/deployments`) {
+      response.end(
+        JSON.stringify({
+          apiVersion: "apps/v1",
+          kind: "DeploymentList",
+          metadata: {},
+          items: [deployment],
+        }),
+      );
+      return;
+    }
+    if (pathname === `/api/v1/namespaces/${namespaceName}/configmaps/${resourceName}-listener`) {
+      response.end(JSON.stringify(receipt));
+      return;
+    }
+    if (pathname === `/api/v1/namespaces/${namespaceName}/pods`) {
+      response.end(
+        JSON.stringify({ apiVersion: "v1", kind: "PodList", metadata: {}, items: [pod] }),
+      );
+      return;
+    }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ kind: "Status", status: "Failure", code: 404 }));
+  });
+  Object.defineProperty(compute, "apiClients", { value: Promise.resolve({ core }) });
+
+  const signal = new AbortController().signal;
+  // First observation fails client setup while the kubeconfig is absent.
+  assert.deepEqual(await compute.observeRevision(revision, signal), { state: "unknown" });
+  assert.equal(api.requests.length, 0);
+
+  // Once the kubeconfig becomes available, the next observation must retry setup and succeed.
+  await writeKubeconfig(directory, api, "fixture-token");
+  assert.deepEqual(await compute.observeRevision(revision, signal), { state: "running" });
+  assert.ok(
+    api.requests.some((request) =>
+      request.path.startsWith(`/apis/apps/v1/namespaces/${namespaceName}/deployments`),
+    ),
+  );
+  assert.ok(
+    api.requests.some((request) =>
+      request.path.startsWith(`/api/v1/namespaces/${namespaceName}/pods`),
+    ),
+  );
 });
