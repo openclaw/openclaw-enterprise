@@ -2204,7 +2204,8 @@ test("Agent creation can return from manual model entry to the list and save the
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Start with default Preset" }).click();
-  await page.getByLabel("Agent name").fill("Model selection round trip");
+  const name = page.getByLabel("Agent name");
+  await name.pressSequentially("Model selection round trip");
   const credential = page.getByLabel("API key Secret", { exact: true });
   const choice = page.getByLabel("Model", { exact: true });
   const model = page.getByLabel("Model ID", { exact: true });
@@ -2438,7 +2439,19 @@ test("Agent creation can return from manual model entry to the list and save the
   );
   assert.equal(JSON.parse(await configuration.inputValue()).agents?.defaults?.model, undefined);
   assert.equal(await credential.inputValue(), secretOptionLabel(secret));
-  assert.equal(await page.getByLabel("Agent name").inputValue(), "Model selection round trip");
+  assert.equal(await name.inputValue(), "Model selection round trip");
+
+  // Replace a typed, listed ID with another choice before saving.
+  const enterManually = page.getByRole("button", { name: "Enter model ID manually", exact: true });
+  const chooseFromList = page.getByRole("button", {
+    name: "Choose a model from the list",
+    exact: true,
+  });
+  await enterManually.click();
+  await model.pressSequentially("gpt-5.6-luna");
+  await model.press("Tab");
+  await chooseFromList.click();
+  assert.equal(await choice.inputValue(), "gpt-5.6-luna");
   await choice.selectOption("gpt-6.1-sol");
   assert.equal(
     JSON.parse(await configuration.inputValue()).agents.defaults.model,
@@ -2446,9 +2459,21 @@ test("Agent creation can return from manual model entry to the list and save the
   );
 
   // Repeated switches must still offer both modes without leaving a hidden required input.
-  await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
+  await enterManually.click();
   assert.equal(await model.inputValue(), "gpt-6.1-sol");
-  await page.getByRole("button", { name: "Choose a model from the list", exact: true }).click();
+  // Check Undo separately. Redo can hide an unintended edit to the Agent name.
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await name.inputValue(), "Model selection round trip");
+  assert.equal(await model.inputValue(), "gpt-6.1-sol");
+  assert.equal(await model.evaluate((input) => input.ownerDocument.activeElement === input), true);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await page.keyboard.press("Tab");
+  assert.equal(await model.inputValue(), "gpt-6.1-sol");
+  assert.equal(
+    JSON.parse(await configuration.inputValue()).agents.defaults.model,
+    "codex/gpt-6.1-sol",
+  );
+  await chooseFromList.click();
   assert.equal(await choice.inputValue(), "gpt-6.1-sol");
   const agent: AgentWire = await createAgentThroughForm(page, fixture, namespace.id);
   assert.deepEqual(agent.harnessAuth, { method: "api_key", source: secret.ref });
@@ -2487,7 +2512,8 @@ test("Agent creation accepts a manual model outside the static list and saves th
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Start with default Preset" }).click();
-  await page.getByLabel("Agent name").fill("Manual model Agent");
+  const name = page.getByLabel("Agent name");
+  await name.pressSequentially("Manual model Agent");
   assert.equal(
     JSON.parse(await page.getByLabel("Configuration JSON").inputValue()).browser.enabled,
     false,
@@ -2502,8 +2528,59 @@ test("Agent creation accepts a manual model outside the static list and saves th
     ).status,
     200,
   );
-  // Submit manual entry after a different list choice; only the manual model may be saved.
+  // Replacing a typed model in the JSON editor must not leave Redo able to corrupt the draft.
+  await page.getByRole("button", { name: "Enter model ID manually" }).click();
+  const model = page.getByLabel("Model ID", { exact: true });
+  await model.pressSequentially("gpt-5.6-luna");
+  await model.press("Tab");
+
+  await openAdvancedSettings(page);
+  const editor = page.getByLabel("Configuration JSON");
+  const original = await editor.inputValue();
+  const replacement = original.replaceAll("gpt-5.6-luna", "gpt-6.1-sol");
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText(replacement);
+  assert.equal(await model.inputValue(), "gpt-6.1-sol");
+
+  // Walk back past the JSON edit, then forward again across both fields.
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await editor.inputValue(), original);
+  assert.equal(await model.inputValue(), "gpt-5.6-luna");
+  await model.click();
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await name.inputValue(), "Manual model Agent");
+  assert.equal(await model.evaluate((input) => input.ownerDocument.activeElement === input), true);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await page.keyboard.press("Tab");
+  await editor.press("ControlOrMeta+Shift+z");
+  assert.equal(await editor.inputValue(), replacement);
+  assert.equal(await model.inputValue(), "gpt-6.1-sol");
+  await page.getByRole("button", { name: "Choose a model from the list", exact: true }).click();
+
+  // Undo must not replay the earlier JSON edit over a later choice from the list.
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-astra");
+  const fromList = await editor.inputValue();
+  await editor.press("ControlOrMeta+z");
+  assert.equal(await editor.inputValue(), fromList);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  assert.equal(await editor.inputValue(), fromList);
+
+  // Both editors have now been replaced. Returning to Model ID must not undo the name.
+  await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await name.inputValue(), "Manual model Agent");
+  assert.equal(await model.evaluate((input) => input.ownerDocument.activeElement === input), true);
+
+  // A newer name edit still participates in the browser's ordinary history.
+  await name.press("End");
+  await name.pressSequentially(" II");
+  await model.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await name.inputValue(), "Manual model Agent");
+  assert.equal(await name.evaluate((input) => input.ownerDocument.activeElement === input), true);
+
+  // Submit manual entry after a different list choice; only the manual model may be saved.
   const selectedSecret = await enterManualModel(
     page,
     "manual-model-key",

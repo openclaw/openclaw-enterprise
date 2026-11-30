@@ -3043,8 +3043,9 @@ export const createAgentOutcomeScenarios = {
       "Enter an explicit model ID when it is absent from the fixed list. The credential must have access to that model; the Console does not verify access.",
     steps: [
       "Select Choose a model from the list. Confirm the custom ID is cleared and Choose a model is selected, then select a listed model.",
-      "Select Enter model ID manually again. Confirm Model ID keeps the selected model and receives focus. Edit it to another listed model, then return to the list and confirm that model is selected.",
-      "Repeat the switch and edit Model ID to an ID outside the list. Return to the list and confirm a new selection is required; credentials and other form values remain.",
+      "Type an Agent name. Select Enter model ID manually. Replace the selected ID with gpt-5.6-luna using the keyboard. Press Tab, return to the list and confirm gpt-5.6-luna is selected. Choose gpt-6.1-sol.",
+      "Select Enter model ID manually again. Confirm Model ID contains gpt-6.1-sol and has focus. Press Undo and check that the Agent name and Model ID are unchanged and focus remains in Model ID. Press Redo, then Tab. Confirm Model ID is still gpt-6.1-sol and Configuration JSON still uses codex/gpt-6.1-sol.",
+      "Type an ID outside the list. Return to the list and confirm a new selection is required. Check that credentials and other form values remain.",
       'With a Codex model selected, open Advanced settings and set plugins.allow to "codex", then to 7, null, and ["keep-plugin", 7]. For each value, select Choose a model from the list. Confirm Configuration JSON receives focus and an array-of-strings remedy; the JSON text and manual model choice stay unchanged.',
       'Correct plugins.allow to [], then ["keep-plugin"], or remove the field. Retry the switch and select gpt-6-sol or gpt-6-luna. Confirm the selected model and whole plugin entries are preserved. Repeat at 1440 px and 390 px without creating an Agent.',
       "Under Advanced settings, edit Configuration JSON to use an anthropic/ model. Select Choose a model from the list and confirm it offers Anthropic models.",

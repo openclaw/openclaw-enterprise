@@ -55,7 +55,14 @@ fallbacks remain. This story simulates the API and does not deploy a runtime.
 ## Correct a model configuration draft
 
 Open **Pages → Create Agent → Enter another model ID** (`createModelManual`).
-Select a listed Codex model, then open **Advanced settings → Configuration JSON**.
+Type an Agent name and replace Model ID by typing `gpt-5.6-luna`. Press Tab
+and return to the list. Confirm `gpt-5.6-luna` is selected, then choose
+`gpt-6.1-sol`. Return to manual entry and press Undo. Check
+that the name and Model ID are unchanged and Model ID retains focus. Press
+Redo, then Tab. Check that Model ID still contains `gpt-6.1-sol` and
+Configuration JSON still uses `codex/gpt-6.1-sol`.
+
+Leave **Model ID** in manual entry and open **Advanced settings → Configuration JSON**.
 Change only `plugins.allow` to each of `"codex"`, `7`, `null`, and `["keep-plugin", 7]`.
 For each value, select **Choose a model from the list**. Check that the editor
 receives focus and describes how to correct `plugins.allow`. The raw JSON and
