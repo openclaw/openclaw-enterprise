@@ -40,16 +40,29 @@ const PRIVATE = [
 ].map((part) => `/home/node/${part}`);
 export const STRANDS_STATUS_PORT = 18791;
 const ROOT = "/etc/strands-box";
-const SHARED_IMAGE_PATHS = [
-  "usr/local/bin/node",
-  "usr/bin/env",
-  "usr/bin/tini",
-  "usr/lib/aarch64-linux-gnu",
-  "app",
-  "opt/oce",
-  "etc/ssl/certs",
-  "usr/share/zoneinfo",
-];
+
+function architectureLibraryPaths(arch: string | undefined): readonly string[] {
+  if (arch === "arm64") {
+    return ["usr/lib/aarch64-linux-gnu"];
+  }
+  if (arch === "amd64") {
+    return ["usr/lib/x86_64-linux-gnu", "usr/lib64"];
+  }
+  refuse();
+}
+
+function sharedImagePaths(libraryPaths: readonly string[]): readonly string[] {
+  return [
+    "usr/local/bin/node",
+    "usr/bin/env",
+    "usr/bin/tini",
+    ...libraryPaths,
+    "app",
+    "opt/oce",
+    "etc/ssl/certs",
+    "usr/share/zoneinfo",
+  ];
+}
 function absolute(path: string): void {
   if (!path.startsWith("/") || posix.normalize(path) !== path || path === "/") {
     refuse();
@@ -194,6 +207,10 @@ export function strandsBoxResources(
   endpointEgress: readonly ReturnType<typeof strandsBoxEndpointEgress>[],
 ): readonly KubernetesObject[] {
   const r = context.requirements;
+  const libraryPaths = architectureLibraryPaths(
+    options.kubernetes.nodeSelector["kubernetes.io/arch"],
+  );
+  const sharedPaths = sharedImagePaths(libraryPaths);
   // Keep Compute's exact init options with the supervisor. Only the original
   // workload and its arguments cross the Box boundary.
   const workloadStart = RUNTIME_WRAPPER_COMMAND.indexOf("--") + 1;
@@ -473,7 +490,7 @@ export function strandsBoxResources(
         "/usr/bin/tini",
         "/usr/bin/env",
         "/usr/local/bin/node",
-        "/usr/lib/aarch64-linux-gnu",
+        ...libraryPaths.map((path) => `/${path}`),
         "/app/node_modules",
         "/opt/oce/runtime",
       ],
@@ -537,7 +554,7 @@ chmod g-s preparing
 tar -C / -cf - -- "$@" | tar -C preparing --no-same-owner --delay-directory-restore -xf -
 mv -T preparing image`,
         "prepare",
-        ...SHARED_IMAGE_PATHS,
+        ...sharedPaths,
       ],
       volumeMounts: [{ name: "shared-runtime", mountPath: "/shared-runtime" }],
     });
@@ -589,7 +606,7 @@ mv -T preparing image`,
     ...mounts.filter((mount) => !roles || mount.mountPath !== statePath),
     ...(modelKey
       ? [{ name: "stock-control", mountPath: "/run/strands-stock", readOnly: true }]
-      : SHARED_IMAGE_PATHS.map((path) => ({
+      : sharedPaths.map((path) => ({
           name: "shared-runtime",
           mountPath: `/${path}`,
           subPath: `image/${path}`,

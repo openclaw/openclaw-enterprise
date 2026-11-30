@@ -156,6 +156,8 @@ export const configurationSchema = Object.freeze({
   },
 });
 
+const SUPPORTED_ARCHITECTURES = new Set(["arm64", "amd64"]);
+
 export function validateConfiguration(input: Readonly<StrandsBoxOptions>): readonly ErrorDetail[] {
   const errors: ErrorDetail[] = [];
   if (input.kubernetes?.stockLauncher !== undefined && !validStockConfiguration(input)) {
@@ -178,11 +180,11 @@ export function validateConfiguration(input: Readonly<StrandsBoxOptions>): reado
       message: "Use an exact node-local relative profile path without traversal.",
     });
   }
-  if (input.kubernetes?.nodeSelector?.["kubernetes.io/arch"] !== "arm64") {
+  if (!SUPPORTED_ARCHITECTURES.has(input.kubernetes?.nodeSelector?.["kubernetes.io/arch"] ?? "")) {
     errors.push({
       path: "/kubernetes/nodeSelector",
       code: "INVALID_VALUE",
-      message: "Select explicitly qualified ARM64 nodes.",
+      message: "Select explicitly qualified ARM64 or AMD64 nodes.",
     });
   }
   return errors;
