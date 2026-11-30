@@ -63,7 +63,7 @@
     "tests/integration/profile-renderer.test.ts",
     "tests/integration/production-keycloak-profile.test.ts",
     "tests/integration/database-snapshot-ordering.test.ts",
-    "tests/integration/profile-public-github-read.test.mjs",
+    "tests/integration/profile-public-github-read.test.ts",
     "tests/integration/profile-preflight-chart-parity.test.ts",
     "tests/conformance/runtime-logs-content.test.ts",
     "tests/conformance/runtime-logs-container-wire.test.ts",
@@ -494,8 +494,9 @@
       ]
     },
     {
-      "path": "tests/integration/profile-public-github-read.test.mjs",
+      "path": "tests/integration/profile-public-github-read.test.ts",
       "expectedTests": [
+        "Codex profile admits the public GitHub reader only when selected",
         "Codex profile pairs tokenless public GitHub reader and the revision's exact network peer"
       ]
     },
