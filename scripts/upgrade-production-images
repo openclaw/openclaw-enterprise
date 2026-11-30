@@ -3266,6 +3266,17 @@ if ((helm_complete == 0)); then
       fi
     done
   }
+  observe_stopped_writer() {
+    local component=$1 deployment="openclaw-enterprise-$1"
+    quiescence_remaining
+    "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" get "deployment/$deployment" --output json \
+      >"$evidence_dir/quiescence-$component-deployment.json" || return "$?"
+    jq -es --arg deployment "$deployment" --slurpfile observed "$evidence_dir/observed-$component-deployment.json" '
+      length == 1 and (.[0] |
+        .metadata.name == $deployment and .metadata.uid == $observed[0].metadata.uid and
+        .metadata.deletionTimestamp == null and .spec.replicas == 0)
+    ' "$evidence_dir/quiescence-$component-deployment.json" >/dev/null
+  }
   writer_stop_patch() {
     # Test and scale atomically: a replacement or concurrent edit must not be stopped.
     jq '[
@@ -3365,6 +3376,10 @@ if ((helm_complete == 0)); then
     if jq -e '.spec.replicas == 0' "$evidence_dir/observed-$component-deployment.json" >/dev/null; then
       continue
     fi
+    if [[ "$component" == worker ]]; then
+      observe_stopped_writer api ||
+        die "Could not confirm zero replicas for the original API Deployment. No Worker stop was requested by this attempt. Preserve the evidence and reconcile the API stop before resuming.${stop_recovery_note:+ $stop_recovery_note}"
+    fi
     deployment="openclaw-enterprise-$component"
     quiescence_remaining
     # Keep the submitted request and the observation it uses together on refusal.
@@ -3421,13 +3436,7 @@ PYTHON
     require_migration_handoff
   fi
   for component in api worker; do
-    quiescence_remaining
-    "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" get "deployment/openclaw-enterprise-$component" --output json \
-      >"$evidence_dir/quiescence-$component-deployment.json"
-    jq -e --slurpfile observed "$evidence_dir/observed-$component-deployment.json" '
-      .metadata.uid == $observed[0].metadata.uid and
-      .metadata.deletionTimestamp == null and .spec.replicas == 0
-    ' "$evidence_dir/quiescence-$component-deployment.json" >/dev/null ||
+    observe_stopped_writer "$component" ||
       die "OCC identity or replicas changed during quiescence; migration was not started."
     if ((existing_handoff)); then
       require_migration_handoff_writer "$component" "$evidence_dir/quiescence-$component-deployment.json"
