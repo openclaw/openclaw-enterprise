@@ -367,7 +367,7 @@ const authoredScenarios = {
       "Open an Agent from row padding or text. Name and version links, row actions, and text selection keep their existing behavior.",
     steps: [
       "Click padding in Execution mode or Created. The Agent detail opens. Use ← Agents and confirm focus returns to its name. Repeat at phone width.",
-      "Press Enter on the focused name to open the same Agent, then return.",
+      "Tab to an Agent name and press Enter. Use browser Back, Forward, and Back again. Each Back restores focus to the name. Press Enter to reopen the same Agent.",
       "Open a current-version or latest-deployment link and confirm its version is selected.",
       "Open Stop or Delete and cancel. The list stays visible. In Row restricted, disabled buttons and their icons do not open the Agent.",
       "Select part of an Agent ID with the mouse. Releasing the mouse keeps the selected text and list visible.",

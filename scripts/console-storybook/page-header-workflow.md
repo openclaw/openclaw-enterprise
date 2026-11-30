@@ -54,7 +54,7 @@ deployment or clipboard permissions in a real browser profile.
 
 ## Return to Agents while the list refreshes
 
-1. Open **Pages / Agents / Row navigation** in its own tab. Open an Agent and return with **← Agents** or browser Back. Without moving focus during the return, check that focus returns to the Agent name and its row is visible.
+1. Open **Pages / Agents / Row navigation** in its own tab. Tab to an Agent name and press Enter. Use browser Back, Forward, and Back again. Each Back should focus the name and show its row. Press Enter to reopen the Agent. Also check **← Agents**.
 2. Sign in to a development Controller with enough Agents to scroll. Filter the Agents list, use the arrow keys to reach a row below the fold, and press Enter. Enable a browser network throttling profile with 1,500 ms latency for the return.
 3. From the top of the Agent page, press browser Back. Leave the keyboard and pointer alone until the list returns. The inert detail must stay in place. When **Still checking…** appears, it must be visible without shifting the heading or reading position. The list must restore the filter and show the focused Agent row. Repeat after scrolling the detail to Configuration, at desktop and phone widths.
 4. Repeat the slow return and press Tab until **Namespace** has focus while the list read is pending. Let the unchanged list load. Namespace must remain focused and visible, and the next Tab must continue from it. Repeat with browser Back and **← Agents** at desktop and phone widths.
@@ -64,6 +64,13 @@ deployment or clipboard permissions in a real browser profile.
 8. On the signed-in Controller, open a saved Agent version and select **Edit current Configuration**. In the draft’s **Configuration** tab, edit a long JSON value, scroll within the editor, and select a word backwards. Use browser Back to return to the saved version, then Forward to the draft. While the session check is pending, switch to another browser tab and return. The editor should regain focus with its selection and scroll position intact. The first character you type should replace the selected word. Try both returning before the check finishes and waiting in the other tab until it finishes. At desktop and phone widths, move focus to the account button during the check. It should stay focused and in view.
 
    Tab back to the unchanged editor and check that the selected word is visible before typing.
+
+Open **Pages / Agents / Refocus Same Deployment** in a fresh tab. Tab to
+**Latest deployment** on Research assistant. Open v1 and go Back. Focus should
+return to Latest deployment even though Current version opens the same URL.
+Repeat in **Refocus Replacement**. While the deployment read is pending, Enter
+should leave you on the list. When v2 arrives, check that the full focus ring is
+visible on the Agent name. Enter should open the Agent without selecting v2.
 
 Open **Pages / Agents / Latest deployment failed** on desktop or **Latest deployment failed on mobile** on a phone. Tab to v6 under **Current version**. Switch windows and return. Check that v6 still has focus before pressing Enter, then check that v6 opens. Repeat with v7 under **Latest deployment**. The story simulates an unchanged list.
 
