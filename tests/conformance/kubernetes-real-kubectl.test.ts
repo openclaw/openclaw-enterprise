@@ -4,6 +4,7 @@ import { ChildProcess, execFile, type ExecFileException } from "node:child_proce
 import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -37,6 +38,7 @@ import {
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { refusingPort } from "../helpers/available-port.ts";
 import { listen } from "../helpers/listen.ts";
+import { createTwoClusterApi } from "../helpers/kubernetes-two-cluster-observations.ts";
 import { setEnvironment, withEnvironment } from "../helpers/environment.ts";
 import { commandPath, prependPath, writeCommand } from "../helpers/fake-commands.ts";
 import { readJsonLines } from "../helpers/json-lines-file.ts";
@@ -2464,6 +2466,48 @@ test("the inline probe's refused connection passes a deny check", async (t) => {
     quiet,
   );
   assert.deepEqual(denial, { denied: true, code: "ECONNREFUSED" });
+});
+
+test("the two-cluster API keeps the fixture key on the configured loopback origin", async (t) => {
+  let otherHits = 0;
+  const otherPort = await listen(
+    t,
+    createHttpServer((_request, response) => {
+      otherHits++;
+      response.end();
+    }),
+  );
+  const seen: Array<[string | undefined, string | string[] | undefined]> = [];
+  const other = new URL(`http://127.0.0.1:${otherPort}`);
+  const port = await listen(
+    t,
+    createHttpServer((request, response) => {
+      seen.push([request.url, request.headers["x-api-key"]]);
+      if (request.url === "/redirect") {
+        response.writeHead(302, { location: other.href }).end();
+      } else {
+        response.end(JSON.stringify({ data: { observed: true } }));
+      }
+    }),
+  );
+  const fixtureKey = "synthetic-two-cluster-key";
+  const origin = new URL(`http://127.0.0.1:${port}`);
+  const api = createTwoClusterApi(origin, fixtureKey);
+  origin.port = other.port;
+  assert.deepEqual(await api.request("GET", "/check?source=agent"), { observed: true });
+  for (const path of [other.href, `//${other.host}/`, String.raw`\\${other.host}/`]) {
+    await assert.rejects(api.request("GET", path), /must stay on the configured origin/);
+  }
+  await assert.rejects(api.request("GET", "/redirect"), { name: "TypeError" });
+  assert.throws(
+    () => createTwoClusterApi(new URL("https://example.invalid"), fixtureKey),
+    /loopback/,
+  );
+  assert.deepEqual(seen, [
+    ["/check?source=agent", fixtureKey],
+    ["/redirect", fixtureKey],
+  ]);
+  assert.equal(otherHits, 0);
 });
 
 test(

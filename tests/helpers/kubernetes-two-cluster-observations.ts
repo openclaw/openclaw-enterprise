@@ -136,8 +136,21 @@ export function diagnosticCode(value: unknown): string | undefined {
 }
 
 export function createTwoClusterApi(origin: URL, key: string) {
+  const base = origin.origin;
+  assert.ok(
+    ["http:", "https:"].includes(origin.protocol) &&
+      ["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname),
+    "The two-cluster API requires a loopback HTTP or HTTPS origin.",
+  );
   async function request(method: string, path: string, body?: unknown): Promise<unknown> {
-    const response = await fetch(new URL(path, origin), {
+    const destination = new URL(path, base);
+    // Keep the file-backed fixture key on its configured origin even if a future
+    // caller supplies an absolute URL or a path interpreted as a network location.
+    assert.ok(
+      destination.origin === base && !destination.username && !destination.password,
+      "The two-cluster API request must stay on the configured origin.",
+    );
+    const response = await fetch(destination, {
       method,
       redirect: "error",
       signal: AbortSignal.timeout(20_000),
