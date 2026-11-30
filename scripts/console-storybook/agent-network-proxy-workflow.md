@@ -3,6 +3,12 @@
 Use **Pages/Create Agent → Gateway channel proxy** to inspect the optional URL
 and Secret fields. The label limits the setting to Gateway channel traffic.
 
+At a viewport width of 1440 px, scroll the URL field down behind the sticky
+actions. The proxy card should line up with the action bar, with no clickable
+end of the field sticking out to the right. Tab to **Network proxy URL**, Tab
+to the next control, then press Shift+Tab. Check that the insertion point is
+visible each time focus reaches the URL field.
+
 Use **Pages/Agent detail → Gateway channel proxy empty** to enter an endpoint,
 save it, and inspect the current version. The current version must keep its
 saved selection. Deploy the draft to inspect the new revision summary.
