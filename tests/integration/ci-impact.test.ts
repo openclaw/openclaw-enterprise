@@ -3721,6 +3721,7 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
   }
   const valid: [string, string, LaneRow[], string, Record<string, string>?][] = [
     ["full", "", table, "true"],
+    ["full", "", table, "true", { ...mainPushEnvironment, GITHUB_EVENT_NAME: "workflow_dispatch" }],
     [
       "full",
       "",
