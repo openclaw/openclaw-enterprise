@@ -1,15 +1,12 @@
 # Upgrade production images
 
-Check [one-off upgrades](one-off-upgrades.md). For [Credential Gateway cutover](credential-proxy-upgrade.md),
-verify credentials and pending work before shutdown, even if migration history matches.
-
 Upgrade [Kubernetes Compute releases](production-installation.md) with
 `scripts/upgrade-production-images` or [profile commands](production-upgrade-command.md)
 and the [OCC CLI](../cli.md#connect-to-your-installation).
 [Preprovisioned Namespace canaries](../../reference/drivers/kubernetes-compute/preprovisioned-namespace.md)
 lack the required chart-owned initializer.
 
-1. [Prepare the release](#prepare-the-release) and live baseline. Take [required backups](upgrade-checklist.md).
+1. Check [one-off upgrades](one-off-upgrades.md). [Prepare the release](#prepare-the-release) and live baseline. Take [required backups](upgrade-checklist.md).
 2. [Preflight](#rehearse-before-the-maintenance-window) and [compare manifests](upgrade-baseline.md#compare-the-candidate-with-the-installed-manifest).
 3. Plan traffic handoff and freeze writers. Apply the [control plane](#upgrade-the-control-plane)
    or [runtime](#upgrade-agent-runtimes) upgrade once with fresh evidence.
@@ -247,6 +244,9 @@ acknowledged candidate write.
 
 ## Upgrade the control plane
 
+For Credential Gateway or Credential Refresh, [inventory credentials and pending
+work](production-upgrade-credentials.md) before shutdown, even if migration history matches.
+
 Before maintenance, [check for split-layout tenants](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations); shared-namespace releases refuse them.
 
 With `--controller-image`, add `--controller-compatibility-results FILE` to require
@@ -315,7 +315,7 @@ Preflight refuses replacement when the active revision uses staged credentials
 or the draft selects a TokenService Harness source. Schedule downtime, complete
 Agent Stop, upgrade with fresh evidence and deploy affected Agents separately.
 
-Check warnings. Older images or oversized drafts defer Configuration checks
+Check warnings. Images without draft validation or oversized drafts defer other Configuration checks
 until deployment, which also checks Drivers, credentials, plugins and repositories.
 Correct refused drafts or stop affected Agents.
 
@@ -324,18 +324,14 @@ Each running Agent needs a readable active revision in a ready Namespace.
 For missing revisions, the refusal lists up to ten Agents by ID, name and
 Namespace. Stop, delete or deploy them successfully and prepare fresh evidence.
 
-The command writes the runtime digest to both Kubernetes Compute image fields,
-updates the mutable Installation Secret or selects its staged immutable successor,
-and runs Helm after quiescing OCC with the
-current controller image.
-The Installation checksum restarts API and worker to load the new configuration
-without changing their software version.
+The helper sets both Kubernetes Compute images. After stopping OCC, it updates
+the mutable Installation Secret or selects its staged immutable successor, and
+runs Helm. The new checksum restarts API and worker on the current controller image.
 
-After OCC recovers, the command deploys every recorded running Agent, waits for
-durable success, confirms each new selected version, and requires its Pods to be
-`Running` and `Ready` on the requested runtime digest. If OCC refuses an
-Agent's deployment, the command names the Agent and the refusal; correct it and
-[resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
+After OCC recovers, the helper deploys each recorded running Agent. It
+requires durable success, a new selected revision and `Running`, `Ready` Pods
+on the requested runtime digest. If OCC refuses deployment, the helper names
+the Agent and reason. [Correct the problem and resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
 Stopped and deleting Agents remain untouched. An empty fleet updates the saved
 runtime selection without proving image startup.
 
