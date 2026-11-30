@@ -14,9 +14,11 @@ A read-only cluster check can still run a login program on your machine. For
 example, your kubeconfig may ask kubectl to run `aws` to get an EKS token.
 
 `KUBERC` selects the policy. `--require-kuberc` makes the command stop if it
-cannot use that policy. Use the flag in automation. The command reports the
-selected mode on stderr for human-readable output and when stderr is a terminal.
-Redirected JSON commands stay quiet unless they report an error.
+cannot use that policy. Use the flag in automation.
+
+Human-readable diagnosis prints the selected policy mode on stderr. With
+`--json` or `--inventory-eks`, stdout carries only the JSON result. The policy
+notice appears only if stderr is a terminal, even when you save stdout to a file.
 
 | Environment                               | Diagnosis                                                    | EKS address inventory             |
 | ----------------------------------------- | ------------------------------------------------------------ | --------------------------------- |
