@@ -930,6 +930,18 @@ exec "$real_python" "$@"
     }
   });
 
+  test("a live API stop that retains a replica leaves the Worker running", async (t) => {
+    const f = await fixture(t);
+    // Mutating admission can retain a replica even when the live API PATCH succeeds.
+    await f.failNext("retain-live-api-replica");
+    const { stderr } = await runForFailure(f.run(), "API replicas must gate Worker shutdown");
+    const state = await f.state();
+    assert.deepEqual([state.api, state.worker, state.version], [1, 1, 1]);
+    assert.deepEqual(await f.events(), ["scale-api"]);
+    assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+    matchOutput(stderr, /Could not confirm zero replicas for the original API Deployment/);
+  });
+
   test("an interrupted quiescence never starts migration while the worker still runs", async (t) => {
     let databaseId = "ins_test";
     const f = await fixture(t, {

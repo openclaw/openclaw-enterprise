@@ -623,7 +623,19 @@ exec "$0.fixture" "$@"
     };
     const unsupported =
       '{"event":"migration.failed","code":"MIGRATION_HISTORY_UNSUPPORTED","message":"private detail"}\n';
+    const login =
+      '{"event":"migration.failed","code":"MIGRATION_DEVICE_LOGIN_PENDING","message":"private detail"}\n';
     for (const [scenario, guarded, refusal] of [
+      [
+        "pending device login",
+        { phase: "Failed", log: "diagnostic\n" + login },
+        /MIGRATION_DEVICE_LOGIN_PENDING.*No OCC writer was stopped.*Cancel .* or wait for them to expire/,
+      ],
+      [
+        "conflicting login receipt",
+        { phase: "Failed", log: login + ordinary.log },
+        /failed the guarded database migration check/,
+      ],
       [
         "unsupported option",
         { phase: "Failed", log: '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' },
@@ -660,25 +672,37 @@ exec "$0.fixture" "$@"
           join(f.directory, "state.json"),
           JSON.stringify({
             ...(await f.state()),
-            // The command fixture supplies an older image's outcomes. The real
-            // helper must require its guarded invocation and result before any stop.
-            preflightResults: { "--check": ordinary, "--check-for-installation": guarded },
+            // A confirmed login refusal applies to both modes. An ordinary success
+            // must never substitute for a guarded check before writer shutdown.
+            preflightResults: {
+              "--check": scenario === "pending device login" ? guarded : ordinary,
+              "--check-for-installation": guarded,
+            },
           }),
         );
-        if (scenario === "unsupported option") {
-          const { stdout } = await f.run(
+        if (scenario === "unsupported option" || scenario === "pending device login") {
+          const check = f.run(
             "--migration-check-only",
             "--candidate-installation",
             "",
             "--evidence-dir",
             join(f.directory, "standalone-migration-check"),
           );
-          assert.match(stdout, /Migration check passed/);
+          if (scenario === "pending device login") {
+            const failure = await runForFailure(check);
+            assert.equal(failure.code, 1);
+            matchOutput(failure.stderr, refusal);
+          } else {
+            assert.match((await check).stdout, /Migration check passed/);
+          }
         }
         const { code, stderr } = await runForFailure(f.run());
         assert.equal(code, 1);
         matchOutput(stderr, refusal);
         excludeOutput(stderr, /private detail/);
+        if (scenario === "conflicting login receipt") {
+          excludeOutput(stderr, /MIGRATION_DEVICE_LOGIN_PENDING/);
+        }
         await assertStoppedBeforeWriters(f, [], originalSecrets);
         const observed = await f.state();
         assert.equal(observed.helmSubmissions ?? 0, 0);

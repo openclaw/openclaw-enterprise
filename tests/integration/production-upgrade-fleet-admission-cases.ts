@@ -537,7 +537,7 @@ export function registerFleetAdmissionCases({
           agt_stranded_3: 42,
         },
       });
-      const { stderr } = await runForFailure(f.run());
+      const { stderr } = await runForFailure(f.run(), "the upgrade must refuse");
       assert.deepEqual(upgradeDiagnosticLines(stderr), [
         "upgrade-production-images: the deployment inventory contains a running Agent without an active revision; resolve its initial deployment first. No cluster changes were made.",
         '  - Agent agt_stranded_1 "Mail \\"triage\\"\\nbot\\u007f?" in Namespace ns_alpha "Team Alpha"',
