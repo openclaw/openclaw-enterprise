@@ -7,113 +7,82 @@ rfc: ../rfcs/20261118-strands-box/index.md
 - **ID:** RFC-20261118-strands-box
 - **Delivery status:** Planned
 - **Authority:** [RFC-20261118-strands-box](../rfcs/20261118-strands-box/index.md)
-- **Source baseline:** `962a41087083053b585b477d4791f8aded6a9f4e`
+- **Historical source baseline:** `962a41087083053b585b477d4791f8aded6a9f4e`
 
 ## Outcome and scope
 
-On a clean ARM64 Helm installation, the normal Worker deploys one saved Codex Agent revision
-admitted for model and Git together in Box. The Agent must complete a real HTTP model turn, push a
-commit to its assigned GitHub repository, and open a draft
-pull request. Withdraw its Git access. The next Git operation must fail, and the next model turn
-must succeed in the same conversation.
-
-V1 covers HTTP API-key inference only. Admission must refuse personal access tokens (PATs),
-interactive login, and WebSocket credential delivery. All five milestones below are pending.
+One saved Codex Agent on clean ARM64 Helm gets a real model reply, pushes a fix to its assigned
+GitHub repository and opens a draft. After the operator withdraws Git, a fresh push fails and
+the same conversation continues. V1 admits HTTP API-key inference. Refuse personal access
+tokens, interactive login and WebSocket credential delivery.
 
 ## Credential and execution boundary
 
-Use released Box 0.3.3. Its trusted parent starts the trampoline and child in the same
-container. Box checks the network operation and, separately, permission to attach the credential.
-Box sends the request directly to the provider. OCE owns authorization and credential lifecycle.
+- **Dedicated model, merged.** [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370)
+  and [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) use stock Box 0.3.3.
+  Its trusted parent injects and sends directly from the child’s container. Users get chat access. Only trusted operators and OCE components can change workloads
+  or exec. Stop one Agent, verify retirement and prevent redeployment with that key. Revoking
+  the provider key affects everyone using it. Deploy a new revision after replacement.
+  No Git or migration. Installed ARM64 qualification remains open.
+- **Managed model, proposed.** [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
+  covers [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382). TokenService holds
+  the material. The OCE Box Sandbox driver verifies its binding privately in `activateStagedHarness`. The migration
+  needs separate approval.
+- **Both grants, proposed.** Verify delivery to the same execution before release. Measure and
+  document the longest withdrawal delay and how to end access before piloting Git. A short,
+  documented delay need not block the model upgrade. Keep withdrawal pending until every serving
+  copy enforces it.
 
-- [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370) and
-  [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) cover the dedicated model key.
-  Users can chat. Only trusted OCE components and operators may change workloads or use exec.
-  Stop the Agent, confirm retirement and prevent redeployment with that key. Revoking the key at the provider
-  affects every consumer. If the key changes, deploy a new revision with the replacement.
-  Git stays disabled. This pilot needs no migration.
-- [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641) proposes managed per-Agent
-  Credential Source grants for [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382).
-  TokenService holds the material. The Box driver verifies the binding at activation in
-  `activateStagedHarness`. The migration needs separate approval.
-- This plan adds Git. Verify both grants for the same execution before releasing the child.
-  A short delay in ending Git access need not block the Box upgrade. Before piloting Git,
-  measure and document the maximum delay and how to end access. Keep withdrawal pending
-  until every serving copy enforces it. To qualify protected withdrawal, prove that a fresh push
-  fails while the token still works at GitHub.
+The [evidence summary](../rfcs/20261118-strands-box/index.md#delivery-and-verification)
+distinguishes the hosted draft from standalone stock Box renewal. An earlier controlled
+[Box #703](https://github.com/strands-agents/box/pull/703) trial also pushed from the same
+Pod after synthetic token expiry. The combined installed workflow remains open.
 
-| Decision                                                                          | Contract                                                                                                         |
-| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Who holds, issues, and delivers credentials?                                      | [Installation credential ownership](../rfcs/20261124-credential-design-1-0/installation-credential-ownership.md) |
-| How does Installation select the Drivers, and when can Compute release the child? | [Held startup](../rfcs/20261118-strands-box/strands-box-held-launch.md)                                          |
-| When may every process in one Sandbox use a binding?                              | [Agent-wide Box policy for the isolated pilot](../rfcs/20261118-strands-box/strands-box-agent-policy.md)         |
+See [credential ownership](../rfcs/20261124-credential-design-1-0/installation-credential-ownership.md),
+[held startup](../rfcs/20261118-strands-box/strands-box-held-launch.md) and
+[Agent-wide policy](../rfcs/20261118-strands-box/strands-box-agent-policy.md).
 
 ## Ordered pull requests
 
-Deliver these in order, preferably under 2,000 changed lines per PR. Update the owning references
-and flows with each behavior change. Submit a covering RFC for human review before changing a Driver
-interface, required behavior, or configuration. Respect explicit holds and existing branch
-ownership. Import only reviewed changes.
+Prefer PRs under 2,000 changed lines. Submit an RFC for human review before changing a Driver contract.
+Preserve holds and ownership. Import reviewed changes only. Update references and flows with
+each behavior change. Verify the [criteria](../rfcs/20261118-strands-box/index.md#acceptance-criteria) in order.
 
-Each milestone lists the [acceptance criteria](../rfcs/20261118-strands-box/index.md#acceptance-criteria)
-it must demonstrate.
-
-1. **Establish the boundary (AC-0–AC-4).** Start with
-   [contract selection](../rfcs/20261118-strands-box/strands-box-held-launch.md#credentialproxy-contract-selection)
-   through Installation setup, the default package loader, Compute, and the Worker. Next exercise
-   the native parent, trampoline, and child with invented sentinels. Connect the real Box callback
-   to the trusted recipient through the paired Sandbox and CredentialProxy. Prove the
-   [startup and containment criteria (AC-0 through AC-4)](../rfcs/20261118-strands-box/strands-box-held-launch.md#acceptance-criteria)
-   and the
-   [two-subprocess pilot criteria](../rfcs/20261118-strands-box/strands-box-agent-policy.md#acceptance-criteria)
-   through the real Agent.
-2. **Protect inference (AC-4, AC-5).** Route a Codex turn through mandatory egress. Verify injection at the
-   admitted HTTP origin and a genuine model reply. Exercise admission and request handling with
-   another destination, a dangerous redirect, a missing credential, incompatible presentation, and
-   unsupported authentication. Require refusal. Use invented sentinels to verify that the injector
-   blocks known disclosures in response headers, bodies, trailers, errors, and logs.
-3. **Push and open a draft (AC-4, AC-5).** Use the saved Agent revision already admitted for both grants.
-   Use the existing Installation pairing and revision admission paths. Verify that one TokenService
-   owner can serve both bindings under the complete policy. Preserve the existing legacy Git
-   dispatch and refusal rules. Reject an unsupported pair before provisioning. The
-   [native GitHub publication proposal](../rfcs/20261126-native-github-pr-publication.md)
-   covers pull request creation. Qualify the following operations through the selected Strands pair.
-   - Preserve the original compatibility cases. Staged `credentialDeployment` (v8) can represent
-     both bindings. The legacy `egressPlan` path requires exact dispatch, `policyReduction.version`
-     2, a successful `assertAvailable` check, and v7 for mixed model and Git. Git alone can also
-     use v7. Keep `bindRepositoryGit` on the legacy path. These cases do not establish that a
-     Strands pair supports a joint release.
-   - Limit pushes to permitted refs in the assigned repository and REST pull request operations to
-     explicit grants and head/base refs. Deny GraphQL by default.
-   - Stock `gh` needs a selector change for its exact GraphQL requests and variables, repository
-     identity, head/base refs, and draft restrictions. Qualify that change with trusted effect
-     readback and recovery that reconciles an uncertain creation to a single draft. Keep
-     installation-wide GitHub API access out of scope.
-   - Only then push and create a draft from that running Agent revision. Read back both effects at GitHub.
-     Refuse another eligible repository, unauthorized refs, and out-of-scope PR actions. Preserve
-     OpenShell Git behavior and coverage.
-   - Renew the repository-scoped token through TokenService and push again from the same
-     running revision. Verify the ref at GitHub. Keep the token and its encoded Git credential
-     out of Agent arguments, configuration, model inputs, responses and logs.
-4. **Rotate and withdraw access (AC-2, AC-4, AC-5).** Exercise a failed delivery, a stale serving copy, a rejected
-   withdrawal, expiry, and a lost reply against the
-   [delivery and recovery rules](../rfcs/20261118-strands-box/strands-box-held-launch.md#ownership-and-release).
-   Run separate withdrawal and expiry journeys, each starting with a fresh Git grant and an authorized
-   push. For withdrawal, exercise a push whose final authorization check precedes withdrawal and whose
-   send starts after acknowledgment. Read back the ref at GitHub to establish whether it took effect.
-   Reconcile any unknown effect without replay. After confirmed withdrawal, attempt a fresh push of a
-   different commit while an independent check confirms that GitHub still accepts the token.
-   For expiry, let the separate grant expire, then attempt a fresh push of a different
-   commit. In each journey, require an authorization denial, verify the GitHub ref is unchanged from
-   its last readback, and require the next model turn to succeed in the same conversation on the
-   same Agent revision. Use independent provider readback to prove that Git withdrawal did not
-   withdraw the model grant.
-5. **Qualify the installation (AC-0–AC-5).** Install the Helm chart and Worker built from the exact reviewed
-   candidate on clean ARM64. Record chart, image, and source identities. Check installer egress,
-   RBAC, DNS, bootstrap, and diagnostics for held startups. Run the
-   [full journey](#outcome-and-scope), denials, rotation, withdrawal, recovery, and cleanup with
-   authorized provider and GitHub access. Capture independent evidence at each provider. Report
-   unmet prerequisites and failures separately from source and fixture results.
+1. **Establish the boundary (AC-0–AC-4).** Exercise [selection](../rfcs/20261118-strands-box/strands-box-held-launch.md#credentialproxy-contract-selection)
+   through Installation, package loader, Compute and Worker. Test native parent, trampoline and
+   child with sentinels. Connect the Box callback to the trusted recipient. Prove
+   [startup and containment](../rfcs/20261118-strands-box/strands-box-held-launch.md#acceptance-criteria)
+   and [two subprocesses](../rfcs/20261118-strands-box/strands-box-agent-policy.md#acceptance-criteria)
+   through the deployed Agent.
+2. **Qualify inference (AC-4, AC-5).** Verify mandatory egress, injection at the admitted origin
+   and a real Codex reply. Reject another destination, dangerous redirects, missing credentials,
+   incompatible presentation and unsupported authentication. Block sentinel disclosure in response
+   headers, bodies, trailers, errors and logs.
+3. **Push and open a draft (AC-4, AC-5).** Admit both bindings under one TokenService owner
+   through normal Installation pairing and revision admission. Reject unsupported pairs before
+   provisioning. Follow the [native publication proposal](../rfcs/20261126-native-github-pr-publication.md).
+   - Staged `credentialDeployment` v8 can represent both. Legacy `egressPlan` requires exact
+     dispatch, `policyReduction.version` 2, `assertAvailable` success and v7 for both grants.
+     Git alone also supports v7. Preserve legacy `bindRepositoryGit`, OpenShell behavior and tests.
+     Representation alone cannot release a child.
+   - Restrict Git pushes to assigned refs. Require explicit REST operations and head/base grants.
+     Default-deny GraphQL. Stock `gh` needs a selector for exact requests, variables, repository,
+     refs and draft limits. Reconcile uncertain creation to one verified draft. Exclude
+     installation-wide API access.
+   - Push, create a draft and read back both at GitHub. Reject another eligible repository,
+     unauthorized refs and other PR actions. Renew the repository token through TokenService,
+     push from the same running revision and verify the ref. Keep raw and encoded credentials
+     out of Agent arguments, configuration, inference, responses and logs.
+4. **Rotate and withdraw (AC-2, AC-4, AC-5).** Exercise [failed delivery, stale copies, rejected withdrawal and lost replies](../rfcs/20261118-strands-box/strands-box-held-launch.md#ownership-and-release).
+   Start separate withdrawal and expiry trials with fresh grants and authorized pushes. Test a
+   send authorized before withdrawal that starts after acknowledgment. Read back uncertain effects
+   without replay. After confirmed withdrawal, independently verify GitHub still accepts the token.
+   After each cutoff, require an authorization denial for a fresh push of a different commit,
+   an unchanged ref and another reply in the same revision and conversation. Verify both providers independently.
+5. **Qualify the installation (AC-0–AC-5).** On clean ARM64, install the chart and Worker built from
+   the reviewed commit. Verify the running image digests against those builds. Check installer egress, RBAC, DNS, bootstrap and held-start diagnostics.
+   Run the [journey](#outcome-and-scope), denials, rotation, withdrawal, recovery and cleanup.
+   Record independent provider evidence, failures and gaps separately from source and fixture checks.
 
 ## Delivery baseline
 

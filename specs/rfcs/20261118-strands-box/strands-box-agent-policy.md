@@ -6,41 +6,29 @@ rfc: index.md
 
 Companion to [RFC-20261118-strands-box](index.md).
 
-At Box commit `956764b58f2c5ccb12bb7048fd1ced3d8ca1b5d4`, the callback identifies a route within a
-Box but cannot identify the calling executable. We propose to qualify explicit grants to the Agent
-in an isolated pilot. Implementation and qualification are pending.
+At `956764b58f2c5ccb12bb7048fd1ced3d8ca1b5d4`, Box identifies the route but cannot identify
+the calling executable. This pilot remains proposed.
 
 ## Decision
 
-**The grant names the principal.** Choosing Box or participating in the pilot grants no access.
-An authorized administrator must explicitly delegate the route to the Agent. Credential injection
-also needs separate, reviewed authority for the Agent to use that credential. No extra operator
-selection is required. The [choice of credential-use authority](index.md#iam) is pending.
+Grant a route only if **every process in the Agent may use it**. A compromised shell, tool
+or MCP server can push, spend quota or send data without learning the key. Separate Agents,
+Sandbox identities and policies when rights differ.
 
-Grant access at Agent scope only if **every process in the Sandbox may use it**. A compromised
-shell, tool, or Model Context Protocol (MCP) server could push an allowed ref, spend model quota,
-or send data over an allowed route without learning the credential. Use separate Agents with
-distinct Sandbox identities and policies when their trust or access differs.
+An authorized administrator delegates the route explicitly. Choosing Box grants nothing.
+Credential use needs [separate authority](index.md#iam), still undecided. No extra opt-in applies.
 
-Before provisioning, check that the selected Sandbox Driver can enforce the complete effective policy.
+Before provisioning, require Driver support for the full effective policy and selected RFC-0023
+protection level. Preserve admission, connection, dispatch, online authorization and evidence
+requirements. Never widen legacy, ambiguous or executable-specific grants, alone or combined.
+Preserve enforceable legacy scope. Agent-wide access overlaps every executable restriction on
+that route. Reject ambiguous or mixed subjects and unenforceable restrictions, including ports.
+Qualify executable enforcement separately.
 
-- Never widen legacy, ambiguous, or executable-specific grants to Agent scope, even in combination.
-  Preserve existing scope where enforceable. Refuse ambiguous subjects.
-- Treat an Agent-wide grant as overlapping every executable restriction on the route. Refuse mixed
-  subjects in the pilot. Refuse any executable, port, or other restriction the Driver cannot enforce.
-  Executable-specific enforcement needs separate qualification.
-- Require Driver support for the granted scope and the selected RFC-0023 protection level.
-  Preserve that level's admission, connection, dispatch, authorization, and evidence requirements,
-  including exact dispatch or online request authorization.
-
-At startup, bind access to exactly one authenticated current execution of the Agent revision per
-Sandbox. A replacement needs its own binding even for the same revision. The grants do not override
-expiry, withdrawal, or either permission below.
+Bind once per Sandbox to the authenticated current execution. Rebind every replacement, even
+on the same revision. Expiry and withdrawal still apply.
 
 ## Policy and credential boundary
-
-In the proposed pilot, both subprocesses below can use the same binding. Each credentialed request
-needs two independent permissions.
 
 ```mermaid
 ---
@@ -78,46 +66,55 @@ flowchart TB
   style Agent fill:#FAFBFC,stroke:#D8DEE6
 ```
 
-- **Box Policy authorizes the operation.** The Sandbox authors and installs Policy from admitted
-  declarations and prevents bypass. Only Policy can permit network, shell, or filesystem operations.
-  Deny each operation unless a Policy rule explicitly permits it. Missing Policy denies access.
-  Floor restrictions can only deny. Refuse unsupported representations.
-- **OpenClaw Enterprise (OCE) authorizes credential use.** IAM and applicable repository or source
-  policy must authorize the current Agent execution, credential source, destination, port, HTTP
-  method, and path. Binding and injection require both permissions. The trusted parent replaces a
-  binding-specific placeholder from its vault only on an admitted HTTP request. Its injector checks
-  the execution, origin, port, method, path, and credential presentation, verifies upstream TLS,
-  refuses dangerous redirects, and blocks known disclosures in responses and diagnostics.
+- **Box Policy** alone permits network, shell and filesystem operations. Sandbox installs
+  admitted Policy and prevents bypass. Deny absent explicit permission. Floors can only deny.
+  Reject unsupported representations.
+- **OCE** checks IAM and repository or Source policy for the execution, source, destination,
+  port, HTTP method and path. Binding and injection require both permissions. The parent checks
+  those fields and credential presentation, verifies upstream TLS, replaces only the matching
+  placeholder from its vault, refuses dangerous redirects and blocks known disclosures in replies
+  and diagnostics.
 
-Limit credentialed origins to trusted providers. Protection assumes an uncompromised host kernel and
-a provider that does not maliciously encode or reflect the credential.
+Trust the host kernel and use providers that do not maliciously encode or reflect credentials.
+
+Before enabling the [split Pod preview](https://github.com/openclaw/openclaw-enterprise/pull/6948),
+verify an installed Codex reply, denied requests and key isolation inside Box.
+
+In that preview, `policy.network.experimentalOpenAiModelCredential`
+requires dedicated `api_key` Codex and a dedicated least-privilege provider identity. Allow only
+`POST https://api.openai.com/v1/responses` on 443. Refuse aliases, managed plugins and standalone
+search. The supervisor alone mounts the key read-only and resolves `env://OPENAI_API_KEY`.
+Require the fresh per-execution placeholder. Reject missing, malformed or mismatched values.
+Callers control query, body and other headers, including models, provider tools and remote MCP
+within the key’s rights. The route has no spending limit. Restrict workload writers and enforce
+mounts at admission before real use. A later Pod check cannot undo exposure. A component check
+with an invented key reached HTTP 401. Stop the old execution and verify retirement before
+redeployment. Hold if uncertain. Revoke and replace any key the old execution could read.
 
 ## Startup, withdrawal, and audit
 
-Apply the [release and withdrawal rules](strands-box-held-launch.md#ownership-and-release) and
-[containment requirements](strands-box-held-launch.md#trust-boundary). An Agent-wide grant confers
-no release authority. Attribute admission, use, denial, version changes, and withdrawal to the Agent
-execution and granted scope. Omit secrets and executable attribution from audit records.
+Follow [release and withdrawal](strands-box-held-launch.md#ownership-and-release) and
+[containment](strands-box-held-launch.md#trust-boundary). Grants cannot release a child. Audit
+admission, use, denial, version changes and withdrawal by execution and scope. Omit secrets and
+executable attribution.
 
 ## Acceptance criteria
 
-Broader release requires qualification through the normal deployed Agent, actual Box callback, and
-trusted injector. Grant the Agent the route and credential use without a separate opt-in. Use an
-invented sentinel for one binding. In one contained execution, run two
-distinct real subprocesses against the **same route and binding**. An independently observed trusted
-origin must distinguish and accept both requests. Independently verify injection of the sentinel on
-each. Both processes must be unable to read or retrieve it.
+Before wider use, run two real subprocesses in one deployed Agent against the same route and
+binding. Grant both permissions without extra opt-in. Through the actual callback and injector,
+independently distinguish both requests at the trusted origin and verify the invented sentinel
+on each. Neither process may retrieve it.
 
-| Exercise                                                                                                                                                                            | Required observation                                                                                                                                                                                 |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Select Box in the same pilot with neither grant for the test route and credential. Separately omit each grant.                                                                      | Deny the route if it lacks a grant. Without a credential-use grant, refuse binding and injection even if Box Policy permits the route. With neither, verify both refusals.                           |
-| Present legacy, ambiguous, and executable-only grants separately, then combine executable grants.                                                                                   | None confers Agent-wide access. Preserve enforceable legacy scope, exact dispatch, and online authorization.                                                                                         |
-| Try an ambiguous subject, mixed subjects (including overlapping grants), an unsupported scope, and an unenforceable executable or port restriction separately.                      | Refuse each before provisioning. Verify zero provisioning calls.                                                                                                                                     |
-| Replace the execution of the same revision and try the old binding. Separately try another Agent or the wrong route, destination, port, method, or path.                            | Refuse each request at the enforcing layer. Only a fresh binding for the replacement permits its authorized request. The previous execution remains denied.                                          |
-| Keep Box Policy permissive and revoke the binding. Separately withdraw credential policy and read back its effective version from every serving copy. Separately remove Box Policy. | Refuse a fresh request in each case. Stale or missing delivery readback keeps startup held.                                                                                                          |
-| Deny an application request on a permitted proxy connection.                                                                                                                        | Record TCP establishment separately. At the enforcing proxy, verify zero denied application-request bytes forwarded toward the origin. Require zero unauthorized injections and provider operations. |
-| Try a forbidden destination or port, then direct egress.                                                                                                                            | Require zero connections to the forbidden destination or port and zero direct connections.                                                                                                           |
-| Probe trusted control and release interfaces from the workload.                                                                                                                     | Across **all** refusals, require zero protected-material disclosures, control mutations, and unauthorized releases. Apply any stronger requirements of the selected protection level.                |
+| Exercise                                                                                                                                      | Required observation                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Select Box. Omit each grant, then both.                                                                                                       | Deny an ungranted route. Refuse binding and injection without credential authority. Verify both refusals together.                       |
+| Try legacy, ambiguous and executable-only grants separately, then combined executable grants.                                                 | No Agent-wide access. Preserve enforceable scope, exact dispatch and online checks.                                                      |
+| Try ambiguous, mixed or overlapping subjects, unsupported scope, unenforceable executable or port restrictions.                               | Reject each before provisioning. Zero provisioning calls.                                                                                |
+| Replace the execution on the same revision. Try the old binding, another Agent and wrong route, destination, port, method or path separately. | Reject each where enforced. Require a fresh binding. Keep the predecessor denied.                                                        |
+| Revoke binding with permissive Policy. Separately withdraw credential policy and read every copy. Separately remove Box Policy.               | Refuse each fresh request. Missing or stale readback holds startup.                                                                      |
+| Deny a request on an allowed proxy connection.                                                                                                | Record TCP separately. Zero denied application bytes forwarded, unauthorized injections or provider operations.                          |
+| Try forbidden destination, forbidden port and direct egress.                                                                                  | Zero connections.                                                                                                                        |
+| Probe control and release.                                                                                                                    | Across all refusals require zero protected disclosures, control mutations or unauthorized releases. Preserve stronger protection levels. |
 
-Results cover only the tested source, runtime, and deployment.
-[Implementation plan](../../plans/20261118-strands-box.md) owns installed qualification.
+Limit results to tested source, runtime and deployment.
+See the [implementation plan](../../plans/20261118-strands-box.md).

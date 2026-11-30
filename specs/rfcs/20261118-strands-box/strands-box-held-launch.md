@@ -8,57 +8,45 @@ Companion to [RFC-20261118-strands-box](index.md).
 
 ## Problem and decision
 
-A failed startup can leave the Worker waiting until the deployment deadline. At commit
-`962a41087083053b585b477d4791f8aded6a9f4e`,
-[Kubernetes Compute](../../../apps/controller/src/drivers/compute/kubernetes/index.ts) checks
-`providerHarnessReady` before reading provider
-[Harness status](../../../packages/contracts/src/drivers/sandbox/index.ts). Protected enrollment
-(`enrollHarness`) can run earlier. Reporting a validated failure through `harnessStatus` requires
-[exactly one matching live Pod with `Ready=True`](../../../docs/reference/drivers/kubernetes-compute.md#sandbox-provisioning).
-A Pod that fails while held may never pass that check. Box Sandbox support was absent at this
-baseline.
+A child that fails before Pod readiness can leave Worker waiting until the deadline. Let Compute
+authenticate and inspect that startup early. Report pending or sanitized terminal failure.
+Only Compute may release the exact child after verifying containment and delivery. Activation
+still requires authenticated serving status, readiness, transport and routing.
 
-At commit `aef1e7a4b082652ba76bbace63380bb36424dea9`, Kubernetes Compute already reads
-`harnessStatus` for Strands Box when the Pod readiness check fails. It can report a validated
-failure or keep the revision unready. The Sandbox contract also defines an optional `enrollHarness`
-method that accepts a Compute-owned release callback for a specific fresh startup.
-The proposed generic observation and release path still needs qualification with delivery checks
-on each serving copy.
-
-Let Compute authenticate the target and ask the selected Sandbox why startup is held **before** the
-Pod becomes ready. A scoped observation can report pending or a sanitized terminal failure. Only
-Compute can authorize release, and only for the startup whose containment and credential delivery it
-verified. Activation still requires authenticated serving status and the normal workload, transport,
-and routing checks. Bypassing Pod readiness globally could expose an untrusted workload.
+Historically, [Kubernetes Compute](../../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+at `962a41087083053b585b477d4791f8aded6a9f4e` required
+[one matching Ready Pod](../../../docs/reference/drivers/kubernetes-compute.md#sandbox-provisioning)
+before reading [Harness status](../../../packages/contracts/src/drivers/sandbox/index.ts),
+even though enrollment could run earlier. Box was absent. By `aef1e7a4b082652ba76bbace63380bb36424dea9`,
+Compute could read unready Box status. Optional `enrollHarness` accepts Compute’s release callback
+for a fresh startup. Delivery to every serving copy still needs qualification.
 
 ## CredentialProxy contract selection
 
-Use the existing Installation interfaces to select a compatible Sandbox and CredentialProxy.
 [Credential Design 1.0](../20261124-credential-design-1-0/index.md) and
 [Installation credential ownership](../20261124-credential-design-1-0/installation-credential-ownership.md)
-define the credential contracts, delivery profiles and owners. Installation, Compute and the
-Worker must use the same selected registration. Keep the deployment view typed throughout.
-Preserve legacy Git authority wherever the existing contract selects it.
+govern contracts and delivery. Installation, Compute and Worker must use one typed Sandbox and
+CredentialProxy pairing. Preserve selected legacy Git authority.
 
-- Before loading a module, refuse malformed, unsupported or mismatched inputs, missing
-  required declarations and incompatible Driver pairs. Require zero module loads and factory
-  calls. Never infer compatibility from a name, ID or method, or fall back to another contract.
-- A manifest cannot vouch for factory code. Validate the returned view and identifiers.
-  For a defective result, require one factory call, zero caller provisioning and zero credential
-  use by callers. Refuse the result, run existing cleanup and record partial or uncertain effects.
+- Reject malformed, unsupported, incomplete or mismatched declarations and pairs before any
+  module load or factory call. Never infer compatibility from name, ID or method. Never fall back.
+- Validate the factory’s view and identifiers independently. A bad result means one factory call,
+  zero caller provisioning or credential use. Refuse, clean up and record partial or uncertain effects.
 
 ## Ownership and release
 
-| Owner                                | Responsibility                                                                                                                                                                                       |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| OpenClaw Control Plane (OCC) and IAM | OCC owns metadata and Agent bindings. IAM admits credential use.                                                                                                                                     |
-| TokenService                         | Commit source values and versions, retain issuer keys and refresh grants, and issue or renew credentials.                                                                                            |
-| CredentialProxy                      | Commit effective credential policy. Deliver versions and withdrawals to the trusted target. Read back each serving copy.                                                                             |
-| Compute                              | Manage Agent revision Pods, storage, placement, and lifecycle. Interpret generic startup status and sign the release.                                                                                |
-| Sandbox                              | Isolate processes and networks, enforce mandatory egress, hold the workload, and authenticate observation and release over private transport. The native parent would enforce these controls in Box. |
-| Harness                              | Own the Agent process and conversation after release. Source resolution stays with the credential owners.                                                                                            |
+This two-grant proposal adds a signed release. The [managed model proposal](https://github.com/openclaw/openclaw-enterprise/pull/7641)
+keeps its binding private to the Box drivers. Neither the dedicated pilot nor that proposal
+requires a shared release callback.
 
-The proposed Worker path separates observing, releasing, and activating a startup.
+| Owner           | Responsibility                                                                                                                                                 |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OCC and IAM     | OCC owns metadata and Agent bindings. IAM admits credential use.                                                                                               |
+| TokenService    | Commit Source values and versions, retain issuer keys and refresh grants, issue and renew credentials.                                                         |
+| CredentialProxy | Commit policy. Deliver versions and withdrawals. Read every serving copy.                                                                                      |
+| Compute         | Own revision Pods, storage, placement and lifecycle. Interpret startup status and sign release.                                                                |
+| Sandbox         | Isolate processes and networks, enforce egress, hold the child, authenticate observation and release privately. The native Box parent enforces these controls. |
+| Harness         | Own the released Agent and conversation. Credential owners resolve Sources.                                                                                    |
 
 ```mermaid
 ---
@@ -94,151 +82,109 @@ flowchart TB
   class Held,Run trusted
 ```
 
-1. **Observe.** Through regular Worker preparation, Compute establishes the authorized scope of the
-   read. Sandbox authenticates the observation against the Agent revision, target incarnation,
-   process instance, and fresh startup challenge. Compute validates terminal diagnostics against
-   that identity. Missing, forged, stale, foreign, ambiguous, or unauthenticated status keeps
-   startup held.
-2. **Release.** TokenService's committed version of each Source is authoritative. CredentialProxy
-   must confirm those versions and the expected policy on the target and every applicable serving copy.
-   Both model and Git grants must apply to the same execution and recipient. The trusted launcher
-   acknowledges installation of the reviewed projections for that startup. Compute checks tool,
-   network, proxy, and workload conditions before signing. At the point of use, Sandbox must verify
-   the full startup identity and reject a release signed for a Source version that is no longer
-   current. An inventory read before signing is insufficient. A transport bearer confers no release
-   authority.
-3. **Maintain protection.** Loss of authorization, revocation, expiry, replacement, companion loss,
-   or an unreadable current version blocks release and protected use at the next authorization
-   check. CredentialProxy acknowledges a credential push, policy change, rotation, or withdrawal
-   only after every applicable serving copy reports the effective version and can enforce it.
-   Missing, stale, foreign, or ambiguous readback leaves delivery unconfirmed. A failed credential
-   push leaves the committed source version authoritative. A rejected withdrawal is incomplete. Under the
-   [RFC-0023 withdrawal protocol](../0023-egress-proxy-credential-lifecycle/protocol.md#withdraw-and-recover),
-   a send that passed its final check before withdrawal can start after acknowledgment. For a Git
-   push with an uncertain result, read back the ref at GitHub before deciding whether it took effect.
-4. **Recover.** After Worker loss or a lost reply, observe the current incarnation and delivery
-   state before adoption or release. Never replay an operation with an unknown effect or fall back
-   to direct egress.
-
-**Walkthrough.** The launcher installs the projections, but its acknowledgment is lost. When the
-Worker checks again, it finds a replacement child. That child must reject the old challenge,
-projections, acknowledgment, and release. Compute must verify delivery and installation against the
-replacement’s fresh challenge before signing.
-
-If TokenService commits version 2 but delivery fails before the proxy learns of it, every serving
-copy can still report version 1. Startup must remain held, and a previously signed version-1
-release must fail at use. This is a stronger proposed requirement for held startup. It does not
-change the general delivery contract's deferred detection of missed updates or Git sends that
-already passed their final authorization check. The implementation and wire representation remain
-open.
+1. **Observe.** In Worker preparation, Compute scopes the read. Sandbox authenticates revision,
+   target incarnation, process and fresh challenge. Compute checks diagnostics against that identity.
+   Missing, forged, stale, foreign, ambiguous or unauthenticated status holds startup.
+2. **Release.** CredentialProxy verifies committed TokenService versions and policy on the target and
+   every applicable copy. Both grants must name the same execution and recipient. The launcher
+   acknowledges the reviewed projections. Compute checks tools, network, proxy and workload before
+   signing. At use, Sandbox verifies the full identity and current authoritative versions.
+   A transport bearer cannot release. If version 2 commits but delivery fails before the proxy
+   learns it, unanimous version 1 still holds startup and invalidates the old signature. This
+   stronger startup check leaves general deferred detection unchanged. Its wire format remains open.
+3. **Maintain.** Lost authorization, revocation, expiry, replacement, companion loss or unreadable
+   current version blocks release and use at the next check. Acknowledge delivery, policy, rotation
+   or withdrawal only when every applicable copy reports and enforces the version. Missing, stale,
+   foreign or ambiguous readback leaves delivery unconfirmed. Rejected withdrawal remains incomplete.
+   Under [RFC-0023](../0023-egress-proxy-credential-lifecycle/protocol.md#withdraw-and-recover),
+   an already authorized send can start after acknowledgment.
+4. **Recover.** After Worker or reply loss, check incarnation and delivery before adoption or release.
+   A replacement rejects the old challenge, projections, acknowledgment and release. Verify fresh
+   installation and delivery before signing. Read back uncertain GitHub refs. Never replay unknown
+   effects or bypass the proxy.
 
 ## Receiver profile for the split Pod
 
-In the split Pod, the `box-workload` container starts the [Box receiver](https://github.com/strands-agents/box/pull/482).
-On some nodes the runtime’s default AppArmor profile denies a mount the receiver needs. The
-proposed `receiverAppArmorProfile` setting lets the installation operator select a profile for
-that container alone. The direct launch experiment has no separate receiver.
+Where AppArmor blocks the [receiver](https://github.com/strands-agents/box/pull/482) mount,
+we propose letting the installation operator select an exact preloaded profile through
+`drivers.sandbox.configuration.kubernetes.receiverAppArmorProfile`. Direct launch has no receiver.
+The operator can select the profile independently of model credentials. Historically, stock
+Box ran Git on standalone Linux. In one Pod, even masking one proc file reproduced a private
+`/proc` mount failure on the same host. In ordinary split Pod API-key mode, users can validate
+and save a draft before supplying a key. Deployment requires Harness authentication and
+Codex can read that key.
 
-- If the operator omits the setting, leave the Pod manifest unchanged. The runtime keeps its
-  existing default.
-- If the operator sets it, use the exact name of a profile already loaded on the node. Set
-  `securityContext.appArmorProfile.type` to `Localhost` and `localhostProfile` to that name on
-  `box-workload` only. Reject empty names, paths, inline policy and requests for `Unconfined` or
-  `RuntimeDefault`. Agents and workspaces cannot select a profile.
-- If the node cannot apply the requested profile, fail startup. Never fall back or install a
-  profile on the operator’s behalf. Include the selection in the revision’s preparation inputs.
-  A change requires a new revision.
-
-Load the same policy on every eligible node and verify that each node enforces it. Give a
-changed policy a new name. Replacing the policy under its old name leaves the recorded
-installation setting unchanged.
-
-Test an installed launch with the selected profile. Verify each container’s effective AppArmor
-profile. Keep the existing seccomp rules, private user namespaces, proc masks, dropped
-capabilities, disabled privilege escalation and TLS. Confirm that the receiver can perform the
-required mount and that the contained child cannot use that permission to undo its confinement.
-Stop the revision through OCE and verify that the receiver exits. Test omission against the
-original manifest and verify that a missing profile prevents startup. Protected use still requires
-the Box receiver patch and an authenticated descriptor handoff.
+- Omission leaves the manifest and runtime default unchanged. Set `securityContext.appArmorProfile.type`
+  to `Localhost` and `localhostProfile` to the exact name on `box-workload` only. Reject empty names,
+  paths, inline policy, `Unconfined` and `RuntimeDefault`. Agents and workspaces cannot select.
+- Fail startup if the node cannot enforce it. Never install or fall back. Pin the selection in
+  revision preparation. Enforce identical policy on every eligible node. Give changed policy a
+  new name and revision. Reusing a name hides drift.
+- Test installed launch and each effective profile. Preserve seccomp, private user namespaces,
+  proc masks, dropped capabilities, disabled privilege escalation and TLS. Verify the mount,
+  child confinement and receiver exit after OCE Stop. Test omission and missing-profile refusal.
+  Protected use also requires the receiver patch and authenticated descriptor handoff.
 
 ## Trust boundary
 
-In the native experiment, one trusted Box parent directly starts its trampoline and contained Codex
-child in the same Agent Pod container. Kubernetes NetworkPolicy applies to the Pod as a whole.
-Qualify the native boundary before protected use.
+The native parent starts trampoline and Codex child in one Pod container. Qualify that boundary.
+In the split Pod, NetworkPolicy covers the whole Pod. Neither it nor the receiver profile
+distinguishes the file node from the sender. The file node must reach Gateway and fail to connect
+to the live proxy.
 
-In the split Pod, the file node shares the outer network with the Box proxy. It must reach the
-Gateway. For protected execution it must be unable to connect to the live proxy. Selecting a
-receiver profile does not isolate the file node. Pod NetworkPolicy cannot distinguish it from
-the trusted sender.
+Try ordinary file-node inputs, then provide proxy address, port and public CA. Never supply the
+placeholder. An unknown listener leaves connectivity untested. HTTP refusal implies connection.
+Record TCP, TLS handshakes, HTTP and authenticated provider effects separately.
 
-Test the file node first with its ordinary inputs, then with the proxy’s address, port and public
-CA. Never supply the workload placeholder. Failure to identify the listener leaves connectivity
-untested. An HTTP refusal means the connection succeeded. Record TCP connections, completed TLS
-handshakes, HTTP requests and authenticated provider operations separately.
+Verify file edit, reconnect and readback. Bracket the attempt with authorized Box HTTPS.
+Require a successful file-node control on the same port at another address. Repeat with new
+processes and replacement containers.
 
-Verify that the file node can edit a file, reconnect and read it back. Confirm that Box can make
-an authorized HTTPS request before and after the file node’s connection attempt. The file node
-must fail to connect to the proxy and succeed against a test listener on the same port at another
-address. Repeat with new processes and replacement containers.
+For each case below, first verify workload access to an allowed credential-free test endpoint.
+Use no provider credentials.
 
-Test the following cases in isolation with no provider credentials. Use a permitted test endpoint
-that needs no credential, so a missing placeholder cannot explain the refusal. Verify that the
-workload can reach it before each test.
+- **Existing socket.** Connect before enforcement. After enforcement, no fresh request may reach the endpoint on that socket.
+- **Transferred socket.** Block passing a connected socket to the file node or prevent a fresh request reaching the endpoint.
+- **Lost restriction.** Remove it while serving. Record in-flight completion. Any new file-node connection fails isolation. No fresh request may arrive. Restore enforcement and retest any socket opened during the lapse.
 
-- **Existing connection.** Let the file node open a connection before applying the restriction.
-  Apply it, then send a fresh request on that same socket. The request must not reach the endpoint.
-- **Transferred socket.** Separately test passing an already connected socket from another process
-  to the file node. Block the transfer or prevent a fresh request on that socket from reaching the
-  endpoint.
-- **Loss of the restriction.** Remove the restriction while the proxy is serving. Record whether
-  an in-flight request finishes. A new file-node connection is an isolation failure. Require that
-  no fresh file-node request reaches the endpoint. If a connection opened during the lapse,
-  restore the restriction and test a fresh request on that same socket as above.
+| Boundary            | Sandbox requirement                                                                                                                                                                                                                                                                                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Process and network | Bind provenance, inherited state and challenge to the intended child. Qualify user, mount, PID and network namespaces, filesystem limits and seccomp. Isolate controls. Block loopback, direct DNS, direct upstream and raw-socket bypass.                                                                                                                 |
+| Files and trust     | Pin live parent config and Policy. Refuse writable aliases. Give the child read-only access to the same pinned public CA object. A copy loses identity. Keep signing keys in trusted memory.                                                                                                                                                               |
+| Credentials         | Parent owns vault and injector. Child gets reviewed file grants, public trust and placeholders without retrieval or release authority. Protect user secrets, GitHub App keys and installation tokens, model keys, PATs, issuer and broker material, private config, proxy controls, release authority, reusable ingress bearers and privileged identities. |
+| Disclosure          | Block leaks through inherited descriptors, process inspection, file aliases, environment, arguments, mounts, shared state, home, temp, persistent volumes, Pod manifests, logs, output, auth and control endpoints, proxies and redirects.                                                                                                                 |
 
-| Boundary            | Sandbox requirement                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Process and network | Bind launch provenance, inherited state, and the fresh challenge to the intended child. Qualify user, mount, PID, and network namespaces, restricted filesystem, and seccomp. Isolate control interfaces. Block loopback, direct DNS, direct upstream connections, and raw-socket bypasses.                                                                                                                          |
-| Files and trust     | Pin the parent's live configuration and Policy files. Refuse writable aliases. Grant the child read-only access to the same pinned public CA object. Copying its bytes loses object identity. Keep the CA signing key in trusted memory.                                                                                                                                                                             |
-| Credential custody  | The parent owns the vault and HTTP injector. Limit the child to reviewed filesystem grants, public trust material, and opaque placeholders without retrieval or release authority. Protect user secrets, GitHub App keys and installation tokens, model keys, PATs, issuer and broker material, private configuration, proxy controls, release authority, reusable ingress bearers, and other privileged identities. |
-| Disclosure paths    | Prevent access through inherited descriptors, process inspection, file aliases, environment, arguments, mounts, shared state, home, temporary directories, persistent volumes, Pod manifests, logs, output, authentication or control endpoints, proxies, and redirects.                                                                                                                                             |
-
-Apply
-[Box Policy and independent OCE credential authorization](strands-box-agent-policy.md#policy-and-credential-boundary).
-Apply [grant admission](strands-box-agent-policy.md#decision) before provisioning. Release lets
-this child run. Route access and credential use each require their own authorization.
+Apply [grant admission](strands-box-agent-policy.md#decision) before provisioning.
+Release permits execution only. [Route and credential use](strands-box-agent-policy.md#policy-and-credential-boundary)
+still need separate authorization.
 
 ## Acceptance Criteria
 
-Extend maintained integration coverage through the real Agent workflow.
+Extend maintained integration coverage through the real Agent.
 
-| Criterion                            | Required evidence                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| AC-0 — Contract selection (P0)       | Exercise real OCC Installation setup, default installed-package loading, and Worker/Compute. Verify both valid selections, legacy Git success and refusal under the existing default, and the same typed deployment owner throughout. Check each [selection decision](#credentialproxy-contract-selection), including the call counts, cleanup, and refusal to infer or fall back.                                  |
-| AC-1 — Held observation              | Read pending and validated terminal status from an unready Pod without activation. Reject forged, cross-revision, stale-incarnation, and replacement reports.                                                                                                                                                                                                                                                       |
-| AC-2 — Release                       | Prove the [release sequence](#ownership-and-release) through authenticated serving and activation. Commit a new Source version before a failed delivery. Keep startup held when all copies agree on the old version or one peer is stale. Reject an old signed release at use and authority for another startup. Verify both grants for the same execution and recipient. Reconcile failed pushes and lost replies. |
-| AC-3 — Launch authority              | Through the native caller and child, verify provenance, process binding, file identities, read-only CA access, and cleanup. Refuse substitution, replacement, stale release, unintended descriptor inheritance, and writable aliases. Apply the endpoint checks below if transferring a descriptor.                                                                                                                 |
-| AC-4 — Containment and compatibility | Probe the [trust boundary](#trust-boundary) with invented sentinels. Verify Box Policy permit, deny, and absence independently of OCE admission. Exercise the [pilot criteria](strands-box-agent-policy.md#acceptance-criteria), including executable and port restrictions. Preserve OpenShell success, refusal, readiness, and exposure withdrawal.                                                               |
-| AC-5 — Installed qualification       | Complete the [clean ARM64 Helm journey](../../plans/20261118-strands-box.md#outcome-and-scope) with exact reviewed source and images, independent provider readback, and the [installation checks](../../plans/20261118-strands-box.md#ordered-pull-requests).                                                                                                                                                      |
+| Criterion             | Required evidence                                                                                                                                                                                                                                                                                          |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AC-0 — Selection (P0) | Exercise OCC Installation, installed package loader and Worker/Compute. Verify both selections, default legacy Git success and denial, one typed owner and all [selection checks](#credentialproxy-contract-selection), counts and cleanup.                                                                |
+| AC-1 — Observation    | Read pending and validated terminal status while unready. No activation. Reject forged, cross-revision, stale and replacement reports.                                                                                                                                                                     |
+| AC-2 — Release        | Prove [release through activation](#ownership-and-release). Commit before failed delivery. Hold on unanimous stale versions or one stale peer. Reject stale signatures at use and other startups’ authority. Match both grants to one execution and recipient. Reconcile failures and lost replies.        |
+| AC-3 — Authority      | Verify native caller and child, provenance, binding, file identity, read-only CA and cleanup. Reject substitution, replacement, stale release, unintended inherited descriptors and writable aliases. Check both endpoints if transferring a descriptor.                                                   |
+| AC-4 — Containment    | Probe the [boundary](#trust-boundary) with sentinels. Test Policy permit, deny and absence independently of OCE. Exercise [pilot criteria](strands-box-agent-policy.md#acceptance-criteria), including executable and port limits. Preserve OpenShell success, refusal, readiness and exposure withdrawal. |
+| AC-5 — Installation   | Complete the [clean ARM64 Helm journey](../../plans/20261118-strands-box.md#outcome-and-scope) and [installation checks](../../plans/20261118-strands-box.md#ordered-pull-requests) with reviewed source, images and independent provider readback.                                                        |
 
 ## Delivery, alternatives, and open decisions
 
-Submit this RFC for human review before changing Driver contracts. Agree on public startup,
-status, and release fields with the incumbent v1 push-admission owners before choosing names. Those
-owners retain the public fields. Keep Box internals in the paired Drivers. Their registration, the
-real callback and trusted recipient, generic observation and release, delivery, independent review,
-and provider and installed qualification remain pending.
+Submit Driver changes for human review. The v1 push-admission owners retain public startup,
+status and release fields. Agree names with them. Keep Box internals in the pair. Joint registration,
+callback, recipient, generic observation, release, delivery, independent review and qualification
+remain open.
 
-**Conditional descriptor transfer.** Direct child creation would avoid a separate receiver bootstrap.
-The current split Pod already launches its receiver independently. For that handoff, the installer
-or runtime must authenticate both exact endpoint incarnations on the live connection using independent trust, or
-independently provision an authenticated preconnected channel for that pair. Before transfer, prove
-refusal of substitute listeners, foreign first connectors, stale or cross-run peers, and unbound
-same-UID processes. A UID, mode-0700 directory, peer-supplied image digest, in-band nonce, or
-observed PID or pidfd alone cannot establish the expected identities.
-[Box #482](https://github.com/strands-agents/box/pull/482) checks the UID and lacks this proof.
-Kubernetes bootstrap for that design is unresolved. A separate trusted proxy Pod and stronger node
-isolation are future options requiring qualification.
+Direct launch avoids descriptor transfer. For the independently launched receiver, authenticate
+both exact incarnations on the live connection with independent trust, or provision a preconnected
+authenticated channel for that pair. Before transfer, reject substitute listeners, foreign first
+connectors, stale or cross-run peers and unbound same-UID processes. UID, mode 0700, peer-claimed
+digest, in-band nonce, PID or pidfd alone cannot authenticate the pair.
+[Box #482](https://github.com/strands-agents/box/pull/482) checks UID only for this purpose.
+Kubernetes bootstrap remains open. Qualify any future proxy Pod or stronger node isolation.
 
 ## Changelog
 

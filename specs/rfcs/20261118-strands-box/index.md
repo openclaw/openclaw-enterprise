@@ -20,67 +20,29 @@ author: freeqaz-openai
 
 ## Summary
 
-After a Codex Agent pushes a fix and opens a draft pull request, an operator should be able to
-withdraw Git access and continue the conversation. We propose separate
-model and Git grants for an Agent in Strands Box. A trusted parent would add credentials to
-authorized requests. No process in the Agent's execution context may read, reconstruct or
-exfiltrate a reusable credential.
+A saved Codex Agent should be able to push a fix, open a draft, and keep
+chatting after an operator withdraws Git access. Grant model and Git access separately. Box
+would hold both credentials outside the contained workload. No Agent process or child may read,
+reconstruct or exfiltrate either credential.
 
 ## Motivation
 
-A shell can export a readable key. Even with the key hidden, every process can use the granted
-route because Box cannot identify the caller's executable. Use separate Agents for processes
-with different rights.
-
-[RFC #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370) and its
-[model-only preview #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) cover
-a dedicated model key with released Box 0.3.3. Chat users cannot change workloads or use exec.
-Only trusted OCE components and operators have those privileges. To cut off one Agent, stop it
-and confirm retirement. Prevent redeployment with that key. Provider revocation affects everyone using the key. Deploy a new revision
-if you replace the key.
-
-[#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641) proposes managed per-Agent
-Credential Source grants for [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382).
-This RFC proposes adding Git to the same execution. Verify both grants before the child starts and let the
-operator withdraw Git while inference continues.
-
-In a standalone Linux sandbox, stock Box ran Git. In one Pod layout it could not mount a private
-`/proc`. Masking one file under `/proc` reproduced that failure on the same host. The
-[split Pod](https://github.com/openclaw/openclaw-enterprise/pull/6370) starts the experimental
-[Box receiver](https://github.com/strands-agents/box/pull/482) independently and uses
-[listener TLS](https://github.com/openclaw/openclaw/pull/201499). In ordinary API-key mode,
-operators can validate the configuration and save a draft without a model key. Deployment
-requires Harness authentication and Codex can read the key.
+The dedicated model pilot merged in [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370)
+and [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373). Installed ARM64
+qualification on released Box 0.3.3 is pending. [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
+proposes managed model grants with Box-specific activation for
+[#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382). This RFC requires Compute to verify
+delivery of both grants to one execution before releasing the child.
 
 <a id="interim-preview-for-a-dedicated-codex-api-key"></a>
+<a id="split-pod-supervisor-preview"></a>
 
-### Split Pod supervisor preview
-
-The [supervisor preview #6948](https://github.com/openclaw/openclaw-enterprise/pull/6948)
-moves the key into the supervisor. A component check with an invented key reached HTTP 401.
-The following limits apply to that preview.
-
-**Any process in the contained Agent workload may call
-`POST https://api.openai.com/v1/responses` with the temporary placeholder. None may read or
-recover the provider key.** The trusted supervisor runs in a separate container.
-Callers choose the query, request body and other headers. They can use any model, provider
-tool or remote MCP server the key permits. A compromised process can spend money and send
-Agent data through the provider. The route imposes no spending limit.
-
-`policy.network.experimentalOpenAiModelCredential` requires a dedicated least-privilege provider
-identity and dedicated Codex with `api_key` authentication. Allow only that public HTTPS route on
-port 443. Refuse aliases, managed plugins and standalone search. Only the supervisor mounts the
-key read-only. Box supplies the workload with a fresh placeholder for each execution. It reads
-`env://OPENAI_API_KEY` in the supervisor container and substitutes the key only when the request
-carries the matching placeholder. Refuse a missing, malformed or incorrect placeholder.
-
-Anyone who can change the Pod’s mounts can expose the Secret. Before using a real key, the
-operator must restrict who can change workloads and ensure that admission preserves the mounts.
-Checking a Pod after startup cannot undo an earlier exposure. The protected design also requires
-[verified delivery before release](strands-box-held-launch.md#ownership-and-release).
-
-Stop the old execution and confirm retirement before deploying the new revision. Revoke and
-replace any key the old execution could read. If retirement is uncertain, hold deployment.
+The historical [split Pod](https://github.com/openclaw/openclaw-enterprise/pull/6370) used an
+experimental [receiver](https://github.com/strands-agents/box/pull/482) and
+[listener TLS](https://github.com/openclaw/openclaw/pull/201499).
+The [supervisor preview](https://github.com/openclaw/openclaw-enterprise/pull/6948) moved the
+model key out of Codex. Neither provides [verified delivery before release](strands-box-held-launch.md#ownership-and-release)
+of both grants.
 
 <a id="scope"></a>
 
@@ -88,22 +50,20 @@ replace any key the old execution could read. If retirement is uncertain, hold d
 
 <a id="goal-startup"></a>
 
-- **Safe startup.** Release only the intended child after verified delivery.
+- **Startup.** Release only the intended child after verified delivery.
 
 <a id="goal-scope"></a>
 
-- **Enforceable scope.** Authorize operations and credential use separately without exposing credentials.
+- **Scope.** Enforce route and credential permissions independently.
 
 <a id="goal-journey"></a>
 
-- **Installed journey.** End Git access independently of inference on ARM64 Helm.
+- **Journey.** Withdraw Git and keep inference on installed ARM64 Helm.
 
 <a id="design"></a>
 <a id="from-deployment-to-git-withdrawal"></a>
 
 ## Proposal
-
-Dashed arrows show the proposed sequence.
 
 ```mermaid
 ---
@@ -132,115 +92,94 @@ flowchart TB
   class Start,Work,Remove,Result pending
 ```
 
-1. The parent holds the child before Agent code runs. TokenService issues credentials.
-   CredentialProxy pushes them and checks receipts for exact policy and credential versions
-   on the target and every copy that can serve requests.
-2. Compute checks authenticated status, containment, delivery and the launcher's acknowledgment
-   before signing. The parent verifies the release against this child's identity and fresh challenge.
-   Activation requires authenticated serving status, readiness, transport and routing checks.
-3. For each request, Box Policy must permit the operation. OpenClaw Enterprise must authorize
-   this execution's credential use for the source, destination, port, method and path. Only then
-   may the parent replace the placeholder and send the request directly to the provider over
-   verified TLS. OCE does not relay the request.
-4. CredentialProxy confirms withdrawal only when every applicable copy reports and enforces
-   the exact new version. Rejected withdrawal remains incomplete. A push past its final check
-   can still start after confirmation. Reconcile unknown GitHub effects by reading
-   back the ref or draft without replay.
+TokenService issues credentials. CredentialProxy verifies delivery to every serving copy.
+Compute signs for the authenticated, contained child after the launcher acknowledges installation.
+The parent checks identity, challenge and current versions at release. Activation also requires
+serving, readiness, transport and routing checks.
+
+Box sends directly over verified TLS only when both permissions hold. Confirm withdrawal only
+after every applicable copy enforces it. An already authorized send can start afterward.
+Read back uncertain GitHub effects without replay.
 
 ## Interface changes
 
 ### APIs
 
-No changes to public HTTP endpoints. The v1 credential-push admission owners must agree on
-startup, status and release fields.
+Public HTTP endpoints stay unchanged. Agree on startup, status and release fields with v1 credential-push owners.
 
 ### IAM
 
-Selecting Box grants nothing. An authorized administrator grants the Agent a route. Who may
-separately grant credential use remains open. No additional opt-in applies. Bind access to one
-authenticated current execution of the Agent revision per Sandbox. [Admission](strands-box-agent-policy.md#decision)
-rejects ambiguous or mixed subjects and unenforceable restrictions before provisioning. Never
-widen legacy or executable-specific grants. Prefer local checks where policy permits. Preserve
-required online authorization and exact dispatch guarantees.
+Every process can use the Agent’s grant. Separate Agents with different rights. An administrator
+grants routes explicitly. Who grants credential use remains open. [Admission](strands-box-agent-policy.md#decision)
+must preserve legacy scope, exact dispatch and required online checks. Prefer local checks where permitted.
 
 ### Database entities
 
-No schema changes specified. Worker and State must persist and recover startup identity.
-The representation remains open.
+Worker and State must persist and recover startup identity. Storage remains open.
 
 ### Driver contracts
 
-Installation selects the Sandbox and CredentialProxy through the existing Driver pairing
-interfaces. The pair must support [held startup](strands-box-held-launch.md) before accepting
-both grants. [Credential Design 1.0](../20261124-credential-design-1-0/index.md) owns the
-credential contracts.
-V1 supports HTTP API-key inference and refuses personal access tokens, interactive login and
-WebSocket credential delivery.
-
-On nodes where the default AppArmor profile blocks a required mount, we propose letting the
-installation operator [select a profile for the Box receiver](strands-box-held-launch.md#receiver-profile-for-the-split-pod).
-The optional setting `drivers.sandbox.configuration.kubernetes.receiverAppArmorProfile` belongs
-to the bundled Strands driver. Operators could select it without enabling model credentials.
-The shared Sandbox interface stays unchanged. The setting is specific to the split Pod.
+Installation must pair Sandbox and CredentialProxy for [held startup](strands-box-held-launch.md)
+under [Credential Design 1.0](../20261124-credential-design-1-0/index.md).
+V1 supports HTTP API keys. Refuse personal access tokens, interactive login and WebSocket delivery.
+The optional [receiver profile](strands-box-held-launch.md#receiver-profile-for-the-split-pod)
+belongs only to the bundled split Pod driver. The shared Sandbox interface stays unchanged.
 
 <a id="alternatives-and-open-decisions"></a>
 
 ## Simplifications
 
-The supervisor preview requires restarts for rotation and supports neither Credential Sources
-nor Git. It cannot meet AC-5. The direct-launch experiment avoids a separate receiver handoff.
-The split Pod still requires [independent endpoint authentication](strands-box-held-launch.md#delivery-alternatives-and-open-decisions).
-Pod NetworkPolicy cannot distinguish the file node from the trusted sender. Qualify that boundary
-as described in the [held startup companion](strands-box-held-launch.md#trust-boundary).
+Direct launch avoids [descriptor handoff](strands-box-held-launch.md#delivery-alternatives-and-open-decisions).
+In a split Pod, NetworkPolicy alone cannot [isolate the file node](strands-box-held-launch.md#trust-boundary).
 
 ## Acceptance Criteria
 
-Record [integration or reproducible manual evidence](strands-box-held-launch.md#acceptance-criteria)
-through Installation, Worker and the paired Drivers. Use real Box processes, invented credentials
-for containment and both Agent grants for authorized requests.
+Use [integration or reproducible manual checks](strands-box-held-launch.md#acceptance-criteria)
+through Installation, Worker, paired Drivers and real Box. Use invented containment credentials.
 
 <a id="ac-0"></a>
 
-- **AC-0** ([Startup](#goal-startup)). Deploy both valid selections for legacy and deployment credentials. Incompatible selections
-  produce zero module loads, factory calls or children.
+- **AC-0** ([Startup](#goal-startup)). Deploy valid legacy and deployment selections. Incompatible
+  pairs load no module, call no factory and start no child.
 
 <a id="ac-1"></a>
 
-- **AC-1** ([Startup](#goal-startup)). Fail the child while the Pod is unready. Compute authenticates
-  status. Worker reports sanitized terminal failure without activation.
+- **AC-1** ([Startup](#goal-startup)). Fail an unready child. Compute authenticates status. Worker
+  reports sanitized terminal failure without activation.
 
 <a id="ac-2"></a>
 
-- **AC-2** ([Startup](#goal-startup)). Commit a new Source version, then fail delivery before
-  the proxy learns it. Keep startup held even if all serving copies agree on the old version.
-  Reject an old signed release at use after the commit. Verify both grants for the same execution
-  and recipient against each Source's authoritative version. Also exercise a stale copy and a lost
-  delivery reply.
+- **AC-2** ([Startup](#goal-startup)). Verify both grants against authoritative Source versions for
+  one execution and recipient. After a commit unseen by the proxy, hold startup even if all copies
+  agree. Reject the old signature at use. Test one stale copy and a lost reply.
 
 <a id="ac-3"></a>
 
-- **AC-3** ([Startup](#goal-startup)). Replace the child. Reject the old release and binding.
-  Require fresh authentication and release before activation.
+- **AC-3** ([Startup](#goal-startup)). Replace the child. Reject its predecessor’s release and
+  binding. Require fresh authentication and release.
 
 <a id="ac-4"></a>
 
-- **AC-4** ([Scope](#goal-scope)). In the [isolated pilot](strands-box-agent-policy.md#acceptance-criteria),
-  verify injection at a trusted origin for two subprocesses sharing one route and binding.
-  Neither can retrieve the credential. Deny either permission independently and both together.
-  Require zero injections or forwarded protected requests.
+- **AC-4** ([Scope](#goal-scope)). In the [pilot](strands-box-agent-policy.md#acceptance-criteria),
+  verify injection for two subprocesses sharing one route and binding at a trusted origin. Neither
+  can retrieve the credential. Remove either permission, then both. Require zero injections and zero
+  forwarded protected requests.
 
 <a id="ac-5"></a>
 
 - **AC-5** ([Journey](#goal-journey)). On clean ARM64 Helm with reviewed images and authorized
-  providers, use one saved Agent revision admitted for both model and Git. Refuse an unsupported
-  Driver pair before provisioning. Obtain a real reply, push to the assigned repository and open a
-  draft. Read back both at GitHub. Verify a push after token renewal on that revision. Test
-  confirmed withdrawal and expiry separately with fresh grants. In the withdrawal case, check
-  that GitHub still accepts the token. In each case require a fresh push of a different commit
-  to fail authorization. Verify an unchanged ref and another reply in the same conversation.
+  providers, reject unsupported pairs before provisioning. With both grants on one saved revision,
+  get a real reply, push to the assigned repository, open a draft and verify both at GitHub. Push
+  after renewal from the same running revision and verify the ref at GitHub. Test withdrawal and expiry separately with fresh grants. After confirmed
+  withdrawal, verify GitHub still accepts the token. In both cases, require authorization to deny a fresh push of a different
+  commit, verify the ref is unchanged and get another reply in the same conversation.
 
 ## Delivery and verification
 
-[Implementation plan](../../plans/20261118-strands-box.md#ordered-pull-requests) maps AC-0–AC-5 to five pending
-milestones. All remain unverified. Separately qualify the supervisor preview with an installed
-Codex reply, key disclosure checks and denied requests inside Box.
+| Build                                          | What passed                                                                                                                  |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Earlier private Worker adapter and model relay | Real GitHub push and draft. OCE withdrew Git, denied a fresh push and kept the conversation running.                         |
+| Standalone stock Box 0.3.3 on macOS ARM64      | With a synthetic issuer, one workload pushed to a local Git origin before and after token expiry. Only Contributor advanced. |
+
+One installed stock Box Agent must still demonstrate both grants, hosted inference, GitHub publication,
+renewal and withdrawal. See the [ordered delivery plan](../../plans/20261118-strands-box.md#ordered-pull-requests).
