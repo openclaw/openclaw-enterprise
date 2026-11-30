@@ -4727,6 +4727,11 @@ async function assertAgentVisibleMaterialExcludesCredentials(topology) {
           return false;
         }
         custodyNames.add(name);
+        // The private store also contains its plain-text identity marker. Only Source
+        // registrations carry a structured TokenService address.
+        if (!annotation.startsWith('["token_service",')) {
+          return false;
+        }
         const [, , kind, owner, id] = JSON.parse(annotation);
         return kind === "credential_source" && owner === namespaceId && id === modelSourceId;
       });
@@ -4908,8 +4913,9 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
     1,
     "the model-only Sandbox needs exactly one Provider",
   );
-  const [modelProvider] = attached.spec.providers;
-  assert.equal(typeof modelProvider, "string");
+  assert.ok(
+    typeof attached.spec.providers[0] === "string" && attached.spec.providers[0].length > 0,
+  );
 
   // Retry delivery on this revision, then update the static credential through its
   // write-only API. The running Harness must continue to serve authenticated turns.
@@ -4918,15 +4924,32 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
   });
   assert.equal(resynced.status, 200, JSON.stringify(resynced.error));
   assert.deepEqual(resynced.data.results, [{ sourceId, outcome: "succeeded" }]);
-  const replaced = await request(
-    "PATCH",
-    `/namespaces/${namespaceId}/credential-sources/${sourceId}`,
-    { secret: modelCredential },
-  );
-  assertModelCredentialResponse(replaced, modelCredential);
-  assert.equal(replaced.status, 200, JSON.stringify(replaced.error));
-  assert.equal(replaced.data.id, sourceId);
-  assert.equal(replaced.data.state, "ready");
+  const readProvider = () =>
+    topology
+      .gatewayClient()
+      .getProvider(topology.placement, attached.spec.providers[0], AbortSignal.timeout(10_000));
+  const updateCredential = async (secret, previous) => {
+    const response = await request(
+      "PATCH",
+      `/namespaces/${namespaceId}/credential-sources/${sourceId}`,
+      { secret },
+    );
+    assertModelCredentialResponse(response, secret);
+    assertModelCredentialResponse(response, modelCredential);
+    assert.equal(response.status, 200, "the static Source update must reach its delivery Provider");
+    assert.equal(response.data.id, sourceId);
+    assert.equal(response.data.state, "ready");
+    const current = await readProvider();
+    assert.ok(current?.id && current.id === previous.id);
+    assert.ok(BigInt(current.resourceVersion) > BigInt(previous.resourceVersion));
+    return current;
+  };
+  // A no-op PATCH must not pass. Use two distinct values and require the same
+  // delivery Provider to advance for each. Restore the real key before a model request.
+  const original = await readProvider();
+  assert.ok(original?.id);
+  const synthetic = await updateCredential(`synthetic-withdrawal-${randomUUID()}`, original);
+  await updateCredential(modelCredential, synthetic);
   const updated = `OCC-OPENSHELL-UPDATED-${randomUUID()}`;
   assert.match(
     readString(record(await turn(`Reply with exactly ${updated}.`)).assistant),
@@ -4961,8 +4984,9 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
   const detached = await readSandbox();
   assert.equal(detached?.id, attached.id);
   assert.equal(detached?.mainProcessInstanceId, attached.mainProcessInstanceId);
-  assert.ok(Array.isArray(detached.spec?.providers));
-  assert.equal(detached.spec.providers.includes(modelProvider), false);
+  assert.ok(detached.spec, "the confirmed withdrawal must retain the Sandbox spec");
+  // Protobuf omits an empty repeated field. Any remaining Provider is unexpected here.
+  assert.deepEqual(detached.spec.providers === undefined ? [] : detached.spec.providers, []);
 
   // A successful turn after withdrawal violates the live-revocation boundary.
   const after = `OCC-OPENSHELL-AFTER-${randomUUID()}`;
@@ -9425,8 +9449,16 @@ export function registerGatewayToolPolicyTest() {
         delivery: { mode: "none" },
       };
       const createMarker = `CREATE-${randomUUID()}`;
+      const planCall = toolCallSpec("automations", { action: "plan", names: [name] });
       const createCall = toolCallSpec("automations", { action: "add", job: jobDefinition });
-      await turn(createCall.prompt, createMarker);
+      // The pinned runtime reserves the creation slot on this turn's tool surface.
+      await turn(`First: ${planCall.prompt} After it succeeds: ${createCall.prompt}`, createMarker);
+      await native.assertSessionToolCallEvidence(topology.agent, {
+        sessionKey,
+        turnMarker: createMarker,
+        ...planCall.evidence,
+        resultPattern: name,
+      });
       await native.assertSessionToolCallEvidence(topology.agent, {
         sessionKey,
         turnMarker: createMarker,
