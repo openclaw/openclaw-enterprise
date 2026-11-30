@@ -58,6 +58,8 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     startedAgo: number;
     finishedAgo: number;
     active?: boolean;
+    suiteRunning?: boolean;
+    headSha?: string;
     covered?: boolean;
     split?: boolean;
     id?: number;
@@ -67,18 +69,21 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     startedAgo,
     finishedAgo,
     active = false,
+    suiteRunning = false,
+    headSha = sha,
     covered = false,
     split = false,
     id = 99,
     event = "schedule",
   }: PreviousRunFixture) => {
-    const earlier = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const now = Date.now();
+    const earlier = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
     const repository = { id: 1350208775 };
     const run = {
       id,
       run_attempt: 1,
       workflow_id: 351990468,
-      head_sha: sha,
+      head_sha: headSha,
       repository,
       head_repository: repository,
       head_branch: "main",
@@ -91,7 +96,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       name,
       run_id: run.id,
       run_attempt: 1,
-      head_sha: sha,
+      head_sha: headSha,
       status: "completed",
       conclusion: "success",
       started_at: earlier(startedAgo),
@@ -108,11 +113,31 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
         : [],
     });
     const prefix = split ? "Execute / " : "";
+    const suite = job(prefix + "OpenShell (openshell-policy)", null, finishedAgo);
     const jobs = [
       ...(split ? [job("Dispatch Preflight", null, startedAgo + 1)] : []),
       job(prefix + "Dispatch Preflight", "Confirm full admission marker", startedAgo),
-      job(prefix + "OpenShell (openshell-policy)", null, finishedAgo),
-      job(prefix + "Full Integration Aggregate", "Confirm full coverage marker", finishedAgo),
+      suiteRunning
+        ? {
+            ...suite,
+            steps: [
+              {
+                name: "Run ./.github/actions/run-ci-lane",
+                status: "in_progress",
+                started_at: earlier(startedAgo - 1),
+                completed_at: null,
+                conclusion: null,
+              },
+            ],
+            status: "in_progress",
+            conclusion: null,
+            started_at: earlier(startedAgo - 1),
+            completed_at: null,
+          }
+        : suite,
+      ...(!suiteRunning
+        ? [job(prefix + "Full Integration Aggregate", "Confirm full coverage marker", finishedAgo)]
+        : []),
     ];
     return async ({ path }: Parameters<GithubReader>[0]) => {
       if (path === "/git/ref/heads/main") {
@@ -136,7 +161,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
                 repository_id: repository.id,
                 head_repository_id: repository.id,
                 head_branch: "main",
-                head_sha: sha,
+                head_sha: headSha,
               },
             },
           ],
@@ -344,7 +369,8 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     completed_at: finish === null ? null : earlier(finish),
   });
   const reuseName = "Execute / Reuse successful same-SHA CI";
-  const imageName = "Execute / Shared Runtime Image / Build ordinary CI runtime";
+  const imageName =
+    "Execute / Shared Runtime Image / Build ordinary CI runtime ordinary CI runtime";
   const approved = job("Approve manual integration", 125, 124);
   const preflight = job("Execute / Dispatch Preflight", 123, 122);
   const skippedReuse = job(reuseName, 121, 121, "skipped");
@@ -711,7 +737,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     total_count: 2,
   });
   const recoveredAdmission = replacementWith(originalMarker);
-  const simulateMarkerPages = (pages: Record<string, unknown[]>) => {
+  const simulateMarkerPages = (pages: Record<string, unknown[]>, predecessor = activeHistory) => {
     const fixture = fixtures([sha, sha, sha]);
     const calls: string[] = [];
     const github: GithubReader = async (request) => {
@@ -727,7 +753,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
         return response;
       }
       if (path.startsWith("/actions/runs/98/")) {
-        return activeHistory(request);
+        return predecessor(request);
       }
       if (path.startsWith("/actions/runs/99/")) {
         return markerHistory(request);
@@ -750,9 +776,114 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       assert.deepEqual(calls, [
         ...clean.calls.slice(0, clean.calls.indexOf(markerPath) + 1),
         markerPath,
+        ...(markerPath === markers ? ["/actions/runs/99/attempts/1"] : []),
       ]);
     });
   }
+  await t.test(
+    "stable short admission pages skip only with independently verified active work",
+    async (t) => {
+      const previous = previousRun({
+        id: 98,
+        headSha: "b".repeat(40),
+        startedAgo: 10,
+        finishedAgo: 0,
+        active: true,
+        suiteRunning: true,
+        split: true,
+      });
+      const marker = await markerArtifact(previous, markers);
+      const page = { artifacts: [originalMarker, marker], total_count: 3 };
+      const mainRef = "/git/ref/heads/main";
+      const attempt = "/actions/runs/98/attempts/1";
+      const jobList = attempt + "/jobs?per_page=100";
+      const pageReads = [mainRef, markers, markers];
+      const withPredecessor = (responses: Record<string, unknown[]> = {}) =>
+        simulateMarkerPages({ [markers]: [page, page], ...responses }, previous);
+
+      // The competing attempt is on an older SHA. Only its live suite and fresh
+      // attempt status can justify a skip, and it cannot establish coverage.
+      const { calls, github } = withPredecessor();
+      assert.deepEqual(
+        await validateFullIntegrationPreflight({ env, github }),
+        skipped("active-full"),
+      );
+      assert.deepEqual(calls, [...pageReads, attempt, jobList, attempt, mainRef]);
+
+      const readPredecessor = (path: string) =>
+        previous({ path, repository: env.GITHUB_REPOSITORY, token: env.GITHUB_TOKEN });
+      const run = await readPredecessor(attempt);
+      const jobs = await readPredecessor(jobList);
+      assert.ok("jobs" in jobs);
+      const jobRows = jobs.jobs;
+      assert.ok("event" in run && jobRows);
+      const changeJob = (name: string, fields: Record<string, unknown>) => ({
+        ...jobs,
+        jobs: jobRows.map((job) => (job.name === name ? { ...job, ...fields } : job)),
+      });
+      const suite = "Execute / OpenShell (openshell-policy)";
+      const confirmation = "Execute / Dispatch Preflight";
+      const empty = { ...page, artifacts: [] };
+      const changed = { ...page, artifacts: [originalMarker, { ...marker, id: 200 }] };
+      const cases: [string, Record<string, unknown[]>, string?][] = [
+        ["a short page changes a marker", { [markers]: [page, changed] }],
+        ["the declared total changes", { [markers]: [page, { ...page, total_count: 4 }] }],
+        ["no marker is visible", { [markers]: [empty, empty] }],
+        ["the run is manual", { [attempt]: [{ ...run, event: "workflow_dispatch" }] }],
+        [
+          "jobs are missing",
+          { [jobList]: [{ ...jobs, total_count: jobRows.length + 1 }] },
+          "invalid-metadata",
+        ],
+        [
+          "confirmation is absent",
+          { [jobList]: [changeJob(confirmation, { steps: [] })] },
+          "invalid-metadata",
+        ],
+        [
+          "preflight failed",
+          { [jobList]: [changeJob(confirmation, { conclusion: "failure" })] },
+          "invalid-metadata",
+        ],
+        [
+          "only a control job runs",
+          { [jobList]: [changeJob(suite, { name: "Execute / Full Integration Aggregate" })] },
+        ],
+        ["the lane step has not started", { [jobList]: [changeJob(suite, { steps: [] })] }],
+        [
+          "the job starts in the future",
+          {
+            [jobList]: [
+              changeJob(suite, { started_at: new Date(Date.now() + 60000).toISOString() }),
+            ],
+          },
+        ],
+        [
+          "the run finishes during the probe",
+          { [attempt]: [run, { ...run, status: "completed", conclusion: "failure" }] },
+        ],
+        ["the fresh read fails", { [attempt]: [run, new Error(sentinel)] }, "request-failed"],
+      ];
+      for (const [scenario, responses, kind = "incomplete-artifact-list"] of cases) {
+        await t.test(`holds when ${scenario}`, async () => {
+          await assert.rejects(
+            validateFullIntegrationPreflight({ env, github: withPredecessor(responses).github }),
+            {
+              message: `Full Integration schedule could not verify admission metadata (admission-markers: ${kind}).`,
+            },
+          );
+        });
+      }
+      await t.test("holds when the final main ref is invalid", async () => {
+        const { calls, github } = withPredecessor({ [mainRef]: [main(), main("invalid")] });
+        await assert.rejects(validateFullIntegrationPreflight({ env, github }), {
+          message:
+            "Full Integration schedule could not verify admission metadata (main-ref: invalid-metadata).",
+        });
+        assert.deepEqual(calls, [...pageReads, attempt, jobList, attempt, mainRef]);
+      });
+    },
+  );
   await t.test("a complete superset restores normal scheduled selection", async () => {
     const { calls, github } = simulateMarkerPages({
       [markers]: [
