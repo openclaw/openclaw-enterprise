@@ -69,8 +69,9 @@ graph TD
   KPre --> KControl{"Control plane"}
   KControl -->|Kubernetes default| KOwned["Create cluster<br/>check DNS and API<br/>select kubeconfig"]
   KOwned --> KDriver{"Sandbox Driver"}
-  KDriver -->|none default| KCodex["Import selected runtime & verify<br/>Codex sandbox; install routing"]
-  KDriver -->|none default| KImages["Import images & full-access<br/>runtime; check isolation"]
+  KDriver -->|none default| KSerial["workspace-write source build:<br/>build & import runtime first"]
+  KSerial --> KCodex["Selected runtime & Codex<br/>check; install routing"]
+  KSerial --> KImages["Controller, isolation check,<br/>Postgres/repo & full-access runtime"]
   KCodex --> KJoin["Join setup"]
   KImages --> KJoin
   KDriver -->|OpenShell| KOpenPrep["Import images and runtime<br/>prepare assets and routing<br/>check network isolation"]
@@ -185,19 +186,20 @@ follows profile selection, the private Compose snapshot, k3d creation, runtime
 import, authenticated readiness, and cleanup through the recorded engine.
 
 `internal/occdev/openshell_k3d.go:upK3d` creates the cluster, checks DNS, and
-selects kubeconfig. With Sandbox Driver `none`, source-built runtimes import
-first to serialize builds; selected runtimes import in the
-[Codex](docker-compose-development/startup.md#kubernetes-only-startup) branch
-before routing. Full-access mode skips Codex checks and imports runtime in the
-image branch alongside routing. Controller import precedes network checks,
-overlapping remaining imports. Failure cancels siblings and rolls back.
-`OCC_DEVELOPMENT_KEEP_ON_FAILURE` retains the failed stack for `occ dev down`.
-Both Drivers join before platform installation and authenticated readiness.
-Gateway Namespace isolation follows bootstrap Namespace readiness.
+selects kubeconfig. With Sandbox Driver `none`, default `workspace-write`
+source builds build and import runtime serially first; selected runtimes import
+in the [Codex](docker-compose-development/startup.md#kubernetes-only-startup)
+branch before routing. `danger-full-access` skips Codex checks and builds or
+imports runtime in the parallel image branch after controller, PostgreSQL, and
+repository imports, alongside routing. Controller import precedes network
+checks, overlapping remaining imports. Failure cancels siblings and rolls back;
+`OCC_DEVELOPMENT_KEEP_ON_FAILURE` retains the stack for `occ dev down`. Both
+Drivers join before platform install and readiness, then check Gateway
+isolation.
 
-Compose cold builds and Podman bootstrap before cluster preparation. With a selected
-runtime image, Docker overlaps bootstrap and cluster preparation, and OpenShell
-controllers with runtime preparation. Private routing joins all branches. See [startup details](docker-compose-development/startup.md#13-bootstrap-occ-create-k3d-and-prepare-runtime-configuration).
+Compose cold builds and Podman bootstrap before cluster setup; with a selected
+runtime, Docker overlaps bootstrap with cluster setup and OpenShell controllers
+with runtime setup. Private routing joins all branches. See [startup details](docker-compose-development/startup.md#13-bootstrap-occ-create-k3d-and-prepare-runtime-configuration).
 
 `internal/occdev/kubernetes.go:importDevelopmentImage` exports each selected
 image to its own temporary archive, with an explicit Linux platform on Docker.
@@ -211,13 +213,12 @@ the registry attachment for `occ dev down` to detach. Kubernetes-only uses its
 owned k3d network; Compose uses its exact recorded Compose network and selects
 only a runtime image with the current checkout label. Both detach after imports
 and on rollback, including recovery after interrupted startup.
-State rewrites set mode `0600` before writing so recovery can read
-`state.json` under a restrictive umask.
+State rewrites set mode `0600` so recovery can read `state.json` under
+restrictive umasks.
 For Kubernetes-only OpenShell, the image branch imports runtime after PostgreSQL
-and optional repository images, then prepares the Agent Sandbox controller, CRDs
-and images while network checks finish. Platform installation and credential
-delivery wait for every branch. Image builds remain serial, with the large runtime
-import before smaller OpenShell assets.
+and optional repository images, then prepares Agent Sandbox assets while network
+checks finish; platform install and credentials wait for every branch, keeping
+builds serial and runtime before smaller assets.
 
 ### 5. Prepare the optional OpenShell development profile
 
