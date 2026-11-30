@@ -13,12 +13,18 @@ import { networkPolicyToSdk } from "../kubernetes/network-policy.ts";
 import type { KubernetesAuthentication } from "../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../compute/workspace-setup-runtime.ts";
 import { withComputeAbortSignal } from "../compute/operation-context.ts";
+import { stockModelKey, validStockConfiguration } from "./strands-box-model.ts";
 import {
   strandsBoxResources,
   strandsBoxService,
   STRANDS_STATUS_PORT,
 } from "./strands-box-resources.ts";
-import { KubernetesObjectApi, PatchStrategy, type KubernetesObject } from "@kubernetes/client-node";
+import {
+  ApiException,
+  KubernetesObjectApi,
+  PatchStrategy,
+  type KubernetesObject,
+} from "@kubernetes/client-node";
 import { isIP } from "node:net";
 import { requireConfiguration } from "@openclaw-enterprise/contracts";
 import type {
@@ -53,6 +59,7 @@ import { setTimeout as delay } from "node:timers/promises";
 export interface StrandsBoxOptions {
   readonly kubernetes: {
     readonly seccompProfile: string;
+    readonly stockLauncher?: { readonly namespace: string };
     readonly nodeSelector: Readonly<Record<string, string>>;
     readonly controlPlanePeer: {
       readonly namespace: string;
@@ -76,6 +83,12 @@ export const configurationSchema = Object.freeze({
       required: ["seccompProfile", "nodeSelector", "controlPlanePeer"],
       additionalProperties: false,
       properties: {
+        stockLauncher: {
+          type: "object",
+          additionalProperties: false,
+          required: ["namespace"],
+          properties: { namespace: { type: "string", minLength: 1, maxLength: 63 } },
+        },
         seccompProfile: { type: "string", minLength: 1, maxLength: 240 },
         controlPlanePeer: {
           type: "object",
@@ -140,6 +153,14 @@ export const configurationSchema = Object.freeze({
 
 export function validateConfiguration(input: Readonly<StrandsBoxOptions>): readonly ErrorDetail[] {
   const errors: ErrorDetail[] = [];
+  if (input.kubernetes?.stockLauncher !== undefined && !validStockConfiguration(input)) {
+    errors.push({
+      path: "/kubernetes/stockLauncher",
+      code: "INVALID_VALUE",
+      message:
+        "Stock Box requires a tenant namespace, oce-strands-box-v0.3.1.json and only api.openai.com:443.",
+    });
+  }
   const profile = input.kubernetes?.seccompProfile;
   if (
     typeof profile !== "string" ||
@@ -204,6 +225,36 @@ function missing(error: unknown): boolean {
   const value = asRecord(error);
   return [value?.code, value?.statusCode, asRecord(value?.response)?.statusCode].includes(404);
 }
+
+async function namespaceIsAbsent(context: SandboxNamespaceContext): Promise<boolean> {
+  const name = context.namespace.name;
+  try {
+    await api(context).read({ apiVersion: "v1", kind: "Namespace", metadata: { name } });
+    return false;
+  } catch (error) {
+    if (!(error instanceof ApiException) || error.code !== 404) {
+      throw error;
+    }
+    let status;
+    try {
+      status = asRecord(typeof error.body === "string" ? JSON.parse(error.body) : error.body);
+    } catch {
+      return false;
+    }
+    const details = asRecord(status?.details);
+    return (
+      status?.apiVersion === "v1" &&
+      status.kind === "Status" &&
+      status.status === "Failure" &&
+      status.code === 404 &&
+      status.reason === "NotFound" &&
+      details?.kind === "namespaces" &&
+      (details.group === undefined || details.group === "") &&
+      details.name === name
+    );
+  }
+}
+
 async function read(
   context: SandboxNamespaceContext,
   ref: KubernetesObject,
@@ -481,6 +532,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         "This Strands Box driver supports ordinary dedicated Codex revisions only.",
       );
     }
+    // Recheck the revision and tenant before adopting an existing deployment.
+    stockModelKey(context, this.options);
     const hash = sha256Hex(
       JSON.stringify([4, context.requirements, this.options, this.dns, this.routing]),
     );
@@ -1059,6 +1112,28 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       context.revision === undefined
         ? undefined
         : this.harnessResource({ namespace: context.namespace, revision: context.revision });
+    try {
+      await this.cleanupResources(context, exact);
+    } catch (error) {
+      // Compute may have deleted the namespace and its RoleBindings between passes.
+      // All Strands resources for this hook disappear with it. Revision cleanup
+      // must still report its own errors to the caller.
+      if (
+        !exact &&
+        error instanceof ApiException &&
+        (error.code === 403 || error.code === 404) &&
+        (await namespaceIsAbsent(context))
+      ) {
+        return;
+      }
+      throw error;
+    }
+  }
+
+  private async cleanupResources(
+    context: SandboxNamespaceContext,
+    exact: SandboxResourceRef | undefined,
+  ): Promise<void> {
     // Stop the workload before deleting its immutable inputs or exposure. A
     // retry resumes at the same ownership-fenced objects; PVCs are never listed.
     for (const [apiVersion, kind, suffix = ""] of [

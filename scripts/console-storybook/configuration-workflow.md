@@ -106,14 +106,14 @@ more. Focus should stay where you put it.
 Repeat this resize check in **Pages → Agent detail → Plugins Required Fields**.
 Enter a typo in **Plugin selections JSON** and press **Save plugin selections**.
 
-In **Pages → Agent detail → Plugins Draft**, set **Plugin selections JSON** to
-`{}`. Check that the summary reports zero. Open **Configure plugins** and
-check that **Configured** also reports zero. Choose **Done** and replace the
-draft with `[`. The summary should tell you which field to fix. Reopen the
-picker. **Configured** should explain the missing catalog credential without
-showing a count or inviting you to add a plugin. Choose **Done**, enter
-`{"sample":{"enabled":false}}`, and check that the summary and **Configured**
-both count the disabled plugin once.
+In **Pages → Agent detail → Plugins Tool Refusal**, start after the simulated
+save fails. Edit **Plugin selections JSON**. After each edit, check the summary
+and **Configure plugins → Configured**. Choose **Done** to return to JSON.
+
+- Enter `{}`. Both report zero.
+- Enter `[`. The summary identifies the field to fix. **Configured** explains
+  the missing catalog credential without a count or invitation to add a plugin.
+- Enter `{"sample":{"enabled":false}}`. Both count the disabled plugin once.
 
 On a saved Agent with a working catalog, repeat the invalid edit at 390 px.
 **Configured** should direct you to **Done** and the JSON editor. In **Available**,
@@ -127,11 +127,22 @@ Press Enter. The list should return with **Search plugins** focused. Open anothe
 plugin and move focus to **Done** while its tools load. Check that focus stays
 on **Done**.
 
-At 1440 px and again at 390 px, open a plugin with a saved tool override.
-Tab to **Tool policy** while the tool still shows its ID. When its name appears,
-press Enter. The same tool's policy should open. Repeat, pressing Shift+Tab to
-move back to **Filter tools** before the name appears. Focus should stay in the
-filter.
+At 1440 and 390 px, open a plugin with a saved tool override. Tab to
+**Tool policy** while the tool shows its ID. When its name appears, Enter
+should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
+Focus should stay there.
+
+For the mouse checks, open the simulated **Pages → Agent detail → Tool policy
+while saved tools load** story at each width. Click **Calendar**. As soon as
+**Loading tools…** appears, press and hold the primary mouse button on the
+`app_calendar/create_event` summary, away from its enablement switch. Keep the
+pointer still until the tool names appear, then release. Only **Create event**
+should open.
+
+Choose **Reset story** or reload the standalone preview. Click **Calendar** and
+press and hold the same tool ID while **Loading tools…** is visible. When the
+names appear, keep holding the button, move onto the **Delete event** summary,
+and release. Both policies should remain closed.
 
 In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
 Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**
