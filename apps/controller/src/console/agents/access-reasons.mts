@@ -1,9 +1,9 @@
 // The one place that words who grants access and what to ask for (findings 2539, 2578). People
 // receive exact-resource grants through Namespace IAM policy, which only Installation
-// administration may write (findings 1920, 2259, 2260), so every reason sends the reader to an
-// Installation administrator, in these words. Grants use the permissions cheat sheet's words and
+// administration may write (findings 1920, 2259, 2260). Reasons that request such a grant use
+// these words. Grants use the permissions cheat sheet's words and
 // name the action the API checks for that request (docs/reference/cheatsheets/permissions.md).
-// The API's own named denials end the same way ("Ask an Installation administrator to grant it.").
+// Other refusals identify the relevant access and the next step.
 
 // The ask clause inside a sentence, such as "Refresh, or ask an Installation administrator."
 export const ASK_INSTALLATION_ADMINISTRATOR = "ask an Installation administrator";
@@ -27,53 +27,33 @@ export const notIncluded = (task: string, grant: string) =>
 export const actionRefused = (action: string, task: string, grant: string) =>
   `${action} was refused: ${notIncluded(task, grant).replace(/^Your/, "your")}`;
 
-// Create is checked on the parent (the Installation for a Namespace, otherwise the Namespace), and
-// Namespace IAM Roles cannot grant people create (docs/guides/topics/iam.md), so the reason names
-// who can create instead of a grant to ask for (findings 2496, 2508).
-const onlyAdministratorCreates = (kinds: string, where: string, step: string) =>
-  `Your access does not include creating ${kinds} ${where}. Only an Installation administrator can create ${kinds}: ask one to ${step}.`;
+// Advisory permission answers report access, not why it was refused. A caller can need a
+// different grant or be subject to a Restriction, even with Installation administration.
+type InstallationPermissions = { installation?: { administer?: boolean } } | null;
+const CHECK_ACCESS = "Check your access and whether an IAM Restriction applies.";
+const accessRequired = (task: string, access: string, permissions?: InstallationPermissions) =>
+  `${task} requires ${access}. ${permissions?.installation?.administer === false ? askAdministratorTo("check your access") : CHECK_ACCESS}`;
 
-export const AGENT_CREATE_DENIED = onlyAdministratorCreates(
-  "Agents",
-  "in this Namespace",
-  "create it and to give you access to edit and deploy it",
-);
-// An Installation administrator may still be refused Agent create: a deny Restriction overrides
-// every grant in its Namespace, administration included, and administration cannot lift it. The
-// permission answer says so when it holds Installation administer but not Agent create (finding
-// D759).
-export const AGENT_CREATE_RESTRICTED =
-  "A Restriction in this Namespace denies Agent create, even for Installation administrators. Ask whoever manages IAM Restrictions to lift it, or create the Agent in another Namespace.";
-/** Why the Namespace permission answer refuses Agent create: a Restriction, or missing access. */
-export const agentCreateDenied = (
-  permissions?: { installation?: { administer?: boolean } } | null,
-) =>
-  permissions?.installation?.administer === true ? AGENT_CREATE_RESTRICTED : AGENT_CREATE_DENIED;
-export const SECRET_CREATE_DENIED = onlyAdministratorCreates(
-  "Secrets",
-  "in this Namespace",
-  "create it and to give you Secret read and operate on it",
-);
-export const NAMESPACE_CREATE_DENIED = onlyAdministratorCreates(
-  "Namespaces",
-  "in this Installation",
-  "create a Namespace or to give you access to an existing one",
-);
-// Namespace IAM Roles grant only namespace:read on the Namespace itself, so no grant lets a member
-// delete one: the reason names who can, not a grant to ask for (finding D788).
-export const NAMESPACE_DELETE_DENIED =
-  "Only an Installation administrator can delete a Namespace. Ask one to delete this Namespace.";
-// An Installation administrator refused Namespace delete is refused by a deny Restriction, which
-// administration cannot lift, as for Agent create (finding 2861).
-export const NAMESPACE_DELETE_RESTRICTED =
-  "A Restriction denies deleting this Namespace, even for Installation administrators. Ask whoever manages IAM Restrictions to lift it.";
-/** Why the Namespace permission answer refuses delete: a Restriction, or missing access. */
-export const namespaceDeleteDenied = (
-  permissions?: { installation?: { administer?: boolean } } | null,
-) =>
-  permissions?.installation?.administer === true
-    ? NAMESPACE_DELETE_RESTRICTED
-    : NAMESPACE_DELETE_DENIED;
+export const agentCreateDenied = (permissions?: InstallationPermissions) =>
+  accessRequired("Creating an Agent", "Agent create in this Namespace", permissions);
+export const AGENT_CREATE_DENIED = agentCreateDenied();
+export const secretCreateDenied = (permissions?: InstallationPermissions) =>
+  accessRequired("Creating a Secret", "Secret create in this Namespace", permissions);
+export const SECRET_CREATE_DENIED = secretCreateDenied();
+export function namespaceCreateDenied(installationAdmin: boolean | null) {
+  const required = "Creating a Namespace requires Namespace create in this Installation.";
+  if (installationAdmin === true) {
+    return `${required} Check whether an IAM Restriction applies.`;
+  }
+  if (installationAdmin === false) {
+    return `${required} ${askAdministratorTo("check your access")}`;
+  }
+  return `${required} ${CHECK_ACCESS}`;
+}
+export const namespaceDeleteDenied = (permissions?: InstallationPermissions) =>
+  accessRequired("Deleting this Namespace", "Namespace delete", permissions);
+export const NAMESPACE_DELETE_REFUSED =
+  "Deletion was refused. Review your access with whoever manages IAM.";
 
 // POST /agents/{id}/stop authorizes Agent operate; DELETE /agents/{id} authorizes Agent delete.
 export const AGENT_STOP_DENIED = notIncluded("stopping this Agent", "Agent operate on it");
@@ -123,7 +103,7 @@ export const deployAcceptedVersionUnreadable = (version: string) =>
 export const unreadableCurrentVersion = (newer: boolean) =>
   newer ? "A newer version you cannot read" : "A version you cannot read";
 
-// A rejected model credential is fixed in the Agent's Credentials, which needs Agent update and
+// Changing the authentication source in Credentials needs Agent update and
 // the grants each Agent update also checks. A Secret-backed credential can also be replaced in
 // place, which needs Secret update on that Secret. A caller whose permission answer denies the
 // Agent update is told which grant it lacks, which grants do what, and who grants them, rather
@@ -149,7 +129,7 @@ export interface CredentialFixAccess {
 const credentialFixGrants = ({ secretBacked, gap, deploy }: CredentialFixAccess, then: string) => {
   const choose = `another credential needs ${CREDENTIAL_CHOICE_NEEDS[gap]}.`;
   const fix = secretBacked
-    ? `Replacing its Secret's value needs Secret update on that Secret; choosing ${choose}`
+    ? `Replacing the credential in its Secret needs Secret update on that Secret. Choosing ${choose}`
     : `Choosing ${choose}`;
   const operate = secretBacked ? " and Secret operate on that Secret" : "";
   const deploying =
@@ -160,18 +140,20 @@ const credentialFixGrants = ({ secretBacked, gap, deploy }: CredentialFixAccess,
         : `Then ${then}, which needs Agent deploy on this Agent${operate}.`;
   return `${fix} ${deploying} ${ASK} for whichever of these grants your access does not include.`;
 };
-export const MODEL_CREDENTIAL_REJECTED_DEPLOY_DENIED = `The model provider rejected this version's credential (HTTP 401 or 403). Choose a valid authentication source in Credentials. ${AGENT_DEPLOY_DENIED}`;
+const VERSION_AUTH_FAILURE = "Model authentication failed when this version started.";
+export const PREVIOUS_DEPLOYMENT_AUTH_FAILURE =
+  "Model authentication failed during a previous deployment";
+export const MODEL_CREDENTIAL_REJECTED_DEPLOY_DENIED = `${VERSION_AUTH_FAILURE} Check the authentication source in Credentials. ${AGENT_DEPLOY_DENIED}`;
 export const modelCredentialRejectedAsk = (access: CredentialFixAccess) =>
-  `The model provider rejected this version's credential (HTTP 401 or 403). ${credentialFixGrants(access, "deploy a new version")}`;
+  `${VERSION_AUTH_FAILURE} ${credentialFixGrants(access, "deploy a new version")}`;
 export const modelCredentialRejectedReadOnly = (access: CredentialFixAccess) =>
-  `The last deployment's model credential was rejected. ${credentialFixGrants(access, "deploy again")}`;
+  `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. ${credentialFixGrants(access, "deploy again")}`;
 // The Agent no longer binds the credential the failed version was deployed with, so the recorded
-// failure asks for nothing more, of any reader: the next deployment uses the new one (D752).
-export const MODEL_CREDENTIAL_REJECTED_REPLACED =
-  "The model provider rejected this version's credential (HTTP 401 or 403). The Agent now uses a different credential, which the next deployment uses.";
+// failure asks for nothing more, of any reader: the draft's authentication settings have changed (D752).
+export const MODEL_CREDENTIAL_REJECTED_REPLACED = `${VERSION_AUTH_FAILURE} The draft's authentication settings have since changed.`;
 
 // A Secret field with nothing to choose for a caller who can neither create nor read a Secret.
-export const NO_SECRETS_CREATE_DENIED = `No Secrets you can read in this Namespace. ${SECRET_CREATE_DENIED} Or ask one for Secret read and operate on an existing Secret.`;
+export const NO_SECRETS_CREATE_DENIED = `No Secrets you can read in this Namespace. ${SECRET_CREATE_DENIED} Using an existing Secret requires Secret read and operate on it.`;
 export const SECRET_READ_DENIED = notIncluded("reading this Secret", "Secret read on it");
 export const SECRET_UPDATE_DENIED = notIncluded(
   "replacing this Secret's value",
@@ -277,9 +259,11 @@ export const WORKSPACE_SAVE_REFUSED = actionRefused(
   "saving this Agent's workspace files",
   "Agent operate on it",
 );
-// POST /configurations authorizes Configuration create, which no Namespace Role grants, plus
-// Secret operate on each Secret it binds: only an Installation administrator can create it.
-export const CONFIGURATION_CREATE_REFUSED = `Create was refused: your access does not include creating this Agent's Configuration. That needs Configuration create in this Namespace, which only an Installation administrator holds, plus Secret operate on each Secret it binds. ${askAdministratorTo("create this Agent")}`;
+// POST /configurations checks Configuration create and Secret operate on each bound Secret.
+export const CONFIGURATION_CREATE_REFUSED = accessRequired(
+  "Creating this Agent's Configuration",
+  "Configuration create in this Namespace and Secret operate on each Secret it binds",
+);
 // The editing setting authorizes Installation administer and Agent administer, which no Namespace
 // Role grants, so the reason names who can change it instead of a grant.
 export const POLICY_EDITING_SETTING_REFUSED =

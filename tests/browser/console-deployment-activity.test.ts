@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import test, { type TestContext } from "node:test";
-import { DEPLOYMENT_POLL_MS } from "../../apps/controller/src/console/agents/deployment-evidence.mts";
-import type {
-  PlatformReadView,
-  PlatformStateStore,
-} from "../../packages/occ/src/state/platform-state.ts";
+import { repositoryRetirementWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
+import type { PlatformReadView } from "../../packages/occ/src/ports/platform-read-view.ts";
+import type { PlatformStateStore } from "../../packages/occ/src/ports/platform-state-store.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
+import { callbackGate } from "../helpers/wait-for.ts";
 import { callerDenied } from "../helpers/refusal-text.mjs";
 import {
   AGENT_READ,
@@ -16,12 +14,14 @@ import {
   hasFocus,
   revokeMemberGrant,
   login,
+  loginThroughForm,
   nativeValues,
   newPage,
   waitForCondition,
 } from "./console-agents-browser-helpers.ts";
 import { waitForIdleFetches, trackSettledFetches } from "./console-fetch-accounting.ts";
 import { responseTo } from "./console-action-helpers.ts";
+import { importConsoleModule } from "../helpers/console-browser-module.ts";
 
 // The real controller admits and authorizes the deployment. The fixture has no
 // worker: change only its exact work lookup/lease, then its revision lookup.
@@ -35,6 +35,7 @@ async function deploymentFixture(t: TestContext) {
     unavailable: false,
     claimed: false,
     succeeded: false,
+    repositoryRedeployRequired: false,
     // A permanent failure whose failed preparation queued the version's retire cleanup.
     failed: false,
     cleanup: null as "queued" | "claimed" | "succeeded" | null,
@@ -49,22 +50,31 @@ async function deploymentFixture(t: TestContext) {
           ...view,
           operations: {
             ...view.operations,
-            async findWork(key: string) {
-              if (key === cleanupKey && control.cleanup !== null) {
-                // The cleanup row the worker would enqueue for this revision, in its states.
-                const work = await view.operations.findWork(workKey);
-                return control.cleanup === "queued"
-                  ? { ...work!, idempotencyKey: cleanupKey }
-                  : control.cleanup === "claimed"
-                    ? {
-                        ...work!,
-                        idempotencyKey: cleanupKey,
-                        state: "claimed" as const,
-                        attemptCount: 1,
-                        leaseActive: true,
-                      }
-                    : { ...work!, idempotencyKey: cleanupKey, state: "succeeded" as const };
+            async hasRepositoryExecutionRedeployRequired(owner) {
+              return owner.revisionId === revisionId && control.repositoryRedeployRequired;
+            },
+            async findWorkByKeys(keys) {
+              const works = await view.operations.findWorkByKeys(keys);
+              const state = control.cleanup;
+              if (state === null || !keys.includes(cleanupKey)) {
+                return works;
               }
+              // Use the admitted deployment's ownership for the worker's retirement row.
+              const deployment = await view.operations.findWork(workKey);
+              assert.ok(deployment);
+              const retirement = {
+                ...deployment,
+                idempotencyKey: cleanupKey,
+                state,
+                ...(state === "claimed" ? { attemptCount: 1, leaseActive: true } : {}),
+              };
+              return {
+                get(key) {
+                  return key === retirement.idempotencyKey ? retirement : works.get(key);
+                },
+              };
+            },
+            async findWork(key: string) {
               const record = await view.operations.findWork(key);
               if (key !== workKey) {
                 return record;
@@ -119,7 +129,7 @@ async function deploymentFixture(t: TestContext) {
   const revision = await fixture.deployAgent(namespace.id, agent.id);
   revisionId = revision.id;
   workKey = `agent_revision:${revisionId}:reconcile`;
-  cleanupKey = `agent_revision:${revisionId}:repository_cleanup:retire:${createHash("sha256").update(revisionId, "utf8").digest("hex")}`;
+  cleanupKey = repositoryRetirementWorkKey(revisionId);
   const url = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/deployments/${revisionId}`;
   // An outage lasts for the whole read under test. A Refresh also lists the versions, and that
   // list reads the same work record concurrently, so a one-shot failure could reach the list
@@ -178,7 +188,7 @@ for (const source of ["selected", "automatic", "overlapping refresh", "regrant"]
       const refresh = card.getByRole("button", { name: "Refresh record", exact: true });
       const release = Promise.withResolvers<void>();
       if (source === "overlapping refresh") {
-        const ready = Promise.withResolvers<void>();
+        const ready = callbackGate("the overlapping refresh's held Agent read");
         let held = false;
         await page.route(agentUrl, async (request) => {
           if (held) {
@@ -186,17 +196,19 @@ for (const source of ["selected", "automatic", "overlapping refresh", "regrant"]
             return;
           }
           held = true;
-          const response = await request.fetch();
-          assert.equal(response.status(), 200);
-          assert.equal((await response.json()).data.activeRevisionId, undefined);
-          ready.resolve();
-          await release.promise;
-          await request.fulfill({ response });
+          await ready.run(async () => {
+            const response = await request.fetch();
+            assert.equal(response.status(), 200);
+            assert.equal((await response.json()).data.activeRevisionId, undefined);
+            ready.resolve();
+            await release.promise;
+            await request.fulfill({ response });
+          });
         });
         // The full refresh already owns an overview read. Its captured old Agent response
         // must be discarded, then one fresh pair must establish the new current version.
         await activity.getByRole("button", { name: "Refresh deployment" }).click();
-        await ready.promise;
+        await ready.reached();
       }
       let restore: (() => void) | undefined;
       if (source === "regrant") {
@@ -245,6 +257,42 @@ for (const source of ["selected", "automatic", "overlapping refresh", "regrant"]
       assert.equal((await repeated).status(), 200);
       await waitForIdleFetches(page);
       assert.deepEqual(counts, { record: 1, agent: 0, revisions: 0 });
+      if (source === "selected") {
+        // A later repository renewal condition does not rewrite the successful deployment.
+        // Exercise the real controller projection through the existing refresh control.
+        const mutations: string[] = [];
+        page.on("request", (request) => {
+          if (request.method() !== "GET") {
+            mutations.push(`${request.method()} ${new URL(request.url()).pathname}`);
+          }
+        });
+        control.repositoryRedeployRequired = true;
+        const refreshed = page.waitForResponse(url);
+        await refresh.press("Enter");
+        const repositoryAccess = (await (await refreshed).json()).data.repositoryAccess;
+        assert.equal(repositoryAccess.code, "REPOSITORY_EXECUTION_REDEPLOY_REQUIRED");
+        await waitForIdleFetches(page);
+        assert.match(await card.innerText(), /Recorded outcome: Completed/);
+        assert.match(await activity.innerText(), /Recorded status: Completed/);
+        assert.equal(
+          await card.getByText(repositoryAccess.message, { exact: true }).isVisible(),
+          true,
+        );
+        assert.equal(
+          await activity.getByText(repositoryAccess.message, { exact: true }).isVisible(),
+          true,
+        );
+
+        // Another admitted version has no condition. Browsing it cannot inherit the old
+        // version's notice or request a deployment.
+        const next = await fixture.deployAgent(namespace.id, agent.id);
+        await activity.getByRole("button", { name: "Refresh deployment" }).click();
+        await page.getByLabel("Viewing version").selectOption(next.id);
+        await page.getByRole("tab", { name: "Deployment", exact: true }).click();
+        await card.getByText("Recorded outcome: Queued", { exact: true }).waitFor();
+        assert.equal(await card.getByText(repositoryAccess.message, { exact: true }).count(), 0);
+        assert.deepEqual(mutations, []);
+      }
     },
   );
 }
@@ -253,6 +301,7 @@ test(
   "terminal overview retries explicitly and shares its in-flight read",
   { timeout: 30_000 },
   async (t) => {
+    const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
     const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
     const { page } = await newPage(t, fixture);
     await trackSettledFetches(page);
@@ -264,6 +313,21 @@ test(
     );
     const card = page.locator(".version-deployment-record");
     const refresh = card.getByRole("button", { name: "Refresh record", exact: true });
+    const summary = page.getByRole("region", { name: "Agent state at a glance" });
+    const liveServing = summary.locator(".stat").filter({ hasText: "Live serving" });
+    const latestDeployment = summary
+      .locator(".stat")
+      .filter({ hasText: "Latest visible deployment" });
+    const warning = latestDeployment.getByText("Current version and history may be out of date.", {
+      exact: true,
+    });
+    const completed = latestDeployment.getByText("Completed", { exact: true });
+    const summarySuccess = latestDeployment.getByText("Latest update received.", { exact: true });
+    const activity = page.getByRole("region", { name: "Deployment activity" });
+    const failure = activity.getByText(
+      /Current version and version history could not be refreshed/,
+    );
+    const detailsSuccess = activity.getByText("Latest update received", { exact: true });
     await card.getByText("Recorded outcome: Queued", { exact: true }).waitFor();
     await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 100));
     await waitForIdleFetches(page);
@@ -278,7 +342,7 @@ test(
         revisionReads++;
       }
     });
-    const held = Promise.withResolvers<void>();
+    const held = callbackGate("the retried overview's held Agent read");
     const release = Promise.withResolvers<void>();
     t.after(() => release.resolve());
     await page.route(agentUrl, async (route) => {
@@ -287,48 +351,244 @@ test(
         await route.abort("connectionfailed");
         return;
       }
-      const response = await route.fetch();
-      assert.equal(response.status(), 200);
-      assert.equal((await response.json()).data.activeRevisionId, revisionId);
-      held.resolve();
-      await release.promise;
-      await route.fulfill({ response });
+      await held.run(async () => {
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        assert.equal((await response.json()).data.activeRevisionId, revisionId);
+        held.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      });
     });
     await fixture.activateRevision(namespace.id, agent.id, revisionId, undefined);
     control.succeeded = true;
     // Pending cleanup keeps genuine automatic record reads running after completion.
     control.cleanup = "queued";
     await refresh.press("Enter");
-    const failure = page
-      .getByRole("region", { name: "Deployment activity" })
-      .getByText(/Current version and version history could not be refreshed/);
     await failure.waitFor();
+    assert.equal(await warning.isVisible(), true);
+    assert.equal(
+      await latestDeployment.getByRole("link", { name: "v1", exact: true }).isVisible(),
+      true,
+    );
+    assert.equal(await completed.isVisible(), true);
+    assert.equal(await summarySuccess.count(), 0);
+    assert.equal(await detailsSuccess.count(), 0);
+    assert.match(await summary.innerText(), /Last known selection\s+None/);
+    assert.equal(
+      await summary.getByText("No version is currently selected for service.").count(),
+      0,
+    );
+    assert.equal(await liveServing.getByText("Not verified", { exact: true }).isVisible(), true);
+    assert.equal(
+      await page
+        .getByText(
+          "No version was selected at the last check. Browsing does not deploy or roll back.",
+          {
+            exact: true,
+          },
+        )
+        .isVisible(),
+      true,
+    );
     await waitForIdleFetches(page);
     await page.clock.runFor(DEPLOYMENT_POLL_MS);
     await waitForIdleFetches(page);
     assert.deepEqual([recordReads, overviewReads, revisionReads], [2, 1, 1]);
     await failure.waitFor();
+    assert.equal(await warning.isVisible(), true);
 
     // Only an explicit fresh record retries the failed overview. Another successful
     // record while that pair is held shares it instead of discarding or duplicating it.
     await refresh.press("Enter");
-    await held.promise;
-    const repeated = page.waitForResponse(url);
+    await held.reached();
+    // The new cleanup outcome proves the overlapping record has already reached the UI.
+    control.cleanup = "succeeded";
+    const repeated = responseTo(page, "GET", url);
     await refresh.press("Enter");
     assert.equal((await repeated).status(), 200);
+    await activity
+      .getByText("Revision cleanup completed for this version.", { exact: true })
+      .waitFor();
     assert.deepEqual([recordReads, overviewReads, revisionReads], [4, 2, 2]);
+    assert.equal(await warning.isVisible(), true);
+    assert.equal(await failure.isVisible(), true);
+    assert.equal(await completed.isVisible(), true);
+    assert.equal(await summarySuccess.count(), 0);
+    assert.equal(await detailsSuccess.count(), 0);
+    assert.match(await summary.innerText(), /Last known selection\s+None/);
+    assert.equal(await liveServing.getByText("Not verified", { exact: true }).isVisible(), true);
     release.resolve();
     await waitForIdleFetches(page);
     await failure.waitFor({ state: "detached" });
-    assert.match(
-      await page.getByRole("region", { name: "Agent state at a glance" }).innerText(),
-      /Selected for service\s+v1/,
-    );
+    assert.equal(await warning.count(), 0);
+    assert.equal(await summarySuccess.isVisible(), true);
+    assert.equal(await detailsSuccess.isVisible(), true);
+    assert.match(await summary.innerText(), /Selected for service\s+v1/);
     await refresh.press("Enter");
     await waitForIdleFetches(page);
     assert.deepEqual([recordReads, overviewReads, revisionReads], [5, 2, 2]);
   },
 );
+
+for (const [name, earlierOverview] of [
+  ["cleanup polling preserves selection freshness after Stop", "failed before Stop"],
+  [
+    "an earlier failed overview preserves the Stop selection and warns about history",
+    "failed after Stop",
+  ],
+  ["an earlier successful overview preserves the Stop state", "succeeded after Stop"],
+] as const) {
+  test(name, { timeout: 30_000 }, (t) => checkSelectionFreshnessAfterStop(t, earlierOverview));
+}
+
+async function checkSelectionFreshnessAfterStop(
+  t: TestContext,
+  earlierOverview: "failed before Stop" | "failed after Stop" | "succeeded after Stop",
+) {
+  const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+  const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
+  await fixture.activateRevision(namespace.id, agent.id, revisionId, undefined);
+  const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
+  await page.clock.install();
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revisionId, "deployment"));
+  const summary = page.getByRole("region", { name: "Agent state at a glance" });
+  const activity = page.getByRole("region", { name: "Deployment activity" });
+  const refresh = activity.getByRole("button", { name: "Refresh deployment", exact: true });
+  const warning = activity.getByText(/Current version and version history could not be refreshed/);
+  const card = page.locator(".version-deployment-record");
+  await card.getByText("Recorded outcome: Queued", { exact: true }).waitFor();
+  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 100));
+  await waitForIdleFetches(page);
+  const selection = summary.getByText(/^(Selected for service|Last known selection)$/);
+  assert.match(await summary.innerText(), /Selected for service\s+v1/);
+
+  const agentUrl = url.split("/deployments/")[0]!;
+  const heldHistory = callbackGate("the earlier overview's history read");
+  const heldAgent = callbackGate("the earlier overview's Agent read");
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  if (earlierOverview === "succeeded after Stop") {
+    await page.route(
+      agentUrl,
+      async (route) => {
+        await heldAgent.run(async () => {
+          const response = await route.fetch();
+          assert.equal(response.status(), 200);
+          const { data } = await response.json();
+          assert.equal(data.id, agent.id);
+          assert.equal(data.activeRevisionId, revisionId);
+          assert.equal(data.desiredRuntimeState, "running");
+          heldAgent.resolve();
+          await release.promise;
+          await route.fulfill({ response });
+        });
+      },
+      { times: 1 },
+    );
+  }
+  let historyReads = 0;
+  await page.route(`${agentUrl}/revisions`, async (route) => {
+    historyReads++;
+    if (historyReads !== 1 || earlierOverview === "failed before Stop") {
+      await route.abort("connectionfailed");
+      return;
+    }
+    await heldHistory.run(async () => {
+      if (earlierOverview === "succeeded after Stop") {
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        heldHistory.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      } else {
+        heldHistory.resolve();
+        await release.promise;
+        await route.abort("connectionfailed");
+      }
+    });
+  });
+  control.succeeded = true;
+  control.cleanup = "queued";
+  if (earlierOverview === "succeeded after Stop") {
+    // Only the held history response can tell this page about v2.
+    await fixture.deployAgent(namespace.id, agent.id);
+  }
+  await refresh.click();
+  if (earlierOverview === "failed before Stop") {
+    await warning.waitFor();
+    assert.equal(await selection.innerText(), "Last known selection");
+  } else {
+    await heldHistory.reached();
+    if (earlierOverview === "succeeded after Stop") {
+      await heldAgent.reached();
+    }
+    assert.equal(await refresh.getAttribute("aria-disabled"), "true");
+    assert.equal(await warning.isVisible(), false);
+  }
+  assert.equal(historyReads, 1);
+
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page
+    .getByRole("region", { name: "Stop Agent", exact: true })
+    .getByRole("button", { name: "Stop Agent", exact: true })
+    .click();
+  const stopped = responseTo(page, "POST", `${agentUrl}/stop`);
+  await page
+    .getByRole("dialog", { name: "Stop this Agent?" })
+    .getByRole("button", { name: "Stop Agent", exact: true })
+    .click();
+  const response = await stopped;
+  assert.equal(response.status(), 202);
+  const { data } = await response.json();
+  assert.equal(data.id, agent.id);
+  assert.equal(data.desiredRuntimeState, "stopped");
+  assert.equal(data.activeRevisionId, revisionId);
+  const stopRequested = summary.getByText("Stop requested", { exact: true });
+  await stopRequested.waitFor();
+  assert.match(await summary.innerText(), /Selected for service\s+v1/);
+
+  await page.getByRole("tab", { name: "Deployment", exact: true }).click();
+  release.resolve();
+  if (earlierOverview !== "succeeded after Stop") {
+    await card.getByText("Recorded outcome: Completed", { exact: true }).waitFor();
+  }
+  await refresh.and(page.locator('[aria-disabled="false"]')).waitFor();
+  await waitForIdleFetches(page);
+  if (earlierOverview === "succeeded after Stop") {
+    assert.equal(await warning.isVisible(), false);
+  } else {
+    await warning.waitFor();
+  }
+  assert.match(await summary.innerText(), /Selected for service\s+v1/);
+  assert.equal(await stopRequested.isVisible(), true);
+
+  if (earlierOverview === "succeeded after Stop") {
+    const latest = summary.locator(".stat").filter({ hasText: "Latest visible deployment" });
+    assert.equal(await latest.getByRole("link", { name: "v2", exact: true }).isVisible(), true);
+    return;
+  }
+
+  // A changed cleanup outcome makes the record-only poll observable in the UI.
+  control.cleanup = "claimed";
+  const polled = responseTo(page, "GET", url);
+  await page.clock.runFor(DEPLOYMENT_POLL_MS);
+  assert.equal((await polled).status(), 200);
+  await activity.getByText(/Revision cleanup is running/).waitFor();
+  await waitForIdleFetches(page);
+  assert.equal(historyReads, 1, "cleanup polls do not reread version history");
+  assert.equal(await selection.innerText(), "Selected for service");
+  assert.equal(await warning.isVisible(), true);
+
+  // A new failed pair makes selection stale even after Stop confirmed it.
+  await refresh.click();
+  await summary.getByText("Last known selection", { exact: true }).waitFor();
+  await waitForIdleFetches(page);
+  assert.equal(historyReads, 2);
+  assert.equal(await warning.isVisible(), true);
+  assert.match(await summary.innerText(), /Last known selection\s+v1/);
+}
 
 for (const viewport of [
   { width: 1440, height: 1000 },
@@ -338,9 +598,11 @@ for (const viewport of [
     `deployment activity preserves reading position and reveals final refusal at ${viewport.width}`,
     { timeout: 60_000 },
     async (t) => {
+      const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
       const { fixture, namespace, agent, revisionId, url, control, unavailableDuring } =
         await deploymentFixture(t);
       const { page } = await newPage(t, fixture, { context: { viewport } });
+      await trackSettledFetches(page);
       const region = page.getByRole("region", { name: "Deployment activity" });
       const details = region.locator("details");
       const run = page.getByRole("button", { name: "Run diagnostics for this version" });
@@ -427,6 +689,9 @@ for (const viewport of [
       const now = await page.evaluate(() => Date.now());
       await page.clock.pauseAt(new Date(now + 1000));
       async function poll(expected: Outcome) {
+        // The page arms its next poll only once it has handled the last read: an unchanged
+        // answer shows nothing new to wait for, so wait for the read itself (finding 3269).
+        await waitForIdleFetches(page);
         const response = next();
         await page.clock.runFor(DEPLOYMENT_POLL_MS);
         await received(response, expected, expected === 503);
@@ -668,14 +933,398 @@ for (const viewport of [
   );
 }
 
+const pendingDeploymentNotice = "A deployment is queued or in progress.";
+const cleanupDeploymentNotice = "Deployment resource cleanup needs attention.";
+
+async function openDeploymentNotice(t: TestContext) {
+  const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+  const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
+  const member = await fixture.createNamespaceMember("notice-reader", namespace.id, AGENT_READ);
+  const { page } = await newPage(t, fixture);
+  await page.clock.install();
+  await trackSettledFetches(page);
+  const configuration = detailUrl(fixture, namespace.id, agent.id, revisionId, "configuration");
+  const banner = page.locator(".agent-deployment-attention");
+  const link = banner.getByRole("link", { name: "View deployment", exact: true });
+  const latestDeployment = page
+    .getByRole("region", { name: "Agent state at a glance" })
+    .locator(".stat")
+    .filter({ hasText: "Latest visible deployment" });
+  const configurationTab = page.getByRole("tab", { name: "Configuration", selected: true });
+
+  async function readRecord(
+    pending: ReturnType<typeof responseTo>,
+    deploymentId: string,
+    status: "queued" | "running" | "failed",
+    cleanup: "queued" | null = null,
+  ) {
+    const response = await pending;
+    assert.equal(response.status(), 200);
+    const { data } = await response.json();
+    assert.equal(data.namespaceId, namespace.id);
+    assert.equal(data.agentId, agent.id);
+    assert.equal(data.deploymentId, deploymentId);
+    assert.equal(data.status, status);
+    assert.equal(data.cleanup?.status ?? null, cleanup);
+  }
+
+  const initial = responseTo(page, "GET", url);
+  await login(page, fixture, configuration, member.credentials);
+  await readRecord(initial, revisionId, "queued");
+  await configurationTab.waitFor();
+  await banner.getByText(pendingDeploymentNotice, { exact: true }).waitFor();
+  await waitForIdleFetches(page);
+  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 100));
+
+  async function focusLink(destination = link) {
+    const mounted = await destination.elementHandle();
+    assert.ok(mounted);
+    // Traverse the native Tab order so Enter uses the browser's current focus.
+    for (let step = 0; step < 60 && !(await hasFocus(mounted)); step++) {
+      await page.keyboard.press("Tab");
+    }
+    assert.equal(await hasFocus(mounted), true, "Tab reaches the deployment link");
+    return mounted;
+  }
+
+  async function assertDeploymentOpened(expectedRevisionId: string) {
+    await page.getByRole("tab", { name: "Deployment", selected: true }).waitFor();
+    const location = new URL(page.url());
+    assert.equal(location.pathname, configuration.pathname);
+    assert.equal(location.searchParams.get("namespace"), namespace.id);
+    assert.equal(location.searchParams.get("revision"), expectedRevisionId);
+    assert.equal(location.searchParams.get("tab"), "deployment");
+  }
+
+  return {
+    page,
+    fixture,
+    namespace,
+    agent,
+    revisionId,
+    url,
+    control,
+    banner,
+    link,
+    latestDeployment,
+    configurationTab,
+    focusLink,
+    readRecord,
+    assertDeploymentOpened,
+    pollMs: DEPLOYMENT_POLL_MS,
+  };
+}
+
+test("Latest visible deployment keeps keyboard focus during status updates", async (t) => {
+  const {
+    page,
+    revisionId,
+    url,
+    control,
+    latestDeployment,
+    focusLink,
+    readRecord,
+    assertDeploymentOpened,
+    pollMs,
+  } = await openDeploymentNotice(t);
+  const link = latestDeployment.getByRole("link", { name: "v1", exact: true });
+  const original = await focusLink(link);
+  const queued = latestDeployment.getByText("Queued", { exact: true });
+  await queued.waitFor();
+  assert.equal(await queued.getAttribute("data-tone"), "info");
+
+  // Worker progress changes the summary badge while the reader is on the version link.
+  control.claimed = true;
+  const running = responseTo(page, "GET", url);
+  await page.clock.runFor(pollMs);
+  await readRecord(running, revisionId, "running");
+  const inProgress = latestDeployment.getByText("In progress", { exact: true });
+  await inProgress.waitFor();
+  assert.equal(await inProgress.getAttribute("data-tone"), "info");
+  assert.equal(
+    await hasFocus(original),
+    true,
+    "the original version link keeps focus after progress",
+  );
+
+  await waitForIdleFetches(page);
+  control.failed = true;
+  const failed = responseTo(page, "GET", url);
+  await page.clock.runFor(pollMs);
+  await readRecord(failed, revisionId, "failed");
+  const failedBadge = latestDeployment.getByText("Failed", { exact: true });
+  await failedBadge.waitFor();
+  assert.equal(await failedBadge.getAttribute("data-tone"), "danger");
+  assert.equal(
+    await hasFocus(original),
+    true,
+    "the original version link keeps focus after failure",
+  );
+  await page.keyboard.press("Enter");
+  await assertDeploymentOpened(revisionId);
+});
+
+test("View deployment keeps keyboard focus when the same deployment starts cleanup", async (t) => {
+  const {
+    page,
+    revisionId,
+    url,
+    control,
+    banner,
+    link,
+    focusLink,
+    readRecord,
+    assertDeploymentOpened,
+    pollMs,
+  } = await openDeploymentNotice(t);
+  const original = await focusLink();
+  const route = page.url();
+  const href = await original.getAttribute("href");
+
+  // Change the fixture's worker records and let the browser's existing poll read the Controller.
+  control.failed = true;
+  control.cleanup = "queued";
+  const polled = responseTo(page, "GET", url);
+  await page.clock.runFor(pollMs);
+  await readRecord(polled, revisionId, "failed", "queued");
+  await banner.getByText(cleanupDeploymentNotice, { exact: true }).waitFor();
+  assert.equal(page.url(), route);
+  assert.equal(await link.getAttribute("href"), href);
+  const keptFocus = await hasFocus(original);
+  await page.keyboard.press("Enter");
+  assert.equal(keptFocus, true, "the original View deployment link keeps focus");
+  await assertDeploymentOpened(revisionId);
+  await page
+    .locator(".version-deployment-record")
+    .getByText("Recorded outcome: Failed", { exact: true })
+    .waitFor();
+});
+
+test("View deployment opens the new latest revision without taking focus", async (t) => {
+  const {
+    page,
+    fixture,
+    namespace,
+    agent,
+    revisionId,
+    url,
+    control,
+    banner,
+    link,
+    latestDeployment,
+    configurationTab,
+    focusLink,
+    readRecord,
+    assertDeploymentOpened,
+    pollMs,
+  } = await openDeploymentNotice(t);
+  const route = page.url();
+  const original = await latestDeployment
+    .getByRole("link", { name: "v1", exact: true })
+    .elementHandle();
+  assert.ok(original);
+  await configurationTab.focus();
+  assert.equal(await hasFocus(configurationTab), true);
+
+  // Admit a separate revision so the terminal poll refreshes the overview and targets its record.
+  const next = await fixture.deployAgent(namespace.id, agent.id);
+  const nextUrl = `${url.slice(0, -revisionId.length)}${next.id}`;
+  control.failed = true;
+  const terminal = responseTo(page, "GET", url);
+  const latest = responseTo(page, "GET", nextUrl);
+  await page.clock.runFor(pollMs);
+  await readRecord(terminal, revisionId, "failed");
+  await readRecord(latest, next.id, "queued");
+  await banner.getByText(pendingDeploymentNotice, { exact: true }).waitFor();
+  const summaryLink = latestDeployment.getByRole("link", { name: "v2", exact: true });
+  await summaryLink.waitFor();
+  assert.equal(page.url(), route);
+  assert.equal(await hasFocus(configurationTab), true, "the reader's focus stays on Configuration");
+  assert.equal(await original.evaluate((node) => node.isConnected), false);
+  const href = await link.getAttribute("href");
+  assert.ok(href);
+  assert.equal(new URL(href, page.url()).searchParams.get("revision"), next.id);
+  assert.equal(await summaryLink.getAttribute("href"), href);
+  await focusLink();
+  await page.keyboard.press("Enter");
+  await assertDeploymentOpened(next.id);
+});
+
+for (const { name, foldWhileLoading } of [
+  {
+    name: "Refresh record stays under the pointer when a newer deployment appears",
+    foldWhileLoading: false,
+  },
+  {
+    name: "Deployment activity stays folded when the replacement arrives queued",
+    foldWhileLoading: true,
+  },
+]) {
+  test(name, (t) => replaceOpenDeployment(t, foldWhileLoading));
+}
+
+async function replaceOpenDeployment(t: TestContext, foldWhileLoading: boolean) {
+  const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
+  await fixture.activateRevision(namespace.id, agent.id, revisionId, undefined);
+  control.succeeded = true;
+  const { page } = await newPage(t, fixture, {
+    context: { viewport: { width: 1440, height: 900 } },
+  });
+  await trackSettledFetches(page);
+
+  // Let the first history read show v1, then hold the automatic terminal reread
+  // until another operator has queued v2. Both reads go to the real Controller.
+  const agentUrl = url.slice(0, url.lastIndexOf("/deployments/"));
+  const historyRequested = callbackGate("automatic history read started");
+  const releaseHistory = callbackGate("release automatic history read");
+  const nextCaptured = callbackGate("new deployment record received");
+  const releaseNext = callbackGate("release new deployment record");
+  let historyReads = 0;
+  await page.route(`${agentUrl}/revisions`, async (route) => {
+    if (++historyReads === 2) {
+      historyRequested.resolve();
+      await releaseHistory.reached();
+    }
+    await route.continue();
+  });
+
+  try {
+    await login(
+      page,
+      fixture,
+      detailUrl(fixture, namespace.id, agent.id, revisionId, "deployment"),
+    );
+    const selectedUrl = page.url();
+    await historyRequested.reached();
+    const activity = page.getByRole("region", { name: "Deployment activity" });
+    const details = activity.locator("details");
+    const isOpen = () => details.evaluate((element: HTMLDetailsElement) => element.open);
+    if (!(await isOpen())) {
+      await details.locator("summary").click();
+    }
+    const record = page.locator(".version-deployment-record");
+    const outcome = record.getByText("Recorded outcome: Completed", { exact: true });
+    const refresh = record.getByRole("button", { name: "Refresh record", exact: true });
+    // Read partway down the page, with the outcome just below the middle.
+    // Centering the button automatically can put a different element at the
+    // top of the viewport, which changes the browser's scroll anchor.
+    await outcome.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const scroll = await outcome.evaluate((line) => {
+      const delta = Math.round(line.getBoundingClientRect().top - innerHeight * 0.6);
+      return { delta, target: scrollY + delta };
+    });
+    await page.mouse.move(720, 450);
+    await page.mouse.wheel(0, scroll.delta);
+    await waitForCondition(
+      () => page.evaluate((target) => Math.abs(scrollY - target) <= 2, scroll.target),
+      "the reader reaches the selected record",
+    );
+    const line = await outcome.boundingBox();
+    assert.ok(line);
+    await page.mouse.click(line.x + line.width / 2, line.y + line.height / 2);
+
+    // Aim once. A locator click after the update would follow a displaced button.
+    const box = await refresh.boundingBox();
+    assert.ok(box);
+    const point = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) };
+    const hitsRefresh = () =>
+      refresh.evaluate(
+        (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+        point,
+      );
+    await page.mouse.move(point.x, point.y);
+    assert.equal(await hitsRefresh(), true, "the reader aims at Refresh record");
+    const originalHeight = await activity.evaluate((panel) => panel.getBoundingClientRect().height);
+
+    let recordReads = 0;
+    let writes = 0;
+    page.on("request", (request) => {
+      if (request.method() === "GET" && request.url() === url) {
+        recordReads++;
+      }
+      if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method())) {
+        writes++;
+      }
+    });
+    const next = await fixture.deployAgent(namespace.id, agent.id);
+    const nextUrl = `${agentUrl}/deployments/${next.id}`;
+    await page.route(
+      nextUrl,
+      (route) =>
+        nextCaptured.run(async () => {
+          const response = await route.fetch();
+          assert.equal(response.status(), 200);
+          const { data } = await response.json();
+          assert.equal(data.deploymentId, next.id);
+          assert.equal(data.status, "queued");
+          nextCaptured.resolve();
+          await releaseNext.reached();
+          await route.fulfill({ response });
+        }),
+      { times: 1 },
+    );
+    releaseHistory.resolve();
+    await nextCaptured.reached();
+    const latest = page
+      .getByRole("region", { name: "Agent state at a glance" })
+      .locator(".stat")
+      .filter({ hasText: "Latest visible deployment" });
+    // The summary names the new version before its record is available.
+    // Measure now, then let the request finish even on the failing implementation.
+    await latest.locator(".stat-value").filter({ hasText: /^v2 ·/ }).waitFor();
+    const hitWhileLoading = await hitsRefresh();
+    const loadingHeight = await activity.evaluate((panel) => panel.getBoundingClientRect().height);
+    const namesNewVersion = await activity
+      .getByText("Reading deployment details for v2…")
+      .isVisible();
+    if (foldWhileLoading) {
+      // Fold the replacement itself before the Controller's first queued response arrives.
+      await details.locator("summary").press("Enter");
+      assert.equal(await isOpen(), false, "the reader folded the loading row");
+    }
+    releaseNext.resolve();
+    await latest.getByRole("link", { name: "v2", exact: true }).waitFor();
+    await activity
+      .getByText("Recorded status: Queued", { exact: true })
+      .waitFor({ state: foldWhileLoading ? "attached" : "visible" });
+    await waitForIdleFetches(page);
+    assert.equal(hitWhileLoading, true, "the aimed click still reaches Refresh while v2 loads");
+    assert.ok(Math.abs(loadingHeight - originalHeight) <= 1, "the open panel did not collapse");
+    assert.equal(namesNewVersion, true, "the loading row identifies the new version");
+    assert.equal(recordReads, 0, "the background update did not refresh the selected record");
+    if (foldWhileLoading) {
+      assert.equal(await isOpen(), false, "the queued response preserves the reader's fold");
+    } else {
+      assert.equal(await hitsRefresh(), true, "Refresh still stays at that point after v2 arrives");
+      const refreshed = responseTo(page, "GET", url);
+      await page.mouse.click(point.x, point.y);
+      const response = await refreshed;
+      assert.equal(response.status(), 200);
+      assert.equal((await response.json()).data.deploymentId, revisionId);
+      await waitForIdleFetches(page);
+      assert.equal(recordReads, 1);
+    }
+    assert.equal(writes, 0);
+    assert.equal(page.url(), selectedUrl);
+    assert.equal(await page.getByLabel("Viewing version").inputValue(), revisionId);
+    await outcome.waitFor();
+  } finally {
+    releaseHistory.resolve();
+    releaseNext.resolve();
+  }
+}
+
 // A failed deploy keeps polling while its retire cleanup is pending. Its cleanup's progress and a
 // recovered read are routine: the reader's fold and focus stay; the cleanup's result reveals.
 test("a pending cleanup after a final outcome keeps the reader's fold until it ends", async (t) => {
+  const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
   const { fixture, namespace, agent, revisionId, url, control, unavailableDuring } =
     await deploymentFixture(t);
   control.failed = true;
   control.cleanup = "queued";
   const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
   const region = page.getByRole("region", { name: "Deployment activity" });
   const details = region.locator("details");
   // A failed version that is not current offers no diagnostics: the reader moves on to its record.
@@ -717,6 +1366,8 @@ test("a pending cleanup after a final outcome keeps the reader's fold until it e
   await page.evaluate(() => document.fonts.ready);
   await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
   async function poll(cleanup: string | null) {
+    // The page arms its next poll only once it has handled the last read.
+    await waitForIdleFetches(page);
     const response = next();
     await page.clock.runFor(DEPLOYMENT_POLL_MS);
     await received(response, cleanup);
@@ -752,6 +1403,7 @@ test("a pending cleanup after a final outcome keeps the reader's fold until it e
 // invalidate that response, not let it restore evidence the reader can no longer read.
 for (const refusal of [403, 404] as const) {
   test(`selected record discards an older success after a real ${refusal}`, async (t) => {
+    const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
     const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
     const { page } = await newPage(t, fixture);
     await trackSettledFetches(page);
@@ -764,7 +1416,7 @@ for (const refusal of [403, 404] as const) {
     const activity = page.getByRole("region", { name: "Deployment activity" });
     await card.getByText("Recorded outcome: Queued", { exact: true }).waitFor();
     await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
-    const captured = Promise.withResolvers<void>();
+    const captured = callbackGate("the held record read");
     const delivery = Promise.withResolvers<void>();
     t.after(() => delivery.resolve());
     let holdNext = true;
@@ -774,15 +1426,17 @@ for (const refusal of [403, 404] as const) {
         return;
       }
       holdNext = false;
-      const response = await route.fetch();
-      assert.equal(response.status(), 200);
-      assert.equal((await response.json()).data.deploymentId, revisionId);
-      captured.resolve();
-      await delivery.promise;
-      await route.fulfill({ response });
+      await captured.run(async () => {
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        assert.equal((await response.json()).data.deploymentId, revisionId);
+        captured.resolve();
+        await delivery.promise;
+        await route.fulfill({ response });
+      });
     });
     await card.getByRole("button", { name: "Refresh record", exact: true }).click();
-    await captured.promise;
+    await captured.reached();
     if (refusal === 403) {
       fixture.policy.restrictions.push({
         id: `deny-record-${revisionId}`,
@@ -863,6 +1517,7 @@ for (const refusal of [403, 404] as const) {
       `selected ${refusal} invalidates activity before late ${delayed}`,
       { timeout: 60_000 },
       async (t) => {
+        const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
         const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
         const member = await fixture.createNamespaceMember(
           "record-reader",
@@ -883,7 +1538,7 @@ for (const refusal of [403, 404] as const) {
         const refresh = card.getByRole("button", { name: "Refresh record", exact: true });
         await card.getByText("Recorded outcome: Queued", { exact: true }).waitFor();
         await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 100));
-        const held = Promise.withResolvers<void>();
+        const held = callbackGate("the held polled record read");
         const release = Promise.withResolvers<void>();
         t.after(() => release.resolve());
         const responses: number[] = [];
@@ -899,23 +1554,25 @@ for (const refusal of [403, 404] as const) {
             return;
           }
           first = false;
-          // A late success was fetched before revocation. A transient response is
-          // fetched after revocation is lifted, without any successful record read.
-          const response = delayed === 200 ? await route.fetch() : null;
-          if (response) {
-            assert.equal(response.status(), 200);
-            assert.equal((await response.json()).data.deploymentId, revisionId);
-          }
-          held.resolve();
-          await release.promise;
-          if (response) {
-            await route.fulfill({ response });
-          } else {
-            await route.continue();
-          }
+          await held.run(async () => {
+            // A late success was fetched before revocation. A transient response is
+            // fetched after revocation is lifted, without any successful record read.
+            const response = delayed === 200 ? await route.fetch() : null;
+            if (response) {
+              assert.equal(response.status(), 200);
+              assert.equal((await response.json()).data.deploymentId, revisionId);
+            }
+            held.resolve();
+            await release.promise;
+            if (response) {
+              await route.fulfill({ response });
+            } else {
+              await route.continue();
+            }
+          });
         });
         await page.clock.runFor(DEPLOYMENT_POLL_MS + 1);
-        await held.promise;
+        await held.reached();
         if (refusal === 403) {
           denyRevisionRead(fixture, namespace, { id: revisionId });
         } else {
@@ -987,15 +1644,29 @@ test("a selected historical refusal leaves the latest deployment readable", asyn
   assert.notEqual(newest.id, revisionId);
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, revisionId, "deployment").href,
+  const target = detailUrl(fixture, namespace.id, agent.id, revisionId, "deployment");
+  const incoming = new URL(target);
+  incoming.searchParams.set("unrelated", "discard");
+  await loginThroughForm(page, fixture, incoming);
+  const agentHeading = page.getByRole("heading", { name: "Keyboard reader", exact: true });
+  const listHeading = page.getByRole("heading", { name: "Agents", exact: true });
+  await agentHeading.or(listHeading).first().waitFor();
+  const landed = new URL(page.url());
+  assert.equal(landed.origin, target.origin);
+  assert.equal(landed.pathname, target.pathname);
+  assert.deepEqual(
+    Object.fromEntries(landed.searchParams),
+    Object.fromEntries(target.searchParams),
   );
+  await page.getByRole("tab", { name: "Deployment", exact: true, selected: true }).waitFor();
   const card = page.locator(".version-deployment-record");
+  const recordHeading = card.getByRole("heading", { level: 3 });
   const activity = page.getByRole("region", { name: "Deployment activity" });
   await card.getByText("Recorded outcome: Queued", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Viewing version").inputValue(), revisionId);
   await activity.getByText("Recorded status: Queued", { exact: true }).waitFor();
+  await activity.getByText("Most recent visible deployment · v2", { exact: true }).waitFor();
+  assert.equal(await recordHeading.innerText(), "v1 deployment record");
   denyRevisionRead(fixture, namespace, { id: revisionId });
   const denied = page.waitForResponse(url);
   await card.getByRole("button", { name: "Refresh record", exact: true }).click();
@@ -1011,10 +1682,12 @@ test("a selected historical refusal leaves the latest deployment readable", asyn
   await activity.getByText("Recorded status: Queued", { exact: true }).waitFor();
   await card.getByRole("alert").waitFor();
   assert.doesNotMatch(await card.innerText(), /Recorded outcome:/);
+  assert.equal(await recordHeading.innerText(), "Deployment record");
   fixture.policy.restrictions.pop();
   control.claimed = true;
   await card.getByRole("button", { name: "Refresh record", exact: true }).click();
   await card.getByText("Recorded outcome: In progress", { exact: true }).waitFor();
+  assert.equal(await recordHeading.innerText(), "v1 deployment record");
   await activity.getByText("Recorded status: Queued", { exact: true }).waitFor();
 });
 
@@ -1022,6 +1695,7 @@ test("a selected historical refusal leaves the latest deployment readable", asyn
 // Its render generation must not erase the subsequently delivered authorization decision.
 for (const refusal of [403, 404] as const) {
   test(`selected ${refusal} survives an earlier activity success`, async (t) => {
+    const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
     const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
     const { page } = await newPage(t, fixture);
     await trackSettledFetches(page);
@@ -1037,7 +1711,10 @@ for (const refusal of [403, 404] as const) {
     await card.getByText("Recorded outcome: Queued", { exact: true }).waitFor();
     await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 100));
     await waitForIdleFetches(page);
-    const captured = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
+    const captured = [
+      callbackGate("the first held record read"),
+      callbackGate("the second held record read"),
+    ] as const;
     const release = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const;
     t.after(() => release.forEach((gate) => gate.resolve()));
     let requests = 0;
@@ -1053,28 +1730,30 @@ for (const refusal of [403, 404] as const) {
         await route.continue();
         return;
       }
-      const response = await route.fetch();
-      assert.equal(response.status(), index === 0 ? 200 : refusal);
-      const body = await response.json();
-      if (index === 0) {
-        assert.equal(body.data.deploymentId, revisionId);
-      } else {
-        assert.equal(body.data, undefined);
-        assert.equal(body.error.code, refusal === 403 ? "FORBIDDEN" : "NOT_FOUND");
-      }
-      captured[index].resolve();
-      await release[index].promise;
-      await route.fulfill({ response });
+      await captured[index].run(async () => {
+        const response = await route.fetch();
+        assert.equal(response.status(), index === 0 ? 200 : refusal);
+        const body = await response.json();
+        if (index === 0) {
+          assert.equal(body.data.deploymentId, revisionId);
+        } else {
+          assert.equal(body.data, undefined);
+          assert.equal(body.error.code, refusal === 403 ? "FORBIDDEN" : "NOT_FOUND");
+        }
+        captured[index].resolve();
+        await release[index].promise;
+        await route.fulfill({ response });
+      });
     });
     await page.clock.runFor(DEPLOYMENT_POLL_MS + 1);
-    await captured[0].promise;
+    await captured[0].reached();
     if (refusal === 403) {
       denyRevisionRead(fixture, namespace, { id: revisionId });
     } else {
       control.missingRevision = true;
     }
     await refresh.press("Enter");
-    await captured[1].promise;
+    await captured[1].reached();
     assert.equal(await card.locator("button").first().getAttribute("aria-disabled"), "true");
     const accepted = page.waitForResponse(url);
     release[0].resolve();
@@ -1110,6 +1789,7 @@ for (const refusal of [403, 404] as const) {
 // into a success. Both responses come from the real controller before delivery is held.
 for (const delayed of [200, 403] as const) {
   test(`selected success supersedes activity work but honors late ${delayed}`, async (t) => {
+    const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
     const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
     const member = await fixture.createNamespaceMember("recovery-reader", namespace.id, AGENT_READ);
     const { page } = await newPage(t, fixture);
@@ -1126,7 +1806,7 @@ for (const delayed of [200, 403] as const) {
     const refresh = card.getByRole("button", { name: "Refresh record", exact: true });
     await card.getByText("Recorded outcome: Queued", { exact: true }).waitFor();
     await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 100));
-    const held = Promise.withResolvers<void>();
+    const held = callbackGate("the held polled record read");
     const release = Promise.withResolvers<void>();
     t.after(() => release.resolve());
     if (delayed === 403) {
@@ -1139,18 +1819,20 @@ for (const delayed of [200, 403] as const) {
         return;
       }
       first = false;
-      const response = await route.fetch();
-      assert.equal(response.status(), delayed);
-      const body = await response.json();
-      if (delayed === 200) {
-        assert.equal(body.data.deploymentId, revisionId);
-        assert.equal(body.data.status, "queued");
-      } else {
-        assert.equal(body.error.code, "FORBIDDEN");
-      }
-      held.resolve();
-      await release.promise;
-      await route.fulfill({ response });
+      await held.run(async () => {
+        const response = await route.fetch();
+        assert.equal(response.status(), delayed);
+        const body = await response.json();
+        if (delayed === 200) {
+          assert.equal(body.data.deploymentId, revisionId);
+          assert.equal(body.data.status, "queued");
+        } else {
+          assert.equal(body.error.code, "FORBIDDEN");
+        }
+        held.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      });
     });
     const replies: number[] = [];
     page.on("response", (response) => {
@@ -1159,7 +1841,7 @@ for (const delayed of [200, 403] as const) {
       }
     });
     await page.clock.runFor(DEPLOYMENT_POLL_MS + 1);
-    await held.promise;
+    await held.reached();
     if (delayed === 403) {
       fixture.policy.restrictions.pop();
     }
@@ -1272,15 +1954,15 @@ for (const scenario of ["selected first", "overview first", "newer cleanup"] as 
     const agentUrl = url.split("/deployments/")[0]!;
     const release = Promise.withResolvers<void>();
     const selectedRelease = Promise.withResolvers<void>();
-    const selectedCaptured = Promise.withResolvers<void>();
+    const selectedCaptured = callbackGate("the selected version's held record read");
     t.after(() => {
       release.resolve();
       selectedRelease.resolve();
     });
     const captured = [
-      Promise.withResolvers<void>(),
-      Promise.withResolvers<void>(),
-      Promise.withResolvers<void>(),
+      callbackGate("the held record read"),
+      callbackGate("the held Agent read"),
+      callbackGate("the held revisions read"),
     ];
     const counts = { record: 0, agent: 0, revisions: 0, next: 0 };
     page.on("request", (request) => {
@@ -1299,43 +1981,45 @@ for (const scenario of ["selected first", "overview first", "newer cleanup"] as 
     });
     for (const [index, target] of [url, agentUrl, `${agentUrl}/revisions*`].entries()) {
       let first = true;
-      await page.route(target, async (route) => {
-        const response = await route.fetch();
-        assert.equal(response.status(), 200);
-        const body = (await response.json()).data;
-        if (!first) {
-          assert.equal(index, 0, "overview must not be reread to resolve an overlap");
-          assert.equal(body.cleanup.status, "succeeded");
-          selectedCaptured.resolve();
-          if (scenario === "overview first") {
-            await selectedRelease.promise;
+      await page.route(target, (route) =>
+        (first ? captured[index]! : selectedCaptured).run(async () => {
+          const response = await route.fetch();
+          assert.equal(response.status(), 200);
+          const body = (await response.json()).data;
+          if (!first) {
+            assert.equal(index, 0, "overview must not be reread to resolve an overlap");
+            assert.equal(body.cleanup.status, "succeeded");
+            selectedCaptured.resolve();
+            if (scenario === "overview first") {
+              await selectedRelease.promise;
+            }
+            await route.fulfill({ response });
+            return;
           }
+          first = false;
+          if (index === 0) {
+            assert.equal(body.cleanup.status, "queued");
+          }
+          if (index === 1) {
+            assert.equal(body.activeRevisionId, revisionId);
+          }
+          if (index === 2 && next) {
+            assert.ok(body.some((item: { id: string }) => item.id === next.id));
+          }
+          captured[index]!.resolve();
+          await release.promise;
           await route.fulfill({ response });
-          return;
-        }
-        first = false;
-        if (index === 0) {
-          assert.equal(body.cleanup.status, "queued");
-        }
-        if (index === 1) {
-          assert.equal(body.activeRevisionId, revisionId);
-        }
-        if (index === 2 && next) {
-          assert.ok(body.some((item: { id: string }) => item.id === next.id));
-        }
-        captured[index]!.resolve();
-        await release.promise;
-        await route.fulfill({ response });
-      });
+        }),
+      );
     }
     await refresh.click();
-    await Promise.all(captured.map((item) => item.promise));
+    await Promise.all(captured.map((item) => item.reached()));
     assert.equal(await refresh.getAttribute("aria-disabled"), "true");
     // This later genuine GET has the same terminal status but newer cleanup evidence.
     control.cleanup = "succeeded";
     const selected = page.waitForResponse(url);
     await selectedRefresh.press("Enter");
-    await selectedCaptured.promise;
+    await selectedCaptured.reached();
     if (scenario === "overview first") {
       release.resolve();
       await page
@@ -1411,9 +2095,9 @@ for (const scenario of [
     const agentUrl = url.split("/deployments/")[0]!;
     const release = Promise.withResolvers<void>();
     const captured = [
-      Promise.withResolvers<void>(),
-      Promise.withResolvers<void>(),
-      Promise.withResolvers<void>(),
+      callbackGate("the held record read"),
+      callbackGate("the held Agent read"),
+      callbackGate("the held revisions read"),
     ];
     t.after(() => release.resolve());
     const oldRefusal = scenario.startsWith("old") || scenario === "mixed 401";
@@ -1442,33 +2126,35 @@ for (const scenario of [
           return;
         }
         first = false;
-        // Obtain the real denial before expiring sessions. The same read batch
-        // then contains both 403 and 401; authentication must take precedence.
-        if (scenario === "mixed 401" && index !== 0) {
-          await captured[0]!.promise;
-          expireSessions(fixture);
-        }
-        const response = await route.fetch();
-        let expected = 200;
-        if (index === 0 && oldRefusal) {
-          expected = refusalStatus;
-        } else if (scenario === "mixed 401" && index !== 0) {
-          expected = 401;
-        }
-        assert.equal(response.status(), expected);
-        const body = await response.json();
-        if (expected !== 200) {
-          assert.ok(body.error.code);
-        } else if (index === 0) {
-          assert.equal(body.data.status, "succeeded");
-        }
-        captured[index]!.resolve();
-        await release.promise;
-        await route.fulfill({ response });
+        await captured[index]!.run(async () => {
+          // Obtain the real denial before expiring sessions. The same read batch
+          // then contains both 403 and 401; authentication must take precedence.
+          if (scenario === "mixed 401" && index !== 0) {
+            await captured[0]!.reached();
+            expireSessions(fixture);
+          }
+          const response = await route.fetch();
+          let expected = 200;
+          if (index === 0 && oldRefusal) {
+            expected = refusalStatus;
+          } else if (scenario === "mixed 401" && index !== 0) {
+            expected = 401;
+          }
+          assert.equal(response.status(), expected);
+          const body = await response.json();
+          if (expected !== 200) {
+            assert.ok(body.error.code);
+          } else if (index === 0) {
+            assert.equal(body.data.status, "succeeded");
+          }
+          captured[index]!.resolve();
+          await release.promise;
+          await route.fulfill({ response });
+        });
       });
     }
     await activity.getByRole("button", { name: "Refresh deployment" }).click();
-    await Promise.all(captured.map((item) => item.promise));
+    await Promise.all(captured.map((item) => item.reached()));
     if (scenario === "navigation") {
       await page.getByRole("link", { name: "Agents", exact: true }).click();
     } else if (scenario !== "mixed 401") {

@@ -16,12 +16,9 @@ after the production installation sequence is complete.
 
 `./scripts/k3d` has **no upgrade command**. Its interactive demo is a disposable
 test harness, not a persistent Helm installation: it uses loopback HTTP and
-creates its own topology. The production upgrade script cannot directly upgrade
-that demo. Its normal Ctrl-C shutdown removes demo resources and port-forwards;
-restarting creates fresh demo resources while reusing prepared infrastructure and
-images. `reset` deletes its test Namespaces and replaces its database; `down`
-removes its cluster and PostgreSQL resources. Do not use these commands to
-upgrade or preserve a demo. See the [demo lifecycle](../../testing/kubernetes.md#develop-with-local-containers-and-k3d).
+creates its own topology. The production upgrade script cannot upgrade
+that demo. Ctrl-C, `reset` and `down` remove or replace its resources; never use
+them to upgrade or preserve one. See the [demo lifecycle](../../testing/kubernetes.md#develop-with-local-containers-and-k3d).
 
 ## Prepare the existing installation
 
@@ -59,7 +56,8 @@ upgrade or preserve a demo. See the [demo lifecycle](../../testing/kubernetes.md
 - If the bundled Collector is enabled, including the [observability demo](../observability/demo.md)'s
   `occ-demo-collector-config`, [refresh the Secret named by `logging.collector.configSecretName`](../observability.md#refresh-the-collector-configuration-on-upgrade)
   from the `RELEASE_SOURCE_SHA` checkout and restart the Collector. Helm does not
-  update it, and the script stops while it differs from that checkout.
+  update it. Differences in `collector.yaml` or `kubernetes.yaml` stop preparation.
+  Use `--collector-config-reviewed` only for intentional, reviewed differences.
 
 From a secure operator shell, replace placeholders with the existing paths and
 names. The evidence parent must exist; the final directory must be new.
@@ -79,24 +77,64 @@ export OCC_CA_BUNDLE='/secure/occ/occ-ca.pem' # omit if the system trust store i
 export UPGRADE_EVIDENCE="/secure/occ/upgrades/$(date -u +%Y%m%dT%H%M%SZ)"
 ```
 
-If the retained YAML is unavailable, set `VALUES` and `INSTALLATION` to new,
-protected paths before recovering the live values and Secret below. Do not
-overwrite retained files. Compare the recovered files with the operator's
-records; do not substitute fresh example templates.
+For missing YAML, recover to unused, protected `VALUES`/`INSTALLATION` paths.
+Resolve errors before retrying. Validate Installation
+separately. Compare both files with operator records; never use example templates.
 
 ```bash
-helm --kubeconfig "$KUBECONFIG_FILE" --kube-context "$CONTEXT" \
-  --namespace "$NAMESPACE" get values "$RELEASE" --output yaml > "$VALUES"
-export INSTALLATION_SECRET="$(yq -er '.installation.secretName // "occ-installation-startup"' "$VALUES")"
-export INSTALLATION_KEY="$(yq -er '.installation.key // "installation.yaml"' "$VALUES")"
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
-  --namespace "$NAMESPACE" get secret "$INSTALLATION_SECRET" -o json |
-  jq -er --arg key "$INSTALLATION_KEY" '.data[$key]' |
-  python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read()))' > "$INSTALLATION"
-chmod 600 "$VALUES" "$INSTALLATION"
+(
+  set +x
+  set -o pipefail
+  umask 077
+  fail() { echo "$1" >&2; exit 1; }
+  mapping() {
+    [ -s "$1" ] && yq ea --header-preprocess=false -e '[.] | select(length == 1) | .[0] | tag == "!!map"' "$1" &>/dev/null
+  }
+  setting() {
+    yq -o=json "$1"' | select(tag == "!!str" or tag == "!!null")' "$values_stage" 2>/dev/null
+  }
+  [ ! -e "$VALUES" ] && [ ! -L "$VALUES" ] &&
+    [ ! -e "$INSTALLATION" ] && [ ! -L "$INSTALLATION" ] ||
+    fail "Choose unused output paths."
+  values_stage=$(mktemp "${VALUES}.XXXXXX") || fail "Values staging failed."
+  installation_stage=''
+  trap 'rm -f -- "$values_stage"; [ -z "$installation_stage" ] || rm -f -- "$installation_stage"' EXIT
+  installation_stage=$(mktemp "${INSTALLATION}.XXXXXX") || fail "Installation staging failed."
+
+  helm --kubeconfig "$KUBECONFIG_FILE" --kube-context "$CONTEXT" \
+    --namespace "$NAMESPACE" get values "$RELEASE" --output yaml > "$values_stage" 2>/dev/null ||
+    fail "Helm read failed; check release, context, permissions."
+  mapping "$values_stage" || fail "Helm YAML: require one mapping."
+  INSTALLATION_SECRET=$(setting '.installation.secretName' |
+    jq -er 'if . == null then "occ-installation-startup" else . end |
+      select(length <= 253 and
+      test("\\A[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\\z"))' 2>/dev/null) &&
+    INSTALLATION_KEY=$(setting '.installation.key' |
+      jq -er 'if . == null then "installation.yaml" else . end |
+        select(. != "." and (startswith("..") | not)) |
+        select(length > 0 and length <= 253 and
+        test("\\A[-._a-zA-Z0-9]+\\z"))' 2>/dev/null) &&
+    test -n "$INSTALLATION_SECRET" && test -n "$INSTALLATION_KEY" ||
+    fail "Invalid Secret name/key; correct Helm values."
+
+  secret_json=$(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
+    --namespace "$NAMESPACE" get secret "$INSTALLATION_SECRET" -o json 2>/dev/null) ||
+    fail "Secret read failed; check name, namespace, permissions."
+  installation_data=$(printf '%s' "$secret_json" |
+    jq -er --arg key "$INSTALLATION_KEY" '.data[$key] | select(type == "string" and length > 0)' 2>/dev/null) &&
+    [ -n "$installation_data" ] || fail "Missing/invalid Secret data; check configured key."
+  printf '%s' "$installation_data" |
+    python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read(), validate=True))' > "$installation_stage" 2>/dev/null ||
+    fail "Decode failed; correct Secret base64 data."
+  mapping "$installation_stage" || fail "Installation YAML: require one mapping."
+
+  ln -- "$values_stage" "$VALUES" || fail "Values publication failed."
+  ln -- "$installation_stage" "$INSTALLATION" ||
+    { rm -f -- "$VALUES"; fail "Installation publication failed."; }
+)
 ```
 
-Record the Installation ID, Agent inventory, PVC UIDs and bound volume names:
+Record the Installation ID, Agents, PVC UIDs and bound volumes:
 
 ```bash
 kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" get --raw=/readyz
@@ -110,8 +148,8 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
 ```
 
 The first command returns `ok`, Helm reports the release, and OCC authenticates.
-For a runtime upgrade, also save `occ --output json installation deployment-inventory`
-before and after the change; that operation requires the runtime upgrade permissions.
+For every upgrade, save `occ --output json installation deployment-inventory`
+before and after the change using the [required inventory permissions](production-upgrade.md#prepare-the-release).
 Keep inventories private. Check data and backups with the database and storage
 owners; object names alone do not prove retention.
 
@@ -121,9 +159,10 @@ This procedure keeps the existing Installation and refuses every Installation
 change except the Plugin Driver selection. A release that changes launcher or
 profile Installation values, such as the Gateway and Harness memory sizes, does
 not change an existing installation. Diff `internal/occdev/kubernetes.go`,
-`scripts/render-installation-profile.mjs` and
+`scripts/render-installation-profile.ts` and
 `deploy/examples/production/installation.yaml` between the deployed and candidate
-source. Apply the changes you adopt before or after the upgrade as in
+source (pre-migration releases: deployed `.mjs` implementation versus candidate
+`.ts`). Apply adopted changes as in
 [apply other Installation changes](production-upgrade.md#apply-other-installation-changes),
 with this page's `INSTALLATION`, `VALUES`, kubeconfig, context, release and
 namespace, including for an installation created by `dev-up`. Do not apply with
@@ -132,18 +171,17 @@ installation: it still names the bring-up images and lacks the upgraded values,
 such as the selected images and checksum, so Helm would roll the controller back. Gateway and Harness resources apply when
 an Agent is next deployed.
 
-It also never adds fields that `scripts/dev-up` writes only at bring-up. An installation created by `dev-up`
-before `network.pluginStatusProxySourceCidrs` existed still lacks it after an
-upgrade: plugin status and diagnostics stay unavailable, and each dedicated Codex
-first deploy starts its Gateway twice. Check the live Installation:
+Image upgrades preserve proxy settings. If runtime preflight reports no
+proxy sources, the controller may lack private status access and the dedicated
+Codex Gateway may start twice on first deploy. Check the saved Installation.
 
 ```bash
-yq -er '.drivers.compute.configuration.network.pluginStatusProxySourceCidrs' "$INSTALLATION"
+yq -er '.drivers.compute.configuration.network.pluginStatusProxySourceCidrs // []' "$INSTALLATION"
 ```
 
-If it is missing, find the address the API server proxies from: the k3d server
-node's `cni0` bridge. Use the node's Pod CIDR plus 2 (`10.42.0.2` for
-`10.42.0.0/24`), and `podman exec` for a Podman-backed cluster:
+For an empty list, find the API server’s source address on `cni0`. Query a Pod
+address (node Pod CIDR plus 2, e.g. `10.42.0.2` for `10.42.0.0/24`). For
+Podman, substitute `podman exec`.
 
 ```bash
 export K3D_SERVER='<existing-k3d-server-0-container>'
@@ -155,15 +193,14 @@ docker exec "$K3D_SERVER" ip route get 10.42.0.2
 The route must name `dev cni0`; another device means no Pod runs on the node
 yet. Add its `src` address as a single `/32` entry, for example `10.42.0.1/32`,
 under `drivers.compute.configuration.network.pluginStatusProxySourceCidrs` in
-`INSTALLATION` and apply it as above. That leaves `INSTALLATION` and `VALUES`
-equal to the live state, so the script accepts them. Agents deployed afterward
-get the API-proxy rule. Recreating with `occ dev down` and `scripts/dev-up` also adds the
+`INSTALLATION` and apply it as above. Keep `INSTALLATION` and `VALUES` consistent
+with the live release. Subsequent deployments get the API-proxy rule. Recreating with `occ dev down` and `scripts/dev-up` also adds the
 field, but discards the database, Agents, and volumes.
 
 ## Select and make the published images available
 
-In GitHub Actions, inspect **Enterprise Containers** runs on `main` in newest
-first order. Select the newest successful run that actually published both
+In GitHub Actions, check **Publish OCE images** and **Enterprise Containers**
+runs on `main`, newest first. Select the newest successful run that actually published both
 images (`publish: true`), not a no-push preparation or a partially failed run.
 Download its `container-publication-<run-id>-<attempt>` receipt and compare
 both entries' `sourceSha`, `destination`, and `digest` with the run input,
@@ -192,7 +229,7 @@ if [ "$REPOSITORY_ENABLED" = true ]; then
 fi
 ```
 
-The Enterprise Containers receipt covers the controller and runtime images. A
+The publication receipt covers both images. A
 repository-enabled release also needs separate provenance and review evidence for
 `BROKER_IMAGE`; do not infer it from the runtime digest. The runtime-only command
 uses the live controller digest because restarting the worker also restarts its
@@ -241,45 +278,69 @@ registry index digests can differ.
 
 ## Run the upgrade
 
-Use a separate clean checkout at `RELEASE_SOURCE_SHA`, with its chart and upgrade
-script, and a compatible installed `occ` CLI. From that checkout confirm
-`git rev-parse HEAD` equals `RELEASE_SOURCE_SHA`. If that source does not
-contain the upgrade script, stop; this procedure cannot be run from it. Do not
-overwrite a working checkout. Install `helm`, `kubectl`, `jq`, `yq` v4, and
-Python 3. Use a fresh
-`UPGRADE_EVIDENCE` directory for each new release; retain it when resuming an
-interrupted release. The script changes the protected
-input files as well as the cluster; it saves their previous contents in that
-private evidence directory before cluster mutation.
+Use a separate clean checkout at `RELEASE_SOURCE_SHA`, with its chart, upgrade
+script, and a compatible installed `occ` CLI. Confirm
+`git rev-parse HEAD` equals `RELEASE_SOURCE_SHA`. Stop if the upgrade script is missing. Do not
+overwrite a working checkout. Install Node.js, `helm`, `kubectl`, `jq`, `yq` v4,
+and Python 3. Follow `engines.node` in this checkout's `package.json` even without
+repository credentials. Keep a fresh private `UPGRADE_EVIDENCE` directory per
+release through resume. The helper backs up protected inputs there before
+updating them or the cluster.
 
-Choose exactly one invocation below. Both options together perform a combined
-release; omitting one leaves that image selection unchanged.
+Legacy `dev-up` copies omit only `agentNativeAdmin.sharedCookieDomain`.
+Record any `$candidate` path. Keep that private file unchanged. On `--resume`,
+skip this block even if `VALUES` changed. Reuse the exact `--candidate-values` path
+only if originally supplied.
 
 ```bash
-# Controller only: no Agent revisions are requested.
+CANDIDATE_ARGS=()
+candidate_failed() { echo "$1 failed. Check readability of $VALUES and yq v4." >&2; exit 1; }
+cookie=$(yq '.agentNativeAdmin | has("sharedCookieDomain")' "$VALUES" 2>/dev/null) || candidate_failed Detection
+case "$cookie" in
+  true)
+    candidate=$(umask 077; mktemp "${VALUES}.candidate.XXXXXX") || candidate_failed mktemp
+    yq -e 'del(.agentNativeAdmin.sharedCookieDomain)' "$VALUES" > "$candidate" 2>/dev/null || candidate_failed Conversion
+    CANDIDATE_ARGS=(--candidate-values "$candidate")
+    ;;
+  false) ;;
+  *) candidate_failed Validation ;;
+esac
+```
+
+Choose exactly one. Omitted images remain unchanged.
+
+**Controller only (does not create Agent revisions).**
+
+```bash
 scripts/upgrade-production-images \
   --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
   --namespace "$NAMESPACE" --release "$RELEASE" \
   --values "$VALUES" --installation "$INSTALLATION" \
   --source-revision "$RELEASE_SOURCE_SHA" --evidence-dir "$UPGRADE_EVIDENCE" \
-  --controller-image "$CONTROLLER_IMAGE" "${BROKER_ARGS[@]}"
+  --controller-image "$CONTROLLER_IMAGE" "${BROKER_ARGS[@]}" "${CANDIDATE_ARGS[@]}"
+```
 
-# Runtime only: use a fresh UPGRADE_EVIDENCE for a new release.
+**Runtime only.**
+
+```bash
 scripts/upgrade-production-images \
   --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
   --namespace "$NAMESPACE" --release "$RELEASE" \
   --values "$VALUES" --installation "$INSTALLATION" \
   --source-revision "$RELEASE_SOURCE_SHA" --evidence-dir "$UPGRADE_EVIDENCE" \
-  --runtime-image "$RUNTIME_IMAGE" "${RUNTIME_REPOSITORY_ARGS[@]}"
+  --runtime-image "$RUNTIME_IMAGE" "${RUNTIME_REPOSITORY_ARGS[@]}" "${CANDIDATE_ARGS[@]}"
+```
 
-# Combined: use a fresh UPGRADE_EVIDENCE for a new release.
+**Combined.**
+
+```bash
 scripts/upgrade-production-images \
   --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
   --namespace "$NAMESPACE" --release "$RELEASE" \
   --values "$VALUES" --installation "$INSTALLATION" \
   --source-revision "$RELEASE_SOURCE_SHA" --evidence-dir "$UPGRADE_EVIDENCE" \
   --controller-image "$CONTROLLER_IMAGE" --runtime-image "$RUNTIME_IMAGE" \
-  "${BROKER_ARGS[@]}"
+  "${BROKER_ARGS[@]}" "${CANDIDATE_ARGS[@]}"
 ```
 
 The helper stops the API and worker and waits for their Pods to terminate. Helm
@@ -332,10 +393,12 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
 
 Helm must be deployed, initialization successful, both rollouts complete, and
 both displayed images equal the selected controller image (or the previous one
-for runtime-only). To inspect the live runtime selection after a runtime change,
-recover the Installation Secret with the commands above into a separate private
-file and check `drivers.compute.configuration.images.gateway` and `.agent` with
-`yq`; both must equal `RUNTIME_IMAGE`. Compare the before and after Installation ID, Namespace and
+for runtime-only). For runtime changes, set `VALUES` and `INSTALLATION` to
+distinct unused private paths inside the retrieval subshell. After recovery
+succeeds, confirm there with `yq` that the new Installation's
+`.drivers.compute.configuration.images.gateway` and
+`.drivers.compute.configuration.images.agent` equal `RUNTIME_IMAGE`.
+Compare the before and after Installation ID, Namespace and
 Agent inventory, and each PVC's UID and bound volume name. A different UID for
 the same namespace and claim name identifies a replacement claim. Verify
 representative PostgreSQL records, Secrets, workspace and gateway data, and a
@@ -353,7 +416,7 @@ deployment status, and version before retrying; an uncertain request may have
 already created a version. Check compatibility before selecting an older image
 or restoring state, and follow [partial-failure recovery](production-upgrade-recovery.md).
 Do not delete the cluster, database volume, Namespaces, Agents, versions,
-Secrets, bootstrap volume, or Agent PVCs to force an upgrade or recovery.
+Secrets, bootstrap credentials, or Agent PVCs to force an upgrade or recovery.
 
 ## Rehearse a compatible controller return
 

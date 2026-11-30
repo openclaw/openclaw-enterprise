@@ -140,7 +140,7 @@ variables. After **Use Preset**, choose an existing service account Secret or
 List the shipped container file as above; `includeDefaults` alone does not add it.
 
 In the Console, choose **SWE Agent**, fill its variables, then use **Edit Slack**
-to configure channels, allowed senders, and Slack app/bot Secrets. No channels or
+to configure channels, allowed senders, and Slack app/bot Credential Sources. No channels or
 credentials are stored in the preset.
 
 The preset includes the supplied instructions in
@@ -153,9 +153,8 @@ preserves already-installed same-name copies.
 
 ## Contents
 
-A Preset has `id`, `namespaceId`, a Namespace-unique `name`, `template`, and
-`createdAt`. OCC assigns the ID, Namespace, and creation time. An empty template
-is valid. Its optional fields are:
+OCC assigns `id`, `namespaceId`, and `createdAt`. Each Preset has a
+Namespace-unique `name` and a `template`, which may be empty.
 
 | Field                          | Purpose                                                                           |
 | ------------------------------ | --------------------------------------------------------------------------------- |
@@ -170,17 +169,45 @@ is valid. Its optional fields are:
 | `configuration.values`         | Native Configuration JSON for models, Harness, channels, and sandbox settings.    |
 | `configuration.secretBindings` | Namespace Secret bindings.                                                        |
 
-These use the existing [Agent](agents.md) and [Configuration](configuration.md)
-contracts. Installation-owned Driver selection, generated identities, runtime
-state, and Agent revision IDs are not template settings. A supplied
-`configuration.values` replaces the console's starter JSON; it does not merge
-with it. Omitted settings use the form's normal defaults.
+Templates follow [Agent](agents.md) and [Configuration](configuration.md)
+contracts. Installation Driver selection, generated identities, runtime state,
+and revision IDs belong outside templates. `configuration.values` replaces
+starter JSON. Omitted settings use form defaults.
 
-`agent.pluginApprovers` uses the Agent default plugin approver semantics from
-[Agent Plugins](agent-plugins.md#slack-approver-users). Omit it to inherit
-the form default; `[]` selects no Slack approvers. Variable tokens
-can appear inside those identity strings; the completed Agent request still
-validates the rendered approvers with the selected Plugin Driver.
+[Plugin approver identities](agent-plugins.md#slack-approver-users) support
+variables. Omit `agent.pluginApprovers` to inherit the form default. Use `[]`
+for no Slack approvers. Agent creation validates rendered approvers with the
+selected Plugin Driver.
+
+### TypeScript consumers
+
+`validatePresetTemplate` checks syntax and returns `PresetDraftTemplate`.
+Draft bindings and approvers are `unknown`. Normalize binding templates for the
+Namespace, then render variables before checking approvers.
+
+```ts
+import {
+  normalizePresetTemplate,
+  renderPresetTemplate,
+  validPluginApprovers,
+} from "@openclaw-enterprise/contracts";
+
+export function readPreset(
+  input: unknown,
+  namespaceId: string,
+  inputs: Parameters<typeof renderPresetTemplate>[1],
+) {
+  const preset = normalizePresetTemplate(input, namespaceId);
+  const approvers = renderPresetTemplate(preset, inputs).agent?.pluginApprovers;
+  if (!validPluginApprovers(approvers)) {
+    throw new TypeError("Invalid Preset plugin approvers");
+  }
+  return { bindingTemplates: preset.configuration?.secretBindings, approvers };
+}
+```
+
+Binding templates may contain placeholders. `PresetValidationError`
+takes a string message.
 
 ## Workspace files
 
@@ -303,17 +330,17 @@ and response envelopes.
 | `PATCH` exact Preset with `name` and/or `template` | `200`, updated Preset            | `preset:update` on that Preset.                                 |
 | `DELETE` exact Preset                              | `204`                            | `preset:delete` on that Preset.                                 |
 
-An included `template` replaces the whole template, including variable
-definitions; omitted fields stay unchanged. Writes check the template structure,
-variable syntax and default types, credential-binding structure, known
-cross-Namespace credential references, and credential literals at their native
-use sites. A literal `agent.name`, `executionMode`, `backendId` or
-`pluginApprovers` that Agent create refuses is refused; plugin selections and
-tokens wait. The console checks values needed
-to populate its form; the existing creation APIs validate completed settings.
-The selected
-[Configuration Driver](drivers/configuration.md#optional-validation) must support
-value validation when a template contains `configuration.values`.
+An included `template` replaces it entirely, including variable definitions;
+omitted fields stay unchanged. Writes validate structure, variable syntax and
+default types, credential bindings, known cross-Namespace references, and native
+credential literals. Literal `agent.name`, `executionMode`, `backendId`, and
+`pluginApprovers` follow Agent-create rules. Declared, unescaped variable tokens,
+including those with defaults, and plugin selections wait for launch; unrelated
+braces and escaped tokens stay literal. `configuration.values.gateway.auth.password`
+may use a whole-string `string` variable, but supplied values and defaults must be
+credential references. Templates with `configuration.values` require a selected
+[Configuration Driver](drivers/configuration.md#optional-validation) that supports
+value validation.
 
 Fresh native-IAM bootstrap includes Preset CRUD permissions. On existing
 Installations, the upgrade adds those four permissions only to the unchanged
@@ -332,26 +359,26 @@ credential rules, and authorization before saving. Deployment rechecks admission
 Console checks do not replace server validation. Audit records omit templates and
 variable values.
 
-Invalid inputs return `400`; denied access returns `403`; a missing exact target
-returns `404`; duplicate names or lifecycle conflicts return `409`; unavailable
-IAM, persistence, or required Driver capability returns `503`. Delete Presets
-before deleting their Namespace. Deleting one removes its resource-scoped IAM
-bindings, but keeps copied Agents, Configurations, and credential sources.
+DELETE removes the Preset and its exact AccessBindings. Agents, Configurations
+and credential sources remain intact. With Native IAM on PostgreSQL, if
+removing a binding withdraws `preset:delete` first, DELETE returns `403`
+and preserves the Preset and remaining bindings. A session-authenticated DELETE
+holds the admitted session until the transaction ends. This ordering does not
+cover every session invalidation path, API-key revocation, grant expiry, or
+external IAM changes.
+
+Invalid inputs return `400`, denied access `403`, missing targets `404`, and
+duplicate names or lifecycle conflicts `409`. Unavailable IAM, persistence,
+or required Driver capabilities return `503`.
 
 ## Limits and recovery
 
-Create and update Presets through the HTTP API; `occ preset list`, `get`, and
-`delete` cover the rest ([CLI reference](cli.md#resource-commands)). The console
-only selects and applies them. There is no inheritance, version history, or Agent
-metadata recording which Preset was used. Creation still saves a Configuration
-and an Agent separately. Follow [partial-save recovery](console/create-and-deploy.md#create-an-agent)
-if the second save fails or a response is lost.
+Create and update Presets via HTTP; list, read and delete them with the
+[CLI](cli.md#resource-commands). The Console selects and applies them. Presets
+lack inheritance, version history and Agent attribution. Configuration and Agent
+saves are separate; follow [partial-save recovery](console/create-and-deploy.md#create-an-agent)
+after a failure or lost response.
 
-A Preset is read once when selected. **Use Preset** renders its variables and
-opens an ordinary editable Agent form; changing the draft does not update or
-reread the Preset. **Start over** discards the unsaved draft
-and returns to the chooser, but is disabled once a Configuration has saved or a
-save outcome is uncertain.
-
-A valid Preset is not necessarily a valid Agent configuration. Later deployments
-read the Agent's own draft.
+The Console reads each Preset once; **Use Preset** creates an independent draft
+requiring Agent validation. **Start over** discards it and reopens the chooser
+unless a Configuration was saved or a save is uncertain.

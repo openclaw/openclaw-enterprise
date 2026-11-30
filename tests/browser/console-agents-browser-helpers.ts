@@ -5,11 +5,17 @@ import {
   JsonValue,
 } from "../../packages/contracts/src/api/common.ts";
 import { validatePresetTemplate } from "../../packages/contracts/src/index.ts";
-import { AgentDeploymentStatusSchema } from "../../packages/contracts/src/api/resources.ts";
+import {
+  AgentDeploymentStatusSchema,
+  CredentialSourceSchema,
+  type CredentialSourceWire,
+} from "../../packages/contracts/src/api/resources.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
 import {
   deploymentErrorForWork,
   deploymentProgressForWork,
-} from "../../packages/occ/src/state/controller-work.ts";
+} from "../../packages/occ/src/deployment-work-status.ts";
 
 import type {
   AgentRevisionWire,
@@ -39,9 +45,11 @@ import type {
 import type { createConsoleAppFixture } from "../helpers/console-app.mjs";
 
 type Fixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
-type PageFixture =
-  | (Pick<Fixture, "registerCleanupBeforeAppClose"> & { sharedByFile?: false })
-  | { sharedByFile: true };
+type PageFixture = Pick<Fixture, "browserArgs"> &
+  (
+    | (Pick<Fixture, "registerCleanupBeforeAppClose"> & { sharedByFile?: false })
+    | { sharedByFile: true }
+  );
 type LoginFixture = Pick<Fixture, "origin" | "credentials"> & { sharedByFile?: boolean };
 type Credentials = Pick<LoginFixture["credentials"], "email" | "password">;
 type Grant = readonly [Permission["action"], Permission["resourceKind"]];
@@ -69,6 +77,7 @@ declare global {
 }
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,15 +91,62 @@ import { waitForIdleFetches } from "./console-fetch-accounting.ts";
 import { fulfillPatchedJson } from "./console-patched-response.ts";
 
 import { watchBrowserContext } from "../helpers/browser-failure-diagnostics.ts";
-import { keepRequestInterceptionEnabled } from "../helpers/browser-request-interception.mjs";
+import { keepRequestInterceptionEnabled } from "../helpers/browser-request-interception.ts";
 import { memberRole } from "../helpers/console-app.mjs";
+import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
+import { installDeviceTokenService } from "../helpers/device-token-service.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { restrict } from "../helpers/iam-grants.mjs";
+import { restrict } from "../helpers/iam-grants.ts";
 import { SECRET_OPERATE_DENIED } from "../helpers/refusal-text.mjs";
-import { waitUntil } from "../helpers/wait-for.mjs";
+import { waitUntil } from "../helpers/wait-for.ts";
 
 // Shared with the API tests, which drive the same fixture without a browser.
 export { authorizationDenials, grantMember } from "../helpers/console-app.mjs";
+
+/**
+ * Real Console/Fastify/IAM/TokenService Source enrollment for browser tests. The selected
+ * Compute and its qualification callback are fixtures: this proves UI and admission interactions,
+ * not Worker export, Kubernetes delivery, or Gateway execution.
+ */
+export async function createSlackSourceConsoleFixture(
+  t: TestContext,
+  name: string,
+  options: {
+    defaultPresets?: unknown[];
+    filesystemConfiguration?: boolean;
+    computeImplementation?: string;
+  } = {},
+) {
+  const secretDriver = createTestSecretDriver({ id: `source-${randomUUID()}` });
+  let state: PlatformStateStore | undefined;
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, name, {
+    channelRuntime: true,
+    filesystemConfiguration: true,
+    ...options,
+    secretDriver,
+    gatewayStartupSourceDelivery: (compute: { id: string }, owner: unknown) =>
+      compute.id === "console-compute" && owner instanceof OCCTokenServiceDriver,
+    wrapState(current: PlatformStateStore) {
+      state = current;
+      return current;
+    },
+  });
+  assert.ok(state);
+  await installDeviceTokenService(fixture.controller, state, secretDriver);
+  async function enroll(sourceName: string, prefix = "xoxb") {
+    const secret = `${prefix}-${randomUUID()}`;
+    const response = await fixture.request(
+      "POST",
+      `/namespaces/${namespace.id}/credential-sources`,
+      { body: { name: sourceName, type: "static", secret } },
+    );
+    assert.equal(response.status, 201);
+    assert.ok(Check(CredentialSourceSchema, response.data), "Credential Source response");
+    return { source: response.data as CredentialSourceWire, secret };
+  }
+  return { fixture, namespace, enroll };
+}
 
 // What a member who writes Agents holds in one Namespace (the ux-audit-1018 member-write
 // persona), for fixture.createNamespaceMember. It has no Installation access, so it cannot read
@@ -137,7 +193,7 @@ export const AGENT_READ: typeof MEMBER_WRITE = [
 
 // The Credentials tab's Channel Secrets save outcome (agents/credentials.mts saveOutcomeText). It
 // points to Deploy only once no grant read is still to come and every bound Secret is granted.
-export const CHANNEL_SECRETS_SAVED = "Channel Secret bindings saved.";
+export const CHANNEL_SECRETS_SAVED = "Channel credential bindings saved.";
 export const CHANNEL_SECRETS_SAVED_DEPLOY = `${CHANNEL_SECRETS_SAVED} Deploy the new version to deliver them.`;
 
 /**
@@ -296,61 +352,63 @@ async function artifactDirectory(t: TestContext) {
 }
 
 async function launchBrowser(options: { args?: string[] } = {}) {
-  const browserExecutable =
-    process.env.OCC_TEST_BROWSER_EXECUTABLE === undefined ||
-    process.env.OCC_TEST_BROWSER_EXECUTABLE.length === 0
-      ? undefined
-      : process.env.OCC_TEST_BROWSER_EXECUTABLE;
-  const browser = await chromium.launch({
-    ...(browserExecutable === undefined ? {} : { executablePath: browserExecutable }),
+  const executablePath = process.env.OCC_TEST_BROWSER_EXECUTABLE;
+  return chromium.launch({
+    ...(executablePath ? { executablePath, chromiumSandbox: true } : {}),
     headless: true,
     ...(options.args === undefined ? {} : { args: options.args }),
   });
-  return browser;
 }
 
 // One Chromium for every test in a file (CI runs each file in its own process), launched on
 // first use and closed after the file's last test: `after` here runs when the module loads, so it
 // attaches to the root test. newPage uses it unless a test passes launch arguments, which need a
-// browser of their own. Each test still gets its own context (cookies, storage, viewport,
+// browser of their own. Shared browsers are keyed by fixture certificate arguments so one
+// fixture cannot widen another fixture's trust. Each test still gets its own context (cookies, storage, viewport,
 // routes); this only saves the launch and close, about 0.2 CPU-s a test. A failed launch, or a
 // browser that has crashed or disconnected, is launched again for the next caller.
-let sharedLaunch: Promise<Browser> | undefined;
+const sharedLaunches = new Map<string, Promise<Browser>>();
 after(async () => {
-  await (await sharedLaunch?.catch(() => null))?.close();
+  await Promise.all(
+    [...sharedLaunches.values()].map(async (pending) => {
+      await (await pending.catch(() => null))?.close();
+    }),
+  );
 });
 
-async function sharedBrowser() {
-  const pending = sharedLaunch;
+async function sharedBrowser(args: string[] = []) {
+  const key = JSON.stringify(args);
+  const pending = sharedLaunches.get(key);
   if (pending !== undefined) {
     const browser = await pending.catch(() => null);
     if (browser?.isConnected()) {
       return browser;
     }
-    if (sharedLaunch === pending) {
-      sharedLaunch = undefined;
+    if (sharedLaunches.get(key) === pending) {
+      sharedLaunches.delete(key);
     }
   }
-  if (sharedLaunch === undefined) {
-    const launching = launchBrowser().then(
+  let launching = sharedLaunches.get(key);
+  if (launching === undefined) {
+    launching = launchBrowser({ args }).then(
       (browser) => {
         browser.on("disconnected", () => {
-          if (sharedLaunch === launching) {
-            sharedLaunch = undefined;
+          if (sharedLaunches.get(key) === launching) {
+            sharedLaunches.delete(key);
           }
         });
         return browser;
       },
       (error) => {
-        if (sharedLaunch === launching) {
-          sharedLaunch = undefined;
+        if (sharedLaunches.get(key) === launching) {
+          sharedLaunches.delete(key);
         }
         throw error;
       },
     );
-    sharedLaunch = launching;
+    sharedLaunches.set(key, launching);
   }
-  return sharedLaunch;
+  return launching;
 }
 
 // The file's shared browser, for callers that pass it as newPage's `browser` option. newPage
@@ -364,19 +422,21 @@ export async function newPage(
   fixture: PageFixture,
   options: {
     args?: string[];
-    browser?: () => Promise<Browser>;
+    launch?: () => Promise<Browser>;
+    browser?: (args?: string[]) => Promise<Browser>;
     context?: Parameters<Browser["newContext"]>[0];
   } = {},
 ) {
   const artifacts = await artifactDirectory(t);
   assert.ok(
-    options.browser === undefined || options.args === undefined,
-    "pass a shared browser or launch arguments, not both",
+    [options.browser, options.args, options.launch].filter((option) => option !== undefined)
+      .length <= 1,
+    "pass one of a shared browser, launch arguments, or a dedicated browser factory",
   );
-  const shared = options.args === undefined;
+  const shared = options.args === undefined && options.launch === undefined;
   const browser = shared
-    ? await (options.browser ?? sharedBrowser)()
-    : await launchBrowser(options);
+    ? await (options.browser ?? sharedBrowser)(fixture.browserArgs)
+    : await (options.launch?.() ?? launchBrowser(options));
   const resources: {
     context?: BrowserContext;
     diagnostics?: Awaited<ReturnType<typeof watchBrowserContext>>;
@@ -414,7 +474,7 @@ export async function newPage(
   return { page, artifacts };
 }
 
-const signedInPath = /\/console\/(agents|backends|namespaces|settings|secrets)/;
+const signedInPath = /\/console\/(agents|backends|credentials|namespaces|settings|secrets)/;
 
 function assertCredentials(credentials: unknown): asserts credentials is Credentials {
   assert.ok(
@@ -434,9 +494,9 @@ function assertCredentials(credentials: unknown): asserts credentials is Credent
 // a file app (fileConsoleApp) signed in as its administrator loads the file's session cookies
 // instead, so the file makes one password sign-in rather than one a test. A tab that has
 // already loaded a page signs in through the form, so a test that signs in again on the same tab
-// keeps that tab's session storage and history across the sign-in. So does a fixture served
-// over TLS or under another host name, whose cookies are what such a test checks. Tests about
-// the sign-in page itself use the form directly or loginThroughForm.
+// keeps that tab's session storage and history across the sign-in. A fixture under a custom
+// host also uses the form, for tests of its cookie boundary. Tests about the sign-in page
+// itself use the form directly or loginThroughForm.
 
 export async function login(
   page: Page,
@@ -448,8 +508,8 @@ export async function login(
   const origin = new URL(fixture.origin);
   if (
     page.url() !== "about:blank" ||
-    origin.protocol !== "http:" ||
-    origin.hostname !== "127.0.0.1"
+    origin.protocol !== "https:" ||
+    origin.hostname !== "console.oce.localhost"
   ) {
     await loginForm(page, fixture, path, credentials);
     return;
@@ -470,7 +530,9 @@ export async function login(
   } else {
     const response = await page.request.post(new URL("/api/auth/sign-in/email", origin).href, {
       data: { email: credentials.email, password: credentials.password },
-      headers: { origin: origin.origin },
+      // A later route.fetch() shares this request context. Retire the sign-in
+      // socket before an intercepted write can race the ingress idle timeout.
+      headers: { origin: origin.origin, connection: "close" },
     });
     assert.equal(response.status(), 200, `password sign-in failed: ${await response.text()}`);
   }
@@ -718,11 +780,24 @@ export async function waitForShownInputValue(
 export async function waitForEnabled(locator: Locator, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs;
   await locator.waitFor({ state: "attached", timeout: timeoutMs });
-  await waitForCondition(
-    () => locator.isEnabled(),
-    `${locator} stayed disabled for ${timeoutMs} ms`,
-    Math.max(1, deadline - Date.now()),
-  );
+  try {
+    await waitForCondition(
+      () => locator.isEnabled(),
+      `${locator} stayed disabled for ${timeoutMs} ms`,
+      Math.max(1, deadline - Date.now()),
+    );
+  } catch (error) {
+    const reason = await locator.evaluate((element) =>
+      (element.getAttribute("aria-describedby") ?? "")
+        .split(/\s+/)
+        .map((id) => document.getElementById(id)?.textContent ?? "")
+        .join(" "),
+    );
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}; UI reason: ${reason}`,
+      { cause: error },
+    );
+  }
 }
 
 // Ordering sentinel for "this action sends no request" checks. After one macrotask turn, the
@@ -1614,7 +1689,8 @@ export async function expectNoHorizontalScroll(page: Page) {
 
 // The in-memory fixture has no worker records. A test that supplies a failed deployment
 // record builds its error with the API's own code, so the console shows the exact code,
-// message and data that the API and occ return for that failure.
+// message and data that the API and occ return for that failure. The Agent ID has a real
+// ID's length, so the message length checks see what the API returns.
 export function persistedDeploymentError(
   code: NonNullable<Parameters<typeof deploymentErrorForWork>[0]["reasonCode"]>,
   data?: Parameters<typeof deploymentErrorForWork>[0]["resultData"],
@@ -1622,6 +1698,7 @@ export function persistedDeploymentError(
   const error = deploymentErrorForWork({
     state: "failed_permanent",
     reasonCode: code,
+    agentId: "agt_00000000-0000-4000-8000-000000000000",
     ...(data === undefined ? {} : { resultData: data }),
   });
   assert.ok(error);
