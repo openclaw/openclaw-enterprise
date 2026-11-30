@@ -5477,7 +5477,7 @@ function holdUnverifiableStateLock(check) {
     console.error(${JSON.stringify(unverifiableStateLockLine("Harness"))} + holders.join(" "));
     check = "gateway-state-lock";
   }
-  holdStartupFailure(check, "UNAVAILABLE");
+  ${role === "file-node" ? "publishWorkspaceOutcome(check);\n  " : ""}holdStartupFailure(check, "UNAVAILABLE");
 }
 // The node state on the Agent's workspace claim outlives runtime image upgrades.
 // Native setup and both children open it, so Doctor migrates it first, with the
@@ -5486,7 +5486,7 @@ function holdUnverifiableStateLock(check) {
 (async () => {
 const outdatedDatabases = outdatedOpenClawDatabases(state);
 if ((outdatedDatabases.length > 0 || openClawMaintenancePending(state)) && !(await migrateOpenClawState(state, outdatedDatabases, nodeEnv))) {
-  ${role === "file-node" ? 'publishWorkspaceOutcome("state-migration");\n  ' : ""}holdUnverifiableStateLock("state-migration");
+  holdUnverifiableStateLock("state-migration");
   return;
 }
 // The workspace belongs to the Harness. Native setup creates missing defaults
@@ -5537,7 +5537,7 @@ if (baseline.error || baseline.status !== 0) {
       ") " + workspaceBaselineReport(baselineResultPath) +
       " Codex was not started. Fix the cause, then deploy the Agent again.",
   );
-  ${role === "file-node" ? 'publishWorkspaceOutcome("workspace-baseline");\n  ' : ""}holdUnverifiableStateLock("workspace-baseline");
+  holdUnverifiableStateLock("workspace-baseline");
   return;
 }
 logStartupPhase("workspace-baseline", baselineStartedAt);
