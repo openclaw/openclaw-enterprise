@@ -94,6 +94,7 @@
     "tests/conformance/openshell-codex-device.test.mjs",
     "tests/conformance/token-service-codex-device.test.mjs",
     "tests/conformance/openshell-harness-status.test.mjs",
+    "tests/conformance/strands-box-adoption.test.ts",
     "tests/conformance/strands-box-status.test.ts",
     "tests/conformance/strands-box-stock.test.ts",
     "tests/integration/secret-driver-startup.test.ts",
@@ -399,6 +400,9 @@
     },
     {
       "path": "tests/conformance/openshell-harness-status.test.mjs"
+    },
+    {
+      "path": "tests/conformance/strands-box-adoption.test.ts"
     },
     {
       "path": "tests/conformance/strands-box-status.test.ts"
