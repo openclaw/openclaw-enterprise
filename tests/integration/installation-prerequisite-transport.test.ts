@@ -786,6 +786,24 @@ fi
         },
       );
     }
+    await t.test(
+      "human output names the policy and redirected JSON stays quiet",
+      policyClient,
+      async () => {
+        await writeFile(policyFile, denyAll);
+        await writeFile(path, config("bearer", { ...execUser, token: replacementToken }), {
+          mode: 0o600,
+        });
+        const env = { KUBERC: policyFile };
+        const text = await collect(env, true, ["--config", plan]).result;
+        assert.equal(text.code, 1);
+        assert.equal(text.stderr, "Using the DenyAll credential plugin policy from KUBERC.\n");
+        const json = await collect(env).result;
+        assert.equal(json.code, 1);
+        assert.equal(json.stderr, "");
+        assert.ok(Array.isArray(JSON.parse(json.stdout).checks));
+      },
+    );
     for (const [name, user, code, status] of [
       ["DenyAll", execUser, 2, "unknown"],
       ["a static token alongside exec", { ...execUser, token: replacementToken }, 1, "failed"],
@@ -811,7 +829,7 @@ fi
           [undefined, [], /requires an absolute KUBERC path/u],
           [denyAll.replace("DenyAll", "Unknown"), [], /policy-only/u],
           [denyAll.replace("DenyAll", "Deny\\u0041ll"), [], /policy-only/u],
-          [denyAll, ["--context", "selected"], /Usage:/u],
+          [denyAll, ["--context", "selected"], /Choose either/u],
         ] as const) {
           if (policy !== undefined) {
             await writeFile(policyFile, policy);

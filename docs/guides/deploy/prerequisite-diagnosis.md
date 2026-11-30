@@ -9,12 +9,24 @@ context, or run commands inside Pods.
 
 ## Keep the credential plugin policy in force
 
+Run `node scripts/diagnose-kubernetes-prerequisites.ts --help` to see both commands.
+A read-only cluster check can still run a login program on your machine. For
+example, your kubeconfig may ask kubectl to run `aws` to get an EKS token.
+
+`KUBERC` selects the policy. `--require-kuberc` makes the command stop if it
+cannot use that policy. Use the flag in automation. The command reports the
+selected mode on stderr for human-readable output and when stderr is a terminal.
+Redirected JSON commands stay quiet unless they report an error.
+
+| Environment                               | Diagnosis                                                    | EKS address inventory             |
+| ----------------------------------------- | ------------------------------------------------------------ | --------------------------------- |
+| `KUBERC` names an approved policy         | Honors the policy, including when inherited                  | Same                              |
+| Both variables and the flag unset         | Accepts a token or client certificate. Refuses exec plugins. | Stops before collecting addresses |
+| Policy is required but missing or invalid | Stops before authentication                                  | Same                              |
+
 Set `KUBERC` to the absolute path of the policy-only JSON file approved by
-the credential owner. Both commands honor an inherited path and can run an
-allowed plugin under your account. Leave `KUBECTL_KUBERC` unset or set it to
-`true`, which requires a policy path. An empty path or conflicting opt-out
-stops the run. Use `--require-kuberc` in automation so a missing path stops
-even a token-only run.
+the credential owner. Leave `KUBECTL_KUBERC` unset or set it to `true`.
+An empty path or conflicting opt-out stops the run.
 
 ```bash
 KUBERC=/secure/occ/operator-policy.json TMPDIR="$RUN_DIR" \
