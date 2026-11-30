@@ -390,6 +390,7 @@ export function pluginApproverScenarios(draft: string) {
         "Reset story or reload the standalone preview. Select Calendar and press and hold the same tool ID again. When the names appear, move to the Delete event summary with the button still held, then release. Both policies should remain closed.",
         "Reset the story, click Calendar and hold the app_calendar/create_event checkbox while Loading tools… is visible. Follow that checkbox if it moves, then release on the renamed Create event checkbox. Only Create event should turn on. Close without saving.",
         "Reset the story, click Calendar and hold the same checkbox while the tool ID is visible. After the names appear, release outside both checkboxes. Neither override should change. Close without saving.",
+        "Reset the story and click Calendar. While app_calendar/create_event is shown, Tab from Filter tools to its summary and press Enter. Tab past the checkbox to Enable app_calendar/create_event. When Create event appears, the same dropdown should keep focus without a value change. Close without saving.",
       ],
     },
     pluginApproversOverrides: {

@@ -667,6 +667,7 @@ export function createPluginFields({
     options: readonly Choice<Value>[],
     onChange: (value: Value) => void,
     supported = true,
+    toolPolicy?: keyof PluginToolPolicy,
     unsupportedLabel = "Not supported",
   ) {
     const choices: readonly Choice<Value>[] =
@@ -684,6 +685,9 @@ export function createPluginFields({
     );
     if (!choices.some(([key]) => key === value)) {
       control.append(element("option", { value, disabled: true }, `${value} (unsupported)`));
+    }
+    if (toolPolicy) {
+      control.dataset.toolControl = toolPolicy;
     }
     control.dataset.policyUnsupported = String(!supported);
     control.value = value;
@@ -720,6 +724,7 @@ export function createPluginFields({
       ],
       onChange,
       modes.length > 0,
+      scope === "tools" ? "approval" : undefined,
     );
     field.querySelector("select")?.setAttribute("aria-label", `${name} require approval for`);
     return field;
@@ -777,6 +782,7 @@ export function createPluginFields({
       ],
       (value) => writePolicy("reviewer", value || undefined),
       Boolean(capabilities) && canSelectReviewer,
+      defaults ? undefined : "reviewer",
       options.reviewerDisabledLabel,
     );
     if (!canSelectReviewer && options.reviewerDisabledReason) {
@@ -811,6 +817,7 @@ export function createPluginFields({
           ],
           (value) => writePolicy("enabled", value === "" ? undefined : value === "true"),
           supported?.enabled === true,
+          defaults ? undefined : "enabled",
         ),
         approval,
         reviewer,
@@ -991,7 +998,11 @@ export function createPluginFields({
       savedPolicy === null
         ? null
         : (retained?.querySelector<HTMLInputElement>("input.plugin-tool-switch") ??
-          element("input", { type: "checkbox", className: "plugin-tool-switch" }));
+          element("input", {
+            type: "checkbox",
+            className: "plugin-tool-switch",
+            "data-tool-control": "switch",
+          }));
     patchChildren(actions, [
       element(
         "span",
@@ -1173,7 +1184,8 @@ export function createPluginFields({
     const focusedHeading = active?.matches(".plugin-detail h3");
     const focusedBack = active?.matches(".plugin-back");
     const focusedToolDisclosure = active?.matches(".plugin-tool-row > summary");
-    const focusedToolSwitch = active?.matches("input.plugin-tool-switch");
+    const focusedToolControl = active?.getAttribute("data-tool-control");
+    const focusedToolSwitch = focusedToolControl === "switch";
     const pressedSwitchTop =
       focusedToolSwitch && active?.matches(":active:hover")
         ? active.getBoundingClientRect().top
@@ -1930,17 +1942,19 @@ export function createPluginFields({
       }
     } else if ((focusedHeading || focusedBack) && focusedPlugin === tabState().activeId) {
       detail.querySelector<HTMLElement>(focusedBack ? ".plugin-back" : "h3")?.focus();
-    } else if (focused || focusedToolDisclosure) {
-      // Discovery can change a tool's name while its summary or checkbox has focus.
+    } else if (focused || focusedToolDisclosure || focusedToolControl) {
+      // Discovery can change a tool's name while one of its controls has focus.
       const selector = focusedToolDisclosure
         ? ".plugin-tool-row:not([hidden]) > summary"
-        : "[aria-label]";
+        : focusedToolControl
+          ? "input.plugin-tool-switch:enabled, .plugin-tool-row[open] select[data-tool-control]:enabled"
+          : "[aria-label]";
       const control = [...detail.querySelectorAll<HTMLElement>(selector)].find(
         (node) =>
           node.closest<HTMLElement>(".plugin-card")?.dataset.plugin === focusedPlugin &&
           node.closest<HTMLElement>("[data-tool]")?.dataset.tool === focusedTool &&
-          (focusedToolSwitch
-            ? node.matches("input.plugin-tool-switch:enabled") &&
+          (focusedToolControl
+            ? node.dataset.toolControl === focusedToolControl &&
               !node.closest("[hidden], [inert]") &&
               node.checkVisibility({ visibilityProperty: true })
             : focusedToolDisclosure || node.getAttribute("aria-label") === focused),
