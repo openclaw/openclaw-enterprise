@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: "2026-11-30"
-last_updated_session: "authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460"
+last_updated_session: "authoring-run/30406e38-223d-4c5e-8acc-2653eeb9b0fb"
 ---
 
 # Production Startup Flow
@@ -81,13 +81,14 @@ Queries reconnect.
 ### 1. Prepare native production inputs
 
 `scripts/diagnose-kubernetes-prerequisites.ts:diagnose`
-[checks prerequisites](../guides/deploy/prerequisite-diagnosis.md) before Helm.
-It pins the kubeconfig, disables kubectl preferences and rejects redirects over
-private Unix sockets. Exec plugins require opt-in. For a Service dependency, it
-reads the Service and checks the named NetworkPolicy's egress grants.
+[Pre-Helm checks](../guides/deploy/prerequisite-diagnosis.md) pin kubeconfig,
+disable kubectl preferences and refuse redirects.
+`kubernetesGet` retries only private Unix socket `connect` refusals
+(`ECONNREFUSED`) until deadline, cancellation or proxy exit. Never replay requests.
+Exec plugins require opt-in. Service dependencies require matching NetworkPolicy egress.
 [EKS inventory](../guides/deploy/prerequisite-diagnosis.md#collect-eks-addresses)
-requires opt-in for all credentials. It verifies the account, ARN, endpoint
-and CA before reading API Service and EndpointSlice addresses.
+always requires opt-in and verifies account, ARN, endpoint and CA before
+API Service/EndpointSlice discovery.
 
 `deploy/helm/openclaw-enterprise/values.yaml:1`
 
@@ -373,6 +374,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 15:07: Proxy readiness. (authoring-run/30406e38-223d-4c5e-8acc-2653eeb9b0fb - 615b777c439a1964f4e470b8f040ad7e98b893b8)
 
 - 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
 
