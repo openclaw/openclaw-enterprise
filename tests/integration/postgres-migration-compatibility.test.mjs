@@ -674,14 +674,101 @@ async function connectHistoryDatabase(fixture, name, clients) {
   return db;
 }
 
-// Each new migration needs a named history for the count before it, and every
-// hand-kept prefix table below must reach that count: a missing row means no case
-// upgrades a database at that count. From `contiguousFrom`, no count may be skipped.
+// Expected history names are test data, independent of the migration manifest.
+const earlyHistories = [
+  [32, "backendTerminology"],
+  [33, "prePluginApprovers"],
+  [34, "preBrokerReceipts"],
+  [35, "preAgentDeletion"],
+  [36, "preDeploymentProgress"],
+  [37, "preHumanAuthentication"],
+  [38, "preAgentDeletionTakeover"],
+  [39, "preNamespaceDeletionTakeover"],
+  [40, "preRepositoryAccess"],
+  [41, "preRestrictionReadLogs"],
+  [42, "preOAuth"],
+  [43, "preCredentialWithdrawals"],
+  [44, "preBrokerReceiptFence"],
+  [45, "preModelProbeFailureCause"],
+  [46, "preProvisioningConfigurationRelease"],
+  [47, "preAdministratorCredentialSourceGrants"],
+  [48, "preCodexPatSources"],
+  [49, "preAgentCredentialSources"],
+  [50, "preCredentialWithdrawalRequester"],
+  [51, "preProvisioningDeploymentOutcome"],
+  [52, "preComputePreparationFailureEvidence"],
+  [53, "preCredentialSourcePat"],
+  [54, "preComputeRevisionAdmission"],
+  [55, "preHeldAuthenticationSession"],
+  [56, "preCanonicalHarnessAuth"],
+  [57, "preSandboxPolicies"],
+  [58, "preSandboxPolicyAdministrator"],
+  [59, "preCredentialProxy"],
+  [62, "prePreparedAttemptSettlement"],
+];
+
+const middleHistories = [
+  [63, "preGatewayManagedMode"],
+  [64, "preSelectedRepositorySet"],
+  [65, "preAgentDeployIntent"],
+  [66, "preAgentCredentialSourceLimit"],
+  [67, "preAgentPluginDriver"],
+  [68, "preConnectionTemplates"],
+  [69, "preSavedConnections"],
+  [70, "preDefaultUsers"],
+  [71, "preHarnessOverrides"],
+  [72, "preAccountAdministrationPolicy"],
+  [73, "preFiniteRepositorySessionWithdrawal"],
+  [74, "preHumanAuthenticationResults"],
+];
+
+const recentHistories = [
+  [75, "preNativeBrowserAccess"],
+  [76, "preControlPlaneAudit"],
+  [77, "prePendingSandboxPolicyApplication"],
+  [78, "prePredecessorReplacement"],
+  [79, "preRevisionRuntimeInputs"],
+  [80, "preRestartContinuation"],
+  [81, "preAuthenticationStates"],
+  [82, "preNativeRestartRecovery"],
+  [83, "preRevisionEgressInstallations"],
+  [84, "preStaticTokenServiceSources"],
+  [85, "preTokenServiceSourceOwnership"],
+  [86, "preRepositoryNetworkPolicy"],
+  [87, "preStandaloneCredentialDeployment"],
+  [88, "preStaticConnectionTemplates"],
+  [89, "preNativeGitDelivery"],
+  [90, "preAgentNetworkProxy"],
+  [91, "preAgentNetworkProxyAdmission"],
+  [92, "preAgentRepositoryApiLimits"],
+  [93, "preTokenServiceSourceBackendRef"],
+  [94, "preTokenServiceCredentialSources"],
+  [95, "preNamespaceGitHubAppClients"],
+  [96, "preOAuthEndpointAuthority"],
+  [97, "preSharedGitSourceRepositoryGrants"],
+  [98, "preGatewayStartupCredentials"],
+  [99, "preNativeGitHubPullRequestPublication"],
+];
+
+// From contiguousFrom onward, every count needs a case that upgrades its next migration.
 async function coveringNewestPrefix(table, contiguousFrom, rows) {
   const { entries } = JSON.parse(
     await readFile(join(migrationsDirectory, "meta/_canonical-history.json"), "utf8"),
   );
-  const listed = new Set(rows.map(([prefix]) => prefix));
+  const listed = new Set();
+  let previous = -1;
+  for (const [prefix] of rows) {
+    assert.ok(
+      Number.isInteger(prefix) && prefix >= 0 && prefix < entries.length,
+      `${table} table has invalid history prefix ${prefix} (${entries.length} migrations)`,
+    );
+    assert.ok(
+      prefix > previous,
+      `${table} table history prefix ${prefix} must be greater than ${previous}`,
+    );
+    listed.add(prefix);
+    previous = prefix;
+  }
   for (let count = contiguousFrom; count < entries.length; count += 1) {
     assert.ok(
       listed.has(count),
@@ -1115,6 +1202,11 @@ function receiptsMatchEntries(receipts, entries) {
   );
 }
 
+const insertHistoryInstallationSql =
+  "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Migration fixture',now())";
+const insertHistoryNamespaceSql =
+  "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'Migration fixture','ready',now())";
+
 async function seedCanonicalAgent(
   db,
   namespace,
@@ -1205,10 +1297,7 @@ async function seedCanonicalData(
 ) {
   const installation = `ins_${randomUUID()}`;
   const namespace = `ns_${randomUUID()}`;
-  await db.app.query(
-    "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Migration fixture',now())",
-    [installation],
-  );
+  await db.app.query(insertHistoryInstallationSql, [installation]);
   await seedCanonicalAgent(db, namespace, {
     computeAdmission,
     executionAdmission,
@@ -1556,14 +1645,8 @@ test(
 
     // Build the published predecessor with its original SQL and receipts.
     const pending = await historyDatabase(context, fixture, "guarded_pending", { prefix: 81 });
-    await pending.app.query(
-      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Migration fixture',now())",
-      [expected],
-    );
-    await pending.app.query(
-      "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'Migration fixture','ready',now())",
-      [`ns_${randomUUID()}`],
-    );
+    await pending.app.query(insertHistoryInstallationSql, [expected]);
+    await pending.app.query(insertHistoryNamespaceSql, [`ns_${randomUUID()}`]);
     await assertGuardedInstallationUpgrade(pending, expected, different, {
       runHistoryCommand,
       historySnapshot,
@@ -1606,32 +1689,11 @@ test(
     const manifest = JSON.parse(
       await readFile(join(migrationsDirectory, "meta/_canonical-history.json"), "utf8"),
     );
-    for (const [prefix, history] of await coveringNewestPrefix("pending SandboxPolicy", 76, [
-      [76, "preControlPlaneAudit"],
-      [77, "prePendingSandboxPolicyApplication"],
-      [78, "prePredecessorReplacement"],
-      [79, "preRevisionRuntimeInputs"],
-      [80, "preRestartContinuation"],
-      [81, "preAuthenticationStates"],
-      [82, "preNativeRestartRecovery"],
-      [83, "preRevisionEgressInstallations"],
-      [84, "preStaticTokenServiceSources"],
-      [85, "preTokenServiceSourceOwnership"],
-      [86, "preRepositoryNetworkPolicy"],
-      [87, "preStandaloneCredentialDeployment"],
-      [88, "preStaticConnectionTemplates"],
-      [89, "preNativeGitDelivery"],
-      [90, "preAgentNetworkProxy"],
-      [91, "preAgentNetworkProxyAdmission"],
-      [92, "preAgentRepositoryApiLimits"],
-      [93, "preTokenServiceSourceBackendRef"],
-      [94, "preTokenServiceCredentialSources"],
-      [95, "preNamespaceGitHubAppClients"],
-      [96, "preOAuthEndpointAuthority"],
-      [97, "preSharedGitSourceRepositoryGrants"],
-      [98, "preGatewayStartupCredentials"],
-      [99, "preNativeGitHubPullRequestPublication"],
-    ])) {
+    for (const [prefix, history] of await coveringNewestPrefix(
+      "pending SandboxPolicy",
+      76,
+      recentHistories.filter(([count]) => count >= 76),
+    )) {
       await context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
           prefix,
@@ -1829,10 +1891,7 @@ test(
     // Model a static source owned by the registered Token Service instance.
     const installation = `ins_${randomUUID()}`;
     const instance = randomUUID();
-    await db.app.query(
-      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Migration fixture',now())",
-      [installation],
-    );
+    await db.app.query(insertHistoryInstallationSql, [installation]);
     await db.app.query(
       `INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity)
        VALUES($1,$2,'occ-token-service','registration-fixture')`,
@@ -2007,72 +2066,9 @@ test(
       [29, "workspaceSetup"],
       [30, "agentProvisioning"],
       [31, "backendCompleted"],
-      [32, "backendTerminology"],
-      [33, "prePluginApprovers"],
-      [34, "preBrokerReceipts"],
-      [35, "preAgentDeletion"],
-      [36, "preDeploymentProgress"],
-      [37, "preHumanAuthentication"],
-      [38, "preAgentDeletionTakeover"],
-      [39, "preNamespaceDeletionTakeover"],
-      [40, "preRepositoryAccess"],
-      [41, "preRestrictionReadLogs"],
-      [42, "preOAuth"],
-      [43, "preCredentialWithdrawals"],
-      [44, "preBrokerReceiptFence"],
-      [45, "preModelProbeFailureCause"],
-      [46, "preProvisioningConfigurationRelease"],
-      [47, "preAdministratorCredentialSourceGrants"],
-      [48, "preCodexPatSources"],
-      [49, "preAgentCredentialSources"],
-      [50, "preCredentialWithdrawalRequester"],
-      [51, "preProvisioningDeploymentOutcome"],
-      [52, "preComputePreparationFailureEvidence"],
-      [53, "preCredentialSourcePat"],
-      [54, "preComputeRevisionAdmission"],
-      [55, "preHeldAuthenticationSession"],
-      [56, "preCanonicalHarnessAuth"],
-      [57, "preSandboxPolicies"],
-      [58, "preSandboxPolicyAdministrator"],
-      [59, "preCredentialProxy"],
-      [62, "prePreparedAttemptSettlement"],
-      [63, "preGatewayManagedMode"],
-      [64, "preSelectedRepositorySet"],
-      [65, "preAgentDeployIntent"],
-      [66, "preAgentCredentialSourceLimit"],
-      [67, "preAgentPluginDriver"],
-      [68, "preConnectionTemplates"],
-      [69, "preSavedConnections"],
-      [70, "preDefaultUsers"],
-      [71, "preHarnessOverrides"],
-      [72, "preAccountAdministrationPolicy"],
-      [73, "preFiniteRepositorySessionWithdrawal"],
-      [74, "preHumanAuthenticationResults"],
-      [75, "preNativeBrowserAccess"],
-      [76, "preControlPlaneAudit"],
-      [77, "prePendingSandboxPolicyApplication"],
-      [78, "prePredecessorReplacement"],
-      [79, "preRevisionRuntimeInputs"],
-      [80, "preRestartContinuation"],
-      [81, "preAuthenticationStates"],
-      [82, "preNativeRestartRecovery"],
-      [83, "preRevisionEgressInstallations"],
-      [84, "preStaticTokenServiceSources"],
-      [85, "preTokenServiceSourceOwnership"],
-      [86, "preRepositoryNetworkPolicy"],
-      [87, "preStandaloneCredentialDeployment"],
-      [88, "preStaticConnectionTemplates"],
-      [89, "preNativeGitDelivery"],
-      [90, "preAgentNetworkProxy"],
-      [91, "preAgentNetworkProxyAdmission"],
-      [92, "preAgentRepositoryApiLimits"],
-      [93, "preTokenServiceSourceBackendRef"],
-      [94, "preTokenServiceCredentialSources"],
-      [95, "preNamespaceGitHubAppClients"],
-      [96, "preOAuthEndpointAuthority"],
-      [97, "preSharedGitSourceRepositoryGrants"],
-      [98, "preGatewayStartupCredentials"],
-      [99, "preNativeGitHubPullRequestPublication"],
+      ...earlyHistories,
+      ...middleHistories,
+      ...recentHistories,
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -2475,14 +2471,8 @@ test(
     const instanceId = randomUUID();
     const sourceId = `cs_${randomUUID()}`;
     const backendRef = { workspaceId: "fixture-workspace", providerId: "fixture-provider" };
-    await db.app.query(
-      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Migration fixture',now())",
-      [installationId],
-    );
-    await db.app.query(
-      "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'Migration fixture','ready',now())",
-      [namespaceId],
-    );
+    await db.app.query(insertHistoryInstallationSql, [installationId]);
+    await db.app.query(insertHistoryNamespaceSql, [namespaceId]);
     await db.app.query(
       `INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity)
        VALUES($1,$2,'openshell-token-service','fixture-store')`,
@@ -3069,14 +3059,8 @@ test(
     const clientId = `ccr_${randomUUID()}`;
     const templateId = `ctp_${randomUUID()}`;
     const sourceId = `cs_${randomUUID()}`;
-    await db.app.query(
-      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Migration fixture',now())",
-      [installationId],
-    );
-    await db.app.query(
-      "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'Migration fixture','ready',now())",
-      [namespaceId],
-    );
+    await db.app.query(insertHistoryInstallationSql, [installationId]);
+    await db.app.query(insertHistoryNamespaceSql, [namespaceId]);
     await db.app.query(
       `INSERT INTO occ.oauth_clients
          (id,namespace_id,display_name,issuer,client_id,token_url,token_endpoint_auth_method,created_at)
@@ -3175,14 +3159,8 @@ test(
     const installationId = `ins_${randomUUID()}`;
     const namespaceId = `ns_${randomUUID()}`;
     const actorId = `usr_${randomUUID()}`;
-    await db.app.query(
-      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Migration fixture',now())",
-      [installationId],
-    );
-    await db.app.query(
-      "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'Migration fixture','ready',now())",
-      [namespaceId],
-    );
+    await db.app.query(insertHistoryInstallationSql, [installationId]);
+    await db.app.query(insertHistoryNamespaceSql, [namespaceId]);
     await db.app.query(
       "INSERT INTO occ.iam_identities(id,kind,issuer,subject) VALUES($1,'principal','migration-fixture',$1)",
       [actorId],
@@ -3763,60 +3741,8 @@ test(
     const subtests = [];
     // Prefixes 63 to 74 are not listed, so the guard starts at 75.
     for (const [prefix, history] of await coveringNewestPrefix("Provider continuation", 75, [
-      [32, "backendTerminology"],
-      [33, "prePluginApprovers"],
-      [34, "preBrokerReceipts"],
-      [35, "preAgentDeletion"],
-      [36, "preDeploymentProgress"],
-      [37, "preHumanAuthentication"],
-      [38, "preAgentDeletionTakeover"],
-      [39, "preNamespaceDeletionTakeover"],
-      [40, "preRepositoryAccess"],
-      [41, "preRestrictionReadLogs"],
-      [42, "preOAuth"],
-      [43, "preCredentialWithdrawals"],
-      [44, "preBrokerReceiptFence"],
-      [45, "preModelProbeFailureCause"],
-      [46, "preProvisioningConfigurationRelease"],
-      [47, "preAdministratorCredentialSourceGrants"],
-      [48, "preCodexPatSources"],
-      [49, "preAgentCredentialSources"],
-      [50, "preCredentialWithdrawalRequester"],
-      [51, "preProvisioningDeploymentOutcome"],
-      [52, "preComputePreparationFailureEvidence"],
-      [53, "preCredentialSourcePat"],
-      [54, "preComputeRevisionAdmission"],
-      [55, "preHeldAuthenticationSession"],
-      [56, "preCanonicalHarnessAuth"],
-      [57, "preSandboxPolicies"],
-      [58, "preSandboxPolicyAdministrator"],
-      [59, "preCredentialProxy"],
-      [62, "prePreparedAttemptSettlement"],
-      [75, "preNativeBrowserAccess"],
-      [76, "preControlPlaneAudit"],
-      [77, "prePendingSandboxPolicyApplication"],
-      [78, "prePredecessorReplacement"],
-      [79, "preRevisionRuntimeInputs"],
-      [80, "preRestartContinuation"],
-      [81, "preAuthenticationStates"],
-      [82, "preNativeRestartRecovery"],
-      [83, "preRevisionEgressInstallations"],
-      [84, "preStaticTokenServiceSources"],
-      [85, "preTokenServiceSourceOwnership"],
-      [86, "preRepositoryNetworkPolicy"],
-      [87, "preStandaloneCredentialDeployment"],
-      [88, "preStaticConnectionTemplates"],
-      [89, "preNativeGitDelivery"],
-      [90, "preAgentNetworkProxy"],
-      [91, "preAgentNetworkProxyAdmission"],
-      [92, "preAgentRepositoryApiLimits"],
-      [93, "preTokenServiceSourceBackendRef"],
-      [94, "preTokenServiceCredentialSources"],
-      [95, "preNamespaceGitHubAppClients"],
-      [96, "preOAuthEndpointAuthority"],
-      [97, "preSharedGitSourceRepositoryGrants"],
-      [98, "preGatewayStartupCredentials"],
-      [99, "preNativeGitHubPullRequestPublication"],
+      ...earlyHistories,
+      ...recentHistories,
     ])) {
       const subtest = context.test(history, async (child) => {
         const db = await historyDatabase(child, fixture, "providercontinuation");
@@ -3946,20 +3872,11 @@ test(
     }
 
     // The production command must recognize archives from each predecessor.
-    for (const [prefix, history] of [
-      [88, "preStaticConnectionTemplates"],
-      [89, "preNativeGitDelivery"],
-      [90, "preAgentNetworkProxy"],
-      [91, "preAgentNetworkProxyAdmission"],
-      [92, "preAgentRepositoryApiLimits"],
-      [93, "preTokenServiceSourceBackendRef"],
-      [94, "preTokenServiceCredentialSources"],
-      [95, "preNamespaceGitHubAppClients"],
-      [96, "preOAuthEndpointAuthority"],
-      [97, "preSharedGitSourceRepositoryGrants"],
-      [98, "preGatewayStartupCredentials"],
-      [99, "preNativeGitHubPullRequestPublication"],
-    ]) {
+    for (const [prefix, history] of await coveringNewestPrefix(
+      "production archive",
+      88,
+      recentHistories.filter(([count]) => count >= 88),
+    )) {
       await context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
           prefix,
@@ -4029,12 +3946,15 @@ test(
     // A logical restore prints some constraints differently and an upgrade keeps that
     // spelling, so each new migration must qualify upgrading every accepted restore.
     const prefixes = [51];
+    const histories = [...earlyHistories, ...middleHistories, ...recentHistories];
     for (let prefix = 63; prefix < entries.length; prefix += 1) {
       prefixes.push(prefix);
     }
     for (const prefix of prefixes) {
       // A subtest per prefix drops its databases before the next one is built.
       await context.test(`restored prefix ${prefix} upgrades to completed`, async (subtest) => {
+        const history = histories.find(([count]) => count === prefix)?.[1];
+        assert.ok(history, `Missing expected history for restored prefix ${prefix}`);
         const previous = await historyDatabase(subtest, fixture, "previous", { prefix });
         const restored = await restoreHistoryArchive(
           subtest,
@@ -4044,6 +3964,7 @@ test(
         const upgrade = await runHistoryMigration(restored, "production");
         assert.equal(upgrade.ok, true);
         assert.notEqual(upgrade.history, "completed");
+        assert.equal(upgrade.history, history);
         subtest.diagnostic(
           `Upgraded restored prefix ${prefix}: ${catalogDigest(await migrationCatalog(restored.migrator))}`,
         );
@@ -4080,60 +4001,9 @@ test(
       [29, "workspaceSetup"],
       [30, "agentProvisioning"],
       [31, "backendCompleted"],
-      [32, "backendTerminology"],
-      [33, "prePluginApprovers"],
-      [34, "preBrokerReceipts"],
-      [35, "preAgentDeletion"],
-      [36, "preDeploymentProgress"],
-      [37, "preHumanAuthentication"],
-      [38, "preAgentDeletionTakeover"],
-      [39, "preNamespaceDeletionTakeover"],
-      [40, "preRepositoryAccess"],
-      [41, "preRestrictionReadLogs"],
-      [42, "preOAuth"],
-      [43, "preCredentialWithdrawals"],
-      [44, "preBrokerReceiptFence"],
-      [45, "preModelProbeFailureCause"],
-      [46, "preProvisioningConfigurationRelease"],
       // Prefix 47 is omitted: 0048 only updates rows, so it has no DDL for the trigger to abort.
-      [48, "preCodexPatSources"],
-      [49, "preAgentCredentialSources"],
-      [50, "preCredentialWithdrawalRequester"],
-      [51, "preProvisioningDeploymentOutcome"],
-      [52, "preComputePreparationFailureEvidence"],
-      [53, "preCredentialSourcePat"],
-      [54, "preComputeRevisionAdmission"],
-      [55, "preHeldAuthenticationSession"],
-      [56, "preCanonicalHarnessAuth"],
-      [57, "preSandboxPolicies"],
-      [58, "preSandboxPolicyAdministrator"],
-      [59, "preCredentialProxy"],
-      [62, "prePreparedAttemptSettlement"],
-      [75, "preNativeBrowserAccess"],
-      [76, "preControlPlaneAudit"],
-      [77, "prePendingSandboxPolicyApplication"],
-      [78, "prePredecessorReplacement"],
-      [79, "preRevisionRuntimeInputs"],
-      [80, "preRestartContinuation"],
-      [81, "preAuthenticationStates"],
-      [82, "preNativeRestartRecovery"],
-      [83, "preRevisionEgressInstallations"],
-      [84, "preStaticTokenServiceSources"],
-      [85, "preTokenServiceSourceOwnership"],
-      [86, "preRepositoryNetworkPolicy"],
-      [87, "preStandaloneCredentialDeployment"],
-      [88, "preStaticConnectionTemplates"],
-      [89, "preNativeGitDelivery"],
-      [90, "preAgentNetworkProxy"],
-      [91, "preAgentNetworkProxyAdmission"],
-      [92, "preAgentRepositoryApiLimits"],
-      [93, "preTokenServiceSourceBackendRef"],
-      [94, "preTokenServiceCredentialSources"],
-      [95, "preNamespaceGitHubAppClients"],
-      [96, "preOAuthEndpointAuthority"],
-      [97, "preSharedGitSourceRepositoryGrants"],
-      [98, "preGatewayStartupCredentials"],
-      [99, "preNativeGitHubPullRequestPublication"],
+      ...earlyHistories.filter(([prefix]) => prefix !== 47),
+      ...recentHistories,
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
