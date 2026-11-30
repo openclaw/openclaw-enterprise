@@ -17,7 +17,9 @@ configure the prepared path directly.
 
 Create `registry.json` using the [canonical registry schema](../../reference/repository-credentials.md#canonical-platform-registry).
 Use the real GitHub App, installation and numeric repository IDs, and the
-server-assigned OCC Namespace IDs. Installations always use a GitHub App; the
+server-assigned OCC Namespace IDs. GitHub credential delivery uses a GitHub App.
+See [Gitea policy](../../reference/repository-credentials/gitea.md) for its
+separate configuration. The
 [development token authority](../../reference/repository-credentials/development-token.md)
 is standalone and development-only. One App installation can serve several
 repository entries; each Agent binding still admits a separate single-repository

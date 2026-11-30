@@ -567,6 +567,10 @@
                         "label": "Access Levels"
                       },
                       {
+                        "page": "reference/repository-credentials/gitea",
+                        "label": "Gitea Policy"
+                      },
+                      {
                         "page": "reference/repository-credentials/prepared-native-git",
                         "label": "Prepared Git (Separate)"
                       },
@@ -1356,6 +1360,7 @@
               "flows/cli-agent-browsing",
               "flows/github-actions-testing/preparation",
               "flows/agent-repository-credentials",
+              "flows/agent-repository-credentials/gitea-policy",
               "flows/public-github-reads",
               "flows/repository-credentials",
               "flows/repository-credential-configuration",

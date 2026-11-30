@@ -45,13 +45,12 @@ and [anonymous public reads](public-github-reads.md).
 
 ## Repo Driver contract
 
-The GitHub Backend selects [GitHub repository policy](../../apps/controller/src/drivers/repo/github/policy.ts)
-by ID in `drivers.repo`. Its [contract](../../packages/contracts/src/drivers/repo/index.ts) is separate from
-`NativeRepositorySender`. For protected Git, [installation composition](../../apps/controller/src/composition/installation-config.ts)
-supplies the resolver that checks the admitted grant and selects its destination.
+The [Repository policy contract](../../packages/contracts/src/drivers/repo/index.ts)
+is separate from the native sender. Installation composition selects
+[GitHub](../../apps/controller/src/drivers/repo/github/policy.ts) or [Gitea](repository-credentials/gitea.md).
 
-- `listOptions` lists approved repositories and profiles for the Namespace.
-- `resolve` checks the selection against Namespace policy and returns the bindings and duration.
+- `listOptions` lists approved references and profiles for the Namespace.
+- `resolve` validates the selection and returns bindings and duration.
 
 For native OpenShell Git, select `repository` with the TokenService and paired
 Sandbox and native Credential Proxy. For the prepared sender, select
