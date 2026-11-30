@@ -3606,6 +3606,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   );
   directoryAvailable = true;
   assert.deepEqual(directoryBodies[0], {
+    provider: "slack",
     sourceId: botSource.id,
     kind: "users",
     agentId: agent.id,
