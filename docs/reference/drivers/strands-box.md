@@ -2,9 +2,10 @@
 
 Select single-cluster Kubernetes Compute with Gateway routing. Enable
 `strandsBox.workerReadiness` in the installation Helm values and configure the
-Strands control-plane peer to select that release's worker Pods. The chart grants
-the worker TCP 18791 to Strands Agent Pods in its routed namespaces and read access to individual ReplicaSets for Pod ownership checks. The provider
-creates tenant resources and uses the installation's DNS peer and Gateway route.
+Strands control-plane peer to select that release's worker Pods. The chart lets
+the worker connect to Strands Agent Pods on TCP 18791 in its routed namespaces
+and read individual ReplicaSets to check Pod ownership. The provider creates
+tenant resources and uses the installation's DNS peer and Gateway route.
 
 For a dedicated Codex Agent, add the supervisor route below to
 `drivers.compute.configuration.network`. Without it, the worker refuses
@@ -27,27 +28,55 @@ migration or baseline failures through a private socket. The supervisor exposes
 that failure on the authenticated diagnostic Service and starts Box only after
 workspace setup succeeds.
 
-## Configure the sandbox without Credential Proxy
+## Gateway and transport
+
+Use a Gateway runtime that supports the Codex plugin setting
+`appServer.tlsPeerCertificate`. The worker checks the Pod's Deployment and
+ReplicaSet ownership before recording its public certificate in an immutable
+revision ConfigMap. The Gateway and worker verify that certificate on each
+connection to the supervisor before sending the transport bearer.
+
+Port 18791 accepts only the revision readiness request. Port 18790 accepts the
+Gateway upgrade. Both reach the same supervisor TLS server. The file node and
+contained workload receive neither the listener key nor the revision bearer.
+
+A replacement Pod or restarted supervisor cannot reuse the recorded execution
+identity. Admit a new revision to resume after execution loss. Use API key
+authentication for the model and workspace workflow.
+
+## Default container receiver
+
+Omit `stockLauncher` to use the default receiver. It requires a matched Box
+build with the container-agent feature.
+
+Managed Codex plugins require a ChatGPT workspace credential. The contained
+launcher can install a selected plugin on first boot. A model turn also requires
+the workspace to permit the Harness permission profile, `:danger-full-access`.
+End-to-end qualification with managed plugins is pending.
+
+### Configure the sandbox without Credential Proxy
 
 You can validate the configuration and save a draft without a model key.
 Deployment requires a dedicated Codex Agent with a Harness authentication
 binding. The draft has no running workspace.
 
-**With API-key authentication, Codex and its tools can read the key.**
+**With the default receiver and API-key authentication, Codex and its tools
+can read the key.**
 For an isolation test, use an invented key that your controlled
 [Responses endpoint](kubernetes-compute/model-provider.md) accepts. Leave
 Credential Proxy and repository credentials unconfigured.
 
 1. Build the [companion image](../../flows/strands-box-companion.md) with a
-   matched set of Box binaries. Box releases 0.3.0 and 0.3.1 lack the
+   matched set of Box binaries. Box releases 0.3.0, 0.3.1 and 0.3.3 lack the
    `--receive-container` launcher that this Pod uses to preserve Kubernetes’
    masked `/proc`. [Box #482](https://github.com/strands-agents/box/pull/482)
    supplies the experimental launcher. Set `drivers.compute.configuration.images.agent`
    to the companion image digest.
 2. Select Linux ARM64 nodes that support Pod user namespaces. Install the
    [Strands seccomp profile](../../../scripts/generate-strands-box-seccomp.ts)
-   generated from the node’s RuntimeDefault. Use a network plugin that enforces
-   Kubernetes NetworkPolicy.
+   generated from the node’s RuntimeDefault. If the node enforces AppArmor,
+   the receiver’s profile must permit the mount operations that Box uses to
+   set up containment. Use a network plugin that enforces Kubernetes NetworkPolicy.
 3. Add the following fields to the Installation. Keep the required Compute
    settings and supervisor route above. Replace the node label, profile path,
    Worker namespace, release name and both instances of the model hostname.
@@ -88,7 +117,7 @@ drivers:
 5. Deploy the Agent. Verify that the model answers and that you can read and
    write a workspace file.
 
-### Check network isolation
+#### Check network isolation
 
 The endpoint list applies to every process in the workload. It allows whole
 hosts and ports. Run these checks **inside the contained Codex workload**.
@@ -106,15 +135,52 @@ requires no credentials.
 
 Test a denied host or port separately. Confirm that the request through Box
 fails and that the denied server receives no request.
-
-## Gateway and transport
-
-Use a Gateway runtime that supports the Codex plugin setting `appServer.tlsPeerCertificate`. The worker checks the Pod's Deployment and ReplicaSet ownership before recording its public certificate in an immutable revision ConfigMap. The Gateway and worker verify that certificate on each connection to the supervisor before sending the transport bearer. Port 18791 accepts only the revision readiness request. Port 18790 accepts the Gateway upgrade. Both reach the same supervisor TLS server. The file node and contained workload receive neither the listener key nor the revision bearer.
-
-A replacement Pod or restarted supervisor cannot reuse the recorded execution identity. Admit a new revision to resume after execution loss. Use API key authentication for the model and workspace workflow.
-
-Managed Codex plugins require a ChatGPT workspace credential. The contained
-launcher can install a selected plugin on first boot. A model turn also requires
-the workspace to permit the Harness permission profile, `:danger-full-access`.
-End-to-end qualification with managed plugins is pending.
 Box records denied destinations in its network policy audit.
+
+## Stock launcher preview
+
+Use a separate, operator-controlled installation for this preview. In the
+`strands-box-sandbox` Driver configuration, keep the node selector and
+control-plane peer. Set these fields, replacing `team-test` with the exact
+Kubernetes tenant name.
+
+```yaml
+kubernetes:
+  stockLauncher:
+    namespace: team-test
+  seccompProfile: oce-strands-box-v0.3.1.json
+policy:
+  network:
+    endpoints:
+      - host: api.openai.com
+        ports: [443]
+```
+
+This installation refuses other tenants. Select a dedicated Codex Agent with
+a static, dedicated OpenAI API key and the Responses endpoint. The preview
+targets unmodified Box 0.3.3. Before enabling it, verify the release distribution
+and requalify the profiles in the
+[deployment and isolation requirements](../../flows/strands-box-companion.md#stock-launcher).
+
+The trusted launcher reads the key from the revision Secret and passes it to
+Box. The Agent and its children share a container with those two trusted
+processes. They must be unable to read the key from either process. Box gives
+the Agent a placeholder and substitutes the key only for HTTPS
+`POST api.openai.com/v1/responses` with that placeholder. Every process in the
+Agent can use this route. The caller chooses the model, body and hosted tools.
+Set spending limits on the dedicated provider project.
+
+The saved revision uses a distinct Sandbox identity and ordinary
+`unprotected` admission. Git, GitHub App issuance, staged Sources, additional
+endpoints, standalone search and managed plugins are unavailable. The preview
+has no managed credential issuer or per-Agent grant to withdraw.
+
+Before switching launchers, stop the old Agent and confirm retirement with the
+original Worker. Keep that Worker available for cleanup, which can revisit
+earlier revisions, including previews that used the ordinary Driver ID. Use a
+fresh Agent and key for the stock preview. Revoke any previously exposed key.
+
+Stop ends that Agent’s execution. Prevent redeployment with the same key if
+you intend to end its access. To rotate the key, replace it after retirement
+and deploy a new revision. For immediate cutoff, revoke the key at OpenAI.
+Revocation affects everyone who uses that key.
