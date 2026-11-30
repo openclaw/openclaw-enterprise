@@ -233,12 +233,15 @@ function normalizeReadResponse(
   filename: WorkspaceFileName,
   payload: unknown,
 ): ControllerWorkspaceFileReadResult {
-  const file = asRecord(payload);
-  if (file?.missing === true) {
-    return { status: "missing" };
-  }
-  const nativeFile = asRecord(file?.file);
-  if (nativeFile?.missing === true) {
+  const envelope = asRecord(payload);
+  const nativeFile = asRecord(envelope?.file);
+  if (envelope?.missing === true || nativeFile?.missing === true) {
+    if (
+      (envelope?.name !== undefined && envelope.name !== filename) ||
+      (nativeFile?.name !== undefined && nativeFile.name !== filename)
+    ) {
+      return { status: "unavailable" };
+    }
     return { status: "missing" };
   }
   if (nativeFile?.name !== filename || typeof nativeFile.content !== "string") {

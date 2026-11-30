@@ -21,7 +21,7 @@ Slack Socket Mode uses an outbound connection and does not enter this flow.
 - Deployment reconciliation: `apps/controller/src/drivers/compute/kubernetes/index.ts:reconcileGatewayRoute`.
 - Public request: POST `/namespaces/<namespace-id>/agents/<agent-id>/channels/msteams`.
 - Native handler: pinned OpenClaw `extensions/msteams/src/monitor.ts:monitorMSTeamsProvider`.
-- Prerequisites: Dedicated runtime, admitted Secret bindings, managed channel egress,
+- Prerequisites: Dedicated runtime, admitted Credential Source bindings, managed channel egress,
   separate channel hostname/listener, and an installed Microsoft bot app.
 
 ## Flow
@@ -54,8 +54,8 @@ graph TD
 
 ### 1. Admit runtime prerequisites and credentials
 
-`packages/occ/src/index.ts:prepareDeploymentChannels` checks the bound Secret
-and requests credential validation before queuing deployment.
+`packages/occ/src/index.ts:prepareDeploymentChannels` resolves the bound
+Credential Source and requests credential validation before queuing deployment.
 `apps/controller/src/drivers/channel/teams.ts:validateCredentials` requests a Bot
 Connector token through the managed OCC listener. OCC refuses rejected or
 unavailable credentials and leaves the serving revision in place. Draft saves
@@ -68,8 +68,8 @@ checks the callback listener and native Teams settings during admission and
 preparation. An omitted webhook path defaults to `/api/messages`. Custom paths,
 legacy webhook listeners and sovereign clouds fail admission before the worker
 can stop a predecessor. Draft saves may precede listener setup.
-`validateChannelSecretBindings` requires matching admitted bindings.
-`deployment` projects channel Secrets only into the Gateway and records whether
+`validateChannelSecretBindings` requires matching admitted Credential Source
+bindings. `deployment` projects the per-revision channel Secret only into the Gateway and records whether
 that serving Deployment owns a Teams callback.
 `configuration-rules.ts:requireChannelProxyEnvironment` refuses Agent-authored
 proxy environment overrides. After the worker verifies the revision's Envoy
@@ -128,7 +128,7 @@ by the serving revision.
 - [Teams verification](../testing/teams.md) distinguishes native SDK rejection,
   console persistence, simulated UI evidence, and pending live-provider proof.
 - Check Gateway logs for native channel initialization and policy refusals.
-  Saved Secret bindings alone do not establish working Microsoft credentials.
+  Saved Credential Source bindings alone do not establish working Microsoft credentials.
 - For attachment failures, inspect native media/redirect admission and the
   proxy's exact destination policy separately. Do not log signed download URLs
   or bearer tokens.
@@ -137,7 +137,7 @@ by the serving revision.
 
 - [Teams setup](../guides/integrations/teams.md)
 - [Managed channel egress](../reference/drivers/kubernetes-compute/channel-egress.md)
-- [Secret configuration](../reference/configuration/secrets.md)
+- [Credential Sources](../reference/credential-sources.md)
 - [Agent channel directory](agent-channel-directory.md)
 
 ## Manual Notes

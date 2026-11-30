@@ -3,7 +3,7 @@ import type { ChannelDrawerContext } from "../channels/shared-ui.mjs";
 import { requestFailure } from "../api-client.mjs";
 
 type Candidate = ChannelDirectoryResult["candidates"][number];
-type Lookup = { secretId: string; context: { appId: string; tenantId: string; teamId: string } };
+type Lookup = { sourceId: string; context: { appId: string; tenantId: string; teamId: string } };
 import { button, element } from "../dom.mjs";
 import { namespacePath } from "./list.mjs";
 
@@ -47,7 +47,7 @@ function lookupError(error: unknown) {
         CHANNEL_DIRECTORY_MISSING_SCOPE:
           "Directory consent is missing. Reinstall the app in this Team with ChannelSettings.Read.Group and TeamMember.Read.Group, or enter exact IDs.",
         CHANNEL_DIRECTORY_CREDENTIALS_REJECTED:
-          "Microsoft rejected the app credentials. Check the app, tenant and selected password Secret.",
+          "Microsoft rejected the app credentials. Check the app, tenant and selected app password Credential Source.",
         CHANNEL_DIRECTORY_RATE_LIMITED: "Microsoft rate limited the directory. Try again shortly.",
         CHANNEL_DIRECTORY_INVALID_RESPONSE:
           "Check the Team reference. Microsoft returned an unexpected directory response.",
@@ -58,7 +58,7 @@ function lookupError(error: unknown) {
       } as Record<string, string>
     )[failure.code ?? ""] ??
     (failure.status === 403
-      ? "You need permission to edit this configuration and use its password Secret."
+      ? "You need permission to edit this configuration and use its app password Credential Source."
       : "Teams directory is unavailable. Enter exact IDs or ask your operator to check directory egress.")
   );
 }
@@ -264,7 +264,7 @@ export function createTeamsDirectoryField({
     search.disabled = !input || control.disabled;
     status.textContent = input
       ? "Search this Team, or enter comma-separated exact IDs below."
-      : "Enter app and tenant IDs, select a password Secret, and paste a Team link or group UUID to search. Exact IDs remain available.";
+      : "Enter app and tenant IDs, select an app password Credential Source, and paste a Team link or group UUID to search. Exact IDs remain available.";
     renderNames();
     if (input && !control.disabled && ids().length) {
       timer = setTimeout(() => lookup(true), 300);

@@ -20,7 +20,7 @@ OCC directory requests never use these hosts.
 Lookup uses the [ChannelDriver contract](channel.md). The Driver's
 `directoryContextSchema()` requires exactly the `appId`, `tenantId` and `teamId`
 UUIDs in `context`; OCC refuses other or missing keys with `400 INVALID_REQUEST`
-before the Secret read. The Driver refuses a cursor from another app, tenant,
+before TokenService resolves the Credential Source. The Driver refuses a cursor from another app, tenant,
 Team, kind or query the same way, before any Microsoft request. `teamId` is the Entra group ID used by
 Graph; returned `workspaceId` is the native Team ID used for bot routing.
 `kind` selects `channels` or `users`. Searches match names, IDs and available
@@ -31,14 +31,15 @@ trim the app password, as the native Teams plugin does.
 
 ## Authentication and authorization
 
-Before provisioning or deploying an Agent with Teams enabled, OCC reads the
-authorized app-password Secret. Microsoft checks the app ID, tenant ID, and
+Before provisioning or deploying an Agent with Teams enabled, OCC resolves the
+bound app-password Credential Source through TokenService. Microsoft checks the app ID, tenant ID, and
 password for the Bot Connector scope. A rejected credential or unavailable
 OAuth service stops the request before OCC queues work. This check requires
 neither Graph consent nor a Teams message.
 
 OCC requires the exact edit permission and `operate` on the same-Namespace
-app-password Secret, rechecking both after the Secret read. The adapter exchanges
+ready static app-password Credential Source, rechecking both after TokenService
+resolves it. The adapter exchanges
 that password through the tenant-specific OAuth client-credentials endpoint
 for a Graph token with `https://graph.microsoft.com/.default`. Both credentials
 remain in process and are not returned to the console.

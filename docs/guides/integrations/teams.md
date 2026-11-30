@@ -14,8 +14,9 @@ See [Teams verification](../../testing/teams.md) before using it beyond testing.
 
 Register an [Azure Bot and Teams app](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/create-a-bot-for-teams).
 Enable the Microsoft Teams channel on the bot. Keep its application ID, tenant
-ID, and client secret available; the client secret becomes an OCE Namespace
-Secret. Install the Teams app in the personal or team scopes you intend to use.
+ID, and client secret available; the client secret becomes a static
+[Credential Source](../../reference/credential-sources.md) in the Namespace.
+Install the Teams app in the personal or team scopes you intend to use.
 
 Configure a separate public HTTPS origin for callbacks. Its certificate must be
 trusted by Microsoft. Forward public TCP/443 to the **channels** listener only;
@@ -52,8 +53,8 @@ Teams deletes its callback route, so Microsoft can no longer reach it.
 ## Configure and deploy the Agent
 
 1. Open the Dedicated Agent's **Channels** tab and select **Configure Microsoft
-   Teams**. Enter the app and tenant UUIDs. Select or create an **app password**
-   Secret; OCE binds it to `MSTEAMS_APP_PASSWORD` and grants the Agent access.
+   Teams**. Enter the app and tenant UUIDs. Select a ready static **Teams app
+   password** Credential Source, or add one; OCE binds it to `MSTEAMS_APP_PASSWORD`.
 2. Paste a Team link in **Team ID or link** and search its standard channels
    and members by name, or enter native Team/channel IDs manually. Name lookup
    requires the optional [Team-scoped directory consent](#enable-team-scoped-name-lookup).
@@ -64,8 +65,9 @@ Teams deletes its callback route, so Microsoft can no longer reach it.
 3. Save the configuration. The **Credentials** tab identifies a missing app
    password binding. When you deploy a version, OCC checks the app password with
    Microsoft before it starts deployment. If Microsoft rejects it, check the app
-   and tenant IDs and select a valid Secret. The deployment delivers the password
-   only to this Agent's Gateway.
+   and tenant IDs and select a valid Source. The deployment delivers the password
+   only to this Agent's Gateway. A Namespace Secret binding is refused; recreate
+   an existing password Secret as a Source and select it.
 4. Set the Azure Bot messaging endpoint to
    `https://teams.example.com/namespaces/<namespace-id>/agents/<agent-id>/channels/msteams`.
    Use OCE resource IDs, not Kubernetes namespace names. Send a permitted
@@ -181,8 +183,8 @@ installation alone does not grant access to a Team. See Microsoft's
 No tenant-wide user or Team read grant is required, and these permissions do
 not allow reading channel messages. OCE does not grant Microsoft permissions.
 
-In the editor, enter app and tenant IDs and select the existing app-password
-Secret. In Teams, use **Get link to team**, then paste that link in **Team ID or
+In the editor, enter app and tenant IDs and select the app password Credential
+Source. In Teams, use **Get link to team**, then paste that link in **Team ID or
 link**. Search **Channels** and the appropriate **Allowed people** field and
 select a result. For people outside that Team, enter exact Entra object IDs or
 Teams user IDs. A group UUID also enables lookup; resolve it through a successful

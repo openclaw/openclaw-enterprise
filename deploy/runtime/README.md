@@ -14,7 +14,7 @@ manager, frozen lockfile, and upstream Docker assembly. A registry mirror
 requires [separate Corepack and pnpm build secrets](../../docs/guides/deploy/production-installation.md#build-through-a-package-registry-mirror).
 Both Codex entrypoints use stock Codex `0.164.0`, unpatched;
 `stock-codex-0.164.0-dependency-pin.patch` holds the lockfile there and sets
-`CODEX_APP_SERVER_VERSION` back to it while OpenClaw bundles 0.169.0. Verify native startup and
+`CODEX_APP_SERVER_VERSION` back to it while OpenClaw bundles 0.172.0. Verify native startup and
 sandbox behavior with the image's seccomp rules. Codex and Slack come from the same source, whose
 restricted workspace-node commands and persistent device identity support
 split storage. That contract requires a newer source than `2026.9.5`.
@@ -39,10 +39,10 @@ profile revocation still stop dispatch.
 [OpenClaw #196972](https://github.com/openclaw/openclaw/pull/196972) adds an opt-in wait for admitted work and final writes.
 The build also applies `openclaw-codex-full-access-profile.patch`, which selects
 the native full-access Codex profile. Remove it once upstream matches.
-`openclaw-terminated-gateway-namespace.patch` lets a supervisor that verified a
-private Linux PID namespace stopped recover its Gateway records, or, inside it,
-any record whose PID is dead. OC compares its lock fingerprint first.
-Unattributed owners need operator confirmation.
+OCE sets `OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF=1` for managed state owners,
+including Gateway, Doctor, and workspace setup. OpenClaw checks the lock
+fingerprint before releasing records that the supervisor can attribute to a
+stopped process or namespace. Unattributed owners need operator confirmation.
 [Restart recovery](../../docs/flows/harness-restart-recovery.md) in the selected source waits for workspace reconnection and surviving Codex work before continuing.
 The pin includes [upstream #185180](https://github.com/openclaw/openclaw/pull/185180):
 final delivery retains its progress window after a long Codex turn.
@@ -95,7 +95,7 @@ placement, enrollment, containment, workspace access and model execution.
 | Dedicated Codex CLI (`OPENAI_CODEX_VERSION`)          | `0.164.0`                                                                                                         |
 | Matrix crypto native library                          | `@matrix-org/matrix-sdk-crypto-nodejs` `v0.6.6`, SHA-256 per architecture                                         |
 
-The upstream package version is `2026.11.5`. Identify the custom build by
+The upstream package version is `2026.11.10`. Identify the custom build by
 `/opt/oce/runtime/provenance.json`. It records
 the source commit, archive, patch and lockfile hashes, package manager, plugins,
 architecture, Codex package identity, and SHA-256 of `contents.json`. That file
@@ -159,21 +159,22 @@ Corepack or pnpm certificate errors: use
 [`build-ca`](../../docs/guides/deploy/production-installation-preparation.md#build-and-publish-production-images);
 verify TLS. Image registries use builder trust.
 
-Set `OCC_DOCKER_RUNTIME_IMAGE=openclaw-enterprise-runtime:quickstart` for the
-Compose quickstart. The Docker Compute Driver uses the same image for embedded
-OpenClaw gateways and dedicated Codex app-server containers.
+Set `OCC_DOCKER_RUNTIME_IMAGE=openclaw-enterprise-runtime:quickstart` for Compose.
+Docker uses this image for OpenClaw Gateways and Codex app-server containers.
 
-The image preserves the assembled OpenClaw runtime under
-`/app/node_modules/openclaw` and exposes `/app/openclaw.mjs` and `/app/dist` as
-symlinks into that package. `/app/skills` is copied into a real directory so each
-Kubernetes runtime can initialize its own bundled Skill assets. Gateway and
-Harness do not share a runtime-assets volume. Do not flatten `/app/dist`; OpenClaw resolves
-package-local runtime dependencies from its installed package root.
+The Kubernetes runtime starts the Gateway through `/app/openclaw.mjs`.
+For dedicated Codex, this launcher declares the workspace remote before
+startup. Keep the Node compile cache disabled with `NODE_DISABLE_COMPILE_CACHE=1`,
+including for `gateway --help` in that environment. The standalone `openclaw`
+executable skips this declaration. Docker Gateways using shared local volumes
+retain local file access.
 
-Codex, Slack, and Teams are packaged under `/app/dist/extensions/` with their runtime
-dependencies. They must load from a fresh runtime home without downloading or
-installing packages at gateway startup. Channel credentials remain operator-owned
-runtime Secrets; do not put them in the image.
+`/app/openclaw.mjs` and `/app/dist` link into `/app/node_modules/openclaw`.
+Keep `/app/dist` intact for package-root dependency resolution. Each Kubernetes
+runtime initializes its own copied `/app/skills` directory. Gateway and Harness
+do not share a runtime-assets volume. Codex, Slack, and Teams load from
+`/app/dist/extensions/` in a fresh runtime home without startup downloads or
+installations. Keep channel credentials in operator-owned runtime Secrets.
 
 The `matrix-sdk-crypto` stage fetches the Matrix crypto library with the retrying,
 checksum-verifying download helper, and both installs read it from a loopback server
@@ -181,7 +182,7 @@ instead of GitHub. When an OpenClaw update changes the locked
 `@matrix-org/matrix-sdk-crypto-nodejs` version, update that stage's version, URL and
 both SHA-256 values. Until then the install fails with a "no pinned file" message.
 The [source manifest](openclaw-source.json) selects the commit OCE builds. Its
-[upstream Dockerfile](https://github.com/openclaw/openclaw/blob/cf0b3bb0f8efd6e8f230f9e1879b9fb871db96ef/Dockerfile)
+[upstream Dockerfile](https://github.com/openclaw/openclaw/blob/67f29364a94a82f93ca37e28f7e2d980ae05205a/Dockerfile)
 keeps plugin dependencies separate when their versions differ from core.
 Plugin chunks emitted directly under `dist` also need package-root resolution.
 The assembly links missing plugin dependencies into that root without replacing

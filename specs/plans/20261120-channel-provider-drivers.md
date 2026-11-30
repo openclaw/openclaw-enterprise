@@ -31,7 +31,7 @@ more providers, such as Microsoft Teams; their Drivers are separate changes.
   `400 INVALID_REQUEST`.
 - OCC: `installChannelDrivers` replaces `channel` selection and refuses a Driver
   without a lookup schema. Directory lookup dispatches by provider and validates
-  `context` against the Driver's schema before it reads the Secret. Deployment
+  `context` against the Driver's schema before it resolves the Source. Deployment
   admission runs and rechecks every installed validator, and refuses an Agent that
   enables a channel without an installed Driver, on every Compute.
 - Composition: parse `drivers.channel`, build the provider set with
@@ -47,5 +47,5 @@ more providers, such as Microsoft Teams; their Drivers are separate changes.
 | AC-4      | `tests/integration/channel-driver-startup.test.ts`                                                                              |
 | AC-5      | `tests/integration/occ-api.test.mjs`: "ordinary deployment admits only the Configuration and Drivers whose channels were validated" |
 
-Existing deployment admission, Secret, Console and real-cluster Slack lookup
+Existing deployment admission, Console and real-cluster Slack lookup
 tests now install Channel Drivers per provider and keep their assertions.

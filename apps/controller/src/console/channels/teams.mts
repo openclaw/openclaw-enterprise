@@ -1,8 +1,8 @@
-import type { ChannelDirectoryLookupInput } from "@openclaw-enterprise/contracts";
+import type { ChannelDirectoryLookupInput, SecretBinding } from "@openclaw-enterprise/contracts";
 import { createTeamsDirectoryField, teamsReference } from "../agents/teams-directory.mjs";
 import { element } from "../dom.mjs";
-import { TEAMS_SECRET_BINDINGS, secretIdForBinding } from "../agents/credentials.mjs";
-import { createSecretReferenceField, secretBinding } from "../agents/secret-picker.mjs";
+import { createInlineStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
+import { TEAMS_SECRET_BINDINGS } from "../agents/credentials.mjs";
 import {
   type ChannelValues,
   type ChannelSupport,
@@ -120,6 +120,16 @@ function sameUsers(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((id) => right.includes(id));
 }
 
+// The app password's ready static Credential Source in this Namespace, as Deploy delivers it.
+function passwordSource(binding: SecretBinding | undefined, namespaceId: string) {
+  const source = binding?.source;
+  return source?.kind === "credential_source" &&
+    source.namespaceId === namespaceId &&
+    (binding?.delivery === undefined || binding.delivery.type === "env")
+    ? source
+    : null;
+}
+
 function appendFields(body: HTMLFormElement, config: TeamsConfig, context: ChannelDrawerContext) {
   const [teamId, team] = Object.entries(config.teams ?? {})[0] ?? ["", {}];
   const appId = input("msteams-app-id", config.appId ?? "");
@@ -127,16 +137,17 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
   const teamInput = input("msteams-team-id", teamId);
   const directoryFields: ReturnType<typeof createTeamsDirectoryField>[] = [];
   const getLookup = () => {
-    const source = (context.draftSecretBindings ?? context.secretBindings)?.MSTEAMS_APP_PASSWORD
-      ?.source;
+    const source = passwordSource(
+      (context.draftSecretBindings ?? context.secretBindings)?.MSTEAMS_APP_PASSWORD,
+      context.namespaceId,
+    );
     const reference = teamsReference(teamInput.value);
-    return source?.kind === "secret" &&
-      source.namespaceId === context.namespaceId &&
+    return source &&
       reference?.groupId &&
       GUID.test(appId.value.trim()) &&
       GUID.test(tenantId.value.trim())
       ? {
-          secretId: source.id,
+          sourceId: source.id,
           context: {
             appId: appId.value.trim(),
             tenantId: tenantId.value.trim(),
@@ -277,31 +288,42 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
   personalInput.addEventListener("input", followAndUpdate);
   updateAccess();
   const binding = TEAMS_SECRET_BINDINGS[0]!;
-  const picker = createSecretReferenceField({
-    context,
-    id: "msteams-secret-app-password",
+  const picker = createInlineStaticCredentialSourcePicker(context, body, {
+    id: "msteams-source-app-password",
     label: binding.label,
-    getCurrentSource: () =>
-      (context.draftSecretBindings ?? context.secretBindings)?.[binding.key]?.source,
-    onSecretSelected(secret) {
-      context.draftSecretBindings = {
-        ...(context.draftSecretBindings ?? context.secretBindings),
-        [binding.key]: secretBinding(secret),
-      };
-      context.draftChangedSecrets = { ...context.draftChangedSecrets, [binding.key]: secret };
+    initial: passwordSource(
+      (context.draftSecretBindings ?? context.secretBindings)?.[binding.key],
+      context.namespaceId,
+    ),
+    inputClassName: "channel-field",
+    deliveryHint: "Teams delivery currently requires OCC TokenService and Kubernetes Compute.",
+    onChange(source) {
+      const next = { ...(context.draftSecretBindings ?? context.secretBindings ?? {}) };
+      if (source) {
+        next[binding.key] = { source, delivery: { type: "env" } };
+      } else {
+        delete next[binding.key];
+      }
+      context.draftSecretBindings = next;
+      // The binding is staged separately from ordinary fields.
+      body.dispatchEvent(new Event("change"));
       refresh();
     },
-    createSecretName: () =>
-      `${typeof context.agentName === "function" ? context.agentName() : (context.agentName ?? "Teams")} ${binding.secretName}`,
-    createDialogTitle: "Create Teams app password Secret",
-    createFixedKey: {
-      label: "Binding key",
-      value: binding.key,
-      hint: "Delivered only to this Agent's Gateway.",
+    onPending(pending) {
+      context.onEnrollmentPending?.(pending);
+      picker.setDisabled(pending);
     },
-    fieldClassName: "channel-field channel-reference",
-    selectClassName: "channel-select",
   });
+  picker.field.classList.add("channel-field", "channel-reference");
+  picker.control.classList.add("channel-select");
+  picker.control.dataset.channelBinding = "";
+  picker.setActive(true);
+  // Configuration save refuses an enabled Teams channel without its app password binding, so a
+  // drawer that saves names it under the picker first. Create Agent's drawer only stages settings.
+  const enabled = body.querySelector<HTMLInputElement>("#msteams-enabled");
+  const requirePassword = () => picker.setRequired(!context.creating && enabled?.checked !== false);
+  enabled?.addEventListener("change", requirePassword);
+  requirePassword();
   body.append(
     element("h2", {}, "Microsoft app"),
     field("App ID", appId),
@@ -363,12 +385,17 @@ export const teams = {
   plugin: "msteams",
   description: "Personal messages and mentions in selected Teams channels.",
   setup:
-    "Requires an Azure Bot app, an app password Secret, and operator-configured public callback routing.",
+    "Requires an Azure Bot app, an app password Credential Source, and operator-configured public callback routing.",
   secretBindings: TEAMS_SECRET_BINDINGS,
+  acceptsBinding: (source, namespaceId) =>
+    source?.kind === "credential_source" && source.namespaceId === namespaceId,
   listFields: ["msteams-channel-ids", "msteams-group-users", "msteams-dm-users"],
   support,
   appendFields,
   validate(body) {
+    if (body.querySelector(".credential-enrollment:not([hidden])")) {
+      return "Create the new credential or Cancel before saving channel settings.";
+    }
     if (!body.querySelector<HTMLInputElement>("#msteams-enabled")!.checked) {
       return null;
     }
@@ -487,14 +514,7 @@ export const teams = {
     if (context.draftSecretBindings === undefined) {
       return undefined;
     }
-    const secret = context.draftChangedSecrets?.MSTEAMS_APP_PASSWORD;
-    return {
-      secretBindings: context.draftSecretBindings,
-      changedSecrets:
-        secret && secretIdForBinding(context.draftSecretBindings.MSTEAMS_APP_PASSWORD) === secret.id
-          ? [secret]
-          : [],
-    };
+    return { secretBindings: context.draftSecretBindings };
   },
   summary(config) {
     const count = Object.values(config.teams ?? {}).reduce(

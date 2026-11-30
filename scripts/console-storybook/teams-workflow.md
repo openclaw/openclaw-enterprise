@@ -1,7 +1,7 @@
 # Teams channel editor workflow
 
 Use **Components / Channels / Teams Editor** to inspect app and tenant IDs,
-the app-password Secret picker, channel mentions, and personal-message policy.
+the app password Credential Source picker, channel mentions, and personal-message policy.
 Change the personal policy to Allowlist, enter an exact user ID, save, reopen,
 and inspect native Configuration. Channel access must retain its separate rules.
 Open **Teams Inherited Channel Access**: the channel people show the
@@ -15,8 +15,8 @@ it, save and reopen to verify persistence; clear it and save to remove the nativ
 `sharePointSiteId` setting. Read the storage and organization-link explanation.
 An empty value must not block text-only Teams configuration.
 
-Also inspect **Teams**, **Teams Missing Secret**, **Teams Unsupported**, and
-**Teams Read Only**, **Teams Secrets Loading**, **Teams Save Denied**, and
+Also inspect **Teams**, **Teams Missing Source**, **Teams Unsupported**, and
+**Teams Read Only**, **Teams Sources Loading**, **Teams Save Denied**, and
 **Teams Save Pending**. Missing credentials prevent deployment; advanced native
 settings remain inspectable and cannot be flattened by the editor. In **Teams
 Unsupported**, open native Configuration JSON and confirm the sender allowlist
@@ -26,12 +26,12 @@ error, permission, and outcome-unknown states; Teams uses the same transaction.
 
 Inspect **Teams Directory Channels**, **Teams Directory Members**, **Teams
 Directory Denied**, **Teams Directory Request Rejected**, **Teams Directory
-Loading**, **Teams Directory Empty** and **Teams Directory Missing Secret**. Paste a Team link, search Engineering, select
+Loading**, **Teams Directory Empty** and **Teams Directory Missing Source**. Paste a Team link, search Engineering, select
 it, choose selected people, search Sam and select that member. Set personal
 messages to Allowlist and choose Alex. Save and reopen: native IDs persist;
 paste the Team link again to resolve names. Check exact-ID entry after the
 missing-consent error. After a rejected request, the message names the app,
-tenant and Team inputs, not directory egress. Check that changing Team, app, tenant or Secret prevents
+tenant and Team inputs, not directory egress. Check that changing Team, app, tenant or Source prevents
 old search results from becoming selections.
 
 Check mouse selection in Safari/WebKit as well as Chromium: selecting a result

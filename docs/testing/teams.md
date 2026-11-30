@@ -17,11 +17,11 @@ tenant access, proxy connectivity, model execution, or replies.
 
 `tests/browser/console-agent-channels.test.ts` exercises the regular console
 workflow through the development HTTP API: save separate personal and channel
-access, bind a Namespace Secret, grant Agent access, and retain the native
+access, bind a static Credential Source, and retain the native
 plugin selection. The same case saves the optional SharePoint upload site ID,
 checks it after reopening and an unrelated access edit, then clears it and
 verifies removal from native Configuration. This proves configuration handling,
-not Microsoft upload permissions or file delivery. Its directory case uses the real API, OCC, IAM, Secret Driver,
+not Microsoft upload permissions or file delivery. Its directory case uses the real API, OCC, IAM, OCC TokenService,
 and bundled Channel Driver with a local HTTP Microsoft protocol fixture. It
 selects names, saves native IDs, and preserves manual entry after consent denial.
 `tests/integration/teams-directory.test.ts` additionally checks Team-scoped
