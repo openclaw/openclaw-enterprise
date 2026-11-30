@@ -79,7 +79,6 @@ import {
   routedOptions,
   routedRevision,
   admitRevisionHarness,
-  labelSelectorLabels,
   selectorMatches,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
 import {
@@ -115,6 +114,7 @@ import {
 import {
   checkEmbeddedGatewayRetirement,
   checkGatewayRetirement,
+  retirementArtifactFixture,
 } from "./kubernetes-gateway-retirement-case.ts";
 import {
   checkStartupPluginInitialization,
@@ -135,11 +135,18 @@ import {
   checkActivationWithoutStatusProxy,
 } from "./kubernetes-workspace-node-activation-cases.ts";
 import { createEmbeddedReplacementKubernetesFixture } from "./kubernetes-embedded-replacement-fixture.ts";
+import {
+  stagedCredentialDeployment,
+  stagedCredentialOwner,
+  stagedOpenAiModel,
+  stagedSandboxPolicy,
+} from "./kubernetes-staged-inputs.ts";
 import { checkManagedReleaseDelivery } from "./kubernetes-managed-release-cases.ts";
 import { checkChannelPolicyDiagnostic } from "./kubernetes-channel-policy-diagnostic-case.ts";
 import {
   checkCanonicalGatewayChannelSecret,
   checkGatewayCredentialAggregateLimit,
+  checkGatewayStartupAuthorizationBeforePatch,
   checkDedicatedModelCredentialPreparation,
   checkExactAccountTokenEgress,
   checkPodModelCredentialPlacement,
@@ -285,22 +292,7 @@ import {
 } from "./kubernetes-resource-storage-cases.ts";
 import {
   checkContainmentRetirementRetry,
-  checkContainmentStopOrder,
-  checkFailedHarnessStopEndsWait,
-  checkForeignWorkloadPodRefusal,
-  checkGatewayDrainYield,
-  checkNativeHarnessStopsAtOnce,
-  checkOtherHarnessStopsDoNotWait,
-  checkProviderStopTermination,
-  checkRefusedCandidateStopOrder,
-  checkServingHarnessStopsAtOnce,
-  checkStartingHarnessStopBound,
-  checkStartingHarnessStopWaitsForServing,
-  checkStartingHarnessStopYields,
-  checkStopPreservesReplacement,
-  checkStopRetainsAgentStorage,
-  checkUnreadHarnessStopsAtOnce,
-  lifecycleNamespaceReads,
+  registerRevisionStopCases,
 } from "./kubernetes-revision-stop-cases.ts";
 import {
   assertExecStringsWithinBudget,
@@ -804,16 +796,7 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
     },
     async removeDeployment() {},
   };
-  const owner = {
-    ref: {
-      id: sandbox.id,
-      implementation: sandbox.implementation,
-      configurationId: "a".repeat(64),
-    },
-    require(capability) {
-      return capability === "sandbox" ? sandbox : proxy;
-    },
-  };
+  const owner = stagedCredentialOwner(sandbox, proxy);
   const fixture = dedicatedFirstDeployFixture({
     sandboxDriver: sandbox,
     credentialDeliveryRegistration: owner,
@@ -841,23 +824,15 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
           tokenServiceInstanceId: auth.tokenServiceInstanceId,
         },
       ],
-      sandboxPolicy: {
-        driverId: sandbox.id,
-        implementation: sandbox.implementation,
-        version: 1,
-        defaults: {},
-        additions: grants,
-      },
+      sandboxPolicy: stagedSandboxPolicy(sandbox, grants),
       executionAdmission: { version: 8, mode: "standalone" },
-      credentialDeployment: {
-        proxyDriverId: proxy.id,
-        driver: owner.ref,
+      credentialDeployment: stagedCredentialDeployment(proxy.id, owner.ref, {
         networkAccessPolicy: {
           allowed: grants.map(({ binary, host, ports }) => ({ binary, host, ports })),
         },
         bindings: [binding],
         injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: requests }],
-      },
+      }),
     },
   });
   assert.equal((await fixture.prepare()).ready, false);
@@ -979,16 +954,7 @@ test("staged Repository Compute freezes and revalidates only inspected dedicated
         },
         async removeDeployment() {},
       };
-      const registration = {
-        ref: {
-          id: sandbox.id,
-          implementation: sandbox.implementation,
-          configurationId: "a".repeat(64),
-        },
-        require(capability) {
-          return capability === "sandbox" ? sandbox : proxy;
-        },
-      };
+      const registration = stagedCredentialOwner(sandbox, proxy);
       const auth = {
         method: "credential_source",
         sourceId: "cs_model",
@@ -1084,23 +1050,17 @@ test("staged Repository Compute freezes and revalidates only inspected dedicated
               })),
             },
             sandboxPolicy: {
-              driverId: sandbox.id,
-              implementation: sandbox.implementation,
-              version: 1,
-              defaults: {},
-              additions: [],
+              ...stagedSandboxPolicy(sandbox, []),
               repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants),
             },
-            credentialDeployment: {
-              proxyDriverId: proxy.id,
-              driver: registration.ref,
+            credentialDeployment: stagedCredentialDeployment(proxy.id, registration.ref, {
               bindings: [model, repository],
               networkAccessPolicy: { allowed: [modelRequest, ...repositoryRequests] },
               injectionPolicies: [
                 { bindingRef: model.bindingRef, allowedRequests: [modelRequest] },
                 { bindingRef: repository.bindingRef, allowedRequests: repositoryRequests },
               ],
-            },
+            }),
           },
         });
       // This controlled release selection exercises Compute; it does not qualify an actual image.
@@ -1271,28 +1231,11 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
       presentation: "bearer",
     },
   };
-  const stagedAuth = {
-    method: "credential_source",
-    sourceId: "cs_staged_model",
-    tokenServiceInstanceId: "tokens",
-    sourceType: "static",
-  };
-  const modelGrant = {
-    id: "model-egress",
-    binary: "/usr/local/bin/node",
-    host: "api.openai.com",
-    ports: [{ from: 443, to: 443 }],
-  };
-  const modelBinding = {
-    bindingRef: "model",
-    sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: stagedAuth.sourceId },
-    consumer: { kind: "model", providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
-  };
+  const model = stagedOpenAiModel(tenant.id);
   let target;
   let prepared;
   const removals = [];
-  const bindings = [pluginBinding, modelBinding];
+  const bindings = [pluginBinding, model.binding];
   const projections = bindings.map((binding) => ({
     bindingRef: binding.bindingRef,
     environment: binding.projection.environment,
@@ -1344,25 +1287,15 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
       removals.push(removal);
     },
   };
-  const registration = {
-    ref: {
-      id: sandbox.id,
-      implementation: sandbox.implementation,
-      configurationId: "a".repeat(64),
-    },
-    require(capability) {
-      return capability === "sandbox" ? sandbox : proxy;
-    },
-  };
-  const harnessAuth = stagedAuth;
+  const registration = stagedCredentialOwner(sandbox, proxy);
   const modelSource = {
     ...pluginSource,
-    id: stagedAuth.sourceId,
-    type: stagedAuth.sourceType,
+    id: model.auth.sourceId,
+    type: model.auth.sourceType,
     config: { provider_preset: "openai" },
   };
   const context = {
-    harnessAuth,
+    harnessAuth: model.auth,
     credentialSources: [pluginSource, modelSource],
     async configureCredentialDeployment(configuration) {
       assert.deepEqual(configuration.targetRef, target);
@@ -1376,7 +1309,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     revision: {
       ...nativeSandboxRevision(sandbox.id),
       agentId: "agent-mixed",
-      harnessAuth,
+      harnessAuth: model.auth,
       credentialSources: [
         {
           sourceId: pluginSource.id,
@@ -1384,7 +1317,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
           tokenServiceInstanceId: "tokens",
         },
         {
-          sourceId: stagedAuth.sourceId,
+          sourceId: model.auth.sourceId,
           sourceType: "static",
           tokenServiceInstanceId: "tokens",
         },
@@ -1401,39 +1334,16 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
           },
         },
       },
-      sandboxPolicy: {
-        driverId: sandbox.id,
-        implementation: sandbox.implementation,
-        version: 1,
-        defaults: {},
-        additions: [modelGrant],
-      },
+      sandboxPolicy: stagedSandboxPolicy(sandbox, [model.grant]),
       executionAdmission: { version: 8, mode: "standalone" },
-      credentialDeployment: {
-        proxyDriverId: proxy.id,
-        driver: registration.ref,
-        networkAccessPolicy: {
-          allowed: [
-            { binary: modelGrant.binary, host: modelGrant.host, ports: modelGrant.ports },
-            pluginRequest,
-          ],
-        },
+      credentialDeployment: stagedCredentialDeployment(proxy.id, registration.ref, {
+        networkAccessPolicy: { allowed: [model.network, pluginRequest] },
         bindings,
         injectionPolicies: [
           { bindingRef: pluginBinding.bindingRef, allowedRequests: [pluginRequest] },
-          {
-            bindingRef: modelBinding.bindingRef,
-            allowedRequests: [
-              {
-                binary: modelGrant.binary,
-                host: modelGrant.host,
-                ports: modelGrant.ports,
-                requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-              },
-            ],
-          },
+          { bindingRef: model.binding.bindingRef, allowedRequests: [model.request] },
         ],
-      },
+      }),
     },
   });
   // Plugin injection does not supply the model Secret used by separate API-key auth.
@@ -1499,30 +1409,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
 test("staged Compute prepares an idle target, activates the Harness, and publishes only after readiness", async () => {
   // The real Compute path uses controlled Sandbox and Proxy Drivers; these observations do not
   // establish native Provider readiness, Kubernetes behavior, or a real Harness execution.
-  const auth = {
-    method: "credential_source",
-    sourceId: "cs_staged_model",
-    tokenServiceInstanceId: "tokens",
-    sourceType: "static",
-  };
-  const grant = {
-    id: "model-egress",
-    binary: "/usr/local/bin/node",
-    host: "api.openai.com",
-    ports: [{ from: 443, to: 443 }],
-  };
-  const request = {
-    binary: grant.binary,
-    host: grant.host,
-    ports: grant.ports,
-    requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-  };
-  const binding = {
-    bindingRef: "model",
-    sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
-    consumer: { kind: "model", providerId: "openai" },
-    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
-  };
+  const { auth, grant, network, request, binding } = stagedOpenAiModel(tenant.id);
   const projection = {
     bindingRef: binding.bindingRef,
     environment: binding.projection.environment,
@@ -1644,16 +1531,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
       }
     },
   };
-  const selectedOwner = {
-    ref: {
-      id: sandboxDriver.id,
-      implementation: sandboxDriver.implementation,
-      configurationId: "a".repeat(64),
-    },
-    require(capability) {
-      return capability === "sandbox" ? sandboxDriver : proxyDriver;
-    },
-  };
+  const selectedOwner = stagedCredentialOwner(sandboxDriver, proxyDriver);
   const context = {
     harnessAuth: auth,
     workspaceSetup: {
@@ -1673,23 +1551,13 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
     ...nativeSandboxRevision(sandboxDriver.id),
     agentId: context.workspaceSetup.agentId,
     harnessAuth: auth,
-    sandboxPolicy: {
-      driverId: sandboxDriver.id,
-      implementation: sandboxDriver.implementation,
-      version: 1,
-      defaults: {},
-      additions: [grant],
-    },
+    sandboxPolicy: stagedSandboxPolicy(sandboxDriver, [grant]),
     executionAdmission: { version: 8, mode: "standalone" },
-    credentialDeployment: {
-      proxyDriverId: proxyDriver.id,
-      driver: selectedOwner.ref,
-      networkAccessPolicy: {
-        allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
-      },
+    credentialDeployment: stagedCredentialDeployment(proxyDriver.id, selectedOwner.ref, {
+      networkAccessPolicy: { allowed: [network] },
       bindings: [binding],
       injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [request] }],
-    },
+    }),
   };
   const mismatched = dedicatedFirstDeployFixture({
     sandboxDriver,
@@ -4571,15 +4439,8 @@ test("dedicated OpenClaw gateway receives Agent plugin approvers without plugin 
   assert.equal(env.includes("OPENCLAW_PLUGIN_STATUS_PORT"), false);
 });
 
-test("dedicated OpenClaw renders an enrolled Harness without exposing model credentials to its gateway", async () => {
-  const driverOptions = routedOptions({
-    runtime: {
-      transportSecretPrefix: "transport",
-      gatewayStorageClassName: "local-path",
-      nativeOpenClawSessionCapacity: 12,
-    },
-  });
-  const sandboxDriver = {
+function nativeWorkerSandbox() {
+  return {
     id: "sandbox-native-worker",
     implementation: "test/native-worker",
     capability: "sandbox",
@@ -4588,6 +4449,17 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
     async provisionHarness() {},
     async cleanup() {},
   };
+}
+
+test("dedicated OpenClaw renders an enrolled Harness without exposing model credentials to its gateway", async () => {
+  const driverOptions = routedOptions({
+    runtime: {
+      transportSecretPrefix: "transport",
+      gatewayStorageClassName: "local-path",
+      nativeOpenClawSessionCapacity: 12,
+    },
+  });
+  const sandboxDriver = nativeWorkerSandbox();
   const driver = new KubernetesComputeDriver(driverOptions, { sandboxDriver, nodeEnrollment: {} });
   const namespace = kubernetesNamespaceName(tenant.id);
   const namespaceAddress = { name: namespace, plane: "execution" };
@@ -5093,6 +4965,23 @@ test(
   checkChannelPolicyDiagnostic,
 );
 
+// Admission writes to the Harness and Compute records. Give each case its own copies and
+// let the caller decide when to admit, especially when checking foreign ownership.
+function dedicatedCodexRevisionCore({ id, implementation }) {
+  return {
+    namespaceId: tenant.id,
+    revision: 1,
+    executionAdmission: { version: 2, mode: "unprotected" },
+    configurationId: "cfg_00000000-0000-4000-8000-000000000001",
+    configurationKind: "agent",
+    configurationGeneration: 1,
+    harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
+    harnessAuth: apiKeyAuth,
+    compute: { id, implementation },
+    createdAt: tenant.createdAt,
+  };
+}
+
 test("native channel settings require readable Credential Source bindings", async () => {
   const driver = new KubernetesComputeDriver(
     routedOptions({
@@ -5106,19 +4995,10 @@ test("native channel settings require readable Credential Source bindings", asyn
   );
   const agentId = "agent-a";
   const revision = {
+    ...dedicatedCodexRevisionCore(driver),
     id: "revision-a-1",
-    namespaceId: tenant.id,
     agentId,
-    revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
-    configurationId: "cfg_00000000-0000-4000-8000-000000000001",
-    configurationKind: "agent",
-    configurationGeneration: 1,
-    harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
-    harnessAuth: apiKeyAuth,
-    compute: { id: driver.id, implementation: driver.implementation },
     servicePrincipalId: "service-principal-agent-a",
-    createdAt: tenant.createdAt,
   };
   revision.configuration = createHarnessConfiguration("codex", "gpt-5");
   admitRevisionHarness(driver, revision);
@@ -5416,22 +5296,25 @@ test(
   checkProviderFencedRuntimeStatus,
 );
 
+function projectedRuntimeOptions(runtimeOverrides = {}) {
+  return {
+    runtime: {
+      transportSecretPrefix: "transport",
+      gatewayStorageClassName: "local-path",
+      ...runtimeOverrides,
+    },
+    servicePrincipalCredentials: {
+      mode: "projectedServiceAccountToken",
+      audience: "openclaw-controller",
+      expirationSeconds: 900,
+    },
+  };
+}
+
 async function exerciseEmbeddedReplacement(scenario) {
   const { providerId, model, environmentName, api, baseUrl, predecessorManagedMode } = scenario;
   const modelRef = `${providerId}/${model}`;
-  const driver = createKubernetesComputeDriver(
-    routedOptions({
-      runtime: {
-        transportSecretPrefix: "transport",
-        gatewayStorageClassName: "local-path",
-      },
-      servicePrincipalCredentials: {
-        mode: "projectedServiceAccountToken",
-        audience: "openclaw-controller",
-        expirationSeconds: 900,
-      },
-    }),
-  );
+  const driver = createKubernetesComputeDriver(routedOptions(projectedRuntimeOptions()));
   const namespace = kubernetesNamespaceName(tenant.id);
   const agentId = "agent-embedded-recovery";
   const suffix = createHash("sha256").update(agentId).digest("hex").slice(0, 12);
@@ -5869,6 +5752,19 @@ test("Kubernetes lifecycle owners cannot be replaced after their first operation
   assert.throws(() => driver.setLifecycleDrivers([]), /owners cannot change.*operations begin/i);
 });
 
+function lifecycleConfiguration() {
+  return {
+    agents: { defaults: { model: "codex/gpt-5" } },
+    gateway: { controlUi: { enabled: false } },
+    logging: {
+      level: "info",
+      consoleLevel: "info",
+      consoleStyle: "json",
+    },
+    diagnostics: { otel: { logs: false } },
+  };
+}
+
 test("Kubernetes lifecycle hooks never run before cluster ownership and workload identity checks", async () => {
   const calls = [];
   const selected = {
@@ -5895,29 +5791,14 @@ test("Kubernetes lifecycle hooks never run before cluster ownership and workload
     { lifecycleDrivers: [selected] },
   );
   const foreignRevision = {
+    ...dedicatedCodexRevisionCore({
+      id: "another-driver",
+      implementation: "another-implementation",
+    }),
     id: "revision-foreign-1",
-    namespaceId: tenant.id,
     agentId: "agent-foreign",
-    revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
-    configurationId: "cfg_00000000-0000-4000-8000-000000000001",
-    configurationKind: "agent",
-    configurationGeneration: 1,
-    configuration: {
-      agents: { defaults: { model: "codex/gpt-5" } },
-      gateway: { controlUi: { enabled: false } },
-      logging: {
-        level: "info",
-        consoleLevel: "info",
-        consoleStyle: "json",
-      },
-      diagnostics: { otel: { logs: false } },
-    },
-    harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
-    harnessAuth: apiKeyAuth,
-    compute: { id: "another-driver", implementation: "another-implementation" },
     servicePrincipalId: "service-principal-agent-foreign",
-    createdAt: tenant.createdAt,
+    configuration: lifecycleConfiguration(),
   };
 
   // Hooks cannot prepare or revoke tenant infrastructure until its cluster ownership is verified.
@@ -6026,20 +5907,8 @@ test(
 );
 
 test("provider-owned Harness requirements preserve the exact projected ServicePrincipal identity", () => {
-  const runtime = {
-    transportSecretPrefix: "transport",
-    gatewayStorageClassName: "local-path",
-  };
-  const driver = createKubernetesComputeDriver(
-    options({
-      runtime,
-      servicePrincipalCredentials: {
-        mode: "projectedServiceAccountToken",
-        audience: "openclaw-controller",
-        expirationSeconds: 900,
-      },
-    }),
-  );
+  const projected = projectedRuntimeOptions();
+  const driver = createKubernetesComputeDriver(options(projected));
   const ownership = {
     namespaceId: tenant.id,
     agentId: "agt_00000000-0000-4000-8000-000000000001",
@@ -6091,21 +5960,12 @@ test("provider-owned Harness requirements preserve the exact projected ServicePr
     },
   });
 
-  const withoutProjection = createKubernetesComputeDriver(options({ runtime }));
+  const withoutProjection = createKubernetesComputeDriver(options({ runtime: projected.runtime }));
   assert.equal(launch(withoutProjection).workloadIdentity, undefined);
 });
 
 test("the OpenShell gateway allowlist admits every label Compute puts on a Harness Pod", () => {
-  const driver = createKubernetesComputeDriver(
-    options({
-      runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
-      servicePrincipalCredentials: {
-        mode: "projectedServiceAccountToken",
-        audience: "openclaw-controller",
-        expirationSeconds: 900,
-      },
-    }),
-  );
+  const driver = createKubernetesComputeDriver(options(projectedRuntimeOptions()));
   // Every optional ownership field is set, so the Harness carries the widest label set.
   const agentId = "agt_00000000-0000-4000-8000-000000000002";
   const launch = driver.harnessLaunch({
@@ -6199,10 +6059,12 @@ test("provider Harness public trust rejects invalid material and composes with e
     const writes = [];
     driver.apiClients = Promise.resolve({
       core: {
-        async readNamespacedConfigMap() {
+        async readNamespacedConfigMap({ namespace }) {
+          assert.equal(namespace, target.name);
           throw Object.assign(new Error("not found"), { statusCode: 404 });
         },
-        async patchNamespacedConfigMap({ body }) {
+        async patchNamespacedConfigMap({ body, namespace }) {
+          assert.equal(namespace, target.name);
           writes.push(body);
         },
       },
@@ -6268,30 +6130,12 @@ test(
 test("revision lifecycle rejects invalid ownership and unsupported workloads before cluster access", async (t) => {
   const driver = createKubernetesComputeDriver(options());
   const revision = {
+    ...dedicatedCodexRevisionCore(driver),
     id: "revision-a-1",
-    namespaceId: tenant.id,
     agentId: "agent-a",
-    revision: 1,
-    executionAdmission: { version: 2, mode: "unprotected" },
-    configurationId: "cfg_00000000-0000-4000-8000-000000000001",
-    configurationKind: "agent",
-    configurationGeneration: 1,
-    gatewayManagedMode: false,
-    configuration: {
-      agents: { defaults: { model: "codex/gpt-5" } },
-      gateway: { controlUi: { enabled: false } },
-      logging: {
-        level: "info",
-        consoleLevel: "info",
-        consoleStyle: "json",
-      },
-      diagnostics: { otel: { logs: false } },
-    },
-    harness: { id: "codex", version: "1.0.0", mode: "dedicated" },
-    harnessAuth: apiKeyAuth,
-    compute: { id: driver.id, implementation: driver.implementation },
     servicePrincipalId: "service-principal-agent-a",
-    createdAt: tenant.createdAt,
+    gatewayManagedMode: false,
+    configuration: lifecycleConfiguration(),
   };
 
   admitRevisionHarness(driver, revision);
@@ -6380,30 +6224,8 @@ test("revision lifecycle rejects invalid ownership and unsupported workloads bef
   }
 
   const production = new KubernetesComputeDriver(
-    routedOptions({
-      runtime: {
-        transportSecretPrefix: "transport",
-        gatewayStorageClassName: "local-path",
-        channelEgress: channelEgressOptions,
-      },
-      servicePrincipalCredentials: {
-        mode: "projectedServiceAccountToken",
-        audience: "openclaw-controller",
-        expirationSeconds: 900,
-      },
-    }),
-    {
-      nodeEnrollment: {},
-      sandboxDriver: {
-        id: "sandbox-native-worker",
-        implementation: "test/native-worker",
-        capability: "sandbox",
-        supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-        facets: ["networking", "filesystem", "process"],
-        async provisionHarness() {},
-        async cleanup() {},
-      },
-    },
+    routedOptions(projectedRuntimeOptions({ channelEgress: channelEgressOptions })),
+    { nodeEnrollment: {}, sandboxDriver: nativeWorkerSandbox() },
   );
   assertDedicatedOpenClawCatalog(production);
   await assertKubernetesOperatorCredentials(production, revision);
@@ -6884,196 +6706,7 @@ test(
   checkGatewayPrivateStateClaimOwnership,
 );
 
-test(
-  "stopping a Kubernetes revision and retiring its predecessor retains Agent storage",
-  checkStopRetainsAgentStorage,
-);
-
-for (const cutover of ["already deployed", "during Deployment deletion", "during route deletion"]) {
-  test(`stopping a predecessor preserves its replacement ${cutover}`, () =>
-    checkStopPreservesReplacement(cutover));
-}
-
-test(
-  "stopping a containment-only Kubernetes revision removes its workload before Sandbox cleanup",
-  checkContainmentStopOrder,
-);
-
-// The termination wait refuses a listed Pod outside its selector at once instead of waiting
-// for it to end (finding 1581). The Pod would be gone after two polls, so a wait that accepts
-// it finishes the stop instead.
-test(
-  "a workload termination wait refuses a Pod of another revision",
-  checkForeignWorkloadPodRefusal,
-);
-
-test(
-  "a refused candidate's stop deletes its Harness before the Gateway drains",
-  checkRefusedCandidateStopOrder,
-);
-
-test(
-  "an Agent stop's Gateway drain yields to due work and keeps the Harness until it ends",
-  checkGatewayDrainYield,
-);
-
-test(
-  "stopping a provider-owned Kubernetes revision waits for Sandbox workload termination",
-  checkProviderStopTermination,
-);
-
-test(
-  "an ordinary stop lets a starting OpenShell Harness finish before its Sandbox is deleted",
-  checkStartingHarnessStopWaitsForServing,
-);
-
-test(
-  "an ordinary stop deletes an OpenShell Harness once it reports a held startup failure",
-  checkFailedHarnessStopEndsWait,
-);
-
-test(
-  "an ordinary stop deletes a serving OpenShell Harness at once",
-  checkServingHarnessStopsAtOnce,
-);
-
-test(
-  "a failed OpenShell Harness status read does not hold an ordinary stop",
-  checkUnreadHarnessStopsAtOnce,
-);
-
-test(
-  "the wait for a starting OpenShell Harness yields to due work",
-  checkStartingHarnessStopYields,
-);
-
-test(
-  "the wait for a starting OpenShell Harness ends 120 s after its first starting read",
-  checkStartingHarnessStopBound,
-);
-
-test(
-  "deleting an Agent and stopping a refused candidate do not wait for a starting Harness",
-  checkOtherHarnessStopsDoNotWait,
-);
-
-test(
-  "an ordinary stop deletes a dedicated OpenClaw worker's Sandbox without waiting for its Harness",
-  checkNativeHarnessStopsAtOnce,
-);
-
-test("stop and retirement end credential-source access through Sandbox cleanup", async () => {
-  // Salvaged from #146: stop and retirement must still shut the workload down when credential
-  // cleanup is uncertain, and must not report completion until it is confirmed. On main the
-  // Credential Gateway attachment lives only in the paired Sandbox, so Sandbox cleanup is the
-  // withdrawal; OCC has no withdraw caller, and a failed cleanup must keep the work retryable.
-  const cleanupCalls = [];
-  let failCleanup = true;
-  let podObservations = 0;
-  const sandboxDriver = {
-    id: "sandbox-credential-stop",
-    implementation: "test/provider-owned",
-    capability: "sandbox",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-    facets: ["networking", "filesystem", "process"],
-    async provisionHarness() {
-      assert.fail("stop and retirement must not provision a Harness workload");
-    },
-    async cleanup(context) {
-      cleanupCalls.push(context.revision?.id);
-      if (failCleanup) {
-        failCleanup = false;
-        throw new Error("sandbox cleanup failed");
-      }
-    },
-  };
-  const unexpected = (method) => async () => {
-    assert.fail(`stop and retirement must not call Credential Gateway ${method}`);
-  };
-  const credentialGatewayDriver = {
-    id: "credential-gateway-stop",
-    implementation: "test/credential-gateway",
-    capability: "credential_gateway",
-    attachForRevision: unexpected("attachForRevision"),
-    attachmentStatus: unexpected("attachmentStatus"),
-    withdraw: unexpected("withdraw"),
-    removeSource: unexpected("removeSource"),
-  };
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver, credentialGatewayDriver });
-  const harnessAuth = {
-    method: "credential_source",
-    sourceId: "cs_00000000-0000-4000-8000-000000000146",
-    credentialGatewayId: credentialGatewayDriver.id,
-    sourceType: "openai",
-    loginMode: "api_key",
-  };
-  const revision = routedRevision(driver, {
-    id: "revision-credential-stop",
-    sandboxDriverId: sandboxDriver.id,
-    harnessAuth,
-  });
-  const namespace = kubernetesNamespaceName(revision.namespaceId);
-  const namespaceReads = lifecycleNamespaceReads(driver, namespace, revision.namespaceId);
-  const notFound = () => Object.assign(new Error("Not found"), { code: 404 });
-  driver.apiClients = Promise.resolve({
-    core: {
-      async readNamespacedSecret() {
-        throw notFound();
-      },
-      async readNamespacedService() {
-        throw notFound();
-      },
-      async readNamespacedServiceAccount() {
-        throw notFound();
-      },
-      async readNamespacedPersistentVolumeClaim() {
-        throw notFound();
-      },
-      async readNamespacedConfigMap() {
-        throw notFound();
-      },
-      ...namespaceReads,
-      async listNamespacedPod(request) {
-        const selected = labelSelectorLabels(request.labelSelector);
-        if (selected["openclaw.dev/workload-role"] === "agent") {
-          // The Harness is only observed as gone after its Sandbox cleanup succeeded.
-          assert.equal(failCleanup, false);
-          podObservations += 1;
-        }
-        return { apiVersion: "v1", kind: "PodList", items: [] };
-      },
-    },
-    apps: {
-      async readNamespacedDeployment() {
-        throw notFound();
-      },
-    },
-    networking: {
-      async readNamespacedNetworkPolicy() {
-        throw notFound();
-      },
-    },
-    objects: {
-      async read() {
-        throw notFound();
-      },
-    },
-  });
-
-  // An uncertain cleanup fails the stop, so the worker keeps the stop pending and retries.
-  await assert.rejects(driver.stopRevision(revision), /sandbox cleanup failed/);
-  assert.deepEqual(cleanupCalls, [revision.id]);
-  assert.equal(podObservations, 0);
-
-  await driver.stopRevision(revision);
-  assert.deepEqual(cleanupCalls, [revision.id, revision.id]);
-  assert.equal(podObservations, 1);
-
-  // Retirement of the same revision repeats the idempotent cleanup instead of skipping it.
-  await driver.retireRevision(revision);
-  assert.deepEqual(cleanupCalls, [revision.id, revision.id, revision.id]);
-  assert.equal(podObservations, 2);
-});
+registerRevisionStopCases(test);
 
 test(
   "retiring a running embedded revision waits for gateway Pods and removes owned artifacts",
@@ -7108,17 +6741,13 @@ for (const stopped of [false, true]) {
     const target = { name: namespace, plane: "execution" };
     const gatewayName = `gateway-${digest(revision.agentId)}`;
     const ownership = { namespaceId: revision.namespaceId, agentId: revision.agentId };
-    const key = (kind, name) => `${kind}:${name}`;
-    const objects = new Map();
-    const save = (object) => {
-      assert.equal(object.metadata.namespace ?? namespace, namespace);
-      object.metadata.uid ??= `${object.metadata.name}-uid`;
-      objects.set(key(object.kind, object.metadata.name), structuredClone(object));
-    };
-    save({
+    const { clients, resources, key, save, read, removeArtifact, deletions } =
+      retirementArtifactFixture(namespace);
+    const activeNamespace = {
       ...driver.manifest("v1", "Namespace", namespace, { namespaceId: revision.namespaceId }),
       status: { phase: "Active" },
-    });
+    };
+    save(activeNamespace);
     // Stop already removed the Gateway Deployment; Agent deletion then retires the revision.
     if (!stopped) {
       const gateway = driver.manifest("apps/v1", "Deployment", gatewayName, ownership, target);
@@ -7140,6 +6769,7 @@ for (const stopped of [false, true]) {
     ];
     const policyNames = policies.map(({ metadata }) => metadata.name);
     assert.ok(policyNames.includes(`allow-gateway-workspace-node-${digest(revision.agentId)}`));
+    assert.ok(policyNames.includes(`allow-workspace-node-gateway-${digest(revision.agentId)}`));
     for (const policy of policies) {
       save(policy);
     }
@@ -7154,102 +6784,53 @@ for (const stopped of [false, true]) {
     save(sibling);
 
     const trustName = `harness-trust-${digest(revision.agentId)}-rev-${digest(revision.id)}`;
-    const trust = {
-      ...driver.manifest(
-        "v1",
-        "ConfigMap",
-        trustName,
-        { ...ownership, servicePrincipalId: revision.servicePrincipalId, revisionId: revision.id },
-        target,
-      ),
+    const publicTrust = (name, owner) => ({
+      ...driver.manifest("v1", "ConfigMap", name, { ...owner, revisionId: revision.id }, target),
       immutable: true,
       data: { "ca-bundle.pem": tls.caBundle },
-    };
-    save(trust);
-    const siblingTrust = {
-      ...driver.manifest(
-        "v1",
-        "ConfigMap",
-        `harness-trust-${digest("agent-sibling")}-rev-${digest(revision.id)}`,
-        { ...ownership, agentId: "agent-sibling", revisionId: revision.id },
-        target,
-      ),
-      immutable: true,
-      data: { "ca-bundle.pem": tls.caBundle },
-    };
+    });
+    save(publicTrust(trustName, { ...ownership, servicePrincipalId: revision.servicePrincipalId }));
+    const siblingTrust = publicTrust(
+      `harness-trust-${digest("agent-sibling")}-rev-${digest(revision.id)}`,
+      { ...ownership, agentId: "agent-sibling" },
+    );
     save(siblingTrust);
 
-    const deleted = [];
-    const missing = (kind, name) =>
-      Object.assign(new Error(`${kind} ${name} not found`), { code: 404 });
-    const read = (kind) => async (request) => {
-      const name = request.name ?? request.metadata?.name;
-      const value = objects.get(key(kind, name));
-      if (value === undefined) {
-        throw missing(kind, name);
-      }
-      return structuredClone(value);
-    };
-    const remove = (kind) => async (request) => {
-      const current = await read(kind)(request);
-      assert.equal(request.namespace, namespace);
-      assert.equal(request.body?.preconditions?.uid, current.metadata.uid);
-      deleted.push(`${kind}/${request.name}`);
-      objects.delete(key(kind, request.name));
-      return {};
-    };
-    const core = {
-      async listNamespace() {
-        return { apiVersion: "v1", kind: "NamespaceList", items: [] };
-      },
-      readNamespace: read("Namespace"),
-      async listNamespacedPod() {
-        return { apiVersion: "v1", kind: "PodList", items: [] };
-      },
-    };
-    for (const kind of [
-      "ConfigMap",
-      "Secret",
-      "Service",
-      "ServiceAccount",
-      "PersistentVolumeClaim",
-    ]) {
-      core[`readNamespaced${kind}`] = read(kind);
-      core[`deleteNamespaced${kind}`] = remove(kind);
-    }
     driver.apiClients = Promise.resolve({
-      core,
-      apps: {
-        readNamespacedDeployment: read("Deployment"),
-        deleteNamespacedDeployment: remove("Deployment"),
-      },
-      networking: {
-        readNamespacedNetworkPolicy: read("NetworkPolicy"),
-        deleteNamespacedNetworkPolicy: remove("NetworkPolicy"),
+      ...clients,
+      core: {
+        ...clients.core,
+        deleteNamespacedSecret: removeArtifact("Secret"),
+        async listNamespacedPod() {
+          return { apiVersion: "v1", kind: "PodList", items: [] };
+        },
       },
       objects: {
-        read: async (object) => read(object.kind)(object),
+        read: async ({ kind, name, metadata }) => read(kind, namespace, name ?? metadata?.name),
       },
     });
 
+    const expectedDeletions = [
+      ...(stopped ? [] : [key("Deployment", gatewayName)]),
+      key("ConfigMap", trustName),
+      ...policyNames.map((name) => key("NetworkPolicy", name)),
+    ].sort();
+    const survivors = new Map([
+      [key("Namespace", namespace), activeNamespace],
+      [key("NetworkPolicy", sibling.metadata.name), sibling],
+      [key("ConfigMap", siblingTrust.metadata.name), siblingTrust],
+    ]);
+
     await driver.retireRevision(revision);
     assert.deepEqual(cleanupCalls, [revision.id]);
-    assert.equal(
-      objects.has(key("ConfigMap", trustName)),
-      false,
-      "retirement removes exact public trust",
-    );
-    assert.deepEqual(objects.get(key("ConfigMap", siblingTrust.metadata.name)), siblingTrust);
-    assert.equal(objects.has(key("Deployment", gatewayName)), false);
-    for (const name of policyNames) {
-      assert.equal(objects.has(key("NetworkPolicy", name)), false, `${name} must be deleted`);
-    }
-    assert.deepEqual(objects.get(key("NetworkPolicy", sibling.metadata.name)), sibling);
+    assert.deepEqual(deletions.map(({ kind, name }) => key(kind, name)).sort(), expectedDeletions);
+    assert.deepEqual(resources, survivors);
 
     // A retried retirement finds nothing left to delete.
-    const deletedOnce = deleted.length;
     await driver.retireRevision(revision);
-    assert.equal(deleted.length, deletedOnce);
+    assert.equal(deletions.length, expectedDeletions.length);
+    assert.deepEqual(resources, survivors);
+    assert.deepEqual(cleanupCalls, [revision.id, revision.id]);
   });
 }
 
@@ -7524,6 +7105,10 @@ test(
 );
 
 test(
+  "dedicated Gateway preparation authorizes startup credentials before patching the Deployment",
+  checkGatewayStartupAuthorizationBeforePatch,
+);
+test(
   "shared tenant preparation waits for missing infrastructure and rejects a foreign owner",
   checkSharedTenantPreparationOwnership,
 );
@@ -7690,12 +7275,7 @@ test(
 test("SandboxDriver Harness Pods get transport ingress and only workspace-node egress", () => {
   const options = routedOptions({
     network: { pluginStatusProxySourceCidrs: ["192.0.2.20/32"] },
-    runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
-    servicePrincipalCredentials: {
-      mode: "projectedServiceAccountToken",
-      audience: "openclaw-controller",
-      expirationSeconds: 900,
-    },
+    ...projectedRuntimeOptions(),
   });
   const driver = new KubernetesComputeDriver(options, {
     sandboxDriver: { id: "sandbox-provider", async provisionHarness() {} },
