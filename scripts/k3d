@@ -214,6 +214,11 @@ configure_podman() {
     # The Linux podman CLI ignores DOCKER_HOST; CONTAINER_HOST routes it to the
     # same socket so image pulls and builds reach the storage k3d reads.
     export CONTAINER_HOST="$DOCKER_HOST"
+    # A named Podman connection overrides CONTAINER_HOST, so an inherited
+    # selector would route the CLI and the preflight probe to another service
+    # while k3d uses the pinned socket. Clear it to keep every Podman command
+    # on one socket and one image store.
+    unset CONTAINER_CONNECTION
   fi
   export PODMAN_COMPOSE_PROVIDER="$podman_compose_bin"
   preflight_podman_engine
@@ -391,6 +396,15 @@ for command in node k3d kubectl; do
 done
 select_engine
 
+# The system and user Podman sockets both select engine=podman, so the state
+# directory alone cannot tell them apart; preparation records this endpoint in
+# the state journal and reuse or cleanup rejects a different selection.
+case "$engine" in
+  podman) container_endpoint="$DOCKER_HOST" ;;
+  docker) container_endpoint="${DOCKER_HOST:-docker-default}" ;;
+esac
+export OCC_K3D_CONTAINER_ENDPOINT="$container_endpoint"
+
 if [ "$harness" = "openclaw" ] && { [ "$action" = "demo" ] || [ "$action" = "test" ]; }; then
   info "WARNING: Dedicated native OpenClaw is experimental."
 fi
@@ -540,6 +554,19 @@ validate_prepared_environment() {
     if (state.resources.some(({ owner }) => owner !== state.prefix)) {
       reject("prepared state contains a resource owned by another prefix");
     }
+    if (
+      typeof state.containerEndpoint !== "string" ||
+      state.containerEndpoint.length === 0
+    ) {
+      reject(
+        "prepared state does not record the container endpoint that created it; run ./scripts/k3d down and prepare again",
+      );
+    }
+    if (state.containerEndpoint !== process.env.OCC_K3D_CONTAINER_ENDPOINT) {
+      reject(
+        `prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${process.env.OCC_K3D_CONTAINER_ENDPOINT}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET or DOCKER_HOST, or run ./scripts/k3d down`,
+      );
+    }
     const requiredResource = (kind, namePattern) => {
       const matches = state.resources.filter(
         (resource) => resource.kind === kind && resource.status === "ready",
@@ -567,6 +594,33 @@ validate_prepared_environment() {
       reject("prepared environment does not select the owned k3d cluster");
     }
   ' "$state_file" "$env_file" "$repo_root" "$prepared_lane"
+}
+
+verify_prepared_endpoint() {
+  # Cleanup must stay usable as the recovery action, so a state that predates
+  # endpoint recording remains cleanable; only a recorded mismatch is refused.
+  # The embedded JavaScript must not use shell interpolation.
+  # shellcheck disable=SC2016
+  node -e '
+    const { readFileSync } = require("node:fs");
+    let state;
+    try {
+      state = JSON.parse(readFileSync(process.argv[1], "utf8"));
+    } catch {
+      process.exit(0);
+    }
+    const selected = process.env.OCC_K3D_CONTAINER_ENDPOINT;
+    if (
+      typeof state.containerEndpoint !== "string" ||
+      state.containerEndpoint === selected
+    ) {
+      process.exit(0);
+    }
+    console.error(
+      `k3d: prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET or DOCKER_HOST, then run down again.`,
+    );
+    process.exit(1);
+  ' "$state_file"
 }
 
 release_lifecycle_lock() {
@@ -797,6 +851,7 @@ if [ "$action" = "down" ]; then
     echo "$engine_label-backed k3d environment is already down."
     exit 0
   fi
+  verify_prepared_endpoint
   info "Removing the owned cluster, images, and PostgreSQL resources."
   node scripts/ci/cleanup.ts --state "$state_file"
   rm -f "$env_file" "$ready_file" "$reset_file"

@@ -32,14 +32,18 @@ Access to a rootful Podman socket is root-equivalent without a sudo password
 for anything that already runs as your user, the same property as Docker group
 membership. The socket and the access grants stay active after the profile
 stops, until you remove them or reboot the host. Remove them when you are done,
-including after a failed run:
+including after a failed run. Remove the lane's resources first: `down` needs
+the same socket access, so revoking it earlier leaves the cluster, images, and
+database behind:
 
 ```bash
 sudo systemctl start podman.socket
 sudo setfacl -m u:"$(id -un)":x /run/podman
 sudo setfacl -m u:"$(id -un)":rw /run/podman/podman.sock
 OCC_K3D_CONTAINER_ENGINE=podman-rootful ./scripts/k3d test --harness openclaw
-# Teardown after a finished or failed run:
+# Teardown after a finished or failed run. If down reports an error, keep the
+# grants and retry it; remove them only after the lane is down:
+OCC_K3D_CONTAINER_ENGINE=podman-rootful ./scripts/k3d down --harness openclaw
 sudo setfacl -x u:"$(id -un)" /run/podman/podman.sock
 sudo setfacl -x u:"$(id -un)" /run/podman
 sudo systemctl stop podman.socket

@@ -12,6 +12,10 @@ k3d and images, not OCE services.
 K3s requires the `cpuset` cgroup controller, which systemd does not delegate to
 a rootless session. On Podman, run as root or use a rootful Podman machine;
 native rootless Podman cannot start this profile even with `cpuset` delegated.
+This profile starts through `./scripts/dev-up`, which selects its own Podman
+endpoint. The separate k3d test and demo lanes use `./scripts/k3d`; on a
+Podman-only Linux host, see the
+[system Podman socket](local-kubernetes-podman.md) for those lanes.
 On macOS:
 
 ```bash
@@ -24,8 +28,7 @@ Rootful describes the virtual machine; run `podman` as your normal host user. Ro
 start after switching rebuilds the images.
 
 On Linux without root, use a rootful machine, which needs `/dev/kvm`,
-`gvproxy`, and `virtiofsd`, or the
-[system Podman socket](local-kubernetes-podman.md). List a helper directory outside
+`gvproxy`, and `virtiofsd`. List a helper directory outside
 Podman's defaults, plus those defaults, in `[engine] helper_binaries_dir` of a
 `CONTAINERS_CONF_OVERRIDE` file exported for startup and cleanup:
 

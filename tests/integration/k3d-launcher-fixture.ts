@@ -19,12 +19,14 @@ export function preparedState(
   version = 1,
   owner = preparedPrefix,
   lane = "gateway-routing",
+  containerEndpoint = "docker-default",
 ) {
   return {
     version,
     repositoryRoot: root,
     lane,
     prefix: preparedPrefix,
+    containerEndpoint,
     resources: [
       {
         kind: "compose-postgres",
@@ -67,6 +69,9 @@ interface LauncherOptions {
   namespaceListFailure?: boolean;
   afterReset?: boolean;
   realPreparationAdmission?: boolean;
+  stateContainerEndpoint?: string;
+  inheritedConnection?: string;
+  stateDirOverride?: string;
 }
 
 interface ClipboardResult {
@@ -79,6 +84,7 @@ interface LauncherInvocation {
   dockerHost: string;
   dockerSock: string;
   containerHost: string;
+  containerConnection: string;
   containerBin: string;
   composeProvider: string;
   demoState: string;
@@ -150,6 +156,9 @@ export async function runLauncher(
     namespaceListFailure = false,
     afterReset = false,
     realPreparationAdmission = false,
+    stateContainerEndpoint,
+    inheritedConnection,
+    stateDirOverride,
   }: LauncherOptions = {},
 ): Promise<string | string[] | ClipboardResult | LauncherInvocation> {
   const root = await temporaryDirectory(context, `oce-k3d-${engine}-launcher-`);
@@ -158,7 +167,8 @@ export async function runLauncher(
   const harnessOption = args.indexOf("--harness");
   const selectedHarness = harnessOption === -1 ? "codex" : args[harnessOption + 1];
   const stateHarness = preparedHarness ?? selectedHarness;
-  const state = join(root, "state", "openclaw-enterprise", `k3d-${engine}-${stateHarness}`);
+  const state =
+    stateDirOverride ?? join(root, "state", "openclaw-enterprise", `k3d-${engine}-${stateHarness}`);
   const invocation = join(root, "node-invocation.json");
   const prepareCount = join(root, "prepare-count");
   const preparationInvocations = join(root, "preparation-invocations.jsonl");
@@ -224,6 +234,10 @@ exit 90
     );
   }
 
+  // The endpoint identity the launcher must export and record in the journal:
+  // the pinned Podman socket URL, or Docker's default endpoint marker.
+  const expectedEndpoint = engine === "podman" ? expectedDockerHost : "docker-default";
+
   await writeCommand(bin, "k3d", "exit 91\n");
   await writeCommand(
     bin,
@@ -272,12 +286,13 @@ if printf '%s' "$*" | grep -q 'scripts/ci/prepare.ts'; then
   [ -z "$OCC_TEST_KUBERNETES_CODEX_IMAGE" ] || exit 92
   [ -z "$OCC_TEST_PRODUCTION_CONTROLLER_IMAGE" ] || exit 92
   [ -n "$NODE_BASE_IMAGE" ] || exit 94
-  ${realPreparationAdmission ? `'${process.execPath}' '${admissionProbe}' "$@" || exit $?` : ""}
+  [ "$OCC_K3D_CONTAINER_ENDPOINT" = '${expectedEndpoint}' ] || exit 96
+${engine === "podman" && platform === "Linux" ? `  [ -z "\${CONTAINER_CONNECTION:-}" ] || exit 97\n` : ""}${realPreparationAdmission ? `'${process.execPath}' '${admissionProbe}' "$@" || exit $?` : ""}
   count="$(cat '${prepareCount}' 2>/dev/null || printf '0')"
   count="$((count + 1))"
   printf '%s\\n' "$count" > '${prepareCount}'
   mkdir -p '${state}'
-  printf '%s\\n' '${JSON.stringify(preparedState(repositoryRoot, 1, preparedPrefix, selectedHarness === "openclaw" ? "openshell" : "gateway-routing"))}' > '${join(state, "state.json")}'
+  printf '%s\\n' '${JSON.stringify(preparedState(repositoryRoot, 1, preparedPrefix, selectedHarness === "openclaw" ? "openshell" : "gateway-routing", expectedEndpoint))}' > '${join(state, "state.json")}'
   printf '%s\n' \
     'OCC_TEST_PRODUCTION_CONTROLLER_IMAGE=localhost/controller@sha256:${"e".repeat(64)}' \
     'OCC_TEST_KUBERNETES_KUBECONFIG=/private/demo/kubeconfig' \
@@ -288,7 +303,7 @@ fi
 if printf '%s' "$*" | grep -q 'scripts/ci/reset-k3d-model.ts'; then touch '${resetCalled}'; exit 0; fi
 if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; exit 0; fi
 /usr/bin/env -i PATH=/usr/bin:/bin INVOCATION='${invocation}' \
-  DOCKER_HOST="\${DOCKER_HOST:-}" DOCKER_SOCK="\${DOCKER_SOCK:-}" CONTAINER_HOST="\${CONTAINER_HOST:-}" OCC_DOCKER_BIN="$OCC_DOCKER_BIN" \
+  DOCKER_HOST="\${DOCKER_HOST:-}" DOCKER_SOCK="\${DOCKER_SOCK:-}" CONTAINER_HOST="\${CONTAINER_HOST:-}" CONTAINER_CONNECTION="\${CONTAINER_CONNECTION:-}" OCC_DOCKER_BIN="$OCC_DOCKER_BIN" \
   PODMAN_COMPOSE_PROVIDER="\${PODMAN_COMPOSE_PROVIDER:-}" OCC_K3D_DEMO_STATE="\${OCC_K3D_DEMO_STATE:-}" \
   OCC_K3D_HARNESS="\${OCC_K3D_HARNESS:-}" OPENSHELL_HARNESS="\${OCC_TEST_OPENSHELL_HARNESS:-}" \
   MODEL="$OCC_TEST_OPENAI_MODEL" BASE_URL="\${${selectedHarness === "openclaw" ? "OCC_TEST_OPENSHELL_MODEL_BASE_URL" : "OCC_TEST_CODEX_OPENAI_BASE_URL"}:-}" \
@@ -301,6 +316,7 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       dockerHost: env.DOCKER_HOST,
       dockerSock: env.DOCKER_SOCK,
       containerHost: env.CONTAINER_HOST,
+      containerConnection: env.CONTAINER_CONNECTION,
       containerBin: env.OCC_DOCKER_BIN,
       composeProvider: env.PODMAN_COMPOSE_PROVIDER,
       demoState: env.OCC_K3D_DEMO_STATE,
@@ -324,7 +340,9 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     foreignState ||
     checkoutBuiltState ||
     afterReset ||
-    activeLock
+    activeLock ||
+    stateContainerEndpoint !== undefined ||
+    stateDirOverride !== undefined
   ) {
     await mkdir(state, { recursive: true });
     const savedState = preparedState(
@@ -332,6 +350,7 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       stateVersion,
       resourceOwner,
       stateHarness === "openclaw" ? "openshell" : "gateway-routing",
+      stateContainerEndpoint ?? expectedEndpoint,
     );
     const checkoutCommit = checkoutBuiltState ? "a".repeat(40) : undefined;
     await writeFile(
@@ -408,7 +427,8 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       OCC_TEST_OPENAI_MODEL: inheritedModel,
       OCC_TEST_CODEX_OPENAI_BASE_URL: inheritedBaseUrl,
       OCC_TEST_OPENSHELL_MODEL_BASE_URL: selectedHarness === "openclaw" ? inheritedBaseUrl : "",
-      OCC_K3D_STATE_DIR: "",
+      CONTAINER_CONNECTION: inheritedConnection ?? "",
+      OCC_K3D_STATE_DIR: stateDirOverride ?? "",
       OCC_TEST_KUBERNETES_GATEWAY_IMAGE: "localhost/stale-gateway@sha256:" + "a".repeat(64),
       OCC_TEST_KUBERNETES_AGENT_IMAGE: "localhost/stale-agent@sha256:" + "b".repeat(64),
       OCC_TEST_KUBERNETES_RUNTIME_IMAGE: "localhost/stale-runtime@sha256:" + "c".repeat(64),
@@ -508,6 +528,13 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     recorded.containerHost,
     engine === "podman" && platform === "Linux" ? expectedDockerHost : "",
   );
+  // A named Podman connection overrides CONTAINER_HOST, so a Linux Podman
+  // selection clears an inherited selector to keep every command on the
+  // pinned socket; other selections must not disturb it.
+  assert.equal(
+    recorded.containerConnection,
+    engine === "podman" && platform === "Linux" ? "" : (inheritedConnection ?? ""),
+  );
   assert.equal(recorded.containerBin, join(bin, engine));
   assert.equal(recorded.composeProvider, engine === "podman" ? join(bin, "podman-compose") : "");
   assert.match(stdout, new RegExp(`\\[k3d:${engine}\\]`));
@@ -539,6 +566,7 @@ async function readInvocation(path: string): Promise<LauncherInvocation> {
   assert.ok("dockerHost" in captured && typeof captured.dockerHost === "string");
   assert.ok("dockerSock" in captured && typeof captured.dockerSock === "string");
   assert.ok("containerHost" in captured && typeof captured.containerHost === "string");
+  assert.ok("containerConnection" in captured && typeof captured.containerConnection === "string");
   assert.ok("containerBin" in captured && typeof captured.containerBin === "string");
   assert.ok("composeProvider" in captured && typeof captured.composeProvider === "string");
   assert.ok("demoState" in captured && typeof captured.demoState === "string");
@@ -553,6 +581,7 @@ async function readInvocation(path: string): Promise<LauncherInvocation> {
     dockerHost: captured.dockerHost,
     dockerSock: captured.dockerSock,
     containerHost: captured.containerHost,
+    containerConnection: captured.containerConnection,
     containerBin: captured.containerBin,
     composeProvider: captured.composeProvider,
     demoState: captured.demoState,
