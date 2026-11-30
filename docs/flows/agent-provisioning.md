@@ -90,10 +90,12 @@ OCC queues `controller_work` with the request and its fingerprint in
 `agent_provisioning_work`. Reusing the actor, Namespace and request ID returns
 the same work unless inputs differ. The plan pins Compute and Sandbox IDs,
 implementations, a digest of their settings and the Sandbox Backend, and the
-installed owner. It records when no Sandbox is selected. Finish older jobs on
-their original version.
-Exclude older writers while work or cancelled writes remain pending. Their
-teardown cannot check the new owner.
+installed owner. It records when no Sandbox is selected.
+
+Before upgrade or rollback, finish pending work with its original writers and
+settings. Include cancelled Agents without a revision, even after transport
+confirmation or checkpoint. Finish handoff or cleanup first, or defer the change.
+Old plans lack the owner and old teardown cannot check it.
 
 The `202` response contains `data.provisioning`, with the work ID and status URL. Public progress exposes result IDs and safe errors without input values or backend credentials.
 
@@ -110,7 +112,10 @@ creates Configuration from the inline inputs and saves a stopped Agent with
 its auth, provider, plugin, repository and workspace selections. It grants the
 service principal access to the exact credentials.
 
-The bundled worker uses the Installation's selected repository policy for saved selections and first revision admission. A programmatic controller without this binding uses its registered repository Driver. After fencing the claim and checking that the Namespace is ready, the worker checks the saved selections before creating the Agent. The Configuration Driver may already have written the Configuration. If the check refuses, the worker creates no new Agent or revision and follows the existing Configuration recovery rules.
+The worker checks saved repositories before Agent creation and first revision
+admission, using the Installation’s policy or the programmatic controller’s
+registered repository Driver. Refusal after claim and Namespace checks creates
+no Agent or revision. Existing Configuration recovery applies to prior writes.
 
 Compute prepares runtime credentials without loopback HTTP. Kubernetes
 `apps/controller/src/drivers/compute/kubernetes/index.ts:provisionAgentRuntimeCredentials` confirms complete owned Secrets after
