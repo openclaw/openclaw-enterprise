@@ -142,9 +142,8 @@ jobs:
       # and Packaging use 8 CPUs alongside Checks and Conformance 2 and the
       # runtime image startup lanes (which retain 8 CPUs / 30.4 GiB for their
       # measured 15-20 GiB peaks). Browser lanes use 8 CPUs with their existing
-      # eight-file concurrency. The k3d and Logging Collector lanes use 4 CPUs
-      # to avoid 2-CPU runner starvation. The test runner caps files to
-      # available CPUs.
+      # eight-file concurrency. The k3d lanes keep 4 CPUs. The test
+      # runner caps files to available CPUs.
       - id: matrix
         name: Build lane matrix
         env:
@@ -184,6 +183,11 @@ jobs:
           else
             matrix=$table
             fixture=true
+          fi
+          # On full pushes to main, Collector finished ahead of the last required lane on two CPUs.
+          # Keep four for PRs where it can be the last required job.
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$SELECT_MODE" = full ]; then
+            matrix=$(jq -c '(.[] | select(.lane == "logging-collector") | .runner) = "blacksmith-2vcpu-ubuntu-2404"' <<<"$matrix")
           fi
           images=$(jq -c '[.[] | select(.lane | startswith("images-"))]' <<<"$matrix")
           matrix=$(jq -c '[.[] | select(.lane | startswith("images-") | not)]' <<<"$matrix")
