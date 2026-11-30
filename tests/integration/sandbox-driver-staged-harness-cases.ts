@@ -1601,7 +1601,13 @@ ${NATIVE_WORKER_ENTRYPOINT}
     resourceVersion: "2",
   });
   events.push("attach-provider");
+  const policyRequestIds: string[] = [];
   gateway.updatePolicy = async (request) => {
+    policyRequestIds.push(request.requestId);
+    // Capture the outgoing receipt for an observation made before Provider attachment.
+    if (request.expectedResourceVersion === "1") {
+      throw new Error("RESOURCE_VERSION_CONFLICT");
+    }
     // Native UpdateConfig admits only a nonzero, hyphenated UUID for replay.
     assert.match(request.requestId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
     assert.notEqual(request.requestId, "00000000-0000-0000-0000-000000000000");
@@ -1612,11 +1618,27 @@ ${NATIVE_WORKER_ENTRYPOINT}
     policyVersion++;
     events.push("update-policy");
   };
+  const staleApplication = {
+    snapshot: revision.sandboxPolicy!,
+    expectedProviderVersion: "1",
+    operationId: revision.id,
+  };
+  await assert.rejects(
+    driver.applyNetworkPolicy(context, staleApplication),
+    /RESOURCE_VERSION_CONFLICT/,
+  );
+  await assert.rejects(
+    driver.applyNetworkPolicy(context, staleApplication),
+    /RESOURCE_VERSION_CONFLICT/,
+  );
   await driver.applyNetworkPolicy(context, {
     snapshot: revision.sandboxPolicy!,
     expectedProviderVersion: "2",
     operationId: revision.id,
   });
+  // OpenShell replay requires the same ID for an identical retry and a new ID for a new CAS version.
+  assert.equal(policyRequestIds[1], policyRequestIds[0]);
+  assert.notEqual(policyRequestIds[2], policyRequestIds[0]);
   assert.deepEqual(policyRevision.network_policies["oce-agent-model"]!.endpoints[0], {
     host: grant.host,
     ports: [443],

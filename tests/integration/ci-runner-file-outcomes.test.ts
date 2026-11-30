@@ -37,7 +37,7 @@ import {
 
 const runnerPath = fileURLToPath(new URL("../../scripts/ci/run-tests.ts", import.meta.url));
 const firstAgentFile = "tests/integration/local-first-agent-openshell-real.test.mjs";
-const progressUrl = new URL("../../scripts/ci/openshell-progress.mjs", import.meta.url);
+const progressUrl = new URL("../../scripts/ci/openshell-progress.ts", import.meta.url);
 
 async function readSummary(path: string) {
   const artifact = await readFile(path, "utf8");

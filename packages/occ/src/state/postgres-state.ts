@@ -2510,13 +2510,13 @@ export class PostgresPlatformState implements PlatformStateStore {
     const lifetime = new RepositoryTransactionLifetime();
     let started = false;
     let committing = false;
-    let acknowledged = false;
-    let failed = false;
     let discard = false;
+    let cleanupFailed = false;
     // A statement the client abandoned (query_timeout) may still run on this connection;
     // a ROLLBACK would only queue behind it, so the connection is discarded instead.
     let abandoned = false;
     let unit: PlatformUnitOfWork | undefined;
+    let result: T;
     try {
       try {
         client.on?.("error", onTransportError);
@@ -2591,7 +2591,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         this.contexts.set(activeUnit, context);
         run = () => transaction.work(activeUnit, context);
       }
-      const result = await this.currentTransaction.run(context, run);
+      const committedResult = await this.currentTransaction.run(context, run);
       await lifetime.finish();
       if (transportError) {
         throw transportError;
@@ -2621,12 +2621,10 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (command !== "COMMIT") {
         throw new PostgresCommitOutcomeUnknownError();
       }
-      acknowledged = true;
       committing = false;
       started = false;
-      return result;
+      result = committedResult;
     } catch (error) {
-      failed = true;
       discard ||= committing || transportError !== undefined || abandoned;
       await lifetime.finish();
       // An uncertain COMMIT, broken transport or abandoned statement must not be queried again.
@@ -2654,7 +2652,6 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (unit !== undefined) {
         this.contexts.delete(unit);
       }
-      let cleanupFailed = false;
       try {
         client.release(discard || transportError !== undefined);
       } catch {
@@ -2665,12 +2662,13 @@ export class PostgresPlatformState implements PlatformStateStore {
       } catch {
         cleanupFailed = true;
       }
-      // Preserve the original failure. A failure after acknowledged COMMIT can
-      // never be reported as definite rollback or authorize an automatic replay.
-      if (!failed && (cleanupFailed || transportError !== undefined) && acknowledged) {
-        throw new PostgresCommitOutcomeUnknownError();
-      }
     }
+    // A failure after acknowledged COMMIT can never be reported as definite
+    // rollback or authorize an automatic replay.
+    if (cleanupFailed || transportError !== undefined) {
+      throw new PostgresCommitOutcomeUnknownError();
+    }
+    return result;
   }
 
   private async currentInstallation(

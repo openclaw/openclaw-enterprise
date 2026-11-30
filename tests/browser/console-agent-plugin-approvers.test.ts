@@ -764,7 +764,8 @@ test("Back keeps focus when saved plugin tools finish loading", async (t) => {
 });
 
 async function heldSavedPluginTools(t: TestContext, result: "same" | "insert" | "omit" | "refuse") {
-  const { fixture, namespace, agent, driver, page, catalogUrl } = await savedCodexPluginFixture(t);
+  const { fixture, namespace, agent, driver, page, path, catalogUrl } =
+    await savedCodexPluginFixture(t);
   const entry = {
     id: "codex-plugin:alpha@openai-curated-remote",
     remoteId: "remote-alpha",
@@ -807,6 +808,7 @@ async function heldSavedPluginTools(t: TestContext, result: "same" | "insert" | 
   await savedToolName.waitFor();
   return {
     page,
+    path,
     dialog,
     row,
     summary,
@@ -837,19 +839,20 @@ test("Tool policy keeps keyboard focus when saved plugin tools finish loading", 
   assert.equal(await row.getAttribute("open"), "", "Enter opens the same tool's policy");
 });
 
+function hasVisibleFocus(node: Element) {
+  const { x, y, width, height } = node.getBoundingClientRect();
+  return (
+    node.matches(":focus-visible") &&
+    node.ownerDocument.elementFromPoint(x + width / 2, y + height / 2) === node
+  );
+}
+
 test("Saved tool checkbox keeps keyboard focus when its name loads", async (t) => {
   const { page, dialog, row, summary, pluginId, tool, other, detailsUrl, held } =
     await heldSavedPluginTools(t, "insert");
   const filter = dialog.getByRole("searchbox", { name: "Filter tools" });
   const checkbox = (name: string) =>
     row.getByRole("checkbox", { name: `${name} enabled override`, exact: true });
-  const hasVisibleFocus = (node: Element) => {
-    const { x, y, width, height } = node.getBoundingClientRect();
-    return (
-      node.matches(":focus-visible") &&
-      node.ownerDocument.elementFromPoint(x + width / 2, y + height / 2) === node
-    );
-  };
 
   await filter.fill("app_hosted");
   await page.keyboard.press("Tab");
@@ -881,6 +884,99 @@ test("Saved tool checkbox keeps keyboard focus when its name loads", async (t) =
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
     [pluginId]: { enabled: true, tools: { [tool.id]: { enabled: false } } },
   });
+});
+
+test("Saved tool enablement keeps keyboard focus when its name loads", async (t) => {
+  const { page, path, dialog, row, summary, tool, other, detailsUrl, held } =
+    await heldSavedPluginTools(t, "insert");
+  const input = page.locator("#agent-plugins");
+  const draft = await input.inputValue();
+  const requests = apiRequests(page, new URL(detailsUrl).origin);
+  const enabled = (name: string) =>
+    row.getByRole("combobox", { name: `Enable ${name}`, exact: true });
+  const checkbox = (name: string) =>
+    row.getByRole("checkbox", { name: `${name} enabled override`, exact: true });
+
+  await dialog.getByRole("searchbox", { name: "Filter tools" }).press("Tab");
+  assert.equal(await summary.evaluate((node) => node.matches(":focus")), true);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  assert.equal(await checkbox(tool.id).evaluate((node) => node.matches(":focus")), true);
+  await page.keyboard.press("Tab");
+  assert.equal(await enabled(tool.id).inputValue(), "true");
+  assert.ok(
+    await enabled(tool.id).evaluate(hasVisibleFocus),
+    "Tab reaches the enablement selector",
+  );
+
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  await summary.getByText(tool.name, { exact: true }).waitFor();
+  assert.deepEqual(
+    await dialog
+      .locator("details[data-tool]:visible")
+      .evaluateAll((rows) => rows.map((item) => item.getAttribute("data-tool"))),
+    [other.id, tool.id],
+  );
+  assert.equal(await row.getAttribute("open"), "");
+  assert.equal(await enabled(tool.name).inputValue(), "true");
+  assert.ok(
+    await enabled(tool.name).evaluate(hasVisibleFocus),
+    "The renamed enablement selector keeps visible keyboard focus",
+  );
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await checkbox(tool.name).evaluate((node) => node.matches(":focus")), true);
+  await settlePageRequests(page);
+  assert.equal(await input.inputValue(), draft);
+  const writes = requests.filter(
+    ({ method, path: target }) =>
+      /^(POST|PUT|PATCH|DELETE)$/.test(method) &&
+      (target === path || target.startsWith(`${path}/`)) &&
+      !(method === "POST" && [`${path}/plugins`, `${path}/plugins/details`].includes(target)),
+  );
+  assert.deepEqual(writes, [], "keyboard navigation and discovery must not write the Agent");
+});
+
+test("The first click toggles a saved plugin when tools load during the press", async (t) => {
+  const { page, path, dialog, summary, pluginId, tool, detailsUrl, held } =
+    await heldSavedPluginTools(t, "same");
+  const enabled = dialog.getByRole("checkbox", { name: "Enable Alpha", exact: true });
+  const requests = apiRequests(page, new URL(detailsUrl).origin);
+  assert.equal(await enabled.isChecked(), true);
+  await enabled.scrollIntoViewIfNeeded();
+  const box = await enabled.boundingBox();
+  assert.ok(box);
+  const point = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) };
+  const hit = () =>
+    enabled.evaluate(
+      (node, { x, y }) =>
+        node.matches(":enabled:hover") && node.ownerDocument.elementFromPoint(x, y) === node,
+      point,
+    );
+  // The same stationary click must still toggle the plugin across the tools redraw.
+  await page.mouse.move(point.x, point.y);
+  assert.ok(await hit(), "press over the enabled plugin checkbox");
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, detailsUrl, async () => held.release());
+    await summary.getByText(tool.name, { exact: true }).waitFor();
+    await nextFrames(page);
+    assert.ok(await hit(), "release over the same plugin's enabled checkbox");
+  } finally {
+    await page.mouse.up();
+  }
+  await settlePageRequests(page);
+  assert.equal(pathRequests(requests, "PATCH", path).length, 0, "The draft edit must not save");
+  assert.deepEqual(
+    {
+      checked: await enabled.isChecked(),
+      plugins: record(JSON.parse(await page.locator("#agent-plugins").inputValue())),
+    },
+    {
+      checked: false,
+      plugins: { [pluginId]: { enabled: false, tools: { [tool.id]: { enabled: true } } } },
+    },
+    "The first release disables the plugin and keeps its saved tool override",
+  );
 });
 
 test("The first click toggles a saved tool when its name loads during the press", async (t) => {
@@ -3318,7 +3414,7 @@ test("Create Agent keeps the search Source out of plugin approver lookups", asyn
   assert.deepEqual(lookups, []);
 });
 
-test("Agent plugin approver selectors save inheritance and workspace-qualified users", async (t) => {
+async function savedSlackDirectoryAgent(t: TestContext, options: { harnessAuth?: null } = {}) {
   const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
     t,
     "Slack directory picker",
@@ -3345,6 +3441,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
       {
         // Channels need a dedicated Agent workload, which Agent save checks.
         executionMode: "dedicated",
+        ...options,
         secretBindings: {
           SLACK_APP_TOKEN: { source: appSource.ref, delivery: { type: "env" } },
           SLACK_BOT_TOKEN: { source: botSource.ref, delivery: { type: "env" } },
@@ -3360,6 +3457,97 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   });
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
+  return { fixture, namespace, agent, pluginId, toolId, botSource, page, requests };
+}
+
+test("A saved plugin keeps an unfinished approver search when its catalog loads", async (t) => {
+  const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
+    await savedSlackDirectoryAgent(t, { harnessAuth: null });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const catalogUrl = `${fixture.origin}${path}/plugins`;
+  const directoryUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
+  // Only the directory is simulated. Hold the real catalog after the controller has answered.
+  await page.route(directoryUrl, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        data: {
+          workspaceId: "TTEST123",
+          workspaceName: "Test workspace",
+          candidates: [{ id: "UTEST123", name: "alex", displayName: "Alex" }],
+          complete: true,
+        },
+        meta: { requestId: "req_test_slack_directory" },
+      },
+    }),
+  );
+  const held = await holdRequests(t, page, catalogUrl, {
+    method: "POST",
+    once: true,
+    afterServer: true,
+  });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const response = await held.requested;
+  assert.equal(response?.status(), 200, "the server returned a successful catalog");
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  const load = dialog.getByText("Load plugins", { exact: true });
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  const item = pluginRow(dialog, pluginId);
+  await item.click();
+  const card = pluginCard(dialog, pluginId);
+  const mode = card.getByRole("combobox", { name: / plugin approvers mode$/u });
+  const people = card.locator('input[role="combobox"][aria-label$=" plugin approvers people"]');
+  const result = card.getByRole("option", { name: /Alex.*@alex/u });
+  const draft = { [pluginId]: { enabled: true, tools: { [toolId]: { enabled: true } } } };
+
+  async function lookup(query: string | undefined, action: () => Promise<void>) {
+    const answer = await discoveryResponse(page, directoryUrl, action);
+    assert.deepEqual(lookupBody(answer.request().postDataJSON()), {
+      provider: "slack",
+      kind: "users",
+      sourceId: botSource.id,
+      agentId: agent.id,
+      ...(query ? { query } : {}),
+    });
+    await result.waitFor();
+  }
+
+  // Searching for a first approver has not changed the saved plugin selection.
+  async function expectSearch(query: string) {
+    await settlePageRequests(page);
+    assert.equal(await item.getAttribute("aria-current"), "true");
+    assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), draft);
+    assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+    assert.equal(await mode.inputValue(), "chosen");
+    assert.equal(await people.isVisible(), true);
+    assert.equal(await people.evaluate((node) => node === node.ownerDocument.activeElement), true);
+    assert.equal(await people.inputValue(), query);
+    assert.equal(await people.getAttribute("aria-expanded"), "true");
+    assert.equal(await result.isVisible(), true);
+    assert.equal(await result.getAttribute("aria-selected"), "false");
+  }
+
+  assert.equal(await mode.inputValue(), "inherit");
+  await mode.selectOption("chosen");
+  await lookup(undefined, () => people.click());
+  await lookup("Ale", () => page.keyboard.insertText("Ale"));
+  await expectSearch("Ale");
+
+  // Configured hides the load button, but it only becomes enabled once the page handles the reply.
+  assert.equal(await load.isEnabled(), false);
+  await discoveryResponse(page, catalogUrl, async () => held.release());
+  await waitForEnabled(load);
+  await nextFrames(page);
+  await expectSearch("Ale");
+  await lookup("Alex", () => page.keyboard.press("x"));
+  await expectSearch("Alex");
+  assert.equal(pathRequests(requests, "POST", `${path}/plugins`).length, 1);
+});
+
+test("Agent plugin approver selectors save inheritance and workspace-qualified users", async (t) => {
+  const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
+    await savedSlackDirectoryAgent(t);
   const directoryBodies: ReturnType<typeof lookupBody>[] = [];
   let directoryAvailable = true;
   let directoryDenied = false;
@@ -3606,6 +3794,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   );
   directoryAvailable = true;
   assert.deepEqual(directoryBodies[0], {
+    provider: "slack",
     sourceId: botSource.id,
     kind: "users",
     agentId: agent.id,

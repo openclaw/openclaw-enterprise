@@ -157,9 +157,10 @@ policy labels. Separate mode (`--require-current`) requires
 and CA Secret identities.
 
 `--check` and `--check-for-installation` call
-`scripts/migration-history.mjs:migrateWithHistory`. Images with [0097 preflight](production-startup.md)
-check 0095–0096 for OAuth blockers before shutdown. Cleanup advice requires a
-failed Job whose sole migration event confirms refusal. Apply rechecks.
+`scripts/migration-history.mjs:migrateWithHistory`.
+[0095/0097 preflight](production-startup.md) refuses cutover and OAuth blockers
+before shutdown. Cleanup advice requires a failed Job whose sole migration event
+confirms refusal. Apply rechecks.
 
 The API Job tests themes. Both Jobs load startup and Installation configuration
 without database access and check token file readability without reading tokens.

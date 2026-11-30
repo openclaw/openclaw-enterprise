@@ -2,24 +2,6 @@
   "apps/controller/src/drivers/compute/ssh/remote-helper.cjs": {
     "no-control-regex": {
       "count": 1
-    },
-    "no-unused-vars": {
-      "count": 2
-    }
-  },
-  "apps/controller/src/drivers/secret/kubernetes/index.ts": {
-    "@typescript-eslint/no-unused-vars": {
-      "count": 1
-    }
-  },
-  "apps/controller/src/gateway/workspace-files-client.ts": {
-    "prefer-const": {
-      "count": 1
-    }
-  },
-  "apps/controller/src/worker.ts": {
-    "no-unsafe-finally": {
-      "count": 1
     }
   },
   "packages/contracts/src/api/plain-text.ts": {
@@ -30,16 +12,6 @@
   "packages/occ/src/state/platform-state.ts": {
     "no-control-regex": {
       "count": 3
-    }
-  },
-  "packages/occ/src/state/postgres-state.ts": {
-    "no-unsafe-finally": {
-      "count": 1
-    }
-  },
-  "tests/helpers/harness-topology-k3d-real.mjs": {
-    "no-unused-vars": {
-      "count": 2
     }
   },
   "tests/integration/postgres-migration-compatibility.test.mjs": {

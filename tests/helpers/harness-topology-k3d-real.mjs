@@ -57,8 +57,8 @@ import {
 } from "../helpers/envoy-workspace-gateway.mjs";
 import { assertKubernetesOtelLogs, reportFailedModelTurn } from "./harness-topology-otel.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { assertDedicatedSkillSourceLifecycle } from "./dedicated-skill-source-lifecycle.mjs";
-import { withSkillPolicyRestore } from "./skill-policy-restore.mjs";
+import { assertDedicatedSkillSourceLifecycle } from "./dedicated-skill-source-lifecycle.ts";
+import { withSkillPolicyRestore } from "./skill-policy-restore.ts";
 import { waitForWorkspaceReconnect } from "./gateway-workspace-readiness.ts";
 import { installedGatewayRpc } from "./installed-gateway-rpc.ts";
 import { installPublicGithubReadFixture } from "./public-github-read-k3d.mjs";
@@ -843,32 +843,6 @@ function installationConfiguration(authentication, platformNamespace, slack, opt
     configuration.drivers.compute.configuration.runtime.channelEgress = channelEgress;
   }
   return configuration;
-}
-
-async function captureCommand(command, args, options = {}) {
-  return await new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => {
-      stdout = `${stdout}${chunk.toString()}`.slice(-4096);
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr = `${stderr}${chunk.toString()}`.slice(-4096);
-    });
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      if (code === 0) {
-        resolve(stdout);
-      } else {
-        reject(new Error(`${command} failed (${code}): ${stderr}`));
-      }
-    });
-  });
 }
 
 function assertNoSecretMaterial(value, secrets, description) {
@@ -5747,7 +5721,6 @@ async function assertCrossNamespaceSecretBindingDenied(context, topology) {
 
 async function assertMissingBackendSecretBindingFailsBounded(context, topology) {
   const secret = topology.secretApi.missingBackend;
-  const missingValue = topology.secretApi.missingBackendValue;
   const missing = await createUndeployedAgent(
     topology.request,
     topology.agent.namespaceId,

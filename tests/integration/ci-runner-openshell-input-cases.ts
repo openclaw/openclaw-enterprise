@@ -271,7 +271,8 @@ export function registerOpenShellAdmissionCases() {
     {
       name: "custom destination",
       endpoint: "https://custom-model.example.test/v1",
-      error: /Custom OpenShell model endpoints require a focused gateway workflow file/u,
+      error:
+        /Custom OpenShell model endpoints require a focused upstream or refresh workflow file/u,
     },
   ]) {
     for (const focused of [false, true]) {

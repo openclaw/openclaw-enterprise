@@ -81,7 +81,7 @@
     "tests/conformance/test-files.test.ts",
     "tests/conformance/update-contributors.test.ts",
     "tests/conformance/socket-directory.test.ts",
-    "tests/conformance/temporary-directory.test.mjs",
+    "tests/conformance/temporary-directory.test.ts",
     "tests/integration/production-controller-security.test.ts",
     "tests/conformance/kubernetes-runtime-credentials.test.ts",
     "tests/conformance/openshell-gateway-wire.test.ts",
@@ -92,7 +92,7 @@
     "tests/conformance/openshell-managed-bootstrap.test.ts",
     "tests/conformance/openshell-oauth-wire.test.mjs",
     "tests/conformance/openshell-codex-device.test.mjs",
-    "tests/conformance/token-service-codex-device.test.mjs",
+    "tests/conformance/token-service-codex-device.test.ts",
     "tests/conformance/openshell-harness-status.test.mjs",
     "tests/conformance/strands-box-adoption.test.ts",
     "tests/conformance/strands-box-status.test.ts",
@@ -396,7 +396,7 @@
       "path": "tests/conformance/openshell-codex-device.test.mjs"
     },
     {
-      "path": "tests/conformance/token-service-codex-device.test.mjs"
+      "path": "tests/conformance/token-service-codex-device.test.ts"
     },
     {
       "path": "tests/conformance/openshell-harness-status.test.mjs"
@@ -453,7 +453,7 @@
       "path": "tests/conformance/socket-directory.test.ts"
     },
     {
-      "path": "tests/conformance/temporary-directory.test.mjs"
+      "path": "tests/conformance/temporary-directory.test.ts"
     },
     {
       "path": "tests/conformance/utils.test.ts"
@@ -603,6 +603,7 @@
       "path": "tests/integration/occ-api-channel-directory.test.ts",
       "expectedTests": [
         "Channel directory accepts Slack's null terminal cursor without losing prior matches",
+        "Channel directory lookup reaches only the named provider's Driver",
         "Slack directory refuses a non-bot Source before sending its value to Slack",
         "Channel directory lookup checks the exact edit target and Source before and after resolution"
       ]

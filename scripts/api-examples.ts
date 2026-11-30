@@ -493,7 +493,12 @@ export const requestExamples = {
   },
   discoverSavedAgentPlugins: {},
   discoverSavedAgentPluginDetails: { pluginId: plugin.id },
-  lookupChannelDirectory: { kind: "channels", sourceId: source.id, query: "engineering" },
+  lookupChannelDirectory: {
+    provider: "slack",
+    kind: "channels",
+    sourceId: source.id,
+    query: "engineering",
+  },
   startAgentDeviceAuthorization: { harnessId: "codex" },
   startSavedAgentDeviceAuthorization: { harnessId: "codex" },
   pollAgentDeviceAuthorization: {},

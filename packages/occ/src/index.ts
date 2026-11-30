@@ -235,7 +235,11 @@ export {
   AuditAppendUnavailableError,
   PostgresCommitOutcomeUnknownError,
 } from "./errors.ts";
-export type { CodexPermissionDenial, RuntimeLogsErrorCode } from "./errors.ts";
+export type {
+  CodexPermissionDenial,
+  RuntimeLogsErrorCode,
+  TokenServiceSourceInputReason,
+} from "./errors.ts";
 export {
   createRuntimeLogCursorCodec,
   maskRuntimeEventText,

@@ -647,11 +647,23 @@ exec "$0.fixture" "$@"
       '{"event":"migration.failed","code":"MIGRATION_HISTORY_UNSUPPORTED","message":"private detail"}\n';
     const login =
       '{"event":"migration.failed","code":"MIGRATION_DEVICE_LOGIN_PENDING","message":"private detail"}\n';
+    const cutover =
+      '{"event":"migration.failed","code":"MIGRATION_CREDENTIAL_CUTOVER_BLOCKED","message":"private detail"}\n';
     const cleanup =
       '{"event":"migration.failed","code":"MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED","message":"private detail"}\n';
     const connections =
       '{"event":"migration.failed","code":"MIGRATION_OAUTH_CONNECTIONS_PENDING","message":"private detail"}\n';
     for (const [scenario, guarded, refusal] of [
+      [
+        "credential cutover blocked",
+        { phase: "Failed", log: "diagnostic\n" + cutover },
+        /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED.*No OCC writer was stopped.*production-upgrade-credentials\.md/,
+      ],
+      [
+        "conflicting cutover receipt",
+        { phase: "Failed", log: cutover + ordinary.log },
+        /failed the guarded database migration check/,
+      ],
       [
         "retained OAuth connections",
         { phase: "Failed", log: "diagnostic\n" + connections },
@@ -724,6 +736,7 @@ exec "$0.fixture" "$@"
       await t.test(scenario, async (t) => {
         const { f, originalSecrets } = await separateMigrationFixture(t, fixture, helm, repository);
         const blocksBothModes =
+          scenario === "credential cutover blocked" ||
           scenario === "pending device login" ||
           scenario === "confidential OAuth Client" ||
           scenario === "retained OAuth connections";
@@ -758,6 +771,9 @@ exec "$0.fixture" "$@"
           assert.equal(error.code, 1);
           assert.match(String(error.stderr), refusal);
           assert.doesNotMatch(String(error.stderr), /private detail/);
+          if (scenario === "conflicting cutover receipt") {
+            assert.doesNotMatch(String(error.stderr), /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED/);
+          }
           if (scenario === "conflicting cleanup receipt") {
             assert.doesNotMatch(String(error.stderr), /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED/);
           }

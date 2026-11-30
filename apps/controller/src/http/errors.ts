@@ -670,7 +670,9 @@ const RUNTIME_LOG_FAILURES: Readonly<
 });
 
 type DiscoveryFailureReason =
-  ChannelDirectoryError["reason"] | ModelDiscoveryError["reason"] | PluginDiscoveryError["reason"];
+  | Exclude<ChannelDirectoryError["reason"], "invalid_request">
+  | ModelDiscoveryError["reason"]
+  | PluginDiscoveryError["reason"];
 
 const DISCOVERY_FAILURE_STATUS: Record<DiscoveryFailureReason, number> = {
   credentials_rejected: 400,
@@ -680,7 +682,10 @@ const DISCOVERY_FAILURE_STATUS: Record<DiscoveryFailureReason, number> = {
   unavailable: 503,
 };
 
-const CHANNEL_DIRECTORY_MESSAGES: Record<ChannelDirectoryError["reason"], string> = {
+const CHANNEL_DIRECTORY_MESSAGES: Record<
+  Exclude<ChannelDirectoryError["reason"], "invalid_request">,
+  string
+> = {
   credentials_rejected:
     "The channel provider rejected the selected credential. Check it and retry.",
   missing_scope:
@@ -768,6 +773,14 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     );
   }
   if (error instanceof ChannelDirectoryError) {
+    if (error.reason === "invalid_request") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "The directory request does not match this channel provider. Check its settings and retry.",
+        error.details,
+      );
+    }
     const mapped = discoveryFailure("CHANNEL_DIRECTORY", error.reason, CHANNEL_DIRECTORY_MESSAGES);
     if (mapped !== undefined) {
       return mapped;
@@ -1001,7 +1014,9 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return failure(
       400,
       "INVALID_REQUEST",
-      "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
+      error.reason === "line_break_not_allowed"
+        ? "Static credentials for this TokenService must not contain carriage returns (CR) or line feeds (LF)."
+        : "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
     );
   }
   if (

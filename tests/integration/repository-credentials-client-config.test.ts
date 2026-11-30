@@ -1105,6 +1105,29 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
           );
         }),
       );
+      // Mixed-case HTTPS schemes must still engage the pre-push ref allowlist check rather
+      // than failing open when hook-dispatch inspects the destination directly.
+      const hookDispatch = resolve(
+        "apps/controller/src/drivers/repo/github/access/client/hook-dispatch.ts",
+      );
+      for (const destination of [
+        "HTTPS://localhost/fixture/repository.git",
+        "HTTPS://github.com/fixture/repository.git",
+        "HtTpS://gateway-session@localhost/fixture/repository.git",
+      ]) {
+        const refused = await run(
+          process.execPath,
+          [hookDispatch, "pre-push", "origin", destination],
+          {
+            env,
+            cwd: linked,
+            input: `HEAD ${head} refs/heads/main ${"0".repeat(40)}\n`,
+            allowFailure: true,
+          },
+        );
+        assert.notEqual(refused.code, 0, destination);
+        assert.match(refused.stderr, /repository-push-ref-not-allowed/, destination);
+      }
       assert.equal(await snapshot(), before);
       assert.equal(reachedReceivePack(gitTrace.slice(trace)), false);
       await invoke(["-C", linked, "push", "origin", ":refs/heads/agent/one"]);

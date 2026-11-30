@@ -225,6 +225,7 @@
     "integration/ci-runner-resource-diagnostics-cases.ts",
     "helpers/ci-runner-held-clock.ts",
     "helpers/ci-runner-kill-window.ts",
+    "fixtures/temporary-directory-file.ts",
     "fixtures/docker-token-retry/*.mts",
     "fixtures/docker-compute-wire.ts",
     "fixtures/driver-packages/external-sandbox-driver/index.ts",

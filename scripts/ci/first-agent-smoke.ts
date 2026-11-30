@@ -176,35 +176,41 @@ async function smoke() {
     const initialized = Object.assign(setup, { namespaceId });
     assert.ok(initialized.namespaceId, "Local Setup created no default Namespace");
     const stack = initialized as SmokeStack;
-    const reader = await smokeStep("install-reader", async () => {
-      const installedReader = await configureSmokeInstallation(stack);
-      // Gateway audit ingestion is available only on the chart's private listener.
-      const ordinaryAudit = await fetch(new URL("/internal/runtime-audit", stack.origin), {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "{}",
-        redirect: "error",
-        signal: AbortSignal.timeout(30_000),
-      });
-      await ordinaryAudit.body?.cancel();
-      assert.equal(ordinaryAudit.status, 404, "the ordinary API listener exposes audit ingestion");
-      return installedReader;
-    });
+    const [reader] = await Promise.all([
+      smokeStep("install-reader", async () => {
+        const installedReader = await configureSmokeInstallation(stack);
+        // Gateway audit ingestion is available only on the chart's private listener.
+        const ordinaryAudit = await fetch(new URL("/internal/runtime-audit", stack.origin), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+          redirect: "error",
+          signal: AbortSignal.timeout(30_000),
+        });
+        await ordinaryAudit.body?.cancel();
+        assert.equal(
+          ordinaryAudit.status,
+          404,
+          "the ordinary API listener exposes audit ingestion",
+        );
+        return installedReader;
+      }),
+      smokeStep("route-model", () =>
+        routeModelProvider(
+          stack,
+          modelDirectory,
+          process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
+            process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
+          {
+            credentialLabels: { salt: credentialSalt.toString("hex"), hashes: credentialHashes },
+            slackStandIn: true,
+            auditFailures: true,
+          },
+        ),
+      ),
+    ]);
     // Both Codex revisions must enroll after the serving API has started.
     const servingApi = await apiProcess(stack);
-    await smokeStep("route-model", () =>
-      routeModelProvider(
-        stack,
-        modelDirectory,
-        process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
-          process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
-        {
-          credentialLabels: { salt: credentialSalt.toString("hex"), hashes: credentialHashes },
-          slackStandIn: true,
-          auditFailures: true,
-        },
-      ),
-    );
     const [embedded, codex, control] = await initialAdmissions({
       embedded: () => runFirstAgent(stack, modelCredentials.embedded),
       codex: () => createCodexAgent(stack, reader, "codex", modelCredentials.codex),
@@ -257,11 +263,13 @@ async function smoke() {
     const retiredRevision = await smokeStep("reader-retirement", () =>
       proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
     );
-    await smokeStep("agent-logs", async () => {
-      await readLogs(stack, embedded.agent, "gateway");
-      await readLogs(stack, codex.agent, "gateway");
-      await readLogs(stack, codex.agent, "agent");
-    });
+    await smokeStep("agent-logs", () =>
+      Promise.all([
+        readLogs(stack, embedded.agent, "gateway"),
+        readLogs(stack, codex.agent, "gateway"),
+        readLogs(stack, codex.agent, "agent"),
+      ]),
+    );
     const workspaceBeforeStop = `<!-- First Agent Smoke before stop ${randomUUID()} -->\n`;
     await step("write and read Codex workspace before stop", () =>
       checkCodexWorkspaceFile(stack, codex.agent, workspaceBeforeStop, { write: true }),
