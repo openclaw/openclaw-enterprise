@@ -176,14 +176,14 @@ roles, catalogs and grants against native or reviewed restore digests before DDL
 Unfinished managed TokenService registrations block check and apply on 0085
 (`MIGRATION_REGISTRATION_PENDING`, enforced in SQL).
 
-[Upgrade preflight](coordinated-production-upgrade.md) checks before shutdown.
-Unexpired, unfinished Codex device logins block [0095](../../migrations/0095_credential_cutover.sql)
-(`MIGRATION_DEVICE_LOGIN_PENDING`). On 0095–0096, `checkMigration0097` checks retained
-consent (even consumed or expired) and template-backed OAuth Sources
-(`MIGRATION_OAUTH_CONNECTIONS_PENDING`) before confidential Clients
-(`MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED`), matching [0097](../../migrations/0097_oauth_endpoint_authority.sql).
-Both migrations recheck.
-Apply skips Drizzle only for completed history with `transaction_read_only` off.
+[Upgrade preflight](coordinated-production-upgrade.md) runs before shutdown.
+Before 0095, `checkMigration0095` guards [0095](../../migrations/0095_credential_cutover.sql)
+(`MIGRATION_CREDENTIAL_CUTOVER_BLOCKED`: legacy PATs, OAuth custody/Clients/consent,
+standalone v8 Repository revisions, active Gateway delivery/work;
+`MIGRATION_DEVICE_LOGIN_PENDING`: pending Codex logins). On 0095–0096,
+`checkMigration0097` guards OAuth consent/Sources (`MIGRATION_OAUTH_CONNECTIONS_PENDING`)
+before confidential Clients (`MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED`).
+Apply rechecks; completed history skips Drizzle with `transaction_read_only` off.
 
 `scripts/lib/bootstrap-configuration.ts:bootstrapConfiguration` requires an HTTPS
 Console origin before database access, including during `--verify-existing`.

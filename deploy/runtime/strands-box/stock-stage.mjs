@@ -24,9 +24,9 @@ export function requireModelKey(key) {
   return key;
 }
 
-async function projection(control, path) {
+async function projection(control, path, signal) {
   const deadline = performance.now() + 180_000;
-  while (!control.destroyed && performance.now() < deadline) {
+  while (!control.destroyed && !signal?.aborted && performance.now() < deadline) {
     try {
       const bytes = readFileSync(path);
       if (bytes.length > 16384) throw new Error();
@@ -34,7 +34,7 @@ async function projection(control, path) {
     } catch (error) {
       // In particular, do not propagate a parser message containing secret bytes.
       if (error.code !== "ENOENT") throw new Error("Invalid stock Strands Box projection");
-      await delay(500);
+      await delay(500, undefined, { signal });
     }
   }
   throw new Error("Stock Strands Box staging interrupted");
@@ -50,6 +50,7 @@ export async function holdStockKey(
   policy,
   materialPath = "/run/strands-material/material.json",
   releasePath = "/run/strands-release/release",
+  signal,
 ) {
   requireTarget(target);
   const { sourceId, configurationId } = target;
@@ -59,7 +60,7 @@ export async function holdStockKey(
   control.on("error", interrupt);
   control.once("end", interrupt);
   try {
-    const material = await projection(control, materialPath);
+    const material = await projection(control, materialPath, signal);
     const sandboxId = material?.sandboxId;
     const delivery = material?.deliveries?.[0];
     const version = delivery?.version;
@@ -80,7 +81,7 @@ export async function holdStockKey(
       policyHash: createHash("sha256").update(policy).digest("hex"),
     };
     control.write(JSON.stringify(receipt) + "\n");
-    const release = await projection(control, releasePath);
+    const release = await projection(control, releasePath, signal);
     if (control.destroyed || !isDeepStrictEqual(release, { ...owner, ...receipt })) {
       throw new Error("Invalid stock Strands Box release");
     }

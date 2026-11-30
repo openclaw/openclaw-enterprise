@@ -936,6 +936,49 @@ test("Saved tool enablement keeps keyboard focus when its name loads", async (t)
   assert.deepEqual(writes, [], "keyboard navigation and discovery must not write the Agent");
 });
 
+test("The first click toggles a saved plugin when tools load during the press", async (t) => {
+  const { page, path, dialog, summary, pluginId, tool, detailsUrl, held } =
+    await heldSavedPluginTools(t, "same");
+  const enabled = dialog.getByRole("checkbox", { name: "Enable Alpha", exact: true });
+  const requests = apiRequests(page, new URL(detailsUrl).origin);
+  assert.equal(await enabled.isChecked(), true);
+  await enabled.scrollIntoViewIfNeeded();
+  const box = await enabled.boundingBox();
+  assert.ok(box);
+  const point = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) };
+  const hit = () =>
+    enabled.evaluate(
+      (node, { x, y }) =>
+        node.matches(":enabled:hover") && node.ownerDocument.elementFromPoint(x, y) === node,
+      point,
+    );
+  // The same stationary click must still toggle the plugin across the tools redraw.
+  await page.mouse.move(point.x, point.y);
+  assert.ok(await hit(), "press over the enabled plugin checkbox");
+  await page.mouse.down();
+  try {
+    await discoveryResponse(page, detailsUrl, async () => held.release());
+    await summary.getByText(tool.name, { exact: true }).waitFor();
+    await nextFrames(page);
+    assert.ok(await hit(), "release over the same plugin's enabled checkbox");
+  } finally {
+    await page.mouse.up();
+  }
+  await settlePageRequests(page);
+  assert.equal(pathRequests(requests, "PATCH", path).length, 0, "The draft edit must not save");
+  assert.deepEqual(
+    {
+      checked: await enabled.isChecked(),
+      plugins: record(JSON.parse(await page.locator("#agent-plugins").inputValue())),
+    },
+    {
+      checked: false,
+      plugins: { [pluginId]: { enabled: false, tools: { [tool.id]: { enabled: true } } } },
+    },
+    "The first release disables the plugin and keeps its saved tool override",
+  );
+});
+
 test("The first click toggles a saved tool when its name loads during the press", async (t) => {
   const { page, row, pluginId, tool, detailsUrl, held } = await heldSavedPluginTools(t, "same");
   const checkbox = (name: string) =>

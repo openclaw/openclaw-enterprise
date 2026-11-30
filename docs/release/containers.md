@@ -1,9 +1,8 @@
 # Enterprise container publication
 
-Use [Release OCE](README.md) for a full release or its
-[image-only option](README.md#publish-images-only) to publish images without Full Integration. Use standalone
-**Enterprise Containers** to prepare or independently publish controller and
-runtime images for Linux amd64 and arm64.
+Use [Publish OCE images](README.md#publish-images-only) for standalone image publication
+or [Release OCE](README.md) for a full release. Use **Enterprise Containers** to
+supply a specific CI run or publish the optional Helm chart with the images.
 
 ## Prepare and publish
 
@@ -113,7 +112,7 @@ node scripts/ci/container-release.ts verify-platform "$extracted_layout"
 ```
 
 Use empty CI fields for a direct native check, the CI run's own ID/attempt for
-manual CI, or the validated source CI ID/attempt for Enterprise Containers.
+manual CI, or the validated source CI ID/attempt for either standalone publisher.
 The command prints platform, build root, manifest, and config digests. A ZIP
 checksum is not an OCI image digest.
 
@@ -121,7 +120,7 @@ checksum is not an OCI image digest.
 
 For **Release OCE**, [recover an image-only publication](README.md#recover-an-image-only-publication)
 or [recover the full release](README.md#recover-a-partial-release).
-The procedure below covers **Enterprise Containers**.
+The procedure below covers **Publish OCE images** and **Enterprise Containers**.
 
 Preserve the original seven-day OCI artifacts. Do not rerun their producer:
 recovery requires its unchanged attempt. If artifacts expired, this path cannot
@@ -132,7 +131,7 @@ on reviewed `main` with:
 
 - `source_sha`: original image source SHA, still in `main` history and equal to
   or an ancestor of the recovery workflow commit.
-- `preparation_run_id`, `preparation_attempt`: original Enterprise Containers
+- `preparation_run_id`, `preparation_attempt`: original standalone publisher
   run with successful validation, four native preparation jobs, two runtime
   smoke jobs, and two assembly jobs.
 - `workflow_ci_run_id`: successful exact push CI for the recovery workflow

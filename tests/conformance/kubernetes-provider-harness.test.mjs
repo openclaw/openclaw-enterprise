@@ -394,16 +394,18 @@ test("Strands reports a held workspace through its diagnostic Service before Pod
   fixture.revision.compute.admission = fixture.driver.admitRevision(fixture.revision);
   await endpointWithGateway(fixture);
   fixture.observePods([fixture.pod("starting", "False")]);
-  const runtimeFailure = { ...withoutCause, check: "workspace-baseline", code: "UNAVAILABLE" };
-  fixture.sandbox.harnessStatus = async ({ transportToken }) => {
-    assert.equal(transportToken, "test-transport");
-    return { state: "failed", runtimeFailure };
-  };
-  assert.deepEqual(await fixture.prepare(), {
-    ...expectedRevision(fixture),
-    ready: false,
-    runtimeFailure,
-  });
+  for (const check of ["workspace-baseline", "state-migration", "gateway-state-lock"]) {
+    const runtimeFailure = { ...withoutCause, check, code: "UNAVAILABLE" };
+    fixture.sandbox.harnessStatus = async ({ transportToken }) => {
+      assert.equal(transportToken, "test-transport");
+      return { state: "failed", runtimeFailure };
+    };
+    assert.deepEqual(await fixture.prepare(), {
+      ...expectedRevision(fixture),
+      ready: false,
+      runtimeFailure,
+    });
+  }
 });
 
 test("provider Harness unready Pod prevents transport status observation", async () => {

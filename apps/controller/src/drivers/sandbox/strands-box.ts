@@ -516,7 +516,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   private readonly routing: KubernetesGatewayRoutingOptions;
   private readonly dns: KubernetesWorkloadPeer;
   private readonly authentication: KubernetesAuthentication;
-  private observer?: Promise<KubernetesObjectApi>;
+  private observer: Promise<KubernetesObjectApi> | undefined;
   readonly networkPolicy?: NonNullable<SandboxDriver["networkPolicy"]>;
   readonly admitNetworkPolicy?: NonNullable<SandboxDriver["admitNetworkPolicy"]>;
   readonly observeNetworkPolicy?: NonNullable<SandboxDriver["observeNetworkPolicy"]>;
@@ -644,14 +644,6 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     };
   }
 
-  private observerClient() {
-    this.observer ??= createKubernetesClientConfiguration(
-      this.authentication,
-      (message) => new Error(message),
-    ).then(({ sdk, clientConfiguration }) => new sdk.KubernetesObjectApi(clientConfiguration));
-    return this.observer;
-  }
-
   async stagedScope(namespaceId: string) {
     // A changed installation grant does not move previously delivered copies.
     if (!namespaceId?.trim()) {
@@ -691,6 +683,25 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       throw new DependencyUnavailableError("Incomplete Strands Box revision resources.");
     }
     return result.items;
+  }
+
+  private observerClient(): Promise<KubernetesObjectApi> {
+    if (this.observer !== undefined) {
+      return this.observer;
+    }
+    const created = createKubernetesClientConfiguration(
+      this.authentication,
+      (message) => new Error(message),
+    ).then(({ sdk, clientConfiguration }) => new sdk.KubernetesObjectApi(clientConfiguration));
+    this.observer = created;
+    // Clear a failed client setup so a transient initialization error does not
+    // pin observeHarness to { state: "unknown" } until controller restart.
+    created.catch(() => {
+      if (this.observer === created) {
+        this.observer = undefined;
+      }
+    });
+    return created;
   }
 
   async observeHarness(context: SandboxLogContext): Promise<SandboxHarnessObservation> {

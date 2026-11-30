@@ -1,4 +1,44 @@
+import { spawn } from "node:child_process";
 import { lstatSync, readFileSync, writeFileSync } from "node:fs";
+
+// Wait for close even on cancellation so the probe has been reaped before
+// PID 1 exits. Drop its stdout too if an inherited descriptor stays open.
+export async function requireStockVersion(executable, env, signal, timeout = 5000) {
+  signal.throwIfAborted();
+  const probe = spawn(executable, ["--version"], { env, stdio: ["ignore", "pipe", "ignore"] });
+  let version = "";
+  let failed = false;
+  const stop = () => {
+    failed = true;
+    probe.stdout.destroy();
+    probe.kill("SIGKILL");
+  };
+  const timer = setTimeout(stop, timeout);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    const code = await new Promise((resolve) => {
+      probe.on("error", () => {
+        failed = true;
+      });
+      probe.stdout.on("error", stop);
+      probe.stdout.setEncoding("utf8").on("data", (chunk) => {
+        if (version.length + chunk.length > 1024) {
+          stop();
+          return;
+        }
+        version += chunk;
+      });
+      probe.once("close", resolve);
+    });
+    signal.throwIfAborted();
+    if (failed || code !== 0 || version.trim() !== "strands-box 0.3.3") {
+      throw new Error("Stock Strands Box version check failed");
+    }
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  }
+}
 
 // Check the running task on both sides of Box's namespace setup. A Pod
 // declaration alone cannot detect a profile loaded in complain mode.

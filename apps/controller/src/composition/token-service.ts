@@ -186,7 +186,12 @@ export async function installTokenServiceDriver(
       role,
     ),
     options.githubAppIssuerOptions,
-    drivers.repositoryRegistry === undefined ? undefined : { registry: drivers.repositoryRegistry },
+    drivers.repositoryRegistry === undefined
+      ? undefined
+      : {
+          registry: drivers.repositoryRegistry,
+          repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
+        },
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);

@@ -7,6 +7,7 @@ export const MAX_BUFFER = 1024 * 1024;
 export const MAX_CHANNELS = 16;
 export const PROBE_CHANNELS = 2;
 export const CHUNK = 32 * 1024;
+const CHANNEL_ID = /^[a-f0-9-]{36}$/u;
 
 export function channelId() {
   return randomUUID();
@@ -23,16 +24,57 @@ export function framed(reader, writer, receive, failed, preamble = undefined) {
   let pending = Buffer.alloc(0);
   let stopped = false;
   const drainWaiters = new Set();
+  const terminals = new Map();
   const fail = () => {
     if (!stopped) {
       stopped = true;
       pending = Buffer.alloc(0);
       drainWaiters.clear();
+      for (const deadline of terminals.values()) clearTimeout(deadline);
+      terminals.clear();
       failed();
     }
   };
   const send = (message) => {
     if (stopped) throw new Error("Transport stopped");
+    const { id, type } = message;
+    if (type === "close" || type === "abort") {
+      // A full data queue still needs one terminal per live channel. Admit
+      // only these fixed-size frames beyond MAX_BUFFER, in the same FIFO.
+      if (
+        !writer.writable ||
+        typeof id !== "string" ||
+        !CHANNEL_ID.test(id) ||
+        terminals.has(id) ||
+        terminals.size >= MAX_CHANNELS + PROBE_CHANNELS
+      ) {
+        fail();
+        return false;
+      }
+      const deadline = setTimeout(fail, 30000);
+      deadline.unref();
+      terminals.set(id, deadline);
+      const release = (error) => {
+        if (terminals.get(id) === deadline) {
+          clearTimeout(deadline);
+          terminals.delete(id);
+        }
+        if (error) fail();
+      };
+      try {
+        const ready = writer.write(Buffer.from(JSON.stringify({ id, type }) + "\n"), release);
+        // Synchronous writes defer their callbacks to the next tick.
+        if (!writer.writableLength) release();
+        return ready;
+      } catch {
+        fail();
+        return false;
+      }
+    }
+    if (terminals.has(id)) {
+      fail();
+      throw new Error("Channel closing");
+    }
     const frame = Buffer.from(JSON.stringify(message) + "\n");
     if (frame.length > MAX_FRAME) {
       throw new Error("Oversized transport frame");
@@ -64,7 +106,8 @@ export function framed(reader, writer, receive, failed, preamble = undefined) {
           !message ||
           typeof message !== "object" ||
           typeof message.id !== "string" ||
-          !/^[a-f0-9-]{36}$/u.test(message.id) ||
+          !CHANNEL_ID.test(message.id) ||
+          (terminals.has(message.id) && (message.type === "open" || message.type === "probe")) ||
           !["open", "opened", "probe", "data", "close", "abort"].includes(message.type)
         ) {
           throw new Error("Invalid transport frame");
@@ -83,6 +126,7 @@ export function framed(reader, writer, receive, failed, preamble = undefined) {
   reader.on("error", fail);
   writer.on("close", fail);
   writer.on("error", fail);
+  writer.on("finish", fail);
   return send;
 }
 
@@ -147,6 +191,41 @@ export function deliver(message, socket) {
   } catch {
     // Valid data for a stalled or disconnected client is a channel failure,
     // not malformed shared framing. Other channels must remain available.
+    socket.destroy();
+  }
+}
+
+// The peer may acknowledge the open after the local client has gone away.
+export function openGatewayChannel(socket, id, send, plainGateway, bytes) {
+  if (socket.destroyed) {
+    return;
+  }
+  try {
+    if (!plainGateway) {
+      write(socket, Buffer.from("HTTP/1.1 200 Connection Established\r\n\r\n"));
+    }
+    const head = plainGateway ?? bytes.subarray(bytes.indexOf("\r\n\r\n") + 4);
+    for (let offset = 0; offset < head.length; offset += CHUNK) {
+      send({ id, type: "data", data: head.subarray(offset, offset + CHUNK).toString("base64") });
+    }
+    socket.resume();
+  } catch {
+    socket.destroy();
+  }
+}
+
+export function pipePolicyChannel(socket, upstream, bytes) {
+  if (socket.destroyed) {
+    upstream.destroy();
+    return;
+  }
+  try {
+    write(upstream, bytes);
+    socket.pipe(upstream);
+    upstream.pipe(socket);
+    socket.resume();
+  } catch {
+    upstream.destroy();
     socket.destroy();
   }
 }

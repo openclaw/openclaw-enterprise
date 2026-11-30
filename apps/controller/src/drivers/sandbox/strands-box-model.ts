@@ -16,18 +16,10 @@ import {
   pluginRuntimeSpecForRevision,
   pluginRuntimeConfigMapData,
 } from "../compute/plugin-runtime.ts";
+import { OPENAI_RESPONSES, responsesRoute, workspacePolicy } from "./strands-box-config.ts";
 import { DEFAULT_MODEL_BASE_URL, savedModelProvider } from "../compute/model-provider.ts";
 
-// Reviewed whole-workload route. Box 0.3.3 formats env:// phantom
-// credentials as Authorization: Bearer <key> unless configured otherwise.
-export const OPENAI_RESPONSES = {
-  host: "api.openai.com",
-  port: 443,
-  method: "POST",
-  path: "/v1/responses",
-  key: "OPENAI_API_KEY",
-  launcherKey: "OCE_STRANDS_OPENAI_KEY",
-} as const;
+export { OPENAI_RESPONSES, responsesRoute, receiverEndpointPermits } from "./strands-box-config.ts";
 
 const MODEL_WORKLOAD_ENVIRONMENT = new Set([
   "CODEX_LOGIN_MODE",
@@ -338,50 +330,7 @@ function requireModelEnvironment(
     refuse();
   }
 }
-
-function endpointPermit(index: number, host: string, port: number, requestScope: string): string {
-  const endpoint = `context.input.host == ${JSON.stringify(host)} && context.input.port == ${port}`;
-  return `// Installation-approved destination, including its HTTP authorization.
-@id("connect_${index}_${port}")
-permit (principal, action == Box::Action::"net:connect", resource)
-when { ${endpoint} };
-@id("request_${index}_${port}")
-permit (principal, action == Box::Action::"http:request", resource)
-when { ${endpoint}${requestScope} };`;
-}
-
-export function responsesRoute() {
-  const { host, port, method, path, key } = OPENAI_RESPONSES;
-  // Box destinations match path prefixes. Require an exact intercepted
-  // request in policy and never union this permit with receiver endpoints.
-  const scope = ` && context.input.intercepted && context.input.method == ${JSON.stringify(method)} && context.input.path == ${JSON.stringify(path)}`;
-  return {
-    policy: endpointPermit(0, host, port, scope),
-    egress: `
-[egress.model]
-destinations = ["${host}:${port}${path}"]
-secret.ref = "env://${key}"
-secret.inject = "phantom"
-`,
-  };
-}
-
-export function receiverEndpointPermits(network: StrandsBoxOptions["policy"]["network"]): string[] {
-  return network.endpoints.flatMap(({ host, ports }, index) =>
-    ports.map((port) => endpointPermit(index, host, port, "")),
-  );
-}
 export const STOCK_RESPONSES_POLICY = workspacePolicy(
   [responsesRoute().policy],
   "/home/node/workspace",
 );
-
-export function workspacePolicy(permits: readonly string[], workspace: string): string {
-  const shellWorkspace = workspace.replace(/^\/home\/node(?=\/)/u, "~");
-  return [
-    ...permits,
-    '@id("workspace_shell")\npermit (principal, action == Box::Action::"shell:exec", resource);',
-    `@id("workspace_files")\npermit (principal, action in [Box::Action::"fs:read", Box::Action::"fs:write", Box::Action::"fs:delete"], resource)\nwhen { context.input.path == ${JSON.stringify(shellWorkspace)} || context.input.path like ${JSON.stringify(`${shellWorkspace}/*`)} };`,
-    '@id("dev_null")\npermit (principal, action in [Box::Action::"fs:read", Box::Action::"fs:write"], resource)\nwhen { context.input.path == "/dev/null" };',
-  ].join("\n");
-}

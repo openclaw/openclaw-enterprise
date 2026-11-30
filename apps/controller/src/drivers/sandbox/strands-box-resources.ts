@@ -15,6 +15,7 @@ import {
 } from "../compute/workspace-setup-runtime.ts";
 import { nodeProgramArguments } from "../compute/node-program.ts";
 import { resolverEgress } from "../kubernetes/network-policy.ts";
+import { boxConfigFiles } from "./strands-box-config.ts";
 import {
   OPENAI_RESPONSES,
   STOCK_BOX_PROFILE,
@@ -22,7 +23,6 @@ import {
   refuse,
   responsesRoute,
   stockModelDelivery,
-  workspacePolicy,
 } from "./strands-box-model.ts";
 import type { StrandsBoxOptions } from "./strands-box.ts";
 
@@ -61,12 +61,6 @@ function relative(path: string): void {
   ) {
     refuse();
   }
-}
-
-function grantRoots(paths: readonly string[]): string[] {
-  return [...new Set(paths)].filter(
-    (path) => !paths.some((other) => other !== path && path.startsWith(`${other}/`)),
-  );
 }
 
 function harnessPort(context: SandboxHarnessContext): number {
@@ -518,17 +512,36 @@ export function strandsBoxResources(
     privateDirectories: PRIVATE,
   };
   data["workload.json"] = JSON.stringify(manifest);
-  const route = stock ? responsesRoute() : undefined;
-  const policy = route ? [route.policy] : receiverEndpointPermits(options.policy.network);
-  data["policy.dw"] = workspacePolicy(policy, workspace);
   // File subPath projections avoid the atomic symlink generation directory that
   // the Box config protection masks. Secret references remain private files.
-  const launchMode = stock ? "" : "[experimental-features]\ncontainer-agent = true\n";
-  data["box.toml"] =
-    `name = "${name.slice(0, 32)}"\nbox_dir = "/run/strands-box/state"\npolicy = "${ROOT}/policy.dw"\n${launchMode}[agent]\ncommand = ["/usr/local/bin/node", "--jitless", "/opt/oce/strands-box/inner.mjs", "${ROOT}/workload.json"]\nworkspace = ${JSON.stringify(workspace)}\n[agent.filesystem]\nread = ${JSON.stringify(grantRoots(read))}\nwrite = ${JSON.stringify(grantRoots(write))}\nexec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/aarch64-linux-gnu", "/app/node_modules", "/opt/oce/runtime"]\n`;
-  if (route) {
-    data["box.toml"] += route.egress;
-  }
+  Object.assign(
+    data,
+    boxConfigFiles({
+      name,
+      state: "/run/strands-box/state",
+      policyFile: `${ROOT}/policy.dw`,
+      command: [
+        "/usr/local/bin/node",
+        "--jitless",
+        "/opt/oce/strands-box/inner.mjs",
+        `${ROOT}/workload.json`,
+      ],
+      workspace,
+      read,
+      write,
+      exec: [
+        "/usr/bin/tini",
+        "/usr/bin/env",
+        "/usr/local/bin/node",
+        "/usr/lib/aarch64-linux-gnu",
+        "/app/node_modules",
+        "/opt/oce/runtime",
+      ],
+      network: stock
+        ? { routes: [responsesRoute()] }
+        : { receiver: receiverEndpointPermits(options.policy.network) },
+    }),
+  );
   const securityContext = {
     allowPrivilegeEscalation: false,
     readOnlyRootFilesystem: true,
