@@ -154,9 +154,8 @@ reads or persistence:
 The workload sends the placeholder itself:
 `curl -H "Authorization: Bearer $API_TOKEN" https://api.example.com/v1/items`.
 The proxy substitutes the token only on requests from `toolBinaries` to the
-source's endpoint. Never put a placeholder, or its `openshell:resolve:env:` prefix, into the model conversation:
-OpenShell refuses a model request whose body carries one, so the Agent's turns
-fail until that history is gone.
+source's endpoint. Keep placeholders and their prefixes out of tool output. Even
+a source example in chat history can make OpenShell reject later model requests.
 
 Registration rejects provider types outside this catalog.
 
@@ -190,7 +189,7 @@ For a dedicated Codex Agent with an `openai` source at the default endpoint:
 1. **Inside the Sandbox.** `OPENAI_API_KEY` contains an opaque placeholder.
    Codex uses that value for native login. Its request to
    `POST https://api.openai.com/v1/responses` carries
-   `Authorization: Bearer openshell:resolve:env:…` (placeholder abbreviated).
+   `Authorization: Bearer <placeholder>`.
 2. **At the supervisor.** OpenShell inspects TLS and matches the calling binary
    or an ancestor, host, port and path against the source profile.
 3. **At the provider.** The same request arrives with
@@ -348,7 +347,7 @@ and selection rules.
 | OAuth2 registration returns `503` with `oauth_token_endpoint_unavailable`                         | Let the gateway Pod reach `token_url`, and mount a bundle with the issuer's CA over its `SSL_CERT_FILE`.                                  |
 | A tool request reaches the endpoint with the placeholder, or OpenShell denies it                  | Call it from a `toolBinaries` executable, at the source's exact host, port, and path.                                                     |
 | Deployment fails with `CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT`                                    | Two sources share a variable. Bind one `openai` source; give each `bearer-token` a distinct `env_var`.                                    |
-| Model requests fail with `403` "A credential placeholder in the request body cannot be forwarded" | A tool printed a placeholder into the conversation. Start a new thread, and avoid printing credential variables.                          |
+| Model requests fail with `403` "A credential placeholder in the request body cannot be forwarded" | Check for completed actions before retrying. Start a fresh chat without copying the affected output.                                      |
 | Registration returns `503`                                                                        | Check that the API reaches the gateway, the token file is mounted, and the Workspace exists.                                              |
 | Registration returns `404` for a name conflict                                                    | A provider named for this source exists without OCC's labels. Remove it in OpenShell, then retry.                                         |
 | The Agent revision stays inactive with a `failed` or `withheld` attachment                        | Check the provider in OpenShell and the Sandbox's `GetSandboxProviderStatus` reason.                                                      |
