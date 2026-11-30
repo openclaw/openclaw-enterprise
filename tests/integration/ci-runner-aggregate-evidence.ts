@@ -48,7 +48,7 @@ interface AggregateEvidence {
 
 export function runAggregate(root: string, target: string, ...args: string[]) {
   return runRunnerSync([...aggregateArgs(root, target), ...args], {
-    NODE_COMPILE_CACHE: join(root, "node-compile-cache"),
+    NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE ?? join(root, "node-compile-cache"),
   });
 }
 
