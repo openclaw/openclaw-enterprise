@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import type { TestContext } from "node:test";
 import { prepareNativeProfileUpgradeDatabase } from "../../scripts/ci/prepare.ts";
 import { withBoundedTeardown } from "./bounded-teardown.ts";
 import { runOidcAgentChatUpgradeScenario } from "./native-admin-browser.mjs";
 
-export async function runNativeProfileUpgradeScenario(testContext) {
+export async function runNativeProfileUpgradeScenario(testContext: TestContext) {
   // Resolve the selected baseline and acquire a private, never-bootstrapped DB
   // before the scenario can create any cluster resources or make model calls.
   assert.ok(
