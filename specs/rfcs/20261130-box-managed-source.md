@@ -40,7 +40,7 @@ Keep the dedicated-key pilot unchanged.
 
 ### Grant
 
-The first profile accepts exactly one static model grant on stock Box 0.3.3.
+The first profile accepts one **required** static model Source on stock Box 0.3.3.
 
 ```yaml
 kubernetes:
@@ -54,7 +54,14 @@ kubernetes:
 
 `openai-responses` permits only HTTPS `POST api.openai.com/v1/responses`
 with the execution's Bearer placeholder. Box injects the key locally.
-The workload chooses the body. The [pilot isolation requirements](20261125-stock-box-launch.md)
+The workload chooses the body.
+
+The rule is a ceiling. For `agent-a`, [the saved revision](../../docs/reference/credential-sources.md#bind-a-source-to-an-agent)
+must select `source-a` in both `credentialSources` and `harnessAuth` (method
+`credential_source`). OCC rejects mismatches before provisioning. Both drivers
+use that admitted binding through retirement.
+
+The [pilot isolation requirements](20261125-stock-box-launch.md)
 still apply. Git, other profiles and live rotation remain out of scope.
 
 ### Activation
@@ -87,18 +94,31 @@ copy. It may still mount an existing Secret. Track uncertain copies until retire
 
 ### Withdrawal
 
-1. OCC blocks new starts for the binding. The running Agent may retain access.
-2. Compute confirms Stop under the original drivers. Sandbox retires the route.
-   Credential Proxy confirms removal of every delivered copy. Keep withdrawal pending through failure or restart.
-3. Preserve the Source and peer bindings. For rotation, replace the key at
-   its owner and redeploy. Immediate provider revocation affects every holder.
+1. **Operator** [withdraws](../../docs/reference/credential-sources/withdrawal.md)
+   the required model grant. OCC blocks new starts and chats. The existing
+   process can still use its copy.
+2. **Operator** explicitly requests [Stop](../../docs/reference/agents/deployment.md)
+   with `agent:operate`. Worker rechecks authority. The original Compute,
+   Sandbox and Credential Proxy drivers confirm execution, route and copy
+   retirement respectively.
+3. **Worker** records `revoked` only after all three confirmations. Otherwise
+   withdrawal stays pending across retries and restarts. After Stop clears
+   the active revision, verify its durable record and audit event. A status
+   `404` alone cannot confirm retirement.
+
+Peers keep their bindings. Leave the Agent stopped until it has an approved model
+Source. To resume, verify the Installation rule and both saved selections
+name the intended Source, then deploy a new revision. An unchanged selection
+can grant the Agent the same Source again if it is still authorized. To rotate the
+key, replace it at its owner and redeploy. Provider revocation affects all
+holders.
 
 ## Interface changes
 
 ### APIs
 
-Pending required-model withdrawal returns `503` on new HTTP chats for that
-Agent across providers. Optional withdrawal preserves chat.
+While the required binding is pending withdrawal, `POST /agents/{agentId}/chat`
+returns `503` for that managed Box revision. Other profiles are unchanged.
 
 ### IAM
 
@@ -126,12 +146,19 @@ Reuse staged activation. No shared release API, inference relay or new permissio
 On isolated ARM64 Helm with PostgreSQL, verify through a saved Agent.
 
 - **AC-1 · Use.** Complete an authenticated turn. Check child key isolation.
-  Deny missing permissions, wrong Agent, Source, route or method.
+  Reject a saved Source that differs from the Installation entry even when both
+  are authorized. Deny missing permissions, wrong Agent, route or method.
 - **AC-2 · Startup.** Reject replacement Pods, stale policy or version and
   challenge reuse. Recover a lost reply without starting a second Harness.
-- **AC-3 · Withdrawal.** Verify both chat outcomes, pending state after failed
-  Stop and restart, copy removal and peer continuity. Verify a turn after rotation
-  and test provider revocation separately.
+- **AC-3 · Withdrawal.** Withdraw A. Verify new chats return `503`, peer B can still
+  chat, and failed Stop stays pending across restart. Retry Stop, verify copy
+  retirement and read back A's durable revocation. In a separate run, interrupt
+  Worker after retirement but before it records revocation. Clear the active
+  revision through Stop. After restart, Worker must reconcile the original
+  revision and Source, record revocation and emit the audit event.
+  Resume A on a new revision with an approved replacement Source. Verify only
+  that binding works for A and the old revision remains revoked. Test rotation
+  and provider revocation separately.
 - **AC-4 · Upgrade.** Upgrade from `0100`. Reject invalid subjects and
   preserve executable grants. Verify API and Worker read both forms.
 

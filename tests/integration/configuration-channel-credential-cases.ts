@@ -722,8 +722,7 @@ export function registerConfigurationChannelCredentialCases(
     await writePastOcc(configurationDriver, configurationId, oldPolicy);
     assert.equal((await context.request("GET", item)).status, 200);
     const channel = new SlackChannelDriver(async () => assert.fail("Unexpected Slack request"));
-    context.controller.registerDriver(channel);
-    context.controller.selectDriver("channel", channel.id);
+    context.controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
     assertRefused(await context.request("POST", `${agentPath}/deploy`), oldPolicyRefusal);
     const revisions = await context.request("GET", `${agentPath}/revisions`);
     assert.equal(revisions.status, 200, JSON.stringify(revisions.body));

@@ -21,7 +21,10 @@ import {
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { AGENT_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
-import { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
+import {
+  strandsBoxResources,
+  strandsBoxStaticNetworkPolicy,
+} from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import test from "node:test";
 import {
@@ -141,11 +144,13 @@ test("the Box provisioner receives the private hook launcher and requires namesp
     },
     policy: { network: { endpoints: [] } },
   };
+  const dns = { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } };
+  const routing = fixture.driver.options.gatewayRouting;
   const box = new StrandsBoxSandboxDriver(options, {
     id: fixture.sandbox.id,
     authentication: { mode: "inCluster" },
-    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
-    routing: fixture.driver.options.gatewayRouting,
+    dns,
+    routing,
   });
   fixture.sandbox.implementation = box.implementation;
   fixture.sandbox.harnessHome = box.harnessHome;
@@ -175,8 +180,8 @@ test("the Box provisioner receives the private hook launcher and requires namesp
     labels,
     "workload-hash",
     digest("test-transport", 64),
-    { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
     undefined,
+    strandsBoxStaticNetworkPolicy(context, options, labels, dns, routing),
     [],
   ).find(({ kind }) => kind === "Deployment");
   const initializer = workload.spec.template.spec.initContainers.find(

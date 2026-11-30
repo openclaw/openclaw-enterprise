@@ -55,17 +55,15 @@ fallbacks remain. This story simulates the API and does not deploy a runtime.
 ## Correct a model configuration draft
 
 Open **Pages → Create Agent → Enter another model ID** (`createModelManual`).
-Select a listed Codex model, then open **Advanced settings → Configuration JSON**.
-Change only `plugins.allow` to each of `"codex"`, `7`, `null`, and `["keep-plugin", 7]`.
-For each value, select **Choose a model from the list**. Check that the editor
-receives focus and describes how to correct `plugins.allow`. The raw JSON and
-manual model choice must remain unchanged. Change **Model ID** and leave the
-field: the editor must show the same error and retain both drafts.
+Follow the [story steps](public/scenario-groups/create-agent.mts) at 1440 and
+390 px without creating an Agent. With invalid `plugins.allow`, try switching
+to the list, then edit Model ID and press Tab. Both drafts should survive.
+Correct the JSON and retry.
 
-Correct the field to `[]` or `["keep-plugin"]`, or remove it. Retry the switch
-and select `gpt-6-sol`, then `gpt-6-luna`. Check the JSON primary model and confirm
-that whole plugin entries remain. Repeat at 1440 px and 390 px. Do not create an
-Agent. Capture the error and successful retry; this is simulated UI evidence only.
+Test Undo and Redo after changing the model, confirming **Reset template**,
+restoring the plugin and applying channel settings. Check that discarded edits
+stay gone and the Agent name survives. Canceling a reset or confirming one
+that changes nothing should preserve Undo and Redo history.
 
 ## Return to an offscreen Configuration selection
 
@@ -127,22 +125,27 @@ Press Enter. The list should return with **Search plugins** focused. Open anothe
 plugin and move focus to **Done** while its tools load. Check that focus stays
 on **Done**.
 
-At 1440 and 390 px, open a plugin with a saved tool override. Tab to
+At 1440 and 390 px, open a plugin with a saved tool override on the signed-in Agent. Tab to
 **Tool policy** while the tool shows its ID. When its name appears, Enter
 should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
 Focus should stay there.
 
-For the mouse checks, open the simulated **Pages → Agent detail → Tool policy
-while saved tools load** story at each width. Click **Calendar**. As soon as
-**Loading tools…** appears, press and hold the primary mouse button on the
-`app_calendar/create_event` summary, away from its enablement switch. Keep the
-pointer still until the tool names appear, then release. Only **Create event**
-should open.
+At both widths, open **Pages → Agent detail → Saved Tool Policy While
+Loading**. The preview is titled **Tool policy while saved tools load**.
+For each check, choose **Reset story** or reload the standalone preview.
+Click **Calendar** and start on `app_calendar/create_event` during
+**Loading tools…**. Close without saving.
 
-Choose **Reset story** or reload the standalone preview. Click **Calendar** and
-press and hold the same tool ID while **Loading tools…** is visible. When the
-names appear, keep holding the button, move onto the **Delete event** summary,
-and release. Both policies should remain closed.
+- From **Filter tools**, Tab through the summary to the checkbox. Once the
+  name appears, Space should change only this override.
+- From **Filter tools**, Tab to the summary and press Enter. Tab past the checkbox
+  to the Enable dropdown. Its focus and value should survive the rename.
+- Hold the primary mouse button on the summary, away from the switch.
+  Release without moving after the names load. Only **Create event** should open.
+- Repeat, releasing over **Delete event** after the names load. Both stay closed.
+- Hold the checkbox. Follow it if it shifts and release on it after the name
+  loads. Only **Create event** should toggle once.
+- Repeat, releasing outside the checkbox. Neither override should change.
 
 In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
 Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**

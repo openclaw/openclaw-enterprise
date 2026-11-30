@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdtempDisposableSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -98,7 +100,13 @@ export function registerOpenShellAdmissionCases() {
 
   for (const workflow of apiKeyWorkflows) {
     test(`OpenShell ${workflow} discovery is opt-in and enabled cases require an API key`, () => {
-      const baseEnv = { PATH: process.env.PATH, HOME: process.env.HOME };
+      // The isolated probes import the same workflow. Share compiled modules, never process state.
+      using cache = mkdtempDisposableSync(join(tmpdir(), "oce-admission-"));
+      const baseEnv = {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        NODE_COMPILE_CACHE: cache.path,
+      };
       const file = join(repositoryRoot, `tests/integration/openshell-${workflow}-real.test.ts`);
       const discovery = spawnSync(process.execPath, ["--test", file], {
         env: baseEnv,

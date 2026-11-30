@@ -520,10 +520,11 @@ export function createAgentDetailScenarios({
         description:
           "The draft has no upstream proxy. The editor labels its Gateway-channel-only scope and the next-deployment lifecycle.",
         steps: [
-          "Enter an HTTP or HTTPS endpoint and optionally select a proxy credential Secret.",
-          "Save the setting, then inspect the current version to confirm its snapshot did not change.",
+          "Edit Configuration with valid JSON, then enter an HTTP or HTTPS proxy endpoint and optionally select a credential Secret. Confirm Save Configuration waits.",
+          "Choose Cancel proxy edits. Confirm the proxy edit clears and your Configuration edit remains.",
+          "Save Configuration and confirm proxy controls wait while it saves. After it finishes, enter and save a proxy setting, then inspect the current version and confirm its snapshot did not change.",
         ],
-        gap: "Simulated UI proof; no proxy, Secret backend, or Gateway runs.",
+        gap: "Simulated UI proof. No proxy, Secret backend, or Gateway runs.",
       },
       networkProxySaved: {
         group: "Pages/Agent detail",
@@ -551,7 +552,8 @@ export function createAgentDetailScenarios({
           { selector: "#agent-network-proxy-url", value: "socks5://proxy.example:1080" },
           click("Save Network proxy for next deployment"),
         ],
-        description: "The editor rejects an unsupported proxy URL before sending an Agent update.",
+        description:
+          "An unsupported URL keeps the setting unsaved. Check that the URL has focus and its error appears above the usual help. Correct the URL and check that the error clears.",
         gap: "Simulated UI proof; server admission is separate.",
       },
       networkProxySaveError: {
@@ -2250,8 +2252,45 @@ export function createAgentDetailScenarios({
           "Press Enter while that poll is pending. The button becomes busy and keeps focus. When the refresh discovers v8 and replaces the panel, its Refresh deployment button keeps focus in the same position.",
           "Wait for the v8 retry notice. Refresh deployment is enabled again and remains focused. Confirm the lower heading still reads v7 deployment record. Reset the story to repeat.",
           "Reset and repeat the refresh. While it is pending, press Shift+Tab to focus Deployment details. When the v8 retry notice appears, Enter folds the focused disclosure and Space reopens it.",
+          "Reset and leave Deployment details open. During v7's quiet poll, press Refresh deployment, then aim at Refresh record in the v7 record. Keep the pointer still as v8 appears and shows its retry notice. Click once and confirm the v7 record refreshes. Reset and repeat, clicking while v8 is still loading.",
         ],
         gap: "Storybook simulates the version list and the failed deployment read. The Controller browser regression covers the real version discovery and read failure.",
+      },
+      deploymentReplacementFold: {
+        group: "Pages/Agent detail",
+        name: "Fold deployment details while a newer version loads",
+        path: `${candidateVersion}&tab=deployment`,
+        deployed: true,
+        candidateDeploymentStatus: "queued",
+        rules: [
+          {
+            suffix: `/agents/${newerDeployment.agentId}/revisions`,
+            skip: 1,
+            data: [newerDeployment],
+          },
+          {
+            method: "GET",
+            suffix: `/deployments/${newerDeployment.id}`,
+            delayMs: 8_000,
+            data: {
+              deploymentId: newerDeployment.id,
+              namespaceId: newerDeployment.namespaceId,
+              agentId: newerDeployment.agentId,
+              status: "queued",
+              cleanup: null,
+              progress: { lastAttempt: null, nextAttemptAt: "2026-09-26T23:10:08.000Z" },
+              error: null,
+              warnings: [],
+            } satisfies AgentDeploymentStatusWire,
+          },
+        ],
+        description:
+          "Refresh discovers v8. Its simulated status takes eight seconds to arrive, giving you time to fold the open details.",
+        steps: [
+          "With v7’s Deployment details open, choose Refresh deployment. Check that the details stay open as v8 starts loading.",
+          "Fold the details while v8 is loading. When the read finishes, check that Latest visible deployment shows v8 queued, the details stay folded and v7 remains the selected record.",
+          "Reset and repeat without folding. The details stay open when the queued response arrives.",
+        ],
       },
       deploymentCompletesRereadFails: {
         group: "Pages/Agent detail",
@@ -2260,16 +2299,23 @@ export function createAgentDetailScenarios({
         deployed: true,
         candidateDeploymentStatus: "running",
         candidateActivates: true,
-        // The page's own Agent read answers; the reread after the deployment completes fails.
+        // Fail the first Agent reread after deployment completes so a manual retry can recover.
         rules: [
-          { suffix: "/agents/agt_00000000-0000-4000-8000-000000000001", skip: 1, status: 503 },
+          {
+            suffix: "/agents/agt_00000000-0000-4000-8000-000000000001",
+            skip: 1,
+            once: true,
+            status: 503,
+          },
         ],
         description:
-          "v7's deployment completes, but the Agent reread that would make it current fails. The notice says the deployment completed and that the current version could not be refreshed, rather than Deploying beside Completed. The deployment and the failure are simulated.",
+          "v7's simulated deployment completes and the Agent reread fails once. The Console shows v6 as the last known selection until a manual refresh confirms v7.",
         steps: [
           'On arrival the notice begins "Deploying version" and Selected for service reads v6.',
-          'Within about 5 s the notice reads "Deployed version · read-only admitted snapshot. Its deployment completed, but the current version could not be refreshed."',
+          'After about 5 s the notice begins "Deployed version" and says the current version could not be refreshed.',
+          'The summary reads "Last known selection" with v6. In Viewing version, find "v6 · Last known selection" and keep viewing v7. The text below says "The last known selection was v6. Browsing does not deploy or roll back."',
           'Open Deployment. Latest visible deployment reads "v7 · Completed" and the summary warns "Current version and history may be out of date." Deployment details says the current version and version history could not be refreshed.',
+          'Select Refresh deployment. Selected for service now reads v7, and the picker still shows v7, now labeled "Selected for service". Return to Configuration and check that the notice begins "Current version".',
         ],
       },
       deploymentStatusReadRecovers: {
@@ -2561,18 +2607,18 @@ export function createAgentDetailScenarios({
       },
       draftCredentialRejected: {
         group: "Pages/Agent detail",
-        name: "Next step after a rejected credential",
+        name: "Next step after authentication fails",
         path: draft,
         deployed: true,
         candidateDeploymentStatus: "failed",
         candidateCredentialRejected: true,
         description:
-          "The provider rejected v7's model credential and the draft still uses it. Prepare this version keeps Check authentication and credentials open and never says Ready to deploy: deploying again does not fix the credential.",
+          "Model authentication failed when v7 started. The draft still uses the same credential.",
         steps: [
-          "In Prepare this version, the first step has a check and the second an open ring with the detail The last deployment's model credential was rejected.",
-          "Beside Deploy new version the status asks to update or replace the credential in Credentials first. Deploy stays enabled because a Secret value can be updated in place.",
+          "In Prepare this version, check that the first step has a check. The second has an open ring and reports the authentication failure on a previous deployment.",
+          "Beside Deploy new version, check that the status asks you to check the credential and replace it if needed. Deploy stays enabled because a Secret value can change in place.",
         ],
-        gap: "The rejected credential is simulated deployment evidence; this story does not call a model provider.",
+        gap: "This story simulates a failed deployment. It does not call a model provider.",
       },
       draftRetiredSetting: {
         group: "Pages/Agent detail",
@@ -2591,7 +2637,7 @@ export function createAgentDetailScenarios({
       },
       credentialRejectedBindingEditor: {
         group: "Pages/Agent detail",
-        name: "Rejected credential, binding editor cannot deploy",
+        name: "Authentication failed, binding editor cannot deploy",
         path: draft,
         deployed: true,
         candidateDeploymentStatus: "failed",
@@ -2614,7 +2660,7 @@ export function createAgentDetailScenarios({
         description:
           "Simulated recovery for an editor with Agent update, Configuration read and bound-source operate, but no Agent deploy. Secret metadata is readable; Secret update is not needed to choose an authentication source.",
         steps: [
-          "Read Deployment needs attention: choose a valid authentication source in Credentials, and ask an Installation administrator for Agent deploy on it. It must not instruct this actor to deploy or offer Deploy again.",
+          "Check that Deployment needs attention asks you to check the authentication source in Credentials and request Agent deploy from an Installation administrator. It must not ask you to deploy or offer Deploy again.",
           "Select Open Credentials. Confirm the draft Credentials tab is selected and focused, and Save authentication source is enabled. Save the selected source and check the saved feedback; Deploy new version remains unavailable.",
           "Repeat at 390px. Check the recovery message, link and keyboard focus remain usable.",
         ],
@@ -2622,7 +2668,7 @@ export function createAgentDetailScenarios({
       },
       credentialRejectedHiddenSecretUpdater: {
         group: "Pages/Agent detail",
-        name: "Rejected credential, hidden Secret updater cannot rebind",
+        name: "Authentication failed, hidden Secret updater cannot rebind",
         path: draft,
         deployed: true,
         candidateDeploymentStatus: "failed",
@@ -3249,7 +3295,9 @@ export function createAgentDetailScenarios({
           "Inspect Source, Previous instance, and Include debug in the controls card; toggle the two options and check their selected states.",
           "Expand the runtime.startup_phase row. Drag across part of the message and check that the fields stay open. Click to close the row, then press Enter to reopen it.",
           "Check the local date, time, and UTC offset in each timestamp. From 320px up, each timestamp stays on one line; below about 400px it takes a line of its own, with the level beside the origin under it. When the Logs card is narrower than 662px (at 1000px and below, and from 1101px to about 1280px, where the card sits beside the version list), the message moves under the time, level, and origin instead of shrinking.",
-          "Turn off Previous instance and scroll to the newest row. Select Follow and wait until the output fills the pane. Enter runtime.startup_phase in Filter, then clear Filter. Check that Following stays on and the next line appears at the bottom. Select Following to stop. At 390px, check that the controls remain usable, each log level stays on one line, and long messages wrap without horizontal scrolling.",
+          "Turn off Previous instance and scroll to the newest row. Select Follow and wait until the output fills the pane. Enter runtime.startup_phase in Filter, then clear Filter. Check that Following stays on and the next line appears at the bottom.",
+          "With Following on, scroll up in the log. Check that the hint says updates are paused and the line you are reading stays in place. Scroll to the bottom to resume. Scroll up again, focus the log and press End to resume. Repeat at 320px and check that the full hint is readable.",
+          "Select Following to stop. At 390px, check that the controls remain usable, each log level stays on one line, and long messages wrap without horizontal scrolling.",
         ],
         gap: "Runtime records and refreshes are simulated UI evidence; source reads, filtering, and following require real backend verification.",
       },
