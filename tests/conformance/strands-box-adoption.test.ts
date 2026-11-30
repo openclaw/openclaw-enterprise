@@ -13,6 +13,9 @@ import { gatewayRouting, routedRevision, tenant } from "../helpers/kubernetes-ro
 type Resource = KubernetesObject & {
   metadata: NonNullable<KubernetesObject["metadata"]>;
   spec?: { ingress?: unknown[]; egress?: unknown[] };
+  data?: Record<string, string>;
+  binaryData?: Record<string, string>;
+  immutable?: boolean;
 };
 
 function harness() {
@@ -44,7 +47,9 @@ function harness() {
   const patches: Resource[] = [];
   const effects: {
     beforeRead?: (key: string, count: number) => void;
+    beforeCreate?: (resource: Resource) => void;
     afterCreate?: (resource: Resource) => void;
+    changeCreateResponse?: (resource: Resource) => void;
     beforePatch?: (current: Resource) => void;
     afterPatch?: (current: Resource) => void;
   } = {};
@@ -65,6 +70,13 @@ function harness() {
   resources.set(key(transport), transport);
   const notFound = () => Object.assign(new Error("not found"), { statusCode: 404 });
   const conflict = () => Object.assign(new Error("resource version conflict"), { statusCode: 409 });
+  const response = (resource: Resource) => {
+    const copy = structuredClone(resource);
+    if (resource.kind === "NetworkPolicy" || resource.kind === "ConfigMap") {
+      return ObjectSerializer.deserialize(copy, `V1${resource.kind}`);
+    }
+    return copy;
+  };
   const client = {
     async read(reference: Resource) {
       const id = key(reference);
@@ -75,13 +87,12 @@ function harness() {
       if (!resource) {
         throw notFound();
       }
-      return resource.kind === "NetworkPolicy"
-        ? ObjectSerializer.deserialize(structuredClone(resource), "V1NetworkPolicy")
-        : structuredClone(resource);
+      return response(resource);
     },
     async create(resource: Resource) {
       const id = key(resource);
       creates.push(id);
+      effects.beforeCreate?.(resource);
       assert.ok(!resources.has(id), "create must not overwrite an existing object");
       const stored: Resource =
         resource.kind === "NetworkPolicy"
@@ -91,9 +102,9 @@ function harness() {
       stored.metadata.resourceVersion = "1";
       effects.afterCreate?.(stored);
       resources.set(id, stored);
-      return stored.kind === "NetworkPolicy"
-        ? ObjectSerializer.deserialize(structuredClone(stored), "V1NetworkPolicy")
-        : structuredClone(stored);
+      const returned = structuredClone(stored);
+      effects.changeCreateResponse?.(returned);
+      return response(returned);
     },
     async patch(
       patch: Resource,
@@ -329,5 +340,126 @@ test("Strands Box refuses policy drift introduced after successful preflight", a
   };
   await assert.rejects(f.provision(), /NetworkPolicy/);
   assert.deepEqual(f.patches, []);
+  assert.ok(!f.resources.has(f.deployment));
+});
+
+test("Strands Box refuses a created ConfigMap when admission changes the mounted policy", async () => {
+  const f = harness();
+  f.effects.afterCreate = (resource) => {
+    if (resource.kind === "ConfigMap") {
+      assert.ok(resource.data?.["policy.dw"]);
+      resource.data["policy.dw"] += "\n// changed during admission";
+    }
+  };
+  await assert.rejects(f.provision(), /ConfigMap differs/);
+  assert.deepEqual(f.creates, [f.configMap]);
+  assert.ok(!f.resources.has(f.deployment));
+});
+
+test("Strands Box refuses a created Service when admission removes its revision label", async () => {
+  const f = harness();
+  f.effects.afterCreate = (resource) => {
+    if (resource.kind === "Service") {
+      delete resource.metadata.labels!["openclaw.dev/revision"];
+    }
+  };
+  await assert.rejects(f.provision(), /ownership/);
+  assert.ok(!f.resources.has(f.deployment));
+});
+
+test("Strands Box creates both requested Services before the Deployment", async () => {
+  const f = harness();
+  assert.deepEqual(await f.provision(), f.ref);
+  const service = `Service/${f.ref.resourceName}`;
+  const diagnostic = `${service}-status`;
+  const beforeDeployment = f.creates.slice(0, f.creates.indexOf(f.deployment));
+  assert.ok(beforeDeployment.includes(service));
+  assert.ok(beforeDeployment.includes(diagnostic));
+  assert.ok(f.resources.has(f.deployment));
+
+  // Maintenance can restore the missing diagnostic Service without a new Deployment.
+  assert.ok(f.resources.delete(diagnostic));
+  const previous = f.creates.length;
+  assert.deepEqual(await f.provision(), f.ref);
+  assert.deepEqual(f.creates.slice(previous), [diagnostic]);
+});
+
+for (const change of ["Service name", "ConfigMap name", "kind", "namespace"] as const) {
+  test(`Strands Box refuses a create response with the wrong ${change} before deployment`, async () => {
+    const f = harness();
+    f.effects.changeCreateResponse = (resource) => {
+      if (change === "ConfigMap name") {
+        if (resource.kind === "ConfigMap") {
+          resource.metadata.name = `${f.ref.resourceName}-listener`;
+        }
+      } else if (resource.kind === "Service" && resource.metadata.name === f.ref.resourceName) {
+        if (change === "Service name") {
+          resource.metadata.name = `${f.ref.resourceName}-status`;
+        } else if (change === "kind") {
+          resource.kind = "ConfigMap";
+        } else {
+          resource.metadata.namespace = "other-namespace";
+        }
+      }
+    };
+    await assert.rejects(f.provision(), /resource identity differs/);
+    assert.ok(!f.creates.includes(f.deployment));
+  });
+}
+
+test("Strands Box refuses the ordinary Service as the diagnostic create response during maintenance", async () => {
+  const f = harness();
+  await f.provision();
+  const diagnostic = `Service/${f.ref.resourceName}-status`;
+  assert.ok(f.resources.delete(diagnostic));
+  f.effects.changeCreateResponse = (resource) => {
+    assert.equal(resource.kind, "Service");
+    assert.equal(resource.metadata.name, `${f.ref.resourceName}-status`);
+    resource.metadata.name = f.ref.resourceName;
+  };
+  await assert.rejects(f.provision(), /resource identity differs/);
+  assert.equal(f.creates.at(-1), diagnostic);
+});
+
+for (const change of ["mutable", "binary data"] as const) {
+  test(`Strands Box refuses a ConfigMap with matching metadata but ${change}`, async () => {
+    const f = harness();
+    await f.provision();
+    f.resources.delete(f.deployment);
+    const map = f.resources.get(f.configMap);
+    assert.ok(map);
+    // A replacement can copy the labels and annotation of the original immutable map.
+    const replacement = structuredClone(map);
+    replacement.metadata.uid = "replacement";
+    if (change === "mutable") {
+      replacement.immutable = false;
+    } else {
+      replacement.binaryData = { extra: Buffer.from("extra").toString("base64") };
+    }
+    f.resources.set(f.configMap, replacement);
+    const created = f.creates.length;
+    await assert.rejects(f.provision(), /ConfigMap differs/);
+    assert.equal(f.creates.length, created);
+    assert.deepEqual(f.patches, []);
+  });
+}
+
+test("Strands Box checks the ConfigMap found after a create conflict", async () => {
+  const source = harness();
+  await source.provision();
+  const map = source.resources.get(source.configMap);
+  assert.ok(map?.data?.["workload.json"]);
+  map.data["workload.json"] = "{}";
+
+  const f = harness();
+  f.effects.beforeCreate = (resource) => {
+    if (resource.kind === "ConfigMap") {
+      // A competing writer won the name after the last read, before our create.
+      f.resources.set(f.configMap, map);
+      throw Object.assign(new Error("already exists"), { statusCode: 409 });
+    }
+  };
+  await assert.rejects(f.provision(), /ConfigMap differs/);
+  assert.deepEqual(f.creates, [f.configMap]);
   assert.ok(!f.resources.has(f.deployment));
 });

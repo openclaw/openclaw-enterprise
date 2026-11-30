@@ -153,6 +153,30 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 91 && completedCount > 91) {
     return "preAgentNetworkProxyAdmission";
   }
+  if (count === 92 && completedCount > 92) {
+    return "preAgentRepositoryApiLimits";
+  }
+  if (count === 93 && completedCount > 93) {
+    return "preTokenServiceSourceBackendRef";
+  }
+  if (count === 94 && completedCount > 94) {
+    return "preTokenServiceCredentialSources";
+  }
+  if (count === 95 && completedCount > 95) {
+    return "preNamespaceGitHubAppClients";
+  }
+  if (count === 96 && completedCount > 96) {
+    return "preOAuthEndpointAuthority";
+  }
+  if (count === 97 && completedCount > 97) {
+    return "preSharedGitSourceRepositoryGrants";
+  }
+  if (count === 98 && completedCount > 98) {
+    return "preGatewayStartupCredentials";
+  }
+  if (count === 99 && completedCount > 99) {
+    return "preNativeGitHubPullRequestPublication";
+  }
   if (count === completedCount) {
     return "completed";
   }
@@ -291,7 +315,7 @@ export async function migrateWithHistory(
     }
     await client.query("SELECT pg_catalog.pg_advisory_lock($1, $2)", lock);
     locked = true;
-    const history = await preflight(client, manifest, classifyReceipts);
+    const { history, installedCount } = await preflight(client, manifest, classifyReceipts);
     // Check first-install intent while holding the migration lock. A separate --check
     // could observe empty history and then lose a race to another installer.
     if (expectEmpty && history !== "empty") {
@@ -343,6 +367,21 @@ export async function migrateWithHistory(
               "Reconcile the registration with its original owner before retrying the upgrade.",
           ),
           { code: "MIGRATION_REGISTRATION_PENDING" },
+        );
+      }
+    }
+    // 0082 introduced device logins. Check before stopping writers, while cancellation
+    // is still available. The 0095 transaction guards logins started after this read.
+    if (checkOnly && installedCount >= 82 && installedCount < 95 && migrations.length >= 95) {
+      const { rows } = await client.query(
+        `SELECT 1 FROM occ.authentication_states
+         WHERE kind = 'device_authorization' AND phase NOT IN ('ready', 'cancelled')
+           AND expires_at > pg_catalog.now() LIMIT 1`,
+      );
+      if (rows.length > 0) {
+        throw Object.assign(
+          new Error("Cancel or let outstanding Codex device logins expire before cutover."),
+          { code: "MIGRATION_DEVICE_LOGIN_PENDING" },
         );
       }
     }

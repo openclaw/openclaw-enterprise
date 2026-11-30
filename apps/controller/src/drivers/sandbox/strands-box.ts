@@ -13,6 +13,7 @@ import { networkPolicySpecToJson, networkPolicyToSdk } from "../kubernetes/netwo
 import type { KubernetesAuthentication } from "../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../compute/workspace-setup-runtime.ts";
 import { withComputeAbortSignal } from "../compute/operation-context.ts";
+import { stockModelKey, validStockConfiguration } from "./strands-box-model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxResources,
@@ -60,6 +61,7 @@ import { setTimeout as delay } from "node:timers/promises";
 export interface StrandsBoxOptions {
   readonly kubernetes: {
     readonly seccompProfile: string;
+    readonly stockLauncher?: { readonly namespace: string };
     readonly nodeSelector: Readonly<Record<string, string>>;
     readonly controlPlanePeer: {
       readonly namespace: string;
@@ -83,6 +85,12 @@ export const configurationSchema = Object.freeze({
       required: ["seccompProfile", "nodeSelector", "controlPlanePeer"],
       additionalProperties: false,
       properties: {
+        stockLauncher: {
+          type: "object",
+          additionalProperties: false,
+          required: ["namespace"],
+          properties: { namespace: { type: "string", minLength: 1, maxLength: 63 } },
+        },
         seccompProfile: { type: "string", minLength: 1, maxLength: 240 },
         controlPlanePeer: {
           type: "object",
@@ -147,6 +155,14 @@ export const configurationSchema = Object.freeze({
 
 export function validateConfiguration(input: Readonly<StrandsBoxOptions>): readonly ErrorDetail[] {
   const errors: ErrorDetail[] = [];
+  if (input.kubernetes?.stockLauncher !== undefined && !validStockConfiguration(input)) {
+    errors.push({
+      path: "/kubernetes/stockLauncher",
+      code: "INVALID_VALUE",
+      message:
+        "Stock Box requires a tenant namespace, oce-strands-box-v0.3.1.json and only api.openai.com:443.",
+    });
+  }
   const profile = input.kubernetes?.seccompProfile;
   if (
     typeof profile !== "string" ||
@@ -496,6 +512,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         "This Strands Box driver supports ordinary dedicated Codex revisions only.",
       );
     }
+    // Recheck the revision and tenant before adopting an existing deployment.
+    stockModelKey(context, this.options);
     const hash = sha256Hex(
       JSON.stringify([4, context.requirements, this.options, this.dns, this.routing]),
     );
@@ -563,7 +581,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     for (const resource of resources) {
       const current = await read(context, resource);
       if (current) {
-        this.requireAdoptable(context, current, hash);
+        this.requirePreparedResource(context, current, resource, hash);
         if (resource.kind === "NetworkPolicy") {
           this.checkEndpointPolicy(current, networkPolicy);
         }
@@ -583,9 +601,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           }
         }
       }
-      if (!created || resource.kind === "NetworkPolicy") {
-        this.requireAdoptable(context, current, hash);
-      }
+      this.requirePreparedResource(context, current, resource, hash);
       if (resource.kind === "NetworkPolicy") {
         if (created) {
           this.requireAppliedPolicy(current, resolvedPolicy);
@@ -634,6 +650,34 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       metadata.deletionTimestamp
     ) {
       throw new Error("Strands Box revision resource is not adoptable.");
+    }
+  }
+
+  private requirePreparedResource(
+    context: SandboxHarnessContext,
+    current: KubernetesObject,
+    desired: KubernetesObject,
+    hash: string,
+  ): void {
+    this.requireAdoptable(context, current, hash);
+    if (
+      current.kind !== desired.kind ||
+      current.metadata?.namespace !== desired.metadata?.namespace ||
+      current.metadata?.name !== desired.metadata?.name
+    ) {
+      throw new Error("Strands Box resource identity differs from the request.");
+    }
+    if (desired.kind === "ConfigMap") {
+      // The annotation identifies the requested inputs. Admission can still change
+      // the files that Box mounts before Kubernetes makes the ConfigMap immutable.
+      const map = asRecord(current);
+      if (
+        map?.immutable !== true ||
+        !isDeepStrictEqual(map.data, asRecord(desired)?.data) ||
+        !isDeepStrictEqual(map.binaryData ?? {}, {})
+      ) {
+        throw new Error("Strands Box revision ConfigMap differs from the rendered inputs.");
+      }
     }
   }
 
@@ -791,8 +835,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     let current = await read(context, desired);
     if (!current) {
       try {
-        await api(context).create(desired);
-        return;
+        current = await api(context).create(desired);
       } catch (error) {
         current = await read(context, desired);
         if (!current) {
@@ -800,7 +843,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         }
       }
     }
-    this.requireAdoptable(context, current, hash);
+    this.requirePreparedResource(context, current, desired, hash);
   }
 
   private async harnessServiceAddress(
