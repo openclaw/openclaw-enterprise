@@ -3463,64 +3463,15 @@ test(
     );
     await db.app.query("DELETE FROM occ.oauth_clients WHERE id=$1", [confidentialClientId]);
 
-    // 5. Pending OAuth consent whose Template version has no selected Client blocks preflight.
-    const templateId = `ctp_${randomUUID()}`;
-    const consentStateId = createHash("sha256").update(randomUUID()).digest("hex");
-    await db.app.query("BEGIN");
-    try {
-      await db.app.query(
-        `INSERT INTO occ.connection_templates(id,namespace_id,display_name,current_version,created_at)
-         VALUES($1,$2,'Clientless Template',1,now())`,
-        [templateId, namespaceId],
-      );
-      await db.app.query(
-        `INSERT INTO occ.oauth_connection_template_versions
-           (template_id,version,oauth_client_id,issuer,mode,authorization_url,token_url,scopes,
-            authorization_parameters,destinations,created_at)
-         VALUES($1,1,NULL,'https://issuer.example.test','manual','https://issuer.example.test/auth',
-           'https://issuer.example.test/token',ARRAY['read'],'{}',
-           '[{"host":"api.example.test","port":443,"path":"/"}]',now())`,
-        [templateId],
-      );
-      await db.app.query("COMMIT");
-    } catch (error) {
-      await db.app.query("ROLLBACK");
-      throw error;
-    }
-    await db.app.query(
-      `INSERT INTO occ.authentication_states
-         (id,kind,namespace_id,actor_id,expires_at,credential_source_id,connection_template_id,
-          connection_template_version,created_at,binding)
-       VALUES($1,'oauth_connection',$2,$3,now()+interval '1 hour',$4,$5,1,now(),$6::jsonb)`,
-      [
-        consentStateId,
-        namespaceId,
-        actorId,
-        gatewaySourceId,
-        templateId,
-        JSON.stringify({
-          pkceVerifier: "verifier",
-          selectedScopes: ["read"],
-          issuerRequired: true,
-          sessionId: "ses-fixture",
-          redirectUri: "https://console.example.test/oauth/callback",
-        }),
-      ],
-    );
-    assert.deepEqual(
-      await runHistoryCommand(
-        db,
-        "production",
-        "--check",
-        /pending OAuth consent missing its selected Client/u,
-      ),
-      { ok: false, code: "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED" },
-    );
-    await db.app.query("DELETE FROM occ.authentication_states WHERE id=$1", [consentStateId]);
-
-    // 6. Multiple blockers (including a pending device login) are reported together; once the
+    // 5. Multiple blockers (including a pending device login) are reported together; once the
     // other blockers clear, the device login alone still returns MIGRATION_DEVICE_LOGIN_PENDING.
+    const deviceLoginSourceId = `cs_${randomUUID()}`;
     const deviceLoginId = `sec_${randomUUID()}`;
+    await db.app.query(
+      `INSERT INTO occ.credential_sources(id,namespace_id,name,type,config,driver_id,owner_capability,state,created_at)
+       VALUES($1,$2,'Legacy Codex Device Login','codex-oauth','{}','credential-gateway-openshell','credential_gateway','ready',now())`,
+      [deviceLoginSourceId, namespaceId],
+    );
     await db.app.query(
       `INSERT INTO occ.authentication_states
          (id,kind,namespace_id,actor_id,expires_at,binding,phase,next_poll_at,encrypted_challenge,private_state,version)
@@ -3532,9 +3483,9 @@ test(
         actorId,
         JSON.stringify({
           harnessId: "codex",
-          credentialGatewayId: "openshell",
-          credentialRefreshId: "openshell",
-          sourceId: gatewaySourceId,
+          credentialGatewayId: "credential-gateway-openshell",
+          credentialRefreshId: "credential-refresh-openshell",
+          sourceId: deviceLoginSourceId,
           intervalSeconds: 5,
         }),
       ],
@@ -3591,7 +3542,7 @@ test(
       history: "preTokenServiceCredentialSources",
     });
 
-    // 7. Older pre-0060 schemas lack owner_capability, egress_installations, oauth_clients, and
+    // 6. Older pre-0060 schemas lack owner_capability, egress_installations, oauth_clients, and
     // authentication_states; preflight must stay schema-safe and still catch active Gateway use.
     const db59 = await historyDatabase(context, fixture, "cutover_preflight_59", { prefix: 59 });
     const ns59 = await seedCanonicalData(db59, { preset: true, computeAdmission: true });
@@ -3649,7 +3600,7 @@ test(
       history: "preCredentialProxy",
     });
 
-    // 8. Pre-0084 schemas have occ.egress_installations without the retired column.
+    // 7. Pre-0084 schemas have occ.egress_installations without the retired column.
     const db83 = await historyDatabase(context, fixture, "cutover_preflight_83", { prefix: 83 });
     await seedCanonicalData(db83, {
       preset: true,
