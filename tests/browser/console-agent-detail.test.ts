@@ -263,6 +263,8 @@ test("the Agent Network proxy editor never sends URL credentials to OCC", async 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const input = page.getByLabel("Network proxy URL");
   await input.waitFor();
+  const help = await accessibleDescription(input);
+  assert.ok(help.includes("Gateway channel traffic"));
 
   // A narrow window and enlarged text must leave the full format example readable.
   const viewport = page.viewportSize();
@@ -305,10 +307,11 @@ test("the Agent Network proxy editor never sends URL credentials to OCC", async 
 
   // A URL can contain a password before server validation runs. The browser must refuse it locally.
   await input.fill(unsafe);
-  await page.getByRole("button", { name: "Save Network proxy for next deployment" }).click();
-  await page
-    .getByText("Use an HTTP or HTTPS proxy endpoint without credentials.", { exact: true })
-    .waitFor();
+  await page.getByRole("button", { name: "Save Network proxy for next deployment" }).press("Enter");
+  const message = "Use an HTTP or HTTPS proxy endpoint without credentials.";
+  const error = page.getByRole("status").filter({ hasText: message });
+  await error.waitFor();
+  assert.equal(await hasFocus(input), true);
   assert.equal(
     requests.some(
       ({ method, path }) =>
@@ -316,6 +319,20 @@ test("the Agent Network proxy editor never sends URL credentials to OCC", async 
     ),
     false,
   );
+  assert.equal(await accessibleDescription(input), `${message} ${help}`);
+  assert.equal(await input.getAttribute("aria-invalid"), "true");
+  const nativeError = () =>
+    input.evaluate((field: HTMLInputElement) => [
+      field.validity.customError,
+      field.validationMessage,
+    ]);
+  assert.deepEqual(await nativeError(), [true, message]);
+
+  await input.fill("https://proxy.example");
+  await error.waitFor({ state: "hidden" });
+  assert.equal(await accessibleDescription(input), help);
+  assert.equal(await input.getAttribute("aria-invalid"), null);
+  assert.deepEqual(await nativeError(), [false, ""]);
 });
 
 test("Agent credentials bind a Secret typed by its exact name without picking the suggestion", async (t) => {

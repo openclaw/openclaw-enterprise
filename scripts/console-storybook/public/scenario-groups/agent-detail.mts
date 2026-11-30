@@ -552,7 +552,8 @@ export function createAgentDetailScenarios({
           { selector: "#agent-network-proxy-url", value: "socks5://proxy.example:1080" },
           click("Save Network proxy for next deployment"),
         ],
-        description: "The editor rejects an unsupported proxy URL before sending an Agent update.",
+        description:
+          "An unsupported URL keeps the setting unsaved. Check that the URL has focus and its error appears above the usual help. Correct the URL and check that the error clears.",
         gap: "Simulated UI proof; server admission is separate.",
       },
       networkProxySaveError: {
