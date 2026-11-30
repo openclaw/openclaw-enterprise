@@ -71,11 +71,15 @@ in the workload’s private mount namespace. Assume no Harness sandbox.
 
 ### Rotation and retirement
 
-Stop the Agent under its original Driver registrations and confirm retirement.
-Replace the key and deploy a new revision. For immediate cutoff, revoke the
-key at OpenAI. A replacement Pod cannot reuse the listener receipt, but its
-trusted launcher can mount the Secret until retirement. Supervisor loss must
-terminate the child.
+To stop one Agent's access, stop it under its original Driver registrations,
+confirm retirement and prevent redeployment with the same key. Stop ends
+that execution. The pilot has no per-Agent grant to withdraw.
+
+Rotate the provider key only when needed. After retirement, replace the key
+and deploy a new revision. For immediate cutoff, revoke the key at OpenAI.
+Revocation affects every holder. A replacement Pod cannot reuse the listener
+receipt, but its trusted launcher can mount the Secret until retirement.
+Supervisor loss must terminate the child.
 
 ## Interface changes
 
