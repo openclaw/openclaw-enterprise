@@ -778,8 +778,16 @@ export function registerTransportCases() {
       });
 
       // The manual deployment owns the Agent now. The settled provisioning row still has
-      // no revision ID, but it must no longer block an ordinary edit after the switch.
-      const saved = await switched.request("PATCH", agentPath, {
+      // no revision ID, but the next Compute need not support provisioning to edit the Agent.
+      const { provisionAgentRuntimeCredentials: _provision, ...editCompute } =
+        fixture.computeDriver;
+      const editing = await createFixture(context, {
+        computeDriver: editCompute,
+        configurationDriver: fixture.configurationDriver,
+        secretDriver: fixture.secretDriver,
+        sandboxDriver: replacementSandbox(),
+      });
+      const saved = await editing.request("PATCH", agentPath, {
         body: { configurationId: required(target.failed.configurationId) },
       });
       assert.equal(saved.status, 200, JSON.stringify(saved.body));
