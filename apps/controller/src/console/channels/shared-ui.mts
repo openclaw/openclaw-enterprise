@@ -311,7 +311,8 @@ function errorText(error: Record<string, unknown>) {
 }
 
 function renderCard(section: HTMLElement, state: ChannelState, provider: ChannelProvider) {
-  const status = statusOf(providerConfig(state.values, provider.id));
+  const config = providerConfig(state.values, provider.id);
+  const status = statusOf(config);
   const support = provider.support(state.values);
   const blockReason = pluginBlockReason(state.values, provider);
   const disabledByMode = state.executionMode === "embedded" && !status.enabled;
@@ -327,16 +328,15 @@ function renderCard(section: HTMLElement, state: ChannelState, provider: Channel
     !state.outcomeUnknown &&
     !state.reloadRequired &&
     status.enabled &&
-    isRecord(providerConfig(state.values, provider.id));
+    isRecord(config);
   const action =
     status.label === "Not configured" ? `Configure ${provider.name}` : `Edit ${provider.name}`;
-  // The setup step asks for Secret bindings; once each one is bound it is done (finding 2438).
-  // A read-only view (a version snapshot, or a draft the caller cannot edit) offers no setup
-  // step, so it shows none (finding 2455). An Embedded Agent cannot have channels, so it has no
-  // setup step either: the card says why instead (finding D708).
+  // Offer credential setup before first use or while the channel is enabled.
+  // When the editor is unavailable, the card already explains why.
   const setupShown =
-    !state.readOnly &&
-    !disabledByMode &&
+    canOpen &&
+    state.executionMode !== "embedded" &&
+    (config === undefined || status.enabled) &&
     (provider.secretBindings.length === 0 ||
       provider.secretBindings.some(
         (binding) =>
