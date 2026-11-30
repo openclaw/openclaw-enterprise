@@ -97,9 +97,9 @@ Missing assessments block retention. Prepare again if inventory changes. Check
 [Git session continuity](upgrade-checklist.md#record-the-starting-state) and
 [apply the release in order](upgrade-checklist.md#apply-the-release-in-dependency-order).
 
-For runtime upgrades, review drafts. The OCC key needs Configuration and
-replacement AgentRevision `read`. Doctor needs Kubernetes reads of replacement
-Pods and gateway exec.
+Before runtime rehearsal, review drafts and [check revision egress](one-off-upgrades.md#preserve-agent-egress-during-replacement).
+OCC needs Configuration and replacement AgentRevision `read`.
+Doctor needs replacement Pod reads and gateway exec.
 
 For OpenShell, changed Harness commands require fresh Agent revisions. Existing
 Sandboxes require the original launch specification. Plan an authorized
