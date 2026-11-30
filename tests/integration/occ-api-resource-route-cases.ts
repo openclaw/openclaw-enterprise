@@ -17,7 +17,6 @@ import {
   type Permission,
 } from "../../packages/contracts/src/index.ts";
 import { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "../../packages/occ/src/index.ts";
-import { assertApiError } from "../helpers/api-error.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { AGENT_NAME_CONFLICT, NAMESPACE_NAME_CONFLICT } from "../helpers/refusal-text.mjs";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
@@ -63,7 +62,7 @@ export async function runResourceRoutes({
     ["PATCH", `/namespaces/ns_${randomUUID()}/presets/pre_${randomUUID()}`],
   ] as const) {
     const early = await controller.request(method, path, { body: { name: "early", template: {} } });
-    assertApiError(early, 404, "NOT_FOUND", method);
+    checkedInjectedError(early, 404, "NOT_FOUND", method);
   }
   const installation = await bootstrapInstallation(controller);
   assert.equal(Object.hasOwn(installation, "capabilities"), false);
@@ -129,13 +128,13 @@ export async function runResourceRoutes({
     "POST",
     `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
   );
-  assertApiError(deployment, 409, "NAMESPACE_NOT_READY");
+  checkedInjectedError(deployment, 409, "NAMESPACE_NOT_READY");
 
   const secondDeployment = await controller.request(
     "POST",
     `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
   );
-  assertApiError(secondDeployment, 409, "NAMESPACE_NOT_READY");
+  checkedInjectedError(secondDeployment, 409, "NAMESPACE_NOT_READY");
 
   const revisions = await controller.request(
     "GET",
@@ -148,7 +147,7 @@ export async function runResourceRoutes({
     "GET",
     `/namespaces/${namespace.id}/agents/${agent.id}/revisions/${missingRevisionId}`,
   );
-  assertApiError(revisionDetail, 404, "NOT_FOUND");
+  checkedInjectedError(revisionDetail, 404, "NOT_FOUND");
 
   // Deletion is asynchronous: the route admits the request, moves the Agent to
   // deleting and queues teardown. It answers 202 rather than 204 because the
@@ -158,7 +157,7 @@ export async function runResourceRoutes({
     "DELETE",
     `/namespaces/${namespace.id}/agents/${missingAgentId}`,
   );
-  assertApiError(missingDeletion, 404, "NOT_FOUND");
+  checkedInjectedError(missingDeletion, 404, "NOT_FOUND");
 
   const deletion = await controller.request(
     "DELETE",
@@ -186,12 +185,12 @@ export async function runResourceRoutes({
   // The Agent row survives until teardown completes, so its Namespace is still
   // occupied. Offboarding becomes possible only once the row is removed.
   const stillOccupied = await controller.request("DELETE", `/namespaces/${namespace.id}`);
-  assertApiError(stillOccupied, 409, "NAMESPACE_NOT_EMPTY");
+  checkedInjectedError(stillOccupied, 409, "NAMESPACE_NOT_EMPTY");
 
   const secondBootstrap = await controller.request("POST", "/installation/bootstrap", {
     body: { name: "another installation" },
   });
-  assertApiError(secondBootstrap, 409, "INSTALLATION_EXISTS");
+  checkedInjectedError(secondBootstrap, 409, "INSTALLATION_EXISTS");
 
   const installationCollection = await controller.request("POST", "/installations", {
     body: { name: "forbidden collection" },
@@ -209,9 +208,8 @@ function assertNameConflict(
   response: Awaited<ReturnType<typeof injectedRequest>>,
   message: string,
 ) {
-  assertApiError(response, 409, "RESOURCE_CONFLICT");
-  assert(Check(ErrorResponse, response.body));
-  assert.equal(response.body.error.message, message);
+  const { error } = checkedInjectedError(response, 409, "RESOURCE_CONFLICT");
+  assert.equal(error.message, message);
 }
 
 export async function checkResourceCreationSchemas(controller: Controller) {
@@ -219,26 +217,36 @@ export async function checkResourceCreationSchemas(controller: Controller) {
     rawBody: "{not-json",
     headers: { "content-type": "application/json" },
   });
-  assertApiError(malformedJson, 400, "INVALID_REQUEST");
+  checkedInjectedError(malformedJson, 400, "INVALID_REQUEST");
 
   const unsupportedType = await controller.request("POST", "/installation/bootstrap", {
     rawBody: "name=enterprise",
     headers: { "content-type": "text/plain" },
   });
-  assertApiError(unsupportedType, 415, "UNSUPPORTED_MEDIA_TYPE");
+  checkedInjectedError(unsupportedType, 415, "UNSUPPORTED_MEDIA_TYPE");
 
-  for (const invalid of [null, [], {}, { name: "" }, { name: "   " }]) {
+  for (const [label, invalid] of [
+    ["null bootstrap body", null],
+    ["array bootstrap body", []],
+    ["missing Installation name", {}],
+    ["empty Installation name", { name: "" }],
+    ["blank Installation name", { name: "   " }],
+  ] as const) {
     const result = await controller.request("POST", "/installation/bootstrap", { body: invalid });
-    assert.equal(result.status, 400);
+    checkedInjectedError(result, 400, "INVALID_REQUEST", label);
   }
 
   await bootstrapInstallation(controller);
 
-  for (const invalid of [null, [], {}, { name: "" }, { name: 4 }]) {
-    const result = await controller.request("POST", "/namespaces", {
-      body: invalid,
-    });
-    assert.equal(result.status, 400);
+  for (const [label, invalid] of [
+    ["null Namespace body", null],
+    ["array Namespace body", []],
+    ["missing Namespace name", {}],
+    ["empty Namespace name", { name: "" }],
+    ["numeric Namespace name", { name: 4 }],
+  ] as const) {
+    const result = await controller.request("POST", "/namespaces", { body: invalid });
+    checkedInjectedError(result, 400, "INVALID_REQUEST", label);
   }
 
   const namespace = await createNamespace(controller, "validated");
@@ -250,9 +258,15 @@ export async function checkResourceCreationSchemas(controller: Controller) {
   const invalidAgent = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
     body: { name: "" },
   });
-  assert.equal(invalidAgent.status, 400);
+  checkedInjectedError(invalidAgent, 400, "INVALID_REQUEST", "empty name, no configuration");
 
   const agent = await createAgent(controller, namespace.id, "valid-agent");
+  const emptyName = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
+    body: { name: "", configurationId: agent.configurationId },
+  });
+  const { error } = checkedInjectedError(emptyName, 400, "INVALID_REQUEST", "empty Agent name");
+  assert.deepEqual(error.details, [{ path: "/name", code: "INVALID_VALUE" }]);
+
   const duplicateAgent = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
     body: { name: "valid-agent", configurationId: agent.configurationId },
   });
@@ -319,7 +333,7 @@ export async function checkPayloadLimitAndAllowedMethods(
   const oversized = await controller.request("POST", "/namespaces", {
     body: { name: "x".repeat(64 * 1024) },
   });
-  assertApiError(oversized, 413, "PAYLOAD_TOO_LARGE");
+  checkedInjectedError(oversized, 413, "PAYLOAD_TOO_LARGE");
 
   // Keep method order and overlapping literal/parameter paths in the public Allow header.
   for (const [method, path, allowed] of [
@@ -333,7 +347,7 @@ export async function checkPayloadLimitAndAllowedMethods(
     ["OPTIONS", `/namespaces/${namespace.id}/agents/provision`, "POST, PATCH, GET, DELETE"],
   ] as const) {
     const unsupportedMethod = await controller.request(method, path);
-    assertApiError(unsupportedMethod, 405, "METHOD_NOT_ALLOWED");
+    checkedInjectedError(unsupportedMethod, 405, "METHOD_NOT_ALLOWED");
     assert.equal(unsupportedMethod.headers.get("allow"), allowed);
   }
 }
@@ -581,7 +595,7 @@ export async function runNamespaceIsolation({
     `/namespaces/${tenantBId}/agents/${ownAgentId}`,
   );
   assert.equal(visibleAgent.status, 200);
-  assertApiError(
+  checkedInjectedError(
     await injectedRequest(
       readerApp,
       "POST",
@@ -745,8 +759,8 @@ export async function runAgentDeletionMutationBoundary({
     () => request("POST", `${agentPath}/deploy`),
   ]) {
     const rejected = await mutation();
-    assertApiError(rejected, 409, "AGENT_DELETING");
-    assert.equal(checkedInjectedBody(rejected, 409, ErrorResponse).error.message, deletingMessage);
+    const { error } = checkedInjectedError(rejected, 409, "AGENT_DELETING");
+    assert.equal(error.message, deletingMessage);
   }
   // Credential provisioning and workspace routing are intentionally absent
   // from this API fixture, so prove their admission barriers directly before
@@ -791,7 +805,7 @@ export async function prepareNamespaceLifecycle(
   const replacedAgent = checkedInjectedBody(replacedReference, 200, AgentResponse).data;
   assert.equal(replacedAgent.configurationId, firstConfiguration.id);
   assert.deepEqual(fixture.computeCalls.ensureNamespace, []);
-  assertApiError(await request("POST", `${agentPath}/deploy`), 409, "NAMESPACE_NOT_READY");
+  checkedInjectedError(await request("POST", `${agentPath}/deploy`), 409, "NAMESPACE_NOT_READY");
   const occ = fixture.controller;
   assert(occ, "bootstrap must create the controller");
   await occ.handleNamespaceLifecycle(fixture.principal.id, namespaceA.id, "ready");
@@ -880,9 +894,9 @@ export async function prepareNamespaceLifecycle(
     // The tombstone keeps its name: a new Namespace cannot reuse it, and the 409 says the name
     // belongs to a deleted Namespace rather than one the caller could find in the list.
     const reused = await request("POST", "/namespaces", { body: { name: "lifecycle-b" } });
-    assertApiError(reused, 409, "RESOURCE_CONFLICT");
+    const { error } = checkedInjectedError(reused, 409, "RESOURCE_CONFLICT");
     assert.equal(
-      checkedInjectedBody(reused, 409, ErrorResponse).error.message,
+      error.message,
       "This name belongs to a deleted Namespace and cannot be reused. Choose a different name.",
     );
   }

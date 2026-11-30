@@ -6,8 +6,6 @@ import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-s
 import {
   AgentResponse,
   ChannelDirectoryLookupResponse,
-  ErrorResponse,
-  CredentialSourceResponse,
   type ChannelDirectoryLookupInput,
   type ChannelDirectoryResult,
   type ChannelDriver,
@@ -21,6 +19,7 @@ import {
   createConfiguration,
   createInjectedControllerFixture,
   createNamespace,
+  enrollStaticSource,
   readyNamespaceFixture,
   requestForFixture,
   withoutBackendSummaries,
@@ -50,52 +49,16 @@ async function configuredController(
   return { fixture, request: requestForFixture(fixture) };
 }
 
-async function createDirectorySource(
-  controller: Awaited<ReturnType<typeof configuredController>>,
-  namespaceId: string,
-  secretDriver: ReturnType<typeof createTestSecretDriver>,
-  token: string,
-) {
-  const ownerController = controller.fixture.controller;
-  const state = controller.fixture.platformState;
-  assert(ownerController && state);
-  const instanceId = await ownerController.activateTokenServiceInstance(
-    "directory-owner",
-    randomUUID(),
-  );
-  const owner = new OCCTokenServiceDriver(
-    "directory-owner",
-    ownerController.installation.id,
-    secretDriver.privateSecrets,
-    instanceId,
-    state,
-  );
-  ownerController.registerDriver(owner);
-  ownerController.selectDriver("token_service", owner.id);
-  const created = await controller.request(
-    "POST",
-    `/namespaces/${namespaceId}/credential-sources`,
-    {
-      body: {
-        name: "directory-bot",
-        type: "static",
-        secret: token,
-      },
-    },
-  );
-  return checkedInjectedBody(created, 201, CredentialSourceResponse).data;
-}
-
 test("Channel directory accepts Slack's null terminal cursor without losing prior matches", async () => {
   const secretDriver = createTestSecretDriver();
   const { controller, fixture, namespace } = await readyNamespaceFixture(
     await configuredController(secretDriver),
     "slack-terminal-cursor",
   );
-  const source = await createDirectorySource(
+  const { source } = await enrollStaticSource(
     controller,
     namespace.id,
-    secretDriver,
+    "directory-bot",
     "xoxb-directory-fixture",
   );
   let terminalCursor: null | number = null;
@@ -144,10 +107,10 @@ test("Slack directory refuses a non-bot Source before sending its value to Slack
     "slack-directory-token-role",
   );
   const unrelatedValue = `unrelated-static-credential-${randomUUID()}`;
-  const source = await createDirectorySource(
+  const { source } = await enrollStaticSource(
     controller,
     namespace.id,
-    secretDriver,
+    "directory-bot",
     unrelatedValue,
   );
   let transportRequests = 0;
@@ -196,7 +159,11 @@ test("Channel directory lookup checks the exact edit target and Source before an
   const namespace = await createNamespace(controller, "channel-directory-api");
   const configuration = await createConfiguration(controller, namespace.id);
   await fixture.markNamespaceReady(namespace.id);
-  const source = await createDirectorySource(controller, namespace.id, secretDriver, token);
+  assert(
+    fixture.controller?.selectedDriver("secret").privateSecrets === secretDriver.privateSecrets,
+    "the selected Secret Driver must use the instrumented store",
+  );
+  const { source } = await enrollStaticSource(controller, namespace.id, "directory-bot", token);
   const agent = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
     body: { name: "directory-agent", configurationId: configuration.id },
   });
@@ -207,7 +174,7 @@ test("Channel directory lookup checks the exact edit target and Source before an
   const obsoleteBody = await controller.request("POST", path, {
     body: { secretId: source.id, kind: "users", query: "mem" },
   });
-  assert.equal(obsoleteBody.status, 400, "the cutover contract accepts sourceId, not secretId");
+  checkedInjectedError(obsoleteBody, 400, "INVALID_REQUEST", "obsolete secretId field");
   const unavailable = await controller.request("POST", path, { body });
   checkedInjectedError(unavailable, 501, "NOT_IMPLEMENTED");
 
@@ -260,14 +227,14 @@ test("Channel directory lookup checks the exact edit target and Source before an
   const mixed = await controller.request("POST", path, {
     body: { ...body, ids: ["U123"] },
   });
-  assert.equal(mixed.status, 400);
+  checkedInjectedError(mixed, 400, "INVALID_REQUEST");
   // The body is a union of lookup and hydration shapes. A lookup whose query is too long
   // names only that field, not the fields other shapes require, and only the lookup shape
   // fits, so the message names its bound.
   const longQuery = await controller.request("POST", path, {
     body: { ...body, query: "q".repeat(201) },
   });
-  const longQueryError = checkedInjectedBody(longQuery, 400, ErrorResponse).error;
+  const longQueryError = checkedInjectedError(longQuery, 400, "INVALID_REQUEST").error;
   assert.equal(
     longQueryError.message,
     "The request does not match the operation contract: body /query is too long (expected at most 200 characters).",
@@ -277,7 +244,7 @@ test("Channel directory lookup checks the exact edit target and Source before an
   const repeatedIds = await controller.request("POST", path, {
     body: { sourceId: source.id, kind: "users", ids: ["U123", "U123"] },
   });
-  const repeatedIdsError = checkedInjectedBody(repeatedIds, 400, ErrorResponse).error;
+  const repeatedIdsError = checkedInjectedError(repeatedIds, 400, "INVALID_REQUEST").error;
   assert.equal(
     repeatedIdsError.message,
     "The request does not match the operation contract: body /ids has an unsupported value (expected no duplicate items).",
@@ -291,7 +258,7 @@ test("Channel directory lookup checks the exact edit target and Source before an
       ids: Array.from({ length: 21 }, (_, index) => `U${index}`),
     },
   });
-  const tooManyIdsError = checkedInjectedBody(tooManyIds, 400, ErrorResponse).error;
+  const tooManyIdsError = checkedInjectedError(tooManyIds, 400, "INVALID_REQUEST").error;
   assert.equal(
     tooManyIdsError.message,
     "The request does not match the operation contract: body /ids has an unsupported value (expected at most 20 items).",
@@ -302,7 +269,7 @@ test("Channel directory lookup checks the exact edit target and Source before an
   const unknownKind = await controller.request("POST", path, {
     body: { ...body, kind: "groups" },
   });
-  const unknownKindError = checkedInjectedBody(unknownKind, 400, ErrorResponse).error;
+  const unknownKindError = checkedInjectedError(unknownKind, 400, "INVALID_REQUEST").error;
   assert.deepEqual(unknownKindError.details, [
     { path: "/kind", code: "INVALID_VALUE" },
     { path: "/agentId", code: "REQUIRED" },
@@ -348,7 +315,7 @@ test("Channel directory lookup checks the exact edit target and Source before an
     const readsBefore = custodyReads;
     const callsBefore: number = providerCalls;
     const denied = await controller.request("POST", path, { body: { ...body, ...editTarget } });
-    assert.equal(denied.status, 403, JSON.stringify(denied.body));
+    checkedInjectedError(denied, 403, "FORBIDDEN", `directory ${resourceKind} ${action}`);
     assert.equal(custodyReads, readsBefore);
     assert.equal(providerCalls, callsBefore);
     fixture.state.restrictions.pop();
@@ -370,7 +337,7 @@ test("Channel directory lookup checks the exact edit target and Source before an
     const readsBefore = custodyReads;
     const callsBefore: number = providerCalls;
     const denied = await controller.request("POST", path, { body: { ...body, ...editTarget } });
-    assert.equal(denied.status, 403, JSON.stringify(denied.body));
+    checkedInjectedError(denied, 403, "FORBIDDEN", `directory ${resourceKind} ${action}`);
     assert.equal(custodyReads, readsBefore + 1);
     assert.equal(providerCalls, callsBefore);
     fixture.state.restrictions.pop();
@@ -380,7 +347,7 @@ test("Channel directory lookup checks the exact edit target and Source before an
   qualified = false;
   const beforeQualification = { custodyReads, providerCalls };
   const unqualified = await controller.request("POST", path, { body });
-  assert.equal(unqualified.status, 409, JSON.stringify(unqualified.body));
+  checkedInjectedError(unqualified, 409, "RESOURCE_CONFLICT", "unqualified Source owner");
   assert.deepEqual({ custodyReads, providerCalls }, beforeQualification);
   qualified = true;
 
