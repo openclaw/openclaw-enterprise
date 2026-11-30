@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: 2026-11-29
-last_updated_session: authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2
+updated: 2026-11-30
+last_updated_session: authoring-run/b2e838fe-e625-4fad-b121-235bcf871838
 ---
 
 # Platform console request flow
@@ -173,17 +173,17 @@ content.
 `api-client.mts:createApiClient` preserves abort and socket failures through
 response bodies without replay.
 
-**Back to Agents** awaits admission and rows for newest readable versions.
-`agents/collection.mts:currentRevision` reads versions off-page. `deniedReadsFor`
+**Back to Agents** awaits admission and rows. Versions load separately.
+`agents/collection.mts:currentRevision` reads off-page versions. `deniedReadsFor`
 retains 403s. Reused deployment cells show **Reading deployment…** after 250 ms
 for at least 150 ms and regain focus. Pending or failed reads resume. Search
 cancels hidden reads (`collection.mts:retireHidden`). Redisplayed rows read once.
 
-After a tab switch rebuilds Agents, focus waits in the version link’s original
-column. Enter does nothing while it reads. `collection.mts:fillRevisionCell`
-focuses the same revision link or the Agent name. The name stays visible if you
-have not moved focus or scrolled the page or table. If the row disappeared,
-`console.mts:focusInShownView` focuses the heading. Moving focus cancels restoration.
+Repeated Back restores the focused Agent. On Back or a tab-triggered rebuild, version
+focus waits in its original column. Enter does nothing during the read.
+`collection.mts:fillRevisionCell` focuses the same revision link or reveals the
+Agent name. A missing row returns focus to the heading
+(`console.mts:focusInShownView`). Moving focus or scrolling away takes precedence.
 
 Changed users or session keys clear private state. Missing sessions
 [open sign-in](platform-console/sign-in-return.md).
@@ -388,6 +388,8 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
+
 - 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)
 - 2026-11-25 21:19: Blocked repository navigation. (authoring-run/dadb5e9f-d65b-4fae-8fe3-20232e7d6f5c - 2fece6e5c56d39aa228648a166e4d4e6cbc664e9)
 - 2026-11-25 11:30: Trace Namespace Source discovery and write-only registration in Console. (authoring-run/b55a110d-b732-438a-9cbf-aa5480016db9 - 105ffee9962176cf42fc7cfe013b8b94831435db)
@@ -395,7 +397,5 @@ gateway startup and file availability.
 - 2026-11-25 08:48: Trace runtime status on return to Logs. (authoring-run/dfe9b6d4-0759-4dc0-8ad6-0df4fe70c747 - 1238aef6d77aa4544bfabfd80215ef1ea7414f2d)
 
 - 2026-11-25 02:20: Trace failed replacement refresh. (authoring-run/edcfef1d-bfa1-402e-bb5b-bf1e12d2fe12 - cdd3ab41242cce4734163c6edc4abe115fd90f83)
-
-- 2026-11-24 10:55: Trace Secret consumer return. (authoring-run/98a91bb0-a61e-44aa-99a8-48df79e1e388 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
 
 [Platform console request documentation history](platform-console/history.md) preserves the older dated entries.

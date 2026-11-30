@@ -3055,7 +3055,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 /* Name links underline on hover and focus. Revision and deployment links keep their underline. */
 .agent-table td:first-child > a {
   color: var(--color-link);
-  scroll-margin: var(--space-1);
+  scroll-margin: var(--space-2);
   font-size: var(--text-base);
   font-weight: var(--weight-semibold);
   text-decoration-color: transparent;

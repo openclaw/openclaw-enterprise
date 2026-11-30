@@ -75,7 +75,7 @@ interface AgentListContext extends AgentNavigation {
   deniedReads?: { has(path: string): boolean; remember(path: string): void };
   isCurrent(): boolean;
   onExpired(): void;
-  onResume?(resume: () => void): void;
+  onResume?(resume: (returning?: AgentListContext["refocusLink"]) => void): void;
   /** A refocus recheck rebuilds this list (not Refresh or a navigation). */
   resumed?: boolean;
   refocusLink?: { key: string; href: string } | null;
@@ -172,6 +172,18 @@ function revisionFocus(id: string, column: RevisionColumn, href: string) {
   // Both columns can point to the same revision. Neither the URL nor the row alone identifies the link.
   return { refocusKey: `${id} ${column} ${href}`, refocusFallback: `${id} name` };
 }
+
+// A pending cell remembers the same address and column as the link it replaced.
+export function linkFocus(control: HTMLElement | SVGElement) {
+  const href =
+    control.dataset.returnFocusHref ?? (control instanceof HTMLAnchorElement ? control.href : null);
+  if (!href) {
+    return null;
+  }
+  const { refocusKey: key, refocusFallback: fallbackKey } = control.dataset;
+  return { href, pendingLink: key && fallbackKey ? { key, href, fallbackKey } : null };
+}
+
 // With a dozen rows, reads that landed just after the 250 ms rule's delay (console.css
 // .delayed-status and .delayed-text) replaced the text a frame or a few after it showed (16-133
 // ms, finding 1683), so once shown it stays at least READING_SHOWN_MS.
@@ -464,9 +476,8 @@ export function renderAgentList(context: AgentListContext) {
   }
   // Only the link the reader left needs a focusable placeholder. The address is
   // for matching focus, never an active link while the read is pending.
-  function pendingRevision(id: string, column: RevisionColumn) {
+  function pendingRevision(id: string, column: RevisionColumn, previous = context.refocusLink) {
     const reading = column === "current" ? readingVersion : readingDeployment;
-    const previous = context.refocusLink;
     if (!previous || revisionFocus(id, column, previous.href).refocusKey !== previous.key) {
       return reading();
     }
@@ -491,7 +502,7 @@ export function renderAgentList(context: AgentListContext) {
       const wanted = focused instanceof HTMLElement ? focused.dataset.refocusKey : undefined;
       const link = cell.querySelector("a");
       const target =
-        link && (!wanted || link.dataset.refocusKey === wanted)
+        link && wanted && link.dataset.refocusKey === wanted
           ? link
           : cell.closest("tr")?.querySelector("a");
       target?.focus({ preventScroll: true });
@@ -547,7 +558,12 @@ export function renderAgentList(context: AgentListContext) {
     );
     const fillVersion = fillAfterReading(
       current.querySelector(".delayed-status, .delayed-text"),
-      (active: CurrentVersion) => fillCurrent(current, item, active),
+      (active: CurrentVersion) => {
+        // A retained Current cell can outlive the read whose paint was delayed.
+        if (deployments.get(item.id) === reads) {
+          fillCurrent(current, item, active);
+        }
+      },
     );
     // A read a search retired fails here; its row is no longer shown, so it paints nothing.
     const showing = () => context.isCurrent() && !reads.row.signal.aborted;
@@ -1278,24 +1294,22 @@ export function renderAgentList(context: AgentListContext) {
   // blank for its first 250 ms. Back from a deployment can focus the pending cell. Keep its
   // address only to match that return: until the read settles, the previous revision must not
   // be an active link.
-  context.onResume?.(() => {
+  context.onResume?.((returning) => {
     deployments.clear();
     permissionReads.clear();
     for (const [deployment, { item, current }] of cells) {
       readPermissions(item);
+      // Only the Current link that Back will focus needs to wait for the fresh visibility read.
+      if (
+        returning &&
+        revisionFocus(item.id, "current", returning.href).refocusKey === returning.key
+      ) {
+        current.replaceChildren(pendingRevision(item.id, "current", returning));
+      }
       // A cell still reading from an earlier resume keeps the address it was given.
-      const shown =
-        deployment.querySelector("a")?.href ??
-        deployment.querySelector<HTMLElement>("[data-return-focus-href]")?.dataset.returnFocusHref;
-      deployment.replaceChildren(
-        shown
-          ? element(
-              "span",
-              { tabindex: "-1", "data-return-focus-href": shown },
-              readingDeployment("delayed-text"),
-            )
-          : readingDeployment(),
-      );
+      const shown = deployment.querySelector<HTMLElement>("a[href], [data-return-focus-href]");
+      const previous = shown ? linkFocus(shown)?.pendingLink : null;
+      deployment.replaceChildren(pendingRevision(item.id, "deployment", previous ?? null));
       showDeployment(item, deployment, current);
     }
   });
