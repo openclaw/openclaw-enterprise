@@ -87,20 +87,6 @@ rejects missing owner bindings, duplicate identities, or unsupported schemas bef
 construction. Invalid package exports, identity, capability, or lifecycle wiring reject
 startup without fallback.
 
-`apps/controller/src/composition/driver-packages.ts:createExternalSandboxDriver`
-constructs an external Sandbox package once. With OCC TokenService selected, the
-package can return one registration containing `sandbox` and
-`credential_proxy_delivery` without selecting `credential_proxy`. If the legacy
-Proxy is selected, the registration must also supply `credential_proxy`. A
-registration that advertises both serving capabilities can supply both selections.
-`packages/occ/src/installed-driver.ts:InstalledDriver` checks each capability's
-contract and selected identity. OCC requires Sandbox and delivery to share that
-registration. Invalid registrations fail startup and are closed. The worker uses
-the registration's lifecycle hooks and closes that owner during shutdown.
-New staged Agent deployments still require the bundled OpenShell pair to
-validate the complete policy. Delivery alone enables neither the legacy
-issuer exchange nor Credential Refresh.
-
 `apps/controller/src/composition/installation-config.ts:selected` captures inspection
 values immediately after validation, before any constructor or package factory.
 `packages/contracts/src/configuration-definition.ts:serializeStartupConfiguration`
@@ -168,6 +154,20 @@ and identity. The Helm upgrade hook's `installation-check` also runs this loader
 with only `NODE_ENV`, `OCC_CONFIG_PATH`, the API's optional `OCC_CONSOLE_THEME_DIR`
 and the Installation, theme and repository mounts, so factories must defer other
 environment and file reads past construction.
+
+`apps/controller/src/composition/driver-packages.ts:createExternalSandboxDriver`
+calls the package factory once. The factory can return a Sandbox Driver. With
+OCC TokenService, it can also return one registration for `sandbox` and
+`credential_proxy_delivery`. An explicit legacy `credential_proxy` selection
+requires that capability on the same registration. Delivery alone does not
+start the legacy issuer exchange.
+
+`packages/occ/src/installed-driver.ts:InstalledDriver` checks capability
+contracts and identity. If validation fails, the loader calls the package's
+close hook when present and preserves the startup error. The Worker uses the
+registration's lifecycle hooks and closes the registration on shutdown.
+Registration alone does not qualify a new staged deployment. The bundled
+OpenShell pair still has to validate the policy.
 
 Kubernetes-specific image and projected-credential requirements apply only to
 bundled Kubernetes Compute. SSH preflight verifies local SSH files and probes
