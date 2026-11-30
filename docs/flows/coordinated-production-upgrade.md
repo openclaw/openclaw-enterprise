@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-11-30
-last_updated_session: authoring-run/e74978fb-a7a8-468c-914e-a7faee96a76f
+last_updated_session: authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460
 ---
 
 # Production image upgrade flow
@@ -157,9 +157,9 @@ policy labels. Separate mode (`--require-current`) requires
 and CA Secret identities.
 
 `--check` and `--check-for-installation` call
-`scripts/migration-history.mjs:migrateWithHistory`. On 0095–0096, images with
-0097 preflight refuse confidential OAuth Clients before shutdown. The CLI shows cleanup
-instructions only if the Job fails with this single migration event. Apply rechecks.
+`scripts/migration-history.mjs:migrateWithHistory`. Images with [0097 preflight](production-startup.md)
+check 0095–0096 for OAuth blockers before shutdown. Cleanup advice requires a
+failed Job whose sole migration event confirms refusal. Apply rechecks.
 
 The API Job tests themes. Both Jobs load startup and Installation configuration
 without database access and check token file readability without reading tokens.
@@ -367,6 +367,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
 
 - 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a7a8-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
 
