@@ -10,9 +10,9 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261118-strands-box
 - **Created:** 2026-11-18
-- **Last updated:** 2026-11-25
+- **Last updated:** 2026-11-30
 - **RFC PR:** [#6505](https://github.com/openclaw/openclaw-enterprise/pull/6505)
-- **Implementation plan:** [TASK-0053](../../plans/0053-strands-box-convergence.md)
+- **Implementation plan:** [Implementation plan](../../plans/20261118-strands-box.md)
 - **Related:** [RFC-0023: Credential Proxy and credential lifecycle](../0023-egress-proxy-credential-lifecycle/index.md)
 
 <a id="decision"></a>
@@ -32,14 +32,27 @@ A shell can export a readable key. Even with the key hidden, every process can u
 route because Box cannot identify the caller's executable. Use separate Agents for processes
 with different rights.
 
-| Path                                                                         | What an operator can do                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Stock Box                                                                    | Run Git in a standalone Linux sandbox. That test does not cover the installed Pod. Box could not mount a private `/proc` in one Pod layout. A separate test on the same host reproduced the failure by masking one file under `/proc`.                                                                                                                                                                                    |
-| Strands on `main`                                                            | Validate the configuration and save a draft without a model key. Deployment requires Harness authentication. In ordinary API-key mode, Codex can read the key. The [split Pod](https://github.com/openclaw/openclaw-enterprise/pull/6370) starts the experimental [Box receiver](https://github.com/strands-agents/box/pull/482) independently and uses [listener TLS](https://github.com/openclaw/openclaw/pull/201499). |
-| [API-key preview](https://github.com/openclaw/openclaw-enterprise/pull/6948) | On the preview branch, opt in to mounting the key in the supervisor. A component test with an invented credential reached HTTP 401. Installed inference with a real key, Git, and withdrawal need separate verification.                                                                                                                                                                                                  |
-| Proposed protected execution                                                 | Test whether a trusted native Box parent can start and supervise its child directly. The acceptance criteria below apply to that design.                                                                                                                                                                                                                                                                                  |
+[RFC #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370) and its
+[model-only preview #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) cover
+a dedicated model key with unmodified Box. [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382)
+covers a managed Credential Source. This proposal asks what it takes to add Git to the same
+execution, verify both grants before the child starts, and withdraw Git while inference continues.
 
-### Interim preview for a dedicated Codex API key
+In a standalone Linux sandbox, stock Box ran Git. In one Pod layout it could not mount a private
+`/proc`. Masking one file under `/proc` reproduced that failure on the same host. The
+[split Pod](https://github.com/openclaw/openclaw-enterprise/pull/6370) starts the experimental
+[Box receiver](https://github.com/strands-agents/box/pull/482) independently and uses
+[listener TLS](https://github.com/openclaw/openclaw/pull/201499). In ordinary API-key mode,
+operators can validate the configuration and save a draft without a model key. Deployment
+requires Harness authentication and Codex can read the key.
+
+<a id="interim-preview-for-a-dedicated-codex-api-key"></a>
+
+### Split Pod supervisor preview
+
+The [supervisor preview #6948](https://github.com/openclaw/openclaw-enterprise/pull/6948)
+moves the key into the supervisor. A component check with an invented key reached HTTP 401.
+The following limits apply to that preview.
 
 **Any process in the contained Agent workload may call
 `POST https://api.openai.com/v1/responses` with the temporary placeholder. None may read or
@@ -150,10 +163,10 @@ The representation remains open.
 
 ### Driver contracts
 
-The credential contract adds two declarations. The Installation would select `deployment` in
-`drivers.credential_proxy.contract` and the verified manifest would declare the same value in
-`oce.credentialProxyContract`. Omitting both preserves legacy Git authority. Paired
-Sandbox and CredentialProxy Drivers support [held startup](strands-box-held-launch.md).
+Installation selects the Sandbox and CredentialProxy through the existing Driver pairing
+interfaces. The pair must support [held startup](strands-box-held-launch.md) before accepting
+both grants. [Credential Design 1.0](../20261124-credential-design-1-0/index.md) owns the
+credential contracts.
 V1 supports HTTP API-key inference and refuses personal access tokens, interactive login and
 WebSocket credential delivery.
 
@@ -161,16 +174,15 @@ On nodes where the default AppArmor profile blocks a required mount, we propose 
 installation operator [select a profile for the Box receiver](strands-box-held-launch.md#receiver-profile-for-the-split-pod).
 The optional setting `drivers.sandbox.configuration.kubernetes.receiverAppArmorProfile` belongs
 to the bundled Strands driver. Operators could select it without enabling model credentials.
-The shared Sandbox interface stays unchanged. Neither `main` nor the preview branch exposes this
-setting today.
+The shared Sandbox interface stays unchanged. The setting is specific to the split Pod.
 
 <a id="alternatives-and-open-decisions"></a>
 
 ## Simplifications
 
 The supervisor preview requires restarts for rotation and supports neither Credential Sources
-nor Git. It cannot meet AC-5. The direct-launch experiment avoids a separate receiver handoff;
-the current split Pod still requires [independent endpoint authentication](strands-box-held-launch.md#delivery-alternatives-and-open-decisions).
+nor Git. It cannot meet AC-5. The direct-launch experiment avoids a separate receiver handoff.
+The split Pod still requires [independent endpoint authentication](strands-box-held-launch.md#delivery-alternatives-and-open-decisions).
 Pod NetworkPolicy cannot distinguish the file node from the trusted sender. Qualify that boundary
 as described in the [held startup companion](strands-box-held-launch.md#trust-boundary).
 
@@ -182,7 +194,7 @@ for containment and both Agent grants for authorized requests.
 
 <a id="ac-0"></a>
 
-- **AC-0** ([Startup](#goal-startup)). Deploy both valid selections. Incompatible selections
+- **AC-0** ([Startup](#goal-startup)). Deploy both valid selections for legacy and deployment credentials. Incompatible selections
   produce zero module loads, factory calls or children.
 
 <a id="ac-1"></a>
@@ -221,6 +233,6 @@ for containment and both Agent grants for authorized requests.
 
 ## Delivery and verification
 
-[TASK-0053](../../plans/0053-strands-box-convergence.md#ordered-pull-requests) maps AC-0–AC-5 to five pending
-milestones. All remain unverified. Separately qualify the preview with an installed
+[Implementation plan](../../plans/20261118-strands-box.md#ordered-pull-requests) maps AC-0–AC-5 to five pending
+milestones. All remain unverified. Separately qualify the supervisor preview with an installed
 Codex reply, key disclosure checks and denied requests inside Box.

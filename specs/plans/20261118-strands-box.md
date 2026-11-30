@@ -4,7 +4,7 @@ rfc: ../rfcs/20261118-strands-box/index.md
 
 # Strands and Box protected execution
 
-- **ID:** TASK-0053
+- **ID:** RFC-20261118-strands-box
 - **Delivery status:** Planned
 - **Authority:** [RFC-20261118-strands-box](../rfcs/20261118-strands-box/index.md)
 - **Source baseline:** `962a41087083053b585b477d4791f8aded6a9f4e`
@@ -39,10 +39,10 @@ and flows with each behavior change. Submit a covering RFC for human review befo
 interface, required behavior, or configuration. Respect explicit holds and existing branch
 ownership. Import only reviewed changes.
 
-The [overview criteria](../rfcs/20261118-strands-box/index.md#acceptance-criteria) map to milestones:
-1 covers AC-0–AC-4; 2 and 3 cover AC-4 and AC-5; 4 covers AC-2, AC-4, and AC-5; 5 covers AC-0–AC-5.
+Each milestone lists the [acceptance criteria](../rfcs/20261118-strands-box/index.md#acceptance-criteria)
+it must demonstrate.
 
-1. **Establish the boundary.** Start with
+1. **Establish the boundary (AC-0–AC-4).** Start with
    [contract selection](../rfcs/20261118-strands-box/strands-box-held-launch.md#credentialproxy-contract-selection)
    through Installation setup, the default package loader, Compute, and the Worker. Next exercise
    the native parent, trampoline, and child with invented sentinels. Connect the real Box callback
@@ -51,19 +51,22 @@ The [overview criteria](../rfcs/20261118-strands-box/index.md#acceptance-criteri
    and the
    [two-subprocess pilot criteria](../rfcs/20261118-strands-box/strands-box-agent-policy.md#acceptance-criteria)
    through the real Agent.
-2. **Protect inference.** Route a Codex turn through mandatory egress. Verify injection at the
+2. **Protect inference (AC-4, AC-5).** Route a Codex turn through mandatory egress. Verify injection at the
    admitted HTTP origin and a genuine model reply. Exercise admission and request handling with
    another destination, a dangerous redirect, a missing credential, incompatible presentation, and
    unsupported authentication. Require refusal. Use invented sentinels to verify that the injector
    blocks known disclosures in response headers, bodies, trailers, errors, and logs.
-3. **Push and open a draft.** Use the saved Agent revision already admitted for both grants.
-   Current staged `credentialDeployment` admission (v8) can represent both bindings under one
-   TokenService owner and checks the complete policy, but only OpenShell currently qualifies.
-   No signed joint Strands release exists. The legacy `egressPlan` path requires exact dispatch,
-   `policyReduction.version` 2, a successful `assertAvailable` check, and v7 for mixed model and Git;
-   Git-only can also use v7. `bindRepositoryGit` belongs to that legacy path, not staged delivery.
-   Leave revision format selection to its existing owner. Reject an unsupported Driver pair before
-   provisioning and reuse the selected issuer.
+3. **Push and open a draft (AC-4, AC-5).** Use the saved Agent revision already admitted for both grants.
+   Use the existing Installation pairing and revision admission paths. Verify that one TokenService
+   owner can serve both bindings under the complete policy. Preserve the existing legacy Git
+   dispatch and refusal rules. Reject an unsupported pair before provisioning. The
+   [native GitHub publication proposal](../rfcs/20261126-native-github-pr-publication.md)
+   covers pull request creation. Qualify the following operations through the selected Strands pair.
+   - Preserve the original compatibility cases. Staged `credentialDeployment` (v8) can represent
+     both bindings. The legacy `egressPlan` path requires exact dispatch, `policyReduction.version`
+     2, a successful `assertAvailable` check, and v7 for mixed model and Git. Git alone can also
+     use v7. Keep `bindRepositoryGit` on the legacy path. These cases do not establish that a
+     Strands pair supports a joint release.
    - Limit pushes to permitted refs in the assigned repository and REST pull request operations to
      explicit grants and head/base refs. Deny GraphQL by default.
    - Stock `gh` needs a selector change for its exact GraphQL requests and variables, repository
@@ -73,19 +76,19 @@ The [overview criteria](../rfcs/20261118-strands-box/index.md#acceptance-criteri
    - Only then push and create a draft from that running Agent revision. Read back both effects at GitHub.
      Refuse another eligible repository, unauthorized refs, and out-of-scope PR actions. Preserve
      OpenShell Git behavior and coverage.
-4. **Rotate and withdraw access.** Exercise a failed delivery, a stale serving copy, a rejected
+4. **Rotate and withdraw access (AC-2, AC-4, AC-5).** Exercise a failed delivery, a stale serving copy, a rejected
    withdrawal, expiry, and a lost reply against the
    [delivery and recovery rules](../rfcs/20261118-strands-box/strands-box-held-launch.md#ownership-and-release).
    Run separate withdrawal and expiry journeys, each starting with a fresh Git grant and an authorized
    push. For withdrawal, exercise a push whose final authorization check precedes withdrawal and whose
-   send starts after acknowledgment. Read back the ref at GitHub to establish whether it took effect;
-   reconcile any unknown effect without replay. After confirmed withdrawal, attempt a fresh push of a
+   send starts after acknowledgment. Read back the ref at GitHub to establish whether it took effect.
+   Reconcile any unknown effect without replay. After confirmed withdrawal, attempt a fresh push of a
    different commit. For expiry, let the separate grant expire, then attempt a fresh push of a different
    commit. In each journey, require an authorization denial, verify the GitHub ref is unchanged from
    its last readback, and require the next model turn to succeed in the same conversation on the
    same Agent revision. Use independent provider readback to prove that Git withdrawal did not
    withdraw the model grant.
-5. **Qualify the installation.** Install the Helm chart and Worker built from the exact reviewed
+5. **Qualify the installation (AC-0–AC-5).** Install the Helm chart and Worker built from the exact reviewed
    candidate on clean ARM64. Record chart, image, and source identities. Check installer egress,
    RBAC, DNS, bootstrap, and diagnostics for held startups. Run the
    [full journey](#outcome-and-scope), denials, rotation, withdrawal, recovery, and cleanup with

@@ -33,22 +33,19 @@ and routing checks. Bypassing Pod readiness globally could expose an untrusted w
 
 ## CredentialProxy contract selection
 
-The current Installation parser rejects a `contract` setting. Under this proposal, compare
-the new Installation setting `drivers.credential_proxy.contract` with
-`oce.credentialProxyContract` in the pinned, verified installed package manifest. Each defaults to
-legacy when absent. The rule applies only to this Driver category and manifest key.
+Use the existing Installation interfaces to select a compatible Sandbox and CredentialProxy.
+[Credential Design 1.0](../20261124-credential-design-1-0/index.md) and
+[Installation credential ownership](../20261124-credential-design-1-0/installation-credential-ownership.md)
+define the credential contracts, delivery profiles and owners. Installation, Compute and the
+Worker must use the same selected registration. Keep the deployment view typed throughout.
+Preserve legacy Git authority wherever the existing contract selects it.
 
-| Check                    | Required decision                                                                                                                                                                                                                                                                                                                           |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Selection                | With both fields omitted, use the legacy contract and its Git binding authority. Deployment requires the literal value `'deployment'` in both fields. Never infer the contract from names, IDs, or methods, or fall back to legacy.                                                                                                         |
-| Before module load       | Refuse malformed, unsupported, or mismatched inputs, a missing required declaration, or an incompatible Sandbox/CredentialProxy pair. Require **zero module loads and factory calls**, even if a legacy package has the expected deployment ID.                                                                                             |
-| After factory invocation | The manifest declares compatibility. It cannot attest to or contain factory code. Validate the returned view and identifiers. For a defective result, require **one factory call, zero caller provisioning, and zero credential use by callers**. Refuse the result, run existing cleanup, and record partial or uncertain factory effects. |
-
-Installation, Compute preparation, and the normal Worker must consume the typed deployment view from
-the same selected CredentialProxy registration. Prohibit unchecked casts and second owners. Preserve
-the [Installation's credential ownership](../20261124-credential-design-1-0/installation-credential-ownership.md), delivery profiles,
-and legacy Git authority. Current registration rejects a deployment-only CredentialProxy. This
-selection mechanism is proposed.
+- Before loading a module, refuse malformed, unsupported or mismatched inputs, missing
+  required declarations and incompatible Driver pairs. Require zero module loads and factory
+  calls. Never infer compatibility from a name, ID or method, or fall back to another contract.
+- A manifest cannot vouch for factory code. Validate the returned view and identifiers.
+  For a defective result, require one factory call, zero caller provisioning and zero credential
+  use by callers. Refuse the result, run existing cleanup and record partial or uncertain effects.
 
 ## Ownership and release
 
@@ -108,7 +105,7 @@ flowchart TB
    acknowledges installation of the reviewed projections for that startup. Compute checks tool,
    network, proxy, and workload conditions before signing. At the point of use, Sandbox must verify
    the full startup identity and reject a release signed for a Source version that is no longer
-   current. An inventory read before signing is insufficient; a transport bearer confers no release
+   current. An inventory read before signing is insufficient. A transport bearer confers no release
    authority.
 3. **Maintain protection.** Loss of authorization, revocation, expiry, replacement, companion loss,
    or an unreadable current version blocks release and protected use at the next authorization
@@ -209,7 +206,7 @@ workload can reach it before each test.
 Apply
 [Box Policy and independent OCE credential authorization](strands-box-agent-policy.md#policy-and-credential-boundary).
 Apply [grant admission](strands-box-agent-policy.md#decision) before provisioning. Release lets
-this child run; it does not grant route access or credential use.
+this child run. Route access and credential use each require their own authorization.
 
 ## Acceptance Criteria
 
@@ -217,12 +214,12 @@ Extend maintained integration coverage through the real Agent workflow.
 
 | Criterion                            | Required evidence                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| AC-0 — Contract selection (P0)       | Exercise real OCC Installation setup, default installed-package loading, and Worker/Compute. Verify both valid selections, legacy Git success and refusal with the selector omitted, and the same typed deployment owner throughout. Check each [selection decision](#credentialproxy-contract-selection), including the call counts, cleanup, and refusal to infer or fall back.                                   |
+| AC-0 — Contract selection (P0)       | Exercise real OCC Installation setup, default installed-package loading, and Worker/Compute. Verify both valid selections, legacy Git success and refusal under the existing default, and the same typed deployment owner throughout. Check each [selection decision](#credentialproxy-contract-selection), including the call counts, cleanup, and refusal to infer or fall back.                                  |
 | AC-1 — Held observation              | Read pending and validated terminal status from an unready Pod without activation. Reject forged, cross-revision, stale-incarnation, and replacement reports.                                                                                                                                                                                                                                                       |
-| AC-2 — Release                       | Prove the [release sequence](#ownership-and-release) through authenticated serving and activation. Commit a new Source version before a failed delivery; keep startup held when all copies agree on the old version or one peer is stale. Reject an old signed release at use and authority for another startup. Verify both grants for the same execution and recipient. Reconcile failed pushes and lost replies. |
+| AC-2 — Release                       | Prove the [release sequence](#ownership-and-release) through authenticated serving and activation. Commit a new Source version before a failed delivery. Keep startup held when all copies agree on the old version or one peer is stale. Reject an old signed release at use and authority for another startup. Verify both grants for the same execution and recipient. Reconcile failed pushes and lost replies. |
 | AC-3 — Launch authority              | Through the native caller and child, verify provenance, process binding, file identities, read-only CA access, and cleanup. Refuse substitution, replacement, stale release, unintended descriptor inheritance, and writable aliases. Apply the endpoint checks below if transferring a descriptor.                                                                                                                 |
 | AC-4 — Containment and compatibility | Probe the [trust boundary](#trust-boundary) with invented sentinels. Verify Box Policy permit, deny, and absence independently of OCE admission. Exercise the [pilot criteria](strands-box-agent-policy.md#acceptance-criteria), including executable and port restrictions. Preserve OpenShell success, refusal, readiness, and exposure withdrawal.                                                               |
-| AC-5 — Installed qualification       | Complete the [clean ARM64 Helm journey](../../plans/0053-strands-box-convergence.md#outcome-and-scope) with exact reviewed source and images, independent provider readback, and the [installation checks](../../plans/0053-strands-box-convergence.md#ordered-pull-requests).                                                                                                                                      |
+| AC-5 — Installed qualification       | Complete the [clean ARM64 Helm journey](../../plans/20261118-strands-box.md#outcome-and-scope) with exact reviewed source and images, independent provider readback, and the [installation checks](../../plans/20261118-strands-box.md#ordered-pull-requests).                                                                                                                                                      |
 
 ## Delivery, alternatives, and open decisions
 
@@ -245,5 +242,5 @@ isolation are future options requiring qualification.
 
 ## Changelog
 
-- 2026-11-18 — Propose a generic held-start observation and release boundary for TASK-0053.
+- 2026-11-18 — Propose a generic held-start observation and release boundary for RFC-20261118-strands-box.
 - 2026-11-19 — Select the unqualified native Box parent experiment and make descriptor-transfer requirements conditional.

@@ -22,10 +22,10 @@ shell, tool, or Model Context Protocol (MCP) server could push an allowed ref, s
 or send data over an allowed route without learning the credential. Use separate Agents with
 distinct Sandbox identities and policies when their trust or access differs.
 
-Before provisioning, check the complete effective policy against the selected Sandbox Driver:
+Before provisioning, check that the selected Sandbox Driver can enforce the complete effective policy.
 
 - Never widen legacy, ambiguous, or executable-specific grants to Agent scope, even in combination.
-  Preserve existing scope where enforceable; refuse ambiguous subjects.
+  Preserve existing scope where enforceable. Refuse ambiguous subjects.
 - Treat an Agent-wide grant as overlapping every executable restriction on the route. Refuse mixed
   subjects in the pilot. Refuse any executable, port, or other restriction the Driver cannot enforce.
   Executable-specific enforcement needs separate qualification.
@@ -110,14 +110,14 @@ each. Both processes must be unable to read or retrieve it.
 
 | Exercise                                                                                                                                                                            | Required observation                                                                                                                                                                                 |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Select Box in the same pilot with neither grant for the test route and credential. Separately omit each grant.                                                                      | No route grant: deny the route. No credential-use grant: no binding or injection, even if Box Policy permits the route. With neither, verify both refusals.                                          |
+| Select Box in the same pilot with neither grant for the test route and credential. Separately omit each grant.                                                                      | Deny the route if it lacks a grant. Without a credential-use grant, refuse binding and injection even if Box Policy permits the route. With neither, verify both refusals.                           |
 | Present legacy, ambiguous, and executable-only grants separately, then combine executable grants.                                                                                   | None confers Agent-wide access. Preserve enforceable legacy scope, exact dispatch, and online authorization.                                                                                         |
-| Try an ambiguous subject, mixed subjects (including overlapping grants), an unsupported scope, and an unenforceable executable or port restriction separately.                      | Refuse each before provisioning; verify zero provisioning calls.                                                                                                                                     |
-| Replace the execution of the same revision and try the old binding. Separately try another Agent or the wrong route, destination, port, method, or path.                            | Refuse each request at the enforcing layer. Only a fresh binding for the replacement permits its authorized request; the previous execution remains denied.                                          |
+| Try an ambiguous subject, mixed subjects (including overlapping grants), an unsupported scope, and an unenforceable executable or port restriction separately.                      | Refuse each before provisioning. Verify zero provisioning calls.                                                                                                                                     |
+| Replace the execution of the same revision and try the old binding. Separately try another Agent or the wrong route, destination, port, method, or path.                            | Refuse each request at the enforcing layer. Only a fresh binding for the replacement permits its authorized request. The previous execution remains denied.                                          |
 | Keep Box Policy permissive and revoke the binding. Separately withdraw credential policy and read back its effective version from every serving copy. Separately remove Box Policy. | Refuse a fresh request in each case. Stale or missing delivery readback keeps startup held.                                                                                                          |
 | Deny an application request on a permitted proxy connection.                                                                                                                        | Record TCP establishment separately. At the enforcing proxy, verify zero denied application-request bytes forwarded toward the origin. Require zero unauthorized injections and provider operations. |
 | Try a forbidden destination or port, then direct egress.                                                                                                                            | Require zero connections to the forbidden destination or port and zero direct connections.                                                                                                           |
 | Probe trusted control and release interfaces from the workload.                                                                                                                     | Across **all** refusals, require zero protected-material disclosures, control mutations, and unauthorized releases. Apply any stronger requirements of the selected protection level.                |
 
 Results cover only the tested source, runtime, and deployment.
-[TASK-0053](../../plans/0053-strands-box-convergence.md) owns installed qualification.
+[Implementation plan](../../plans/20261118-strands-box.md) owns installed qualification.
