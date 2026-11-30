@@ -87,7 +87,7 @@ case "$enabled_type" in
     # The glob form keeps Bash 3 compatibility; ${enabled,,} needs Bash 4.
     if [[ "$enabled" == [Tt][Rr][Uu][Ee] ]]; then
       echo 'values.yaml enables repositoryCredentials, which requires an images.broker digest this profile cannot supply;' >&2
-      echo 'RHOAI publishes no broker image. Keep repositoryCredentials.enabled false for this flow.' >&2
+      echo 'The OCE deployment publishes no broker image. Keep repositoryCredentials.enabled false for this flow.' >&2
       exit 1
     fi
     ;;

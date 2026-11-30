@@ -145,7 +145,7 @@ The quickstart’s shared operator-session helpers, Agent onboarding, cluster in
 | `deploy/runtime/`, `deploy/logging/`, `deploy/examples/` | Runtime packaging, logging configuration, and deployment examples.                               |
 | `deploy/presets/`                                        | Installable Agent Preset requests; see [standard Codex](guides/topics/standard-codex-preset.md). |
 | `deploy/docker/`, `deploy/konflux/`                      | Fork-owned Konflux image builds; see [Konflux OCE images](../deploy/konflux/README.md).          |
-| `deploy/rhoai/`                                          | OpenShift (RHOAI) deployment manifests; see [README](../deploy/rhoai/README.md).                 |
+| `deploy/rhoai/`                                          | OCE deployment manifests for OpenShift; see [README](../deploy/rhoai/README.md).                 |
 | `Dockerfile`, `compose*.yaml`                            | Controller image and local stack definitions or overlays.                                        |
 | `migrations/`, `drizzle.config.ts`                       | Database migrations and Drizzle tooling configuration.                                           |
 | `scripts/`                                               | Build, bootstrap, migration, generation, and maintenance commands.                               |
