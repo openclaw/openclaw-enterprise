@@ -454,6 +454,7 @@ async function readActiveFromShortPages(
     throw new HistoryError("incomplete-artifact-list");
   }
   const jobs = await attemptJobs(request, marker);
+  requireValid(new Set(jobs.map((job) => id(job.id))).size === jobs.length);
   const { job: admissionJob, completedAt: admittedAt } = requireMarkerStep(
     jobs,
     preflight,

@@ -92,7 +92,9 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       conclusion: active ? null : "failure",
       updated_at: earlier(finishedAgo),
     };
+    let nextJobId = 1;
     const job = (name: string, step: string | null, finished: number) => ({
+      id: nextJobId++,
       name,
       run_id: run.id,
       run_attempt: 1,
@@ -369,8 +371,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     completed_at: finish === null ? null : earlier(finish),
   });
   const reuseName = "Execute / Reuse successful same-SHA CI";
-  const imageName =
-    "Execute / Shared Runtime Image / Build ordinary CI runtime ordinary CI runtime";
+  const imageName = "Execute / Shared Runtime Image / Build ordinary CI runtime";
   const approved = job("Approve manual integration", 125, 124);
   const preflight = job("Execute / Dispatch Preflight", 123, 122);
   const skippedReuse = job(reuseName, 121, 121, "skipped");
@@ -823,12 +824,23 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       });
       const suite = "Execute / OpenShell (openshell-policy)";
       const confirmation = "Execute / Dispatch Preflight";
+      const runningJob = jobRows.find((job) => job.name === suite);
+      assert.ok(runningJob);
+      const conflictingJobs = [
+        ...jobRows,
+        { ...runningJob, status: "completed", conclusion: "failure", completed_at: run.updated_at },
+      ];
       const empty = { ...page, artifacts: [] };
       const changed = { ...page, artifacts: [originalMarker, { ...marker, id: 200 }] };
       const cases: [string, Record<string, unknown[]>, string?][] = [
         ["a short page changes a marker", { [markers]: [page, changed] }],
         ["the declared total changes", { [markers]: [page, { ...page, total_count: 4 }] }],
         ["no marker is visible", { [markers]: [empty, empty] }],
+        [
+          "two rows disagree about the same job",
+          { [jobList]: [{ jobs: conflictingJobs, total_count: conflictingJobs.length }] },
+          "invalid-metadata",
+        ],
         ["the run is manual", { [attempt]: [{ ...run, event: "workflow_dispatch" }] }],
         [
           "jobs are missing",
