@@ -30,7 +30,10 @@ import {
   connectStockControl,
   pipeStockBox,
 } from "../../deploy/runtime/strands-box/stock-launch-transport.mjs";
-import { serveHarness } from "../../deploy/runtime/strands-box/supervisor.mjs";
+import {
+  readWorkspaceOutcome,
+  serveHarness,
+} from "../../deploy/runtime/strands-box/supervisor.mjs";
 
 type Frame =
   | { id: string; type: "open" | "opened" | "probe" | "close" | "abort" }
@@ -964,3 +967,76 @@ test("stock bootstrap refuses missing or overridden placeholders without logging
     assert.equal(child.stdout, "");
   }
 });
+
+test(
+  "Strands workspace outcome accepts held baseline, migration, and state-lock checks and rejects invalid payloads",
+  { timeout: 5000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "strands-outcome-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const socketPath = join(directory, "outcome.sock");
+    let payload = "";
+    const server = createTcpServer((socket) => {
+      socket.end(payload);
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    t.after(() => server.close());
+
+    payload = JSON.stringify({ state: "ready" });
+    assert.equal(await readWorkspaceOutcome(socketPath), undefined);
+
+    const checkedAt = "2026-11-30T20:00:00.000Z";
+    for (const check of ["workspace-baseline", "state-migration", "gateway-state-lock"]) {
+      const runtimeFailure = { component: "agent", check, checkedAt, code: "UNAVAILABLE" };
+      payload = JSON.stringify({ state: "failed", runtimeFailure });
+      assert.deepEqual(await readWorkspaceOutcome(socketPath), runtimeFailure);
+    }
+
+    for (const invalid of [
+      JSON.stringify({
+        state: "failed",
+        runtimeFailure: {
+          component: "agent",
+          check: "unknown-check",
+          checkedAt,
+          code: "UNAVAILABLE",
+        },
+      }),
+      JSON.stringify({
+        state: "failed",
+        runtimeFailure: {
+          component: "gateway",
+          check: "gateway-state-lock",
+          checkedAt,
+          code: "UNAVAILABLE",
+        },
+      }),
+      JSON.stringify({
+        state: "failed",
+        runtimeFailure: {
+          component: "agent",
+          check: "gateway-state-lock",
+          checkedAt,
+          code: "LOGIN_FAILED",
+        },
+      }),
+      JSON.stringify({
+        state: "failed",
+        runtimeFailure: {
+          component: "agent",
+          check: "gateway-state-lock",
+          checkedAt: "not-a-date",
+          code: "UNAVAILABLE",
+        },
+      }),
+      "null",
+      JSON.stringify({ state: "unknown" }),
+    ]) {
+      payload = invalid;
+      await assert.rejects(readWorkspaceOutcome(socketPath), /Invalid workspace outcome/u);
+    }
+
+    payload = "x".repeat(1025);
+    await assert.rejects(readWorkspaceOutcome(socketPath), /Invalid workspace outcome size/u);
+  },
+);
