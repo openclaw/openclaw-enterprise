@@ -33,7 +33,7 @@ type PluginScenario = {
       group: "Pages/Agent detail";
       path: string;
       slack: true;
-      auth: "codex_pat";
+      auth: "oauth";
       agentPlugins: PluginDesiredState;
       agentPluginApprovers: PluginApprovers;
       pluginDiscovery: typeof pluginDiscovery;
@@ -103,7 +103,8 @@ export const pluginsScenarios = {
       "Type create into Filter tools one character at a time; only Create event remains. Clear the search to restore the other tools.",
       "Compare Create event's ID beneath its title with its key in Plugin selections JSON after Done.",
       "Inspect Require approval for: Write actions is selected. Choose Every action, Provider default, or No additional approval to compare the available scopes.",
-      "Change Calendar's default reviewer to Human, click Done, and inspect toolDefaults.approval and toolDefaults.reviewer in Plugin selections JSON.",
+      "Tab to Tool policy for Create event and press Enter. Its reviewer should show Automatic review. Use Set reviewer for all tools, change Calendar's default reviewer to Human, and check that Create event now shows Human.",
+      "Click Done and inspect toolDefaults.approval and toolDefaults.reviewer in Plugin selections JSON.",
       "Choose inheritance to omit the reviewer field without changing default approval or tool overrides.",
       "Use a tool toggle to set enabled or disabled explicitly; Tool policy opens overrides and lets you restore inheritance. Set reviewer for all tools jumps to the plugin default reviewer because this Driver does not support per-tool reviewers.",
     ],
@@ -341,7 +342,7 @@ export function pluginApproverScenarios(draft: string) {
       name: "Plugin approver inheritance",
       path: draft,
       slack: true,
-      auth: "codex_pat",
+      auth: "oauth",
       agentPlugins: structuredClone(pluginSelectionState),
       agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
       pluginCapabilities: overrideApproverCapabilities,
@@ -364,7 +365,7 @@ export function pluginApproverScenarios(draft: string) {
       name: "Plugin and tool approver overrides",
       path: draft,
       slack: true,
-      auth: "codex_pat",
+      auth: "oauth",
       agentPlugins: pluginApproverOverrides,
       agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
       pluginCapabilities: overrideApproverCapabilities,
@@ -392,7 +393,7 @@ export function pluginApproverScenarios(draft: string) {
       name: "No Slack approvers hints",
       path: draft,
       slack: true,
-      auth: "codex_pat",
+      auth: "oauth",
       agentPlugins: pluginApproverNoneHints,
       agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
       pluginCapabilities: overrideApproverCapabilities,
@@ -416,7 +417,7 @@ export function pluginApproverScenarios(draft: string) {
       name: "Preserved non-Slack approver",
       path: draft,
       slack: true,
-      auth: "codex_pat",
+      auth: "oauth",
       agentPlugins: pluginApproverPreservedHints,
       agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
       pluginCapabilities: overrideApproverCapabilities,

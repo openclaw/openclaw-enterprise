@@ -8,28 +8,58 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261124-pluggable-sandbox-credential-delivery
 - **Created:** 2026-11-24
-- **Last updated:** 2026-11-24
+- **Last updated:** 2026-11-30
+- **RFC PR:** [#7209](https://github.com/openclaw/openclaw-enterprise/pull/7209)
 - **Related:** [RFC-0023: Credential Proxy and credential lifecycle](0023-egress-proxy-credential-lifecycle/index.md)
 
 ## Summary
 
-Let an administrator deploy a saved Agent through a compatible external Sandbox and Credential Proxy pair. Under RFC-0023, the pair must prove it can enforce the saved policy and keep reusable credentials outside every Agent process. The [Strands proposal](https://github.com/openclaw/openclaw-enterprise/pull/6505) owns Box-specific implementation.
+Before deploying a saved Agent, verify that the selected external Sandbox
+and Credential Proxy can enforce its exact grants. Require proof at launch
+and when the operator withdraws access.
 
 ## Motivation
 
-| Current dependency                                                                                                                                                       | What a second provider needs                                 |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
-| [Package loading](../../apps/controller/src/composition/driver-packages.ts) requires legacy serving.                                                                     | Select delivery independently and close one owner.           |
-| [Admission](../../apps/controller/src/composition/openshell-credential-admission.ts) recognizes OpenShell.                                                               | Check the exact policy and subject on the selected pair.     |
-| [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) assumes a provider's workspace and launch model.                                                | Obtain trusted inspection and startup evidence from Sandbox. |
-| [Refresh](../../apps/controller/src/composition/token-service.ts) and [retirement](../../apps/controller/src/composition/installation-config.ts) check concrete classes. | Verify placement and the recorded owner.                     |
-| Native Git with a model Source requires Dedicated Codex and the OpenShell pair.                                                                                          | Enforce both the Repository grants and the model grant.      |
+[Credential Design 1.0](20261124-credential-design-1-0/index.md) defines
+Source custody, Driver selection and staged delivery.
+[#7211](https://github.com/openclaw/openclaw-enterprise/pull/7211) separates
+package loading for delivery from legacy serving. Loading cannot prove enforcement.
+[Admission](../../apps/controller/src/composition/openshell-credential-admission.ts)
+needs to check the grants instead of the provider name.
+[Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+needs workspace and launch evidence from Sandbox.
+
+For Strands Box, [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370)
+and [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) cover
+a dedicated key. Stop ends that execution. The pilot has no per-Agent
+Source grant to withdraw. [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
+proposes managed per-Agent Source grants. [#6505](https://github.com/openclaw/openclaw-enterprise/pull/6505)
+proposes model and Git grants together, with a stronger check at release
+against each Source’s authoritative version.
 
 ## Proposal
 
-One registration owns the paired `sandbox` and `credential_proxy_delivery` views. Require `credential_proxy` only for profiles that use legacy serving. Sandbox-only deployments need no delivery view. Before queueing deployment, OpenClaw Control Plane (OCC) authorizes both policies and asks the pair to compile the full network and injection rules. Refuse ambiguous or unenforceable rules. A pair must not silently widen an executable grant to whole-Agent access. Whole-Agent access requires an explicit saved choice.
+### Admit the saved grants
 
-For staged model delivery, follow [Credential Design 1.0's fresh Harness startup](20261124-credential-design-1-0/installation-credential-ownership.md#amendment-start-a-fresh-harness-at-activation). Compute provisions an idle target through Sandbox. Worker rechecks the deployer’s and Agent’s Source authority and supplies a resolver limited to the admitted Source, its immutable TokenService instance and that configuration call. Proxy authenticates the live target incarnation before resolving material or attaching an owned provider. Attaching an existing provider managed by the same implementation requires ownership and policy proof without material transfer.
+Use the existing Installation selection. One registration owns the
+`sandbox` and `credential_proxy_delivery` views. A profile that uses legacy
+serving also requires `credential_proxy`. A sandbox-only deployment needs
+no delivery view.
+
+Before queueing a deployment, OpenClaw Control Plane (OCC) authorizes
+network access and credential use separately. The pair must compile the
+full network and injection rules. Reject ambiguous rules and any rule the
+pair cannot enforce. Never widen executable grants.
+
+### Start the intended execution
+
+Follow [Credential Design 1.0’s fresh Harness startup](20261124-credential-design-1-0/installation-credential-ownership.md#amendment-start-a-fresh-harness-at-activation).
+Compute provisions an idle target through Sandbox. Worker rechecks the
+deployer’s and Agent’s Source authority. It supplies a resolver limited
+to the admitted Source, its immutable TokenService instance and this
+configuration call. Proxy authenticates the live target before resolving
+material. To attach a provider it already manages, Proxy verifies the
+same target, ownership and policy without transferring material.
 
 ```mermaid
 ---
@@ -61,23 +91,88 @@ flowchart LR
   class W,C gate
 ```
 
-The dashed arrows show prerequisites for model-only startup. Sandbox confirms the applied network policy and Proxy confirms delivery. Compute prepares fresh launch inputs with placeholders. Worker rechecks authority before Compute alone releases the same target. Compute verifies authenticated Harness and workspace readiness before publishing routes. Stale or unknown results hold startup. Reconcile lost acknowledgments before retrying.
+For model-only startup, Compute prepares fresh inputs with placeholders.
+After Sandbox confirms the applied policy and Proxy confirms delivery,
+Worker rechecks both the deployer’s and the Agent’s authority to use the
+Source. If either has lost access, keep the child stopped. Only Compute
+may release that same target after this final check. Compute
+verifies authenticated Harness and workspace readiness before publishing
+routes. Hold startup on stale or unknown results. Reconcile lost
+acknowledgments before retrying.
 
-Keep every reusable credential unreadable to Agent processes and out of inference inputs, transcripts, tool results and logs. Never send GitHub credentials to the model provider. Sandbox blocks direct bypass. New pairs must enforce the full policy. OpenShell’s documented temporary exceptions remain specific to that implementation.
+### Enforce only the granted operation
 
-- **Hosted OpenAI Responses.** OCC may explicitly authorize whole-Agent access to `POST https://api.openai.com/v1/responses`, separately for network and injection. Any contained process in that Agent execution can use the allowed operation, including provider-side tools the key permits. This grant gives unrelated peers no authority. The trusted Proxy authenticates the execution independently of its placeholder, enforces the HTTPS destination, method, path and required presentation, and adds the key only to the provider request.
-- **Codex OAuth.** Preserve [Credential Design 1.0's Codex executable profile](20261124-credential-design-1-0/codex-device-login.md#renewal-and-delivery). Refuse this profile unless the pair can enforce the exact executable and request rules.
-- **Native Git with a staged model.** The [current reference](../../docs/reference/sandbox-policies.md#source-backed-native-git) documents native Git with a supported TokenService model Source for Dedicated Codex and OpenShell. Follow [Credential Design 1.0's combined admission](20261124-credential-design-1-0/codex-device-login.md#combine-repository-execution-with-staged-model-delivery). One registration supplies Sandbox, native Git proxy and staged delivery. After model delivery, Compute verifies the Git route and original held launcher. Worker commits the active Agent revision under its queue claim before the issuer installs Git material. Worker rechecks the deployer’s and Agent’s model Source authority. Compute releases that same launcher only after the issuer fence and both readiness checks pass. Preserve the existing Repository issuer, expiry and withdrawal rules.
-- **Shared-token Git.** [Credential Design 1.0](20261124-credential-design-1-0/index.md#shared-git-policy) defines Repository Read and Read/write. GitHub enforces branch rules. The [supported OpenShell path](../../docs/reference/credential-sources.md#implementation-status) uses a TokenService Source and a separate Repository grant for each Agent. The shared token does not authorize GitHub REST calls or pull request creation.
-- **Proposed additional guarantees for external pairs.** A pair that offers ref restrictions must enforce the Agent’s approved repositories, operations, refs and expiry on each request. A network rule alone cannot do that. Confirm withdrawal only after the pair enforces the reduced grants and blocks stale installations. Keep pull request creation disabled until the pair can authorize both head and base. If an external pair already offers native Git, prepared-ref or pull request access, preserve its guarantees until a replacement proves equivalent. This proposal does not require Credential Design 1.0 to retain those modes.
+No Agent process may read a reusable credential. Keep credentials out of
+inference inputs, transcripts, tool results and logs. Never send GitHub
+credentials to the model provider. Sandbox blocks direct access around the
+Proxy. OpenShell’s documented temporary exceptions apply only to OpenShell.
+
+**Hosted OpenAI Responses.** An explicit whole-Agent grant can authorize
+`POST https://api.openai.com/v1/responses`. Any process in that contained
+execution can use the operation, including provider tools the key permits.
+The Proxy authenticates the execution independently of its placeholder.
+It verifies the HTTPS destination, method, path and required presentation
+before adding the key to the provider request. Other executions have no
+authority from this grant.
+
+**Codex OAuth.** Refuse [the Codex executable profile](20261124-credential-design-1-0/codex-device-login.md#renewal-and-delivery)
+unless the pair enforces the exact executable and request rules.
+
+**Native Git with a staged model.** The [current reference](../../docs/reference/sandbox-policies.md#source-backed-native-git)
+covers Dedicated Codex and OpenShell. An external pair offering both must
+follow [combined admission](20261124-credential-design-1-0/codex-device-login.md#combine-repository-execution-with-staged-model-delivery).
+One registration supplies Sandbox, native Git proxy and staged delivery.
+After model delivery, Compute verifies the Git route and the original
+launcher, which still holds the child. Worker commits the active Agent
+revision under its queue claim before the issuer installs Git material.
+Worker rechecks the deployer’s and Agent’s model Source authority. Compute
+releases that launcher only after the issuer fence and both readiness
+checks pass for the committed revision. Preserve Repository
+issuance, expiry and withdrawal rules.
+
+**Shared-token Git.** [Credential Design 1.0](20261124-credential-design-1-0/index.md#shared-git-policy)
+defines Repository Read and Read/write. GitHub enforces branch rules.
+[OpenShell](../../docs/reference/credential-sources.md#implementation-status)
+shares a Source across Agents with separate Repository grants. These
+grants exclude GitHub REST and pull request creation.
+
+**Optional Git restrictions.** A pair that offers ref restrictions must
+check the Agent’s repositories, operations, refs and expiry on every
+request. Allowing the network destination is insufficient. Confirm
+withdrawal only when the pair enforces the reduced grants and blocks
+stale installations. Keep pull request creation disabled until the pair
+can authorize both head and base. Preserve existing external native Git,
+prepared-ref and pull request guarantees until a replacement proves
+equivalent. Credential Design 1.0 need not retain those modes.
 
 ## Source lifecycle
 
-Reuse [Credential Design 1.0's TokenService instance and update contract](20261124-credential-design-1-0/token-service-instance-and-updates.md). TokenService commits credential replacement or renewal before notifying the Source's recorded delivery owner with the Source identity and optional opaque material version, without material or an Agent revision. Compute verifies Namespace placement. The recorded Proxy owner verifies the delivery resource before resolving versioned material. Update an existing resource even when it has no serving copies. Confirm every serving copy before acknowledgment. Absence succeeds without resolution or creation only when the original recorded owner confirms it at the verified placement. Refuse unknown placement or ownership. Report delivery failure separately and retain committed material.
+Follow the [TokenService update contract](20261124-credential-design-1-0/token-service-instance-and-updates.md).
 
-Reuse the [Agent push and Source withdrawal APIs](../../docs/reference/credential-sources.md). OCC records denial before queueing withdrawal. Worker rechecks the requester's authority. Confirm reduced effective policy and exact binding removal, or independently confirm target absence. Withdrawal remains `pending` until confirmed. Stop removes the Agent’s deployment. Preserve peer bindings, retire the last owned copy, and block Source deletion until references and retained delivery copies clear. Only TokenService removes authoritative material. Retry delivery through an authorized Agent push only for eligible bindings. Refuse a pair selection change until the prior pair's delivery rights and serving or retained copies are demonstrably drained; absence at a replacement pair cannot clear the prior owner's obligations. TokenService instance replacement remains subject to Credential Design 1.0's registration and reset rules. Neither selection change transfers ownership or proves removal.
-
-Dedicated Harness delivery, Console discovery and Gateway startup remain distinct consumers. Gateway startup credentials require a restart after rotation. Keep Credential Gateway and Refresh until device login, discovery and cleanup callers migrate.
+1. **Update.** TokenService commits replacement or renewal, then notifies
+   the recorded delivery owner. It sends the Source identity and optional
+   opaque material version. It omits the material and Agent revision.
+   Compute verifies Namespace placement. Proxy verifies the resource it
+   owns before resolving versioned material. Update an existing resource
+   even with no serving copies. Acknowledge only after every serving copy
+   confirms the update. Only the original owner can confirm absence at
+   the verified placement. In that case, skip resolution and creation.
+   Refuse unknown ownership or placement. Report delivery failure separately
+   and keep committed material. An authorized [Agent push](../../docs/reference/credential-sources.md)
+   can retry delivery for eligible bindings.
+2. **Withdraw.** OCC records denial before queueing withdrawal. Worker
+   rechecks the requester’s authority. Keep withdrawal `pending` until
+   the owner confirms both the reduced policy and exact binding removal,
+   or independently confirms target absence. Stop removes the deployment.
+   Preserve peer bindings and retire the last owned copy. Block Source
+   deletion until references and retained copies clear. Only TokenService
+   removes authoritative material.
+3. **Change the pair.** Refuse the change until the original owner proves
+   its delivery rights, serving copies and retained copies are gone. A
+   replacement cannot confirm absence for its predecessor. TokenService
+   instance replacement follows the existing registration and reset
+   rules. Changing either selection cannot transfer ownership or prove
+   removal.
 
 ## Interface changes
 
@@ -95,24 +190,87 @@ Version saved policies and admission. Preserve existing readers. Record the sele
 
 ### Driver contracts
 
-Sandbox owns workspace inspection. Add policy compilation, verified Source placement and retirement. Reuse Proxy `deployProxy`, `configureDeployment`, `getDeploymentStatus`, `removeDeployment` and `notifyCredentialUpdated`, and Sandbox `provisionStagedHarness`, `prepareStagedHarness` and `activateStagedHarness`. Update support is mandatory for a push-capable pair. Compute retains enrollment and activation.
+Sandbox owns workspace inspection. The pair must compile policy, prove
+Source placement and verify retirement. Reuse Proxy `deployProxy`,
+`configureDeployment`, `getDeploymentStatus`, `removeDeployment` and
+`notifyCredentialUpdated`. Reuse Sandbox `provisionStagedHarness`,
+`prepareStagedHarness` and `activateStagedHarness`. Push requires
+update support. Compute retains enrollment and activation.
 
 ## Simplifications
 
-[PR #7211](https://github.com/openclaw/openclaw-enterprise/pull/7211) removes the unconditional legacy requirement and the generic factory’s redundant Sandbox path. Delivery-only registrations leave `proxyDriver` unset. Protected admission still checks for OpenShell.
+Checking the policy lets other providers qualify. Under
+[#7211](https://github.com/openclaw/openclaw-enterprise/pull/7211),
+delivery-only registrations leave `proxyDriver` unset and the generic
+factory needs no separate Sandbox path.
 
-Restricting admission to OpenShell would avoid new adapter checks but exclude other providers. Legacy revision inputs, source control, cleanup and native Git still use the selected legacy view. Once those callers migrate and recorded deployments and cleanup obligations drain, remove the legacy contract and field. [Credential Design 1.0's native delivery amendment](20261124-credential-design-1-0/worker-credential-configuration.md#amendment-select-native-delivery-independently) then moves `CredentialProxyDriver` from `credential_proxy_delivery` to `credential_proxy`.
+Keep legacy serving for revision inputs, source control, cleanup and
+native Git callers that still use it. Dedicated Harness delivery, Console
+discovery and Gateway startup remain distinct. Restart Gateway after its
+startup credentials rotate. Keep Credential Gateway and Refresh until
+device login, discovery and cleanup migrate. Once callers migrate and
+recorded deployments and cleanup obligations drain, remove the legacy
+contract and field. The [native delivery amendment](20261124-credential-design-1-0/worker-credential-configuration.md#amendment-select-native-delivery-independently)
+then moves `CredentialProxyDriver` from `credential_proxy_delivery` to
+`credential_proxy`.
 
 ## Acceptance Criteria
 
-- **AC-1** Deploy a saved Agent with an external Sandbox alone. Reach an admitted destination. Deny an ungranted destination and direct bypass.
-- **AC-2** Cold-start a saved Agent without restarting Worker and obtain a hosted Responses reply. With an explicit whole-Agent grant, verify that a second process inside the same sandbox can use the route. From a process outside that sandbox, try the same endpoint and presentation through the same Proxy. Require a denial and independently verify that the provider received no request from that attempt. Refuse unsupported executable rules before provisioning. Compare serving copies with the last credential version observed by the recorded Proxy owner and block known stale delivery. If a committed update's notification never reaches that owner, activation may pass when copies match its last observed version and all other checks pass. Recover through an authorized Agent push. Block replacement targets, plaintext, wrong paths and invalid presentation. Exercise PostgreSQL admission and an ARM Helm installation. Inspect provider requests and scan the workload for credentials.
-- **AC-3** Exercise two projections of one Source, an existing resource with zero consumers, concurrent first use, scheduled renewal without an API request, an undelivered notification followed by an authorized Agent push, overlapping updates and lost acknowledgments. Confirm all serving copies use the latest version observed by the recorded owner. Refuse pair selection while prior delivery obligations remain. Restart with the original owner unavailable. Verify that selection still fails when a replacement reports absence. Confirm absence only through the original owner at verified placement. Keep retirement pending and preserve peer copies.
-- **AC-4** For an external pair that proposes ref restrictions, give two Agents different finite grants on one valid installation token. Verify read and push discovery, repository and ref restrictions, expiry and renewal. While the token remains valid after verified grant withdrawal, deny a fresh push even on an existing connection, confirm the remote branch is unchanged, and preserve peer access and same-session model chat. Saving an ACL alone cannot confirm enforcement.
-- **AC-5** Follow Credential Design 1.0's combined deployment checks. Revoke model authority after commit and confirm the launcher stays held. With valid authority, verify Git and a model reply on the same Agent.
+### AC-1 · Sandbox without delivery
+
+Deploy a saved Agent with an external Sandbox alone. Reach an allowed
+destination. Deny an ungranted destination and direct bypass. Verify
+resource ownership and reject wider network policy ([#7208](https://github.com/openclaw/openclaw-enterprise/pull/7208)).
+Report the actual state of the pinned Pod ([#7206](https://github.com/openclaw/openclaw-enterprise/pull/7206)).
+Reclaim stalled TLS and readiness sockets ([#7204](https://github.com/openclaw/openclaw-enterprise/pull/7204)).
+
+### AC-2 · Hosted Responses
+
+On ARM Helm with PostgreSQL admission, cold-start a saved Agent without
+restarting Worker. Obtain a hosted reply. Inspect provider requests and
+scan the workload for credentials.
+
+- With an explicit whole-Agent grant, a second contained process can use
+  the route. An outside process presenting the same input to the same
+  Proxy must fail. Independently confirm no request reached the provider.
+- Refuse unsupported executable rules before provisioning. Block replacement
+  targets, plaintext, wrong paths and invalid presentation.
+- Block copies older than the last version the recorded owner observed.
+  If a notification never reaches the owner, copies matching its last
+  observed version can pass this check. Activation still requires all
+  other checks, including the authoritative version check for #6505.
+  Recover with an authorized Agent push.
+
+### AC-3 · Updates and retirement
+
+Exercise two projections of one Source, an existing resource with zero
+consumers, concurrent first use, scheduled renewal without an API request,
+a lost notification followed by an authorized Agent push, overlapping
+updates and lost acknowledgments. Confirm all serving copies use the latest
+version observed by the recorded owner.
+
+Restart with the original owner unavailable and delivery obligations open.
+Refuse to switch even if the replacement reports absence. Keep retirement
+pending until the original owner confirms absence at verified placement.
+Preserve peer copies.
+
+### AC-4 · Git with ref restrictions
+
+Give two Agents different time-limited grants on one installation token.
+Check read and push discovery, repository and ref limits, expiry and
+renewal. After confirmed withdrawal, deny a fresh push on an existing
+connection. Verify the token still works, the branch is unchanged, the
+peer retains access and chat continues in the same session.
+
+### AC-5 · Git and a staged model together
+
+Run the combined deployment checks. Revoke model authority after commit
+and verify the launcher stays held. With valid authority, verify Git and
+a model reply on the same Agent.
 
 ## Delivery and verification
 
-[PR #7213](https://github.com/openclaw/openclaw-enterprise/pull/7213) closes a loaded registration if API startup fails before ownership transfers, preserving the original error.
-
-For sandbox-only installations, [#7208](https://github.com/openclaw/openclaw-enterprise/pull/7208) checks ownership and refuses widened network policy. [#7206](https://github.com/openclaw/openclaw-enterprise/pull/7206) reports the pinned Pod's actual state. [#7204](https://github.com/openclaw/openclaw-enterprise/pull/7204) reclaims stalled TLS and readiness sockets. Qualify sandbox isolation before protected Responses and Source lifecycle. Qualify finite Git separately. Installed acceptance remains open.
+If API startup fails before ownership transfers, close the loaded
+registration once and preserve the original error ([#7213](https://github.com/openclaw/openclaw-enterprise/pull/7213)).
+Qualify the Sandbox first, then protected Responses and the Source lifecycle.
+Qualify time-limited Git access separately. Installed acceptance remains open.

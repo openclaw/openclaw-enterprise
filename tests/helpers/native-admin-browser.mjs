@@ -1798,6 +1798,7 @@ export async function runOidcAgentChatScenario(context) {
   await runOidcAgentChatUpgradeScenario(context);
 }
 
+/** @param {Awaited<ReturnType<typeof import("../../scripts/ci/prepare.ts").prepareNativeProfileUpgradeDatabase>>} [upgrade] */
 export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefined) {
   const issuer = process.env.OCC_TEST_KEYCLOAK_ISSUER;
   const secrets = JSON.parse(await readFile(process.env.OCC_TEST_KEYCLOAK_SECRETS_FILE, "utf8"));

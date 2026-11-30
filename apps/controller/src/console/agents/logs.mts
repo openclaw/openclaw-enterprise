@@ -544,6 +544,30 @@ export function renderAgentLogs(
     }
   });
   timeColumn.observe(pane);
+
+  // Dragging across a summary also triggers a click. A later click on the same
+  // highlight should still toggle the row, so only cancel the click that made the selection.
+  const selectedRange = () => {
+    const selection = pane.ownerDocument.getSelection();
+    return selection?.isCollapsed === false ? selection.getRangeAt(0) : null;
+  };
+  let rangeBeforePress: Range | null = null;
+  pane.addEventListener("pointerdown", () => {
+    rangeBeforePress = selectedRange();
+  });
+  pane.addEventListener("click", (event) => {
+    const before = rangeBeforePress;
+    rangeBeforePress = null;
+    if (event.detail !== 1 || !(event.target instanceof Element)) {
+      return;
+    }
+    const summary = event.target.closest("summary");
+    const range = selectedRange();
+    if (summary && range && range !== before && range.intersectsNode(summary)) {
+      event.preventDefault();
+    }
+  });
+
   // Detaching the view for Back's cache resets the pane to the top; resume restores the
   // reader's last position so follow neither stalls as "scrolled up" nor jumps. A reader
   // at the bottom returns to the bottom, even if a late scroll event or resize moved it.
@@ -1106,10 +1130,16 @@ export function renderAgentLogs(
 
   // Client-side only: filters narrow the rows already loaded, never the server read.
   function applyFilters() {
+    // Check before changing row visibility, while the scroll position still reflects where the reader was.
+    const keepAtBottom =
+      following && rows > 0 && pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
     for (const row of pane.children as HTMLCollectionOf<HTMLElement>) {
       row.hidden = !rowVisible(row);
     }
     updateFilterStatus();
+    if (keepAtBottom) {
+      pane.scrollTop = pane.scrollHeight;
+    }
   }
 
   // The status is a live region: unchanged text is not written again, so a Follow poll that

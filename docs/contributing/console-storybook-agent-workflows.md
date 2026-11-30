@@ -226,9 +226,10 @@ and can be cleared to inherit. Tool IDs match the JSON keys.
 
 **Create Agent / Edit existing plugin policies** exercises the policy form.
 
-**Pages/Agent detail → Edit plugins in new version** starts with Calendar saved;
-**Plugins** preloads the catalog with its Service Accounts Secret. In **Configure
-plugins**, add Documents, change Calendar's policy, save, and deploy. The deployment details show the saved plugin settings.
+**Pages/Agent detail → Edit plugins in new version** starts with Calendar saved.
+The **Plugins** tab uses a simulated saved ChatGPT login to preload the catalog.
+In **Configure plugins**, add Documents, change Calendar's policy, save, and
+deploy. The deployment details show the saved plugin settings.
 
 In **Pages/Agent detail → Plugin catalog changed while loading**, confirm stale
 entries are gone, then use **Load plugins**. In **Plugin details changed while
