@@ -435,7 +435,7 @@ const authoredScenarios = {
     steps: [
       "Wait for Looking for this Agent in your other Namespaces. Before the lookup finishes, choose ← Agents.",
       "Wait for the delayed read to finish. The Agents list stays open.",
-      "Use browser Back. Research assistant opens in Z history holder with version 6 and Deployment selected. Check This version’s deployment record.",
+      "Use browser Back. Research assistant opens in Z history holder with version 6 and Deployment selected. Check the v6 deployment record.",
       "Use Forward. The same Agents list returns. Reset story to repeat.",
     ],
   } satisfies LocalScenario,
@@ -459,7 +459,7 @@ const authoredScenarios = {
     steps: [
       "Open the preview in its own tab. Check Agent not in this Namespace, with A history default selected and no namespace parameter in the URL.",
       "Choose Switch Namespace. Focus moves to the Namespace selector. Leave A history default selected.",
-      "Choose Refresh in the Console. Research assistant opens in Z history holder, with version 6 and Deployment selected. Check This version’s deployment record.",
+      "Choose Refresh in the Console. Research assistant opens in Z history holder, with version 6 and Deployment selected. Check the v6 deployment record.",
     ],
   } satisfies LocalScenario,
   navigationSlowRecheck: {

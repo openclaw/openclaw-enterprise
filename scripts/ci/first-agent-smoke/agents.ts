@@ -105,6 +105,15 @@ function deploymentWaitObserver(
         case "WORKSPACE_NODE_BINDING_PENDING":
           first(code, elapsed);
       }
+      if (code === "PREDECESSOR_STOP_YIELDED" && wireField(deployment, "status") === "running") {
+        // The field describes the work row at this poll.
+        const nextAttemptAt = wireField(progress, "nextAttemptAt");
+        if (typeof nextAttemptAt === "string") {
+          first("predecessor-stop-retry-queued", elapsed);
+        } else if (nextAttemptAt === null) {
+          first("predecessor-stop-retry-claimed", elapsed);
+        }
+      }
     } catch {
       // A diagnostic failure must not change the outcome of the poll.
     }

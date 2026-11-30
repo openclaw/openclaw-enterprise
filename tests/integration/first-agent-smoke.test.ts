@@ -427,6 +427,14 @@ test("channel proxy waits for both signals in one poll and reports each first ob
     },
     nextAttemptAt: null,
   };
+  const yielded = {
+    lastAttempt: {
+      at: "2026-03-02T07:00:00.000Z",
+      code: "PREDECESSOR_STOP_YIELDED",
+      message: "Waiting for the previous version's gateway",
+    },
+  };
+  const retryQueued = { ...yielded, nextAttemptAt: "2026-03-02T07:00:06.000Z" };
   const cases = [
     {
       // The active pointer can advance while the work is still running.
@@ -449,6 +457,24 @@ test("channel proxy waits for both signals in one poll and reports each first ob
         { status: "succeeded", active: revision, progress: null },
       ],
       observations: ["deployment-succeeded elapsedMs=0", "active-revision elapsedMs=2000"],
+    },
+    {
+      // Public status stays running across the retry claim. An omitted timestamp field
+      // gives no evidence about the work row, even with the same previous attempt.
+      samples: [
+        { status: "running", active: previous, progress: retryQueued },
+        { status: "running", active: previous, progress: yielded },
+        { status: "running", active: previous, progress: retryQueued },
+        { status: "running", active: previous, progress: { ...yielded, nextAttemptAt: null } },
+        { status: "succeeded", active: revision, progress: null },
+      ],
+      observations: [
+        "PREDECESSOR_STOP_YIELDED elapsedMs=0",
+        "predecessor-stop-retry-queued elapsedMs=0",
+        "predecessor-stop-retry-claimed elapsedMs=6000",
+        "active-revision elapsedMs=8000",
+        "deployment-succeeded elapsedMs=8000",
+      ],
     },
   ];
   for (const { samples, observations } of cases) {

@@ -966,9 +966,14 @@ test("refocusing after a refused row's Agent was deleted elsewhere drops the ref
     wrapState: (base: InMemoryPlatformState) => (kept.state = base),
   });
   await fixture.createAgent(namespace.id, "Listed Row", nativeValues("listed"));
+  const additionalRows = 3;
+  for (let index = 1; index <= additionalRows; index += 1) {
+    await fixture.createAgent(namespace.id, `Listed Row ${index}`, nativeValues(`listed-${index}`));
+  }
   const removed = await fixture.createAgent(namespace.id, "Removed Row", nativeValues("removed"));
   await fixture.seedActiveAgentRevision(namespace.id, removed.id);
-  const { page } = await newPage(t, fixture, { browser });
+  const viewport = { width: 390, height: 844 };
+  const { page } = await newPage(t, fixture, { browser, context: { viewport } });
   const agentPath = `/namespaces/${namespace.id}/agents/${removed.id}`;
   // A caller-state denial any authorized request can get; the in-memory app has no disabled
   // identity, so the API's answer is fulfilled.
@@ -981,13 +986,38 @@ test("refocusing after a refused row's Agent was deleted elsewhere drops the ref
   );
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
   const view = page.locator(settledView);
+  const heading = page.locator(".content h1");
+  const name = view.getByRole("link", { name: "Removed Row", exact: true });
   const stop = view.getByRole("button", { name: "Stop Removed Row", exact: true });
   await waitForEnabled(stop);
+  const startingRow = await name.boundingBox();
+  assert.ok(
+    startingRow && startingRow.y >= viewport.height,
+    "the last Agent starts below the fold",
+  );
+  // Browse to the last Agent with the list's keyboard controls.
+  await view.getByRole("searchbox", { name: "Search Agents" }).press("ArrowDown");
+  for (let index = 0; index <= additionalRows; index += 1) {
+    await page.keyboard.press("ArrowDown");
+  }
+  assert.equal(await hasFocus(name), true, "keyboard browsing reaches the Agent to be removed");
   await stop.click();
   await confirmAgentAction(page, "Stop Removed Row?", "Stop");
   const alert = page.getByRole("alert").filter({ hasText: message });
   await alert.waitFor();
   await waitForFocusedLabel(page, "Stop Removed Row");
+  const focusedControl = await stop.boundingBox();
+  assert.ok(
+    focusedControl &&
+      focusedControl.y >= 0 &&
+      focusedControl.y + focusedControl.height <= viewport.height,
+    "the focused Stop is in view before revalidation",
+  );
+  const offscreenHeading = await heading.boundingBox();
+  assert.ok(
+    offscreenHeading && offscreenHeading.y + offscreenHeading.height <= 0,
+    "the heading is above the viewport before revalidation",
+  );
   // Another session deletes the Agent, and its deletion completes.
   const { state } = kept;
   assert.ok(state, "the fixture's State");
@@ -997,9 +1027,16 @@ test("refocusing after a refused row's Agent was deleted elsewhere drops the ref
   await refocusHeld(t, page);
   assert.equal(await viewTag(page), null, "the refocus rebuilds the list");
   await view.getByRole("link", { name: "Listed Row", exact: true }).waitFor();
-  assert.equal(await view.getByRole("link", { name: "Removed Row", exact: true }).count(), 0);
+  assert.equal(await name.count(), 0);
   assert.equal(await alert.count(), 0, "no refusal for an Agent the list no longer shows");
-  assert.equal(await hasFocus(page.locator(".content h1")), true, "focus goes to the heading");
+  assert.equal(await hasFocus(heading), true, "focus goes to the heading");
+  const revealedHeading = await heading.boundingBox();
+  assert.ok(
+    revealedHeading &&
+      revealedHeading.y >= 0 &&
+      revealedHeading.y + revealedHeading.height <= viewport.height,
+    "the focused heading is fully in view",
+  );
 });
 
 // Shell controls outside the page are replaced by the recheck's shells; focus returns to the
