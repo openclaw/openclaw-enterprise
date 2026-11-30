@@ -23,6 +23,7 @@ export type MigrationCommandResult =
         | "MIGRATION_HISTORY_UNSUPPORTED"
         | "MIGRATION_HISTORY_NOT_EMPTY"
         | "MIGRATION_REGISTRATION_PENDING"
+        | "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"
         | "MIGRATION_FAILED";
     };
 

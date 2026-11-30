@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: "2026-11-30"
-last_updated_session: "authoring-run/08477ed1-bf6a-436c-9259-6ac40e33509d"
+last_updated_session: "authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460"
 ---
 
 # Production Startup Flow
@@ -167,22 +167,22 @@ Doctor reports Helm separately; write errors exit `1`.
 
 After source verification, [PostgreSQL below 17](../reference/settings/operations.md#postgresql-server-compatibility)
 fails before locking or catalog access (`MIGRATION_SERVER_UNSUPPORTED`).
-On SIGINT/SIGTERM a second connection terminates the uniquely named session.
-If cancellation fails, the migrator logs `migration.cancellation-failed` and
-awaits completion. Cleanup ignores repeated signals and releases the lock and client.
+On SIGINT/SIGTERM another connection terminates the uniquely named session.
+If cancellation fails, the migrator logs `migration.cancellation-failed` and waits.
+Cleanup ignores repeated signals and releases the lock and client.
 
-Under the advisory lock, the migrator verifies
-[history](../reference/settings/operations.md#migration-history), roles, catalogs
-and grants against native or reviewed restore digests before DDL or bootstrap. Unfinished managed
-TokenService registrations block check and apply on 0085
+The migrator takes an advisory lock and checks [history](../reference/settings/operations.md#migration-history),
+roles, catalogs and grants against native or reviewed restore digests before DDL or bootstrap.
+Unfinished managed TokenService registrations block check and apply on 0085
 (`MIGRATION_REGISTRATION_PENDING`, enforced in SQL).
 
-Before writers stop, [upgrade preflight](coordinated-production-upgrade.md)
-checks migrations without changing rows. Unexpired, unfinished Codex device logins block
-[0095](../../migrations/0095_credential_cutover.sql) (`MIGRATION_DEVICE_LOGIN_PENDING`).
-With 0095 or 0096 installed, template-backed OAuth Sources or retained consent
-(even consumed or expired) block [0097](../../migrations/0097_oauth_endpoint_authority.sql)
-(`MIGRATION_OAUTH_CONNECTIONS_PENDING`). Each migration rechecks in its transaction.
+[Upgrade preflight](coordinated-production-upgrade.md) checks before shutdown.
+Unexpired, unfinished Codex device logins block [0095](../../migrations/0095_credential_cutover.sql)
+(`MIGRATION_DEVICE_LOGIN_PENDING`). On 0095–0096, `checkMigration0097` checks retained
+consent (even consumed or expired) and template-backed OAuth Sources
+(`MIGRATION_OAUTH_CONNECTIONS_PENDING`) before confidential Clients
+(`MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED`), matching [0097](../../migrations/0097_oauth_endpoint_authority.sql).
+Both migrations recheck.
 Apply skips Drizzle only for completed history with `transaction_read_only` off.
 
 `scripts/lib/bootstrap-configuration.ts:bootstrapConfiguration` requires an HTTPS
@@ -194,11 +194,11 @@ Only fresh bootstrap creates OCE's `default` Namespace via
 `OpenClawController.createNamespace` as the bootstrap Principal.
 Reconciliation queues atomically with Installation/IAM and audit. The worker
 provisions Driver infrastructure. Operators provide tenant RoleBindings.
-Fresh bootstrap validates and registers credentials. Output contains non-secret attempt details.
+Fresh bootstrap validates and registers credentials, reporting non-secret attempt IDs.
 [`--verify-existing`](../reference/settings/production.md#production-installation-bootstrap-environment)
 checks a populated candidate with the incumbent ID and a read-only snapshot.
 Helm runs ordinary bootstrap. Inconsistent accounts or IAM fail the Job.
-Helm failure does not imply database-hook rollback.
+Helm failure cannot prove database-hook rollback.
 
 ### 4. Start private API and worker Deployments
 
@@ -373,6 +373,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
 
 - 2026-11-30 07:27: Trace OAuth preflight refusal. (authoring-run/08477ed1-bf6a-436c-9259-6ac40e33509d - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
 
