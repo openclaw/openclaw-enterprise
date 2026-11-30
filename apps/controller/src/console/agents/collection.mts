@@ -21,6 +21,7 @@ import {
 } from "../dom.mjs";
 import type { createDraftStore } from "../drafts.mjs";
 import {
+  confirmationAgentId,
   DELETE_CONFIRMATION,
   grantRefusal,
   keptResources,
@@ -74,9 +75,10 @@ interface AgentListContext extends AgentNavigation {
   deniedReads?: { has(path: string): boolean; remember(path: string): void };
   isCurrent(): boolean;
   onExpired(): void;
-  onResume?(resume: () => void): void;
+  onResume?(resume: (returning?: AgentListContext["refocusLink"]) => void): void;
   /** A refocus recheck rebuilds this list (not Refresh or a navigation). */
   resumed?: boolean;
+  refocusLink?: { key: string; href: string } | null;
   request(
     path: string,
     options: RequestOptions & {
@@ -162,8 +164,26 @@ async function currentRevision(
 // focusable holder wraps stays readable to a screen reader meanwhile.
 const readingDeployment = (className = "delayed-status") =>
   element("span", { className }, "Reading deployment…");
-// A row's current version until that read finds its number, on the same 250 ms rule.
-const readingVersion = () => element("span", { className: "delayed-status" }, "Reading version…");
+const readingVersion = (className = "delayed-status") =>
+  element("span", { className }, "Reading version…");
+
+type RevisionColumn = "current" | "deployment";
+function revisionFocus(id: string, column: RevisionColumn, href: string) {
+  // Both columns can point to the same revision. Neither the URL nor the row alone identifies the link.
+  return { refocusKey: `${id} ${column} ${href}`, refocusFallback: `${id} name` };
+}
+
+// A pending cell remembers the same address and column as the link it replaced.
+export function linkFocus(control: HTMLElement | SVGElement) {
+  const href =
+    control.dataset.returnFocusHref ?? (control instanceof HTMLAnchorElement ? control.href : null);
+  if (!href) {
+    return null;
+  }
+  const { refocusKey: key, refocusFallback: fallbackKey } = control.dataset;
+  return { href, pendingLink: key && fallbackKey ? { key, href, fallbackKey } : null };
+}
+
 // With a dozen rows, reads that landed just after the 250 ms rule's delay (console.css
 // .delayed-status and .delayed-text) replaced the text a frame or a few after it showed (16-133
 // ms, finding 1683), so once shown it stays at least READING_SHOWN_MS.
@@ -205,6 +225,12 @@ function retireHidden<Read>(
       reads.delete(id);
     }
   }
+}
+
+// On a narrow desktop the table pans independently of the page.
+export function agentListScrollPosition(control: Element) {
+  const left = control.closest(".table-scroll")?.scrollLeft ?? 0;
+  return `${window.scrollX},${window.scrollY},${left}`;
 }
 
 function agentNameLink(item: AgentRead, context: AgentNavigation) {
@@ -448,15 +474,41 @@ export function renderAgentList(context: AgentListContext) {
       }, wait);
     };
   }
-  // Fills a row's deployment cell. Focus in the cell moves to its new link, or to the row's Agent
-  // link when it has none.
-  function fillDeployment(deployment: HTMLTableCellElement, ...content: (Node | string)[]) {
-    const focused = deployment.contains(deployment.ownerDocument.activeElement);
-    deployment.replaceChildren(...content);
-    if (focused) {
-      (deployment.querySelector("a") ?? deployment.closest("tr")?.querySelector("a"))?.focus({
-        preventScroll: true,
-      });
+  // Only the link the reader left needs a focusable placeholder. The address is
+  // for matching focus, never an active link while the read is pending.
+  function pendingRevision(id: string, column: RevisionColumn, previous = context.refocusLink) {
+    const reading = column === "current" ? readingVersion : readingDeployment;
+    if (!previous || revisionFocus(id, column, previous.href).refocusKey !== previous.key) {
+      return reading();
+    }
+    const holder = element(
+      "span",
+      { tabindex: "-1", "data-return-focus-href": previous.href },
+      reading("delayed-text"),
+    );
+    Object.assign(holder.dataset, revisionFocus(id, column, previous.href));
+    return holder;
+  }
+  function fillRevisionCell(cell: HTMLTableCellElement, ...content: (Node | string)[]) {
+    const focused = cell.ownerDocument.activeElement;
+    const hadFocus = cell.contains(focused);
+    const reveal =
+      hadFocus &&
+      focused instanceof HTMLElement &&
+      focused.dataset.refocusScroll !== undefined &&
+      focused.dataset.refocusScroll === agentListScrollPosition(focused);
+    cell.replaceChildren(...content);
+    if (hadFocus) {
+      const wanted = focused instanceof HTMLElement ? focused.dataset.refocusKey : undefined;
+      const link = cell.querySelector("a");
+      const target =
+        link && wanted && link.dataset.refocusKey === wanted
+          ? link
+          : cell.closest("tr")?.querySelector("a");
+      target?.focus({ preventScroll: true });
+      if (reveal && target && cell.ownerDocument.activeElement === target) {
+        target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
     }
   }
   // Fills a row's Current version cell: the version's number once its row's read finds it
@@ -472,14 +524,10 @@ export function renderAgentList(context: AgentListContext) {
         setText(shown, text);
         return;
       }
-      // A retained row's link gives way to the words; focus on it moves to the row's Agent link.
-      const focused = current.contains(current.ownerDocument.activeElement);
-      current.replaceChildren(
+      fillRevisionCell(
+        current,
         element("span", { className: "muted agent-version-unreadable" }, text),
       );
-      if (focused) {
-        current.closest("tr")?.querySelector("a")?.focus({ preventScroll: true });
-      }
       return;
     }
     const label = active ? `v${active.revision}` : shortId(item.activeRevisionId);
@@ -491,7 +539,8 @@ export function renderAgentList(context: AgentListContext) {
     }
     const version = link(label, `agents/${item.id}?revision=${item.activeRevisionId}`, context);
     version.classList.toggle("agent-revision-link", !active);
-    current.replaceChildren(version);
+    Object.assign(version.dataset, revisionFocus(item.id, "current", version.href));
+    fillRevisionCell(current, version);
   }
   function showDeployment(
     item: AgentRead,
@@ -505,11 +554,16 @@ export function renderAgentList(context: AgentListContext) {
     }
     // The cell's "Reading deployment…" (or its focusable holder).
     const fill = fillAfterReading<(Node | string)[]>(deployment.firstElementChild, (...content) =>
-      fillDeployment(deployment, ...content),
+      fillRevisionCell(deployment, ...content),
     );
     const fillVersion = fillAfterReading(
-      current.querySelector(".delayed-status"),
-      (active: CurrentVersion) => fillCurrent(current, item, active),
+      current.querySelector(".delayed-status, .delayed-text"),
+      (active: CurrentVersion) => {
+        // A retained Current cell can outlive the read whose paint was delayed.
+        if (deployments.get(item.id) === reads) {
+          fillCurrent(current, item, active);
+        }
+      },
     );
     // A read a search retired fails here; its row is no longer shown, so it paints nothing.
     const showing = () => context.isCurrent() && !reads.row.signal.aborted;
@@ -535,12 +589,14 @@ export function renderAgentList(context: AgentListContext) {
             ? (result.credentialAsk ?? result.status.error?.message ?? "Deployment failed.")
             : null;
         // A long failure fits one line; its title and the Agent page give the whole text.
+        const version = link(
+          `v${result.revision.revision} · ${outcomeLabel(deploymentOutcome(result.status))}`,
+          `agents/${item.id}?revision=${result.revision.id}`,
+          context,
+        );
+        Object.assign(version.dataset, revisionFocus(item.id, "deployment", version.href));
         fill(
-          link(
-            `v${result.revision.revision} · ${outcomeLabel(deploymentOutcome(result.status))}`,
-            `agents/${item.id}?revision=${result.revision.id}`,
-            context,
-          ),
+          version,
           element(
             "span",
             {
@@ -788,16 +844,18 @@ export function renderAgentList(context: AgentListContext) {
 
   function confirmAction(item: AgentRead, kind: RowAction, invoker: HTMLButtonElement) {
     const stopping = kind === "stop";
+    const targetId = confirmationAgentId("agent-row-confirm-id", item.id);
     const description = element(
       "p",
       { id: "agent-row-confirm-description", "aria-live": "polite" },
       stopping ? stopConfirmation(item, latestDeployments.get(item.id)) : DELETE_CONFIRMATION,
     );
     const kept = stopping ? null : keptResources(item);
+    const descriptionIds = `${targetId.id} ${description.id}`;
     const dialog = element("dialog", {
       className: stopping ? "dialog agent-stop-dialog" : "dialog agent-delete-dialog",
       "aria-labelledby": "agent-row-confirm-title",
-      "aria-describedby": kept ? `${description.id} ${kept.summary.id}` : description.id,
+      "aria-describedby": kept ? `${descriptionIds} ${kept.summary.id}` : descriptionIds,
     });
     let pending = false;
     let submitted = false;
@@ -842,6 +900,7 @@ export function renderAgentList(context: AgentListContext) {
         { id: "agent-row-confirm-title" },
         `${stopping ? "Stop" : "Delete"} ${item.name}?`,
       ),
+      targetId,
       description,
       ...(kept ? [kept.summary, kept.commands] : []),
       element("div", { className: "dialog-actions" }, cancel, confirm),
@@ -1136,14 +1195,14 @@ export function renderAgentList(context: AgentListContext) {
       const current = element(
         "td",
         { className: "agent-current-version", "data-label": "Current version" },
-        item.activeRevisionId ? readingVersion() : "No current version",
+        item.activeRevisionId ? pendingRevision(item.id, "current") : "No current version",
       );
       // The cell keeps its column's width once its read lands, and its outcome link and one
       // note line fit the two lines the Agent cell already gives the row (finding 1488).
       const deployment = element(
         "td",
         { className: "agent-deployment", "data-label": "Latest deployment" },
-        readingDeployment(),
+        pendingRevision(item.id, "deployment"),
       );
       cells.set(deployment, { item, current });
       showDeployment(item, deployment, current);
@@ -1235,24 +1294,22 @@ export function renderAgentList(context: AgentListContext) {
   // blank for its first 250 ms. Back from a deployment can focus the pending cell. Keep its
   // address only to match that return: until the read settles, the previous revision must not
   // be an active link.
-  context.onResume?.(() => {
+  context.onResume?.((returning) => {
     deployments.clear();
     permissionReads.clear();
     for (const [deployment, { item, current }] of cells) {
       readPermissions(item);
+      // Only the Current link that Back will focus needs to wait for the fresh visibility read.
+      if (
+        returning &&
+        revisionFocus(item.id, "current", returning.href).refocusKey === returning.key
+      ) {
+        current.replaceChildren(pendingRevision(item.id, "current", returning));
+      }
       // A cell still reading from an earlier resume keeps the address it was given.
-      const shown =
-        deployment.querySelector("a")?.href ??
-        deployment.querySelector<HTMLElement>("[data-return-focus-href]")?.dataset.returnFocusHref;
-      deployment.replaceChildren(
-        shown
-          ? element(
-              "span",
-              { tabindex: "-1", "data-return-focus-href": shown },
-              readingDeployment("delayed-text"),
-            )
-          : readingDeployment(),
-      );
+      const shown = deployment.querySelector<HTMLElement>("a[href], [data-return-focus-href]");
+      const previous = shown ? linkFocus(shown)?.pendingLink : null;
+      deployment.replaceChildren(pendingRevision(item.id, "deployment", previous ?? null));
       showDeployment(item, deployment, current);
     }
   });

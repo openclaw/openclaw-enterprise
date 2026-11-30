@@ -101,20 +101,18 @@ the `AgentRevision`. Later storage updates or deletion cannot change that saved 
 | Symptom                                     | What to check                                                                                                                                                                |
 | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A read fails or returns an invalid resource | Check Namespace, ID, kind, and generation against OCC metadata; verify the selected backend can read the owned document. Do not adopt another object.                        |
-| An update conflicts                         | Reload the current generation before resubmitting. If the transaction failed, check the backend for failed restoration as described below.                                   |
+| An update conflicts                         | Reload if GET succeeds; otherwise check the backend for failed restoration and see the recovery guidance below before retrying.                                              |
 | Deletion is rejected                        | Find the Agent that still references the Configuration and change that reference through OCC before retrying.                                                                |
 | Storage is unavailable                      | Check selected-Driver startup settings, backend availability, and resource permissions. For Kubernetes use the [storage and RBAC reference](../configuration/kubernetes.md). |
 
 If rollback leaves the Driver document ahead of OCC metadata, Configuration
-GET and fresh deployment return `503 DEPENDENCY_UNAVAILABLE`. GET cannot
-reload the generation in this state.
+GET and fresh deployment return `503 DEPENDENCY_UNAVAILABLE`; GET cannot reload.
 
-An authorized PATCH can recover a document 1 to 100 generations ahead if
-its ID, Namespace, kind and creation time match the metadata. Confirm the
-intended full replacement values before submitting them. If supplied,
-`expectedGeneration` must match the OCC metadata generation. OCC advances
-the metadata to one beyond the stored generation, so generation numbers
-can be skipped.
+After confirming that condition, an authorized PATCH can recover a document
+1 to 100 generations ahead if its ID, Namespace, kind and creation time match
+the metadata. Confirm the intended full replacement values before submitting.
+If supplied, `expectedGeneration` must match the OCC metadata generation. OCC
+advances metadata to one beyond the stored generation, so numbers can be skipped.
 
 ## Implementations
 

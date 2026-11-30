@@ -14,17 +14,16 @@ Configuration ownership, immutable `kind: "agent"`, generation, creation time,
 normalized Secret bindings, and server-generated `cfg_` identity are persisted by
 [PostgreSQL platform state](../../../packages/occ/src/state/postgres-state.ts);
 the live configuration document is not duplicated into Configuration metadata.
-OCC owns API-level native Configuration validation before it calls the selected
-bundled or installed Configuration Driver: model provider settings,
-`requireDeployableRoster` in
-[the roster rules](../../../packages/occ/src/openclaw-roster.ts), which refuses
-an `agents` roster, a model or fallback that is not `<provider>/<model>`
-(OpenClaw's `openrouter:auto` included), a fallback on another provider than
-its primary's, a `models.providers.<id>.models` entry that names no selected
-model, or model and runtime settings that conflict (`requireConsistentModelPolicy`,
-which runs the deployment resolver itself, in its order, and leaves a draft
-without a model or runtime to deployment), all of which every deployment refuses,
-with deployment's own text, and [the settings rules](../../../packages/occ/src/configuration-settings.ts).
+Before calling the bundled or installed Configuration Driver, OCC validates model
+provider settings and applies [the roster rules](../../../packages/occ/src/openclaw-roster.ts).
+`requireDeployableRoster` rejects invalid `agents` rosters, models outside the
+`<provider>/<model>` format (including `openrouter:auto`) and fallbacks on
+another provider. `requireConsistentModelPolicy` runs the deployment resolver.
+It rejects conflicting runtime settings and catalog rows without a matching
+[primary, fallback, or selectable Codex model](../../reference/harness-execution.md#native-runtime-selection).
+Save and deployment report these errors in the same order. A draft can still
+omit a required model or runtime until deployment.
+OCC also applies [the settings rules](../../../packages/occ/src/configuration-settings.ts).
 These rules reject unsupported Codex approval policies, a literal
 `gateway.auth.password` or a password SecretRef OpenClaw cannot read
 (`gatewayPasswordRequirement`), and retired settings such as `security.preset`.
@@ -37,11 +36,15 @@ Preset save run this one set (`validateConfigurationContent` in
 [OCC](../../../packages/occ/src/configuration-operations.ts)); a Preset value that waits on a
 variable is checked as far as its written text goes, and in full once filled.
 Preset save skips the catalog and runtime checks; its launch's Configuration runs them.
-Create, update and provisioning first ask the Driver's optional
-[`validateSize`](../../reference/drivers/configuration.md#optional-validation)
-to refuse a document too large to store, so no content rule walks it. Its
-`ConfigurationSizeError` returns `400 INVALID_REQUEST` naming the limit, not the
-generic invalid-configuration text.
+
+Bundled Kubernetes [channel validation](../../../packages/occ/src/channel-secret-bindings.ts)
+refuses Slack policy references on Configuration writes and before deployment
+can resolve a Slack credential. Enter the policy IDs directly.
+
+Create, update and provisioning first call the Driver's optional
+[`validateSize`](../../reference/drivers/configuration.md#optional-validation).
+An oversized document returns `400 INVALID_REQUEST` with the size limit before
+content validation.
 A stored row that predates a rule still reads and an edit can replace it: a
 bundled Driver checks a stored document only against
 the credential-reference rules in force before 2026-10-12, and every write and
@@ -69,23 +72,20 @@ Create calls
 `createNamespacedConfigMap`, read calls `readNamespacedConfigMap`, replace calls
 `replaceNamespacedConfigMap` with the observed `resourceVersion`, and delete
 calls `deleteNamespacedConfigMap` with the observed object identity when
-available. Creation starts at generation `1`. PATCH replaces the native
-document and advances its stored generation by one. If the document remains ahead of
-OCC metadata after rollback, GET and fresh deployment return `503 DEPENDENCY_UNAVAILABLE`.
-See [how to recover with PATCH](../../reference/drivers/configuration.md#troubleshooting).
+available. Creation starts at generation `1`; PATCH replaces the native document
+and increments its stored generation. A document ahead of OCC metadata after rollback
+makes GET and fresh deployment return `503 DEPENDENCY_UNAVAILABLE`.
+See [PATCH recovery](../../reference/drivers/configuration.md#troubleshooting).
 
-OCC registers compensation before each Driver write and skips it when the
-PostgreSQL commit outcome is unknown. Even after a lost reply, `inspectExact`
-lets OCC attempt to undo a create on an exact match or a delete on confirmed
-absence. Without it, as with the filesystem development Driver, OCC attempts
-either only after reported success. Update compensation restores the prior
-document only if `read` finds the attempted generation. Failed compensation
-returns `503`.
+OCC registers compensation before Driver writes, skipping it on unknown PostgreSQL
+commit outcome. After a lost reply, `inspectExact` permits undoing a
+create on exact match or a delete on confirmed absence. Without it (filesystem development Driver), either requires reported success. Update restores
+the prior document only if `read` finds the attempted generation. Failed
+compensation returns `503`.
 
-Rollback releases the row locks. Before restoring a deleted or updated document,
-OCC rereads the metadata and skips restoration if the record changed or
-disappeared. If the reread fails, restoration can proceed. A write still in
-flight or a change after the reread can race with restoration.
+Rollback releases row locks. Before restoring deleted or updated documents, OCC rereads
+metadata and skips changed or missing records. Restoration can
+proceed if the reread fails and can race with in-flight writes or changes after the reread.
 
 Each Kubernetes call has its own 10-second limit. A Configuration or Secret create,
 update or delete gives all of its Kubernetes calls 12 seconds from the start of its API
@@ -135,10 +135,7 @@ With a Compute Driver and a Harness resolver selected, every Agent save reads
 its Configuration once from the Configuration Driver, inside the save's
 transaction; a Driver outage then fails the save with `503`. `deployAgent` then locks the Agent, authorizes a read of the
 referenced Configuration, and locks its ownership metadata. It authorizes the
-caller's selected Secret bindings and the Agent service principal's consumption,
-checks topology/model-source compatibility, and asks the selected Secret Driver
-to verify each backend reference. This resolves backend identity, not credential
-bytes or inline SecretRefs.
+caller's selected Secret or static Source bindings and the Agent service principal's consumption. It verifies each Namespace Secret's backend identity through its selected Secret Driver. For Source bindings, it verifies the ready static Source against the selected TokenService, requires qualified dedicated Gateway delivery, and freezes the owner instance in the revision. This checks identity without reading credential values or inline SecretRefs.
 
 Next OCC reads the selected Configuration Driver's stored document. For the
 bundled Kubernetes Driver, that document is the `openclaw.json` ConfigMap entry.
@@ -209,10 +206,10 @@ the mutable Configuration Driver ConfigMap; each changed admitted generation
 selects a new immutable snapshot and rolls the stable Agent gateway.
 
 During embedded repair or activation, Compute can update the gateway Deployment
-template and remove the older revision's gateway ConfigMap once its dedicated
-Harness Deployment and Agent Pods are gone. This can precede gateway Pod
-termination and successor readiness. Dedicated activation skips this early cleanup.
-Stop and retirement wait for that revision's gateway Pods to terminate.
+template. It can remove the predecessor revision's gateway ConfigMap only after
+the predecessor's dedicated Harness Deployment, Agent Pods, and Gateway Pods are
+absent. Cleanup can precede successor readiness. Dedicated activation skips this
+early cleanup. Stop and retirement await that revision's Gateway Pod termination.
 The saved Agent revision retains its configuration.
 
 Production workers also reconcile

@@ -30,14 +30,52 @@ import {
   rehearsalMigrationProbeArgs,
   returnedDatabaseConnections,
   returnedAgentSnapshot,
+  selectIndependentUpgradeImages,
   selectRehearsalControllers,
   verifyCompletedMigrationHistory,
 } from "../helpers/staging-upgrade-return.ts";
+import { upgradeRehearsalDiagnostic } from "../helpers/upgrade-rehearsal-diagnostic.ts";
 
 const controller = (digest: string, config: string, commit: string) => ({
   reference: `localhost/oce-rehearsal/controller@sha256:${digest.repeat(64)}`,
   configDigest: `sha256:${config.repeat(64)}`,
   revision: commit.repeat(40),
+});
+
+test("direct TUI upgrades require a changed digest for each selected image", () => {
+  const image = (name: string, digit: string) => `localhost/${name}@sha256:${digit.repeat(64)}`;
+  const current = { controller: image("controller", "1"), runtime: image("runtime", "2") };
+  const controller = image("controller", "3");
+  const runtime = image("runtime", "4");
+  const next = {
+    OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: controller,
+    OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE: runtime,
+  };
+  assert.equal(selectIndependentUpgradeImages(current, {}), undefined);
+  assert.deepEqual(selectIndependentUpgradeImages(current, next), { controller, runtime });
+  assert.throws(
+    () =>
+      selectIndependentUpgradeImages(current, {
+        OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: controller,
+      }),
+    /OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE/,
+  );
+  assert.throws(
+    () =>
+      selectIndependentUpgradeImages(current, {
+        ...next,
+        OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: image("mirror/controller:renamed", "1"),
+      }),
+    { message: "controller upgrade image must change the digest" },
+  );
+  assert.throws(
+    () =>
+      selectIndependentUpgradeImages(current, {
+        ...next,
+        OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE: image("mirror/runtime:renamed", "2"),
+      }),
+    { message: "runtime upgrade image must change the digest" },
+  );
 });
 
 test("return rehearsal rejects different manifest references that contain the same controller", () => {
@@ -1238,6 +1276,7 @@ test(
           responseSummary: { successful: number; unsuccessful: number };
         }
       | undefined;
+    let diagnostic: string | undefined;
     // Exercise the real HTTPS helper while the action succeeds despite failed
     // observations. Measurement must not introduce a new availability gate.
     const directory = await mkdtemp(join(tmpdir(), "oce-availability-"));
@@ -1253,6 +1292,10 @@ test(
       },
       async (details) => {
         evidence = details as typeof evidence;
+        diagnostic = upgradeRehearsalDiagnostic(
+          "Forward upgrade API availability observations",
+          details,
+        );
       },
     );
     assert.equal(result, "upgrade completed");
@@ -1289,6 +1332,13 @@ test(
     assert.equal(evidence.responseSummary.successful, 3);
     assert.equal(evidence.responseSummary.unsuccessful, 6);
     assert.equal(evidence.samples[0]?.requestId, requestId);
+    // The diagnostic publishes only aggregate measurements, even when the
+    // private receipt contains a validated request ID.
+    assert.ok(diagnostic);
+    assert.match(
+      diagnostic,
+      /^OBSERVED Forward upgrade API availability observations \(action \d+ ms, requests 3 successful \/ 6 unsuccessful, longest gap between successful samples \d+ ms, unprobed slots \d+\)$/u,
+    );
     assert.ok(evidence.samples.slice(1).every((sample) => !("requestId" in sample)));
     assert.equal(evidence.samples[0]?.upstreamSocketReused, true);
     assert.ok(evidence.samples.slice(1).every((sample) => !("upstreamSocketReused" in sample)));
@@ -1346,6 +1396,25 @@ test(
   },
 );
 
+test("upgrade rehearsal diagnostics include elapsed time and preserve phase dispositions", () => {
+  assert.equal(
+    upgradeRehearsalDiagnostic("Pending", {
+      cadence: null,
+      responseSummary: { successful: 1, unsuccessful: 0, maxSuccessfulResponseIntervalMs: null },
+    }),
+    "OBSERVED Pending (action unknown, requests 1 successful / 0 unsuccessful, longest gap between successful samples unknown, unprobed slots unknown)",
+  );
+  assert.equal(upgradeRehearsalDiagnostic("Untimed phase", {}), "PASS Untimed phase");
+  assert.equal(
+    upgradeRehearsalDiagnostic("Timed phase", { elapsedMs: 0 }),
+    "PASS Timed phase (0 ms)",
+  );
+  assert.equal(
+    upgradeRehearsalDiagnostic("Timed phase", { disposition: "FAIL", elapsedMs: 25 }),
+    "FAIL Timed phase (25 ms)",
+  );
+});
+
 test("upgrade availability accounts for stalled slots and final tails on a monotonic clock", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "oce-availability-clock-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -1354,6 +1423,7 @@ test("upgrade availability accounts for stalled slots and final tails on a monot
   t.mock.timers.enable({ apis: ["Date"], now: 30_000 });
   const resumed = Promise.withResolvers<void>();
   const settled = Promise.withResolvers<string>();
+  let diagnostic: string | undefined;
   let requests = 0;
   // Synthetic time is limited to scheduler arithmetic. The adjacent TLS test
   // owns transport deadlines and serialization. No fake replaces that proof.
@@ -1456,7 +1526,12 @@ test("upgrade availability accounts for stalled slots and final tails on a monot
           now += duration;
           throw failure;
         },
-        async () => {},
+        async (details) => {
+          diagnostic = upgradeRehearsalDiagnostic(
+            "Runtime interruption and resume API availability observations",
+            details,
+          );
+        },
         runtimeReceiptName,
       ),
       (error: unknown) => error === failure,
@@ -1478,6 +1553,15 @@ test("upgrade availability accounts for stalled slots and final tails on a monot
       unsuccessfulAfterLastSuccess: duration === 0 ? null : 0,
       maxSuccessfulResponseIntervalMs: null,
     });
+    assert.equal(
+      diagnostic,
+      "OBSERVED Runtime interruption and resume API availability observations " +
+        (duration === 0
+          ? "(action 0 ms, requests 0 successful / 2 unsuccessful, " +
+            "longest gap between successful samples unknown, unprobed slots 1)"
+          : "(action 1000 ms, requests 1 successful / 1 unsuccessful, " +
+            "longest gap between successful samples unknown, unprobed slots 2)"),
+    );
   }
 
   // A failed return retains its outage observation and leaves both earlier
@@ -1540,6 +1624,7 @@ test("upgrade availability accounts for stalled slots and final tails on a monot
     unsuccessfulAfterLastSuccess: 0,
     maxSuccessfulResponseIntervalMs: 501,
   });
+
   assert.deepEqual(await readFile(controllerPath), controllerBytes);
   assert.deepEqual(await readFile(runtimePath), runtimeBytes);
 

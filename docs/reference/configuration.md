@@ -17,8 +17,7 @@ trusted startup YAML, not in Agent Configurations.
 Every Agent Configuration has the required, immutable `kind: "agent"`. Its
 `values` holds the native OpenClaw document, including `env`, `file`, and `exec`
 SecretRefs. The optional `secretBindings` field binds exact Namespace-owned
-Secrets to selected gateway environment variables; the Secret Driver stores the
-values separately. A reviewed Configuration Driver, bundled or installed, stores
+Secrets or supported static CredentialSources to selected Gateway environment variables; the selected owner stores values separately. A reviewed Configuration Driver, bundled or installed, stores
 the native document in development and production. The bundled Kubernetes Driver stores
 `values` in one `openclaw.json` ConfigMap entry. At 1 MiB or more of serialized
 UTF-8 JSON, saves return `400 INVALID_REQUEST` with the limit. Shorten the settings and retry.
@@ -147,13 +146,13 @@ skip a number. Do not send `kind`, `generation`, or ownership fields in a PATCH.
 Successful DELETE returns HTTP `204` with no body.
 
 `expectedGeneration` is an optional positive safe integer from the caller's last
-GET. OCC compares it with the current generation while holding the Configuration
-lock. A mismatch returns `409 RESOURCE_CONFLICT` without replacing values or
-Secret bindings or incrementing the generation. Read the Configuration again,
-merge the intended edits with its current values, and submit that generation;
-do not retry the stale body with a newer number. Omitting `expectedGeneration`
-replaces whichever generation is current, without this freshness check. The
-console's Configuration and channel saves include it.
+GET. OCC checks it against the current generation under the Configuration lock.
+A mismatch returns `409 RESOURCE_CONFLICT` without changing values, Secret
+bindings, or generation. Read again, merge intended edits with current values,
+and submit that generation; do not retry the stale body with a newer number or
+omit `expectedGeneration`, which replaces the current generation without checking
+freshness. If reload fails, see [Driver troubleshooting](drivers/configuration.md#troubleshooting).
+The console includes it in Configuration and channel saves.
 
 Creation requires `kind: "agent"`; missing or unsupported kinds are rejected.
 `values` must be a JSON object. It can contain the nested objects,
@@ -284,11 +283,11 @@ The Kubernetes Configuration Driver stores live native documents in tenant Confi
 - **Configuration operation returns `404`:** Confirm the Configuration ID
   belongs to the Namespace in the request path.
 - **Configuration update returns `409 RESOURCE_CONFLICT`:** A detail at
-  `/expectedGeneration` means your copy is stale. Read the Configuration again,
-  merge your changes, and send the generation you just read. In the console,
-  choose **Reload draft**, review the result, and save only the changes you still
-  intend. Rereading does not clear a provisioning reservation, which also returns
-  `409` but has no `/expectedGeneration` detail.
+  `/expectedGeneration` means your copy is stale. Read again, merge your changes,
+  and send that generation. In the console, choose **Reload draft**, review it,
+  and save only changes you still intend. If reload fails, see
+  [Driver troubleshooting](drivers/configuration.md#troubleshooting). Rereading
+  cannot clear a provisioning reservation, which also returns `409` without that detail.
 - **Configuration deletion returns `409`:** An Agent still references that
   Configuration. Reassign every referencing Agent, or
   [delete the Agents](agents.md#deletion) and wait for teardown before retrying.
