@@ -2260,16 +2260,23 @@ export function createAgentDetailScenarios({
         deployed: true,
         candidateDeploymentStatus: "running",
         candidateActivates: true,
-        // The page's own Agent read answers; the reread after the deployment completes fails.
+        // Fail the first Agent reread after deployment completes so a manual retry can recover.
         rules: [
-          { suffix: "/agents/agt_00000000-0000-4000-8000-000000000001", skip: 1, status: 503 },
+          {
+            suffix: "/agents/agt_00000000-0000-4000-8000-000000000001",
+            skip: 1,
+            once: true,
+            status: 503,
+          },
         ],
         description:
-          "v7's deployment completes, but the Agent reread that would make it current fails. The notice says the deployment completed and that the current version could not be refreshed, rather than Deploying beside Completed. The deployment and the failure are simulated.",
+          "v7's simulated deployment completes and the Agent reread fails once. The Console shows v6 as the last known selection until a manual refresh confirms v7.",
         steps: [
           'On arrival the notice begins "Deploying version" and Selected for service reads v6.',
-          'Within about 5 s the notice reads "Deployed version · read-only admitted snapshot. Its deployment completed, but the current version could not be refreshed."',
+          'After about 5 s the notice begins "Deployed version" and says the current version could not be refreshed.',
+          'The summary reads "Last known selection" with v6. In Viewing version, find "v6 · Last known selection" and keep viewing v7. The text below says "The last known selection was v6. Browsing does not deploy or roll back."',
           'Open Deployment. Latest visible deployment reads "v7 · Completed" and the summary warns "Current version and history may be out of date." Deployment details says the current version and version history could not be refreshed.',
+          'Select Refresh deployment. Selected for service now reads v7, and the picker still shows v7, now labeled "Selected for service". Return to Configuration and check that the notice begins "Current version".',
         ],
       },
       deploymentStatusReadRecovers: {
