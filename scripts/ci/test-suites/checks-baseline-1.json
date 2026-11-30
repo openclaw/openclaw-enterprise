@@ -4,6 +4,7 @@
   },
   "fileConcurrency": 8,
   "parallelFiles": [
+    "tests/conformance/gitea-repository-policy.test.ts",
     "tests/integration/dev-up.test.mjs",
     "tests/integration/dev-up-compose-startup.test.ts",
     "tests/integration/dev-up-compose.test.mjs",
@@ -171,6 +172,7 @@
     "tests/integration/github-selected-repositories.test.ts"
   ],
   "files": [
+    { "path": "tests/conformance/gitea-repository-policy.test.ts" },
     {
       "path": "tests/conformance/audit.test.ts"
     },

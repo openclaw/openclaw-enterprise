@@ -138,6 +138,7 @@ export function sorted<T extends { id: string; name?: string }>(items: readonly 
 
 const backendTypes = {
   github: "GitHub",
+  gitea: "Gitea",
   chatgpt: "ChatGPT",
   openshell: "OpenShell",
 } satisfies Record<BackendSummary["type"], string>;

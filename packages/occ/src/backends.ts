@@ -73,9 +73,12 @@ function validateBackendDefinition(value: unknown, index: number): BackendDefini
   if (
     candidate.type !== "chatgpt" &&
     candidate.type !== "github" &&
+    candidate.type !== "gitea" &&
     candidate.type !== "openshell"
   ) {
-    throw new ScopeViolationError(path(id, "type") + " must be chatgpt, github, or openshell.");
+    throw new ScopeViolationError(
+      path(id, "type") + " must be chatgpt, github, gitea, or openshell.",
+    );
   }
   // Repository bindings still store a GitHub Backend ID under a 200 UTF-16 code unit bound
   // (occ.repository_bindings_are_valid, the repository registry and the binding state), so a
@@ -102,7 +105,7 @@ function validateBackendDefinition(value: unknown, index: number): BackendDefini
   if (candidate.type === "openshell") {
     return validateOpenShellBackend(id, configuration, drivers);
   }
-  if (candidate.type === "github") {
+  if (candidate.type === "github" || candidate.type === "gitea") {
     for (const key of Object.keys(configuration)) {
       if (key !== "registryPath") {
         throw new ScopeViolationError(path(id, `configuration.${key}`) + " is unsupported.");
@@ -125,7 +128,7 @@ function validateBackendDefinition(value: unknown, index: number): BackendDefini
     }
     return deepFreeze({
       id,
-      type: "github",
+      type: candidate.type,
       configuration: { registryPath },
       drivers: { repo },
     });
@@ -461,7 +464,7 @@ function backendMembers(backend: BackendDefinition): readonly string[] {
   if (backend.type === "chatgpt") {
     return [`service_account:${backend.drivers.service_account}`];
   }
-  if (backend.type === "github") {
+  if (backend.type === "github" || backend.type === "gitea") {
     return [`repo:${backend.drivers.repo}`];
   }
   return [
@@ -505,6 +508,9 @@ export function validateBackendDefinitions(value: unknown = []): readonly Backen
   }
   if (backends.filter((backend) => backend.type === "github").length > 1) {
     throw new ScopeViolationError("Only one bundled GitHub Backend can be configured.");
+  }
+  if (backends.filter((backend) => backend.type === "gitea").length > 1) {
+    throw new ScopeViolationError("Only one bundled Gitea Backend can be configured.");
   }
   if (backends.filter((backend) => backend.type === "openshell").length > 1) {
     throw new ScopeViolationError("Only one bundled OpenShell Backend can be configured.");
@@ -557,7 +563,7 @@ export function validateSelectedBackendDrivers(
     }
   };
   for (const backend of backends) {
-    if (backend.type === "github") {
+    if (backend.type === "github" || backend.type === "gitea") {
       requires("repo", backend.drivers.repo, "repository credential Driver");
     } else if (backend.type === "chatgpt") {
       requires("service_account", backend.drivers.service_account, "ServiceAccount Driver");

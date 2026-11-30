@@ -300,3 +300,11 @@ The prepared native workflow is verified in
 `tests/integration/postgres-prepared-repository-git-broker.test.ts`, including
 exact-ref enforcement, draft creation, response loss and no replay. That suite
 requires real PostgreSQL; package checks and simulated providers do not replace it.
+
+## Verify Gitea selection
+
+Run `node --test tests/conformance/gitea-repository-policy.test.ts tests/integration/sandbox-driver-startup-validation.test.ts tests/integration/repository-credentials-admission.test.mjs`.
+These tests use local registries. They check startup limits, authorized discovery,
+selection, and refusal before deployment creates a revision. They need no live
+Gitea token. The [implementation plan](../../specs/plans/20261130-gitea-repository-driver.md)
+tracks the separate proof required for credential delivery.

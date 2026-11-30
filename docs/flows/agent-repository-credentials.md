@@ -1,17 +1,17 @@
 ---
 created: "2026-09-18"
-updated: "2026-11-26"
-last_updated_session: "authoring-run/fd01c3e0-3bce-4cdd-aa5d-9f6d48f928f3"
+updated: "2026-11-30"
+last_updated_session: "authoring-run/255467f3-ed51-49b1-9722-c395d7a439d3"
 ---
 
 # Agent repository credential flow
 
 ## Overview
 
-Credential 1.0 grants Source-backed Git Read or Read/write per repository.
-OpenShell checks requests locally; GitHub enforces branch rules. Prepared sessions and deprecated
-exchanges are outside 1.0. See [setup](../guides/repository-credentials.md)
-and [qualification](../testing/repository-credentials.md).
+OpenShell enforces Source-backed Git grants and GitHub enforces branch rules.
+See [Gitea policy](agent-repository-credentials/gitea-policy.md),
+[GitHub setup](../guides/repository-credentials.md), and
+[qualification](../testing/repository-credentials.md).
 
 ## Entry Points
 
@@ -377,6 +377,8 @@ See [repository credential tests](../testing/repository-credentials.md).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 10:54: Link Gitea policy selection and refusal. (authoring-run/255467f3-ed51-49b1-9722-c395d7a439d3 - 26021fb2de86689a78b2df1251107c417ff7adda)
 
 - 2026-11-26 14:13: Project the repository skill to Codex. (authoring-run/fd01c3e0-3bce-4cdd-aa5d-9f6d48f928f3 - 47627f96cdac8e6b6a0a24bae082e7da6c79491c)
 
