@@ -240,9 +240,10 @@ the user must get a reply. Delivery must preserve each ID without another
 model call. If the API queue rejects admission, expect HTTP 503 and no
 model call.
 
-During the outage, a second request goes directly to the API Pod.
-Expect HTTP 503. After recovery, the receipt and result must share a
-request ID. The result must show `PERMISSION_CHECK_UNAVAILABLE`.
+During the outage, the API Pod must reject the second chat with HTTP 503.
+It must never reach the model. Recovery must not repeat the first chat.
+The second receipt and result must share a request ID. Expect
+`PERMISSION_CHECK_UNAVAILABLE`.
 
 PostgreSQL rejects `openclaw.runtime.turn.started` until the second reply
 arrives. After recovery, expect the original event ID once for that turn
@@ -258,11 +259,11 @@ without another model request.
 In both OpenClaw modes, two user inputs in one HTTP request must produce
 a completed turn without a message ID. Message lookup must return HTTP 404.
 
-For embedded OpenClaw, the test compares three HTTPS requests per tool turn
-with the audit API. With HTTP 200, 503 and 200, expect three call IDs
-and a reply while PostgreSQL rejects the turn start. With HTTP 200,
-400 (`previous_response_not_found`) and 200, the last two attempts share
-a call ID and have numbers 1 and 2. Only the call with HTTP 503 fails.
+For embedded OpenClaw, match each traced HTTPS request to the turn by
+attempt ID. Check the result and order. Exclude requests without a trace.
+Expect two successful calls and a retry after HTTP 503 or 400
+(`previous_response_not_found`). Chat must continue while PostgreSQL
+rejects the turn start.
 
 For dedicated Codex, the simulated provider requests a tool. It returns
 HTTP 503 when Codex sends the tool result, then accepts the retry.

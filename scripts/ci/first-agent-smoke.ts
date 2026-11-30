@@ -15,7 +15,7 @@
 // Agents' logs through `occ agent logs`, stops and starts each once, and checks
 // that every reported status matches the cluster and a real model turn.
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, scryptSync } from "node:crypto";
 import { appendFile, readFile, realpath, statfs } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -137,10 +137,11 @@ async function smoke() {
     codex: `sk-oce-smoke-${randomUUID()}`,
     "reader-control": `sk-oce-smoke-${randomUUID()}`,
   };
-  const credentialDigests = Object.fromEntries(
+  const credentialSalt = randomBytes(16);
+  const credentialHashes = Object.fromEntries(
     Object.entries(modelCredentials).map(([label, value]) => [
       label,
-      createHash("sha256").update(value).digest("hex"),
+      scryptSync(value, credentialSalt, 32).toString("hex"),
     ]),
   );
   let diagnosticStack: (LocalSetup & Partial<SmokeStack>) | undefined;
@@ -197,7 +198,11 @@ async function smoke() {
         modelDirectory,
         process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
           process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
-        { credentialDigests, slackStandIn: true, auditFailures: true },
+        {
+          credentialLabels: { salt: credentialSalt.toString("hex"), hashes: credentialHashes },
+          slackStandIn: true,
+          auditFailures: true,
+        },
       ),
     );
     const [embedded, codex, control] = await initialAdmissions({

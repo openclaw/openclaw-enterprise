@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, scrypt as scryptCallback } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
 import { connect } from "node:net";
+import { promisify } from "node:util";
 
 // Runs in a container of the runtime image and stands in for the model provider
 // as api.openai.com. In the runtime image tests it is a sidecar that owns the
@@ -37,7 +38,11 @@ const skipperFixture =
     : undefined;
 const nativePort = Number(process.env.PROBE_OBSERVE_NATIVE_PORT);
 const statusPort = Number(process.env.PROBE_OBSERVE_STATUS_PORT);
-const credentialLabels = readCredentialLabels(process.env.PROBE_ENDPOINT_CREDENTIAL_DIGESTS);
+const scrypt = promisify(scryptCallback);
+const credentialLabels = readCredentialLabels(
+  process.env.PROBE_ENDPOINT_CREDENTIAL_HASHES,
+  process.env.PROBE_ENDPOINT_CREDENTIAL_SALT,
+);
 // Codex opens the Responses API over a WebSocket first and falls back to HTTPS.
 // Use the WebSocket implementation the runtime image already ships.
 const { WebSocketServer } = createRequire("/app/node_modules/ws/package.json")("ws");
@@ -49,11 +54,14 @@ const rejection = JSON.stringify({
   },
 });
 
-function readCredentialLabels(value) {
-  if (value === undefined) {
+function readCredentialLabels(value, salt) {
+  if (value === undefined && salt === undefined) {
     return undefined;
   }
   try {
+    if (typeof salt !== "string" || !/^[0-9a-f]{32}$/.test(salt)) {
+      throw new Error();
+    }
     const parsed = JSON.parse(value);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error();
@@ -74,34 +82,47 @@ function readCredentialLabels(value) {
       }
       labels.set(digest, label);
     }
-    return labels;
+    return { salt: Buffer.from(salt, "hex"), labels };
   } catch {
-    throw new Error("Invalid probe endpoint credential digests");
+    throw new Error("Invalid probe endpoint credential labels");
   }
 }
 
-function callerLabel(request) {
+async function callerLabel(request) {
   if (credentialLabels === undefined) {
     return undefined;
   }
   const token =
     /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1] ??
     request.headers["x-api-key"];
-  return token === undefined
-    ? null
-    : (credentialLabels.get(createHash("sha256").update(token).digest("hex")) ?? null);
+  if (typeof token !== "string") {
+    return null;
+  }
+  try {
+    const hash = await scrypt(token, credentialLabels.salt, 32);
+    return credentialLabels.labels.get(hash.toString("hex")) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function emit(event) {
   process.stdout.write(`${JSON.stringify({ ...event, at: Date.now() })}\n`);
 }
 
-function firstAttemptId(request) {
+const providerAttempts = new Map();
+
+function requestAttemptId(request) {
   const trace = request.headers.traceparent;
   if (typeof trace !== "string" || !/^00-[a-f0-9]{32}-[a-f0-9]{16}-[a-f0-9]{2}$/.test(trace)) {
     return;
   }
-  return createHash("sha256").update(`${trace}:1`).digest("hex");
+  const attempt = (providerAttempts.get(trace) ?? 0) + 1;
+  if (!providerAttempts.has(trace) && providerAttempts.size === 4096) {
+    providerAttempts.delete(providerAttempts.keys().next().value);
+  }
+  providerAttempts.set(trace, attempt);
+  return createHash("sha256").update(`${trace}:${attempt}`).digest("hex");
 }
 
 function sseResponse(response, events) {
@@ -206,7 +227,7 @@ function auditScenario(caller, text) {
   }
 }
 
-function auditFault(transport, model, request, caller) {
+function auditFault(transport, model, request, caller, attemptId) {
   const text = answerText(request);
   const fault = auditScenario(caller, text);
   if (fault === undefined) {
@@ -227,13 +248,13 @@ function auditFault(transport, model, request, caller) {
     const verified =
       JSON.stringify(result?.output ?? "").includes(expected) &&
       (fault !== "repair" || (retried ? !previous_response_id : !!previous_response_id));
-    emit({ event: "audit-tool-result", transport, caller, text, verified });
+    emit({ event: "audit-tool-result", transport, caller, text, verified, attemptId });
     if (!verified || retried) {
       return undefined;
     }
     failedAuditNonces.add(text);
     if (fault === "transport") {
-      emit({ event: "audit-provider-transport", transport, caller, text });
+      emit({ event: "audit-provider-transport", transport, caller, text, attemptId });
       return { fault };
     }
     const status = fault === "repair" ? 400 : 503;
@@ -243,6 +264,7 @@ function auditFault(transport, model, request, caller) {
       caller,
       text,
       status: transport === "https" ? status : undefined,
+      attemptId,
     });
     return { fault: "retry", status };
   }
@@ -513,11 +535,12 @@ function functionCallEvents(model, id, item) {
 }
 
 // Answer one model turn after the configured delay, unless the caller left.
-function turn(transport, model, request, respond, closed, caller) {
+function turn(transport, model, request, respond, closed, caller, attemptId) {
   const text = answerText(request);
   const evidence = {
     ...(caller === undefined ? {} : { caller }),
     ...(echoPattern === undefined ? {} : { text }),
+    ...(attemptId === undefined ? {} : { attemptId }),
   };
   emit({ event: "request", transport, turn: true, ...evidence });
   if (heldPrompt !== undefined && request.includes(heldPrompt)) {
@@ -592,11 +615,11 @@ function slackRequest(request, response) {
 
 const server = createServer(
   { key: readFileSync("/fixture/key.pem"), cert: readFileSync("/fixture/cert.pem") },
-  (request, response) => {
+  async (request, response) => {
     if (slackRequest(request, response)) {
       return;
     }
-    const caller = callerLabel(request);
+    const caller = await callerLabel(request);
     if (caller === null) {
       response.writeHead(401, { "content-type": "application/json" });
       response.end(rejection);
@@ -624,7 +647,7 @@ const server = createServer(
           turn: true,
           caller,
           text,
-          attemptId: firstAttemptId(request),
+          attemptId: requestAttemptId(request),
         });
         setTimeout(() => {
           if (response.destroyed) {
@@ -650,7 +673,7 @@ const server = createServer(
           turn: true,
           caller,
           text,
-          attemptId: firstAttemptId(request),
+          attemptId: requestAttemptId(request),
         });
         setTimeout(() => {
           if (response.destroyed) {
@@ -697,7 +720,8 @@ const server = createServer(
         emit({ event: "turn-answered", transport: "https", status: 401 });
         return;
       }
-      const audit = auditFault("https", model, body, caller);
+      const attemptId = requestAttemptId(request);
+      const audit = auditFault("https", model, body, caller, attemptId);
       if (audit !== undefined) {
         if (audit.fault === "transport") {
           // Close the actual TLS connection before sending response headers.
@@ -730,6 +754,7 @@ const server = createServer(
         (events) => sseResponse(response, events),
         () => response.destroyed,
         caller,
+        attemptId,
       );
     });
   },
@@ -742,7 +767,7 @@ server.on("secureConnection", () => emit({ event: "secure" }));
 server.on("tlsClientError", (error) => emit({ event: "tls-error", code: error.code ?? null }));
 
 const sockets = new WebSocketServer({ noServer: true });
-server.on("upgrade", (request, socket, head) => {
+server.on("upgrade", async (request, socket, head) => {
   if (
     slackStandIn &&
     request.headers.host?.split(":")[0] === "wss-primary.slack.com" &&
@@ -762,7 +787,7 @@ server.on("upgrade", (request, socket, head) => {
     });
     return;
   }
-  const caller = callerLabel(request);
+  const caller = await callerLabel(request);
   if (caller === null || mode === "reject") {
     emit({ event: "request", transport: "websocket", turn: true });
     socket.end(

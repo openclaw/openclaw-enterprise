@@ -749,6 +749,9 @@ export async function checkPostgresOutage(
   const postgres = "statefulset/postgres";
   const processBefore = await apiProcess(stack);
   const nonce = `OCE_SMOKE_${randomUUID()}`;
+  const blockedNonce = `OCE_SMOKE_${randomUUID()}`;
+  const requestsFor = (events: Awaited<ReturnType<typeof modelEvents>>, text: string) =>
+    events.filter((event) => event.event === "request" && event.text === text).length;
   const latest = () =>
     queryRevision(
       stack,
@@ -762,6 +765,7 @@ export async function checkPostgresOutage(
   let requestId;
   let blockedId;
   let queued;
+  let requestsBeforeRecovery: number;
   // Keep the model from answering before PostgreSQL stops. Admission and the
   // final permission check then use the same request on opposite sides of the outage.
   await run("docker", ["pause", modelContainer]);
@@ -798,7 +802,7 @@ export async function checkPostgresOutage(
       await run("docker", ["unpause", modelContainer]);
     }
     assert.equal(await response, "interrupted", "permission recheck must fail without PostgreSQL");
-    blockedId = await sendWhileOffline(stack, agent, nonce);
+    blockedId = await sendWhileOffline(stack, agent, blockedNonce);
     assert.notEqual(blockedId, requestId);
     queued = await waitFor(
       "both requests recorded on disk while PostgreSQL is down",
@@ -809,6 +813,14 @@ export async function checkPostgresOutage(
       minute,
     );
     assert.ok(queued);
+    const beforeRecovery = await modelEvents();
+    requestsBeforeRecovery = requestsFor(beforeRecovery, nonce);
+    assert.ok(requestsBeforeRecovery > 0, "the admitted chat never reached the model");
+    assert.equal(
+      requestsFor(beforeRecovery, blockedNonce),
+      0,
+      "the rejected chat reached the model",
+    );
     // Remove the original API before recovery. Only a replacement with access
     // to the same disk can deliver this record. The model must not run again.
     await cmd("scale", apiDeployment, "--replicas=0");
@@ -856,10 +868,13 @@ export async function checkPostgresOutage(
     WHERE action = 'openclaw.api.request.result' AND details->'__occAuditMetadata'->>'requestId' = :'blocked_id'`,
   );
   assert.equal(failure, "failure|PERMISSION_CHECK_UNAVAILABLE|true|installation");
+  const afterRecovery = await modelEvents();
   assert.equal(
-    (await modelEvents()).filter((e) => e.event === "request" && e.text === nonce).length,
-    1,
+    requestsFor(afterRecovery, nonce),
+    requestsBeforeRecovery,
+    "audit recovery repeated the chat",
   );
+  assert.equal(requestsFor(afterRecovery, blockedNonce), 0, "the rejected chat reached the model");
 }
 
 export async function withRefusedTurnWrite<T>(
@@ -1115,13 +1130,13 @@ export async function routeModelProvider(
   {
     journey = "PROBE_PUBLIC_READ_JOURNEY",
     cleanup = [],
-    credentialDigests,
+    credentialLabels,
     auditFailures = false,
     slackStandIn = false,
   }: {
     journey?: string;
     cleanup?: (() => Promise<unknown>)[];
-    credentialDigests?: Record<string, string>;
+    credentialLabels?: { salt: string; hashes: Record<string, string> };
     auditFailures?: boolean;
     slackStandIn?: boolean;
   } = {},
@@ -1168,8 +1183,10 @@ export async function routeModelProvider(
     `${journey}=1`,
     ...(auditFailures ? ["--env", "PROBE_AUDIT_FAILURES=1"] : []),
     ...(slackStandIn ? ["--env", "PROBE_SLACK_STANDIN=1"] : []),
-    // With digests, the stand-in answers only these credentials and names each caller.
-    ...(credentialDigests === undefined ? [] : ["--env", "PROBE_ENDPOINT_CREDENTIAL_DIGESTS"]),
+    // The stand-in can identify each caller without receiving its credential.
+    ...(credentialLabels === undefined
+      ? []
+      : ["--env", "PROBE_ENDPOINT_CREDENTIAL_SALT", "--env", "PROBE_ENDPOINT_CREDENTIAL_HASHES"]),
     "--entrypoint",
     "node",
     providerImage as string,
@@ -1178,9 +1195,12 @@ export async function routeModelProvider(
   const { stdout: containerId } = await run("docker", providerArgs, {
     env: {
       ...process.env,
-      ...(credentialDigests === undefined
+      ...(credentialLabels === undefined
         ? {}
-        : { PROBE_ENDPOINT_CREDENTIAL_DIGESTS: JSON.stringify(credentialDigests) }),
+        : {
+            PROBE_ENDPOINT_CREDENTIAL_SALT: credentialLabels.salt,
+            PROBE_ENDPOINT_CREDENTIAL_HASHES: JSON.stringify(credentialLabels.hashes),
+          }),
     },
   });
   cleanup.push(() => run("docker", ["rm", "--force", containerId.trim()]));

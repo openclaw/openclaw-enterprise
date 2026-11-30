@@ -1321,10 +1321,13 @@ async function checkModelRetry(
   },
   status: 400 | 503 | "TRANSPORT_ERROR" = 503,
 ) {
-  // Count actual provider requests independently of the Gateway observations.
-  // The failed request and its retry must both contain the real tool result.
+  const codex = label === "codex";
+  // A session recap can send the same nonce outside the turn. OpenClaw's
+  // diagnostic header identifies the attempts that belong to the turn; the
+  // independent provider hashes that header without logging its value.
   const provider = (await modelEvents()).filter(
-    (event) => event.caller === label && event.text === nonce,
+    (event) =>
+      event.caller === label && event.text === nonce && (codex || event.attemptId !== undefined),
   );
   const requests = provider.filter(
     (event) =>
@@ -1332,26 +1335,38 @@ async function checkModelRetry(
       event.event === "audit-provider-retry" ||
       event.event === "audit-provider-transport",
   );
+  const providerResults = provider.filter(
+    (event) =>
+      event.event === "turn-answered" ||
+      event.event === "audit-provider-retry" ||
+      event.event === "audit-provider-transport",
+  );
   assert.deepEqual(
     requests.map((e) => e.transport),
-    ["https", "https", "https"],
+    requests.map(() => "https"),
   );
-  assert.deepEqual(
-    provider.flatMap((e) => (e.status === undefined ? [] : [e.status])),
-    status === "TRANSPORT_ERROR" ? [200, 200] : [200, status, 200],
-  );
-  assert.deepEqual(
-    provider.filter((e) => e.event === "audit-tool-result").map((e) => wireField(e, "verified")),
-    [true, true],
-  );
-
-  // OpenClaw starts another call on 503. Its continuation repair and
-  // Codex's HTTP retry each send a second request within the same call.
-  const codex = label === "codex";
-  let expectedCallCount: number | undefined;
-  if (status !== "TRANSPORT_ERROR") {
-    expectedCallCount = !codex && status === 503 ? 3 : 2;
+  assert.equal(providerResults.length, requests.length, "the provider missed a request result");
+  if (!codex) {
+    assert.deepEqual(
+      providerResults.map((e) => e.attemptId),
+      requests.map((e) => e.attemptId),
+      "provider results did not follow their requests",
+    );
   }
+  const expected = providerResults.map((event) =>
+    event.event === "audit-provider-transport" ? "TRANSPORT_ERROR" : event.status,
+  );
+  if (codex) {
+    assert.deepEqual(expected, [200, status, 200]);
+  }
+  assert.deepEqual(
+    expected.filter((result) => result !== 200),
+    [status],
+  );
+  assert.equal(expected[expected.indexOf(status) + 1], 200, "the failed request was not retried");
+  const toolResults = provider.filter((event) => event.event === "audit-tool-result");
+  assert.equal(toolResults.length, requests.length - 1);
+  assert.ok(toolResults.every((event) => wireField(event, "verified") === true));
   const recorded = await waitFor(
     `${label} model attempts after HTTP ${status}`,
     async () => {
@@ -1367,12 +1382,13 @@ async function checkModelRetry(
         .map((e) => e.details);
       const starts = turn.filter((e) => e.action === "openclaw.runtime.model_call.started");
       const results = turn.filter((e) => e.action === "openclaw.runtime.model_call.completed");
-      const callCount = expectedCallCount ?? new Set(attempts.map((e) => e.modelCallId)).size;
+      const callCount = new Set(attempts.map((e) => e.modelCallId)).size;
       return {
         done:
-          attempts.length >= 3 &&
+          attempts.length >= requests.length &&
           (codex
-            ? responses.length >= 2 && starts.length >= 2
+            ? responses.length >= expected.filter((result) => result === 200).length &&
+              starts.length >= callCount
             : starts.length >= callCount && results.length >= callCount),
         state: {
           attempts: attempts.length,
@@ -1387,19 +1403,35 @@ async function checkModelRetry(
   );
   assert.ok(recorded);
   const { attempts, attemptEvents, responses, starts, results } = recorded;
-  assert.equal(attempts.length, 3);
-  assert.equal(new Set(attempts.map((e) => e.modelAttemptId)).size, 3);
+  assert.equal(attempts.length, requests.length, "audit must contain every provider attempt once");
+  assert.equal(new Set(attempts.map((e) => e.modelAttemptId)).size, requests.length);
+  const chronological = codex
+    ? [...attemptEvents].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt))
+    : requests.map(({ attemptId }) => {
+        const match = attemptEvents.find((event) => event.details.modelAttemptId === attemptId);
+        assert.ok(match, "the provider attempt has no audit record for this turn");
+        return match;
+      });
+  assert.ok(
+    chronological.every(
+      (event, index) => index === 0 || chronological[index - 1]!.occurredAt <= event.occurredAt,
+    ),
+    "audit outcomes did not follow provider request order",
+  );
+  assert.deepEqual(
+    chronological.map((event) => event.details.failureCode ?? event.details.httpStatus),
+    expected,
+    "audit outcomes did not match the provider results",
+  );
+  for (const event of chronological) {
+    assert.equal(event.outcome, event.details.httpStatus === 200 ? "success" : "failure");
+  }
   assert.ok(
     attempts.every(
       (e) => e.provider === (codex ? "codex" : "openai") && e.model === defaultAgentModel,
     ),
   );
   const ids = [...new Set(attempts.map((e) => e.modelCallId))].sort();
-  if (expectedCallCount === undefined) {
-    assert.ok(ids.length === 2 || ids.length === 3);
-  } else {
-    assert.equal(ids.length, expectedCallCount);
-  }
   const refusedEvent = attemptEvents.find((e) =>
     status === "TRANSPORT_ERROR"
       ? e.details.failureCode === status
@@ -1413,10 +1445,20 @@ async function checkModelRetry(
     assert.equal(refused.httpStatus, undefined);
   }
   assert.equal(refused.attempt, 1);
+  const retry = chronological[expected.indexOf(status) + 1]!.details;
+  if (status === 400 || (codex && status === 503)) {
+    assert.equal(retry.modelCallId, refused.modelCallId, "retry must belong to the same call");
+  }
   const accepted = attempts.filter((e) => e.httpStatus === 200);
-  assert.equal(new Set(accepted.map((e) => e.modelCallId)).size, 2);
-  for (const result of accepted) {
-    assert.equal(result.attempt, result.modelCallId === refused.modelCallId ? 2 : 1);
+  assert.ok(
+    new Set(accepted.map((e) => e.modelCallId)).size >= 2,
+    "two successful calls are required",
+  );
+  const sequence = new Map<string, number>();
+  for (const { details } of chronological) {
+    const attempt = (sequence.get(details.modelCallId) ?? 0) + 1;
+    assert.equal(details.attempt, attempt, "model call attempt numbers must be consecutive");
+    sequence.set(details.modelCallId, attempt);
   }
   if (!codex) {
     assert.deepEqual(starts.map((e) => e.details.modelCallId).sort(), ids);
@@ -1426,10 +1468,10 @@ async function checkModelRetry(
       const failed: boolean = !retryWithinCall && details.modelCallId === refused.modelCallId;
       assert.equal(details.outcome, failed ? "failed" : "succeeded");
     }
-    log(`${label}: three model attempts matched ${ids.length} calls after ${status}`);
+    log(`${label}: ${attempts.length} model attempts matched ${ids.length} calls after ${status}`);
     return;
   }
-  assert.equal(starts.length, 2);
+  assert.equal(starts.length, ids.length);
   assert.deepEqual(starts.map((e) => e.details.modelCallId).sort(), ids);
   assert.equal(results.length, 0, "Codex did not report a model call end");
   const first = codexResponse(nonce);
@@ -1438,7 +1480,9 @@ async function checkModelRetry(
     responses.map((e) => e.responseIdHash).sort(),
     [first.responseIdHash, codexResponse(nonce, 2).responseIdHash].sort(),
   );
-  log(`${label}: three model attempts and two response IDs matched the same tool turn`);
+  log(
+    `${label}: ${attempts.length} model attempts and ${responses.length} response IDs matched the same tool turn`,
+  );
 }
 
 export async function proveEmbeddedRetries(
