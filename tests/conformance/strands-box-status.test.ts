@@ -645,43 +645,7 @@ test("Box observer recovers after a transient Kubernetes client initialization f
   } = providerEndpointFixture({
     sandboxDriver: sandbox,
   });
-  const namespace = { ...tenant, name: namespaceName, status: "ready" } as const;
-  const { resourceName } = sandbox.harnessResource({ revision, namespace });
-  const hostname = `${resourceName}.${namespaceName}.svc`;
-  const statusHostname = `${resourceName}-status.${namespaceName}.svc`;
-  const labels = {
-    "openclaw.dev/strands-box": digest(sandbox.id, 20),
-    "openclaw.dev/namespace": namespace.id,
-    "openclaw.dev/agent": revision.agentId,
-    "openclaw.dev/revision": revision.id,
-    "openclaw.dev/workload-role": "agent",
-  };
-  const deploymentUid = "deployment-a";
-  const podUid = "00000000-0000-4000-8000-000000000001";
-  const certificate = podCertificate(podUid, hostname, statusHostname);
-  const deployment = {
-    apiVersion: "apps/v1",
-    kind: "Deployment",
-    metadata: { name: resourceName, namespace: namespaceName, labels, uid: deploymentUid },
-  };
-  const receipt = {
-    apiVersion: "v1",
-    kind: "ConfigMap",
-    metadata: { name: `${resourceName}-listener`, namespace: namespaceName, labels },
-    immutable: true,
-    data: { deploymentUid, podUid, certificate },
-  };
-  const pod = {
-    apiVersion: "v1",
-    kind: "Pod",
-    metadata: { name: `${resourceName}-1`, namespace: namespaceName, labels, uid: podUid },
-    spec: { containers: [{ name: "agent" }] },
-    status: {
-      phase: "Running",
-      conditions: [{ type: "Ready", status: "True" }],
-      containerStatuses: [{ name: "agent", restartCount: 0, state: { running: {} } }],
-    },
-  };
+  const deployments = `/apis/apps/v1/namespaces/${namespaceName}/deployments`;
   const api = await recordingApiServer(t, directory, (request, response) => {
     const pathname = new URL(request.url ?? "/", "https://127.0.0.1").pathname;
     response.setHeader("content-type", "application/json");
@@ -697,37 +661,9 @@ test("Box observer recovers after a transient Kubernetes client initialization f
       );
       return;
     }
-    if (pathname === "/api/v1") {
+    if (request.method === "GET" && pathname === deployments) {
       response.end(
-        JSON.stringify({
-          kind: "APIResourceList",
-          groupVersion: "v1",
-          resources: [
-            { name: "configmaps", namespaced: true, kind: "ConfigMap", verbs: ["get", "list"] },
-            { name: "pods", namespaced: true, kind: "Pod", verbs: ["get", "list"] },
-          ],
-        }),
-      );
-      return;
-    }
-    if (pathname === `/apis/apps/v1/namespaces/${namespaceName}/deployments`) {
-      response.end(
-        JSON.stringify({
-          apiVersion: "apps/v1",
-          kind: "DeploymentList",
-          metadata: {},
-          items: [deployment],
-        }),
-      );
-      return;
-    }
-    if (pathname === `/api/v1/namespaces/${namespaceName}/configmaps/${resourceName}-listener`) {
-      response.end(JSON.stringify(receipt));
-      return;
-    }
-    if (pathname === `/api/v1/namespaces/${namespaceName}/pods`) {
-      response.end(
-        JSON.stringify({ apiVersion: "v1", kind: "PodList", metadata: {}, items: [pod] }),
+        JSON.stringify({ apiVersion: "apps/v1", kind: "DeploymentList", metadata: {}, items: [] }),
       );
       return;
     }
@@ -741,17 +677,15 @@ test("Box observer recovers after a transient Kubernetes client initialization f
   assert.deepEqual(await compute.observeRevision(revision, signal), { state: "unknown" });
   assert.equal(api.requests.length, 0);
 
-  // Once the kubeconfig becomes available, the next observation must retry setup and succeed.
+  // A successful authenticated list with no Deployment is a definite loss.
   await writeKubeconfig(directory, api, "fixture-token");
-  assert.deepEqual(await compute.observeRevision(revision, signal), { state: "running" });
-  assert.ok(
-    api.requests.some((request) =>
-      request.path.startsWith(`/apis/apps/v1/namespaces/${namespaceName}/deployments`),
-    ),
-  );
-  assert.ok(
-    api.requests.some((request) =>
-      request.path.startsWith(`/api/v1/namespaces/${namespaceName}/pods`),
-    ),
+  assert.deepEqual(await compute.observeRevision(revision, signal), {
+    state: "lost",
+    code: "SANDBOX_MISSING",
+  });
+  const listed = api.requests.filter(({ path }) => path.split("?")[0] === deployments);
+  assert.deepEqual(
+    listed.map(({ authorization }) => authorization),
+    ["Bearer fixture-token"],
   );
 });
