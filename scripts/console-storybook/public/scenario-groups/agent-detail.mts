@@ -365,6 +365,12 @@ export function createAgentDetailScenarios({
     { selector: ".agent-access-consent input", click: true },
     click("Share Agent"),
   ] satisfies StoryAction[];
+  const savedChatGPTPluginCatalog = {
+    auth: "oauth",
+    pluginCapabilities,
+    pluginDiscovery,
+  } satisfies Pick<AgentDetailScenario, "auth" | "pluginCapabilities" | "pluginDiscovery">;
+
   // Keep these groups separate to preserve their original catalog insertion points.
   return {
     savedLogin: {
@@ -373,10 +379,8 @@ export function createAgentDetailScenarios({
         name: "Saved ChatGPT login for plugin editing (Experimental)",
         path: `${draft}&tab=plugins`,
         deployed: true,
-        auth: "oauth",
+        ...savedChatGPTPluginCatalog,
         agentPlugins: structuredClone(pluginSelectionState),
-        pluginCapabilities,
-        pluginDiscovery,
         description:
           "Plugin browsing uses the Agent's saved credential source without another login. Saving plugin selections never replaces authentication.",
         steps: [
@@ -1485,10 +1489,8 @@ export function createAgentDetailScenarios({
         name: "Return before plugin prefetch starts",
         path: draft,
         deployed: true,
-        auth: "codex_pat",
+        ...savedChatGPTPluginCatalog,
         agentPlugins: structuredClone(pluginSelectionState),
-        pluginCapabilities,
-        pluginDiscovery,
         actions: [click("Plugins"), click("Configuration")],
         description:
           "The fixture leaves Plugins while catalog prefetch is deferred. Returning can load the catalog without losing saved selections.",
@@ -1496,7 +1498,7 @@ export function createAgentDetailScenarios({
           "After the initial Configuration view settles, select Plugins and open Configure plugins. Calendar should load and Load plugins should be enabled; Loading plugins must not persist.",
           "Close and reopen the picker. Calendar's saved policy is unchanged. Repeat from Reset story to inspect the skipped prefetch again.",
         ],
-        gap: "Catalog responses and the saved Agent are simulated. This verifies Console recovery, not plugin installation or a live runtime.",
+        gap: "The saved ChatGPT login, catalog responses, and Agent are simulated. This verifies Console recovery without installing a plugin or running an Agent.",
       },
       pluginsSearchWhileLoading: {
         ...slackMcpBase,
@@ -1711,22 +1713,20 @@ export function createAgentDetailScenarios({
         name: "Edit plugins in new version",
         path: draft,
         deployed: true,
-        auth: "codex_pat",
+        ...savedChatGPTPluginCatalog,
         agentPlugins: structuredClone(pluginSelectionState),
-        pluginCapabilities,
-        pluginDiscovery,
         actions: [click("Plugins")],
         description:
           "Edit Agent-owned plugin selections on the draft while the admitted version keeps its original snapshot.",
         steps: [
-          "The first catalog page loads in the background when the Plugins tab opens, using the saved Service Accounts token. Open Configure plugins to review Calendar's saved policy.",
+          "The first catalog page loads in the background when the Plugins tab opens, using the simulated saved ChatGPT login. Open Configure plugins to review Calendar's saved policy.",
           "Open Calendar and inspect the tool IDs beneath their titles. Type create into Filter tools, then clear it; filtering should keep the cursor in the search box.",
           "In Available, select Calendar, filter tools by create, and expand Create event. Switch to Configured, filter plugins by Calendar, and choose Calendar with a different tool filter. Round-trip the tabs: each keeps its selection, query, tool filter, and expanded rows without another catalog request.",
           "In Configured, open More actions and choose Remove Calendar. Its details clear even though Available still lists it. Add Calendar again from Available; Configured must not restore the removed detail state.",
           "In Configure plugins, change Calendar's tool policy, add Documents from the next page, and select Done.",
           "Select Save plugin selections. The tab updates in place: the page keeps its scroll and focus moves to Plugin selections saved. Then select Deploy new version and compare the new version with the earlier immutable plugin snapshot.",
         ],
-        gap: "Catalog and deployment responses are simulated. This does not verify plugin access, installation, policy enforcement, or a live Agent turn.",
+        gap: "The saved ChatGPT login, catalog, and deployment responses are simulated. This does not verify plugin access, installation, policy enforcement, or a live Agent turn.",
       },
     } satisfies Record<string, AgentDetailScenario>,
 
