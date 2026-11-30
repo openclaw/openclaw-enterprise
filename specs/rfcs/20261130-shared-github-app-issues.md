@@ -65,6 +65,14 @@ Sandbox enforces the network match and Credential Proxy enforces the same match 
 
 Reuse grants, `apiLimits`, the shared Source and Template. Add no toggle, issuer, HTTP proxy, token change or global switch.
 
+## Delivery order
+
+1. **Read one known issue.** Save the per-repository limit, show the effective grant, and persist the numbered detail match. After the visibility decision below, verify a real Agent can read a known issue in A and B. Deny C before forwarding. With Issues set to `none`, deny that same read. Repeat after replacement. Keep list and POST absent.
+2. **List issues.** Add the collection read only after both Drivers enforce the pagination rules. Check the list and numbered detail expose only the approved repository, including the agreed treatment of PR issue records.
+3. **Create an issue.** Add POST only where both reads work and the sender can validate the full body. Independently verify the new issue on B and zero forbidden writes on A and C.
+
+A missing later operation does not block an earlier one. Show only the operations the deployment can actually enforce.
+
 ## Acceptance Criteria
 
 - **AC-1.** On an actual Agent using disposable repositories A (Read), B (Contributor), and C (Source-bound but ungranted), list and read issues in A and B. Create once on B and independently read it back. Capture zero forbidden origin requests for A writes and C.
