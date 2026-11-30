@@ -964,3 +964,182 @@ test("stock bootstrap refuses missing or overridden placeholders without logging
     assert.equal(child.stdout, "");
   }
 });
+
+test(
+  "stock control connection honors AbortSignal without waiting for timeout",
+  { timeout: 5000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "stock-abort-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "missing-control.sock");
+
+    const preAborted = new AbortController();
+    const initialCause = new Error("already stopped");
+    preAborted.abort(initialCause);
+    await assert.rejects(
+      connectStockControl(path, 60_000, preAborted.signal),
+      (error: unknown) => error === initialCause,
+    );
+
+    const controller = new AbortController();
+    const started = performance.now();
+    const pending = connectStockControl(path, 60_000, controller.signal);
+    const timer = setTimeout(() => controller.abort(), 50);
+    t.after(() => clearTimeout(timer));
+    await assert.rejects(pending, { name: "AbortError" });
+    assert.ok(
+      performance.now() - started < 2000,
+      "aborted control polling must exit promptly instead of waiting for the full timeout",
+    );
+  },
+);
+
+test(
+  "contained proxy isolates pending Gateway and upstream connect failures to their channel",
+  { timeout: 15000 },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "strands-inner-resilience-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+
+    const nativeSockets: Socket[] = [];
+    const native = createTcpServer((socket) => {
+      nativeSockets.push(socket);
+      socket.on("error", () => {});
+      socket.pipe(socket);
+    });
+    await new Promise<void>((resolve) => native.listen(0, "127.0.0.1", resolve));
+    t.after(() => {
+      for (const socket of nativeSockets) {
+        socket.destroy();
+      }
+      native.close();
+    });
+
+    const refusal = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const upstream = createTcpServer((socket) => {
+      socket.on("error", () => socket.destroy());
+      socket.once("data", () => socket.end(refusal));
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    t.after(() => upstream.close());
+
+    const manifest = join(directory, "manifest.json");
+    await writeFile(
+      manifest,
+      JSON.stringify({
+        port: tcpPort(native),
+        gateway: { host: "gateway.invalid", port: 18789 },
+        command: ["/bin/sh", "-c", 'printf "%s\\n" "$HTTP_PROXY" >&2; exec /bin/sleep 30'],
+        environment: {},
+        workspace: directory,
+      }),
+    );
+
+    const inner = spawn(
+      process.execPath,
+      [new URL("../../deploy/runtime/strands-box/inner.mjs", import.meta.url).pathname, manifest],
+      {
+        env: { HTTPS_PROXY: "http://127.0.0.1:" + tcpPort(upstream) },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+    t.after(async () => {
+      if (inner.exitCode === null) {
+        const ended = once(inner, "exit");
+        inner.kill("SIGTERM");
+        await ended;
+      }
+    });
+
+    const stderrLines = createInterface({ input: inner.stderr });
+    t.after(() => stderrLines.close());
+    const [proxyUrl]: unknown[] = await once(stderrLines, "line");
+    assert.ok(typeof proxyUrl === "string");
+    const proxy = new URL(proxyUrl);
+
+    const frames: Frame[] = [];
+    const sink = new PassThrough();
+    sink.resume();
+    framed(
+      inner.stdout,
+      sink,
+      (frame: unknown) => {
+        assertFrame(frame);
+        frames.push(frame);
+      },
+      () => {},
+    );
+    const send = (frame: Frame) => inner.stdin.write(JSON.stringify(frame) + "\n");
+
+    // Establish an unrelated native channel that must survive per-channel proxy failures.
+    const healthyId = randomUUID();
+    send({ id: healthyId, type: "open" });
+    for (let i = 0; nativeSockets.length < 1 && i < 100; i++) {
+      await delay(10);
+    }
+    assert.equal(nativeSockets.length, 1);
+
+    // Open a Gateway tunnel, then deliver abort + opened in the same read batch so
+    // the socket is already destroyed synchronously when pendingGateway runs write().
+    const gwClient = connect({ host: proxy.hostname, port: Number(proxy.port) });
+    gwClient.on("error", () => {});
+    t.after(() => gwClient.destroy());
+    gwClient.write("CONNECT gateway.invalid:18789 HTTP/1.1\r\nHost: gateway.invalid:18789\r\n\r\n");
+    for (let i = 0; !frames.some((frame) => frame.type === "open") && i < 100; i++) {
+      await delay(10);
+    }
+    const gwOpen = frames.find((frame) => frame.type === "open");
+    assert.ok(gwOpen);
+    inner.stdin.write(
+      JSON.stringify({ id: gwOpen.id, type: "abort" }) +
+        "\n" +
+        JSON.stringify({ id: gwOpen.id, type: "opened" }) +
+        "\n",
+    );
+
+    // Abruptly drop a non-gateway policy proxy client while upstream connects,
+    // then verify a subsequent policy proxy request still succeeds.
+    const abortedClient = connect({ host: proxy.hostname, port: Number(proxy.port) });
+    abortedClient.on("error", () => {});
+    abortedClient.once("connect", () => {
+      abortedClient.write(
+        "CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n",
+      );
+      abortedClient.destroy();
+    });
+    await once(abortedClient, "close");
+
+    const okClient = connect({ host: proxy.hostname, port: Number(proxy.port) });
+    t.after(() => okClient.destroy());
+    let okResponse = "";
+    okClient.setEncoding("utf8");
+    okClient.on("data", (chunk: string) => {
+      okResponse += chunk;
+    });
+    const okEnded = once(okClient, "end");
+    okClient.write("CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n");
+    await okEnded;
+    assert.equal(okResponse, refusal);
+
+    // Confirm the original native channel and inner.mjs process are still alive.
+    send({
+      id: healthyId,
+      type: "data",
+      data: Buffer.from("channel-still-alive").toString("base64"),
+    });
+    const echoed = () =>
+      Buffer.concat(
+        frames
+          .filter(
+            (frame): frame is Extract<Frame, { type: "data" }> =>
+              frame.id === healthyId && frame.type === "data",
+          )
+          .map((frame) => Buffer.from(frame.data, "base64")),
+      ).toString();
+    for (let i = 0; i < 100 && !echoed().includes("channel-still-alive"); i++) {
+      await delay(10);
+    }
+    assert.ok(echoed().includes("channel-still-alive"));
+    assert.equal(inner.exitCode, null);
+  },
+);

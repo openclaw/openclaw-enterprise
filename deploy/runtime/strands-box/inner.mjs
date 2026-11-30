@@ -143,18 +143,22 @@ const proxy = createServer((socket) => {
         channels.delete(id);
       });
       pendingGateway.set(id, () => {
-        if (!plainGateway) {
-          write(socket, Buffer.from("HTTP/1.1 200 Connection Established\r\n\r\n"));
+        try {
+          if (!plainGateway) {
+            write(socket, Buffer.from("HTTP/1.1 200 Connection Established\r\n\r\n"));
+          }
+          const head = plainGateway ?? bytes.subarray(bytes.indexOf("\r\n\r\n") + 4);
+          for (let offset = 0; offset < head.length; offset += CHUNK) {
+            send({
+              id,
+              type: "data",
+              data: head.subarray(offset, offset + CHUNK).toString("base64"),
+            });
+          }
+          socket.resume();
+        } catch {
+          socket.destroy();
         }
-        const head = plainGateway ?? bytes.subarray(bytes.indexOf("\r\n\r\n") + 4);
-        for (let offset = 0; offset < head.length; offset += CHUNK) {
-          send({
-            id,
-            type: "data",
-            data: head.subarray(offset, offset + CHUNK).toString("base64"),
-          });
-        }
-        socket.resume();
       });
       send({ id, type: "open" });
       return;
@@ -177,10 +181,19 @@ const proxy = createServer((socket) => {
     upstream.on("error", () => socket.destroy());
     socket.once("close", () => upstream.destroy());
     upstream.once("connect", () => {
-      write(upstream, bytes);
-      socket.pipe(upstream);
-      upstream.pipe(socket);
-      socket.resume();
+      try {
+        if (socket.destroyed) {
+          upstream.destroy();
+          return;
+        }
+        write(upstream, bytes);
+        socket.pipe(upstream);
+        upstream.pipe(socket);
+        socket.resume();
+      } catch {
+        upstream.destroy();
+        socket.destroy();
+      }
     });
   });
 });

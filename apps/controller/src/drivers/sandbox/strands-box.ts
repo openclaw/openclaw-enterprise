@@ -451,7 +451,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   private readonly routing: KubernetesGatewayRoutingOptions;
   private readonly dns: KubernetesWorkloadPeer;
   private readonly authentication: KubernetesAuthentication;
-  private observer?: Promise<KubernetesObjectApi>;
+  private observer: Promise<KubernetesObjectApi> | undefined;
 
   constructor(
     options: StrandsBoxOptions,
@@ -578,10 +578,20 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const ref = this.harnessResource(context);
     const { signal } = context;
     try {
-      this.observer ??= createKubernetesClientConfiguration(
-        this.authentication,
-        (message) => new Error(message),
-      ).then(({ sdk, clientConfiguration }) => new sdk.KubernetesObjectApi(clientConfiguration));
+      if (this.observer === undefined) {
+        const pending = createKubernetesClientConfiguration(
+          this.authentication,
+          (message) => new Error(message),
+        )
+          .then(({ sdk, clientConfiguration }) => new sdk.KubernetesObjectApi(clientConfiguration))
+          .catch((error: unknown) => {
+            if (this.observer === pending) {
+              this.observer = undefined;
+            }
+            throw error;
+          });
+        this.observer = pending;
+      }
       const client = await this.observer;
       signal.throwIfAborted();
       const deployments = await this.revisionResources(context, client, "Deployment");

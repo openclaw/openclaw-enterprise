@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { X509Certificate } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 import assert from "node:assert/strict";
 import type { RequestListener } from "node:http";
@@ -628,3 +630,97 @@ test("Compute observes only the Strands execution identity pinned by endpoint di
     assert.equal(receipts.length, 1);
   });
 });
+
+test(
+  "Box observer recovers after an initial Kubernetes client initialization failure",
+  { timeout: 10000 },
+  async (t) => {
+    const tls = await harnessTlsFixture(t);
+    const kubeconfigPath = join(tls.directory, "kubeconfig.yaml");
+    const driver = new StrandsBoxSandboxDriver(
+      {
+        kubernetes: {
+          seccompProfile: "strands.json",
+          nodeSelector: { "kubernetes.io/arch": "arm64" },
+          controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
+        },
+        policy: { network: { endpoints: [] } },
+      },
+      {
+        id: "strands",
+        authentication: { mode: "kubeconfig", kubeconfigPath, context: "fixture" },
+        dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+        routing: gatewayRouting,
+      },
+    );
+    const revision = routedRevision(
+      { id: "kubernetes", implementation: "kubernetes" },
+      { sandboxDriverId: driver.id },
+    );
+    const namespace = { ...tenant, name: "execution", status: "ready" } as const;
+    const signal = new AbortController().signal;
+
+    // Kubeconfig does not exist yet: client initialization fails and observeHarness reports unknown.
+    assert.deepEqual(await driver.observeHarness({ namespace, revision, signal }), {
+      state: "unknown",
+    });
+
+    // Once valid cluster credentials become available, the next observation must retry client
+    // creation instead of staying pinned to the earlier rejected promise.
+    const paths: string[] = [];
+    const server = createServer(tls, (req, res) => {
+      const url = new URL(req.url ?? "/", "https://localhost");
+      paths.push(url.pathname);
+      assert.equal(req.headers.authorization, "Bearer fixture-token");
+      res.writeHead(200, { "content-type": "application/json" });
+      if (url.pathname === "/apis/apps/v1") {
+        res.end(
+          JSON.stringify({
+            kind: "APIResourceList",
+            groupVersion: "apps/v1",
+            resources: [{ name: "deployments", kind: "Deployment", namespaced: true }],
+          }),
+        );
+        return;
+      }
+      if (url.pathname === `/apis/apps/v1/namespaces/${namespace.name}/deployments`) {
+        res.end(JSON.stringify({ apiVersion: "apps/v1", kind: "DeploymentList", items: [] }));
+        return;
+      }
+      assert.fail(`unexpected Kubernetes API request: ${url.pathname}`);
+    });
+    const port = await listen(t, server);
+    const caData = Buffer.from(tls.caBundle).toString("base64");
+    await writeFile(
+      kubeconfigPath,
+      [
+        "apiVersion: v1",
+        "kind: Config",
+        "clusters:",
+        "  - name: fixture-cluster",
+        "    cluster:",
+        `      server: https://localhost:${port}`,
+        `      certificate-authority-data: ${caData}`,
+        "users:",
+        "  - name: fixture-user",
+        "    user:",
+        "      token: fixture-token",
+        "contexts:",
+        "  - name: fixture",
+        "    context:",
+        "      cluster: fixture-cluster",
+        "      user: fixture-user",
+        "current-context: fixture",
+      ].join("\n"),
+    );
+
+    assert.deepEqual(await driver.observeHarness({ namespace, revision, signal }), {
+      state: "lost",
+      code: "SANDBOX_MISSING",
+    });
+    assert.deepEqual(paths, [
+      "/apis/apps/v1",
+      `/apis/apps/v1/namespaces/${namespace.name}/deployments`,
+    ]);
+  },
+);
