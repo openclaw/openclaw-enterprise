@@ -520,10 +520,11 @@ export function createAgentDetailScenarios({
         description:
           "The draft has no upstream proxy. The editor labels its Gateway-channel-only scope and the next-deployment lifecycle.",
         steps: [
-          "Enter an HTTP or HTTPS endpoint and optionally select a proxy credential Secret.",
-          "Save the setting, then inspect the current version to confirm its snapshot did not change.",
+          "Edit Configuration with valid JSON, then enter an HTTP or HTTPS proxy endpoint and optionally select a credential Secret. Confirm Save Configuration waits.",
+          "Choose Cancel proxy edits. Confirm the proxy edit clears and your Configuration edit remains.",
+          "Save Configuration and confirm proxy controls wait while it saves. After it finishes, enter and save a proxy setting, then inspect the current version and confirm its snapshot did not change.",
         ],
-        gap: "Simulated UI proof; no proxy, Secret backend, or Gateway runs.",
+        gap: "Simulated UI proof. No proxy, Secret backend, or Gateway runs.",
       },
       networkProxySaved: {
         group: "Pages/Agent detail",
@@ -551,7 +552,8 @@ export function createAgentDetailScenarios({
           { selector: "#agent-network-proxy-url", value: "socks5://proxy.example:1080" },
           click("Save Network proxy for next deployment"),
         ],
-        description: "The editor rejects an unsupported proxy URL before sending an Agent update.",
+        description:
+          "An unsupported URL keeps the setting unsaved. Check that the URL has focus and its error appears above the usual help. Correct the URL and check that the error clears.",
         gap: "Simulated UI proof; server admission is separate.",
       },
       networkProxySaveError: {
@@ -2250,8 +2252,45 @@ export function createAgentDetailScenarios({
           "Press Enter while that poll is pending. The button becomes busy and keeps focus. When the refresh discovers v8 and replaces the panel, its Refresh deployment button keeps focus in the same position.",
           "Wait for the v8 retry notice. Refresh deployment is enabled again and remains focused. Confirm the lower heading still reads v7 deployment record. Reset the story to repeat.",
           "Reset and repeat the refresh. While it is pending, press Shift+Tab to focus Deployment details. When the v8 retry notice appears, Enter folds the focused disclosure and Space reopens it.",
+          "Reset and leave Deployment details open. During v7's quiet poll, press Refresh deployment, then aim at Refresh record in the v7 record. Keep the pointer still as v8 appears and shows its retry notice. Click once and confirm the v7 record refreshes. Reset and repeat, clicking while v8 is still loading.",
         ],
         gap: "Storybook simulates the version list and the failed deployment read. The Controller browser regression covers the real version discovery and read failure.",
+      },
+      deploymentReplacementFold: {
+        group: "Pages/Agent detail",
+        name: "Fold deployment details while a newer version loads",
+        path: `${candidateVersion}&tab=deployment`,
+        deployed: true,
+        candidateDeploymentStatus: "queued",
+        rules: [
+          {
+            suffix: `/agents/${newerDeployment.agentId}/revisions`,
+            skip: 1,
+            data: [newerDeployment],
+          },
+          {
+            method: "GET",
+            suffix: `/deployments/${newerDeployment.id}`,
+            delayMs: 8_000,
+            data: {
+              deploymentId: newerDeployment.id,
+              namespaceId: newerDeployment.namespaceId,
+              agentId: newerDeployment.agentId,
+              status: "queued",
+              cleanup: null,
+              progress: { lastAttempt: null, nextAttemptAt: "2026-09-26T23:10:08.000Z" },
+              error: null,
+              warnings: [],
+            } satisfies AgentDeploymentStatusWire,
+          },
+        ],
+        description:
+          "Refresh discovers v8. Its simulated status takes eight seconds to arrive, giving you time to fold the open details.",
+        steps: [
+          "With v7’s Deployment details open, choose Refresh deployment. Check that the details stay open as v8 starts loading.",
+          "Fold the details while v8 is loading. When the read finishes, check that Latest visible deployment shows v8 queued, the details stay folded and v7 remains the selected record.",
+          "Reset and repeat without folding. The details stay open when the queued response arrives.",
+        ],
       },
       deploymentCompletesRereadFails: {
         group: "Pages/Agent detail",
@@ -3256,7 +3295,9 @@ export function createAgentDetailScenarios({
           "Inspect Source, Previous instance, and Include debug in the controls card; toggle the two options and check their selected states.",
           "Expand the runtime.startup_phase row. Drag across part of the message and check that the fields stay open. Click to close the row, then press Enter to reopen it.",
           "Check the local date, time, and UTC offset in each timestamp. From 320px up, each timestamp stays on one line; below about 400px it takes a line of its own, with the level beside the origin under it. When the Logs card is narrower than 662px (at 1000px and below, and from 1101px to about 1280px, where the card sits beside the version list), the message moves under the time, level, and origin instead of shrinking.",
-          "Turn off Previous instance and scroll to the newest row. Select Follow and wait until the output fills the pane. Enter runtime.startup_phase in Filter, then clear Filter. Check that Following stays on and the next line appears at the bottom. Select Following to stop. At 390px, check that the controls remain usable, each log level stays on one line, and long messages wrap without horizontal scrolling.",
+          "Turn off Previous instance and scroll to the newest row. Select Follow and wait until the output fills the pane. Enter runtime.startup_phase in Filter, then clear Filter. Check that Following stays on and the next line appears at the bottom.",
+          "With Following on, scroll up in the log. Check that the hint says updates are paused and the line you are reading stays in place. Scroll to the bottom to resume. Scroll up again, focus the log and press End to resume. Repeat at 320px and check that the full hint is readable.",
+          "Select Following to stop. At 390px, check that the controls remain usable, each log level stays on one line, and long messages wrap without horizontal scrolling.",
         ],
         gap: "Runtime records and refreshes are simulated UI evidence; source reads, filtering, and following require real backend verification.",
       },

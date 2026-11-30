@@ -2292,8 +2292,33 @@ for (const width of [1440, 390]) {
     assert.equal(slack.enabled, false);
     assert.equal(slack.dmPolicy, "disabled");
     assert.deepEqual(values.browser, { enabled: false });
+    const edit = page.getByRole("button", { name: "Edit Slack", exact: true });
+    const status = page.getByRole("heading", { name: /Slack.*Disabled/ });
+    const focused = (target: Locator) =>
+      target.evaluate((node) => node.ownerDocument.activeElement === node);
+    assert.equal(await focused(edit), true, "Apply returns focus to Edit Slack");
+    const statusId = await status.getAttribute("id");
+    assert.ok(
+      statusId && (await edit.getAttribute("aria-describedby"))?.split(/\s+/).includes(statusId),
+      "Edit Slack describes the updated channel status",
+    );
+    await page.keyboard.press("Enter");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).press("Space");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await focused(edit), true, "Cancel returns focus to Edit Slack");
     await configuration.focus();
     await assertReplacedDraft(applied);
+
+    // In Embedded mode, Disable makes Edit unavailable. The updated status takes focus instead.
+    await provider.selectOption("anthropic");
+    assert.equal(await mode.inputValue(), "embedded");
+    const embedded = await readValues();
+    const channels = { ...record(embedded.channels), slack: { ...slack, enabled: true } };
+    await configuration.fill(JSON.stringify({ ...embedded, channels }, null, 2));
+    await page.getByRole("button", { name: "Disable Slack", exact: true }).press("Space");
+    assert.equal(await focused(status), true, "Disable focuses the updated Slack status");
+    assert.equal(await edit.getAttribute("aria-disabled"), "true");
+    assert.deepEqual(await readValues(), embedded);
     assert.deepEqual(errors, []);
     assert.deepEqual(nonAuthWriteRequests(requests), []);
   });

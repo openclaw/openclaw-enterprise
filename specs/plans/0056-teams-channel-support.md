@@ -4,10 +4,10 @@ rfc: ../rfcs/20261120-channel-provider-drivers.md
 
 # Implementation plan: Teams channel support
 
-- **ID:** TASK-0045
+- **ID:** TASK-0056
 - **Delivery status:** In progress
 - **Owner:** Kubernetes Compute Driver, native OpenClaw runtime packaging, and console channel editors
-- **Authority:** [Platform design](../../docs/design.md), existing Compute-owned gateway routing and Agent-owned Secret delivery
+- **Authority:** [Platform design](../../docs/design.md), existing Compute-owned gateway routing and Credential Source delivery
 - **RFCs:** [per-Agent channel egress](../rfcs/20261118-channel-egress.md), [per-provider Channel Drivers](../rfcs/20261120-channel-provider-drivers.md)
 - **Source baseline:** `447c387b63c1b781fec03655f06c318caeb91e36`
 
@@ -15,7 +15,8 @@ rfc: ../rfcs/20261120-channel-provider-drivers.md
 
 A Dedicated Agent can receive Microsoft Teams personal messages and mentions in
 selected channels, then reply through the bundled native plugin. OCE exposes
-essential access controls and an app-password Secret picker alongside Slack.
+essential access controls and an app-password Credential Source picker
+alongside Slack.
 The Kubernetes Compute Driver owns the exact callback route, serving-revision
 ownership, provider-only authentication override, and cleanup. OCC installs
 one Channel Driver per provider, as
@@ -42,8 +43,8 @@ and the OpenClaw source pin stay in scope for regression verification.
   Gateways get their own Envoy listener; OCC directory requests use the
   reserved OCC listener. Verify rejected destinations and retained Slack
   tunnels. Earlier drafts extended a Slack proxy that the platform later removed.
-- Add the Teams editor through the shared channel save transaction and Secret
-  authorization workflow. Exercise persistence through the real development
+- Add the Teams editor through the shared channel save transaction and
+  Credential Source binding. Exercise persistence through the real development
   API and inspect rebuilt Storybook states with screenshots and a short video.
 - Update the [operator guide](../../docs/guides/integrations/teams.md), current
   configuration references, [flow](../../docs/flows/agent-channel-ingress.md), and
@@ -91,6 +92,23 @@ docs and flow checks passed; the 17-node flow rendered without errors and was
 visually inspected. Later changes record this result only. Exact-final-head native
 qualification on both architectures, approved live Teams messages/attachments,
 production public Envoy ingress and required CI remain before-merge holds.
+
+## Credential Sources and upstream refresh (2026-11-30)
+
+[RFC-20261120-channel-provider-drivers](../rfcs/20261120-channel-provider-drivers.md)
+merged to `main`. Before that merge, Slack channel credentials moved to
+Credential Sources. This refresh applies the same rule to Teams:
+
+- On bundled Kubernetes Compute, a save or deployment refuses a Teams
+  `appPassword` that is not bound to a same-Namespace Credential Source.
+- The Teams editor, the Credentials tab and Create Agent select a static
+  Credential Source for the app password. The directory lookup sends `sourceId`.
+- The QA `teams` scenario binds its invalid password through a static Source and
+  selects the OCC TokenService for that run.
+
+The plan number changed from 0045 to 0056 because `main` already uses 0045.
+The recorded live Teams proof and Console media used a Namespace Secret. They
+stay pending until a new run binds the app password through a Source.
 
 ## Contract split (2026-11-24)
 
@@ -157,3 +175,4 @@ live Microsoft and public ingress holds above.
 ## Change record
 
 - 2026-10-06: Created from the verified source baseline.
+- 2026-11-30: Moved the app password to Credential Sources and renumbered from 0045.

@@ -460,7 +460,7 @@ export const unsupportedChannelRefusal = (setting) =>
 // The Slack card's setup step, shown until both token Sources are bound (finding 2438), and never
 // on an Embedded Agent, which cannot have channels (finding D708).
 export const SLACK_SETUP_HINT =
-  "Bind ready static Credential Sources to SLACK_APP_TOKEN and SLACK_BOT_TOKEN before deployment.";
+  "To deploy with Slack enabled, bind ready static Credential Sources to SLACK_APP_TOKEN and SLACK_BOT_TOKEN.";
 export const CHANNEL_BINDING_FORM_REMEDY =
   "Select a Credential Source for each referenced Slack credential in the Slack editor or Slack credential bindings before creating the Agent.";
 // A Codex network proxy setting that blocks the repository credential broker for an Agent with

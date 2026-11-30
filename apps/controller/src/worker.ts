@@ -6662,6 +6662,7 @@ export class ControllerWorker {
           source,
           bindings: repository.bindings,
           grants,
+          ceiling: this.tokenServiceDrivers?.installation.repositoryNetworkPolicyCeiling ?? [],
         },
       )?.credentialRequests;
       const injections = policy.injectionPolicies.filter(

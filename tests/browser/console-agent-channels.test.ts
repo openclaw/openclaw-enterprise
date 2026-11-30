@@ -659,6 +659,41 @@ describe("Agent channels", { concurrency: 3 }, () => {
     );
   });
 
+  test("Disabling Slack keeps its settings and removes the setup hint", async (t) => {
+    const { fixture, namespace } = await createSlackSourceConsoleFixture(t, "Disable Slack");
+    const { agent, slack } = await createSlackAgent(fixture, namespace, {
+      name: "Slack draft",
+      slug: "slack-draft",
+    });
+    const { page } = await newPage(t, fixture, { browser });
+    await openDraft(page, fixture, agent, "Slack draft");
+    const hint = page.getByText(SLACK_SETUP_HINT, { exact: true });
+    await hint.waitFor();
+
+    const url = `${fixture.origin}/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+    const saved = responseTo(page, "PATCH", url);
+    await page.getByRole("button", { name: "Disable Slack", exact: true }).press("Space");
+    assert.equal((await saved).status(), 200);
+    const disabled = page.getByRole("heading", { name: /^Slack\s*Disabled$/ });
+    await disabled.waitFor();
+    const hintAfterSave = await hint.count();
+
+    const read = responseTo(page, "GET", url);
+    await page.reload();
+    const response = await read;
+    assert.equal(response.status(), 200);
+    const body: unknown = await response.json();
+    assertRecord(body);
+    assertRecord(body.data);
+    assertRecord(body.data.values);
+    assertRecord(body.data.values.channels);
+    assert.deepEqual(body.data.values.channels.slack, { ...slack, enabled: false });
+    await disabled.waitFor();
+    await page.getByRole("button", { name: "Edit Slack", exact: true, disabled: false }).waitFor();
+    assert.equal(await hint.count(), 0);
+    assert.equal(hintAfterSave, 0);
+  });
+
   test("Channel drawer keeps staged Source choices and channel edits through dismissal and history", async (t) => {
     const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
       t,

@@ -1,23 +1,33 @@
 # Review the Agent detail layout
 
-Test desktop first, then 390 px. Simulations cannot verify persistence or runtime behavior.
+Simulations cannot verify persistence or runtime behavior.
 
-Open **Pages / Agent detail / First version** at desktop width. Focus the selected tab,
-then press End and Left to focus the tab before last. Narrow the window to
-920 px, then 390 px. Confirm the label and focus ring stay clear of both faded
-edges and the selected panel stays open.
+Start **Agent detail / First version** on desktop. Focus the selected tab. Press End, then Left.
+Narrow the same window to 920, then 390 px. Neither fade obscures the penultimate label
+or focus ring. The panel stays open.
 
-Open **Pages / Agent detail / Plugin selections, viewer cannot update the Agent**
-and **Plugins in admitted version**. Select **Plugins** in each story. At
-390 px and 920 px, check that the entire long plugin ID and the indented JSON fit
-inside the card without horizontal scrolling. Focus **Plugins** and press Tab to
-reach the JSON. At desktop width, check that the long ID fits on one line.
+Create `theme.json` from each [pale and dark fixture](../../tests/browser/console.test.ts).
+Run `OCC_CONSOLE_THEME_DIR=path/to/theme npm run storybook:build`.
+In the iframe URL, replace `frame.html` with `frame-themed.html`.
 
-At 1280 × 1000, open **Pages / Agent detail / Edit Configuration** and make a valid
-edit. Scroll until **Save Configuration** is near the middle of the window and
-**Danger zone** is out of view below it. Save and check that **Edit Configuration**
-has focus in view and **Danger zone** stays below the window. The signed-in test
-in `tests/browser/console-agent-saves.test.ts` delays a real Configuration save.
+Test desktop clicks, then keyboard at 390 px.
+
+- **Agent detail / Layout** — Configuration → Plugins (Right Arrow, Enter).
+- **Credentials / Connection Templates** — Credentials → Connection templates (Tab, Enter).
+
+Check focus before Enter and with Shift+Tab. Only the selection has a solid
+2 px bottom border matching its text color.
+
+Select **Plugins** in **Pages / Agent detail / Plugin selections, viewer cannot
+update the Agent** and **Plugins in admitted version**. At 390 and 920 px,
+the full plugin ID and indented JSON fit the card without horizontal scrolling.
+Tab from **Plugins** to JSON. On desktop, the ID fits one line.
+
+At 1280 × 1000 in **Pages / Agent detail / Edit Configuration**, make a valid edit.
+Scroll **Save Configuration** near mid-screen, with **Danger zone** below the
+viewport. Save. **Edit Configuration** receives focus onscreen. **Danger zone**
+stays below the viewport. See the delayed signed-in save in
+`tests/browser/console-agent-saves.test.ts`.
 
 Reopen **Edit Configuration**. In **Configuration JSON**, select a few characters
 with Shift+Left. Switch browser tabs and return. After the access check, press
@@ -178,50 +188,51 @@ On slow returns, “Still checking…” stays visible until **Credentials** ope
    no file shows **Needs attention**. Choose **Retry**; the notice goes and the
    four files load.
 7. Open **Pages / Agent detail / New version in progress, then current**. Follow
-   its reset steps to check **Refresh deployment** with a stationary pointer
-   through completion and the delayed overview reread. Repeat with a click during
-   that reread: busy feedback is immediate and only one user refresh follows.
-   Reset again. Tab to **v7** under **Latest visible deployment** before
-   completion. When the badge reads **Completed**, check that focus stays visible.
-   Press Enter to open **Deployment** for v7.
+   the reset steps to test a stationary pointer on **Refresh deployment** through
+   completion and the delayed overview reread. Clicking during that reread gives immediate
+   busy feedback and schedules one refresh. Reset, Tab to
+   **v7** under **Latest visible deployment**, and wait for **Completed**. Focus
+   stays visible and Enter opens v7’s **Deployment**.
 
-8. In **New version queued**, check the picker's keyboard round trip. Fold
-   **Deployment details** and Tab to **Run diagnostics for this version**.
-   Polls keep the fold, focus and button position. Repeat expanded at both widths.
-   In **Deployment activity loading**, Configuration shows **Deploying version**
-   on reply. **Deployment activity unavailable** stays neutral.
+8. In **New version queued**, check the picker’s keyboard round trip. Fold
+   **Deployment details** and Tab to **Run diagnostics for this version**. Polls
+   preserve the fold, focus and button position. Repeat expanded at both widths.
+   **Deployment activity loading** shows **Deploying version** on Configuration
+   after the reply. **Deployment activity unavailable** stays neutral.
    In **New version in progress, one status read fails**, open Deployment before
-   the failed poll. The fold stays as chosen through the transient error; the
-   selected record shows the error outside it, with one visible alert. Completion
-   is a terminal result and can expand the details. In **Deployment activity
-   unavailable**, fold the error and press **Refresh deployment**: the repeated
-   error is revealed again.
+   the failed poll. The fold stays as chosen. The selected record shows the error
+   outside it, with one alert. Terminal completion can expand the details. In
+   **Deployment activity unavailable**, fold the error and choose **Refresh
+   deployment** to show the repeated error and reopen the details.
    In **Diagnostics focus when deployment completes**, open the preview in its
-   own tab. Fold **Deployment details** and Tab to **Run diagnostics for this
-   version**. Scroll up until the focused button sits fully inside the lower
-   edge of the viewport. After the delayed poll reports **Completed**, the
-   details open and the same button stays visible and focused. Check desktop and
-   phone widths. At phone width, reload and repeat. This time, scroll to the top
-   after tabbing to the button. The details still open and the reader stays at
-   the top.
+   own tab. Fold **Deployment details**, Tab to **Run diagnostics for this
+   version**, then scroll until the focused button is fully inside the viewport’s
+   lower edge. When **Completed** arrives, details open and the button remains
+   visible and focused. Check desktop and phone. On phone, reload, repeat and
+   scroll to the top after tabbing. Opening the details should preserve this position.
    In **Refresh deployment focus when a newer version appears**, open the preview
-   in its own tab, fold **Deployment details**, and Tab to **Refresh deployment**.
-   About five seconds after queued v7 appears, its quiet poll starts and the
-   button stays enabled. Press Enter during the next six seconds. The button
-   becomes busy immediately and keeps focus as the panel switches to v8.
-   When the simulated record read fails, v8 shows a retry notice and the
-   button is enabled and still focused. Reset and repeat the refresh. While
-   it is pending, press Shift+Tab to move focus to **Deployment details**.
-   When v8 shows the retry notice, focus stays on the summary. Press Enter to
-   fold the details and Space to reopen them. The real Controller regression
-   for this replacement is in
+   in its own tab. Fold **Deployment details** and Tab to **Refresh deployment**.
+   About five seconds after queued v7 appears, the quiet poll starts. The button
+   remains enabled. Press Enter during the next six seconds. It becomes busy
+   immediately and keeps focus as v8 loads. The simulated 503 opens the details
+   with a retry notice. **Refresh deployment** is enabled and focused. Reset and
+   repeat, pressing Shift+Tab while pending. Focus stays on **Deployment
+   details** when the retry notice appears. Enter folds and Space reopens. The real
+   Controller regression is in
    `tests/browser/console-agent-detail-2.test.ts`.
-   These stories simulate responses. The real Controller browser regression in
-   `tests/browser/console-deployment-activity.test.ts` additionally checks queued →
-   503 → queued, queued → running, terminal completion with the diagnostics
-   button focused, a final 403/404, and a delayed success delivered after refusal.
-   Run it for the actual controls and response envelopes. Storybook simulates
-   those Controller responses.
+   Reset with v7’s details open. Refresh during the quiet poll and hold the
+   pointer over **Refresh record**. Click without moving when v8 shows its retry
+   notice to refresh v7’s record. Repeat, clicking while v8 loads.
+   In **Fold deployment details while a newer version loads**, open v7’s details
+   and choose **Refresh deployment**. As v8 loads, details remain open. Fold
+   before the eight-second reply. **Latest visible deployment** then shows v8
+   queued. Details stay folded and v7 stays selected. Repeat without folding
+   to confirm the details stay open.
+   These stories simulate responses. Run
+   `tests/browser/console-deployment-activity.test.ts` for real Controller
+   cases covering queued → 503 → queued, queued → running,
+   terminal completion with diagnostics focused, final 403/404, and delayed
+   success after refusal.
 
 9. Open **Authentication failed, binding editor cannot deploy**
    (`credentialRejectedBindingEditor`). Expect a startup authentication error
