@@ -86,7 +86,7 @@ config:
 flowchart TB
   Start["<b>Worker deploys</b><br/>Parent holds child"] -.->|stale copy or version skew| Held["<b>No release</b><br/>Child stays held"]
   Start -.->|verified release and activation| Work["<b>Running revision</b><br/>Model reply, push, draft PR"]
-  Work -.->|first-release MVP path| Remove["<b>Stop and withdraw Git</b><br/>Block renewal; retire Pod,<br/>route, and credential copies"]
+  Work -.->|first-release MVP path| Remove["<b>Stop and withdraw Git</b><br/>Fence all grants, retire Pod,<br/>route, and credential copies"]
   Remove -.->|retirement unverified| Unknown["<b>Withdrawal pending</b><br/>Report last possible use<br/>or record unknown"]
   Remove -.->|retirement confirmed| Result["<b>New revision</b><br/>Git removed or narrowed<br/>Push denied; model reply works"]
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532
@@ -101,8 +101,8 @@ installation. The parent checks identity, challenge, and current versions at rel
 also requires serving, readiness, transport, and routing checks.
 
 Box sends directly over verified TLS only when both route and credential permissions hold. For
-first-release Git withdrawal, OCE stops the running execution, blocks new issuance and renewal for
-the withdrawn scope, and keeps withdrawal `pending` until
+first-release Git withdrawal, Stop blocks new issuance, renewal and delivery for every grant of
+the retiring execution, including model and Git. Withdrawal stays `pending` until
 [retirement verification](strands-box-held-launch.md#ownership-and-release) confirms that the Pod,
 execution, route, and all delivered credential copies are retired. While pending and at
 confirmation, OCE must report the last possible credential-use timestamp, or explicitly record
@@ -184,14 +184,16 @@ through Installation, Worker, paired Drivers and real Box. Use invented containm
   GitHub. Renew the Git token and push from the same running revision, then verify the ref at
   GitHub. Test withdrawal and expiry separately, each starting from fresh grants and an authorized
   push.
-  - **Withdrawal (first-release path).** Stop the Agent and block new issuance and renewal for the
-    withdrawn Git scope. Keep withdrawal `pending` until OCE verifies that the Pod, execution,
-    route, and all delivered credential copies are retired, and report the last possible
-    credential-use timestamp (or `unknown` when OCE cannot prove that boundary). Refuse any stale
-    copy, rollback to a pre-withdrawal revision, or redeployment that would silently restore
-    withdrawn Git access. Deploy a new revision of the same saved Agent with model access kept and
-    the Git push grant removed or narrowed, and record both revision IDs. On that new revision, try
-    to push a distinct child commit of the last accepted commit to the same ref and require:
+  - **Withdrawal (first-release path).** Request Stop. Verify that OCE blocks new issuance, renewal
+    and delivery for every grant of the retiring execution. Withdrawal stays `pending` until OCE
+    verifies retirement of the original Pod, execution, route and all delivered credential copies.
+    While pending and at confirmation, report the last possible credential-use timestamp (or
+    `unknown` when OCE cannot prove that boundary). Refuse any stale copy, rollback to a
+    pre-withdrawal revision, or redeployment that would silently restore withdrawn Git access.
+    After confirmation, separately authorize the configuration and deployment of a new revision
+    of the same saved Agent. Keep model access and remove or narrow the Git push grant. Record both
+    revision IDs. On the new revision, try to push a distinct child of the last accepted commit to
+    the same ref and require:
     1. an authorization denial for the push,
     2. unchanged GitHub refs,
     3. an independent check that GitHub still accepts the original installation token for that

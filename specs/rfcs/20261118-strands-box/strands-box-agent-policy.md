@@ -96,14 +96,16 @@ redeployment. Hold if uncertain. Revoke and replace any key the old execution co
 Follow [release and withdrawal](strands-box-held-launch.md#ownership-and-release) and
 [containment](strands-box-held-launch.md#trust-boundary). Grants cannot release a child. In the
 first release, Git withdrawal uses verified Stop, confirmed retirement, and redeployment of a new
-revision with Git removed or narrowed while model access continues. In-place withdrawal on the same
-running execution and conversation without Stop is a stretch goal.
+revision that keeps model access and removes or narrows Git. In-place withdrawal on the same
+running execution and conversation, including readback of the reduction on every copy, is a stretch goal.
 
 Audit admission, use, denial, version changes, and withdrawal by execution and scope. For Stop and
 redeployment, record each boundary without secrets or executable attribution:
 
-- the `pending` withdrawal state until the Pod, execution, route, and delivered credential copies
-  are verified retired,
+- Stop admission and the block on issuance, renewal and delivery for all grants of the retiring
+  execution,
+- the `pending` interval until OCE verifies retirement of that Pod, execution, route and all
+  delivered credential copies,
 - the last possible credential-use timestamp (or `unknown` when OCE cannot prove that boundary),
 - confirmed retirement of the old execution,
 - any refused stale copy, rollback to a pre-withdrawal revision, or redeployment that would
@@ -123,7 +125,7 @@ on each. Neither process may retrieve it.
 | Try legacy, ambiguous and executable-only grants separately, then combined executable grants.                                                 | No Agent-wide access. Preserve enforceable scope, exact dispatch and online checks.                                                      |
 | Try ambiguous, mixed or overlapping subjects, unsupported scope, unenforceable executable or port restrictions.                               | Reject each before provisioning. Zero provisioning calls.                                                                                |
 | Replace the execution on the same revision. Try the old binding, another Agent and wrong route, destination, port, method or path separately. | Reject each where enforced. Require a fresh binding. Keep the predecessor denied.                                                        |
-| Revoke binding with permissive Policy. Separately withdraw credential policy (via verified Stop and redeployment in the first release, or live across every copy as a stretch goal). Separately remove Box Policy. | Refuse each fresh request. Missing or stale readback holds startup; unverified retirement keeps withdrawal `pending` and blocks silent grant restoration. |
+| Revoke binding with permissive Policy. Separately remove Box Policy. For Git withdrawal, run [AC-5](index.md#ac-5) on the replacement.        | Refuse each fresh request. Missing or stale readback holds startup. Block replacement while retirement is unverified.                    |
 | Deny a request on an allowed proxy connection.                                                                                                | Record TCP separately. Zero denied application bytes forwarded, unauthorized injections or provider operations.                          |
 | Try forbidden destination, forbidden port and direct egress.                                                                                  | Zero connections.                                                                                                                        |
 | Probe control and release.                                                                                                                    | Across all refusals require zero protected disclosures, control mutations or unauthorized releases. Preserve stronger protection levels. |

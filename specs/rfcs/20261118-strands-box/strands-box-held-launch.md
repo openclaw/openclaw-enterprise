@@ -94,22 +94,31 @@ flowchart TB
    stronger startup check leaves general deferred detection unchanged. Its wire format remains open.
 3. **Maintain.** Lost authorization, revocation, expiry, replacement, companion loss, or an
    unreadable current version blocks release and use at the next check.
-   - **First-release Git withdrawal (verified Stop and redeployment).** When withdrawing Git access
-     through Stop, TokenService must block new issuance and renewal for the withdrawn scope.
-     Withdrawal must remain `pending` (never marked confirmed) until Compute and CredentialProxy
-     verify that the stopped Pod and execution have terminated, the withdrawn route is retired, all
-     delivered credential copies are removed, and no restart can reuse the withdrawn grant. While
-     pending and at confirmation, OCE must report the last possible credential-use timestamp, or
-     explicitly record `unknown` when it cannot prove the retirement or use boundary. Only after
-     confirmed retirement may Worker deploy a new revision with the remaining selected grants (for
-     example, model access kept and Git removed or narrowed).
+   - **First-release Git withdrawal (verified Stop and redeployment).** Stop applies to the whole
+     Agent. Withdrawal becomes `pending` when OCC admits Stop, records stopped intent and queues
+     reconciliation. HTTP 202 confirms admission only. Stop does not select a narrower Git scope.
+     From admission, TokenService must refuse new issuance and renewal for **every grant** of the
+     retiring execution, including model and Git. CredentialProxy must refuse new delivery to that
+     execution, including late results from work already in progress. Worker must recover the same
+     fence after a restart from the recorded intent and the original revision and execution bindings.
+     Credentials already delivered can still be used while retirement is pending. A send authorized
+     earlier can start or finish in that interval. The provider can apply a dispatched request later.
+     Reconcile uncertain effects without replay.
+   - **Confirm retirement.** For the original revision and execution, Compute must verify that the
+     Pod and execution have terminated and the route is gone. CredentialProxy must verify withdrawal
+     of every delivery, removal of all copies, and that no restart or late delivery can restore them.
+     Keep withdrawal `pending` and block replacement if any evidence is missing or stale. While pending
+     and at confirmation, report the last possible credential-use timestamp or `unknown` if unproved.
+     Only after confirmation may OCE authorize the configuration change and admit a new revision
+     with model access and narrower or no Git access. Stop grants no authority to deploy it.
    - **Live updates and stretch-goal in-place withdrawal.** Acknowledge delivery, policy changes,
      rotation, or future in-place live withdrawal (same running execution and conversation without
      Stop) only when every applicable serving copy reports and enforces the new version. Missing,
      stale, foreign, or ambiguous readback leaves delivery unconfirmed, and a rejected withdrawal
      remains incomplete. Under
      [RFC-0023](../0023-egress-proxy-credential-lifecycle/protocol.md#withdraw-and-recover), a send
-     authorized before withdrawal can start after acknowledgment.
+     authorized before a live policy reduction can start after acknowledgment of that reduction.
+     A retired execution cannot start a send after confirmed Stop.
 4. **Recover.** After Worker or reply loss, check incarnation and delivery before adoption or
    release. A replacement rejects the old challenge, projections, acknowledgment, and release.
    Verify fresh installation and delivery before signing. Refuse stale copies, rollback to a
@@ -175,14 +184,14 @@ still need separate authorization.
 
 Extend maintained integration coverage through the real Agent.
 
-| Criterion             | Required evidence                                                                                                                                                                                                                                                                                          |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| AC-0 — Selection (P0) | Exercise OCC Installation, installed package loader and Worker/Compute. Verify both selections, default legacy Git success and denial, one typed owner and all [selection checks](#credentialproxy-contract-selection), counts and cleanup.                                                                |
-| AC-1 — Observation    | Read pending and validated terminal status while unready. No activation. Reject forged, cross-revision, stale and replacement reports.                                                                                                                                                                     |
+| Criterion             | Required evidence                                                                                                                                                                                                                                                                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| AC-0 — Selection (P0) | Exercise OCC Installation, installed package loader and Worker/Compute. Verify both selections, default legacy Git success and denial, one typed owner and all [selection checks](#credentialproxy-contract-selection), counts and cleanup.                                                                                                            |
+| AC-1 — Observation    | Read pending and validated terminal status while unready. No activation. Reject forged, cross-revision, stale and replacement reports.                                                                                                                                                                                                                 |
 | AC-2 — Release        | Prove [release through activation](#ownership-and-release). Commit before failed delivery. Hold on unanimous stale versions or one stale peer. Reject stale signatures at use and other startups’ authority. Match all selected grants (including both model and Git when paired) to one execution and recipient. Reconcile failures and lost replies. |
-| AC-3 — Authority      | Verify native caller and child, provenance, binding, file identity, read-only CA and cleanup. Reject substitution, replacement, stale release, unintended inherited descriptors and writable aliases. Check both endpoints if transferring a descriptor.                                                   |
-| AC-4 — Containment    | Probe the [boundary](#trust-boundary) with sentinels. Test Policy permit, deny and absence independently of OCE. Exercise [pilot criteria](strands-box-agent-policy.md#acceptance-criteria), including executable and port limits. Preserve OpenShell success, refusal, readiness and exposure withdrawal. |
-| AC-5 — Installation   | Complete the [clean ARM64 Helm journey](../../plans/20261118-strands-box.md#outcome-and-scope) and [installation checks](../../plans/20261118-strands-box.md#ordered-pull-requests) with reviewed source, images and independent provider readback.                                                        |
+| AC-3 — Authority      | Verify native caller and child, provenance, binding, file identity, read-only CA and cleanup. Reject substitution, replacement, stale release, unintended inherited descriptors and writable aliases. Check both endpoints if transferring a descriptor.                                                                                               |
+| AC-4 — Containment    | Probe the [boundary](#trust-boundary) with sentinels. Test Policy permit, deny and absence independently of OCE. Exercise [pilot criteria](strands-box-agent-policy.md#acceptance-criteria), including executable and port limits. Preserve OpenShell success, refusal, readiness and exposure withdrawal.                                             |
+| AC-5 — Installation   | Complete the [clean ARM64 Helm journey](../../plans/20261118-strands-box.md#outcome-and-scope) and [installation checks](../../plans/20261118-strands-box.md#ordered-pull-requests) with reviewed source, images and independent provider readback.                                                                                                    |
 
 ## Delivery, alternatives, and open decisions
 

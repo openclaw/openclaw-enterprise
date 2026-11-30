@@ -33,12 +33,8 @@ inference. Refuse personal access tokens, interactive login, and WebSocket crede
   The migration needs separate approval.
 - **Both grants, proposed.** Verify delivery to the same execution before release. Measure and
   document the longest withdrawal delay and how to end access before piloting Git. A short,
-  documented delay need not block the model upgrade. For first-release Git withdrawal via Stop,
-  block new issuance and renewal for the withdrawn scope, keep withdrawal `pending` until OCE
-  verifies that the Pod, execution, route, and all delivered credential copies are retired, and
-  report the last possible credential-use timestamp (or `unknown` when OCE cannot prove that
-  boundary). Refuse stale copies, rollback to a pre-withdrawal revision, and any redeployment that
-  would silently restore withdrawn Git access.
+  documented delay need not block the model upgrade. For first-release Git withdrawal, Stop
+  fences every grant of the retiring execution. Verify retirement before admitting a replacement.
 
 The [evidence summary](../rfcs/20261118-strands-box/index.md#delivery-and-verification)
 distinguishes the hosted draft PR from standalone stock Box renewal. An earlier controlled
@@ -82,21 +78,24 @@ each behavior change. Verify the [criteria](../rfcs/20261118-strands-box/index.m
      out of Agent arguments, configuration, inference, responses, and logs.
 4. **Rotate and withdraw (AC-2, AC-4, AC-5).** Exercise [failed delivery, stale copies, rejected withdrawal, and lost replies](../rfcs/20261118-strands-box/strands-box-held-launch.md#ownership-and-release).
    Run separate withdrawal and expiry trials, each starting with fresh grants and an authorized
-   push. Test a send authorized before withdrawal that starts after acknowledgment, and read back
-   uncertain GitHub effects without replay.
-   - **Withdrawal (first-release path).** Stop the Agent, block new issuance and renewal for the
-     withdrawn Git scope, keep withdrawal `pending` until OCE verifies that the Pod, execution,
-     route, and all delivered credential copies are retired, and report the last possible
-     credential-use timestamp (or `unknown` when OCE cannot prove that boundary). Refuse stale
-     copies, rollback to a pre-withdrawal revision, and any redeployment that would silently
-     restore withdrawn Git access. Remove or narrow Git, retain model access, deploy a new revision
-     of the same saved Agent, and record both revision IDs. On that new revision, run the
+   push. Read back uncertain GitHub effects without replay.
+   - **Withdrawal (first-release path).** Request Stop and record its admission separately from
+     retirement. While withdrawal is `pending`, verify that TokenService refuses issuance and
+     renewal for both grants and CredentialProxy refuses delivery to the retiring execution.
+     Check for effects of previously authorized sends. Block replacement until Compute and
+     CredentialProxy verify retirement of the original Pod, execution, route and every delivered
+     copy. Report the last possible credential-use timestamp or `unknown` while pending and at
+     confirmation. Refuse stale copies, rollback and redeployment that would restore withdrawn
+     access. Only then, with separate authorization, remove or narrow Git, retain model access
+     and deploy a new revision of the same saved Agent. Record both revision IDs. On it, run the
      [AC-5 withdrawal checks](../rfcs/20261118-strands-box/index.md#ac-5): require an authorization
      denial for pushing a distinct child commit of the last accepted commit to the same ref,
      unchanged GitHub refs, an independent check that GitHub still accepts the original
      installation token for that repository, and a fresh model reply proving model access still
-     works. In-place withdrawal on the same running execution and conversation without Stop remains
-     a stretch goal.
+     works.
+   - **In-place withdrawal (stretch goal only).** On the same running execution and conversation,
+     verify the reduced policy on every serving copy before acknowledging live withdrawal. Test
+     a send authorized before that acknowledgment that starts afterward.
    - **Expiry without renewal (single running revision).** Without stopping or redeploying, let the
      Git token expire on the same running revision. Require an authorization denial for pushing a
      distinct commit to the same ref, verify the GitHub ref is unchanged, and get another model
