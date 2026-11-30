@@ -58,22 +58,30 @@ On both listeners, the supervisor closes a connection if its TLS handshake has n
 ## Stock launcher
 
 The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
-uses the unmodified Box v0.3.3 release for Linux ARM64. Kubernetes supplies the
-provider key to the trusted launcher, which passes it to Box. The Agent and its
-children run inside Box in the same container. They must be unable to read the
-key from either process. The workspace node connects to the Gateway. The Agent
-has no Gateway tunnel. Its model traffic goes through Box to OpenAI.
+uses the unmodified Box v0.3.3 release for Linux ARM64 (`arm64`) or Linux x86-64
+(`amd64`). Box v0.3.3 on Linux requires `EXPERIMENTAL_LINUX_SUPPORT=TRUE`, which
+both OCE launchers (`stock-launch.mjs` and `outer.mjs`) set when starting Box.
+Kubernetes supplies the provider key to the trusted launcher, which passes it to
+Box. The Agent and its children run inside Box in the same container. They must
+be unable to read the key from either process. The workspace node connects to
+the Gateway. The Agent has no Gateway tunnel. Its model traffic goes through Box
+to OpenAI.
 
-Use the release distribution `box-v0.3.3-linux-arm64.tar.gz` from the
+Download the matching release distribution (`box-v0.3.3-linux-arm64.tar.gz` or
+`box-v0.3.3-linux-x86_64.tar.gz`) from the
 [Box v0.3.3 release](https://github.com/strands-agents/box/releases/tag/v0.3.3).
 Verify the archive and each extracted file against these SHA-256 digests before building.
 
-| Artifact                         | SHA-256                                                            |
-| -------------------------------- | ------------------------------------------------------------------ |
-| `box-v0.3.3-linux-arm64.tar.gz`  | `a36fd2509929d4732ca0f8f91676b8b342517e9fe8c54e018dd6af0d2c437bd0` |
-| `box` (supply as `strands-box`)  | `1f8093dc66e89c1c5dbb972429ae57c2b2a219d5a62c3cb721fe136d23a8d6c6` |
-| `strands-box-contain-trampoline` | `f9fdcb0f0388ce19d2fccba2fa142004c684afc5e2bdae998baf84eaa3f7a7be` |
-| `strands-box-sock-alias`         | `a5c41441fb5d79e7c84e0b1e71bb6c7fe4b70ead6e4ec1574c20d37e14904fe6` |
+| Architecture | Artifact                         | SHA-256                                                            |
+| ------------ | -------------------------------- | ------------------------------------------------------------------ |
+| `arm64`      | `box-v0.3.3-linux-arm64.tar.gz`  | `a36fd2509929d4732ca0f8f91676b8b342517e9fe8c54e018dd6af0d2c437bd0` |
+| `arm64`      | `box` (supply as `strands-box`)  | `1f8093dc66e89c1c5dbb972429ae57c2b2a219d5a62c3cb721fe136d23a8d6c6` |
+| `arm64`      | `strands-box-contain-trampoline` | `f9fdcb0f0388ce19d2fccba2fa142004c684afc5e2bdae998baf84eaa3f7a7be` |
+| `arm64`      | `strands-box-sock-alias`         | `a5c41441fb5d79e7c84e0b1e71bb6c7fe4b70ead6e4ec1574c20d37e14904fe6` |
+| `amd64`      | `box-v0.3.3-linux-x86_64.tar.gz` | `ad8ded47cfd1239f622ec4e9d66ecef64ec9a9317bd85c6a89c1b012e9c6c4b0` |
+| `amd64`      | `box` (supply as `strands-box`)  | `aa42701f30225f856cdec172e2977315adab5b84f3548f6e590381d70c5bcdf3` |
+| `amd64`      | `strands-box-contain-trampoline` | `1360d73dd4de035765cbc719867a20a474d4d328d9300425e627bd5abbc7c159` |
+| `amd64`      | `strands-box-sock-alias`         | `768298a2d285413dec6181efe965c28c84f79ad887cfe59e721a81c17e5c0465` |
 
 The existing `oce-strands-box-v0.3.1` AppArmor and seccomp profile names identify
 the unchanged policy. Keep those profiles and the RuntimeClass guard intact.
@@ -88,7 +96,9 @@ class across the cluster. Keep tenant labels Restricted. A separate validating
 policy must remain in force for the full lifetime of the exemption.
 
 1. Pin the provider image by digest and verify the Box release binaries.
-   Restrict scheduling to reviewed nodes. Install the
+   Select `kubernetes.io/arch: arm64` or `kubernetes.io/arch: amd64` to match
+   the companion image architecture and node-qualified seccomp profile. Restrict
+   scheduling to reviewed nodes. Install the
    [node profiles](../../deploy/runtime/strands-box/profiles/README.md) in enforce mode.
    The seccomp generator requires the OCI Linux specification from an ordinary
    Restricted container using the reviewed containerd defaults.

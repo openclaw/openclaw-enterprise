@@ -72,7 +72,9 @@ Credential Proxy and repository credentials unconfigured.
    masked `/proc`. [Box #482](https://github.com/strands-agents/box/pull/482)
    supplies the experimental launcher. Set `drivers.compute.configuration.images.agent`
    to the companion image digest.
-2. Select Linux ARM64 nodes that support Pod user namespaces. Install the
+2. Select Linux ARM64 (`arm64`) or Linux x86-64 (`amd64`) nodes that support Pod
+   user namespaces. Set `nodeSelector["kubernetes.io/arch"]` to `arm64` or
+   `amd64` to match the companion image architecture and the node-qualified
    [Strands seccomp profile](../../../scripts/generate-strands-box-seccomp.ts)
    generated from the node’s RuntimeDefault. If the node enforces AppArmor,
    the receiver’s profile must permit the mount operations that Box uses to
@@ -97,7 +99,7 @@ drivers:
       kubernetes:
         seccompProfile: profiles/strands-box.json
         nodeSelector:
-          kubernetes.io/arch: arm64
+          kubernetes.io/arch: arm64 # or amd64, matching the companion image and seccomp profile
           oce-role: agents
         controlPlanePeer:
           namespace: openclaw-system
@@ -170,9 +172,10 @@ namespace (`SANDBOX_HARNESS_UNSUPPORTED`).
    exemption.
 3. Configure `drivers.compute.configuration` and the `strands-box-sandbox`
    Driver in the Installation. Keep the required Compute settings, the
-   `network.providerHarness` supervisor route above, the node selector, and the
-   control-plane peer. Replace `oce-0123456789abcde` with your exact Kubernetes
-   namespace name:
+   `network.providerHarness` supervisor route above, the node selector
+   (`kubernetes.io/arch` set to `arm64` or `amd64` matching the companion image
+   and node-qualified seccomp profile), and the control-plane peer. Replace
+   `oce-0123456789abcde` with your exact Kubernetes namespace name:
 
 ```yaml
 drivers:
@@ -204,8 +207,10 @@ OpenAI defaults, or use the values shown above. The custom `baseUrl` in the
 default receiver example is incompatible with the stock launcher.
 
 Select a dedicated Codex Agent with a static, dedicated OpenAI API key and the
-Responses endpoint. The preview targets unmodified Box 0.3.3. Before enabling
-it, verify the release distribution and requalify the profiles in the
+Responses endpoint. The preview targets unmodified Box 0.3.3 on Linux ARM64 or
+Linux x86-64; OCE's launchers set `EXPERIMENTAL_LINUX_SUPPORT=TRUE` for Box
+0.3.3 Linux support. Before enabling it, verify the release distribution and
+requalify the profiles in the
 [deployment and isolation requirements](../../flows/strands-box-companion.md#stock-launcher).
 
 The trusted launcher reads the key from the revision Secret and passes it to

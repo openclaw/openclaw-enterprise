@@ -26,12 +26,12 @@ export async function preparedHarness(): Promise<Context> {
   return fixture.provisions[0]!;
 }
 
-export function selection(namespace?: string): StrandsBoxOptions {
+export function selection(namespace?: string, arch = "arm64"): StrandsBoxOptions {
   return {
     kubernetes: {
       ...(namespace !== undefined && { stockLauncher: { namespace } }),
       seccompProfile: "oce-strands-box-v0.3.1.json",
-      nodeSelector: { "kubernetes.io/arch": "arm64" },
+      nodeSelector: { "kubernetes.io/arch": arch },
       controlPlanePeer: { namespace: "control-plane", podLabels: { app: "worker" } },
     },
     policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
