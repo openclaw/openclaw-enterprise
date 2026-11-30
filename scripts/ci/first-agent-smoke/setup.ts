@@ -441,6 +441,14 @@ export async function setLocalSetupAudit(
   enabled: boolean,
   options?: RunOptions,
 ) {
+  // Later Helm upgrades read this file. A command-line override alone lets
+  // channel setup reset the audit switch and restart serving Gateways.
+  const valuesPath = join(stack.directory, "helm-values.json");
+  const values = JSON.parse(await readFile(valuesPath, "utf8")) as {
+    controlPlaneAudit?: { enabled: boolean };
+  };
+  values.controlPlaneAudit = { ...values.controlPlaneAudit, enabled };
+  await writeFile(valuesPath, JSON.stringify(values), { mode: 0o600 });
   await run(
     "helm",
     [
@@ -454,9 +462,7 @@ export async function setLocalSetupAudit(
       "--kube-context",
       stack.context,
       "-f",
-      join(stack.directory, "helm-values.json"),
-      "--set",
-      `controlPlaneAudit.enabled=${enabled}`,
+      valuesPath,
       "--wait",
       "--timeout",
       "5m",
