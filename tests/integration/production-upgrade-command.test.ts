@@ -79,16 +79,26 @@ async function fixture(t: TestContext) {
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 test("workspace verification compares every submitted copy on the selected retained claim", async (t) => {
+  if (process.platform !== "linux") {
+    t.skip("The verifier uses Linux procfs");
+    return;
+  }
   const f = await fixture(t);
   const bin = join(f.directory, "bin");
   const local = join(f.directory, "private-copies");
   const workspace = join(f.directory, "workspace");
   const marker = join(f.directory, "remote-args.json");
+  const reads = join(f.directory, "target-reads.jsonl");
   const expectedFiles = [join(local, "AGENTS.md"), join(local, "SOUL.md")];
   const remoteFiles = [join(workspace, "AGENTS.md"), join(workspace, "SOUL.md")];
   const contents = ["fixture-private-agents\n", "active 😀\n"];
   const expectedHash = createHash("sha256").update(contents[0]!).digest("hex");
   const kubeconfig = join(f.directory, f.input.kubeconfig);
+  const token = "fixture-private-workspace-token";
+  const originalConfig = JSON.stringify({
+    ...kubeconfigFor(f.input.context),
+    users: [{ name: "operator", user: { token } }],
+  });
   const target = [
     "--kubeconfig",
     kubeconfig,
@@ -105,8 +115,7 @@ test("workspace verification compares every submitted copy on the selected retai
     await writeFile(expectedFiles[index]!, content);
     await writeFile(remoteFiles[index]!, content);
   }
-  // Model the remote response on every operator platform. On Linux, also run
-  // the actual container command against the fixture filesystem.
+  // Model the API response and also run the container command on the fixture filesystem.
   await writeFile(
     join(bin, "kubectl"),
     String.raw`#!/usr/bin/env python3
@@ -115,9 +124,41 @@ import hashlib, json, os, pathlib, shlex, subprocess, sys
 root = pathlib.Path(os.environ["WORKSPACE_TEST_DIR"])
 mode = os.environ["WORKSPACE_TEST_MODE"]
 marker = root / "remote-args.json"
-target = ["--kubeconfig", str(root / "kubeconfig"), "--context", "reviewed-context", "--namespace", "tenant"]
-assert sys.argv[1:7] == target and os.environ["KUBERC"] == "off" and os.environ["KUBECTL_KUBERC"] == "false"
+source = root / "kubeconfig"
+assert sys.argv[1] == "--kubeconfig" and sys.argv[3:5] == ["--context", "reviewed-context"]
+assert os.environ["KUBERC"] == "off" and os.environ["KUBECTL_KUBERC"] == "false"
+config_path = pathlib.Path(sys.argv[2])
+config = json.loads(config_path.read_text())
+context = next(c for c in config["contexts"] if c["name"] == "reviewed-context")
+cluster = next(c for c in config["clusters"] if c["name"] == context["context"]["cluster"])
+server = cluster["cluster"]["server"]
+if sys.argv[5:] == ["config", "view", "--minify", "--flatten", "--raw", "-o", "json"]:
+    assert config_path == source
+    config["current-context"] = context["name"]
+    config["contexts"] = [context]
+    config["clusters"] = [cluster]
+    print(json.dumps(config))
+    sys.exit(0)
+assert sys.argv[5:7] == ["--namespace", "tenant"]
 request = sys.argv[7:]
+with (root / "target-reads.jsonl").open("a") as reads:
+    print(json.dumps([request[0:2], server]), file=reads)
+user = config["users"][0]["user"]
+if "exec" in user:
+    command = user["exec"]["command"]
+    if "/" in command and not os.path.isabs(command):
+        command = config_path.parent / command
+    token = json.loads(subprocess.check_output([command]))["status"]["token"]
+else:
+    token = user["token"]
+assert token == "fixture-private-workspace-token"
+assert all(token not in value for value in [*sys.argv, *os.environ.values()])
+def switch_target(destination):
+    updated = json.loads(source.read_text())
+    next(c for c in updated["clusters"] if c["name"] == "selected")["cluster"]["server"] = destination
+    pending = root / "next-config"
+    pending.write_text(json.dumps(updated))
+    pending.replace(source)
 after_read = marker.exists()
 if request == ["get", "pod", "harness-pod", "-o", "json"]:
     mounts = [{"name": "openclaw-workspace", "mountPath": "/home/node/workspace", "subPath": "workspace"}]
@@ -139,6 +180,8 @@ if request == ["get", "pod", "harness-pod", "-o", "json"]:
         }]},
     }))
 elif request == ["get", "pvc", "workspace-claim", "-o", "json"]:
+    if mode == "swapped-target" and not after_read:
+        switch_target("https://127.0.0.1:11")
     print(json.dumps({
         "kind": "PersistentVolumeClaim",
         "metadata": {"name": "workspace-claim", "namespace": "tenant",
@@ -150,11 +193,14 @@ else:
     assert request[:8] == ["exec", "harness-pod", "--container", "agent", "--", "bash", "-p", "-c"]
     marker.write_text(json.dumps(request[5:]))
     assert request[9] == "verify-upgrade-workspace"
+    if mode == "swapped-target":
+        switch_target("https://127.0.0.1:9")
     if mode != "remote-shell":
         names = request[10:]
         assert names and all(name in ("AGENTS.md", "SOUL.md") for name in names)
+        directory = "private-copies" if server == "https://127.0.0.1:11" else "workspace"
         for name in (names[:1] if mode == "truncated" else names):
-            print(hashlib.sha256((root / "workspace" / name).read_bytes()).hexdigest())
+            print(hashlib.sha256((root / directory / name).read_bytes()).hexdigest())
         print("fixture-private-cluster-diagnostic", file=sys.stderr)
         sys.exit(1 if mode == "late-failure" else 0)
     # Keep the real Linux descriptor IDs. Substitute only our synthetic mount table.
@@ -179,8 +225,11 @@ else:
     mode = "normal",
     claimUid = "claim-1",
     paths = expectedFiles,
+    config = originalConfig,
   ) => {
     await rm(marker, { force: true });
+    await rm(reads, { force: true });
+    await writeFile(kubeconfig, config);
     const result = spawnSync(
       process.execPath,
       [
@@ -198,6 +247,8 @@ else:
         timeout: 10_000,
         env: {
           PATH: [bin, process.env.PATH].join(":"),
+          HOME: f.directory,
+          TMPDIR: f.directory,
           WORKSPACE_TEST_DIR: f.directory,
           WORKSPACE_TEST_MODE: mode,
         },
@@ -223,6 +274,7 @@ else:
       f.directory,
       expectedHash,
       contents[0]!,
+      token,
       "fixture-private-cluster-diagnostic",
       "unsubmitted-private.md",
     ]) {
@@ -236,12 +288,61 @@ else:
   // A representative first file and matching size must not hide a stale second file.
   await writeFile(remoteFiles[1]!, "former 😀\n");
   await verify(1);
+  await verify(1, "swapped-target");
+  assert.deepEqual(
+    (await readFile(reads, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line)),
+    [
+      ["get", "pod"],
+      ["get", "pvc"],
+      ["exec", "harness-pod"],
+      ["get", "pvc"],
+      ["get", "pod"],
+    ].map((request) => [request, "https://127.0.0.1:9"]),
+  );
+  for (const externalAuth of [
+    { "auth-provider": { name: "fixture-provider" } },
+    { tokenFile: "fixture-token" },
+  ]) {
+    const configured = {
+      ...kubeconfigFor(f.input.context),
+      users: [{ name: "operator", user: externalAuth }],
+    };
+    assert.equal(
+      await verify(2, "normal", "claim-1", expectedFiles, JSON.stringify(configured)),
+      "",
+    );
+    await assert.rejects(readFile(reads), { code: "ENOENT" });
+  }
   await rm(remoteFiles[1]!);
   await verify(2);
   await writeFile(remoteFiles[1]!, contents[1]!);
+  await t.test("the snapshot preserves trusted exec credential command lookup", async () => {
+    const plugin = join(bin, "fixture-plugin");
+    const credentialApi = "client.authentication.k8s.io/v1";
+    const credential = JSON.stringify({
+      apiVersion: credentialApi,
+      kind: "ExecCredential",
+      status: { token },
+    });
+    await writeFile(plugin, `#!/bin/sh\nprintf '%s\\n' '${credential}'\n`, { mode: 0o700 });
+    for (const command of ["fixture-plugin", "./bin/fixture-plugin", plugin]) {
+      const configured = {
+        ...kubeconfigFor(f.input.context),
+        users: [
+          {
+            name: "operator",
+            user: { exec: { apiVersion: credentialApi, command, interactiveMode: "Never" } },
+          },
+        ],
+      };
+      await verify(0, "normal", "claim-1", expectedFiles, JSON.stringify(configured));
+    }
+  });
   await t.test(
     "the Harness command hashes files on the visible Linux workspace mount",
-    { skip: process.platform !== "linux" },
     async () => {
       const mountinfo = join(f.directory, "mountinfo");
       const workspaceMount = `40 39 8:1 /workspace ${workspace} rw - ext4 /volume rw\n`;

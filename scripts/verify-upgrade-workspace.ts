@@ -1,7 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
-import { basename, posix } from "node:path";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { V1PersistentVolumeClaim, V1Pod } from "@kubernetes/client-node";
 
@@ -57,6 +68,85 @@ done
 
 // Only errors constructed with fixed messages can reach the operator.
 class ComparisonUnavailable extends Error {}
+
+function runKubectl(args: string[], configFd?: number) {
+  return spawnSync("kubectl", args, {
+    encoding: "utf8",
+    timeout: 30_000,
+    maxBuffer: 1024 * 1024,
+    killSignal: "SIGKILL",
+    env: { ...process.env, KUBERC: "off", KUBECTL_KUBERC: "false" },
+    stdio: configFd === undefined ? "pipe" : ["ignore", "pipe", "pipe", configFd],
+  });
+}
+
+function pinKubeconfig(kubeconfig: string, context: string): number {
+  if (process.platform !== "linux") {
+    throw new ComparisonUnavailable("Run this check on a trusted Linux host with procfs.");
+  }
+  // This command is local. Kubectl selects the context and resolves file references
+  // using the original kubeconfig location before embedding TLS material.
+  const result = runKubectl([
+    "--kubeconfig",
+    kubeconfig,
+    "--context",
+    context,
+    "config",
+    "view",
+    "--minify",
+    "--flatten",
+    "--raw",
+    "-o",
+    "json",
+  ]);
+  if (result.error || result.status !== 0) {
+    throw new ComparisonUnavailable("Check the selected kubeconfig, context and TLS files.");
+  }
+  const config = JSON.parse(result.stdout) as {
+    "current-context"?: string;
+    clusters?: { cluster: { server?: string } }[];
+    users?: {
+      user: { exec?: { command?: string }; "auth-provider"?: unknown; tokenFile?: string };
+    }[];
+  };
+  if (config["current-context"] !== context || !config.clusters?.[0]?.cluster.server) {
+    throw new ComparisonUnavailable("Check that the selected kubeconfig context has a server.");
+  }
+  for (const { user } of config.users ?? []) {
+    if (user["auth-provider"] || user.tokenFile) {
+      throw new ComparisonUnavailable(
+        "Use a trusted kubeconfig without auth providers or token files.",
+      );
+    }
+    // Kubectl flattens TLS files but leaves exec commands relative to the source.
+    const plugin = user.exec;
+    if (plugin?.command?.includes("/") && !isAbsolute(plugin.command)) {
+      plugin.command = resolve(dirname(kubeconfig), plugin.command);
+    }
+  }
+
+  let fd: number | undefined;
+  try {
+    const directory = mkdtempSync(join(tmpdir(), "oce-workspace-"));
+    try {
+      const path = join(directory, "kubeconfig");
+      fd = openSync(path, "wx+", 0o600);
+      // Unlink before writing credentials. Each kubectl opens its inherited
+      // descriptor through procfs and reads from the start of the same file.
+      unlinkSync(path);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+    writeFileSync(fd, JSON.stringify(config));
+    return openSync(`/proc/self/fd/${fd}`, "r");
+  } catch {
+    throw new ComparisonUnavailable(
+      "Check that the Linux host has procfs and a writable temp directory.",
+    );
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
 
 function localHash(path: string): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -141,16 +231,17 @@ function compare(argv: string[]): boolean {
   }
 
   const expected = paths.map(localHash);
-  const target = ["--kubeconfig", kubeconfig, "--context", context, "--namespace", namespace];
+  const target = [
+    "--kubeconfig",
+    "/proc/self/fd/3",
+    "--context",
+    context,
+    "--namespace",
+    namespace,
+  ];
   const podRead = ["get", "pod", pod, "-o", "json"];
   function kubectl(...args: string[]): string {
-    const result = spawnSync("kubectl", [...target, ...args], {
-      encoding: "utf8",
-      timeout: 30_000,
-      maxBuffer: 1024 * 1024,
-      killSignal: "SIGKILL",
-      env: { ...process.env, KUBERC: "off", KUBECTL_KUBERC: "false" },
-    });
+    const result = runKubectl([...target, ...args], configFd);
     if (result.error || result.status !== 0) {
       throw new ComparisonUnavailable(
         args[0] === "exec"
@@ -231,34 +322,39 @@ function compare(argv: string[]): boolean {
     return volume;
   }
 
-  const before = readPod();
-  const volume = readClaim(before.claim);
-  const hashes = kubectl(
-    "exec",
-    pod,
-    "--container",
-    "agent",
-    "--",
-    "bash",
-    "-p",
-    "-c",
-    hashWorkspace,
-    "verify-upgrade-workspace",
-    ...names,
-  ).split("\n");
-  const afterVolume = readClaim(before.claim);
-  const after = readPod();
-  if (afterVolume !== volume || JSON.stringify(after) !== JSON.stringify(before)) {
-    throw new ComparisonUnavailable("The Pod or claim binding changed during the read.");
+  const configFd = pinKubeconfig(kubeconfig, context);
+  try {
+    const before = readPod();
+    const volume = readClaim(before.claim);
+    const hashes = kubectl(
+      "exec",
+      pod,
+      "--container",
+      "agent",
+      "--",
+      "bash",
+      "-p",
+      "-c",
+      hashWorkspace,
+      "verify-upgrade-workspace",
+      ...names,
+    ).split("\n");
+    const afterVolume = readClaim(before.claim);
+    const after = readPod();
+    if (afterVolume !== volume || JSON.stringify(after) !== JSON.stringify(before)) {
+      throw new ComparisonUnavailable("The Pod or claim binding changed during the read.");
+    }
+    if (
+      hashes.pop() !== "" ||
+      hashes.length !== expected.length ||
+      hashes.some((hash) => !/^[0-9a-f]{64}$/.test(hash))
+    ) {
+      throw new ComparisonUnavailable("The workspace read returned incomplete results.");
+    }
+    return expected.every((hash, index) => hash === hashes[index]);
+  } finally {
+    closeSync(configFd);
   }
-  if (
-    hashes.pop() !== "" ||
-    hashes.length !== expected.length ||
-    hashes.some((hash) => !/^[0-9a-f]{64}$/.test(hash))
-  ) {
-    throw new ComparisonUnavailable("The workspace read returned incomplete results.");
-  }
-  return expected.every((hash, index) => hash === hashes[index]);
 }
 
 const help = `Compare submitted edits before replacing a dedicated Codex Gateway.
@@ -282,7 +378,12 @@ and USER.md. Protect other edits separately before replacing the Gateway.
     --claim-uid "$WORKSPACE_CLAIM_UID" \\
     -- "$copies/AGENTS.md" "$copies/SOUL.md"
 
-Use a trusted kubeconfig, client and Harness. The command needs existing
+Run on a trusted Linux host with procfs and a writable temp directory. Use a
+trusted kubeconfig with inline credentials, client certificates or trusted
+noninteractive exec plugins. Relative TLS paths and relative plugin paths are
+resolved from the original kubeconfig. Auth providers and token files are
+unsupported. All cluster calls use the same captured context and TLS settings.
+The check also requires a trusted client and Harness. It needs existing
 permission to get the Pod and its persistent volume claim and to execute
 commands in the Pod. It runs Bash with realpath, sha256sum and Linux /proc.
 Only the selected filenames go to the Pod alongside the fixed command.
