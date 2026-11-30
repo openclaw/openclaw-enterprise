@@ -691,6 +691,15 @@ exec "$0.fixture" "$@"
         /does not support the installed database history \(MIGRATION_HISTORY_UNSUPPORTED\).*Preserve the database and select an image verified against this history/,
       ],
       [
+        "successful Job with a conflicting failure receipt",
+        {
+          phase: "Succeeded",
+          log:
+            '{"event":"migration.checked-for-installation","history":"completed"}\n' + unsupported,
+        },
+        /did not report a successful guarded database migration check/,
+      ],
+      [
         "conflicting guarded receipt",
         {
           phase: "Failed",
@@ -1402,33 +1411,41 @@ exec "$0.fixture" "$@"
       },
     );
 
-    await t.test("busy migration names the lock while keeping the original Job", async (t) => {
-      const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
-      const marker = "private-job-marker";
-      await writeFile(
-        statePath,
-        JSON.stringify({
-          ...stopped,
-          preflightResults: {
-            "--apply-for-installation": {
-              phase: "Failed",
-              log: marker + '\n{"event":"migration.failed","code":"MIGRATION_DATABASE_BUSY"}\n',
+    const busy = '{"event":"migration.failed","code":"MIGRATION_DATABASE_BUSY"}\n';
+    const completed = '{"event":"migration.completed","history":"completed"}\n';
+    for (const [name, phase, log] of [
+      ["busy migration names the lock while keeping the original Job", "Failed", busy],
+      ["conflicting apply receipts hold a successful Job", "Succeeded", completed + busy],
+      ["conflicting apply receipts do not diagnose a lock", "Failed", busy + completed],
+    ] as const) {
+      await t.test(name, async (t) => {
+        const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
+        const marker = "private-job-marker";
+        await writeFile(
+          statePath,
+          JSON.stringify({
+            ...stopped,
+            preflightResults: {
+              "--apply-for-installation": {
+                phase,
+                log: marker + "\n" + log,
+              },
             },
-          },
-        }),
-      );
-      await assert.rejects(attempt(), (error: Error & { stderr?: string }) => {
-        const message = error.stderr ?? "";
-        assert.match(message, /MIGRATION_DATABASE_BUSY/);
-        assert.match(message, /migration-deploy-apply\/preflight-migration\.log/);
-        assert.match(message, /Do not replay the Job/);
-        assert.equal(message.includes(marker), false);
-        return true;
+          }),
+        );
+        await assert.rejects(attempt(), (error: Error & { stderr?: string }) => {
+          const message = error.stderr ?? "";
+          assert.equal(message.includes("MIGRATION_DATABASE_BUSY"), log === busy);
+          assert.match(message, /migration-deploy-apply\/preflight-migration\.log/);
+          assert.match(message, /Do not replay the Job/);
+          assert.equal(message.includes(marker), false);
+          return true;
+        });
+        assert.equal(field((await readMigrationStages(f)).apply, "state"), "creating");
+        await assert.rejects(attempt(), /evidence directory is locked/);
+        await assertHeld(1);
       });
-      assert.equal(field((await readMigrationStages(f)).apply, "state"), "creating");
-      await assert.rejects(attempt(), /evidence directory is locked/);
-      await assertHeld(1);
-    });
+    }
 
     await t.test("an older candidate rejecting guarded apply never advances", async (t) => {
       const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
