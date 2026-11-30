@@ -29,6 +29,7 @@ import {
   element,
   field as formField,
   fieldError,
+  followEditorError,
   jsonObjectDiagnostic,
   setFieldError,
   setHidden,
@@ -745,6 +746,32 @@ async function finishProvisioningAttempt({
     observeJob,
     isCurrent,
   });
+}
+
+// The warning can wrap onto more lines than the default scroll padding allows.
+// Measure the mounted bar so native focus scrolling clears it, including after Back.
+const createActionsSelector = "#create-agent-form ~ .form-actions";
+let actionSize: ResizeObserver | undefined;
+function observeCreateActions(actions = document.querySelector(createActionsSelector)) {
+  if (!actions) {
+    return;
+  }
+  actionSize ??= new ResizeObserver((entries, observer) => {
+    for (const { target } of entries) {
+      if (!target.isConnected) {
+        observer.unobserve(target);
+        if (!document.querySelector(createActionsSelector)) {
+          document.documentElement.style.removeProperty("--create-actions-height");
+        }
+        continue;
+      }
+      document.documentElement.style.setProperty(
+        "--create-actions-height",
+        `${Math.ceil(target.getBoundingClientRect().height)}px`,
+      );
+    }
+  });
+  actionSize.observe(actions, { box: "border-box" });
 }
 
 export function renderCreateAgent(
@@ -2135,7 +2162,6 @@ function renderAgentForm(
       pluginApprovers = value;
       edited = true;
     },
-    inheritedLabel: "Existing OpenClaw approval routing (no Agent default set)",
     lazyNames: true,
     directorySetup,
     onDirectoryVisibilityChange: (visible) =>
@@ -2685,7 +2711,17 @@ function renderAgentForm(
     }
     if (reportInvalid && input === configuration) {
       configurationError.show(diagnostic.message);
-      focusConfiguration();
+      focusConfiguration(diagnostic.kind === "invalid-json" ? diagnostic.offset : undefined);
+      followEditorError(configuration, {
+        actions,
+        beforeResize: () => {
+          configuration.style.setProperty(
+            "--create-editor-actions-height",
+            `${Math.ceil(actions.getBoundingClientRect().height)}px`,
+          );
+        },
+        isCurrent: () => context.isCurrent(),
+      });
     } else if (reportInvalid) {
       const details = input.closest("details");
       if (details) {
@@ -2696,13 +2732,37 @@ function renderAgentForm(
     }
     return undefined;
   }
+  // Size the editor before the user selects text. Shrinking it when the error appears
+  // can hide the selection at the bottom of a long draft.
+  configuration.addEventListener("focus", () => {
+    configuration.style.setProperty(
+      "--create-editor-actions-height",
+      `${Math.ceil(actions.getBoundingClientRect().height)}px`,
+    );
+  });
   // The JSON is the thing to fix: open its section and put the caret there (finding 1903).
-  function focusConfiguration() {
+  function focusConfiguration(offset?: number) {
     const details = configuration.closest("details");
     if (details) {
       details.open = true;
     }
+    if (offset !== undefined) {
+      configuration.setSelectionRange(offset, offset);
+    }
     configuration.focus();
+    const error = configurationError.node;
+    if (error.hidden) {
+      return;
+    }
+    // Reveal the message above the sticky actions if the editor can stay in view.
+    const limit = Math.min(
+      document.documentElement.clientHeight,
+      actions.getBoundingClientRect().top,
+    );
+    const shift = Math.ceil(error.getBoundingClientRect().bottom - limit);
+    if (shift > 0 && shift <= configuration.getBoundingClientRect().top) {
+      window.scrollBy(0, shift);
+    }
   }
   function hasEnabledChannel(values: Record<string, unknown>) {
     const channels = values.channels;
@@ -4091,6 +4151,18 @@ function renderAgentForm(
       ? { method: authMethod.value }
       : undefined;
   }
+  form.addEventListener("keydown", (event) => {
+    const { target } = event;
+    if (
+      event.key === "Enter" &&
+      target instanceof HTMLInputElement &&
+      target.form === form &&
+      (target.type === "radio" || target.type === "checkbox")
+    ) {
+      // Enter on a choice can activate the form's submit button.
+      event.preventDefault();
+    }
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     // A restored draft sets the name and files without an input event.
@@ -4721,6 +4793,8 @@ function renderAgentForm(
     recovery,
     actions,
   );
+  observeCreateActions(actions);
+  context.onResume?.(observeCreateActions);
   context.setDraftCapture(captureDraft, unsavedDraft);
   context.drafts.forget("preset");
   context.setDiscardOnExit(false);

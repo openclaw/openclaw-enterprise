@@ -420,10 +420,6 @@ export function createDeploymentStatusPanel(
     loading = true;
     polling = poll;
     error = null;
-    if (refreshAgent) {
-      overviewUnavailable = false;
-      overviewError = null;
-    }
     render();
     try {
       const statusRead = Promise.allSettled([
@@ -492,7 +488,10 @@ export function createDeploymentStatusPanel(
             return;
           }
         }
+        // A matching record may publish while the retry is held. Keep the previous
+        // overview result until both reads settle and can be applied together.
         const [agentResult, revisionsResult] = overview;
+        overviewError = null;
         if (
           agentResult.status === "fulfilled" &&
           agentResult.value &&
@@ -505,6 +504,7 @@ export function createDeploymentStatusPanel(
               revisionsResult.value,
               lastRecord?.status === "succeeded",
             );
+            overviewUnavailable = false;
           } catch {
             // An overview that does not identify this Agent cannot invalidate its deployment record.
             overviewUnavailable = true;
@@ -715,7 +715,7 @@ export function createDeploymentStatusPanel(
         { className: "muted" },
         `Most recent visible deployment · v${revision.revision}`,
       ),
-      ...(record
+      ...(record && (error || !overviewUnavailable)
         ? [
             element(
               "p",
@@ -843,7 +843,7 @@ export function createDeploymentStatusPanel(
 export function createVersionDeploymentEvidence(
   context: DeploymentContext,
   path: string,
-  revisionId: string,
+  revision: Pick<AgentRevisionSummaryWire, "id" | "revision">,
   {
     shared,
     operateAllowed,
@@ -876,7 +876,7 @@ export function createVersionDeploymentEvidence(
   const diagnostics = createVersionDiagnostics(
     context,
     path,
-    revisionId,
+    revision.id,
     () => status,
     operateAllowed,
     isCurrentVersion,
@@ -896,7 +896,7 @@ export function createVersionDeploymentEvidence(
     let fresh: Deployment | null = null;
     render();
     try {
-      const next = await readDeployment(context, path, revisionId);
+      const next = await readDeployment(context, path, revision.id);
       if (context.isCurrent() && started === generation) {
         status = next;
         fresh = next;
@@ -980,7 +980,7 @@ export function createVersionDeploymentEvidence(
       element(
         "div",
         { className: "deployment-heading" },
-        element("h3", {}, "This version’s deployment record"),
+        element("h3", {}, status ? `v${revision.revision} deployment record` : "Deployment record"),
         button(loading ? "Refreshing…" : "Refresh record", () => void load(), {
           tone: "ghost",
           size: "sm",

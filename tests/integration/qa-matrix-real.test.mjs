@@ -390,7 +390,7 @@ test(
         "oidc-agent-chat",
       );
       const { runNativeProfileUpgradeScenario } =
-        await import("../helpers/native-profile-upgrade.mjs");
+        await import("../helpers/native-profile-upgrade.ts");
       await stage(
         context,
         "kubernetes/OpenClaw",
