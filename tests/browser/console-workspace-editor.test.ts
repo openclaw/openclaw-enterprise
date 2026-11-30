@@ -15,7 +15,7 @@ import {
   type AgentRevision,
   type Permission,
 } from "../../packages/contracts/src/index.ts";
-import { proxyErrorResponse } from "../helpers/api-error.mjs";
+import { proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import {
   deploymentStatusResponse,
@@ -60,11 +60,17 @@ declare global {
 }
 
 async function chooseWorkspaceFile(page: Page, name: string) {
-  const picker = page.getByRole("combobox", { name: "Workspace file", exact: true });
+  const picker = page
+    .getByRole("combobox", { name: "Workspace file", exact: true })
+    .filter({ visible: true });
+  const tab = page
+    .getByRole("tab", { name: new RegExp(name.replace(".", "\\.")) })
+    .filter({ visible: true });
+  await picker.or(tab).first().waitFor();
   if (await picker.isVisible()) {
     await picker.selectOption(name);
   } else {
-    await page.getByRole("tab", { name: new RegExp(name.replace(".", "\\.")) }).click();
+    await tab.click();
   }
 }
 
