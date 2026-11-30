@@ -92,12 +92,11 @@ the same work unless inputs differ. The plan pins Compute and Sandbox IDs,
 implementations, a digest of their settings and the Sandbox Backend, and the
 installed owner. It records when no Sandbox is selected.
 
-Before upgrade or rollback, finish pending work with its original writers and
-settings. For cancelled Agents without a revision, finish handoff or cleanup
-even after transport confirmation or checkpoint. Otherwise defer the change.
-Older teardown cannot verify ownership. To keep job history readable, retain
-an API that understands the saved plan. Older readers return `503` even for
-completed jobs in the new format.
+Before upgrade or rollback, finish queued, running and retryable failed jobs
+with their original writers and settings. Finish handoff or cleanup for cancelled
+Agents without a revision, even after transport confirmation or checkpoint.
+Otherwise defer. Older teardown cannot verify ownership. Keep a compatible API
+to read job history. Old readers return `503` even for successful new jobs.
 
 The `202` response contains `data.provisioning`, with the work ID and status URL. Public progress exposes result IDs and safe errors without input values or backend credentials.
 
