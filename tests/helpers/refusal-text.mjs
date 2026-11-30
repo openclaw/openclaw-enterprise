@@ -83,13 +83,16 @@ export const SIGN_IN_UNAVAILABLE =
 export const signInRateLimited = (seconds) =>
   `Too many attempts. Wait ${seconds === 1 ? "1 second" : `${seconds} seconds`}, then try again.`;
 export const SIGN_IN_RATE_LIMITED_MINUTE = "Too many attempts. Wait a minute, then try again.";
-// The same places for an Installation administrator whom a deny Restriction keeps from creating
-// Agents in this Namespace (finding D759): administration cannot lift it.
-export const AGENT_CREATE_RESTRICTED =
-  "A Restriction in this Namespace denies Agent create, even for Installation administrators. Ask whoever manages IAM Restrictions to lift it, or create the Agent in another Namespace.";
-// Secrets and Namespaces follow the same rule: Namespace Roles cannot grant people create.
+export const AGENT_CREATE_ACCESS_CHECK =
+  "Creating an Agent requires Agent create in this Namespace. Check your access and whether an IAM Restriction applies.";
+// Other browser coverage uses this expectation after setting a Restriction in its fixture.
+export const AGENT_CREATE_RESTRICTED = AGENT_CREATE_ACCESS_CHECK;
+
+// Secret pickers can explain the required access without an Installation permission answer.
 export const SECRET_CREATE_DENIED =
-  "Your access does not include creating Secrets in this Namespace. Only an Installation administrator can create Secrets: ask one to create it and to give you Secret read and operate on it.";
+  "Creating a Secret requires Secret create in this Namespace. Check your access and whether an IAM Restriction applies.";
+export const SECRET_CREATE_MEMBER_DENIED =
+  "Creating a Secret requires Secret create in this Namespace. Ask an Installation administrator to check your access.";
 
 // The console's reasons for a control disabled, or a request refused, for lack of a grant
 // (findings 2539, 2578): what the reader's access does not include, then the grant to ask an
@@ -148,9 +151,9 @@ export const deployAcceptedVersionUnreadable = (version) =>
 export const DEPLOYED_VERSION_UNREADABLE = "You cannot read the version you deployed.";
 export const VERSION_READ_DENIED =
   "Your access does not include this version, so its configuration and deployment outcome are hidden. Ask an Installation administrator for AgentRevision read on it.";
-// The API's recorded message for the same failure, which tells everyone to change the credential.
+// The API reports the startup failure before the Console tailors recovery to the caller's grants.
 export const MODEL_CREDENTIAL_REJECTED_RECORDED =
-  "The model provider rejected this version's credential (HTTP 401 or 403). Check that the key or token is valid and can use the selected model, update or replace the Agent's model credential, then deploy a new version.";
+  "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.";
 // The API has no route to Slack (SlackRouteNotConfiguredError, apps/controller/src/drivers/channel/
 // slack.ts). A member reads who to ask, not Helm keys; the guide lists them (findings D750, D753).
 export const SLACK_ROUTE_NOT_CONFIGURED =
@@ -287,7 +290,7 @@ export const catalogRowUnselected = (provider) =>
 export const catalogRowNoModel = (provider) =>
   `Configuration setting ${provider}.models lists models, but no model is selected: set agents.defaults.model or an agents.entries model.`;
 // Deployment progress that asks an administrator to act, in fixed copy that never shows the
-// quota's numbers or the image reference (packages/occ/src/state/controller-work.ts).
+// quota's numbers or the image reference (packages/occ/src/deployment-work-status.ts).
 export const POD_QUOTA_FULL =
   "The Namespace's Pod quota is full. Stop or delete an Agent, or ask an Installation administrator to raise the quota.";
 export const IMAGE_PULL_FAILING =
@@ -295,7 +298,7 @@ export const IMAGE_PULL_FAILING =
 export const WORKSPACE_SETUP_RETRYING =
   "Workspace setup failed; Kubernetes is retrying it. If it keeps failing, ask an Installation administrator to check the Agent's workspace storage and runtime image.";
 // Failed deployments whose next step needs an Installation administrator, or an operator for the
-// cluster's own capacity, keyed by error code (deploymentErrorMessage in controller-work.ts).
+// cluster's own capacity, keyed by error code (deploymentErrorMessage in deployment-work-status.ts).
 export const DEPLOYMENT_FAILED = {
   AUTHORIZATION_DENIED:
     "The deploying account, or the Agent's own identity, lost a permission the revision needs: Agent deploy, Configuration read, or use of a bound Secret, credential source or ServiceAccount. Ask an Installation administrator to grant it, then deploy again.",
@@ -383,7 +386,7 @@ export const RELOAD_DRAFT_BEFORE_SAVING = `${SAVED_CONFIGURATION_CHANGED} Reload
 export const REPOSITORY_ACCESS_CHANGED =
   "Repository access changed while you were editing. Reload this draft before saving.";
 export const CHANNEL_SECRETS_CONFIGURATION_CHANGED =
-  "Configuration changed. Reload this draft before saving channel Secrets.";
+  "Configuration changed. Reload this draft before saving channel credentials.";
 
 // Actions the Agent page holds back while another editor has unsaved changes.
 export const REPOSITORY_EDITS_PENDING =
@@ -410,7 +413,7 @@ export const referenceFormRefusal = (setting, form) =>
 // its name, and other text (which may be the token) not at all
 // (packages/occ/src/channel-secret-bindings.ts).
 export const unboundReferenceRefusal = (setting, name) =>
-  `Configuration setting ${setting} references ${name} without a Configuration Secret binding: bind ${name} in secretBindings to an environment-backed Secret, or remove the reference.`;
+  `Configuration setting ${setting} references ${name} without a Credential Source binding: bind ${name} to a Credential Source in secretBindings, or remove the reference.`;
 // Kubernetes Compute admission of an Agent's plugin secret input whose unset variable stops its
 // Gateway at startup (findings 3040, 3041, 3042): an APP_SERVER_ variable on an embedded or
 // Dedicated OpenClaw Agent at Agent save and deployment, any other unbound name a binding could
@@ -428,24 +431,23 @@ export const dedicatedCodexVariableRefusal = (
 export const unboundPluginSecretRefusal = (setting, name, plugin, enabledBy) =>
   `Configuration setting ${setting} references ${name} without a Configuration Secret binding: bind ${name} in secretBindings, or remove plugins.entries.${plugin}${enabledBy === null ? "" : ` or set ${enabledBy === undefined ? "its enabled" : `plugins.entries.${enabledBy}.enabled`} to false`}.`;
 const USE_UPPERCASE =
-  "use an uppercase ${NAME} bound to a Secret in secretBindings, or escape literal text as $${NAME}";
+  "use an uppercase ${NAME} bound to a stored credential in secretBindings, or escape literal text as $${NAME}";
 export const unsubstitutedReferenceRefusal = (setting, shown) =>
   shown === undefined
     ? `Configuration setting ${setting} contains a \${ the runtime does not substitute: ${USE_UPPERCASE}.`
     : `Configuration setting ${setting} contains ${shown}, which the runtime does not substitute: ${USE_UPPERCASE}.`;
 export const unsubstitutedFallbackRefusal = (setting, name) =>
-  `Configuration setting ${setting} contains \${${name}-…}, which the runtime does not substitute: write a fallback as \${${name}:-text}, with ${name} bound to a Secret in secretBindings.`;
+  `Configuration setting ${setting} contains \${${name}-…}, which the runtime does not substitute: write a fallback as \${${name}:-text}, with ${name} bound to a stored credential in secretBindings.`;
 // The Slack token rule's refusal of an object the Slack Channel Driver cannot read: a SecretRef it
 // does not read, or another object (findings 2514, 2518, 2527).
 const SLACK_TOKEN_OBJECTS = { secretRef: "a SecretRef", object: "an object" };
 export const unreadableSlackTokenRefusal = (setting, held) =>
   `Configuration setting ${setting} holds ${SLACK_TOKEN_OBJECTS[held]} the Slack Channel Driver cannot read: use an env SecretRef with provider default, or one whole \${NAME}, bound in secretBindings.`;
-// Where the console says to add a Secret binding that a channel refusal asks for: the Agent
-// page's Configuration JSON editor saves none (finding 2494), the Credentials tab binds only Slack's
-// standard names (finding 2542), and Create Agent binds only those too (finding 2506).
+// Console Slack binding remedies match the controls available before creation and during editing.
 const CHANNEL_BINDING_PLACES =
-  "bind SLACK_APP_TOKEN and SLACK_BOT_TOKEN on the Credentials tab or in the Slack editor on the Channels tab, and other names through the Configuration API.";
-export const CHANNEL_BINDING_CONSOLE_REMEDY = `This editor does not save Secret bindings: ${CHANNEL_BINDING_PLACES}`;
+  "select Credential Sources for the referenced Slack credentials in the Configuration editor or Credentials tab. You can also bind SLACK_APP_TOKEN and SLACK_BOT_TOKEN in the Slack editor on the Channels tab.";
+export const CHANNEL_BINDING_CONSOLE_REMEDY =
+  "Select a Credential Source for each missing Slack binding below, then save Configuration.";
 export const CHANNEL_BINDING_CREDENTIALS_REMEDY = `To fix it, ${CHANNEL_BINDING_PLACES}`;
 // The Slack card of an Embedded Agent, on Create Agent and the Agent page's Channels tab.
 export const CHANNELS_NEED_DEDICATED =
@@ -455,12 +457,12 @@ export const CHANNELS_NEED_DEDICATED =
 // configuration-rules.ts). `setting` is channels.<name>.
 export const unsupportedChannelRefusal = (setting) =>
   `Configuration setting ${setting} is not a supported channel: use slack, or set its enabled to false.`;
-// The Slack card's setup step, shown until both token Secrets are bound (finding 2438), and never
+// The Slack card's setup step, shown until both token Sources are bound (finding 2438), and never
 // on an Embedded Agent, which cannot have channels (finding D708).
 export const SLACK_SETUP_HINT =
-  "Provide SLACK_APP_TOKEN and SLACK_BOT_TOKEN through Secret bindings before deployment.";
+  "To deploy with Slack enabled, bind ready static Credential Sources to SLACK_APP_TOKEN and SLACK_BOT_TOKEN.";
 export const CHANNEL_BINDING_FORM_REMEDY =
-  "On this form, the Slack channel settings bind SLACK_APP_TOKEN and SLACK_BOT_TOKEN to the Secrets you select there; bind other names through the Configuration API after the Agent exists.";
+  "Select a Credential Source for each referenced Slack credential in the Slack editor or Slack credential bindings before creating the Agent.";
 // A Codex network proxy setting that blocks the repository credential broker for an Agent with
 // repository bindings (finding 2350): Agent save, provisioning and deployment refuse it, and
 // Compute preparation refuses it too, with a deny of the broker host it learns from the prepared

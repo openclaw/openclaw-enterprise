@@ -1,11 +1,13 @@
 import { createReplacementNodeObservation } from "./openshell-workspace-node-observation.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { runOpenShellStage } from "./openshell-stage.ts";
+import { hasOrderedDurableCommands } from "./openshell-durable-command-proof.ts";
 import { observeOpenShellPermissionRefusal } from "./openshell-permission-diagnostic.ts";
 import {
   assertOpenShellModelId,
   normalizeOpenShellModelId,
 } from "../../scripts/ci/openshell-model-inputs.ts";
+import { openShellGatewayErrorForm } from "../../scripts/ci/reporter-measurements.ts";
 import { openShellTurnoverQualification } from "../../scripts/ci/reporter.ts";
 import {
   openShellGatewayGrpcChannel,
@@ -23,6 +25,7 @@ import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compu
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { normalizeOpenAiBaseUrl } from "../../apps/controller/src/drivers/openai-endpoint.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell.ts";
+import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -45,12 +48,15 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { inflateRawSync } from "node:zlib";
-import { createAuthenticatedControllerRequest } from "../helpers/auth-session.mjs";
+import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { selectPolicyProbeCommand } from "./openshell-policy-probe.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
 import { assertNativeCronRunSucceeded } from "./native-cron-evidence.ts";
-import { createNativePluginAssertions } from "./native-plugin-assertions.ts";
+import {
+  assertNoSecretMaterial,
+  createNativePluginAssertions,
+} from "./native-plugin-assertions.ts";
 import {
   assertCodexPolicyChild,
   findCodexPolicyChild,
@@ -62,6 +68,7 @@ import {
   assertExposedCodexInitializes,
   createOpenShellInstallationConfiguration,
   createOpenShellKubernetesFixture,
+  createOpenShellTokenServiceInstallationConfiguration,
   createOpenShellServiceLoopbackLookup,
   OPENSHELL_KUBERNETES_WORKLOAD_IDENTITY,
   OpenShellDeploymentFailedError,
@@ -495,6 +502,29 @@ function nativeCodexConfiguration(gatewayAuth) {
   // OpenShell supplies the filesystem and network boundaries verified below.
   configuration.tools = { profile: "full" };
   return configuration;
+}
+
+function scratchModelNetworkGrants(architecture, modelProvider) {
+  const preset = resolveModelCredentialPreset({
+    presetId: modelSourceType,
+    configuration: nativeCodexConfiguration(),
+    harness: { id: "codex", mode: "dedicated", configuration: { modelProvider } },
+  });
+  assert.ok(preset, "Scratch requires an approved Codex model credential preset.");
+  const platform = { amd64: "x64", arm64: "arm64" }[architecture];
+  assert.ok(platform, "Scratch requires a supported Kubernetes node architecture.");
+  const binaries = preset.binaries.filter((path) => path.includes(`-linux-${platform}/`));
+  assert.equal(binaries.length, 1, "Scratch requires exactly one bundled Codex executable.");
+  const destinations = new Map(
+    preset.destinations.map(({ host, port }) => [`${host}:${port}`, { host, port }]),
+  );
+  // The ceiling allows admission to install the preset's exact HTTP methods and paths.
+  return [...destinations.values()].map(({ host, port }, index) => ({
+    id: `scratch-model-${index}`,
+    binary: binaries[0],
+    host,
+    ports: [{ from: port, to: port }],
+  }));
 }
 
 function nativeOpenClawConfiguration(gatewayAuth, controlUiOrigins = []) {
@@ -1331,12 +1361,27 @@ function createIntegrationSandboxDriverFactory(
         }
         return async (...args) => {
           let policyWrite;
+          const annotations =
+            observeScratchEffect !== undefined && property === "createSandbox"
+              ? args[0].annotations
+              : undefined;
+          const revision = annotations && {
+            id: annotations["openclaw.dev/revision-id"],
+            agentId: annotations["openclaw.dev/agent-id"],
+            namespaceId: annotations["openclaw.dev/namespace-id"],
+          };
           try {
+            if (revision !== undefined) {
+              observeScratchEffect?.("sandbox-create-attempt", revision);
+            }
             if (property === "updatePolicy") {
               policyWrite = { sandbox: args[0].sandbox, requestId: args[0].requestId };
               policyWrites.push(policyWrite);
             }
             const result = await value.apply(target, args);
+            if (revision !== undefined) {
+              observeScratchEffect?.("sandbox-created", revision);
+            }
             if (property === "updatePolicy") {
               await policyWriteBarrier?.(args[1]);
             }
@@ -1362,13 +1407,15 @@ function createIntegrationSandboxDriverFactory(
   }
 
   // Each namespace owns a disposable gateway reached through its current port-forward, so the
-  // shared Backend resolves that endpoint at call time for the Credential Gateway Driver.
+  // shared Backend resolves that endpoint at call time for all bundled clients.
   const createBackend = (definition) => {
     backendDrivers = definition.drivers;
+    const configuredGateway = new OpenShellGateway(definition.configuration);
     return Object.freeze({
       id: definition.id,
       drivers: definition.drivers,
       client: {
+        publicRootCertificate: () => configuredGateway.publicRootCertificate(),
         placement(namespaceName) {
           if (namespaceName === undefined) {
             return undefined;
@@ -1488,6 +1535,47 @@ function createIntegrationSandboxDriverFactory(
       `OpenShell gateway endpoint for namespace ${namespaceName} was not initialized.`,
     );
     return state.endpoint;
+  }
+
+  function recordHarnessProvision({ revision, requirements }) {
+    observeScratchEffect?.("harness-provision", revision, {
+      scratchMounts: requirements.workspaceMounts
+        .filter(({ mountPath }) => mountPath === "/sandbox/scratch")
+        .map(({ claimName, subPath, mountPath }) => ({ claimName, subPath, mountPath })),
+    });
+  }
+
+  function observeBundledSandbox(sandbox) {
+    // Keep the Loader-selected instance shared by Compute, the Namespace lifecycle,
+    // and native delivery. The fixture supplies the per-Namespace Helm endpoint.
+    const { ensureNamespace, provisionStagedHarness, cleanup } = sandbox;
+    sandbox.ensureNamespace = async (context) => {
+      await endpointForNamespace(context);
+      return await ensureNamespace.call(sandbox, context);
+    };
+    sandbox.provisionStagedHarness = async (context) => {
+      recordHarnessProvision(context);
+      try {
+        await endpointForNamespace(context, {
+          sandboxServiceAccountName: agentSandboxServiceAccount(context),
+        });
+        return await provisionStagedHarness.call(sandbox, context);
+      } catch (error) {
+        if (!provisioningFailures.has(context.revision.id)) {
+          provisioningFailures.set(context.revision.id, error);
+        }
+        throw error;
+      }
+    };
+    sandbox.cleanup = async (context) => {
+      try {
+        return await cleanup.call(sandbox, context);
+      } finally {
+        if (context.revision === undefined) {
+          await stopGatewayForward(context.namespace.name);
+        }
+      }
+    };
   }
 
   const createDriver = (selection) => {
@@ -1623,11 +1711,7 @@ function createIntegrationSandboxDriverFactory(
         }
       },
       async provisionHarness(context) {
-        observeScratchEffect?.("harness-provision", context.revision, {
-          scratchMounts: context.requirements.workspaceMounts
-            .filter(({ mountPath }) => mountPath === "/sandbox/scratch")
-            .map(({ claimName, subPath, mountPath }) => ({ claimName, subPath, mountPath })),
-        });
+        recordHarnessProvision(context);
         if (
           enableCompatibilityBridges &&
           optionalSecretEnvironment(context.requirements, "OPENCLAW_NODE_SETUP_CODE") === undefined
@@ -1847,6 +1931,7 @@ function createIntegrationSandboxDriverFactory(
     policyWriteBarrier = barrier;
   };
   createDriver.createBackend = createBackend;
+  createDriver.observeBundledSandbox = observeBundledSandbox;
   createDriver.sandboxServiceAccountForNamespace = (namespaceName) => {
     const state = gatewayState.get(namespaceName);
     assert.ok(state, `OpenShell gateway for namespace ${namespaceName} was not initialized.`);
@@ -1960,6 +2045,87 @@ function withUnauthorizedTokenSourceDiagnostic(computeDriver, tokenSources) {
   });
 }
 
+async function createScratchInstallationSecretNamespace(
+  context,
+  platformNamespace,
+  controller,
+  workspaceGateway,
+  authorization,
+) {
+  const namespace = `${platformNamespace}-secrets`;
+  await kubectl("create", "namespace", namespace);
+  context.after(() => deleteNamespaceExplained(kubectl, namespace));
+
+  // Match the production chart's installation Secret store and keep Gateway Secrets separate.
+  for (const [account, verbs] of [
+    [controller.apiIdentity.account, ["get", "create", "update", "delete"]],
+    [controller.account, ["get", "delete"]],
+  ]) {
+    const role = `${account}-installation-secrets`;
+    await kubectl(
+      "create",
+      "role",
+      role,
+      "--namespace",
+      namespace,
+      `--verb=${verbs.join(",")}`,
+      "--resource=secrets",
+    );
+    await kubectl(
+      "create",
+      "rolebinding",
+      role,
+      "--namespace",
+      namespace,
+      `--role=${role}`,
+      `--serviceaccount=${platformNamespace}:${account}`,
+    );
+
+    for (const [resourceAttributes, allowed] of [
+      ...["get", "create", "update", "delete", "list", "watch"].map((verb) => [
+        { namespace, verb },
+        verbs.includes(verb),
+      ]),
+      ...[
+        workspaceGateway.caSecretName,
+        workspaceGateway.tlsSecretName,
+        workspaceGateway.apiKeySecretName,
+      ].map((name) => [{ namespace: platformNamespace, verb: "get", name }, false]),
+    ]) {
+      const { status } = await authorization.createSubjectAccessReview({
+        body: {
+          apiVersion: "authorization.k8s.io/v1",
+          kind: "SubjectAccessReview",
+          spec: {
+            user: `system:serviceaccount:${platformNamespace}:${account}`,
+            groups: [
+              "system:serviceaccounts",
+              `system:serviceaccounts:${platformNamespace}`,
+              "system:authenticated",
+            ],
+            resourceAttributes: { resource: "secrets", ...resourceAttributes },
+          },
+        },
+      });
+      assert.ok(status && !status.evaluationError, "Authorizer must evaluate Secret access.");
+      assert.equal(
+        status.allowed,
+        allowed,
+        `Unexpected Secret access for ${account}: ${resourceAttributes.verb} in ${resourceAttributes.namespace}.`,
+      );
+    }
+  }
+  return namespace;
+}
+
+function assertScratchModelCredentialResponse(response, credential) {
+  assertNoSecretMaterial(
+    response,
+    [JSON.stringify(credential).slice(1, -1)],
+    "Scratch model credential response must omit credential bytes.",
+  );
+}
+
 async function prepareProductionInstallation(
   context,
   {
@@ -2037,7 +2203,7 @@ async function prepareProductionInstallation(
     { OpenShellSandboxDriver },
     { GrpcOpenShellGatewayClient },
     { OpenShellGateway },
-    { KubeConfig, KubernetesObjectApi },
+    { AuthorizationV1Api, KubeConfig, KubernetesObjectApi },
   ] = await Promise.all([
     import("pg"),
     import("../../packages/occ/src/state/postgres-state.ts"),
@@ -2052,21 +2218,39 @@ async function prepareProductionInstallation(
   ]);
 
   // The positive integration owns these compatibility mutations. Production controller clients
-  // remain restricted and receive no authority to patch provider-owned resources or read Secrets.
+  // remain restricted and receive no authority to patch provider-owned resources or read Gateway Secrets.
   const operatorConfiguration = new KubeConfig();
   operatorConfiguration.loadFromFile(kubeconfigPath);
   operatorConfiguration.setCurrentContext(kubernetesContext);
   const operatorKubernetes = KubernetesObjectApi.makeApiClient(operatorConfiguration);
 
-  const directory = await mkdtemp(join(tmpdir(), "oce-openshell-sandboxdriver-"));
-  const startupPath = join(directory, "installation.json");
-  const configuration = createOpenShellInstallationConfiguration({
+  const buildInstallation = withScratch
+    ? createOpenShellTokenServiceInstallationConfiguration
+    : createOpenShellInstallationConfiguration;
+  const configuration = buildInstallation({
     authentication: controller.authentication,
     platformNamespace,
     gatewayImage,
     codexImage,
     cluster: "k3d-openshell-sandboxdriver",
   });
+  if (withScratch) {
+    // The fixture installs and waits for the Namespace-specific Helm release.
+    // Compute supplies the actual workspace claim for each admitted Agent.
+    delete configuration.drivers.sandbox.configuration.gateway.readiness;
+    delete configuration.drivers.sandbox.configuration.kubernetes.sandboxDataMount.claimName;
+  }
+  const installationSecretNamespace = withScratch
+    ? await createScratchInstallationSecretNamespace(
+        context,
+        platformNamespace,
+        controller,
+        workspaceGateway,
+        operatorConfiguration.makeApiClient(AuthorizationV1Api),
+      )
+    : undefined;
+  const directory = await mkdtemp(join(tmpdir(), "oce-openshell-sandboxdriver-"));
+  const startupPath = join(directory, "installation.json");
   if (pluginInstallOnly) {
     configuration.drivers.plugin = [
       {
@@ -2100,6 +2284,17 @@ async function prepareProductionInstallation(
       baseUrl: modelBaseUrl,
     };
   }
+  if (withScratch) {
+    const { items: nodes } = JSON.parse(await kubectl("get", "nodes", "-o", "json"));
+    const architectures = new Set(nodes.map(({ status }) => status.nodeInfo.architecture));
+    assert.equal(architectures.size, 1, "Scratch requires a single node architecture.");
+    configuration.sandboxNetworkPolicyCeiling.push(
+      ...scratchModelNetworkGrants(
+        [...architectures][0],
+        configuration.drivers.compute.configuration.runtime.modelProvider,
+      ),
+    );
+  }
   configuration.drivers.compute.configuration.resources.namespace.quota["limits.memory"] = "20Gi";
   configuration.drivers.compute.configuration.network.pluginStatusProxySourceCidrs =
     await apiServerPodProxySourceCidrs();
@@ -2114,7 +2309,9 @@ async function prepareProductionInstallation(
     configuration.drivers.sandbox.configuration.kubernetes.agentResources.limits.memory =
       configuration.drivers.compute.configuration.resources.agent.limits.memory;
     configuration.drivers.compute.configuration.resources.namespace.quota["limits.memory"] = "16Gi";
-    configuration.drivers.credential_gateway.configuration.binaries = ["/usr/local/bin/node"];
+    if (!withScratch) {
+      configuration.drivers.credential_gateway.configuration.binaries = ["/usr/local/bin/node"];
+    }
   }
   if (!enableCompatibilityBridges) {
     configuration.drivers.compute.configuration.servicePrincipalCredentials = { mode: "disabled" };
@@ -2140,11 +2337,15 @@ async function prepareProductionInstallation(
   // A cluster-internal echo service stands in for a protected non-model API. Only curl may
   // carry a non-model source's credential to it. It verifies Keycloak's signatures, so a
   // delivered OAuth2 token is proved genuine without the token reaching test output.
+  // Scratch drives a model turn and has no tool credential consumer.
   const tokenEcho =
-    harnessId === "codex" ? await startTokenEcho(context, keycloak?.jwks) : undefined;
+    harnessId === "codex" && !withScratch
+      ? await startTokenEcho(context, keycloak?.jwks)
+      : undefined;
   // An HTTPS upstream signed by a CA nothing trusts. A tool source bound to it, and later the
   // model route, must refuse it before a request or credential reaches it.
-  const untrustedTls = harnessId === "codex" ? await startUntrustedTlsObserver(context) : undefined;
+  const untrustedTls =
+    harnessId === "codex" && !withScratch ? await startUntrustedTlsObserver(context) : undefined;
   if (tokenEcho !== undefined) {
     // Startup defaults allow the control port; the adjacent port needs an Agent-owned addition.
     configuration.sandboxNetworkPolicyCeiling = [
@@ -2185,6 +2386,9 @@ async function prepareProductionInstallation(
   const driverEnvironment = {
     OCC_GATEWAY_API_KEY_PATH: gatewayApiKeyPath,
     NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS,
+    ...(installationSecretNamespace === undefined
+      ? {}
+      : { OCC_INSTALLATION_SECRET_NAMESPACE: installationSecretNamespace }),
   };
   const workerStartupPath = join(directory, "worker-installation.json");
   await writeFile(workerStartupPath, JSON.stringify(configuration), { mode: 0o600 });
@@ -2219,13 +2423,23 @@ async function prepareProductionInstallation(
       ...(keycloak === undefined ? {} : { gatewayTrustPem: keycloak.caPem }),
     },
   );
-  const loadApiDrivers = () =>
-    loadInstallationConfiguration({
+  const loadDrivers = async (path) => {
+    const loaded = await loadInstallationConfiguration({
       mode: "production",
-      environment: { ...driverEnvironment, OCC_CONFIG_PATH: startupPath },
+      environment: { ...driverEnvironment, OCC_CONFIG_PATH: path },
       createOpenShellBackend: createSandboxDriver.createBackend,
-      createSandboxDriver,
+      ...(withScratch ? {} : { createSandboxDriver }),
     });
+    if (withScratch) {
+      const registration = loaded.credentialDeliveryRegistration;
+      assert.equal(loaded.installation.drivers.token_service?.id, "occ");
+      assert.equal(registration?.require("sandbox"), loaded.sandboxDriver);
+      assert.equal(registration?.require("credential_proxy_delivery").id, loaded.sandboxDriver.id);
+      createSandboxDriver.observeBundledSandbox(loaded.sandboxDriver);
+    }
+    return loaded;
+  };
+  const loadApiDrivers = () => loadDrivers(startupPath);
   const drivers = await loadApiDrivers();
   // Names and kinds only: no credential value reaches the log.
   const tokenSources = () => ({
@@ -2240,13 +2454,10 @@ async function prepareProductionInstallation(
   });
   const replacementNode = observeReplacementNode ? createReplacementNodeObservation() : undefined;
   const loadWorkerDrivers = async () => {
-    const loaded = await loadInstallationConfiguration({
-      mode: "production",
-      environment: { ...driverEnvironment, OCC_CONFIG_PATH: workerStartupPath },
-      createOpenShellBackend: createSandboxDriver.createBackend,
-      createSandboxDriver,
-    });
-    assert.equal(loaded.credentialGatewayDriver?.id, configuration.drivers.credential_gateway.id);
+    const loaded = await loadDrivers(workerStartupPath);
+    if (!withScratch) {
+      assert.equal(loaded.credentialGatewayDriver?.id, configuration.drivers.credential_gateway.id);
+    }
     // A worker retry intentionally exposes only DEPENDENCY_UNAVAILABLE. Preserve the first
     // underlying Compute failure so a real-runtime regression is actionable rather than a timeout.
     return {
@@ -2266,7 +2477,9 @@ async function prepareProductionInstallation(
   const initialWorkerDrivers = await loadWorkerDrivers();
   assert.equal(drivers.sandboxDriver?.capability, "sandbox");
   assert.equal(drivers.sandboxDriver?.id, configuration.drivers.sandbox.id);
-  assert.equal(drivers.credentialGatewayDriver?.capability, "credential_gateway");
+  if (!withScratch) {
+    assert.equal(drivers.credentialGatewayDriver?.capability, "credential_gateway");
+  }
   if (keycloak !== undefined) {
     assert.equal(drivers.credentialRefreshDriver?.capability, "credential_refresh");
   }
@@ -2463,32 +2676,61 @@ async function prepareProductionInstallation(
     `--clusterrole=${controller.apiSecretRole}`,
     `--serviceaccount=${platformNamespace}:${controller.apiIdentity.account}`,
   );
-  const modelSecret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
-    name: `openshell-model-${randomUUID()}`,
-    value: modelCredential,
-  });
-  assert.equal(modelSecret.status, 201, JSON.stringify(modelSecret.error));
-  assert.equal(JSON.stringify(modelSecret).includes(modelCredential), false);
-  // Registration copies the Secret value into the Namespace's OpenShell gateway through the
-  // regular API. The Secret stays the source of record; the Harness never receives it.
+  const modelSourceName = `openshell-model-${randomUUID()}`;
+  let modelSourceInput;
+  let modelSecretId;
+  if (withScratch) {
+    modelSourceInput = {
+      type: "static",
+      config: { provider_preset: modelSourceType },
+      secret: modelCredential,
+    };
+  } else {
+    const modelSecret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
+      name: modelSourceName,
+      value: modelCredential,
+    });
+    assert.equal(modelSecret.status, 201, JSON.stringify(modelSecret.error));
+    assert.equal(JSON.stringify(modelSecret).includes(modelCredential), false);
+    modelSecretId = modelSecret.data.id;
+    modelSourceInput = {
+      type: modelSourceType,
+      ...(openShellModelBaseUrl === undefined
+        ? {}
+        : { config: { authorized_base_url: openShellModelBaseUrl } }),
+      secrets: { [modelSecretField]: modelSecret.data.ref },
+    };
+  }
   const modelSource = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
-    name: `openshell-openai-${randomUUID()}`,
-    type: modelSourceType,
-    ...(openShellModelBaseUrl === undefined
-      ? {}
-      : { config: { authorized_base_url: openShellModelBaseUrl } }),
-    secrets: { [modelSecretField]: modelSecret.data.ref },
+    name: withScratch ? modelSourceName : `openshell-openai-${randomUUID()}`,
+    ...modelSourceInput,
   });
+  if (withScratch) {
+    assertScratchModelCredentialResponse(modelSource, modelCredential);
+  }
   assert.equal(modelSource.status, 201, JSON.stringify(modelSource.error));
   assert.equal(modelSource.data.state, "ready");
-  assert.deepEqual(modelSource.data.status, { state: "ready" });
-  assert.equal(JSON.stringify(modelSource).includes(modelCredential), false);
+  if (withScratch) {
+    assert.equal(modelSource.data.type, "static");
+    assert.deepEqual(modelSource.data.config, { provider_preset: modelSourceType });
+  } else {
+    assert.deepEqual(modelSource.data.status, { state: "ready" });
+    assert.equal(JSON.stringify(modelSource).includes(modelCredential), false);
+  }
   const observedSource = await request(
     "GET",
     `/namespaces/${namespaceId}/credential-sources/${modelSource.data.id}`,
   );
+  if (withScratch) {
+    assertScratchModelCredentialResponse(observedSource, modelCredential);
+  }
   assert.equal(observedSource.status, 200, JSON.stringify(observedSource.error));
-  assert.deepEqual(observedSource.data.status, { state: "ready" });
+  if (withScratch) {
+    assert.equal(observedSource.data.state, "ready");
+    assert.deepEqual(observedSource.data, modelSource.data);
+  } else {
+    assert.deepEqual(observedSource.data.status, { state: "ready" });
+  }
   // Two tool sources reach the same echo service on separate paths with separate variables.
   const toolSources =
     tokenEcho === undefined
@@ -3023,6 +3265,7 @@ async function prepareProductionInstallation(
     placement,
     namespaceId,
     agent: agent.data,
+    agentPath: `/namespaces/${namespaceId}/agents/${agent.data.id}`,
     revision: deployed.data,
     scratchBinding,
     scratchEffects,
@@ -3061,7 +3304,7 @@ async function prepareProductionInstallation(
     harnessServiceUrlForRevision: (revisionId) =>
       createSandboxDriver.harnessServiceUrls.get(revisionId),
     appServerToken: transport.appServerToken,
-    modelSecretId: modelSecret.data.id,
+    ...(modelSecretId === undefined ? {} : { modelSecretId }),
     sourceRoleId: sourceRole.data.id,
     controllerUrl,
     // This is the existing authenticated Envoy route, including the host TLS relay.
@@ -5330,7 +5573,12 @@ async function requestGatewayTurns(context, topology, harnessId, recordCheckpoin
       recordCheckpoint?.("credential-absence", nonces.length);
       assert.equal(body.includes(modelCredential), false);
       assert.equal(body.includes(gatewayPassword), false);
-      recordCheckpoint?.("http-status", nonces.length, response.status);
+      recordCheckpoint?.(
+        "http-status",
+        nonces.length,
+        response.status,
+        openShellGatewayErrorForm(response, body),
+      );
       if (response.status !== 200) {
         request.finishedAtMs = Date.now();
         const diagnostic = await gatewayTurnFailureDiagnostic(topology, gatewayPassword).catch(
@@ -5389,34 +5637,11 @@ async function requestGatewayTurns(context, topology, harnessId, recordCheckpoin
           const rollouts = await readHarnessFiles(topology.placement, topology.harnessPod, roots);
           // Both commands must complete in order in one native thread, not two fresh rollouts.
           return (
-            rollouts.some(({ path, content }) => {
-              if (!path.endsWith(".jsonl")) {
-                return false;
-              }
-              let next = 0;
-              // The writer may still be flushing its last record after the HTTP response.
-              const lines = content.toString("utf8").split("\n").slice(0, -1).filter(Boolean);
-              for (const line of lines) {
-                const { type, payload } = JSON.parse(line);
-                if (type !== "event_msg" || payload.type !== "item_completed") {
-                  continue;
-                }
-                const command = payload.item;
-                const nonce = nonces[next];
-                if (
-                  command.type === "CommandExecution" &&
-                  command.command.join(" ").includes(nonce) &&
-                  command.exit_code === 0 &&
-                  command.aggregated_output?.trim() === nonce
-                ) {
-                  next += 1;
-                  if (next === nonces.length) {
-                    return true;
-                  }
-                }
-              }
-              return false;
-            }) || undefined
+            rollouts.some(
+              ({ path, content }) =>
+                path.endsWith(".jsonl") &&
+                hasOrderedDurableCommands(content.toString("utf8"), nonces),
+            ) || undefined
           );
         },
         30_000,
@@ -6742,16 +6967,24 @@ function assertScratchObserverControl(topology, revision, scratchMounts) {
   return counts;
 }
 
-async function removeScratchTestAgent(topology, agent) {
-  const stopped = await topology.request("POST", `${agent.path}/stop`);
+async function stopScratchTestAgent(topology, { path, agent, revision }) {
+  const stopped = await topology.request("POST", `${path}/stop`);
   assert.equal(stopped.status, 202, JSON.stringify(stopped.error));
   await waitFor(
-    "stopped scratch test Agent runtime removal",
+    "scratch test Agent stop and runtime removal",
     async () => {
+      const current = await topology.request("GET", path);
+      assert.equal(current.status, 200, JSON.stringify(current.error));
+      if (current.data.activeRevisionId !== undefined) {
+        return undefined;
+      }
       for (const kind of ["pods", "sandboxes.agents.x-k8s.io"]) {
         if (
           (await resources(kind, topology.placement)).some(
-            ({ metadata }) => metadata.labels?.["openclaw.dev/agent"] === agent.agent.id,
+            ({ metadata }) =>
+              metadata.labels?.["openclaw.dev/agent"] === agent.id ||
+              (revision !== undefined &&
+                metadata.labels?.["openshell.ai/sandbox-name"] === `os-${hash(revision.id, 16)}`),
           )
         ) {
           return undefined;
@@ -6761,6 +6994,10 @@ async function removeScratchTestAgent(topology, agent) {
     },
     180_000,
   );
+}
+
+async function removeScratchTestAgent(topology, agent) {
+  await stopScratchTestAgent(topology, agent);
   const deleted = await topology.request("DELETE", agent.path);
   assert.equal(deleted.status, 202, JSON.stringify(deleted.error));
   await waitFor(
@@ -6794,7 +7031,10 @@ async function readScratchAdmission(topology, revision) {
     [topology.namespaceId, revision.agentId, revision.id],
   );
   assert.equal(saved.rowCount, 1);
-  return saved.rows[0].admission;
+  const admission = saved.rows[0].admission;
+  const prefix = "http-chat:v1:";
+  assert.ok(admission.startsWith(prefix));
+  return admission.slice(prefix.length);
 }
 
 async function assertScratchSiblingIsolation(topology) {
@@ -7145,8 +7385,13 @@ async function assertScratchClaimRefusals(topology) {
     ).trim(),
     "",
   );
-  // A replacement stops its predecessor before Compute checks the PVC. These
-  // are destructive only to this disposable Agent, and do not claim otherwise.
+  // Managed credential admission requires the primary's active revision to be stopped
+  // before the worker can check a new deployment's claim.
+  await stopScratchTestAgent(topology, {
+    path: topology.agentPath,
+    agent: topology.agent,
+    revision: topology.revision,
+  });
   for (const [rejected, message] of [
     [
       { ...binding, claimName: missingName, claimUid: randomUUID() },
@@ -7174,7 +7419,9 @@ async function assertScratchClaimRefusals(topology) {
     assert.equal(failure.message, message);
     assert.equal(
       (await resources("sandboxes.agents.x-k8s.io", topology.placement)).some(
-        ({ metadata }) => metadata.labels?.["openclaw.dev/revision"] === revision.id,
+        ({ metadata }) =>
+          metadata.labels?.["openclaw.dev/revision"] === revision.id ||
+          metadata.labels?.["openshell.ai/sandbox-name"] === `os-${hash(revision.id, 16)}`,
       ),
       false,
       "the refused claim must not create a Sandbox",
@@ -7773,9 +8020,9 @@ async function replacementActivationDiagnostic(topology, revision, worker) {
 }
 
 /**
- * Makes the model provider unreachable: cluster DNS sends the model host to a Service with no
- * endpoints, so OpenShell's connection to it is refused. The turn must fail without exposing
- * the key, and the same running Harness must complete a turn once the provider is back.
+ * Point the model hostname at a Service intended to have no endpoints and require the
+ * Gateway turn request to reject. After DNS restoration, require a matching reply
+ * and the original active revision.
  */
 async function assertModelProviderOutageFailsClosed(topology) {
   if (!modelEndpointSupportsDnsProofs()) {
@@ -7786,9 +8033,15 @@ async function assertModelProviderOutageFailsClosed(topology) {
   }
   const { request, namespaceId, untrustedTls } = topology;
   const agentPath = `/namespaces/${namespaceId}/agents/${topology.agent.id}`;
-  const current = await request("GET", agentPath);
-  assert.equal(current.status, 200, JSON.stringify(current.error));
+  const current = await request("GET", agentPath).catch(() => {
+    throw new Error("Could not read the Agent before the model outage.");
+  });
+  assert.equal(current.status, 200, "Could not read the Agent before the model outage.");
   const revisionId = current.data.activeRevisionId;
+  assert.ok(
+    typeof revisionId === "string" && revisionId.trim(),
+    "model outage requires an active revision",
+  );
   // `kubectl create service clusterip` selects app=<name>, which no Pod carries.
   await kubectl(
     "create",
@@ -7798,32 +8051,55 @@ async function assertModelProviderOutageFailsClosed(topology) {
     "--namespace",
     untrustedTls.namespace,
     ...[...new Set([443, modelPort])].map((port) => `--tcp=${port}:${port}`),
-  );
-  const outage = await resource("service", "model-outage", untrustedTls.namespace);
+  ).catch(() => {
+    throw new Error("Could not create the model outage Service.");
+  });
+  let restoreDns = false;
   let rejected = false;
   let observation;
   let failure;
+  let stage = "Service read";
   try {
-    await setModelProviderDns(topology, outage.spec.clusterIP);
+    const outage = await resource("service", "model-outage", untrustedTls.namespace);
+    const address = outage.spec.clusterIP;
+    assert.ok(isIP(address), "model outage requires a Service address");
+    restoreDns = true;
+    stage = "DNS override";
+    await setModelProviderDns(topology, address);
+    stage = "Gateway Pod lookup";
+    const gatewayPod = await currentGatewayPod(topology);
+    assert.ok(gatewayPod, "model outage requires a Gateway Pod");
+    stage = "turn observation";
+    const turnRequest = {
+      namespace: topology.gatewayPlacement,
+      gatewayPod,
+      providerModel,
+      prompt: `Reply with exactly OCC-OPENSHELL-OUTAGE-${randomUUID()}.`,
+    };
+    // A rejected request still cannot distinguish a provider outage from a client
+    // deadline or transport failure. Never count failed setup or serialization as rejection.
+    let result;
     try {
-      observation = JSON.stringify(
-        await requestCodexTurnFromGatewayPod({
-          namespace: topology.gatewayPlacement,
-          gatewayPod: await currentGatewayPod(topology),
-          providerModel,
-          prompt: `Reply with exactly OCC-OPENSHELL-OUTAGE-${randomUUID()}.`,
-        }),
-      );
+      result = await requestCodexTurnFromGatewayPod(turnRequest);
     } catch (error) {
       rejected = true;
       observation = error instanceof Error ? error.message : String(error);
     }
-  } catch (error) {
-    failure = error;
+    if (!rejected) {
+      observation = JSON.stringify(result);
+    }
+  } catch {
+    failure = new Error(`Model outage ${stage} failed.`);
   }
-  // Restore DNS before any assertion; keep the first error if both steps fail.
+  // Restore DNS first and attempt Service deletion even if restoration fails.
+  if (restoreDns) {
+    try {
+      await setModelProviderDns(topology, undefined);
+    } catch {
+      failure ??= new Error("Model outage DNS restoration failed.");
+    }
+  }
   try {
-    await setModelProviderDns(topology, undefined);
     await kubectl(
       "delete",
       "service",
@@ -7832,8 +8108,8 @@ async function assertModelProviderOutageFailsClosed(topology) {
       untrustedTls.namespace,
       "--ignore-not-found",
     );
-  } catch (error) {
-    failure ??= error;
+  } catch {
+    failure ??= new Error("Model outage Service deletion failed.");
   }
   if (failure !== undefined) {
     throw failure;
@@ -7841,11 +8117,18 @@ async function assertModelProviderOutageFailsClosed(topology) {
   const nonce = `OCC-OPENSHELL-RECOVERED-${randomUUID()}`;
   const recovered = await requestCodexTurnFromGatewayPod({
     namespace: topology.gatewayPlacement,
-    gatewayPod: await currentGatewayPod(topology),
+    gatewayPod: await currentGatewayPod(topology).catch(() => {
+      throw new Error("Model outage recovery Pod lookup failed.");
+    }),
     providerModel,
     prompt: `Reply with exactly ${nonce}.`,
+  }).catch(() => {
+    throw new Error("Model outage recovery turn failed.");
   });
-  const after = await request("GET", agentPath);
+  const after = await request("GET", agentPath).catch(() => {
+    throw new Error("Could not read the Agent after the model outage.");
+  });
+  assert.equal(after.status, 200, "Could not read the Agent after the model outage.");
   const observed = {
     turnRejected: rejected,
     recoveredTurn: new RegExp(nonce).test(String(record(recovered).assistant)),
@@ -7857,13 +8140,17 @@ async function assertModelProviderOutageFailsClosed(topology) {
   assert.equal(
     String(observation).includes(modelCredential),
     false,
-    "a failed model turn must not expose the model key",
+    "the outage request must not expose the model key",
   );
   assert.equal(JSON.stringify(recovered).includes(modelCredential), false);
-  assert.equal(rejected, true, "a model turn must fail while the provider is unreachable.");
-  // The outage is the provider's, not the Harness's: the same revision serves the next turn.
-  assert.equal(observed.recoveredTurn, true, "the running Harness must recover with the provider.");
-  assert.equal(observed.sameRevision, true, "recovery must not need a redeploy.");
+  assert.equal(
+    rejected,
+    true,
+    "the outage turn request must reject while the DNS override is active.",
+  );
+  // Recovery must succeed on the original revision.
+  assert.equal(observed.recoveredTurn, true, "the recovery turn must return the expected reply.");
+  assert.equal(observed.sameRevision, true, "the active revision must match its pre-outage value.");
 }
 
 /**
@@ -9728,6 +10015,7 @@ export function registerProviderLifecycleTest(workflow) {
         const topology = await measureOpenShellStage(testContext, "installation", () =>
           prepareProductionInstallation(context, {
             harnessId: selectedHarness,
+            enableCompatibilityBridges: false,
             observeReplacementNode: workflow === "upstream" && selectedScenario === "full",
             ...(workflow === "scratch" ? { withScratch: true, withOAuthToolSources: false } : {}),
             ...(pluginInstallOnly ? { withOAuthToolSources: false } : {}),
@@ -9844,7 +10132,9 @@ export function registerProviderLifecycleTest(workflow) {
           await assertExposedCodexInitializes(topology.harnessServiceUrl, topology.appServerToken);
         });
         if (pluginInstallOnly) {
-          await assertInstalledCodexPlugin(topology);
+          await runOpenShellStage(testContext, "plugin-check", () =>
+            assertInstalledCodexPlugin(topology),
+          );
           return;
         }
         process.stderr.write(
@@ -9857,7 +10147,7 @@ export function registerProviderLifecycleTest(workflow) {
               context,
               topology,
               "codex",
-              (checkpoint, turn, status) => {
+              (checkpoint, turn, status, replyForm) => {
                 if (checkpoint === null) {
                   failure = null;
                   return;
@@ -9865,6 +10155,7 @@ export function registerProviderLifecycleTest(workflow) {
                 failure = {
                   checkpoint,
                   turn,
+                  replyForm,
                   status:
                     Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
                 };
