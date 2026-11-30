@@ -3143,11 +3143,95 @@ function requireComputeNativeHookRelay(
   }
 }
 
+// Wire-compat fields the native worker must see. OpenClaw defaults
+// `supportsDeveloperRole` to true for provider `openai` when `compat` is absent, even on a
+// non-OpenAI `baseUrl` (for example api.groq.com). Dropping authored `compat` then makes
+// Qwen/Groq reject runtime notices with HTTP 400 "Unexpected message role".
+const NATIVE_MODEL_COMPAT_KEYS = [
+  "supportsDeveloperRole",
+  "supportsReasoningEffort",
+  "supportedReasoningEfforts",
+  "reasoningEffortMap",
+  "thinkingFormat",
+  "maxTokensField",
+  "supportsStore",
+  "supportsUsageInStreaming",
+  "requiresToolResultName",
+  "requiresAssistantAfterToolResult",
+  "requiresThinkingAsText",
+  "requiresReasoningContentOnAssistantMessages",
+] as const;
+
+function nativeModelCompat(
+  entry: Record<string, unknown>,
+  setting: string,
+  createError: (setting: string, requirement: string) => Error,
+): Record<string, unknown> | undefined {
+  if (entry.compat === undefined) {
+    return undefined;
+  }
+  const compat = asRecord(entry.compat);
+  if (compat === undefined) {
+    throw createError(`${setting}.compat`, "must be an object");
+  }
+  const forwarded: Record<string, unknown> = {};
+  for (const key of NATIVE_MODEL_COMPAT_KEYS) {
+    if (compat[key] === undefined) {
+      continue;
+    }
+    const value = compat[key];
+    if (
+      key === "supportsDeveloperRole" ||
+      key === "supportsReasoningEffort" ||
+      key === "supportsStore" ||
+      key === "supportsUsageInStreaming" ||
+      key === "requiresToolResultName" ||
+      key === "requiresAssistantAfterToolResult" ||
+      key === "requiresThinkingAsText" ||
+      key === "requiresReasoningContentOnAssistantMessages"
+    ) {
+      if (typeof value !== "boolean") {
+        throw createError(`${setting}.compat.${key}`, "must be true or false");
+      }
+      forwarded[key] = value;
+      continue;
+    }
+    if (key === "thinkingFormat" || key === "maxTokensField") {
+      if (!isNonEmptyString(value)) {
+        throw createError(`${setting}.compat.${key}`, "must be a nonempty string");
+      }
+      forwarded[key] = value;
+      continue;
+    }
+    if (key === "supportedReasoningEfforts") {
+      if (!Array.isArray(value) || value.some((effort) => typeof effort !== "string")) {
+        throw createError(`${setting}.compat.${key}`, "must be a list of strings");
+      }
+      forwarded[key] = [...value];
+      continue;
+    }
+    if (key === "reasoningEffortMap") {
+      const map = asRecord(value);
+      if (
+        map === undefined ||
+        Object.values(map).some((mapped) => mapped !== null && typeof mapped !== "string")
+      ) {
+        throw createError(
+          `${setting}.compat.${key}`,
+          "must map reasoning efforts to strings or null",
+        );
+      }
+      forwarded[key] = { ...map };
+    }
+  }
+  return Object.keys(forwarded).length === 0 ? undefined : forwarded;
+}
+
 // The dedicated OpenClaw model catalog: every selected model is openai/<id> with exactly one
-// entry under models.providers.openai.models that carries the transport, token and cost
-// metadata the native worker needs. The Compute Driver owns the runtime transport. The caller
-// owns these settings, so each refusal names the setting (`createError`); a model reference is
-// not echoed.
+// entry under models.providers.openai.models that carries the transport, token, cost and
+// wire-compat metadata the native worker needs. The Compute Driver owns the runtime transport.
+// The caller owns these settings, so each refusal names the setting (`createError`); a model
+// reference is not echoed.
 function nativeRuntimeConfiguration(
   configuration: OpenClawConfigurationDocument,
   createError: (setting: string, requirement: string) => Error,
@@ -3258,6 +3342,7 @@ function nativeRuntimeConfiguration(
         "must map thinking levels to strings or null",
       );
     }
+    const compat = nativeModelCompat(entry, setting, createError);
     return {
       id,
       api,
@@ -3267,6 +3352,7 @@ function nativeRuntimeConfiguration(
       maxTokens,
       ...(entry.reasoning === undefined ? {} : { reasoning: entry.reasoning }),
       ...(thinkingLevelMap === undefined ? {} : { thinkingLevelMap }),
+      ...(compat === undefined ? {} : { compat }),
       cost: {
         input: cost.input,
         output: cost.output,

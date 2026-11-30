@@ -2313,6 +2313,15 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   // OpenClaw also names a catalog entry by the full reference; the worker and the startup probe
   // get the split model ID (finding 2903).
   selectedEntry.id = "openai/team/model";
+  // Authored wire-compat must reach OPENCLAW_NATIVE_INFERENCE_CONFIG: without it OpenClaw
+  // defaults supportsDeveloperRole to true for provider openai, and non-OpenAI backends (Groq
+  // Qwen) reject developer-role runtime notices with HTTP 400.
+  selectedEntry.compat = {
+    supportsDeveloperRole: false,
+    supportsReasoningEffort: true,
+    supportedReasoningEfforts: ["none", "default", "low", "medium", "high"],
+  };
+  selectedEntry.reasoning = false;
   // Model metadata may sit on the provider, with provider request options the worker never gets.
   for (const setting of ["contextWindow", "maxTokens", "cost"]) {
     nativeConfiguration.models.providers.openai[setting] = selectedEntry[setting];
@@ -2420,6 +2429,17 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
       ["team/fallback", "openai-responses", "https://api.openai.com/v1"],
     ],
   );
+  assert.equal(nativeConfig.models.providers.openai.models[0].reasoning, false);
+  assert.deepEqual(nativeConfig.models.providers.openai.models[0].compat, {
+    supportsDeveloperRole: false,
+    supportsReasoningEffort: true,
+    supportedReasoningEfforts: ["none", "default", "low", "medium", "high"],
+  });
+  assert.deepEqual(nativeConfig.models.providers.openai.models[1].compat, {
+    supportsDeveloperRole: false,
+    supportsReasoningEffort: true,
+    supportedReasoningEfforts: ["none", "default", "low", "medium", "high"],
+  });
   // The startup probe gets only the primary model's entry (OpenClaw merges entries whose ids
   // match after trimming; findings 2882, 2883), as the worker gets it: the split model ID, and
   // the checked endpoint as the provider default. OpenClaw refuses to probe a known model under
@@ -6577,6 +6597,17 @@ function assertDedicatedOpenClawCatalog(production) {
       withEntry({ thinkingLevelMap: { high: 3 } }),
       "models.providers.openai.models.0.thinkingLevelMap",
       "must map thinking levels to strings or null",
+    ],
+    [withEntry({ compat: "nope" }), "models.providers.openai.models.0.compat", "must be an object"],
+    [
+      withEntry({ compat: { supportsDeveloperRole: "no" } }),
+      "models.providers.openai.models.0.compat.supportsDeveloperRole",
+      "must be true or false",
+    ],
+    [
+      withEntry({ compat: { supportedReasoningEfforts: [1] } }),
+      "models.providers.openai.models.0.compat.supportedReasoningEfforts",
+      "must be a list of strings",
     ],
     // Preparation refused this only after a dedicated deployment stopped its predecessors.
     [
