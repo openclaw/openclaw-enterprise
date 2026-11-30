@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import pg from "pg";
 import {
   AgentDeploymentStatusResponse,
@@ -200,6 +200,60 @@ async function handoffCheckpoints(pool: pg.Pool, workId: string) {
   return result.rowCount;
 }
 
+async function expectOtherDestinationToWait(
+  context: TestContext,
+  fixture: Fixture,
+  computeDriver: ReturnType<typeof createRuntimeComputeDriver>,
+  targetId: string,
+) {
+  let observed: WorkerEvent | undefined;
+  const other = await createFixture(context, {
+    computeDriver,
+    configurationDriver: fixture.configurationDriver,
+    secretDriver: fixture.secretDriver,
+    computeConfiguration: { runtime: { transportSecretPrefix: "other-" } },
+    leaseDurationMs: 3_000,
+    stopWorkerAfter(event) {
+      if (event.event !== "worker.completed" || event.agentId !== targetId) {
+        return false;
+      }
+      observed = event;
+      return true;
+    },
+  });
+  await other.startWorker();
+  const deferred = await waitFor("the replacement to leave cleanup pending", async () => observed);
+  await other.stopWorker();
+  assert.equal(deferred.code, "PROVISIONING_EFFECT_PENDING");
+  assert.equal(
+    computeDriver.calls.some(
+      ({ operation, agentId }) =>
+        operation === "deleteAgentRuntimeCredentials" && agentId === targetId,
+    ),
+    false,
+  );
+}
+
+async function finishOriginalDeletion(fixture: Fixture, namespaceId: string, agentId: string) {
+  await fixture.startWorker();
+  try {
+    await waitFor(
+      "the original destination to finish deletion",
+      async () => {
+        const read = await fixture.request("GET", `/namespaces/${namespaceId}/agents/${agentId}`);
+        if (read.status === 404) {
+          return true;
+        }
+        assert.equal(read.status, 200, JSON.stringify(read.body));
+        return undefined;
+      },
+      20_000,
+    );
+  } finally {
+    await fixture.stopWorker();
+  }
+}
+
 export function registerStopAndDeleteCases() {
   test(
     "Guarded stop protects a queued successor and stops the exact deployed Agent",
@@ -382,6 +436,18 @@ export function registerStopAndDeleteCases() {
         `/namespaces/${deleteTarget.namespace.id}/agents/${deleteTarget.failed.agentId}/deploy`,
       );
       assert.equal(blockedDeploy.status, 409, JSON.stringify(blockedDeploy.body));
+      // The receipt arrived after cancellation. It still names a Secret at the original destination.
+      await expectOtherDestinationToWait(
+        context,
+        deleteFixture,
+        deleteFixture.computeDriver,
+        deleteTarget.failed.agentId,
+      );
+      await finishOriginalDeletion(
+        deleteFixture,
+        deleteTarget.namespace.id,
+        deleteTarget.failed.agentId,
+      );
     },
   );
 
@@ -426,35 +492,7 @@ export function registerStopAndDeleteCases() {
           );
           return expired.rowCount === 1 ? true : undefined;
         });
-        let observed: WorkerEvent | undefined;
-        const other = await createFixture(context, {
-          computeDriver,
-          configurationDriver: fixture.configurationDriver,
-          secretDriver: fixture.secretDriver,
-          computeConfiguration: { runtime: { transportSecretPrefix: "other-" } },
-          leaseDurationMs: 3_000,
-          stopWorkerAfter(event) {
-            if (event.event !== "worker.completed" || event.agentId !== target.failed.agentId) {
-              return false;
-            }
-            observed = event;
-            return true;
-          },
-        });
-        await other.startWorker();
-        const deferred = await waitFor(
-          "the replacement to leave cleanup pending",
-          async () => observed,
-        );
-        await other.stopWorker();
-        assert.equal(deferred.code, "PROVISIONING_EFFECT_PENDING");
-        assert.equal(
-          computeDriver.calls.some(
-            ({ operation, agentId }) =>
-              operation === "deleteAgentRuntimeCredentials" && agentId === target.failed.agentId,
-          ),
-          false,
-        );
+        await expectOtherDestinationToWait(context, fixture, computeDriver, target.failed.agentId);
         assert.equal(
           required(
             await provisioningEffectState(fixture.pool, target.admitted.data.provisioning.workId),
@@ -1181,6 +1219,16 @@ export function registerDeploymentHandoffCases() {
       assert.equal(status.data.status, "failed");
       assert.equal(status.data.error?.code, "PROVISIONING_CANCELLED");
       assert.equal(status.data.revisionId, undefined);
+
+      // Checkpointing cleared the pending effect, but the completed write still needs cleanup.
+      const agentId = required(finished.agent_id);
+      const deletion = await fixture.request(
+        "DELETE",
+        `/namespaces/${namespace.id}/agents/${agentId}`,
+      );
+      assert.equal(deletion.status, 202, JSON.stringify(deletion.body));
+      await expectOtherDestinationToWait(context, fixture, fixture.computeDriver, agentId);
+      await finishOriginalDeletion(fixture, namespace.id, agentId);
     },
   );
 

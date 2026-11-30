@@ -3969,6 +3969,18 @@ export class ControllerWorker {
           code: "CREDENTIAL_DELETION_UNSUPPORTED",
         });
       }
+      // A receipt confirms the write, not cleanup. Until the first actual revision (including
+      // one from manual deployment), only the accepted execution can find the original Secret.
+      if (
+        provisioning !== undefined &&
+        revisions.length === 0 &&
+        !this.provisioningController?.ownsProvisioningExecution(provisioning.plan)
+      ) {
+        return await this.finalizeAgentDeletion(claim, {
+          outcome: "pending",
+          code: "PROVISIONING_EFFECT_PENDING",
+        });
+      }
       const pendingProvisioningEffect =
         provisioning === undefined ? undefined : provisioningPendingEffect(provisioning);
       const settledProvisioningEffect =
@@ -3994,8 +4006,6 @@ export class ControllerWorker {
           provisioning.status !== "cancelled" ||
           pendingProvisioningEffect?.ownerPresent !== true ||
           settledProvisioningEffect !== undefined ||
-          // Only the recorded execution may settle an abandoned write during teardown.
-          !this.provisioningController?.ownsProvisioningExecution(provisioning.plan) ||
           abandonAfterMs > 0
         ) {
           return await this.finalizeAgentDeletion(claim, {

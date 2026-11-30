@@ -1285,11 +1285,19 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         "The Agent is reserved for provisioning. Stop or delete it, or retry its failed provisioning request.",
       );
     }
-    if (record.status === "cancelled" && provisioningHasUnresolvedEffect(record)) {
-      if (!dependencies.ownsExecution(record.plan)) {
+    if (record.status === "cancelled") {
+      // A manual deployment does not fill in the cancelled job's revisionId. Its first
+      // revision ends provisioning ownership, even if the Agent is stopped again later.
+      if (
+        !dependencies.ownsExecution(record.plan) &&
+        (await state.revisions.pageRevisionSummaries(namespaceId, agentId, { limit: 1 })).revisions
+          .length === 0
+      ) {
         throw new DependencyUnavailableError("The accepted provisioning Drivers are unavailable.");
       }
-      await settleAbandonedProvisioningEffect(state, namespaceId, agentId);
+      if (provisioningHasUnresolvedEffect(record)) {
+        await settleAbandonedProvisioningEffect(state, namespaceId, agentId);
+      }
     }
   }
 

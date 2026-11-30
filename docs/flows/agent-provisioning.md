@@ -90,7 +90,7 @@ OCC queues `controller_work` with the request and its fingerprint in
 `agent_provisioning_work`. Reusing the actor, Namespace and request ID returns
 the same work unless inputs differ. The plan pins Compute and Sandbox IDs, implementations, a
 digest of their settings and the Sandbox Backend, and the installed owner.
-It records no Sandbox explicitly. Finish unbound older jobs with their original settings and version.
+If no Sandbox is selected, the plan records that. Finish older jobs on their original version.
 Exclude older writers while work or cancelled writes remain pending. Their
 teardown cannot check the new owner.
 
