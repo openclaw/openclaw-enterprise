@@ -334,11 +334,11 @@ export function renderSecrets(
       pending: false,
     };
     modal = current;
-    if (layout === "detail") {
-      dialog.classList.add("secret-detail-dialog");
-    }
     if (layout !== "plain") {
-      dialog.classList.add("dialog--anchored-footer");
+      dialog.classList.add(
+        "dialog--anchored-footer",
+        layout === "detail" ? "secret-detail-dialog" : "secret-editor-dialog",
+      );
       dialog.append(element("div", { className: "dialog-content" }, header, content), actions);
     } else {
       dialog.append(header, content, actions);

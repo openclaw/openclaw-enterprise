@@ -3905,10 +3905,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   scroll-padding-block: var(--space-2);
 }
 @media (max-height: 480px) {
-  .secret-detail-dialog .dialog-header,
-  .secret-detail-dialog .secret-detail-actions,
-  .secret-detail-dialog .dialog-body,
-  .secret-detail-dialog > .dialog-actions {
+  :is(.secret-detail-dialog, .secret-editor-dialog) :is(.dialog-header, .dialog-body),
+  :is(.secret-detail-dialog, .secret-editor-dialog) > .dialog-actions,
+  .secret-detail-dialog .secret-detail-actions {
     padding-block: var(--space-2);
   }
 }
