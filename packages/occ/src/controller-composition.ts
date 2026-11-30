@@ -1090,6 +1090,7 @@ export function createControllerComposition(
     gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
   });
   const provisioningRequests = createProvisioningRequests({
+    selectedCompute,
     sandboxSelection: () => drivers.selection("sandbox"),
     executionConfiguration: options.provisioningExecutionConfiguration,
     installationId: admittedInstallation.id,

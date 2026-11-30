@@ -203,7 +203,10 @@ async function handoffCheckpoints(pool: pg.Pool, workId: string) {
 async function expectOtherDestinationToWait(
   context: TestContext,
   fixture: Fixture,
-  computeDriver: ReturnType<typeof createRuntimeComputeDriver>,
+  computeDriver: Omit<
+    ReturnType<typeof createRuntimeComputeDriver>,
+    "provisionAgentRuntimeCredentials"
+  >,
   targetId: string,
 ) {
   let observed: WorkerEvent | undefined;
@@ -441,10 +444,14 @@ export function registerStopAndDeleteCases() {
       );
       assert.equal(blockedDeploy.status, 409, JSON.stringify(blockedDeploy.body));
       // The receipt arrived after cancellation. It still names a Secret at the original destination.
+      // A replacement can support cleanup without provisioning. It must leave Delete pending
+      // for the original owner instead of spending the retry budget on a capability error.
+      const { provisionAgentRuntimeCredentials: _provision, ...cleanupOnly } =
+        deleteFixture.computeDriver;
       await expectOtherDestinationToWait(
         context,
         deleteFixture,
-        deleteFixture.computeDriver,
+        cleanupOnly,
         deleteTarget.failed.agentId,
       );
       await finishOriginalDeletion(

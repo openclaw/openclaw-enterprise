@@ -14,6 +14,7 @@ import {
   type SecretDriver,
   type AuditEvent,
   type BackendRef,
+  type ComputeDriver,
   type HarnessAuthBinding,
   type HarnessAuthSnapshot,
   type HarnessExecutionMode,
@@ -105,6 +106,7 @@ import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
 interface ProvisioningRequestDependencies {
   readonly installationId: string;
+  readonly selectedCompute: () => ComputeDriver;
   readonly sandboxSelection: () => RegisteredDriver | undefined;
   readonly executionConfiguration: unknown;
   readonly resourceValues: Pick<ControllerResourceValues, "now" | "timestamp" | "nextIdentifier">;
@@ -169,8 +171,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       ? null
       : createHash("sha256").update(canonicalProvisioningJson(configured)).digest("hex");
 
-  function executionOwner() {
-    const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
+  function executionOwner(compute: ComputeDriver) {
     const sandbox = dependencies.sandboxSelection();
     return {
       compute: compute.id,
@@ -189,7 +190,10 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
 
   function ownsProvisioningExecution(plan: Readonly<Record<string, unknown>>): boolean {
     // The old plan named only Compute. It cannot distinguish no Sandbox from an unknown owner.
-    return isDeepStrictEqual(asRecord(plan.drivers)?.execution, executionOwner());
+    return isDeepStrictEqual(
+      asRecord(plan.drivers)?.execution,
+      executionOwner(dependencies.selectedCompute()),
+    );
   }
 
   async function provisionAgent(
@@ -230,7 +234,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       input.workspaceDefaultsId,
     );
     const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
-    const execution = executionOwner();
+    const execution = executionOwner(compute);
     const configurationDriver = settings.selectedDriver();
     if (
       compute.validateAgentProvisioning === undefined ||
