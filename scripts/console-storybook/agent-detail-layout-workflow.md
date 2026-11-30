@@ -223,13 +223,14 @@ On slow returns, “Still checking…” stays visible until **Credentials** ope
    Run it for the actual controls and response envelopes. Storybook simulates
    those Controller responses.
 
-9. Open **Rejected credential, binding editor cannot deploy**
-   (`credentialRejectedBindingEditor`). Recovery must offer **Open Credentials**
-   and ask for Agent deploy, without instructing the actor to deploy. Follow the
-   link, check tab focus, and save the authentication source. Agent update,
-   Configuration read and source operate permit this binding edit; Secret update
-   is separate. Deployment remains unavailable. Repeat at phone width.
-10. Open **Rejected credential, hidden Secret updater cannot rebind**
+9. Open **Authentication failed, binding editor cannot deploy**
+   (`credentialRejectedBindingEditor`). Check that recovery reports a startup
+   authentication failure without claiming a provider response. It must offer
+   **Open Credentials** and ask for Agent deploy without telling the editor to
+   deploy. Follow the link, check tab focus, and save the authentication source.
+   Agent update, Configuration read and source operate permit this binding edit.
+   Secret update is separate. Deployment remains unavailable. Repeat at phone width.
+10. Open **Authentication failed, hidden Secret updater cannot rebind**
     (`credentialRejectedHiddenSecretUpdater`). Recovery and draft guidance must
     explain Secret update for replacement and source operate for rebinding and
     deployment. Configuration editing and Agent deploy do not supply that grant.

@@ -3539,12 +3539,11 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
     ),
     new RegExp(`revision=${revision.id}&tab=logs`),
   );
-  // Secret values can be updated in place, so the rejected binding warns instead of blocking.
-  // It never reads "Ready to deploy.", and the next step keeps the credentials step open:
-  // deploying again does not fix a rejected credential (UX spec 3.7).
+  // The draft still uses the same source, but the Secret value can change in place.
+  // Keep the credentials step open without blocking deployment (UX spec 3.7).
   await page
     .getByText(
-      "The last deployment's model credential was rejected; update or replace it in Credentials before deploying again.",
+      "Model authentication failed when the last deployment started. Check the model credential. If needed, update or replace it in Credentials before deploying again.",
       { exact: true },
     )
     .waitFor();
@@ -3558,7 +3557,7 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
   assert.equal(await credentialStep.getAttribute("data-state"), "pending");
   assert.equal(
     await credentialStep.locator(".checklist-detail").textContent(),
-    "The last deployment's model credential was rejected",
+    "Model authentication failed when the last deployment started",
   );
 
   // Creating a Secret from the picker stages it without reopening the listbox over Save.
