@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import type { ChildProcessEventMap, SpawnOptions } from "node:child_process";
-import { EventEmitter } from "node:events";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { writeSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -794,9 +793,8 @@ test("Strands split file-node publishes gateway-state-lock to workspace outcome 
     args: split.fileNode.slice(RUNTIME_WRAPPER_COMMAND.length),
   });
 
-  // In Strands Box, workspace-node reports terminal startup outcomes over a private
-  // Unix socket that outer.mjs reads. An unverifiable state lock must be classified as
-  // gateway-state-lock before publishing so outer.mjs exposes RUNTIME_STATE_LOCK_UNVERIFIED.
+  // The file-node must classify the lock before it publishes the check.
+  // The supervisor serves that check to the Worker over the diagnostic route.
   const cases: Array<{
     label: string;
     version: number | undefined;

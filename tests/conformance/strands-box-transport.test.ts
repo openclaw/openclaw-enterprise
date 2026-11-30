@@ -30,6 +30,7 @@ import {
   connectStockControl,
   pipeStockBox,
 } from "../../deploy/runtime/strands-box/stock-launch-transport.mjs";
+import { nativeStatus } from "../../deploy/runtime/strands-box/status.mjs";
 import {
   readWorkspaceOutcome,
   serveHarness,
@@ -68,7 +69,7 @@ function tcpPort(server: Pick<Server, "address">): number {
   return address.port;
 }
 
-async function supervisor(t: TestContext) {
+async function supervisor(t: TestContext, heldStatus?: (probePath: string) => Promise<unknown>) {
   const tls = await harnessTlsFixture(t);
   const probePath = join(tls.directory, "probe.sock");
   const reader = new PassThrough();
@@ -105,11 +106,11 @@ async function supervisor(t: TestContext) {
       gateway: { host: "127.0.0.1", port: tcpPort(gateway) },
     },
     {
-      reader,
-      writer,
+      reader: heldStatus ? undefined : reader,
+      writer: heldStatus ? undefined : writer,
       tls,
       probePath,
-      status: async () => ({ state: "starting" }),
+      status: heldStatus ? () => heldStatus(probePath) : async () => ({ state: "starting" }),
       terminate() {},
     },
   );
@@ -985,54 +986,48 @@ test(
     payload = JSON.stringify({ state: "ready" });
     assert.equal(await readWorkspaceOutcome(socketPath), undefined);
 
-    const checkedAt = "2026-11-30T20:00:00.000Z";
-    for (const check of ["workspace-baseline", "state-migration", "gateway-state-lock"]) {
-      const runtimeFailure = { component: "agent", check, checkedAt, code: "UNAVAILABLE" };
-      payload = JSON.stringify({ state: "failed", runtimeFailure });
-      assert.deepEqual(await readWorkspaceOutcome(socketPath), runtimeFailure);
+    const failure = {
+      component: "agent",
+      check: "gateway-state-lock",
+      checkedAt: "2026-11-30T20:00:00.000Z",
+      code: "UNAVAILABLE",
+    };
+    const held = { state: "failed", runtimeFailure: failure };
+    for (const check of ["workspace-baseline", "state-migration"]) {
+      const expected = { ...failure, check };
+      payload = JSON.stringify({ ...held, runtimeFailure: expected });
+      assert.deepEqual(await readWorkspaceOutcome(socketPath), expected);
     }
+    payload = JSON.stringify(held);
+    const startupFailure: unknown = await readWorkspaceOutcome(socketPath);
+    const harness = await supervisor(t, (path) => nativeStatus(path, startupFailure));
+    const [headers, body] = (await harness.diagnostic()).split("\r\n\r\n");
+    assert.ok(headers && body);
+    assert.match(headers, /^HTTP\/1\.1 200 OK/u);
+    assert.deepEqual(JSON.parse(body), held);
+
+    // Startup stopped before Box launched. The same bearer cannot open a native session.
+    const native = await harness.client();
+    let response = "";
+    native.setEncoding("utf8");
+    native.on("data", (chunk: string) => {
+      response += chunk;
+    });
+    const ended = once(native, "end");
+    native.write(`GET / HTTP/1.1\r\nAuthorization: Bearer ${harness.token}\r\n\r\n`);
+    await ended;
+    assert.match(response, /^HTTP\/1\.1 503 Service Unavailable/u);
+    assert.deepEqual(harness.frames, []);
 
     for (const invalid of [
-      JSON.stringify({
-        state: "failed",
-        runtimeFailure: {
-          component: "agent",
-          check: "unknown-check",
-          checkedAt,
-          code: "UNAVAILABLE",
-        },
-      }),
-      JSON.stringify({
-        state: "failed",
-        runtimeFailure: {
-          component: "gateway",
-          check: "gateway-state-lock",
-          checkedAt,
-          code: "UNAVAILABLE",
-        },
-      }),
-      JSON.stringify({
-        state: "failed",
-        runtimeFailure: {
-          component: "agent",
-          check: "gateway-state-lock",
-          checkedAt,
-          code: "LOGIN_FAILED",
-        },
-      }),
-      JSON.stringify({
-        state: "failed",
-        runtimeFailure: {
-          component: "agent",
-          check: "gateway-state-lock",
-          checkedAt: "not-a-date",
-          code: "UNAVAILABLE",
-        },
-      }),
-      "null",
-      JSON.stringify({ state: "unknown" }),
+      { ...held, runtimeFailure: { ...failure, check: "unknown-check" } },
+      { ...held, runtimeFailure: { ...failure, component: "gateway" } },
+      { ...held, runtimeFailure: { ...failure, code: "LOGIN_FAILED" } },
+      { ...held, runtimeFailure: { ...failure, checkedAt: "not-a-date" } },
+      null,
+      { state: "unknown" },
     ]) {
-      payload = invalid;
+      payload = JSON.stringify(invalid);
       await assert.rejects(readWorkspaceOutcome(socketPath), /Invalid workspace outcome/u);
     }
 
