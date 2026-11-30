@@ -6,7 +6,11 @@ import { lstat, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { validatePublicationRun, validateReceipt } from "./container-promote.ts";
+import {
+  requireImagePublicationJob,
+  validatePublicationRun,
+  validateReceipt,
+} from "./container-promote.ts";
 import {
   github,
   githubPages,
@@ -15,6 +19,7 @@ import {
   validateCi,
   validateContext,
 } from "./container-release.ts";
+import { readStandalonePublicationWorkflow } from "./container-release/admission.ts";
 import { field as jsonField, match } from "./container-release/metadata.ts";
 import { loadTestSuites } from "./test-suites.ts";
 
@@ -199,23 +204,13 @@ async function producer(
   git(root, ["merge-base", "--is-ancestor", env.GITHUB_WORKFLOW_SHA!, mainSha]);
   const profile = await releaseProfile(root, selection.SOURCE_SHA);
   const run = await github(`repos/${repository}/actions/runs/${selection.PUBLICATION_RUN_ID}`);
-  const definition = await github(`repos/${repository}/actions/workflows/container-publish.yml`);
-  validatePublicationRun(run, definition, selection);
+  const { path, definition } = await readStandalonePublicationWorkflow(run);
+  validatePublicationRun(run, definition, selection, path);
   const jobs = await githubPages(
     `repos/${repository}/actions/runs/${selection.PUBLICATION_RUN_ID}/attempts/${selection.PUBLICATION_ATTEMPT}/jobs`,
     "jobs",
   );
-  const publish = jobs.filter(
-    (job) => jsonField(job, "name") === "Publish exact OCI digests to public GHCR",
-  );
-  assert.equal(publish.length, 1, "Require the exact image publication job.");
-  assert.equal(jsonField(publish[0], "head_sha"), selection.SOURCE_SHA);
-  assert.equal(jsonField(publish[0], "status"), "completed");
-  assert.equal(
-    jsonField(publish[0], "conclusion"),
-    "success",
-    "The image publication job must succeed.",
-  );
+  requireImagePublicationJob(jobs, path, selection.SOURCE_SHA);
   const artifacts = await githubPages(
     `repos/${repository}/actions/runs/${selection.PUBLICATION_RUN_ID}/artifacts`,
     "artifacts",

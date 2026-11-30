@@ -4,12 +4,14 @@ import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { releaseWorkflow } from "./container-release/admission.ts";
+import {
+  readStandalonePublicationWorkflow,
+  releaseWorkflow,
+} from "./container-release/admission.ts";
 import {
   github,
   githubPages,
   publishPrepared,
-  publishWorkflow,
   repository,
   verifyCi,
   verifyEnvironment,
@@ -56,13 +58,10 @@ async function verifyPreparation(env: NodeJS.ProcessEnv) {
     releaseWorkflow,
     "Use Release OCE recovery for images prepared by Release OCE.",
   );
-  const workflow: unknown = await github(
-    `repos/${repository}/actions/workflows/container-publish.yml`,
-  );
-  assert.equal(property(workflow, "path"), publishWorkflow);
+  const { path, definition: workflow } = await readStandalonePublicationWorkflow(runResponse);
+  assert.equal(property(workflow, "path"), path);
   assert.equal(property(workflow, "state"), "active");
   assert.equal(property(runResponse, "workflow_id"), property(workflow, "id"));
-  assert.equal(property(runResponse, "path"), publishWorkflow);
   assert.equal(String(property(runResponse, "id")), env.PREPARATION_RUN_ID);
   assert.equal(
     String(property(runResponse, "run_attempt")),

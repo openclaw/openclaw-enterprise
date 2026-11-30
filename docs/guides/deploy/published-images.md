@@ -82,9 +82,10 @@ Each alias identifies the last publication to that channel. The two channels can
 
 ## Check publication and source
 
-Open the [Release OCE runs](https://github.com/openclaw/openclaw-enterprise/actions/workflows/release-oce.yml)
-or the standalone [Enterprise Containers runs](https://github.com/openclaw/openclaw-enterprise/actions/workflows/container-publish.yml)
-and find the successful publication for the printed source commit. Compare
+Find the successful publication for the printed source commit in
+[Publish OCE images](https://github.com/openclaw/openclaw-enterprise/actions/workflows/publish-oce-images.yml),
+[Release OCE](https://github.com/openclaw/openclaw-enterprise/actions/workflows/release-oce.yml),
+or [Enterprise Containers](https://github.com/openclaw/openclaw-enterprise/actions/workflows/container-publish.yml). Compare
 both resolved image references with its publication summary or receipt. Matching
 labels establish consistency; the publication record establishes which bytes
 passed the image checks. If the record is missing or either reference differs,

@@ -232,6 +232,12 @@ globalThis.fetch = async (url) => {
   assert.deepEqual([admitted.status, admitted.stdout, admitted.stderr], [0, "", ""]);
   assert.equal(await readFile(output, "utf8"), "artifact_id=789\n");
 
+  const directOutput = join(directory, "image-publisher-output");
+  const direct = validate("2", directOutput, {
+    FIXTURE_WORKFLOW: ".github/workflows/publish-oce-images.yml",
+  });
+  assert.equal(direct.status, 0, direct.stderr);
+  assert.equal(await readFile(directOutput, "utf8"), "artifact_id=789\n");
   const refusedOutput = join(directory, "refused-output");
   const refused = validate("1", refusedOutput);
   assert.deepEqual(

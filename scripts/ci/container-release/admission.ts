@@ -16,6 +16,7 @@ import {
 
 export { repository, releaseWorkflow };
 export const publishWorkflow = ".github/workflows/container-publish.yml";
+export const imagePublishWorkflow = ".github/workflows/publish-oce-images.yml";
 const releaseVersionPattern = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
 
 export function isReleaseVersion(version: string) {
@@ -321,7 +322,11 @@ export function selectPreparationSource(env: NodeJS.ProcessEnv, destination?: st
 
 export async function validate(env: NodeJS.ProcessEnv) {
   publicationAlias(env.IMAGE_TAG);
-  await verifyMainSource(env, publishWorkflow);
+  const workflow =
+    env.GITHUB_WORKFLOW_REF === `${repository}/${imagePublishWorkflow}@refs/heads/main`
+      ? imagePublishWorkflow
+      : publishWorkflow;
+  await verifyMainSource(env, workflow);
   assert.equal(
     env.SOURCE_SHA,
     env.GITHUB_WORKFLOW_SHA,
@@ -368,4 +373,20 @@ export async function verifyGhcr(image: unknown, digest: string, tag: string) {
     "Refusing to overwrite an existing source tag with different image bytes.",
   );
   return existing.length > 0;
+}
+
+export async function readStandalonePublicationWorkflow(
+  run: unknown,
+  options?: { signal: AbortSignal },
+) {
+  const path = field(run, "path");
+  assert.ok(
+    path === imagePublishWorkflow || path === publishWorkflow,
+    "Select a standalone image publication workflow.",
+  );
+  const definition = await github(
+    `repos/${repository}/actions/workflows/${path.split("/").at(-1)}`,
+    options,
+  );
+  return { path, definition } as const;
 }

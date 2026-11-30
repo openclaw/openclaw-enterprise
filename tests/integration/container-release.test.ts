@@ -1275,6 +1275,7 @@ const responses = new Map([
   [prefix + "/workflows/container-publish.yml", workflow],
   [prefix + "/runs/123/attempts/1/jobs?per_page=100&page=1", { jobs: [
     { ...job, name: "Publish exact OCI digests to public GHCR", conclusion: FIXTURE_PUBLISH ?? job.conclusion },
+    ...(process.env.FIXTURE_AMBIGUOUS_PUBLISH ? [{ ...job, name: "Publish exact OCI digests to public GHCR / Publish exact OCI digests to public GHCR" }] : []),
     { ...job, name: "prepare / Smoke runtime (amd64)", started_at: "2026-11-14T10:00:00Z", completed_at: "2026-11-14T10:40:00Z" },
   ] }],
   [prefix + "/runs/123/artifacts?name=${name}&per_page=100&page=1", { artifacts: JSON.parse(FIXTURE_ARTIFACT) }],
@@ -1345,11 +1346,8 @@ globalThis.fetch = async (url, options) => {
           /not uploaded during the selected smoke job/,
           {},
         ],
-        [
-          [actions],
-          /Require a successful Publish exact OCI digests/,
-          { FIXTURE_PUBLISH: "skipped" },
-        ],
+        [[actions], /image publication job must succeed/, { FIXTURE_PUBLISH: "skipped" }],
+        [[actions], /Require the exact image publication job/, { FIXTURE_AMBIGUOUS_PUBLISH: "1" }],
       ] as const;
       for (const [artifacts, diagnostic, extraEnv] of cases) {
         const refused = select([...artifacts], extraEnv);

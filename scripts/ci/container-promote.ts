@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { releaseWorkflow } from "./container-release/admission.ts";
+import {
+  imagePublishWorkflow,
+  readStandalonePublicationWorkflow,
+  releaseWorkflow,
+} from "./container-release/admission.ts";
 import { verifyProducer as verifyReleasePreparation } from "./release-oce.ts";
 import {
   github,
@@ -45,7 +49,8 @@ export function validatePublicationRun(
   run: unknown,
   workflow: unknown,
   env: NodeJS.ProcessEnv,
-  expectedPath: typeof publishWorkflow | typeof releaseWorkflow = publishWorkflow,
+  expectedPath:
+    typeof publishWorkflow | typeof imagePublishWorkflow | typeof releaseWorkflow = publishWorkflow,
 ) {
   assert.match(env.PUBLICATION_RUN_ID ?? "", /^[1-9][0-9]*$/);
   assert.match(env.PUBLICATION_ATTEMPT ?? "", /^[1-9][0-9]*$/);
@@ -62,6 +67,27 @@ export function validatePublicationRun(
   assert.equal(property(run, "event"), "workflow_dispatch");
   assert.equal(property(run, "status"), "completed");
   assert.equal(property(run, "conclusion"), "success");
+}
+
+export function requireImagePublicationJob(
+  jobs: unknown[],
+  workflow: typeof publishWorkflow | typeof imagePublishWorkflow,
+  sourceSha: string | undefined,
+) {
+  const name = "Publish exact OCI digests to public GHCR";
+  const matches = jobs.filter((job) => {
+    const actual = property(job, "name");
+    // Enterprise Containers called the writer directly before it used the shared workflow.
+    return actual === name || (workflow === publishWorkflow && actual === `${name} / ${name}`);
+  });
+  assert.equal(matches.length, 1, "Require the exact image publication job.");
+  assert.equal(property(matches[0], "head_sha"), sourceSha);
+  assert.equal(property(matches[0], "status"), "completed");
+  assert.equal(
+    property(matches[0], "conclusion"),
+    "success",
+    "The image publication job must succeed.",
+  );
 }
 
 function validateImageReceipt(
@@ -147,14 +173,12 @@ async function verifyProducer(env: NodeJS.ProcessEnv) {
   const runPath = `repos/${repository}/actions/runs/${env.PUBLICATION_RUN_ID}`;
   const run = await github(runPath);
   const unified = property(run, "path") === releaseWorkflow;
-  const workflow: unknown = await github(
-    `repos/${repository}/actions/workflows/${unified ? "release-oce.yml" : "container-publish.yml"}`,
-  );
   const headSha = property(run, "head_sha");
   assert.ok(typeof headSha === "string" && /^[a-f0-9]{40}$/.test(headSha));
   let jobs: unknown[] = [];
   if (unified) {
     assert.equal(env.PUBLICATION_ATTEMPT, "1");
+    const workflow = await github(`repos/${repository}/actions/workflows/release-oce.yml`);
     validatePublicationRun(run, workflow, { ...env, SOURCE_SHA: headSha }, releaseWorkflow);
     // A release from an earlier main commit uses the workflow from its dispatch.
     if (headSha !== env.SOURCE_SHA) {
@@ -168,7 +192,8 @@ async function verifyProducer(env: NodeJS.ProcessEnv) {
     jobs = await githubPages(`${runPath}/attempts/${env.PUBLICATION_ATTEMPT}/jobs`, "jobs");
     requireSuccessfulJob(jobs, "Publish / Aliases / aliases", headSha);
   } else {
-    validatePublicationRun(run, workflow, env);
+    const { path, definition } = await readStandalonePublicationWorkflow(run);
+    validatePublicationRun(run, definition, env, path);
   }
   const artifacts = await githubPages(`${runPath}/artifacts`, "artifacts");
   const matches = artifacts.filter(

@@ -16,6 +16,7 @@ For an original run, replace `<run>` with its Actions run ID. The original attem
 | `qualified-release-<run>-1`          | `release.json`                                  |   30 | Full                          |
 | `release-registry-baseline-<run>-1`  | `baseline.json`                                 |    7 | Full rehearsal or publication |
 | `release-image-baseline-<run>-1`     | `image-baseline.json`                           |    7 | Image-only publication        |
+| `release-registry-images-<run>-1`    | Immutable image `publication.json`              |   30 | Full publication              |
 | `release-registry-immutable-<run>-1` | `publication.json` and `chart-publication.json` |   30 | Full publication              |
 | `container-publication-<run>-1`      | Final `publication.json`                        |   30 | Both publications             |
 

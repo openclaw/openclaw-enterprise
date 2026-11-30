@@ -419,7 +419,7 @@ globalThis.fetch = async (url) => {
   if (path.endsWith("/runs/123/attempts/1/jobs")) {
     const completed = name => ({name, head_sha:dispatch, status:"completed", conclusion:"success"});
     const jobs = ["Approve release", "Verify approval"].map(completed);
-    if (process.env.IMAGES_ONLY === "true") jobs.push({...completed("Publish images only (Full Integration skipped)"), conclusion:"failure"});
+    if (process.env.IMAGES_ONLY === "true") jobs.push({...completed("Publish images only (Full Integration skipped) / Publish images"), conclusion:"failure"});
     else jobs.push(...["Full Integration / Full Integration Aggregate", "Record qualified release"].map(completed));
     return Response.json({jobs});
   }
@@ -602,7 +602,10 @@ process.exit(result.status ?? 1);
         }),
       );
     let run = 123;
-    const execute = (phase: "preflight" | "immutable" | "aliases", interruptAfter?: string) => {
+    const execute = (
+      phase: "preflight" | "immutable" | "chart" | "aliases",
+      interruptAfter?: string,
+    ) => {
       const head = run === 123 ? dispatchSha : recoverySha;
       git("update-ref", "HEAD", head);
       return execFileSync(
@@ -621,6 +624,8 @@ process.exit(result.status ?? 1);
       );
     };
     await dispatch("");
+    // A qualified dispatch cannot enter image-only mode to move aliases before the CLI.
+    assert.throws(() => publishImages("publish-images"), /Unexpected release mode/);
     execute("preflight");
 
     // Fail immediately after each real transfer. Every fresh run has only
@@ -634,13 +639,18 @@ process.exit(result.status ?? 1);
         await dispatch("123");
       }
     }
-    assert.throws(() => execute("immutable", "chart"), /Interrupted after registry transfer/);
-    run++;
     execute("immutable");
-    const chartManifest = await fetch(
-      `${registry}/v2/openclaw/charts/openclaw-enterprise/manifests/${chart.version}`,
-      { headers: { Accept: manifestMediaType } },
-    );
+    const chartManifestUrl = `${registry}/v2/openclaw/charts/openclaw-enterprise/manifests/${chart.version}`;
+    const chartHeaders = { Accept: manifestMediaType };
+    // Publishing versioned images must not release the chart or move a public alias.
+    assert.equal((await fetch(chartManifestUrl, { headers: chartHeaders })).status, 404);
+    for (const image of records) {
+      await inspectTag(registry, image.repo, "release-candidate", image.oldDigest);
+    }
+    assert.throws(() => execute("chart", "chart"), /Interrupted after registry transfer/);
+    run++;
+    execute("chart");
+    const chartManifest = await fetch(chartManifestUrl, { headers: chartHeaders });
     assert.equal(chartManifest.status, 200);
     const remote: unknown = await chartManifest.json();
     assert.ok(
@@ -692,20 +702,31 @@ assert.equal(remoteTagDigest(image, ${JSON.stringify(record.sourceTag)}, undefin
       { env, stdio: "pipe" },
     );
 
-    function publish(tag: string) {
+    function publish(tag: string, workflow: string) {
       execFileSync(
         process.execPath,
         ["--import", preload, "scripts/ci/container-release.ts", "publish", directory],
-        { env: { ...env, CI_RUN_ID: "456", CI_ATTEMPT: "1", IMAGE_TAG: tag }, stdio: "pipe" },
+        {
+          env: {
+            ...env,
+            CI_RUN_ID: "456",
+            CI_ATTEMPT: "1",
+            IMAGE_TAG: tag,
+            GITHUB_WORKFLOW_REF: `openclaw/openclaw-enterprise/.github/workflows/${workflow}@refs/heads/main`,
+          },
+          stdio: "pipe",
+        },
       );
     }
-    publish("");
+    publish("", "container-publish.yml");
     for (const record of records) {
       await inspectTag(registry, record.repo, "latest", record.currentDigest);
       await inspectTag(registry, record.repo, record.sourceTag, record.currentDigest);
       await inspectTag(registry, record.repo, "candidate", record.oldDigest);
     }
-    publish("candidate");
+    // A direct image-only dispatch has its own workflow identity. Its custom
+    // alias must resolve to the same two native-tested source images.
+    publish("candidate", "publish-oce-images.yml");
     for (const record of records) {
       await inspectTag(registry, record.repo, "candidate", record.currentDigest);
       await inspectTag(registry, record.repo, "latest", record.currentDigest);

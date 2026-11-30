@@ -4,6 +4,7 @@ Use **Release OCE** for a full release of the controller image, runtime image,
 Helm chart, and OCC CLI from one reviewed commit in protected `main`.
 [Rehearse the release](#rehearse-a-release), then [publish and verify it](#publish-and-verify).
 If publication stops, use [full-release recovery](#recover-a-partial-release).
+To publish only the controller and runtime, see [Publish images only](#publish-images-only).
 
 <a id="overview"></a>
 <a id="release-guides"></a>
@@ -32,7 +33,7 @@ the release code; the workflow SHA identifies the protected workflow that tested
 
 Dispatch a fresh **Release OCE** run with the reviewed inputs, `publish: true`, and
 `images_only: false`. Approve it and require successful qualification and publication.
-The workflow publishes in this order. The image paths below are the configured GHCR destinations:
+Release OCE calls **Publish OCE images** for the image transfers. It publishes in this order. The image paths below are the configured GHCR destinations:
 
 | Output                     | Published location and verification                                                                                                                                                                                   |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -76,20 +77,36 @@ images to another registry.
 
 ### Publish images only
 
+To publish both images from the current tip of `main`, run
+[Publish OCE images](../../.github/workflows/publish-oce-images.yml).
+Set `REVIEWED_SHA` to the full 40-character commit. The workflow finds its successful push CI run.
+
+```sh
+gh workflow run publish-oce-images.yml --repo openclaw/openclaw-enterprise \
+  --ref main -f source_sha="$REVIEWED_SHA" -f publish=true
+```
+
+Omit `publish` for a rehearsal. Publication moves `latest` by default.
+Supply `image_tag` to move a custom alias. Check the native amd64 and arm64 results
+and compare both published digests with the final image receipt. For an interrupted
+standalone run, see [source tag recovery](containers.md#recover-a-partial-publication).
+
+To publish through **Release OCE** with maintainer approval and alias recovery:
+
 1. Check [release configuration](configuration.md) and [GHCR package setup](configuration.md#bootstrap-ghcr-packages).
    Select a reviewed commit in `main` history. No version change or previous push CI run is required.
 2. Dispatch [Release OCE](../../.github/workflows/release-oce.yml) on `main` with the full
    40-character `source_sha`, `publish: true`, and `images_only: true`. Leave
    `recovery_run_id` empty. **A blank `image_tag` updates `latest` for both images.**
    Use a [custom alias](containers.md#prepare-and-publish) to leave `latest` unchanged.
-   There is no image-only rehearsal.
+   Release OCE requires publication for this mode.
 3. Check the SHA and alias in the summary, then approve through `integration-main-approval`.
    Require the native Linux amd64 and arm64 checks for both images.
 4. Compare both `sha-<source_sha>` tags and selected aliases with the digests in
    `container-publication-<run-id>-1`. The receipt expires after 30 days.
    If publication stops, [recover it](#recover-an-image-only-publication).
 
-This mode skips Full Integration. It publishes no version tags, Helm chart, OCC CLI,
+Both image-only workflows skip Full Integration. The Release OCE image-only mode publishes no version tags, Helm chart, OCC CLI,
 or GitHub Release. Docker Hub promotion and Staging Release Qualification do not accept this run.
 
 #### Recover an image-only publication

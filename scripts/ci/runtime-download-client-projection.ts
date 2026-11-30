@@ -13,8 +13,18 @@ import {
   type ImageFileTextOptions,
 } from "../lib/image-file.ts";
 import { readReleaseDownloadClientSelection } from "../lib/runtime-download-clients.ts";
-import { validatePublicationRun, validateReceipt } from "./container-promote.ts";
-import { ghcrPackageName, github, githubPages, repository } from "./container-release/admission.ts";
+import {
+  requireImagePublicationJob,
+  validatePublicationRun,
+  validateReceipt,
+} from "./container-promote.ts";
+import {
+  ghcrPackageName,
+  github,
+  githubPages,
+  readStandalonePublicationWorkflow,
+  repository,
+} from "./container-release/admission.ts";
 import {
   digestPattern,
   field,
@@ -98,10 +108,8 @@ async function selectNativeArtifact(env: NodeJS.ProcessEnv, signal: AbortSignal)
   const { SOURCE_SHA, PUBLICATION_RUN_ID, PUBLICATION_ATTEMPT } = env;
   const runPath = `repos/${repository}/actions/runs/${PUBLICATION_RUN_ID}`;
   const run = await github(runPath, { signal });
-  const workflow = await github(`repos/${repository}/actions/workflows/container-publish.yml`, {
-    signal,
-  });
-  validatePublicationRun(run, workflow, env);
+  const { path, definition } = await readStandalonePublicationWorkflow(run, { signal });
+  validatePublicationRun(run, definition, env, path);
   const repo = field(run, "repository");
   assert.equal(field(repo, "private"), false, "Require a public Enterprise publication.");
   const repositoryId = field(repo, "id");
@@ -123,7 +131,7 @@ async function selectNativeArtifact(env: NodeJS.ProcessEnv, signal: AbortSignal)
     );
     return job;
   }
-  successfulJob("Publish exact OCI digests to public GHCR");
+  requireImagePublicationJob(jobs, path, SOURCE_SHA);
   const smoke = successfulJob("prepare / Smoke runtime (amd64)");
   const artifactName = `platform-runtime-amd64-${PUBLICATION_RUN_ID}-${PUBLICATION_ATTEMPT}`;
   const artifacts = await githubPages(

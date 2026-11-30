@@ -1,28 +1,27 @@
 ---
 created: 2026-09-21
-updated: "2026-11-25"
-last_updated_session: "authoring-run/7c685762-5846-42ed-80aa-4038fc0856b2"
+updated: "2026-11-30"
+last_updated_session: "authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58"
 ---
 
 # Container publication flow
 
 ## Overview
 
-The standalone **Enterprise Containers** workflow verifies Linux amd64 and arm64 controller and runtime images
-and publishes their indexes to public GHCR packages. Image-only is the default.
-With `publish_chart: true`, a separate protected job tags both indexes with
-the OCE version and publishes the Helm chart. [Release OCE](release-oce.md)
-reuses native preparation for both full releases and image-only publication.
+**Publish OCE images** checks Linux AMD64 and ARM64 controller and runtime images
+and publishes their indexes to GHCR. **Enterprise Containers** can also publish
+a versioned Helm chart. [Release OCE](release-oce.md) uses the same image
+publisher to move the aliases after the chart and CLI publish.
 
 ## Entry Points
 
+- `.github/workflows/publish-oce-images.yml:jobs.validate` selects the successful
+  push CI for the reviewed `main` tip on a direct dispatch.
 - `.github/workflows/container-publish.yml:jobs.validate`: manual dispatch on
   `main` with its exact source SHA, successful main-push CI run ID, publish flag,
   optional mutable image tag, and opt-in chart flag.
 - `scripts/ci/container-release.ts:main`: validation, smoke, seal, and publication
   commands called by the workflow.
-- `scripts/ci/chart-release.ts:publishChart`: version-tag and chart publication after
-  the image receipt exists.
 - Publication requires pre-existing public packages. The manual dispatch
   authorizes publication without a separate environment approval. GitHub grants
   manual dispatch to repository writers, including maintainers.
@@ -214,12 +213,10 @@ the runner remains available; runner loss can prevent cleanup.
 
 `scripts/ci/container-release/publication.ts:seal` rechecks the platform contents and records
 the archive hash, index digest, each platform’s manifest and config digests,
-source, workflow run and attempt, CI identity, and approved base. Both prepared artifacts must exist
-before `.github/workflows/container-publish.yml:jobs.publish` can start. The
-publish job runs only when the operator selected `publish: true`.
+source, workflow run and attempt, CI identity, and approved base. Both prepared artifacts must exist before **Publish OCE images** publishes.
+**Enterprise Containers** calls the publisher when the operator selects `publish: true`.
 
-No-push runs end with artifacts. See [operator instructions](../release/containers.md)
-for retention and package access.
+For artifact retention and package access, see [operator instructions](../release/containers.md).
 
 ### 4. Publish and hand off immutable references
 
@@ -243,7 +240,7 @@ multi-platform archives and producer identity. It rejects older amd64-only seals
 For an optional chart, `scripts/ci/prepare-release-chart.ts:stageReleaseChart`
 packages both image digests and the source SHA in chart annotations. The
 controller digest is the default image. Operator values can override it.
-After image publication, `jobs.publish-chart` checks the prepared chart and
+After image publication, `scripts/ci/chart-release.ts:publishChart` checks the prepared chart and
 image receipt against the source, CI run, producer, package names, and digests.
 It requires matching package, chart, and appVersion values before writing tags.
 
@@ -306,6 +303,8 @@ owns package-write access and coordination.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-11-30 11:25: Trace the direct and reusable image publication workflow. (authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58 - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)
 
 - 2026-11-25 08:08: Link the Release OCE image-only path to native preparation. (authoring-run/7c685762-5846-42ed-80aa-4038fc0856b2 - 67865414220f9d67820f165fe932fe23df025322)
 
