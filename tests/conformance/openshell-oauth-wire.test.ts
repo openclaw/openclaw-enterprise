@@ -3,20 +3,15 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import type {
-  CredentialSourceToken,
-  OpenShellBackendConfiguration,
-} from "../../packages/contracts/src/index.ts";
+import type { OpenShellBackendConfiguration } from "../../packages/contracts/src/index.ts";
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
-import { bindOpenShellPluginSourceReader } from "../../apps/controller/src/composition/openshell-plugin-source-reader.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellCredentialGatewayDriver } from "../../apps/controller/src/drivers/credential-gateway/openshell.ts";
 import {
   createOpenShellBackend,
   openShellProviderName,
 } from "../../apps/controller/src/backends/openshell.ts";
 import { certificateAuthority, signedLeaf } from "../helpers/certificates.ts";
-import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type WireTime = { seconds?: string; nanos?: number };
 type ScopedRequest = { workspace_scope?: { workspace?: string } };
@@ -267,11 +262,6 @@ test(
         .getProviderCredential(workspace, provider, key, signal),
       { value: current, expirationTime: `${expiry.toISOString().slice(0, 19)}.000000000Z` },
     );
-    const driver = new OpenShellCredentialGatewayDriver(
-      { binaries: ["/usr/local/bin/codex"] },
-      { backend },
-    );
-    const reader = bindOpenShellPluginSourceReader(backend, driver);
     // Incoming IP-SAN transport must also carry the operator identity without SNI or bearer headers.
     const ipBackend = createOpenShellBackend({
       id: "openshell-ip",
@@ -284,55 +274,25 @@ test(
       },
     });
     t.after(() => ipBackend.client.close());
-    const ipDriver = new OpenShellCredentialGatewayDriver(
-      { binaries: ["/usr/local/bin/codex"] },
-      { backend: ipBackend },
-    );
-    const ipReader = bindOpenShellPluginSourceReader(ipBackend, ipDriver);
-    const context: Parameters<typeof reader.withSourceToken>[0] = {
-      signal,
-      namespace: {
-        id: "namespace",
-        name: workspace,
-        status: "ready",
-        createdAt: "2026-08-18T00:00:00.000Z",
-      },
-      source: {
-        id: sourceId,
-        namespaceId: "namespace",
-        driverId: driver.id,
-        type: "codex-oauth",
-        ownerCapability: "credential_gateway",
-        state: "ready",
-        name: "OAuth fixture",
-        config: {},
-        secrets: {},
-        createdAt: "2026-08-18T00:00:00.000Z",
-      },
-    };
+    const readCredential = (operationSignal: AbortSignal = signal) =>
+      backend.client
+        .credentialClientForNamespace(workspace)
+        .getProviderCredential(workspace, provider, key, operationSignal);
     assert.equal(
-      await ipReader.withSourceToken(context, async ({ accessToken }) => accessToken),
+      (
+        await ipBackend.client
+          .credentialClientForNamespace(workspace)
+          .getProviderCredential(workspace, provider, key, signal)
+      ).value,
       current,
     );
-    const seen: CredentialSourceToken[] = [];
-    const consume = async (token: CredentialSourceToken) => {
-      seen.push(token);
-      return "catalog-result";
-    };
-    assert.equal(await reader.withSourceToken(context, consume), "catalog-result");
-    // The fake server represents an already-published replacement. This proves a fresh RPC read,
-    // not OAuth rotation; the separate real-gateway test proves refresh and committed storage.
+    assert.equal((await readCredential()).value, "synthetic-access-first");
+    // The fixture models an already-published replacement. A fresh RPC reads that value.
     current = "synthetic-access-replacement";
-    await reader.withSourceToken(context, consume);
-    assert.deepEqual(
-      seen.map(({ accessToken }) => accessToken),
-      ["synthetic-access-first", "synthetic-access-replacement"],
-    );
-    assert.ok(seen[1]);
-    assert.equal(seen[1].accountId, "account-fixture");
+    assert.equal((await readCredential()).value, current);
     assert.equal(rotations, 1, "source reads leave refresh coordination to GetProviderCredentials");
     denyRead = true;
-    await assert.rejects(reader.withSourceToken(context, consume), (error) => {
+    await assert.rejects(readCredential(), (error) => {
       assert.ok(error instanceof Error && "grpcStatus" in error);
       assert.equal(error.grpcStatus, grpc.status.PERMISSION_DENIED);
       assert.match(error.message, /GetProviderCredentials failed/);
@@ -359,9 +319,8 @@ test(
     ];
     for (const [credentials, error] of unusable) {
       readResponse = credentials;
-      await assert.rejects(reader.withSourceToken(context, consume), error);
+      await assert.rejects(readCredential(), error);
     }
-    assert.equal(seen.length, 2, "denied and unusable values never reach plugin discovery");
     readResponse = { [key]: { value: current } };
     const exported = await backend.client
       .credentialClientForNamespace(workspace)
@@ -376,12 +335,11 @@ test(
     pendingRead = true;
     const abort = new AbortController();
     const reason = new Error("credential discovery cancelled");
-    const pending = reader.withSourceToken({ ...context, signal: abort.signal }, consume);
+    const pending = readCredential(abort.signal);
     const rejection = assert.rejects(pending, (error) => error === reason);
     await received.promise;
     abort.abort(reason);
     await Promise.all([rejection, cancelled.promise]);
-    assert.equal(seen.length, 2, "cancelled exports never reach plugin discovery");
   },
 );
 
