@@ -9,6 +9,8 @@ Build the provider layer from [its Dockerfile](../../deploy/runtime/strands-box/
 3. The [listener initializer](../../deploy/runtime/strands-box/initialize-listener.mjs) creates a certificate for the Pod. The Gateway and worker verify the admitted certificate before sending credentials. The [supervisor](../../deploy/runtime/strands-box/supervisor.mjs) validates the revision bearer before passing native traffic to the contained process. The diagnostic listener accepts the revision readiness request and cannot upgrade to a native session. The [handshake](../../deploy/runtime/strands-box/handshake.mjs) checks native initialization. Readiness retains capacity when session channels are full.
 4. The contained proxy forwards the configured Gateway address over the private stream. Other destinations use Box's policy proxy. A failed connection closes the channel. A normal EOF lets the destination finish its queued writes.
 
+On both listeners, the supervisor closes a connection if its TLS handshake has not completed within five seconds of TCP acceptance. Shutdown also closes pending handshakes. Established sessions remain open after the handshake deadline. For diagnostic and rejection replies, the supervisor closes the socket after the response flushes or after one second.
+
 ## Stock launcher
 
 The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
