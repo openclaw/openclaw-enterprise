@@ -6,7 +6,11 @@ import type {
   V1Deployment,
   V1NetworkPolicy,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
-import { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
+import {
+  strandsBoxEndpointEgress,
+  strandsBoxResources,
+  strandsBoxStaticNetworkPolicy,
+} from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
 import {
   validateConfiguration,
   type StrandsBoxOptions,
@@ -14,8 +18,9 @@ import {
 import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
+type Routing = Parameters<typeof strandsBoxStaticNetworkPolicy>[4];
 
-async function preparedHarness(): Promise<Context> {
+async function preparedHarness(): Promise<{ context: Context; routing: Routing }> {
   // Capture the real Compute-generated launch description, including the
   // distinct model and transport keys in one revision-owned Secret.
   const fixture = providerEndpointFixture({ servicePrincipalCredentials: { mode: "disabled" } });
@@ -28,7 +33,9 @@ async function preparedHarness(): Promise<Context> {
   fixture.setSetupAvailable(true);
   fixture.observePods([fixture.pod("ready")]);
   assert.equal((await fixture.prepare()).ready, true);
-  return fixture.provisions[0]!;
+  const routing = fixture.driver.options.gatewayRouting;
+  assert.ok(routing);
+  return { context: fixture.provisions[0]!, routing };
 }
 
 function selection(namespace?: string): StrandsBoxOptions {
@@ -46,13 +53,11 @@ function selection(namespace?: string): StrandsBoxOptions {
 const gateway = {
   host: "gateway.oce.svc",
   port: 18789,
-  egress: {
-    to: [{ podSelector: { matchLabels: { app: "gateway" } } }],
-    ports: [{ protocol: "TCP", port: 18789 }],
-  },
 };
 
-function render(context: Context, options = selection(context.namespace.name)) {
+function render(context: Context, routing: Routing, options = selection(context.namespace.name)) {
+  const dns = { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } };
+  const staticPolicy = strandsBoxStaticNetworkPolicy(context, options, {}, dns, routing);
   const resources = strandsBoxResources(
     context,
     options,
@@ -60,22 +65,22 @@ function render(context: Context, options = selection(context.namespace.name)) {
     {},
     "a".repeat(64),
     "b".repeat(64),
-    { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
     gateway,
-    [{ cidr: "192.0.2.7/32", port: 443 }],
+    staticPolicy,
+    [strandsBoxEndpointEgress({ cidr: "192.0.2.7/32", port: 443 })],
   );
   const pod = (resources.find(({ kind }) => kind === "Deployment") as V1Deployment).spec!.template
     .spec!;
   const data = (resources.find(({ kind }) => kind === "ConfigMap") as V1ConfigMap).data!;
   const network = (resources.find(({ kind }) => kind === "NetworkPolicy") as V1NetworkPolicy).spec!;
-  return { pod, data, network, workload: JSON.parse(data["workload.json"]!) };
+  return { pod, data, network, staticPolicy, workload: JSON.parse(data["workload.json"]!) };
 }
 
 test("only the stock supervisor receives the API key and unmasked procfs", async () => {
-  const context = await preparedHarness();
+  const { context, routing } = await preparedHarness();
   const key = context.requirements.environment.find(({ name }) => name === "OPENAI_API_KEY");
   assert.ok(key && "valueFrom" in key);
-  const { pod, data, network, workload } = render(context);
+  const { pod, data, network, staticPolicy, workload } = render(context, routing);
   const box = pod.containers.find(({ name }) => name === "box-workload")!;
   assert.deepEqual(box.env, [{ name: "OCE_STRANDS_OPENAI_KEY", valueFrom: key.valueFrom }]);
   assert.equal(box.securityContext?.procMount, "Unmasked");
@@ -104,7 +109,12 @@ test("only the stock supervisor receives the API key and unmasked procfs", async
   );
   // Enrollment retains Pod egress. The contained process cannot ask its
   // supervisor to open a raw channel to the Gateway.
-  assert.deepEqual(network.egress![0], gateway.egress);
+  const enrollment = network.egress![0]!;
+  assert.deepEqual(enrollment, staticPolicy.egress[0]);
+  assert.equal(
+    enrollment.to?.[0]?.podSelector?.matchLabels?.["gateway.envoyproxy.io/owning-gateway-name"],
+    routing.gatewayName,
+  );
   assert.equal(workload.gateway, undefined);
   assert.equal(workload.stockTransport, true);
 
@@ -136,7 +146,7 @@ test("only the stock supervisor receives the API key and unmasked procfs", async
     /context\.input\.host == "api\.openai\.com" && context\.input\.port == 443 && context\.input\.intercepted && context\.input\.method == "POST" && context\.input\.path == "\/v1\/responses" \};/u,
   );
 
-  const receiver = render(context, selection());
+  const receiver = render(context, routing, selection());
   assert.deepEqual(receiver.workload.gateway, gateway);
   assert.equal(receiver.pod.runtimeClassName, undefined);
   assert.ok(receiver.pod.containers.every((c) => !c.securityContext?.procMount));
@@ -169,13 +179,13 @@ test("stock configuration rejects overlapping destinations and foreign profiles"
 });
 
 test("stock rendering refuses credential aliases, extra authorities and another tenant", async () => {
-  const context = await preparedHarness();
+  const { context, routing } = await preparedHarness();
   const { environment, files } = context.requirements;
   const model = environment.find((item) => item.name === "OPENAI_API_KEY");
   assert.ok(model && "valueFrom" in model);
   const unsupported = { code: "SANDBOX_HARNESS_UNSUPPORTED" };
   const withRequirements = (overrides: Partial<Context["requirements"]>) =>
-    render({ ...context, requirements: { ...context.requirements, ...overrides } });
+    render({ ...context, requirements: { ...context.requirements, ...overrides } }, routing);
   const withoutKey = environment.filter((item) => item !== model);
   for (const replacement of [
     withoutKey,
@@ -208,7 +218,7 @@ test("stock rendering refuses credential aliases, extra authorities and another 
     unsupported,
   );
   assert.throws(() => withRequirements({ files: [files[0]!, files[0]!] }), unsupported);
-  assert.throws(() => render(context, selection("another-tenant")), unsupported);
+  assert.throws(() => render(context, routing, selection("another-tenant")), unsupported);
   const repositoryCredentials = {
     authorization: "credential_source" as const,
     driver: { id: "github", implementation: "github" },
@@ -222,7 +232,7 @@ test("stock rendering refuses credential aliases, extra authorities and another 
     ],
   };
   assert.throws(
-    () => render({ ...context, revision: { ...context.revision, repositoryCredentials } }),
+    () => render({ ...context, revision: { ...context.revision, repositoryCredentials } }, routing),
     unsupported,
   );
   const grant = [{ repository: "example/repo", access: "read" }];
@@ -235,7 +245,7 @@ test("stock rendering refuses credential aliases, extra authorities and another 
     repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grant, grant)!,
   };
   assert.throws(
-    () => render({ ...context, revision: { ...context.revision, sandboxPolicy } }),
+    () => render({ ...context, revision: { ...context.revision, sandboxPolicy } }, routing),
     unsupported,
   );
 });
