@@ -63,9 +63,9 @@ const RUNTIME_FAILURE_CAUSE_LABELS = {
 // Provider refusals the operator fixes at the provider account, not in the Configuration.
 const PROBE_STATUS_DETAIL_TEXT = {
   rate_limit:
-    "The model provider rejected the request: rate or usage limit reached (rate_limit). Wait for the provider's limit to reset or use an account with remaining quota, then deploy a new version.",
+    "The model provider rejected the request: rate or usage limit reached (rate_limit). Wait for the provider's limit to reset or use an account with remaining quota.",
   billing:
-    "The model provider rejected the request: billing or credit problem (billing). Check the provider account's plan and credits, then deploy a new version.",
+    "The model provider rejected the request: billing or credit problem (billing). Check the provider account's plan and credits.",
 };
 
 // A Codex check retried once, after a timeout or a reliability failure, holds its second
@@ -298,6 +298,7 @@ interface DeploymentActivity {
   readError: unknown;
   transientFailure: boolean;
   overviewUnavailable: boolean;
+  overviewSettled: boolean;
 }
 
 export function createDeploymentStatusPanel(
@@ -307,6 +308,7 @@ export function createDeploymentStatusPanel(
   onAgentChange: (
     agent: AgentReadWire,
     revisions: Awaited<ReturnType<typeof readRevisionPage>>,
+    afterSuccess: boolean,
   ) => void,
   onStatusChange: (activity: DeploymentActivity) => void,
   // Only the first panel replaces a loading placeholder on an already visible page.
@@ -418,25 +420,30 @@ export function createDeploymentStatusPanel(
     loading = true;
     polling = poll;
     error = null;
-    if (refreshAgent) {
-      overviewUnavailable = false;
-      overviewError = null;
-    }
     render();
     try {
-      const [statusResult, agentResult, revisionsResult] = await Promise.allSettled([
+      const statusRead = Promise.allSettled([
         verifiedRecord ?? readDeployment(context, path, revision.id),
-        refreshAgent ? (context.request(path) as Promise<AgentReadWire>) : null,
-        refreshAgent ? readRevisionPage(context.request, path) : null,
       ]);
+      const readOverview = () =>
+        Promise.allSettled([
+          context.request(path) as Promise<AgentReadWire>,
+          readRevisionPage(context.request, path),
+        ]);
+      // An Agent read started before activation can still select the predecessor.
+      // Once success is known, the three reads can safely run together.
+      const parallelOverview =
+        refreshAgent && (verifiedRecord || lastRecord?.status === "succeeded")
+          ? readOverview()
+          : null;
+      const [statusResult] = await statusRead;
+      let overview = parallelOverview && (await parallelOverview);
       if (!context.isCurrent()) {
         return;
       }
-      if (
-        [statusResult, agentResult, revisionsResult].some(
-          (result) => result.status === "rejected" && requestFailure(result.reason).status === 401,
-        )
-      ) {
+      const expired = (result: PromiseSettledResult<unknown>) =>
+        result.status === "rejected" && requestFailure(result.reason).status === 401;
+      if (expired(statusResult) || overview?.some(expired)) {
         context.onExpired();
         return;
       }
@@ -468,6 +475,23 @@ export function createDeploymentStatusPanel(
         record = poll ? lastRecord : null;
       }
       if (refreshAgent) {
+        if (!overview) {
+          overview = await readOverview();
+          if (!context.isCurrent()) {
+            return;
+          }
+          if (overview.some(expired)) {
+            context.onExpired();
+            return;
+          }
+          if (started !== generation) {
+            return;
+          }
+        }
+        // A matching record may publish while the retry is held. Keep the previous
+        // overview result until both reads settle and can be applied together.
+        const [agentResult, revisionsResult] = overview;
+        overviewError = null;
         if (
           agentResult.status === "fulfilled" &&
           agentResult.value &&
@@ -475,7 +499,12 @@ export function createDeploymentStatusPanel(
           revisionsResult.value
         ) {
           try {
-            onAgentChange(agentResult.value, revisionsResult.value);
+            onAgentChange(
+              agentResult.value,
+              revisionsResult.value,
+              lastRecord?.status === "succeeded",
+            );
+            overviewUnavailable = false;
           } catch {
             // An overview that does not identify this Agent cannot invalidate its deployment record.
             overviewUnavailable = true;
@@ -536,6 +565,7 @@ export function createDeploymentStatusPanel(
       readError: error,
       transientFailure: error !== null && transientReadError(error),
       overviewUnavailable,
+      overviewSettled: terminalOverview === "ready" || terminalOverview === "failed",
     });
     if (
       keepFocusVisible &&
@@ -685,7 +715,7 @@ export function createDeploymentStatusPanel(
         { className: "muted" },
         `Most recent visible deployment · v${revision.revision}`,
       ),
-      ...(record
+      ...(record && (error || !overviewUnavailable)
         ? [
             element(
               "p",
@@ -813,7 +843,7 @@ export function createDeploymentStatusPanel(
 export function createVersionDeploymentEvidence(
   context: DeploymentContext,
   path: string,
-  revisionId: string,
+  revision: Pick<AgentRevisionSummaryWire, "id" | "revision">,
   {
     shared,
     operateAllowed,
@@ -846,7 +876,7 @@ export function createVersionDeploymentEvidence(
   const diagnostics = createVersionDiagnostics(
     context,
     path,
-    revisionId,
+    revision.id,
     () => status,
     operateAllowed,
     isCurrentVersion,
@@ -866,7 +896,7 @@ export function createVersionDeploymentEvidence(
     let fresh: Deployment | null = null;
     render();
     try {
-      const next = await readDeployment(context, path, revisionId);
+      const next = await readDeployment(context, path, revision.id);
       if (context.isCurrent() && started === generation) {
         status = next;
         fresh = next;
@@ -950,7 +980,7 @@ export function createVersionDeploymentEvidence(
       element(
         "div",
         { className: "deployment-heading" },
-        element("h3", {}, "This version’s deployment record"),
+        element("h3", {}, status ? `v${revision.revision} deployment record` : "Deployment record"),
         button(loading ? "Refreshing…" : "Refresh record", () => void load(), {
           tone: "ghost",
           size: "sm",

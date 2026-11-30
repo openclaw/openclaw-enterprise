@@ -2,7 +2,7 @@
 
 Build the provider layer from [its Dockerfile](../../deploy/runtime/strands-box/Dockerfile) against the OCE runtime for the target architecture. In the build context, supply the reviewed `strands-box`, `strands-box-sock-alias` and `strands-box-contain-trampoline` binaries. Put the matching bridge modules in `bridge/`. Set the build arguments `OCE_RUNTIME_IMAGE` and `STRANDS_BOX_SOURCE_REVISION`. The image runs as `node`. The Sandbox Driver owns Pod creation and admission.
 
-## Startup and transport
+## Default receiver startup and transport
 
 1. The supervisor reads the mounted manifest and runs Box with `/etc/strands-box/box.toml`. [outer.mjs](../../deploy/runtime/strands-box/outer.mjs) owns the child lifetime. Box supplies the private PID namespace. Its standard input and output carry framed channel messages. Child logs go to standard error.
 2. The contained [bootstrap](../../deploy/runtime/strands-box/inner.mjs) opens the projected files named by `secretEnvironment` and starts the admitted `command` in `workspace`. Model credentials belong to that process. Keep their values out of the manifest and Box configuration.
@@ -10,6 +10,71 @@ Build the provider layer from [its Dockerfile](../../deploy/runtime/strands-box/
 4. The contained proxy forwards the configured Gateway address over the private stream. Other destinations use Box's policy proxy. A failed connection closes the channel. A normal EOF lets the destination finish its queued writes.
 
 On both listeners, the supervisor closes a connection if its TLS handshake has not completed within five seconds of TCP acceptance. Shutdown also closes pending handshakes. Established sessions remain open after the handshake deadline. For diagnostic and rejection replies, the supervisor closes the socket after the response flushes or after one second.
+
+## Stock launcher
+
+The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
+uses the unmodified Box v0.3.3 release for Linux ARM64. Kubernetes supplies the
+provider key to the trusted launcher, which passes it to Box. The Agent and its
+children run inside Box in the same container. They must be unable to read the
+key from either process. The workspace node connects to the Gateway. The Agent
+has no Gateway tunnel. Its model traffic goes through Box to OpenAI.
+
+Use the release distribution `box-v0.3.3-linux-arm64.tar.gz` from the
+[Box v0.3.3 release](https://github.com/strands-agents/box/releases/tag/v0.3.3).
+Verify the archive and each extracted file against these SHA-256 digests before building.
+
+| Artifact                         | SHA-256                                                            |
+| -------------------------------- | ------------------------------------------------------------------ |
+| `box-v0.3.3-linux-arm64.tar.gz`  | `a36fd2509929d4732ca0f8f91676b8b342517e9fe8c54e018dd6af0d2c437bd0` |
+| `box` (supply as `strands-box`)  | `1f8093dc66e89c1c5dbb972429ae57c2b2a219d5a62c3cb721fe136d23a8d6c6` |
+| `strands-box-contain-trampoline` | `f9fdcb0f0388ce19d2fccba2fa142004c684afc5e2bdae998baf84eaa3f7a7be` |
+| `strands-box-sock-alias`         | `a5c41441fb5d79e7c84e0b1e71bb6c7fe4b70ead6e4ec1574c20d37e14904fe6` |
+
+The existing `oce-strands-box-v0.3.1` AppArmor and seccomp profile names identify
+the unchanged policy. Keep those profiles and the RuntimeClass guard intact.
+Before using v0.3.3, verify that the profiles are enforced, the procfs masks
+are restored and launch requires a matching listener certificate receipt. Test the
+Agent and a child process as described below.
+Artifact verification alone does not qualify an installation.
+
+**Use an isolated cluster.** The `oce-strands-box` RuntimeClass requires a
+Pod Security exemption. An exemption skips every Pod Security check for that
+class across the cluster. Keep tenant labels Restricted. A separate validating
+policy must remain in force for the full lifetime of the exemption.
+
+1. Pin the provider image by digest and verify the Box release binaries.
+   Restrict scheduling to reviewed nodes. Install the
+   [node profiles](../../deploy/runtime/strands-box/profiles/README.md) in enforce mode.
+   The seccomp generator requires the OCI Linux specification from an ordinary
+   Restricted container using the reviewed containerd defaults.
+2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.mjs)
+   for the tenant name, exact image and ReplicaSet controller ServiceAccount.
+   Verify policy status before installing the class and its exemption.
+   Only trusted operators may change policy, bindings, the class or node profiles.
+   Keep workload templates, configuration, Secrets and exec or attach access
+   exclusive to trusted operators and OCE. Exclude untrusted mutating webhooks.
+   The Pod creator check identifies the controller, not the Deployment author.
+3. Check [admission](../../deploy/runtime/strands-box/admission/check.mjs)
+   against the generated Deployment. The lab uses the
+   `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path access inside Box
+   and in a child process with a Restricted container on the same node.
+   Use a disposable test value. Confirm the launcher received it and passed
+   it to Box. Check that neither the Agent nor its child can recover that
+   value from either process, even after the launcher deletes its JavaScript
+   environment entry. Verify that a request through Box still succeeds.
+   Repeat qualification after Box, node or runtime upgrades.
+4. Stop the Agent and confirm its Pods are gone before teardown. Remove the
+   exemption before removing the guard. Deleting the policy or binding first
+   removes protection even with `failurePolicy: Fail`.
+
+Box starts the workload in private Linux namespaces. The launcher replaces
+present sensitive procfs entries with empty mounts. Startup checks the masks
+and enforced profiles. No application sandbox is required. The listener waits
+up to 180 seconds for its pinned certificate receipt. A mismatch prevents
+Box from starting. The launcher then has 60 seconds to connect over the
+private socket for Harness frames. Loss of supervision ends the
+workload. The key remains a startup snapshot.
 
 ## Kubernetes startup convergence
 
