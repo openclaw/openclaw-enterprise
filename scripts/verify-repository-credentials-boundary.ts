@@ -22,9 +22,11 @@ const credentialDirectories = [
   "composition/repository-credentials",
   "drivers/repo/access",
   "drivers/repo/github",
+  "drivers/repo/gitea",
   "backends/repository-credentials",
   "backends/token-service",
 ];
+const giteaLoader = "composition/repository-credentials/gitea.ts";
 const sharedConfigurationFields = "composition/installation-fields.ts";
 const sharedJsonMembers = "drivers/json-members.ts";
 const openShellEvidence = "drivers/egress-proxy/openshell-repository-git-evidence.ts";
@@ -159,6 +161,20 @@ const reviewedImports: ReviewedModules = {
   "composition/repository-credentials/registry.ts": {
     "node:fs": ["constants"],
     "node:fs/promises": ["open"],
+  },
+  [giteaLoader]: {
+    "../../drivers/repo/gitea/index.ts": ["GiteaRepositoryDriver"],
+    "./registry.ts": ["readPublicRepositoryRegistry"],
+  },
+  "drivers/repo/gitea/registry.ts": {
+    "node:net": ["isIP"],
+    "@openclaw-enterprise/utils": ["asRecord"],
+  },
+  "drivers/repo/gitea/policy.ts": {
+    "node:crypto": ["createHash"],
+    "node:https": ["request"],
+    "@openclaw-enterprise/occ": ["ScopeViolationError"],
+    "@openclaw-enterprise/utils": ["asRecord", "readCappedBody"],
   },
   "drivers/repo/github/access/registry.ts": {
     "node:crypto": ["createHash"],
@@ -299,6 +315,11 @@ const capabilityConsumers: ReviewedModules = {
   "composition/repository-credentials/public-file.ts": {
     "composition/repository-credentials/public-ca.ts": ["readPublicFile"],
     "composition/repository-credentials/registry.ts": ["readPublicFile"],
+  },
+  "composition/repository-credentials/registry.ts": {
+    [giteaLoader]: ["readPublicRepositoryRegistry"],
+    "composition/repository-credentials/platform.ts": ["loadGitHubRepositoryRegistry"],
+    "composition/repository-credentials/policy.ts": ["loadGitHubRepositoryRegistry"],
   },
   "backends/repository-credentials/private-request-server.ts": {
     "backends/repository-credentials/receipt-server.ts": ["servePrivateRepositoryRequest"],
@@ -623,6 +644,10 @@ function inspectSource(
         return;
       }
       deny(node, `unreviewed shared field validation ${kind} from ${specifier}`);
+      return;
+    }
+    if (file === giteaLoader && (kind !== "import" || !allReviewed(names, reviewed))) {
+      deny(node, `unreviewed Gitea registry ${kind} from ${specifier}`);
       return;
     }
     if (specifier.startsWith(".")) {

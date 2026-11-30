@@ -72,6 +72,15 @@ export interface AdmittedRepositoryBinding extends RepositoryBindingSelection {
   readonly grant: RepositoryCredentialGrantIdentity;
 }
 
+/** Nonsecret, exact Git destination and Source selected by the admitted Repository Driver. */
+export interface RepositorySourceBinding {
+  readonly origin: string;
+  readonly repository: string;
+  readonly sourceId: string;
+  readonly access: "read" | "write";
+  readonly grant: RepositoryCredentialGrantIdentity;
+}
+
 export interface RepositoryCredentialResolution {
   readonly bindings: readonly AdmittedRepositoryBinding[];
   readonly sessionDurationSeconds: number;
@@ -150,6 +159,11 @@ export interface RepositoryPolicyDriver extends Driver {
     readonly namespaceId: string;
     readonly binding: AdmittedRepositoryBinding;
   }): boolean;
+  /** Opt into protected Git using a pre-registered managed Source. */
+  resolveGitBinding?(input: {
+    readonly namespaceId: string;
+    readonly binding: AdmittedRepositoryBinding;
+  }): RepositorySourceBinding | undefined;
   resolve(input: {
     readonly namespaceId: string;
     readonly bindings: readonly RepositoryBindingRequest[];

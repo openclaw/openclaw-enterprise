@@ -24,6 +24,7 @@ import { resolveApprovedHarness } from "../../apps/controller/src/composition/pr
 import { harnessEgressEnrollment } from "../../apps/controller/src/drivers/compute/egress-enrollment.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { SshComputeDriver } from "../../apps/controller/src/drivers/compute/ssh/index.ts";
+import { GiteaRepositoryDriver } from "../../apps/controller/src/drivers/repo/gitea/index.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
 import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
@@ -278,6 +279,7 @@ async function fixture(
     installationAccess = false,
     repositoryAdmission,
     configureRegistry,
+    registeredSourceRegistry,
   } = {},
 ) {
   const installation = {
@@ -311,7 +313,7 @@ async function fixture(
     ? [
         {
           id: backendId,
-          type: "github",
+          type: registeredSourceRegistry ? "gitea" : "github",
           configuration: { registryPath: "/unused/repository-admission/registry.json" },
           drivers: { repo: driverId },
         },
@@ -328,7 +330,14 @@ async function fixture(
       backends,
       ...controllerOptions,
     };
-    const repository = registry === undefined ? undefined : repositoryDriver(registry, Driver);
+    const repository =
+      registry === undefined
+        ? undefined
+        : registeredSourceRegistry
+          ? new GiteaRepositoryDriver({ driverId, backendId }, registeredSourceRegistry(registry), {
+              sessionDurationSeconds: 600,
+            })
+          : repositoryDriver(registry, Driver);
     const controller =
       repositoryAdmission !== undefined && repository !== undefined
         ? OpenClawController.forInstallation(installation, options, {
@@ -474,6 +483,67 @@ async function fixture(
     prepareDeployment,
   };
 }
+
+test("authenticated Agent discovery and save bind registered repositories while deploy refuses missing protected delivery", async (t) => {
+  const f = await fixture(t, {
+    repositoryAdmission: "built-in",
+    registeredSourceRegistry(registry) {
+      return {
+        version: 1,
+        backendId,
+        providerInstanceId: "fixture-forge",
+        origin: "https://git.example.test",
+        repositories: registry.repositories.map((entry) => ({
+          repositoryRef: entry.repositoryRef,
+          repositoryId: entry.repositoryId,
+          repository: entry.repository,
+          namespaces: entry.namespaces.map(({ namespaceId }) => ({
+            namespaceId,
+            sourceId: "forge-source",
+            maximumAccess: "read",
+          })),
+        })),
+      };
+    },
+  });
+  const catalog = await f.request("GET", `${f.collection}/repository-options`);
+  assert.equal(catalog.status, 200, JSON.stringify(catalog));
+  assert.equal(JSON.stringify(catalog).includes("forge-source"), false);
+  assert.deepEqual(
+    catalog.data.map(({ repositoryRef, allowedProfiles }) => ({
+      repositoryRef,
+      allowedProfiles,
+    })),
+    [{ repositoryRef: "project", allowedProfiles: ["git-read"] }],
+  );
+
+  for (const [repositoryRef, defaultProfile] of [
+    ["project", "git-write"],
+    ["foreign-project", "git-read"],
+  ]) {
+    const rejected = await f.request("POST", f.collection, {
+      name: "Refused repository",
+      configurationId: f.configuration.id,
+      repositoryAccess: { defaultProfile, repositories: [{ repositoryRef }] },
+    });
+    assert.equal(rejected.status, 400, JSON.stringify(rejected));
+    assert.equal(
+      rejected.error.message,
+      "Choose one repository and profile approved for this Namespace.",
+    );
+  }
+
+  const agent = await f.createAgent({
+    repositoryAccess: { defaultProfile: "git-read", repositories: [{ repositoryRef: "project" }] },
+  });
+  assert.deepEqual(agent.repositoryAccess.repositories, [{ repositoryRef: "project" }]);
+  await f.prepareDeployment(agent);
+  const deployment = await f.request("POST", `${f.collection}/${agent.id}/deploy`);
+  assert.equal(deployment.status, 409, JSON.stringify(deployment));
+  assert.match(JSON.stringify(deployment), /verified protected Git recipient/);
+  const current = await f.controller.getAgent(f.actorId, f.namespace.id, agent.id);
+  assert.ok(!current.activeRevisionId);
+});
 
 registerRepositoryOptionCases(fixture);
 

@@ -915,6 +915,23 @@ test("credential source boundary rejects new raw capabilities in the real source
       /public-file.ts is not reviewed for/,
     ],
     [
+      "the Gitea composition cannot open files outside its reviewed registry reader",
+      'import { readFile } from "node:fs/promises";',
+      /unreviewed Gitea registry import/,
+      "composition/repository-credentials/gitea.ts",
+    ],
+    [
+      "an unreviewed recipient cannot acquire the registry reader",
+      'import { readPublicRepositoryRegistry } from "../../../composition/repository-credentials/registry.js";',
+      /registry.ts is not reviewed for/,
+    ],
+    [
+      "the Gitea identity owner cannot open plaintext HTTP",
+      'import { request } from "node:http";',
+      /unreviewed runtime import from node:http/,
+      "drivers/repo/gitea/policy.ts",
+    ],
+    [
       "registry loading cannot write files",
       'import { writeFile } from "node:fs/promises";',
       /unreviewed runtime import from node:fs\/promises/,

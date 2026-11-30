@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { makeStructuralRefusal as structuralRefusal } from "./sandbox-driver-installation-fixture.ts";
 import {
   buildSandboxInstallation as sandboxInstallation,
@@ -405,4 +409,70 @@ test("startup refuses OpenShell settings its schema leaves open", async (t) => {
   });
   Object.assign(sandboxOf(accepted), { sandboxNamePrefix: "ab" });
   await loadInstallationFile(t, accepted);
+});
+
+test("startup selects a Gitea repository policy without authorizing an unqualified Git sender", async (t) => {
+  const directory = await temporaryDirectory(t, "gitea-installation-");
+  const registryPath = join(directory, "repositories.json");
+  await writeFile(
+    registryPath,
+    JSON.stringify({
+      version: 1,
+      backendId: "private-forge",
+      providerInstanceId: "fixture-forge",
+      origin: "https://git.example.test",
+      repositories: [
+        {
+          repositoryRef: "private-app",
+          repositoryId: "42",
+          repository: "example/app",
+          namespaces: [{ namespaceId: "team", sourceId: "forge-source", maximumAccess: "write" }],
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+  const configuration = {
+    ...createInstallationDriverConfiguration(),
+    repository: {
+      id: "private-repo",
+      implementation: "gitea",
+      configuration: { sessionDurationSeconds: 240 },
+    },
+    backend: [
+      {
+        id: "private-forge",
+        type: "gitea",
+        drivers: { repo: "private-repo" },
+        configuration: { registryPath },
+      },
+    ],
+    presets: { includeDefaults: false },
+  };
+  const installation = await loadInstallationFile(t, configuration);
+  assert.equal(installation?.installation.repository?.implementation, "gitea");
+  const admitted = installation?.repositoryAdmission;
+  assert.ok(admitted);
+  assert.equal(admitted.backendId, "private-forge");
+  assert.deepEqual(await admitted.policy.listOptions({ namespaceId: "team" }), {
+    options: [
+      {
+        repositoryRef: "private-app",
+        displayName: "example/app",
+        allowedProfiles: ["git-read", "git-write"],
+      },
+    ],
+  });
+  assert.deepEqual(await admitted.policy.listOptions({ namespaceId: "other" }), { options: [] });
+  assert.equal(installation?.repositoryGitDriver, undefined);
+  assert.equal(installation?.nativeRepositorySender, undefined);
+
+  // The existing GitHub custody payload cannot qualify a Gitea repository for protected delivery.
+  await assert.rejects(
+    loadInstallationFile(t, {
+      ...configuration,
+      repository: { ...configuration.repository, preparedGitHub: {} },
+    }),
+    /unsupported option preparedGitHub/,
+  );
 });
