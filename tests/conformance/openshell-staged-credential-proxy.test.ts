@@ -13,6 +13,7 @@ import {
   admitOpenShellRepositoryCredentials,
   openShellRepositorySourceCeiling,
   prepareOpenShellRepositorySource,
+  resolveOpenShellRepositoryBinding,
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
@@ -3778,6 +3779,9 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
       repositoryNetworkPolicy: admitRepositoryNetworkPolicy(writeGrants, writeGrants)!,
     },
   };
+  const resolveBinding = (
+    input: Parameters<typeof resolveOpenShellRepositoryBinding>[1],
+  ): string | undefined => resolveOpenShellRepositoryBinding(registry, input);
   assert.equal(
     repositoryAccessAuthorizesStagedRevision(
       {
@@ -3790,8 +3794,49 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
       },
       stagedRevision,
       twoRepoSource,
+      resolveBinding,
     ),
     true,
+  );
+  // Missing owning boundary resolver fails closed without interpreting opaque grant IDs in OCC.
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: clientId,
+        repositories: [
+          { repositoryRef: "first", access: "read" },
+          { repositoryRef: "second", access: "write" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      undefined,
+    ),
+    false,
+  );
+  // Changing the registry target for a ref fails closed when resolving the admitted binding.
+  const shiftedRegistry: GitHubRepositoryRegistry = {
+    ...registry,
+    repositories: registry.repositories.map((entry) =>
+      entry.repositoryRef === "second" ? { ...entry, repository: "fixture/other" } : entry,
+    ),
+  };
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: clientId,
+        repositories: [
+          { repositoryRef: "first", access: "read" },
+          { repositoryRef: "second", access: "write" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      (input) => resolveOpenShellRepositoryBinding(shiftedRegistry, input),
+    ),
+    false,
   );
   // Upgrading a Read grant to Write in the draft keeps the narrower running revision authorized.
   assert.equal(
@@ -3806,6 +3851,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
       },
       stagedRevision,
       twoRepoSource,
+      resolveBinding,
     ),
     true,
   );
@@ -3822,6 +3868,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
       },
       stagedRevision,
       twoRepoSource,
+      resolveBinding,
     ),
     false,
   );
@@ -3838,6 +3885,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
       },
       stagedRevision,
       twoRepoSource,
+      resolveBinding,
     ),
     false,
   );

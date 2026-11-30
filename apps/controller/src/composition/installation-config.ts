@@ -12,6 +12,7 @@ import {
   admitOpenShellRepositoryCredentials,
   openShellRepositorySourceCeiling,
   prepareOpenShellRepositorySource,
+  resolveOpenShellRepositoryBinding,
   supportsOpenShellCredentialDeployment,
 } from "./openshell-credential-admission.ts";
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
@@ -243,6 +244,7 @@ export function installationControllerOptions(
   | "repositoryCredentialAdmission"
   | "stagedRepositoryCeiling"
   | "prepareStagedRepositorySource"
+  | "resolveStagedRepositoryBinding"
   | "supportsStagedRepositoryRecipient"
   | "supportsCredentialDeployment"
 > {
@@ -262,6 +264,8 @@ export function installationControllerOptions(
         openShellRepositorySourceCeiling(repositoryRegistry, input),
       prepareStagedRepositorySource: (input) =>
         prepareOpenShellRepositorySource(repositoryRegistry, input),
+      resolveStagedRepositoryBinding: (input) =>
+        resolveOpenShellRepositoryBinding(repositoryRegistry, input),
     }),
     supportsStagedRepositoryRecipient: ({ compute, sandbox, proxy, harness }) => {
       if (

@@ -1,6 +1,7 @@
 import type {
   AdmittedRepositoryBinding,
   AgentRevision,
+  GitHubAppInstallationCredentialSource,
   RepositoryAccess,
   RepositoryRevisionState,
   SourceBackedRepositoryRevisionState,
@@ -186,6 +187,16 @@ export function validRepositoryRevisionState(
 }
 
 /**
+ * Owning Repo-boundary callback that resolves an admitted binding (whose grant identity is opaque
+ * to OCC) to the canonical verified repository name in the staged GitHub App Source.
+ */
+export type ResolveStagedRepositoryBinding = (input: {
+  readonly namespaceId: string;
+  readonly binding: AdmittedRepositoryBinding;
+  readonly source: Readonly<GitHubAppInstallationCredentialSource>;
+}) => string | undefined;
+
+/**
  * Whether an Agent's saved `repositoryAccess` still authorizes every admitted repository
  * binding and access level of a staged GitHub App Source revision under the same Client.
  */
@@ -202,6 +213,7 @@ export function repositoryAccessAuthorizesStagedRevision(
     >
   >,
   source: Readonly<StoredCredentialSource> | undefined,
+  resolveBinding: ResolveStagedRepositoryBinding | undefined,
 ): boolean {
   const repositoryBinding = revision.credentialDeployment?.bindings.find(
     ({ consumer }) => consumer.kind === "repository",
@@ -209,6 +221,7 @@ export function repositoryAccessAuthorizesStagedRevision(
   const repositoryCredentials = revision.repositoryCredentials;
   const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
   if (
+    !resolveBinding ||
     !access?.githubAppClientId ||
     access.repositories.length === 0 ||
     !repositoryBinding ||
@@ -247,18 +260,16 @@ export function repositoryAccessAuthorizesStagedRevision(
     ) {
       return false;
     }
-    const pin = admitted.grant.repositoryId;
-    const normalizedPin = pin.toLowerCase();
-    const matching = source.scope.repositories.filter(({ repositoryId, repository }) => {
-      const canonical = repository.toLowerCase();
-      return (
-        pin === repositoryId ||
-        normalizedPin === `github-repository:${canonical}` ||
-        normalizedPin === `github-repository:${canonical.split("/")[1]}`
-      );
-    });
-    const repository = matching[0]?.repository.toLowerCase();
-    if (matching.length !== 1 || !repository || authorized.has(repository)) {
+    const repository = resolveBinding({
+      namespaceId: revision.namespaceId,
+      binding: admitted,
+      source,
+    })?.toLowerCase();
+    if (
+      !repository ||
+      authorized.has(repository) ||
+      !source.scope.repositories.some((entry) => entry.repository.toLowerCase() === repository)
+    ) {
       return false;
     }
     authorized.set(repository, selection.access);

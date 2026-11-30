@@ -7,6 +7,7 @@ import type {
 import {
   repositoryNetworkLimitForSelection,
   type ControllerOptions,
+  type ResolveStagedRepositoryBinding,
 } from "@openclaw-enterprise/occ";
 
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
@@ -18,6 +19,7 @@ import {
 import {
   githubPullRequestCreationRequest,
   matchesConfiguredGitHubRepository,
+  resolveGitHubAdmittedRepository,
   resolveSelectedRepositoryScope,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
@@ -86,6 +88,14 @@ function selectedSourceRepositories(
       ),
     )
     .map(({ repository }) => ({ repository: repository.toLowerCase(), access }));
+}
+
+/** Resolve an admitted binding's verified repository through the owning GitHub registry boundary. */
+export function resolveOpenShellRepositoryBinding(
+  registry: GitHubRepositoryRegistry | undefined,
+  { namespaceId, binding, source }: Parameters<ResolveStagedRepositoryBinding>[0],
+): string | undefined {
+  return resolveGitHubAdmittedRepository(registry, namespaceId, binding, source);
 }
 
 /** Qualify Installation limits using only GitHub identities in this authorized Source. */

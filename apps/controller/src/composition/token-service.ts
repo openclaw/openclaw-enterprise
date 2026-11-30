@@ -30,6 +30,7 @@ import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-au
 import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
+import { resolveOpenShellRepositoryBinding } from "./openshell-credential-admission.ts";
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -85,6 +86,7 @@ export async function installTokenServiceDriver(
   options: {
     readonly role?: "api" | "worker";
     readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
+    readonly logger?: OccLogger;
   } = {},
 ): Promise<OCCTokenServiceDriver | undefined> {
   const selection = drivers?.installation.drivers.token_service;
@@ -227,12 +229,25 @@ export async function installTokenServiceDriver(
       return placed;
     });
     delivery.bindSourceRevisionResolver(async (sourceRef, agentId, revisionId, signal) => {
+      function refuseDelivery(reason: string): never {
+        if (options.logger !== undefined) {
+          emitOccLogEvent(options.logger, {
+            event: "git-source.delivery-recipient-warning",
+            code: "CREDENTIAL_DELIVERY_REFUSED",
+            namespaceId: sourceRef.namespaceId,
+            agentId,
+            revisionId,
+            reason,
+          });
+        }
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
       signal.throwIfAborted();
       if (
         controller.selectedDriver("credential_proxy_delivery") !== delivery ||
         controller.selectedDriver("token_service") !== owner
       ) {
-        throw new OpenShellCredentialDeliveryRefusedError();
+        refuseDelivery("delivery_owner_changed");
       }
       const withdrawalKeys = [
         repositoryRemovalWorkKey(revisionId),
@@ -277,7 +292,7 @@ export async function installTokenServiceDriver(
           revisionCredentialSourceSnapshot(revision, sourceRef.id),
         )
       ) {
-        throw new OpenShellCredentialDeliveryRefusedError();
+        refuseDelivery("revision_or_source_invalid");
       }
       const withdrawn = new Set(withdrawals.map(({ credentialSourceId }) => credentialSourceId));
       const activeBindings = deployment.bindings.filter(
@@ -285,14 +300,23 @@ export async function installTokenServiceDriver(
       );
       if (
         !isNativeStagedRepositoryRevision(revision) ||
-        withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined) ||
-        !repositoryAccessAuthorizesStagedRevision(agent.repositoryAccess, revision, source) ||
         !activeBindings.some(
           ({ sourceRef: bound, consumer }) =>
             consumer.kind === "repository" && bound.id === sourceRef.id,
+        ) ||
+        withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined)
+      ) {
+        refuseDelivery("repository_withdrawal_pending");
+      }
+      if (
+        !repositoryAccessAuthorizesStagedRevision(
+          agent.repositoryAccess,
+          revision,
+          source,
+          (input) => resolveOpenShellRepositoryBinding(drivers.repositoryRegistry, input),
         )
       ) {
-        throw new OpenShellCredentialDeliveryRefusedError();
+        refuseDelivery("repository_access_revoked");
       }
       const iam = controller.selectedDriver("iam");
       for (const { sourceRef: bound } of activeBindings) {
@@ -302,7 +326,7 @@ export async function installTokenServiceDriver(
           resource: bound,
         });
         if (decision.driverId !== iam.id || !decision.allowed) {
-          throw new OpenShellCredentialDeliveryRefusedError();
+          refuseDelivery("iam_authorization_denied");
         }
       }
       signal.throwIfAborted();

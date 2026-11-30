@@ -57,6 +57,7 @@ import {
   validAdmittedRepositoryBindings,
   validRepositoryAccess,
   validRepositoryRevisionState,
+  type ResolveStagedRepositoryBinding,
 } from "./repository-credential-validation.ts";
 import {
   DependencyUnavailableError,
@@ -141,6 +142,7 @@ interface RepositoryPolicyDependencies {
   readonly repositoryCredentialAdmission: StagedRepositoryCredentialAdmission | undefined;
   readonly stagedRepositoryCeiling: StagedRepositoryCeiling | undefined;
   readonly prepareStagedRepositorySource: PrepareStagedRepositorySource | undefined;
+  readonly resolveStagedRepositoryBinding: ResolveStagedRepositoryBinding | undefined;
   readonly validateDeploymentGitHubAppClient: (
     namespaceId: string,
     clientId: string,
@@ -984,6 +986,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
             updated.repositoryAccess,
             revision,
             source,
+            dependencies.resolveStagedRepositoryBinding,
           );
         } else {
           shouldWithdraw = admitted.bindings.some(

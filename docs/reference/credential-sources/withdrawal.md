@@ -27,7 +27,14 @@ records `revoked` after that receipt reaches `REVOKED`, or after Proxy independe
 the withdrawal `pending` with `DEPENDENCY_UNAVAILABLE` for retry. Proxy retains an OpenShell Provider
 still attached to another Agent and retires its owned Provider and profile after the last binding is
 removed. TokenService keeps the Source and its credential; other Agents using that Source retain their
-access. With OpenShell custody, the authoritative Provider and profile remain until Source deletion.
+access once detachment settles. While a withdrawn Agent's Sandbox is still attached to a shared
+exact-set GitHub App Source (for example after a repository access downgrade or GitHub App Client
+change), renewal and manual rotation for that shared Source pause fail-closed—logging
+`git-source.delivery-recipient-warning` with the blocked `agentId`, `revisionId`, and `reason`—until
+the Worker finishes detaching the withdrawn Sandbox. Authorized peers resume renewal automatically
+once detachment completes; independent per-peer refresh while another peer's withdrawal is pending
+is tracked as a follow-up. With OpenShell custody, the authoritative Provider and profile remain
+until Source deletion.
 
 For other supported delivery paths, the Worker detaches the Source from the version's Sandbox. The
 Worker records `revoked` only after the selected delivery owner confirms revocation. While confirmation

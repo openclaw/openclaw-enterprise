@@ -151,7 +151,13 @@ reuses a ready GitHub App Source only for an exact repository set;
 `admitOpenShellRepositoryCredentials` adds `gh` PR access for
 [eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation).
 OCC freezes Source and rules; Worker and Proxy enforce them. Renewal rechecks
-saved access and withdrawals.
+every attached recipient's saved access (resolving admitted bindings through
+`resolveGitHubAdmittedRepository`) and withdrawals fail-closed: when multiple
+Agents share an exact-set Source and one Agent's repository access is
+downgraded or switched, renewal and manual rotation pause (logging
+`git-source.delivery-recipient-warning` with the blocked recipient and reason)
+until the Worker detaches the withdrawn Sandbox. Independent per-peer refresh
+during withdrawal settlement is tracked as a follow-up.
 
 Ownership changes after approval lookup return 503. Unbound deploys recheck
 their Driver. Denial or changed bindings or scope block admission.
@@ -428,15 +434,5 @@ See [repository credential tests](../testing/repository-credentials.md).
 - 2026-11-04 07:04: Trace symlink-safe native Git hook launchers. (authoring-run/e75a374f-d42f-4f95-bbfc-4e708fcaa195 - e122eaced28cdaff6cbf9d78e0fab4d038f9c380)
 
 - 2026-11-03 16:24: Document bound repository admission. (authoring-run/91f06442-80cf-47b7-9473-cc87a5256fc7 - 47a126079e6037a1ad1d27db1b514fde1cde345c)
-
-- 2026-10-30 15:01: Reuse validated policy owner identity. (authoring-run/58b286d1-0e1a-4666-b77e-e8da815c7d88 - 5b20ec5b1501bf1c6c2254ec36d9dc1e0e0bd730)
-
-- 2026-10-30 03:58: Load the native repository transport only for explicit native delivery. (authoring-run/43b61103-4082-4fc2-b9a0-511a18ebc761 - 87ed6c37e543e5501eae6285450d01d03d8abe7d)
-
-- 2026-10-30 02:21: Admit CLI metadata. (authoring-run/086003c3-b067-490a-b33b-8083e88519bd - 35f44276ed5cdcb69b5fd707b085fd59b06009dd)
-
-- 2026-10-29 23:23: Share selected-repository grant projection. (authoring-run/033567f0-1b76-4fba-83a3-d83d36dae4bd - a198a93e81cc88f7ba83edc4de7a949a43b19e17)
-
-- 2026-10-29 21:00: Keep an existing Agent's new version running when its first GitHub token is still pending at the convergence deadline (`REPOSITORY_GIT_TOKEN_PENDING`). (finding 2894)
 
 [Earlier changes](agent-repository-credentials/history.md)
