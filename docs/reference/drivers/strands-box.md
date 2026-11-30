@@ -195,17 +195,10 @@ drivers:
               ports: [443]
 ```
 
-Both Compute settings are mandatory:
-
-- Set `servicePrincipalCredentials: { mode: disabled }`. The stock launcher
-  refuses revisions that project a workload identity token
-  (`projectedServiceAccountToken`).
-- Set `runtime.modelProvider` to `protocol: openai-responses`,
-  `baseUrl: https://api.openai.com/v1`, and
-  `supportsStandaloneWebSearch: false`, or omit `runtime.modelProvider` so
-  Compute applies those OpenAI defaults. A custom `baseUrl` such as
-  `https://model.example.test/v1` from the default-receiver example above is
-  refused.
+Disable workload identity projection as shown above. The stock launcher refuses
+a projected service account token. Omit `runtime.modelProvider` to use the
+OpenAI defaults, or use the values shown above. The custom `baseUrl` in the
+default receiver example is incompatible with the stock launcher.
 
 Select a dedicated Codex Agent with a static, dedicated OpenAI API key and the
 Responses endpoint. The preview targets unmodified Box 0.3.3. Before enabling
