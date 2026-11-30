@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-11-30
-last_updated_session: authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d
+last_updated_session: authoring-run/85a9bba3-2559-4955-8b34-a7065f3a77f4
 ---
 
 # Production image upgrade flow
@@ -143,56 +143,57 @@ Different immutable Secret data requires a staged successor via
 `--candidate-values`. Prepared attempts keep their recorded Secret. Denied
 mutable Secret update reviews block preparation. Inconclusive reviews warn.
 
-`preflight_startup` dry-run applies rendered Certificates before Jobs. Its
-45-second request covers the webhook's 30-second maximum and response time.
-Admission failure retains protected diagnostics and prevents shutdown.
+`preflight_startup` dry-runs Certificate admission before Jobs (45 seconds,
+30 for webhook). Failure blocks shutdown, preserving protected diagnostics.
 
 `scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
-images, credentials, mounts, deadline and zero retries. `preflight_startup`
-refuses changed UIDs or multiple children. Job failure overrides child success.
+images, credentials, mounts, deadline and zero retries. UID changes, multiple
+children or Job failure override Pod success.
 
-`migrationMode` reads the rendered initialization Job. `--require-current`
-selects separate mode. Invalid and new-install invocations fail. `migrationJob`
-keeps policy labels and checks recognized history with `--check` or
-`--check-for-installation` with the Installation ID. Separate mode records
-migrator and CA Secret identities and requires `migration.checked-for-installation`.
-After cleanup, recheck and bind the Secret identities to the evidence.
+`migrationMode` rejects invalid and new-install Jobs. `migrationJob` keeps
+policy labels. Separate mode (`--require-current`) requires
+`migration.checked-for-installation`. After cleanup, record rechecked migrator
+and CA Secret identities.
 
-The API Job tests themes. Both Jobs load startup and Installation configuration
-and check token file readability. `connectionPlan` preserves OIDC CA
-mounts and database preload. Read-only queries verify Installation identity
-against OCC and the Secret. Timeouts are five seconds per statement or lock,
-15 seconds overall. Logs omit connection details.
+`scripts/migration-history.mjs:migrateWithHistory` handles `--check` and
+`--check-for-installation`. [0097-aware images](production-startup.md) check
+0095–0096 for OAuth blockers before shutdown. Cleanup advice requires
+a failed Job whose sole migration event confirms refusal. Apply rechecks.
 
-Before handoff or Helm submission, including resume, runtime preflight
-compares revisions and Configuration generations on schemas supporting staged
-credentials. Version 8 admissions or TokenService Harness selections block replacement.
+The API Job checks themes. Both Jobs load startup and Installation configuration
+without database access and check file readability without reading tokens.
+`connectionPlan` keeps private OIDC CA mounts and database preload. Read-only
+`OCC_DATABASE_URL` queries match Installation IDs against OCC and the Secret
+(5 seconds per statement/lock, 15 overall). Logs omit connection errors and rows.
 
-`preflight_resume` verifies history and writer identities until Helm completes.
-Preflight verifies Job and Pod identities around log retrieval and rejects NUL.
+Before handoff or Helm submission, including resume, the API Job checks replacement
+revisions and Configuration generations on schemas supporting staged credentials.
+Version 8 admissions or draft TokenService Harness selections block replacement.
+
+`preflight_resume` rechecks history and writer identities until Helm completes.
+Preflight checks Job/Pod identities around log retrieval and rejects NUL.
 `formatStartupConfigurationFailure` reports up to 32 field diagnostics.
 
-Kubernetes Compute uses the Pod service account and refuses single-cluster
+Kubernetes Compute uses Pod service accounts and refuses single-cluster
 [split-layout Gateway storage](../reference/drivers/kubernetes-compute.md#existing-split-layout-installations).
-When available, the image checks Installation names and recorded drafts. Older
-images or gzipped inputs over 1 MiB warn and defer draft checks to deployment.
+Supporting images check Installation names and recorded drafts. Older images
+or gzipped inputs over 1 MiB warn and defer draft checks to deployment.
 
-Two-cluster Jobs check API Pod, proxy and optional log/Event access, and Worker
-Pod patch and Job get, create and delete access. Missing grants require the
+Two-cluster Jobs check API Pod/proxy, optional log/Event, Worker Pod patch
+and Job get/create/delete permissions. Missing grants require the
 [execution chart upgrade](../testing/kubernetes.md#upgrade-the-execution-chart).
-Verify enforcement of default-deny and dependency egress policies.
+Verify default-deny and dependency egress.
 
-Writers keep serving during preflight. `scripts/upgrade-preflight-state.py`
-records create intent and acknowledged UIDs. [Cleanup](coordinated-production-upgrade/preflight-cleanup.md)
-confirms that Jobs and children are gone before deleting dependencies. Unknown
-consumers retain them.
+`scripts/upgrade-preflight-state.py` records create intent and acknowledged UIDs.
+[Cleanup](coordinated-production-upgrade/preflight-cleanup.md) deletes dependencies
+only after confirming Job and child removal. Unknown consumers retain them.
 
 After cleanup, recheck switch Secrets and record `startup-preflight-passed`.
-Standalone preflight prepares no deployment. Original-worker requirements
-produce `preflight-blocked-original-worker` and exit 1. Apply refreshes inventory
-and binds candidates, inventory and target parameters. On interruption, retain
-the lock and skip cleanup. Confirm termination and reconcile accepted operations
-before unlocking. Follow the [maintenance freeze](../guides/deploy/production-upgrade.md).
+Standalone preflight exits unprepared with writers serving. Original-worker
+requirements trigger `preflight-blocked-original-worker` (exit 1). Apply binds refreshed inventory,
+candidates and target parameters. Interruptions retain lock and resources. Before
+unlocking, confirm termination and reconcile accepted operations under the
+[maintenance freeze](../guides/deploy/production-upgrade.md).
 
 ### 2. Reconcile a prior attempt
 
@@ -365,6 +366,16 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 09:52: Reconcile preflight checks. (authoring-run/85a9bba3-2559-4955-8b34-a7065f3a77f4 - 700bdb7e2111fc142b089bbf99a6023991640498)
+
+- 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
+
+- 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a7a8-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
+
+- 2026-11-30 06:43: Clarify image requirement. (authoring-run/90d06479-ea43-49a9-9fcf-0911ab433484 - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
+
+- 2026-11-30 05:28: Check confidential Clients. (authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2 - 8a70daad6ba69c486993115183e57da48553a8fd)
 
 - 2026-11-30 03:58: Confirm API shutdown. (authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d - 139c81c2b30a4f5aa157afec986947cc7e58ec85)
 - 2026-11-25 04:17: Refuse staged replacements. (authoring-run/a52b8fcb-6ec3-4ae1-b6f2-ea12cf9120ae - 105ffee9962176cf42fc7cfe013b8b94831435db)
