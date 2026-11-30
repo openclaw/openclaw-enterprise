@@ -40,6 +40,7 @@ interface FixtureDrivers {
   repoDriver?: InstallationRuntimeDrivers["repositoryPolicy"];
   pluginDriver?: NonNullable<InstallationRuntimeDrivers["pluginDrivers"]>[number] | undefined;
   sandboxDriver?: InstallationRuntimeDrivers["sandboxDriver"];
+  computeConfiguration?: Record<string, unknown> | undefined;
   sandboxBackend?: InstallationRuntimeDrivers["installation"]["backend"][number] | undefined;
 }
 
@@ -159,6 +160,7 @@ function installationDrivers({
   pluginDriver,
   sandboxDriver,
   sandboxBackend,
+  computeConfiguration,
 }: FixtureDrivers): InstallationRuntimeDrivers {
   return {
     // The fixture injects Drivers directly and omits loader-only definitions and a logging level.
@@ -183,7 +185,7 @@ function installationDrivers({
         compute: {
           id: computeDriver.id,
           implementation: computeDriver.implementation,
-          configuration: {},
+          configuration: computeConfiguration ?? {},
         },
         configuration: {
           id: configurationDriver.id,
@@ -302,6 +304,7 @@ export async function createProvisioningFixture<
     pluginDriver: options.pluginDriver,
     sandboxDriver: options.sandboxDriver,
     sandboxBackend: options.sandboxBackend,
+    computeConfiguration: options.computeConfiguration,
   });
   const origin = options.nativeAdmin ? "https://console.oce.localhost:9443" : authBaseURL;
   let nativeAdminSettings: Pick<PostgresDevelopmentConfig, "nativeAdmin" | "gatewayApiKeyPath"> = {

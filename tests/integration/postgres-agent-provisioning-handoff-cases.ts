@@ -416,6 +416,52 @@ export function registerStopAndDeleteCases() {
           ),
           false,
         );
+        await fixture.stopWorker();
+        // After the lease, a different transport destination must still defer. The absence
+        // of a Secret under the new prefix cannot settle a write to the old one.
+        await waitFor("the original lease to expire", async () => {
+          const expired = await fixture.pool.query(
+            "SELECT 1 FROM occ.agent_provisioning_work WHERE work_id = $1 AND updated_at + interval '3 seconds' < clock_timestamp()",
+            [target.admitted.data.provisioning.workId],
+          );
+          return expired.rowCount === 1 ? true : undefined;
+        });
+        let observed: WorkerEvent | undefined;
+        const other = await createFixture(context, {
+          computeDriver,
+          configurationDriver: fixture.configurationDriver,
+          secretDriver: fixture.secretDriver,
+          computeConfiguration: { runtime: { transportSecretPrefix: "other-" } },
+          leaseDurationMs: 3_000,
+          stopWorkerAfter(event) {
+            if (event.event !== "worker.completed" || event.agentId !== target.failed.agentId) {
+              return false;
+            }
+            observed = event;
+            return true;
+          },
+        });
+        await other.startWorker();
+        const deferred = await waitFor(
+          "the replacement to leave cleanup pending",
+          async () => observed,
+        );
+        await other.stopWorker();
+        assert.equal(deferred.code, "PROVISIONING_EFFECT_PENDING");
+        assert.equal(
+          computeDriver.calls.some(
+            ({ operation, agentId }) =>
+              operation === "deleteAgentRuntimeCredentials" && agentId === target.failed.agentId,
+          ),
+          false,
+        );
+        assert.equal(
+          required(
+            await provisioningEffectState(fixture.pool, target.admitted.data.provisioning.workId),
+          ).receipt,
+          null,
+        );
+        await fixture.startWorker();
         await waitFor(
           "the Agent deletion to finish",
           async () => {

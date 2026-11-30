@@ -88,9 +88,9 @@ OCC validates Namespace repository selections before queueing. Undeliverable bin
 
 OCC queues `controller_work` with the request and its fingerprint in
 `agent_provisioning_work`. Reusing the actor, Namespace and request ID returns
-the same work unless inputs differ. The plan pairs Compute with the Sandbox
-ID, implementation, settings and Backend digest, and installed owner, or explicit
-absence. Finish unbound older jobs with their original settings and version.
+the same work unless inputs differ. The plan pins Compute and Sandbox IDs, implementations, a
+digest of their settings and the Sandbox Backend, and the installed owner.
+It records no Sandbox explicitly. Finish unbound older jobs with their original settings and version.
 Exclude older writers while work or cancelled writes remain pending. Their
 teardown cannot check the new owner.
 

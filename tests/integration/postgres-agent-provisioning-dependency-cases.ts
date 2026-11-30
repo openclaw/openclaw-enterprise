@@ -507,7 +507,8 @@ export function registerProvisioningDependencyCases({
   );
 
   const checkSandboxChange =
-    (change: "containment" | "identity" | "backend") => async (context: TestContext) => {
+    (change: "containment" | "identity" | "backend" | "compute") =>
+    async (context: TestContext) => {
       const backend = (port: number) => ({
         id: "provisioning-backend",
         type: "openshell" as const,
@@ -547,6 +548,9 @@ export function registerProvisioningDependencyCases({
       const switched = await createFixture(context, {
         ...drivers,
         ...(change === "backend" ? { sandboxBackend: backend(9002) } : {}),
+        ...(change === "compute"
+          ? { computeConfiguration: { network: { dns: { namespace: "other-dns" } } } }
+          : {}),
         sandboxDriver: {
           ...drivers.sandboxDriver,
           ...(change === "identity" ? { id: "sandbox-other" } : {}),
@@ -636,6 +640,12 @@ export function registerProvisioningDependencyCases({
     "changing only the Sandbox Backend endpoint leaves accepted provisioning with the original owner",
     { ...requiresPostgres, timeout: 60_000 },
     checkSandboxChange("backend"),
+  );
+
+  test(
+    "changing only the Compute network settings leaves accepted provisioning with the original owner",
+    { ...requiresPostgres, timeout: 60_000 },
+    checkSandboxChange("compute"),
   );
 
   test(

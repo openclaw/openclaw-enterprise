@@ -161,9 +161,8 @@ import { createConfigurationOperations } from "./configuration-operations.ts";
 import { createServiceAccountOperations } from "./service-account-operations.ts";
 
 export interface ControllerOptions {
-  /** Trusted startup settings for the Sandbox selected by both API and Worker. */
-  readonly provisioningSandbox?:
-    { readonly id: string; readonly package?: string; readonly configuration: unknown } | undefined;
+  /** Trusted startup inputs whose digest binds provisioning to its execution destination. */
+  readonly provisioningExecutionConfiguration?: unknown;
   readonly oauthIssuer?: OAuthIssuerOperations;
   /** Key material for sealed authentication-state payloads (device-login challenge and handle). */
   readonly authenticationStateEncryptionSecret?: string;
@@ -1092,14 +1091,7 @@ export function createControllerComposition(
   });
   const provisioningRequests = createProvisioningRequests({
     sandboxSelection: () => drivers.selection("sandbox"),
-    sandboxConfiguration: options.provisioningSandbox && {
-      package: options.provisioningSandbox.package,
-      configuration: options.provisioningSandbox.configuration,
-      backend: backends.find(
-        ({ drivers }) =>
-          "sandbox" in drivers && drivers.sandbox === options.provisioningSandbox?.id,
-      ),
-    },
+    executionConfiguration: options.provisioningExecutionConfiguration,
     installationId: admittedInstallation.id,
     resourceValues,
     requestAuditId: currentRequestAuditId,

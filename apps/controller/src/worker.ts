@@ -21,6 +21,7 @@ import { closeResources } from "./composition/close-resources.ts";
 import {
   credentialSourceDeliveryBinding,
   installationDriverConfigurations,
+  provisioningExecutionConfiguration,
 } from "./composition/installation-config.ts";
 import {
   DriverConfigurationRegistry,
@@ -1708,7 +1709,9 @@ export class ControllerWorker {
       preparedTokens: this.preparedTokens,
       state: this.state,
       sandboxNetworkPolicyCeiling: this.policyCeiling,
-      provisioningSandbox: this.tokenServiceDrivers?.installation.drivers.sandbox,
+      provisioningExecutionConfiguration: provisioningExecutionConfiguration(
+        this.tokenServiceDrivers?.installation,
+      ),
       driverConfigurations: this.driverConfigurations,
       backends: this.backends,
       recordOperations: true,

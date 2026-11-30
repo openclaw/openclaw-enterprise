@@ -106,13 +106,7 @@ import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 interface ProvisioningRequestDependencies {
   readonly installationId: string;
   readonly sandboxSelection: () => RegisteredDriver | undefined;
-  readonly sandboxConfiguration:
-    | {
-        readonly package: string | undefined;
-        readonly configuration: unknown;
-        readonly backend: unknown;
-      }
-    | undefined;
+  readonly executionConfiguration: unknown;
   readonly resourceValues: Pick<ControllerResourceValues, "now" | "timestamp" | "nextIdentifier">;
   readonly requestAuditId: () => string | undefined;
   readonly backendId: (value: BackendRef | undefined) => BackendRef;
@@ -169,7 +163,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     resourceValues,
   } = dependencies;
 
-  const configured = dependencies.sandboxConfiguration;
+  const configured = dependencies.executionConfiguration;
   const configurationId =
     configured === undefined
       ? null
@@ -180,13 +174,14 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     const sandbox = dependencies.sandboxSelection();
     return {
       compute: compute.id,
+      computeImplementation: compute.implementation,
+      configurationId,
       sandbox:
         sandbox === undefined
           ? null
           : {
               id: sandbox.id,
               implementation: sandbox.implementation,
-              configurationId,
               owner: sandbox.owner?.ref ?? null,
             },
     };

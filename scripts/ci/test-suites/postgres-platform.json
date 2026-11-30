@@ -313,6 +313,7 @@
         "Stop and Delete cancel failed pre-handoff provisioning Agents without deployment resurrection",
         "switching to an equally capable Sandbox before the worker runs leaves provisioning retryable without effects",
         "changing only the Sandbox Backend endpoint leaves accepted provisioning with the original owner",
+        "changing only the Compute network settings leaves accepted provisioning with the original owner",
         "a replacement Sandbox cannot settle the original pending transport write before the provisioning fence",
         "Stop during an interrupted runtime-credential write lets the Agent deploy once the claim's lease ends",
         "Stop after failed provisioning left its runtime-credential write unsettled lets the Agent deploy",

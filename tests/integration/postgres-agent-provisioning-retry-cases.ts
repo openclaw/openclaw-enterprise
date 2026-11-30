@@ -29,6 +29,7 @@ import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transp
 
 import {
   agentDefaults,
+  claimProvisioningWork,
   authAccountResponse,
   createFixture,
   createProvisioningConfigurationDriver,
@@ -772,6 +773,25 @@ export function registerNameAndSecretCases() {
   );
 }
 
+// These cases seed a ServiceAccount plan that current admission cannot create. Take the
+// installation-dependent Driver binding from a real accepted job, then retire that job.
+async function acceptedDrivers(
+  fixture: Fixture,
+  namespaceId: string,
+  secrets: Parameters<typeof requestAcceptedProvisioning>[2],
+) {
+  const accepted = await requestAcceptedProvisioning(fixture, namespaceId, secrets);
+  const { workId } = accepted.data.provisioning;
+  const claim = await claimProvisioningWork(fixture.pool, workId);
+  const record = await fixture.state.transact((unit) =>
+    unit.provisioning.cancel(claim, {
+      code: "PROVISIONING_CANCELLED",
+      message: "Captured the current installation binding.",
+    }),
+  );
+  return record.plan.drivers;
+}
+
 export function registerConfigurationAndAccountCases() {
   test(
     "pending provisioning blocks deleting its ServiceAccount; a failed plan's retry names the deleted one",
@@ -796,6 +816,7 @@ export function registerConfigurationAndAccountCases() {
       const actorId = await fixture.administratorPrincipalId();
       const body = provisioningBody(namespace.id, secrets);
       const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
+      const drivers = await acceptedDrivers(fixture, namespace.id, secrets);
       await fixture.state.transact((unit) =>
         unit.provisioning.create({
           workId,
@@ -811,11 +832,7 @@ export function registerConfigurationAndAccountCases() {
               source: { kind: "service_account", namespaceId: account.namespaceId, id: account.id },
             },
             executionMode: body.executionMode,
-            drivers: {
-              execution: { compute: fixture.computeDriver.id, sandbox: null },
-              configuration: fixture.configurationDriver.id,
-              iam: "native-iam",
-            },
+            drivers,
           },
         }),
       );
@@ -902,6 +919,7 @@ export function registerConfigurationAndAccountCases() {
       const actorId = await fixture.administratorPrincipalId();
       const body = provisioningBody(namespace.id, secrets);
       const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
+      const drivers = await acceptedDrivers(fixture, namespace.id, secrets);
       await fixture.state.transact((unit) =>
         unit.provisioning.create({
           workId,
@@ -918,11 +936,7 @@ export function registerConfigurationAndAccountCases() {
             },
             executionMode: body.executionMode,
             gatewayManagedMode: true,
-            drivers: {
-              execution: { compute: fixture.computeDriver.id, sandbox: null },
-              configuration: fixture.configurationDriver.id,
-              iam: "native-iam",
-            },
+            drivers,
           },
         }),
       );
