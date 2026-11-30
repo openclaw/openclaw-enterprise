@@ -23,7 +23,16 @@ type Routing = Parameters<typeof strandsBoxStaticNetworkPolicy>[4];
 async function preparedHarness(): Promise<{ context: Context; routing: Routing }> {
   // Capture the real Compute-generated launch description, including the
   // distinct model and transport keys in one revision-owned Secret.
-  const fixture = providerEndpointFixture({ servicePrincipalCredentials: { mode: "disabled" } });
+  const routing: Routing = {
+    hostname: "agents.example.internal",
+    gatewayName: "oce-agent-gateways",
+    gatewayNamespace: "openclaw-system",
+    envoyNamespace: "envoy-gateway-system",
+  };
+  const fixture = providerEndpointFixture({
+    servicePrincipalCredentials: { mode: "disabled" },
+    gatewayRouting: routing,
+  });
   Object.assign(fixture.sandbox, { implementation: "strands-box" });
   Object.assign(fixture.revision.compute, {
     admission: fixture.driver.admitRevision(fixture.revision),
@@ -33,8 +42,6 @@ async function preparedHarness(): Promise<{ context: Context; routing: Routing }
   fixture.setSetupAvailable(true);
   fixture.observePods([fixture.pod("ready")]);
   assert.equal((await fixture.prepare()).ready, true);
-  const routing = fixture.driver.options.gatewayRouting;
-  assert.ok(routing);
   return { context: fixture.provisions[0]!, routing };
 }
 
