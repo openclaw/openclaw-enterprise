@@ -20,8 +20,8 @@ permission; saving and deploying have separate access checks.
 | **Namespace**                 | Namespace containing the Agent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | **Refresh**                   | Reloads the Agent page. It does not retry or restart deployment.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | **Selected for service**      | Version in the Agent's `activeRevisionId`. It may differ from the latest or viewed version. **A version you cannot read** means your access does not include it; **A newer version you cannot read** adds that it is newer than every version you can read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| **Latest visible deployment** | Newest readable version and its recorded deployment status. **Newer version hidden** means the current version is one you cannot read; ask for read access to new versions.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| **Live serving**              | Unverified by this page. **Not running** means no version is selected for service, for example after a failed first deployment. **May be offline** means a newer dedicated deployment failed, and the current version was probably stopped for it, or the selected version's own deployment failed (an embedded redeploy selects its version before its gateway is ready). For a running Agent whose selected version has a dedicated Harness, the line under it shows that version's Sandbox: running, starting, Harness restarting, or unknown when it cannot be read. The page reads it when it opens; **Refresh** reads it again. **Sandbox lost** means that the Sandbox stopped or is gone and OCC does not restart it; deploy a new version. |
+| **Latest visible deployment** | Newest readable version and its recorded deployment status. **Newer version hidden** means the selected version is confirmed newer than the latest readable version. Ask for read access.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| **Live serving**              | The Console does not test whether the Agent can serve requests. **Not running** means no version is selected for service. **May be offline** means a newer dedicated deployment failed and may have interrupted the selected version, or the selected version’s deployment failed. For a dedicated Sandbox, the Console checks its status when you open, refresh or return to the page. It checks again when it first learns a newer replacement failed, even on page load. It does not poll the Sandbox. **Sandbox lost** means the Sandbox stopped or is gone. It will not restart automatically. Deploy a new version. The warning stays visible during a recheck of that same version. **Sandbox running** alone does not confirm availability. |
 | **Deployment activity**       | Most recent visible version and its persisted deployment status. Hidden until a version exists.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `agt_…`                       | Stable Agent identifier for API calls and support (**Copy Agent ID**).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
@@ -66,8 +66,8 @@ the provider reporting a rate limit or the check process exiting with an error
 ([causes](../../reference/agents/deployment.md#model-check-failure-cause)). Plugin warnings describe that attempt. An unavailable record has
 unknown status. While the record is `queued` or `running`, the panel rereads it
 every few seconds, through outages, until `succeeded`, `failed`, a denial, or a missing record.
-**Refresh deployment** rereads it, the selected version, and its
-deployment record without retrying work.
+**Refresh deployment** checks deployment status, the current version, and
+version history without restarting work.
 
 Pending work shows its **Last recorded result** and **Since**, when OCC first
 recorded that result; repeated identical readiness checks are not recorded again.
@@ -77,7 +77,10 @@ work never started.
 
 **Selected for service** is OCC's selection, not live health. Deployment may still
 be in progress; a successful historical record does not confirm a response.
-A newer version still deploying is labelled **Deploying version**.
+For a version not selected for service, **Deploying version** means the deployment
+is queued or running. Until the Console knows more, it shows **Read-only admitted
+snapshot**. A temporary read failure does not erase a previous deployment result.
+A version confirmed older than the selection can show **Historical version**. An unreadable selection is described as newer only after the Console confirms that order.
 Verify the runtime and a real response with
 [Agent troubleshooting](../topics/agent-troubleshoot.md).
 
@@ -96,10 +99,10 @@ Configuration generation. Browsing does not deploy or activate a version.
 
 Open **Deployment** for the latest visible deployment activity, the viewed
 version's own record, and diagnostics. Pending work, startup warnings, and
-incomplete cleanup also show a message above the tabs. A failed refresh of the
-current version or history keeps a notice there with a link to Deployment.
-Failed deployments keep
-their recovery message above the summary. These records do not prove live health.
+incomplete cleanup appear above the tabs. If the summary warns that version
+information may be out of date, choose **Refresh deployment**. From other tabs,
+choose **View deployment** first. Failed deployments keep their recovery message
+above the summary. These records do not prove live health.
 
 **Run diagnostics for this version** requests fresh, on-demand observations of
 the viewed version. A failed version that is not current has no runtime to check,
@@ -144,7 +147,7 @@ When Kubernetes Compute requires them, OCC generates missing connection
 credentials during the first deployment.
 If they are missing after a version exists, ask an operator to investigate;
 OCC cannot regenerate them through initial provisioning. A successful request
-opens the new version's Workspace files view. Bound channel Secrets do not
+opens the new version's Workspace files view. Bound channel credentials do not
 prove successful authentication or a working channel.
 
 The **Configuration**, **Plugins**, **Channels**, **Repositories**, **Credentials**,
@@ -183,7 +186,7 @@ The Slack card reports saved channel settings, not a live connection. [Configure
 
 ## Credentials tab
 
-**Credentials** holds the harness authentication source and, when Slack is enabled, its channel Secrets. See [the Credentials tab](channels-and-credentials.md#credentials-tab).
+**Credentials** holds the Harness authentication source and, when Slack is enabled, its channel Credential Sources. See [the Credentials tab](channels-and-credentials.md#credentials-tab).
 
 ## Workspace files tab
 

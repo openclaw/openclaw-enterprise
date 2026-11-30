@@ -182,6 +182,7 @@ Create a private evidence directory and record these values before mutation.
       Gateway resources, storage classes, seccomp profiles, and supporting
       controller or sidecar versions.
 - [ ] PVC names and UIDs, PV names, representative workspace file hashes,
+      saved OpenClaw chat providers and models (including workers),
       session counts, and gateway state. Back up volumes when recovery could
       require restoring Agent data. For a streamed backup,
       including after an interruption, require the producer to finish successfully
@@ -216,12 +217,10 @@ Create a private evidence directory and record these values before mutation.
       bootstrap key storage, service-principal and service-key identities,
       repository registry metadata, broker sessions, and external provider or
       channel grants.
-- [ ] If CredentialSources are enabled, inventory their IDs, status, bindings,
-      and selected Gateway. Record recovery and rotation procedures for the
-      Gateway's separately managed provider credentials without recording values.
-      Updating a Namespace Secret does not update the Gateway's copy. See the
-      [CredentialSource reference](../../reference/credential-sources.md) for
-      the OpenShell Gateway's production limitations.
+- [ ] Inventory Credential Source IDs, status and Agent bindings. Record the
+      selected TokenService and Credential Proxy and which credentials need
+      [re-enrollment](production-upgrade-credentials.md) when upgrading retired Gateway delivery.
+      Keep Slack Channel startup Secrets in the separate channel inventory.
 - [ ] Compare Agent drafts and persisted Preset plugin policies with the
       candidate's [plugin policy contract](../../reference/agent-plugins.md).
       Resolve unsupported approval fields or values deliberately. Verify
@@ -291,6 +290,8 @@ Follow the [operator instructions for each surface](upgrade-dispositions.md).
 - [ ] The configured sign-in paths work and expected operations appear in the
       audit ledger. Check that configured metrics, traces, and test alerts
       reach their destinations.
+- [ ] Before resuming, compare each idle chat’s selection with the baseline.
+      If Doctor changed the provider, reselect the intended pair.
 - [ ] For each execution mode and provider in use, verify the expected Agent
       revision, allowed and denied gateway access, and a fresh reply from the
       intended model provider.
@@ -303,8 +304,9 @@ Follow the [operator instructions for each surface](upgrade-dispositions.md).
       downstream operation. Where plugin approval is required, verify approval
       and denial through the intended reviewer. See
       [workflow verification](production-handoff.md#verify-the-deployed-workflow).
-- [ ] Where CredentialSources are enabled, confirm source status and Agent
-      bindings and verify a real model reply through the selected Gateway.
+- [ ] Confirm TokenService Source status, exact operator and Agent grants,
+      and the active revision's bindings. Verify a real model reply through
+      the selected Credential Proxy delivery path.
 - [ ] Evidence contains the before/after inventory, rendered configuration,
       migration receipt, rollout status, deployment results, and any accepted
       exceptions, but no credential values.
