@@ -3676,3 +3676,87 @@ test("staged OpenShell Proxy refuses pushed credentials containing CR, LF, or NU
   }
   assert.equal(f.state.updates.length, 0);
 });
+
+test("resolveModelCredentialPreset derives exact inference destinations from a static_bearer template", () => {
+  const template = {
+    mode: "static_bearer" as const,
+    destinations: [
+      { method: "POST", host: "llm.example.test", port: 8443, path: "/v1/**" },
+      { method: "POST", host: "llm.example.test", port: 443, path: "/v1/chat/completions" },
+    ],
+  };
+
+  const codexPreset = resolveModelCredentialPreset({
+    template,
+    configuration: { agents: { defaults: { model: "codex/local-model" } } },
+    harness: {
+      id: "codex",
+      version: "1.0.0",
+      mode: "dedicated",
+      configuration: {
+        modelProvider: {
+          protocol: "openai-responses",
+          baseUrl: "https://llm.example.test:8443/v1",
+          supportsStandaloneWebSearch: false,
+        },
+      },
+    },
+  });
+  assert.ok(codexPreset);
+  assert.equal(codexPreset.providerId, "codex");
+  assert.deepEqual(codexPreset.destinations, [
+    { method: "POST", host: "llm.example.test", port: 8443, path: "/v1/responses" },
+  ]);
+  assert.deepEqual(codexPreset.projection, {
+    environment: "OPENAI_API_KEY",
+    presentation: "bearer",
+  });
+
+  const openclawPreset = resolveModelCredentialPreset({
+    template,
+    configuration: { agents: { defaults: { model: "openai/local-chat" } } },
+    harness: {
+      id: "openclaw",
+      version: "1.0.0",
+      mode: "dedicated",
+      configuration: {
+        modelProvider: {
+          protocol: "openai-completions",
+          baseUrl: "https://llm.example.test/v1",
+          supportsStandaloneWebSearch: false,
+        },
+      },
+    },
+  });
+  assert.ok(openclawPreset);
+  assert.equal(openclawPreset.providerId, "openai");
+  assert.equal(openclawPreset.defaultBinary, "/usr/local/bin/node");
+  assert.deepEqual(openclawPreset.destinations, [
+    { method: "POST", host: "llm.example.test", port: 443, path: "/v1/chat/completions" },
+  ]);
+
+  // Reject unapproved host, unapproved path, and Codex standalone web search on a template Source.
+  for (const modelProvider of [
+    { protocol: "openai-responses", baseUrl: "https://other.example.test:8443/v1" },
+    { protocol: "openai-responses", baseUrl: "https://llm.example.test/v1" },
+    {
+      protocol: "openai-responses",
+      baseUrl: "https://llm.example.test:8443/v1",
+      supportsStandaloneWebSearch: true,
+    },
+  ]) {
+    assert.equal(
+      resolveModelCredentialPreset({
+        template,
+        configuration: { agents: { defaults: { model: "codex/local-model" } } },
+        harness: {
+          id: "codex",
+          version: "1.0.0",
+          mode: "dedicated",
+          configuration: { modelProvider },
+        },
+      }),
+      undefined,
+    );
+  }
+});

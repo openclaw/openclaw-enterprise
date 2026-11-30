@@ -161,6 +161,32 @@ export function createAgentCredentialAccess({
     }
   }
 
+  /** Qualify a static Bearer Connection Template used by a Harness model Source. */
+  async function qualifyStaticBearerModelTemplate(
+    state: PlatformReadView,
+    namespaceId: string,
+    source: Readonly<Extract<CredentialSource, { readonly type: "static" }>>,
+  ): Promise<Extract<ConnectionTemplateVersion, { readonly mode: "static_bearer" }>> {
+    if (source.connectionTemplateId === undefined) {
+      throw new ResourceStateConflictError(
+        "The Harness credential source requires an approved static Bearer Connection Template in this Namespace.",
+      );
+    }
+    const template = await state.connectionTemplates.findConnectionTemplate(
+      source.connectionTemplateId,
+    );
+    if (
+      !template ||
+      (template.namespaceId !== undefined && template.namespaceId !== namespaceId) ||
+      template.current.mode !== "static_bearer"
+    ) {
+      throw new ResourceStateConflictError(
+        "The Harness credential source requires an approved static Bearer Connection Template in this Namespace.",
+      );
+    }
+    return template.current;
+  }
+
   /**
    * Namespace lock serializes binding, source deletion, and admission. The listing rule is
    * checked after every source authorization and lookup, so it never answers before a 403.
@@ -195,9 +221,10 @@ export function createAgentCredentialAccess({
           continue;
         }
         if (
-          source.connectionTemplateId !== undefined ||
-          (source.type !== "static" &&
-            (source.type !== "oauth2-refresh-token" || source.consent.kind !== "builtin_codex"))
+          source.type !== "static" &&
+          (source.type !== "oauth2-refresh-token" ||
+            source.consent.kind !== "builtin_codex" ||
+            source.connectionTemplateId !== undefined)
         ) {
           throw new ResourceStateConflictError(
             "Template-associated Source admission is not implemented.",
@@ -207,6 +234,9 @@ export function createAgentCredentialAccess({
           throw new ResourceStateConflictError(
             "This TokenService source must authenticate the selected Agent Harness.",
           );
+        }
+        if (source.type === "static" && source.connectionTemplateId !== undefined) {
+          await qualifyStaticBearerModelTemplate(state, namespaceId, source);
         }
       } else {
         if (source.ownerCapability !== "credential_proxy" || source.egress === undefined) {
@@ -386,6 +416,10 @@ export function createAgentCredentialAccess({
     harness: RevisionHarnessDescriptor,
     compute: ComputeDriver,
     selected: readonly SelectedPluginBinding[],
+    modelTemplate?: {
+      readonly sourceId: string;
+      readonly version: ConnectionTemplateVersion;
+    },
   ) {
     const explicit = agent.credentialSources ?? [];
     if (sandbox === undefined && (explicit.length > 0 || selected.length > 0)) {
@@ -437,7 +471,9 @@ export function createAgentCredentialAccess({
       });
       compute.validateHarnessCredentialSources?.(harness, [source]);
       if (isManagedTokenServiceSource(source)) {
-        const current = plugin.templates.get(sourceId);
+        const current =
+          plugin.templates.get(sourceId) ??
+          (modelTemplate?.sourceId === sourceId ? modelTemplate.version : undefined);
         snapshots.push({
           sourceId,
           tokenServiceInstanceId: source.tokenServiceInstanceId,

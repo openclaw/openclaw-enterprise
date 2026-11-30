@@ -1439,6 +1439,24 @@ test(
       host: slack.endpoint.host,
       ports: grant.ports,
     };
+    const customCodexGrant = {
+      id: "codex-custom-model-egress",
+      binary: OPEN_SHELL_CODEX_BINARIES[0],
+      host: "llm.example.test",
+      ports: [{ from: 8443, to: 8443 }],
+    };
+    const customCodexV2Grant = {
+      id: "codex-custom-v2-model-egress",
+      binary: OPEN_SHELL_CODEX_BINARIES[0],
+      host: "llm-v2.example.test",
+      ports: [{ from: 8443, to: 8443 }],
+    };
+    const customOpenClawGrant = {
+      id: "openclaw-custom-model-egress",
+      binary: "/usr/local/bin/node",
+      host: "llm.example.test",
+      ports: [{ from: 443, to: 443 }],
+    };
     const installation = {
       ...buildSandboxInstallation(),
       sandboxNetworkPolicyCeiling: [
@@ -1448,6 +1466,9 @@ test(
         codexGrant,
         wildcardGrant,
         slackGrant,
+        customCodexGrant,
+        customCodexV2Grant,
+        customOpenClawGrant,
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
@@ -3202,6 +3223,520 @@ test(
           assert.deepEqual(next.credentialDeployment.networkAccessPolicy.allowed, [
             { binary: grant.binary, host: grant.host, ports: grant.ports },
           ]);
+        } finally {
+          assert.ok(Reflect.set(compute, "apiClients", retirementClients));
+        }
+      },
+    );
+
+    await t.test(
+      "static_bearer ConnectionTemplate model Sources admit approved custom inference endpoints and refuse unapproved routes",
+      async () => {
+        const retirementClients = Reflect.get(compute, "apiClients");
+        assert.ok(Reflect.set(compute, "apiClients", admissionClients));
+        try {
+          // A Namespace-scoped static_bearer Template approves a custom HTTPS inference host,
+          // including a terminal wildcard that admission must narrow to the exact inference path,
+          // plus a second host omitted from sandboxNetworkPolicyCeiling to prove ceiling enforcement.
+          const namespaceTemplate = await request(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId,
+              displayName: "Custom LLM inference",
+              mode: "static_bearer",
+              destinations: [
+                { method: "POST", host: "llm.example.test", port: 8443, path: "/v1/**" },
+                {
+                  method: "POST",
+                  host: "unceilinged.example.test",
+                  port: 8443,
+                  path: "/v1/responses",
+                },
+              ],
+            },
+            201,
+          );
+          const customMaterial = randomUUID();
+          material.push(customMaterial);
+          const customSource = await request(
+            "POST",
+            `${base}/credential-sources`,
+            {
+              name: "Custom LLM key",
+              type: "static",
+              connectionTemplateId: namespaceTemplate.id,
+              secret: customMaterial,
+            },
+            201,
+          );
+          assert.equal(customSource.connectionTemplateId, namespaceTemplate.id);
+          assert.deepEqual(customSource.config, {});
+
+          // Dedicated Codex deploys against the custom endpoint via harnessOverrides and narrows
+          // the Template's /v1/** destination to exact POST /v1/responses on the stock Codex binary.
+          const codexConfig = await request(
+            "POST",
+            `${base}/configurations`,
+            { kind: "agent", values: createHarnessConfiguration("codex", "custom-model") },
+            201,
+          );
+          const codexAgent = await request(
+            "POST",
+            `${base}/agents`,
+            {
+              name: `Custom Codex ${randomUUID()}`,
+              configurationId: codexConfig.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: customSource.id },
+              credentialSources: [{ sourceId: customSource.id }],
+            },
+            201,
+          );
+          const codexDeployPath = `${base}/agents/${codexAgent.id}/deploy`;
+          const codexDeployed = await request(
+            "POST",
+            codexDeployPath,
+            {
+              harnessOverrides: {
+                modelProvider: {
+                  protocol: "openai-responses",
+                  baseUrl: "https://llm.example.test:8443/v1",
+                },
+              },
+            },
+            202,
+          );
+          const codexRevision = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, codexAgent.id, codexDeployed.id),
+          );
+          assert.ok(codexRevision?.credentialDeployment);
+          assert.deepEqual(codexRevision.harness.configuration, {
+            modelProvider: {
+              protocol: "openai-responses",
+              baseUrl: "https://llm.example.test:8443/v1",
+              supportsStandaloneWebSearch: false,
+            },
+          });
+          assert.deepEqual(codexRevision.credentialSources, [
+            {
+              sourceId: customSource.id,
+              tokenServiceInstanceId: instanceId,
+              sourceType: "static",
+              connectionTemplate: { id: namespaceTemplate.id, version: 1 },
+            },
+          ]);
+          assert.deepEqual(codexRevision.credentialDeployment.bindings, [
+            {
+              bindingRef: "model",
+              sourceRef: { kind: "credential_source", namespaceId, id: customSource.id },
+              consumer: { kind: "model", providerId: "codex" },
+              projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+            },
+          ]);
+          const expectedCodexRequest = {
+            binary: OPEN_SHELL_CODEX_BINARIES[0],
+            host: "llm.example.test",
+            ports: [{ from: 8443, to: 8443 }],
+            requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+          };
+          assert.deepEqual(codexRevision.credentialDeployment.injectionPolicies, [
+            { bindingRef: "model", allowedRequests: [expectedCodexRequest] },
+          ]);
+          assert.deepEqual(codexRevision.credentialDeployment.networkAccessPolicy.allowed, [
+            expectedCodexRequest,
+          ]);
+
+          // Unapproved host, unapproved port, and standalone web search must be refused (409).
+          for (const overrides of [
+            {
+              modelProvider: {
+                protocol: "openai-responses",
+                baseUrl: "https://other.example.test:8443/v1",
+              },
+            },
+            {
+              modelProvider: {
+                protocol: "openai-responses",
+                baseUrl: "https://llm.example.test:9443/v1",
+              },
+            },
+            {
+              modelProvider: {
+                protocol: "openai-responses",
+                baseUrl: "https://llm.example.test:8443/v1",
+                supportsStandaloneWebSearch: true,
+              },
+            },
+          ]) {
+            const refused = await inject(
+              "POST",
+              codexDeployPath,
+              { harnessOverrides: overrides },
+              nativeApp,
+            );
+            assert.equal(refused.statusCode, 409, refused.body);
+            assert.equal(
+              refused.json().error.message,
+              "The selected model route is not approved by the Harness credential source's Connection Template.",
+            );
+          }
+
+          // A destination approved by the Template but absent from sandboxNetworkPolicyCeiling must fail closed.
+          const refusedCeiling = await inject(
+            "POST",
+            codexDeployPath,
+            {
+              harnessOverrides: {
+                modelProvider: {
+                  protocol: "openai-responses",
+                  baseUrl: "https://unceilinged.example.test:8443/v1",
+                },
+              },
+            },
+            nativeApp,
+          );
+          assert.equal(refusedCeiling.statusCode, 409, refusedCeiling.body);
+          assert.equal(
+            refusedCeiling.json().error.message,
+            "The staged model credential needs one exact, unambiguous network grant for its approved inference route.",
+          );
+
+          // Updating the ConnectionTemplate advances its current version. Future admission enforces
+          // version 2: the removed endpoint is refused and the new endpoint pins version 2.
+          const updatedTemplate = await request(
+            "PATCH",
+            `/connection-templates/${namespaceTemplate.id}`,
+            {
+              mode: "static_bearer",
+              destinations: [
+                { method: "POST", host: "llm-v2.example.test", port: 8443, path: "/v1/responses" },
+              ],
+            },
+            200,
+          );
+          assert.equal(updatedTemplate.current.version, 2);
+          const staleEndpoint = await inject(
+            "POST",
+            codexDeployPath,
+            {
+              harnessOverrides: {
+                modelProvider: {
+                  protocol: "openai-responses",
+                  baseUrl: "https://llm.example.test:8443/v1",
+                },
+              },
+            },
+            nativeApp,
+          );
+          assert.equal(staleEndpoint.statusCode, 409, staleEndpoint.body);
+          const codexV2Deployed = await request(
+            "POST",
+            codexDeployPath,
+            {
+              harnessOverrides: {
+                modelProvider: {
+                  protocol: "openai-responses",
+                  baseUrl: "https://llm-v2.example.test:8443/v1",
+                },
+              },
+            },
+            202,
+          );
+          const codexV2Revision = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, codexAgent.id, codexV2Deployed.id),
+          );
+          assert.deepEqual(codexV2Revision?.credentialSources, [
+            {
+              sourceId: customSource.id,
+              tokenServiceInstanceId: instanceId,
+              sourceType: "static",
+              connectionTemplate: { id: namespaceTemplate.id, version: 2 },
+            },
+          ]);
+          assert.deepEqual(codexV2Revision?.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [
+                {
+                  binary: OPEN_SHELL_CODEX_BINARIES[0],
+                  host: "llm-v2.example.test",
+                  ports: [{ from: 8443, to: 8443 }],
+                  requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+                },
+              ],
+            },
+          ]);
+
+          // An Installation-wide static_bearer Template works in any Namespace for Dedicated OpenClaw
+          // across both openai-completions (direct Configuration baseUrl) and openai-responses (override).
+          const installationTemplate = await request(
+            "POST",
+            "/connection-templates",
+            {
+              displayName: "Shared custom OpenAI-compatible inference",
+              mode: "static_bearer",
+              destinations: [
+                { method: "POST", host: "llm.example.test", port: 443, path: "/v1/responses" },
+                {
+                  method: "POST",
+                  host: "llm.example.test",
+                  port: 443,
+                  path: "/v1/chat/completions",
+                },
+              ],
+            },
+            201,
+          );
+          const sharedMaterial = randomUUID();
+          material.push(sharedMaterial);
+          const sharedSource = await request(
+            "POST",
+            `${base}/credential-sources`,
+            {
+              name: "Shared custom LLM key",
+              type: "static",
+              connectionTemplateId: installationTemplate.id,
+              secret: sharedMaterial,
+            },
+            201,
+          );
+          const completionsConfig = await request(
+            "POST",
+            `${base}/configurations`,
+            {
+              kind: "agent",
+              values: {
+                agents: {
+                  defaults: {
+                    model: { primary: "openai/custom-chat" },
+                    models: {
+                      "openai/custom-chat": { agentRuntime: { id: "openclaw" } },
+                    },
+                  },
+                },
+                models: {
+                  providers: {
+                    openai: {
+                      api: "openai-completions",
+                      baseUrl: "https://llm.example.test/v1",
+                      models: [
+                        {
+                          id: "custom-chat",
+                          contextWindow: 128000,
+                          maxTokens: 8192,
+                          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+            201,
+          );
+          const openclawAgent = await request(
+            "POST",
+            `${base}/agents`,
+            {
+              name: `Custom OpenClaw ${randomUUID()}`,
+              configurationId: completionsConfig.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: sharedSource.id },
+              credentialSources: [{ sourceId: sharedSource.id }],
+            },
+            201,
+          );
+          const completionsDeployed = await request(
+            "POST",
+            `${base}/agents/${openclawAgent.id}/deploy`,
+            {},
+            202,
+          );
+          const completionsRevision = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, openclawAgent.id, completionsDeployed.id),
+          );
+          assert.deepEqual(completionsRevision?.credentialSources, [
+            {
+              sourceId: sharedSource.id,
+              tokenServiceInstanceId: instanceId,
+              sourceType: "static",
+              connectionTemplate: { id: installationTemplate.id, version: 1 },
+            },
+          ]);
+          assert.deepEqual(completionsRevision?.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [
+                {
+                  binary: "/usr/local/bin/node",
+                  host: "llm.example.test",
+                  ports: [{ from: 443, to: 443 }],
+                  requestPolicy: { type: "http", method: "POST", path: "/v1/chat/completions" },
+                },
+              ],
+            },
+          ]);
+
+          // Dedicated OpenClaw with default api.openai.com Configuration can also override to the
+          // custom Responses endpoint when the Template approves POST /v1/responses.
+          const stockOpenClawConfig = await request(
+            "POST",
+            `${base}/configurations`,
+            { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-4.1") },
+            201,
+          );
+          await request(
+            "PATCH",
+            `${base}/agents/${openclawAgent.id}`,
+            { configurationId: stockOpenClawConfig.id },
+            200,
+          );
+          const responsesDeployed = await request(
+            "POST",
+            `${base}/agents/${openclawAgent.id}/deploy`,
+            {
+              harnessOverrides: {
+                modelProvider: {
+                  protocol: "openai-responses",
+                  baseUrl: "https://llm.example.test/v1",
+                },
+              },
+            },
+            202,
+          );
+          const responsesRevision = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, openclawAgent.id, responsesDeployed.id),
+          );
+          assert.deepEqual(responsesRevision?.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [
+                {
+                  binary: "/usr/local/bin/node",
+                  host: "llm.example.test",
+                  ports: [{ from: 443, to: 443 }],
+                  requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+                },
+              ],
+            },
+          ]);
+
+          // A Template approving only /v1/chat/completions must refuse an openai-responses deploy (409).
+          const completionsOnlyTemplate = await request(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId,
+              displayName: "Completions only",
+              mode: "static_bearer",
+              destinations: [
+                {
+                  method: "POST",
+                  host: "llm.example.test",
+                  port: 443,
+                  path: "/v1/chat/completions",
+                },
+              ],
+            },
+            201,
+          );
+          const completionsOnlyMaterial = randomUUID();
+          material.push(completionsOnlyMaterial);
+          const completionsOnlySource = await request(
+            "POST",
+            `${base}/credential-sources`,
+            {
+              name: "Completions only key",
+              type: "static",
+              connectionTemplateId: completionsOnlyTemplate.id,
+              secret: completionsOnlyMaterial,
+            },
+            201,
+          );
+          await request(
+            "PATCH",
+            `${base}/agents/${openclawAgent.id}`,
+            {
+              configurationId: stockOpenClawConfig.id,
+              harnessAuth: { method: "credential_source", sourceId: completionsOnlySource.id },
+              credentialSources: [{ sourceId: completionsOnlySource.id }],
+            },
+            200,
+          );
+          const wrongProtocol = await inject(
+            "POST",
+            `${base}/agents/${openclawAgent.id}/deploy`,
+            {
+              harnessOverrides: {
+                modelProvider: {
+                  protocol: "openai-responses",
+                  baseUrl: "https://llm.example.test/v1",
+                },
+              },
+            },
+            nativeApp,
+          );
+          assert.equal(wrongProtocol.statusCode, 409, wrongProtocol.body);
+          assert.equal(
+            wrongProtocol.json().error.message,
+            "The selected model route is not approved by the Harness credential source's Connection Template.",
+          );
+
+          // Non-static_bearer (OAuth) Templates cannot enroll static Sources (409), and a
+          // cross-Namespace static_bearer Template cannot enroll a Source in another Namespace (404).
+          const templateCatalog = await request("GET", "/connection-templates", undefined, 200);
+          const oauthTemplate = templateCatalog.find(
+            (entry: { current: { mode: string } }) => entry.current.mode !== "static_bearer",
+          );
+          assert.ok(oauthTemplate);
+          const nonStaticEnrollment = await inject(
+            "POST",
+            `${base}/credential-sources`,
+            {
+              name: "Invalid OAuth template static key",
+              type: "static",
+              connectionTemplateId: oauthTemplate.id,
+              secret: randomUUID(),
+            },
+            nativeApp,
+          );
+          assert.equal(nonStaticEnrollment.statusCode, 409, nonStaticEnrollment.body);
+
+          const foreignNamespaceId = `ns_${randomUUID()}`;
+          await state.transact(async (unit) => {
+            await unit.namespaces.createNamespace({
+              id: foreignNamespaceId,
+              name: `foreign-${randomUUID().slice(0, 8)}`,
+              status: "ready",
+              createdAt: new Date().toISOString(),
+            });
+          });
+          const foreignTemplate = await request(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: foreignNamespaceId,
+              displayName: "Foreign Namespace LLM",
+              mode: "static_bearer",
+              destinations: [
+                { method: "POST", host: "llm.example.test", port: 8443, path: "/v1/responses" },
+              ],
+            },
+            201,
+          );
+          const crossNamespaceEnrollment = await inject(
+            "POST",
+            `${base}/credential-sources`,
+            {
+              name: "Cross-namespace template key",
+              type: "static",
+              connectionTemplateId: foreignTemplate.id,
+              secret: randomUUID(),
+            },
+            nativeApp,
+          );
+          assert.equal(crossNamespaceEnrollment.statusCode, 404, crossNamespaceEnrollment.body);
         } finally {
           assert.ok(Reflect.set(compute, "apiClients", retirementClients));
         }

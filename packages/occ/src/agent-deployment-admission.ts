@@ -19,6 +19,7 @@ import {
   assertExecutionReleaseAllowed,
   inferenceKeyDestination,
   isSourceProviderPresetId,
+  modelProviderRequestApproved,
   sandboxNetworkGrantsWithinCeiling,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type Agent,
@@ -135,6 +136,15 @@ export interface FirstDeploymentGuard {
     { readonly prepared: PreparedDeploymentChannels } | { readonly error: unknown };
 }
 
+/** Input for resolving a model credential profile from a built-in preset or static Bearer template. */
+export type ModelCredentialPresetInput = (
+  | { readonly presetId: string; readonly template?: undefined }
+  | { readonly template: StaticKeyTemplateValues; readonly presetId?: undefined }
+) & {
+  readonly configuration: Readonly<Record<string, unknown>>;
+  readonly harness: RevisionHarnessDescriptor;
+};
+
 /** A composition-owned, reviewed credential profile for an explicitly selected model. */
 export interface ModelCredentialPreset {
   readonly providerId: string;
@@ -150,8 +160,16 @@ export interface ModelCredentialPreset {
   >["projection"];
 }
 
+type ModelCredentialAuthority =
+  | { readonly kind: "preset"; readonly presetId: SourceProviderPresetId | "builtin_codex" }
+  | {
+      readonly kind: "static_bearer_template";
+      readonly template: Extract<ConnectionTemplateVersion, { readonly mode: "static_bearer" }>;
+    };
+
 interface PreparedModelCredentialDeployment {
   readonly source: Readonly<CredentialSource>;
+  readonly authority: ModelCredentialAuthority;
   readonly preset: ModelCredentialPreset;
   readonly owner: InstalledDriver;
   readonly proxy: CredentialProxyDriver;
@@ -232,12 +250,7 @@ export interface DeploymentAdmissionDependencies {
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
   readonly sandboxNetworkPolicyCeiling: readonly SandboxNetworkGrant[];
   readonly modelCredentialPreset:
-    | ((input: {
-        readonly presetId: string;
-        readonly configuration: Readonly<Record<string, unknown>>;
-        readonly harness: RevisionHarnessDescriptor;
-      }) => ModelCredentialPreset | undefined)
-    | undefined;
+    ((input: ModelCredentialPresetInput) => ModelCredentialPreset | undefined) | undefined;
   readonly supportsCredentialDeployment:
     | ((input: {
         readonly sandbox: SandboxDriver;
@@ -284,7 +297,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     if (
       !isManagedTokenServiceSource(source) ||
       source.state !== "ready" ||
-      source.connectionTemplateId !== undefined ||
+      (source.type !== "static" && source.connectionTemplateId !== undefined) ||
       source.tokenServiceInstanceId !== auth.tokenServiceInstanceId ||
       source.type !== auth.sourceType
     ) {
@@ -293,16 +306,38 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     return source;
   }
 
-  function permittedModelCredentialPresetId(
+  async function resolveModelCredentialAuthority(
+    state: PlatformUnitOfWork,
+    agent: Readonly<Agent>,
     source: CredentialSource,
-  ): SourceProviderPresetId | "builtin_codex" {
+  ): Promise<ModelCredentialAuthority> {
     if (source.type === "static") {
+      if (source.connectionTemplateId !== undefined) {
+        if (source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] !== undefined) {
+          throw new ResourceStateConflictError(
+            "A Connection Template Source cannot use a model provider preset.",
+          );
+        }
+        const template = await state.connectionTemplates.findConnectionTemplate(
+          source.connectionTemplateId,
+        );
+        if (
+          !template ||
+          (template.namespaceId !== undefined && template.namespaceId !== agent.namespaceId) ||
+          template.current.mode !== "static_bearer"
+        ) {
+          throw new ResourceStateConflictError(
+            "The Harness credential source requires an approved static Bearer Connection Template in this Namespace.",
+          );
+        }
+        return { kind: "static_bearer_template", template: template.current };
+      }
       const presetId = source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
       if (isSourceProviderPresetId(presetId)) {
-        return presetId;
+        return { kind: "preset", presetId };
       }
     } else if (source.type === "oauth2-refresh-token" && source.consent.kind === "builtin_codex") {
-      return "builtin_codex";
+      return { kind: "preset", presetId: "builtin_codex" };
     }
     throw new ResourceStateConflictError(
       "The Harness credential source has no permitted model provider preset.",
@@ -311,35 +346,42 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
 
   function prepareModelCredentialDeployment(
     source: CredentialSource | undefined,
-    presetId: SourceProviderPresetId | "builtin_codex" | undefined,
+    authority: ModelCredentialAuthority | undefined,
     harness: RevisionHarnessDescriptor,
     configuration: OpenClawConfigurationDocument,
     sandbox: SandboxDriver | undefined,
   ): PreparedModelCredentialDeployment | undefined {
-    if (!source || !presetId) {
+    if (!source || !authority) {
       return undefined;
     }
     const delivery = prepareCredentialDelivery(sandbox);
     let preset: ModelCredentialPreset | undefined;
     try {
-      preset = dependencies.modelCredentialPreset?.({ presetId, configuration, harness });
+      preset = dependencies.modelCredentialPreset?.(
+        authority.kind === "preset"
+          ? { presetId: authority.presetId, configuration, harness }
+          : { template: authority.template, configuration, harness },
+      );
     } catch {
       preset = undefined;
     }
     if (preset === undefined) {
       throw new ResourceStateConflictError(
-        "The selected model has no matching approved source preset and explicit inference route.",
+        authority.kind === "static_bearer_template"
+          ? "The selected model route is not approved by the Harness credential source's Connection Template."
+          : "The selected model has no matching approved source preset and explicit inference route.",
       );
     }
-    return { source, preset, ...delivery };
+    return { source, authority, preset, ...delivery };
   }
 
   function admitModelCredentialBinding(
-    { source, preset }: PreparedModelCredentialDeployment,
+    { source, authority, preset }: PreparedModelCredentialDeployment,
     networkGrants: readonly DeploymentRequestMatch[],
   ) {
-    const presetId = permittedModelCredentialPresetId(source);
-    const fixedCodexModel = presetId === "builtin_codex" || presetId === "codex-pat";
+    const fixedCodexModel =
+      authority.kind === "preset" &&
+      (authority.presetId === "builtin_codex" || authority.presetId === "codex-pat");
     const presetBinaries = preset.binaries ?? (preset.defaultBinary ? [preset.defaultBinary] : []);
     const automaticNetwork: DeploymentRequestMatch[] = [];
     const requests: DeploymentRequestMatch[] = preset.destinations.map((destination) => {
@@ -1134,8 +1176,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         );
       }
       const modelSource = await lockModelCredentialSource(state, lockedAgent, harnessAuth);
-      const presetId = modelSource && permittedModelCredentialPresetId(modelSource);
-      const modelPreset = presetId === "builtin_codex" ? undefined : presetId;
+      const modelAuthority =
+        modelSource && (await resolveModelCredentialAuthority(state, lockedAgent, modelSource));
+      const modelPreset =
+        modelAuthority?.kind === "preset" && modelAuthority.presetId !== "builtin_codex"
+          ? modelAuthority.presetId
+          : undefined;
       const fixedPat = modelPreset === "codex-pat";
       const revisionHarness = immutableCopy({
         ...requestedHarness,
@@ -1155,7 +1201,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
       const stagedModel = prepareModelCredentialDeployment(
         modelSource,
-        presetId,
+        modelAuthority,
         revisionHarness,
         configuration.values,
         sandbox,
@@ -1172,8 +1218,16 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         } else {
           const resolvedProvider = asRecord(revisionHarness.configuration?.modelProvider);
           try {
+            const approvedDestination =
+              stagedModel.preset.provider === undefined
+                ? undefined
+                : inferenceKeyDestination(
+                    stagedModel.preset.provider.baseUrl,
+                    stagedModel.preset.provider.protocol,
+                  );
             matches =
               stagedModel.preset.provider !== undefined &&
+              approvedDestination !== undefined &&
               resolvedProvider?.protocol === stagedModel.preset.provider.protocol &&
               typeof resolvedProvider.baseUrl === "string" &&
               isDeepStrictEqual(
@@ -1181,11 +1235,15 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
                   resolvedProvider.baseUrl,
                   stagedModel.preset.provider.protocol,
                 ),
-                inferenceKeyDestination(
-                  stagedModel.preset.provider.baseUrl,
-                  stagedModel.preset.provider.protocol,
-                ),
-              );
+                approvedDestination,
+              ) &&
+              (stagedModel.authority.kind !== "static_bearer_template" ||
+                (modelProviderRequestApproved(
+                  stagedModel.preset.provider,
+                  stagedModel.authority.template,
+                ) &&
+                  stagedModel.preset.destinations.length === 1 &&
+                  isDeepStrictEqual(stagedModel.preset.destinations[0], approvedDestination)));
           } catch {
             matches = false;
           }
@@ -1197,6 +1255,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
       }
       dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
+      const modelTemplate =
+        modelSource && modelAuthority?.kind === "static_bearer_template"
+          ? { sourceId: modelSource.id, version: modelAuthority.template }
+          : undefined;
       const admittedSources = await dependencies.credentialAccess.admitCredentialSources(
         state,
         principalId,
@@ -1206,6 +1268,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         revisionHarness,
         compute,
         selectedPlugins,
+        modelTemplate,
       );
       const credentialSources = admittedSources.snapshots;
       const { secretBindings, secretDriver, gatewayTokenServiceInstanceId } =
