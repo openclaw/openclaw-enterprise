@@ -47,7 +47,9 @@ import {
   chatCodexWithAudit,
   assertAgentTurnAudit,
   chatTurn,
+  checkCodexWorkspaceFile,
   createCodexAgent,
+  deployAgentRevision,
   deployAgent,
   proveCodexAuditInterruptions,
   proveEmbeddedProtocols,
@@ -67,6 +69,7 @@ import {
   publicReadTurn,
   type RetirementNotices,
 } from "./first-agent-smoke/reader.ts";
+import { observeChannelProxyWorkspaceReads } from "./first-agent-smoke/workspace-reads.ts";
 
 export {
   STOP_PHASE_TIMEOUT_MS,
@@ -254,6 +257,10 @@ async function smoke() {
       await readLogs(stack, codex.agent, "gateway");
       await readLogs(stack, codex.agent, "agent");
     });
+    const workspaceBeforeStop = `<!-- First Agent Smoke before stop ${randomUUID()} -->\n`;
+    await step("write and read Codex workspace before stop", () =>
+      checkCodexWorkspaceFile(stack, codex.agent, workspaceBeforeStop, { write: true }),
+    );
     await smokeStep("stop-agents", async () => {
       await Promise.all([stopAgent(stack, embedded.agent), stopAgent(stack, codex.agent)]);
       for (const revisionId of [embedded.revisionId, codex.revisionId, retiredRevision]) {
@@ -261,10 +268,18 @@ async function smoke() {
       }
     });
     const [embeddedRevision, codexRevision] = await smokeStep("start-agents", () =>
-      Promise.all([deployAgent(stack, embedded.agent), deployAgent(stack, codex.agent)]),
+      Promise.all([deployAgent(stack, embedded.agent), deployAgentRevision(stack, codex.agent)]),
     );
     assert.notEqual(embeddedRevision, embedded.revisionId, "start must admit a new revision");
-    assert.notEqual(codexRevision, retiredRevision, "start must admit a new revision");
+    assert.ok(codexRevision.id !== retiredRevision, "Codex start must admit a new revision");
+    // Read the previous edit before writing again so a fresh workspace cannot pass.
+    await step("read saved Codex workspace after start", () =>
+      checkCodexWorkspaceFile(stack, codex.agent, workspaceBeforeStop),
+    );
+    const workspaceAfterStart = `<!-- First Agent Smoke after start ${randomUUID()} -->\n`;
+    await step("write and read Codex workspace after start", () =>
+      checkCodexWorkspaceFile(stack, codex.agent, workspaceAfterStart, { write: true }),
+    );
     await auditStep(
       "chat-after-start",
       async () => {
@@ -279,17 +294,23 @@ async function smoke() {
         await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
       },
       async () => {
-        await chatCodexWithAudit(stack, codex.agent, codexRevision, readCodexAudit);
+        await chatCodexWithAudit(
+          stack,
+          codex.agent,
+          codexRevision,
+          readCodexAudit,
+          "codex-after-stop",
+        );
         if (linkedEventId) {
           // A serving replacement must never supply history for its predecessor's audit event.
           await assert.rejects(codexReader.readMessage(linkedEventId), /HTTP 404$/);
         }
-        await expectPersistedRuntimeAudit(stack, codexRevision, await readCodexAudit());
+        await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
       },
     );
     assert.deepEqual(await apiProcess(stack), servingApi, "the API restarted during enrollment");
     await auditStep("codex-audit-interruptions", async () => {
-      await proveCodexAuditInterruptions(stack, codex.agent, codexRevision, readCodexAudit);
+      await proveCodexAuditInterruptions(stack, codex.agent, codexRevision.id, readCodexAudit);
       assert.deepEqual(
         await apiProcess(stack),
         servingApi,
@@ -305,7 +326,7 @@ async function smoke() {
           embeddedReader,
           "embedded-openclaw",
         ),
-        startAuditSwitchChat(stack, codex.agent, codexRevision, codexReader, "codex"),
+        startAuditSwitchChat(stack, codex.agent, codexRevision.id, codexReader, "codex"),
       ]);
       await stopAgent(stack, control.agent);
       await setLocalSetupAudit(stack, false);
@@ -335,9 +356,25 @@ async function smoke() {
     );
     assert.equal(auditFailures.length, 0, auditFailures.join("\n"));
     assert.ok(modelDirectory, "First Agent smoke has no controlled provider directory");
-    await smokeStep("controlled-channel-proxy", () =>
-      proveControlledChannelProxy(stack, [codex, control], modelDirectory, smokeStep),
+    const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;
+    await step("write and read the control Agent's workspace before channel setup", () =>
+      checkCodexWorkspaceFile(stack, control.agent, controlWorkspace, { write: true }),
     );
+    const workspaceReads = observeChannelProxyWorkspaceReads(
+      smokeStep,
+      stack,
+      { agent: codex.agent, savedEdit: workspaceAfterStart },
+      { agent: control.agent, savedEdit: controlWorkspace },
+    );
+    await smokeStep("controlled-channel-proxy", async () => {
+      await proveControlledChannelProxy(
+        stack,
+        [codex, control],
+        modelDirectory,
+        workspaceReads.step,
+      );
+      workspaceReads.assertComplete();
+    });
   } catch (error) {
     await diagnostics(diagnosticStack);
     throw error;

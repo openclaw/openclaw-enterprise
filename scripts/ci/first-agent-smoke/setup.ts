@@ -29,6 +29,8 @@ type Api = (
   options?: { signal?: AbortSignal | undefined },
 ) => Promise<unknown>;
 
+export class MalformedSuccessfulApiReplyError extends Error {}
+
 export function createApi(origin: string, key: string) {
   return async (
     method: string,
@@ -74,7 +76,8 @@ export function createApi(origin: string, key: string) {
     try {
       envelope = JSON.parse(text);
     } catch {
-      throw new Error(`${method} ${path}: HTTP ${response.status} without JSON`);
+      const message = `${method} ${path}: HTTP ${response.status} without JSON`;
+      throw response.ok ? new MalformedSuccessfulApiReplyError(message) : new Error(message);
     }
     // The chat route returns native Chat Completions JSON. Keep its body out of failure logs.
     if (options?.response === "chat") {
@@ -84,6 +87,11 @@ export function createApi(origin: string, key: string) {
     if (!response.ok) {
       throw new Error(
         `${method} ${path}: HTTP ${response.status} ${JSON.stringify(wireField(envelope, "error"))}`,
+      );
+    }
+    if (envelope === null) {
+      throw new MalformedSuccessfulApiReplyError(
+        `${method} ${path}: HTTP ${response.status} without a response envelope`,
       );
     }
     return wireField(envelope, "data");
@@ -229,8 +237,15 @@ export interface Pod {
   };
   status?: {
     phase?: string;
-    conditions?: { type: string; status: string }[];
-    containerStatuses?: { name: string; containerID?: string; restartCount: number }[];
+    conditions?: { type: string; status: string; lastTransitionTime?: unknown }[];
+    containerStatuses?: {
+      name: string;
+      containerID?: string;
+      ready?: boolean;
+      restartCount?: number;
+      state?: { running?: { startedAt?: unknown }; waiting?: unknown; terminated?: unknown };
+      lastState?: { terminated?: unknown };
+    }[];
   };
 }
 

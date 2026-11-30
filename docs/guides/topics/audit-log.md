@@ -43,12 +43,16 @@ If OCC cannot save admission, it returns `503` before running the handler.
 If it cannot save the result, it keeps the selected response and logs
 `http.audit_append_failed` with the request ID. This usually applies if it
 cannot save a separate permission-denial record. A device login scope denial
-returns `503` if OCC cannot save its required denial record. If OCC cannot
-confirm a commit, look for `http.commit_outcome_unknown` and check the current
-resource or job state before retrying. Bootstrap and runtime log reads have
-their own records for the state change or disclosure. Matched Google and OIDC
-sign-in callbacks have their own authentication records. Arbitrary unmatched
-paths and native proxy traffic are outside this request audit scope.
+returns `503` if OCC cannot save its required denial record.
+
+For `http.commit_outcome_unknown`, keep the request ID. Transactions can
+commit after HTTP errors or empty lookups. Check the resource and successful
+mutation events for that ID. Follow `openclaw.controller_work.queued` by work
+ID. Do not resubmit until the outcome is known.
+
+Bootstrap and runtime log reads have separate records. Matched Google and OIDC
+callbacks have authentication records.
+Unmatched paths and native proxy traffic are outside this scope.
 
 Control Plane audit is on by default in PostgreSQL development. Production
 requires the [audit setting](../../reference/settings/production.md#control-plane-audit)
