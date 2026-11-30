@@ -304,6 +304,8 @@ async function requireInstallation(client, installationId) {
 
 // Resolve and quote table names before BEGIN. LOCK must precede the first
 // snapshot so a REPEATABLE READ migrator sees commits up to lock acquisition.
+// EXCLUSIVE conflicts with ROW SHARE (SELECT ... FOR UPDATE/SHARE) as well as
+// DML locks, while still allowing plain SELECT (ACCESS SHARE).
 /** @param {import("pg").PoolClient} client */
 async function maintenanceLockStatement(client) {
   const { rows } = await client.query(`
@@ -314,7 +316,7 @@ async function maintenanceLockStatement(client) {
   if (typeof tables !== "string" || !tables) {
     refuse("no tables found for a pending separate migration");
   }
-  return `LOCK TABLE ${tables} IN SHARE MODE NOWAIT`;
+  return `LOCK TABLE ${tables} IN EXCLUSIVE MODE NOWAIT`;
 }
 
 /** @param {import("pg").PoolClient} client @param {string} statement */
@@ -602,9 +604,6 @@ export async function migrateWithHistory(
       }
       return history;
     }
-    if (checkOnly) {
-      await checkMigration0097(client, installedCount, migrations.length);
-    }
     // Migration 0086 cannot preserve an unfinished managed registration. Detect it
     // while the old controller can still reconcile it. Apply repeats the check,
     // and the migration constraint still guards changes after this read.
@@ -622,10 +621,12 @@ export async function migrateWithHistory(
         );
       }
     }
-    // Check 0095 credential cutover preconditions before stopping writers, while the old
-    // controller can still settle or revoke affected records. The 0095 SQL transaction rechecks.
+    // Check 0095 credential cutover and 0097 OAuth endpoint authority preconditions before
+    // stopping writers, while the old controller can still settle or revoke affected records.
+    // The 0095 and 0097 SQL transactions recheck atomically on apply.
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
+      await checkMigration0097(client, installedCount, migrations.length);
     }
     if (!checkOnly) {
       if (history === "completed") {
