@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  ConfigurationValidationError,
+  type AgentRevision,
+} from "../../packages/contracts/src/index.ts";
+import { resourceRecord } from "../helpers/kubernetes-rendered-resources.ts";
+import {
   checkDedicatedHarnessClaim,
   checkPinnedScratchAdmission,
   checkScratchRequirements,
@@ -20,13 +25,16 @@ const setup = {
   completed: false,
 };
 
-function render(loginMode, node, initialSetup, environment = {}, scratch) {
+type HarnessRender = Parameters<typeof checkDedicatedHarnessClaim>[1];
+type ScratchCompute = Parameters<typeof checkPinnedScratchAdmission>[0];
+
+const render: HarnessRender = (loginMode, node, initialSetup, environment = {}, scratch) => {
   const driver = createTestKubernetesComputeDriver("harness-workspace", { channelRuntime: true });
-  const deployment = driver.deployment({
+  const deployment = driver["deployment"]({
     name: "test-agent",
     ownership: owner,
     namespace: { name: "test", plane: "control" },
-    images: { runtime: "agent:local", workspaceSetup: driver.options.images.gateway },
+    images: { runtime: "agent:local", workspaceSetup: driver["options"].images.gateway },
     serviceAccountName: "agent",
     role: "agent",
     environment,
@@ -42,15 +50,20 @@ function render(loginMode, node, initialSetup, environment = {}, scratch) {
     },
     scratch,
   });
-  const revision = { agentId: owner.agentId, configuration: { agents: { defaults: {} } } };
   if (node === "setup-file") {
-    driver.addWorkspaceNode(deployment, nodeName, undefined, revision, true);
+    const revision = routedRevision(driver, {
+      agentId: owner.agentId,
+      configuration: { agents: { defaults: {} } },
+      compute: { id: driver.id, implementation: driver.implementation, admission: undefined },
+    });
+    driver["addWorkspaceNode"](deployment, nodeName, undefined, revision, true);
   }
   if (node === "native") {
-    driver.addNativeWorker(deployment, nodeName, undefined);
+    driver["addNativeWorker"](deployment, nodeName, undefined, undefined);
   }
-  return { driver, deployment, pod: deployment.spec.template.spec };
-}
+  const template = resourceRecord(deployment.spec?.template, "Deployment Pod template");
+  return { driver, pod: template.spec };
+};
 
 test("dedicated Harness shares one claim while preserving private subpaths", (t) =>
   checkDedicatedHarnessClaim(t, render, nodeName));
@@ -59,7 +72,7 @@ test("dedicated Harness shares one claim while preserving private subpaths", (t)
 // reconstructing them from a Kubernetes Deployment. Keep scratch on a separate PVC.
 test("scratch requirements keep the durable workspace and exact admitted writable claim", () =>
   checkScratchRequirements(render, owner, (driver, ownership) => {
-    const launch = driver.harnessLaunch({
+    const launch = driver["harnessLaunch"]({
       name: "test-agent",
       ownership,
       image: "agent:local",
@@ -69,10 +82,10 @@ test("scratch requirements keep the durable workspace and exact admitted writabl
       auth: { loginMode: "api_key", environment: [] },
       provider: true,
     });
-    return (scratch) => driver.sandboxRequirements(launch, ownership.agentId, scratch);
+    return (scratch) => driver["sandboxRequirements"](launch, ownership.agentId, scratch);
   }));
 
-function scratchCompute(bindings) {
+const scratchCompute: ScratchCompute = (bindings) => {
   const sandbox = new OpenShellSandboxDriver(
     {
       integrationMode: "legacy",
@@ -109,9 +122,9 @@ function scratchCompute(bindings) {
   return createTestKubernetesComputeDriver("scratch-compute", {
     gatewayRuntime: true,
     sandboxDriver: sandbox,
-    scratchVolumes: bindings,
+    ...(bindings === undefined ? {} : { scratchVolumes: bindings }),
   });
-}
+};
 
 const operatorBinding = {
   namespaceId: tenant.id,
@@ -121,30 +134,32 @@ const operatorBinding = {
   claimUid: "operator-claim-uid",
 };
 
-function scratchRevision(driver) {
+function scratchRevision(driver: ReturnType<ScratchCompute>) {
   return routedRevision(driver, { sandboxDriverId: "scratch-openshell" });
 }
 
 test("scratch admission pins exact scope and never inherits a later operator selection", () =>
   checkPinnedScratchAdmission(scratchCompute, scratchRevision, operatorBinding, {
-    scratchAdmission: (driver, revision) => driver.scratchAdmission(revision),
-    sandboxDriver: (driver) => driver.sandboxDriver,
-    codexLaunch: (driver, revision, sandbox) => driver.codexLaunch(revision, sandbox),
-    runtimeAdmission: (driver, revision) => driver.runtimeAdmission(revision),
+    scratchAdmission: (driver, revision) => driver["scratchAdmission"](revision),
+    sandboxDriver: (driver) => driver["sandboxDriver"],
+    codexLaunch: (driver, revision, sandbox) => driver["codexLaunch"](revision, sandbox),
+    runtimeAdmission: (driver, revision) => driver["runtimeAdmission"](revision),
   }));
 
 test("saved scratch admissions preserve legacy launch selection and reject misordered launch markers", () => {
   const driver = scratchCompute([operatorBinding]);
   const revision = scratchRevision(driver);
   const prefix = "scratch:v1:";
-  assert.match(revision.compute.admission, /^http-chat:v1:scratch:v1:/);
-  const { runtime, binding } = JSON.parse(
-    revision.compute.admission.slice("http-chat:v1:".length + prefix.length),
-  );
+  const admission = revision.compute.admission;
+  assert.ok(admission);
+  assert.match(admission, /^http-chat:v1:scratch:v1:/);
+  const payload: unknown = JSON.parse(admission.slice("http-chat:v1:".length + prefix.length));
+  const { runtime, binding } = resourceRecord(payload, "saved scratch admission");
+  assert.ok(typeof runtime === "string", "saved scratch runtime must be a string");
   const marker = "openshell-codex-launch:v1:";
   assert.match(runtime, /^model-provider:v1:[a-f0-9]{64}:openshell-codex-launch:v1:$/);
   const provider = runtime.slice(0, -marker.length);
-  const saved = (value) => ({
+  const saved = (value: string): AgentRevision => ({
     ...revision,
     compute: {
       ...revision.compute,
@@ -153,11 +168,11 @@ test("saved scratch admissions preserve legacy launch selection and reject misor
   });
 
   const legacy = saved(provider);
-  assert.deepEqual(driver.scratchAdmission(legacy).binding, operatorBinding);
-  assert.equal(driver.codexLaunch(legacy, driver.sandboxDriver).openShellProgram, undefined);
+  assert.deepEqual(driver["scratchAdmission"](legacy).binding, operatorBinding);
+  assert.equal(driver["codexLaunch"](legacy, driver["sandboxDriver"]).openShellProgram, undefined);
   const protectedRuntime = "protected-codex-no-connection-retry:v1";
   for (const launch of [provider, runtime]) {
-    assert.equal(driver.runtimeAdmission(saved(launch + protectedRuntime)), protectedRuntime);
+    assert.equal(driver["runtimeAdmission"](saved(launch + protectedRuntime)), protectedRuntime);
   }
   for (const invalid of [
     marker + provider,
@@ -165,7 +180,7 @@ test("saved scratch admissions preserve legacy launch selection and reject misor
     provider + "openshell-codex-launch:v2:",
   ]) {
     assert.throws(
-      () => driver.scratchAdmission(saved(invalid)),
+      () => driver["scratchAdmission"](saved(invalid)),
       /scratch volume admission is invalid/,
     );
   }
@@ -182,6 +197,7 @@ test("scratch configuration rejects shared allocation and malformed identity bef
     assert.throws(
       () => scratchCompute(bindings),
       (error) => {
+        assert.ok(error instanceof ConfigurationValidationError);
         assert.equal(error.name, "ConfigurationValidationError");
         assert.ok(
           error.error.details.some(({ path }) => path.startsWith("/runtime/scratchVolumes")),

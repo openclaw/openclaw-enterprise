@@ -87,6 +87,7 @@
     "conformance/kubernetes-workspace-node-delivery-cases.ts",
     "conformance/kubernetes-workspace-node-activation-cases.ts",
     "conformance/kubernetes-workspace-storage-cases.ts",
+    "conformance/kubernetes-harness-workspace-volume.test.ts",
     "conformance/kubernetes-dedicated-deploy-fixture.ts",
     "conformance/kubernetes-embedded-replacement-fixture.ts",
     "conformance/kubernetes-gateway-retirement-case.ts",

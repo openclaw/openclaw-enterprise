@@ -37,7 +37,7 @@
     "tests/conformance/kubernetes-compute.test.mjs",
     "tests/conformance/external-sandbox-registration.test.ts",
     "tests/conformance/kubernetes-provider-harness.test.mjs",
-    "tests/conformance/kubernetes-harness-workspace-volume.test.mjs",
+    "tests/conformance/kubernetes-harness-workspace-volume.test.ts",
     "tests/conformance/workspace-node-supervisor.test.ts",
     "tests/integration/presets-controller.test.ts",
     "tests/integration/plugin-discovery-api.test.ts",
@@ -283,7 +283,7 @@
       ]
     },
     {
-      "path": "tests/conformance/kubernetes-harness-workspace-volume.test.mjs"
+      "path": "tests/conformance/kubernetes-harness-workspace-volume.test.ts"
     },
     {
       "path": "tests/conformance/node-enrollment-client.test.mjs"
