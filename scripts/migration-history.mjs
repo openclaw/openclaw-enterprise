@@ -297,13 +297,34 @@ function catalogAtMigrationCount(count, completedCount) {
  * @param {number} targetCount
  */
 async function checkMigration0097(client, installedCount, targetCount) {
-  // 0095 introduced Client custody. Check before shutdown while the installed
-  // release can still remove confidential Clients. Apply rechecks in SQL.
+  // 0095 changes OAuth custody. Once installed, check the same blockers in
+  // the same order as 0097 before writers stop. Apply rechecks in SQL.
   if (installedCount >= 95 && installedCount < 97 && targetCount >= 97) {
+    /** @type {{ rows: { source: boolean, consent: boolean, confidential: boolean }[] }} */
     const { rows } = await client.query(
-      "SELECT 1 FROM occ.oauth_clients WHERE kind = 'oauth2' AND token_service_instance_id IS NOT NULL LIMIT 1",
+      `SELECT EXISTS (SELECT 1 FROM occ.credential_sources WHERE oauth_provenance = 'connection_template') AS source,
+              EXISTS (SELECT 1 FROM occ.authentication_states WHERE kind = 'oauth_connection') AS consent,
+              EXISTS (SELECT 1 FROM occ.oauth_clients WHERE kind = 'oauth2' AND token_service_instance_id IS NOT NULL) AS confidential`,
     );
-    if (rows.length > 0) {
+    if (!rows[0]) {
+      throw new Error("Could not check OAuth prerequisites for migration 0097.");
+    }
+    const { source, consent, confidential } = rows[0];
+    if (source || consent) {
+      const blockers = [
+        consent && "retained OAuth consent",
+        source && "template-backed OAuth Sources",
+      ]
+        .filter(Boolean)
+        .join(" and ");
+      throw Object.assign(
+        new Error(
+          `Migration 0097 is blocked by ${blockers}. Ask the credential owner to reconcile these records on the installed release before upgrading.`,
+        ),
+        { code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" },
+      );
+    }
+    if (confidential) {
       throw Object.assign(
         new Error(
           "Migration 0097 is blocked by confidential OAuth Clients. " +

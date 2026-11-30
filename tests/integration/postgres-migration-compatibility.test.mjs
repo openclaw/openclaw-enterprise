@@ -821,6 +821,17 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
       }
       return { ok: false, code: "MIGRATION_HISTORY_UNSUPPORTED" };
     }
+    if (code === 1 && output.includes('"code":"MIGRATION_OAUTH_CONNECTIONS_PENDING"')) {
+      assert.ok(stdout === "", "A blocked migration must not report success.");
+      assert.ok(
+        output.includes('"event":"migration.failed"'),
+        "Expected a migration failure event.",
+      );
+      if (refusal !== undefined) {
+        assert.ok(refusal.test(output), "Expected the OAuth preflight to identify the blocker.");
+      }
+      return { ok: false, code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" };
+    }
     if (code === 1 && output.includes('"code":"MIGRATION_HISTORY_PENDING"')) {
       return { ok: false, code: "MIGRATION_HISTORY_PENDING" };
     }
@@ -2499,6 +2510,140 @@ async function insertConfidentialOAuthClient(client, instanceId) {
   );
   return confidentialId;
 }
+
+test(
+  "OAuth endpoint authority preflight refuses retained consent and template-backed Sources independently",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "oauth_preflight", { prefix: 96 });
+    const installationId = `ins_${randomUUID()}`;
+    const namespaceId = `ns_${randomUUID()}`;
+    const actorId = `usr_${randomUUID()}`;
+    const instanceId = randomUUID();
+    const clientId = `ccr_${randomUUID()}`;
+    const stateId = createHash("sha256").update(randomUUID()).digest("hex");
+    const sourceId = `cs_${randomUUID()}`;
+    await db.app.query(
+      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'OAuth fixture',now())",
+      [installationId],
+    );
+    await db.app.query(
+      "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'OAuth fixture','ready',now())",
+      [namespaceId],
+    );
+    await db.app.query(
+      "INSERT INTO occ.iam_identities(id,kind,issuer,subject) VALUES($1,'principal','migration-fixture',$1)",
+      [actorId],
+    );
+    await db.app.query(
+      "INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity) VALUES($1,$2,'occ','fixture')",
+      [installationId, instanceId],
+    );
+    const template = (
+      await db.app.query(
+        `SELECT t.id,v.version,v.issuer,v.token_url,v.revocation_url,v.scopes
+         FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v
+           ON v.template_id=t.id AND v.version=t.current_oauth_version
+         WHERE t.namespace_id IS NULL AND t.display_name='Google OAuth'`,
+      )
+    ).rows[0];
+    await db.app.query(
+      `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_url,revocation_url,token_endpoint_auth_method,created_at)
+       VALUES($1,'oauth2','Public',$2,'public',$3,$4,'none',now())`,
+      [clientId, template.issuer, template.token_url, template.revocation_url],
+    );
+
+    const before = await historySnapshot(db);
+    const refused = { ok: false, code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" };
+    // Even expired consent blocks 0097 until the old release removes the row.
+    await db.app.query(
+      `INSERT INTO occ.authentication_states(id,kind,namespace_id,actor_id,expires_at,created_at,
+         connection_template_id,connection_template_version,oauth_client_id,binding)
+       VALUES($1,'oauth_connection',$2,$3,now()-interval '1 minute',now()-interval '11 minutes',$4,$5,$6,$7::jsonb)`,
+      [
+        stateId,
+        namespaceId,
+        actorId,
+        template.id,
+        template.version,
+        clientId,
+        JSON.stringify({
+          pkceVerifier: createHash("sha256").update(randomUUID()).digest("base64url"),
+          selectedScopes: template.scopes,
+          issuerRequired: false,
+          sessionId: randomUUID(),
+          redirectUri: "https://occ-connections.test/oauth/callback",
+        }),
+      ],
+    );
+    assert.deepEqual(
+      await runHistoryCommand(
+        db,
+        "production",
+        "--check-for-installation",
+        /retained OAuth consent/u,
+        installationId,
+      ),
+      refused,
+    );
+    assert.deepEqual(await historySnapshot(db), before);
+    const consent = await db.app.query("DELETE FROM occ.authentication_states WHERE id=$1", [
+      stateId,
+    ]);
+    assert.equal(consent.rowCount, 1, "Preflight must leave consent in place.");
+
+    // A Source can outlive the consent that created it.
+    await db.app.query(
+      `INSERT INTO occ.credential_sources
+         (id,namespace_id,name,type,config,state,created_at,owner_capability,token_service_instance_id,
+          connection_template_id,oauth_consent_version,oauth_client_id,oauth_provenance,
+          oauth_owner_principal_id,oauth_requested_scopes,oauth_granted_scopes)
+       VALUES($1,$2,'Connection','oauth2-refresh-token','{}','ready',now(),'token_service',$3,
+              $4,$5,$6,'connection_template',$7,$8::text[],$8::text[])`,
+      [
+        sourceId,
+        namespaceId,
+        instanceId,
+        template.id,
+        template.version,
+        clientId,
+        actorId,
+        template.scopes,
+      ],
+    );
+    assert.deepEqual(
+      await runHistoryCommand(db, "production", "--check", /template-backed OAuth Sources/u),
+      refused,
+    );
+    // With both blockers present, report the Source first, as the shipped migration does.
+    const confidentialId = await insertConfidentialOAuthClient(db.app, instanceId);
+    assert.deepEqual(
+      await runHistoryCommand(db, "production", "--check", /template-backed OAuth Sources/u),
+      refused,
+    );
+    assert.deepEqual(
+      await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+        assert.ok(error instanceof Error);
+        const failure = error.cause ?? error;
+        assert.ok(failure instanceof Error && "code" in failure);
+        assert.equal(failure.code, "55000");
+        assert.match(failure.message, /Retire Template-backed OAuth Sources and pending consent/u);
+      }),
+      { ok: false, code: "MIGRATION_FAILED" },
+    );
+    assert.deepEqual(await historySnapshot(db), before);
+    const source = await db.app.query("DELETE FROM occ.credential_sources WHERE id=$1", [sourceId]);
+    assert.equal(source.rowCount, 1, "Preflight and failed apply must leave the Source in place.");
+
+    // The public Client alone is safe to upgrade.
+    await db.app.query("DELETE FROM occ.oauth_clients WHERE id=$1", [confidentialId]);
+    assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+      ok: true,
+      history: "preOAuthEndpointAuthority",
+    });
+  },
+);
 
 test(
   "OAuth endpoint authority refuses confidential Client custody before dropping its address",

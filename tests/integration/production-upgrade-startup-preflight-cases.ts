@@ -647,7 +647,19 @@ exec "$0.fixture" "$@"
       '{"event":"migration.failed","code":"MIGRATION_DEVICE_LOGIN_PENDING","message":"private detail"}\n';
     const cleanup =
       '{"event":"migration.failed","code":"MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED","message":"private detail"}\n';
+    const connections =
+      '{"event":"migration.failed","code":"MIGRATION_OAUTH_CONNECTIONS_PENDING","message":"private detail"}\n';
     for (const [scenario, guarded, refusal] of [
+      [
+        "retained OAuth connections",
+        { phase: "Failed", log: "diagnostic\n" + connections },
+        /MIGRATION_OAUTH_CONNECTIONS_PENDING.*No OCC writer was stopped.*credential owner.*installed release.*consent cleanup/,
+      ],
+      [
+        "conflicting OAuth receipts",
+        { phase: "Failed", log: connections + cleanup },
+        /failed the guarded database migration check/,
+      ],
       [
         "confidential OAuth Client",
         { phase: "Failed", log: "diagnostic\n" + cleanup },
@@ -701,7 +713,9 @@ exec "$0.fixture" "$@"
       await t.test(scenario, async (t) => {
         const { f, originalSecrets } = await separateMigrationFixture(t, fixture, helm, repository);
         const blocksBothModes =
-          scenario === "pending device login" || scenario === "confidential OAuth Client";
+          scenario === "pending device login" ||
+          scenario === "confidential OAuth Client" ||
+          scenario === "retained OAuth connections";
         await writeFile(
           join(f.directory, "state.json"),
           JSON.stringify({
