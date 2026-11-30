@@ -33,11 +33,17 @@ Installation registry chooses the Credential Source.
 
 A grant binds the exact Installation Backend, forge origin, repository ID,
 repository path, Namespace, Source ID and access. An old grant fails the
-Driver's current registry check if any of these inputs change. The Driver does not contact the forge. A future sender must check the repository's identity before it uses a credential.
+Driver's current registry check if any of these inputs change. The Driver does
+not contact the forge. A future sender may use authorized credentials to check
+the private repository's identity over verified HTTPS. If the ID or path differs,
+it must refuse to release the Git credential or open the route.
 
 ## Configuration
 
-Use matching Repository Driver and Backend IDs in the Installation settings:
+With the stock Helm chart, set `repositoryCredentials.registryConfigMapName`
+to the ConfigMap containing the registry. The default key is `registry.json`.
+The chart mounts it at the path shown below for the controller and Installation
+check Job. Use matching Repository Driver and Backend IDs in the Installation settings.
 
 ```yaml
 repository:
