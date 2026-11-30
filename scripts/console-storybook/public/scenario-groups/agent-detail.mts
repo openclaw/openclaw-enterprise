@@ -2254,6 +2254,42 @@ export function createAgentDetailScenarios({
         ],
         gap: "Storybook simulates the version list and the failed deployment read. The Controller browser regression covers the real version discovery and read failure.",
       },
+      deploymentReplacementFold: {
+        group: "Pages/Agent detail",
+        name: "Fold deployment details while a newer version loads",
+        path: `${candidateVersion}&tab=deployment`,
+        deployed: true,
+        candidateDeploymentStatus: "queued",
+        rules: [
+          {
+            suffix: `/agents/${newerDeployment.agentId}/revisions`,
+            skip: 1,
+            data: [newerDeployment],
+          },
+          {
+            method: "GET",
+            suffix: `/deployments/${newerDeployment.id}`,
+            delayMs: 8_000,
+            data: {
+              deploymentId: newerDeployment.id,
+              namespaceId: newerDeployment.namespaceId,
+              agentId: newerDeployment.agentId,
+              status: "queued",
+              cleanup: null,
+              progress: { lastAttempt: null, nextAttemptAt: "2026-09-26T23:10:08.000Z" },
+              error: null,
+              warnings: [],
+            } satisfies AgentDeploymentStatusWire,
+          },
+        ],
+        description:
+          "Refresh discovers v8. Its simulated status takes eight seconds to arrive, giving you time to fold the open details.",
+        steps: [
+          "With v7’s Deployment details open, choose Refresh deployment. Check that the details stay open as v8 starts loading.",
+          "Fold the details while v8 is loading. When the read finishes, check that Latest visible deployment shows v8 queued, the details stay folded and v7 remains the selected record.",
+          "Reset and repeat without folding. The details stay open when the queued response arrives.",
+        ],
+      },
       deploymentCompletesRereadFails: {
         group: "Pages/Agent detail",
         name: "New version completes, Agent reread fails",

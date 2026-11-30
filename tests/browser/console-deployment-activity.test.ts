@@ -971,7 +971,20 @@ test("View deployment opens the new latest revision without taking focus", async
   await assertDeploymentOpened(next.id);
 });
 
-test("Refresh record stays under the pointer when a newer deployment appears", async (t) => {
+for (const { name, foldWhileLoading } of [
+  {
+    name: "Refresh record stays under the pointer when a newer deployment appears",
+    foldWhileLoading: false,
+  },
+  {
+    name: "Deployment activity stays folded when the replacement arrives queued",
+    foldWhileLoading: true,
+  },
+]) {
+  test(name, (t) => replaceOpenDeployment(t, foldWhileLoading));
+}
+
+async function replaceOpenDeployment(t: TestContext, foldWhileLoading: boolean) {
   const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
   await fixture.activateRevision(namespace.id, agent.id, revisionId, undefined);
   control.succeeded = true;
@@ -1006,7 +1019,8 @@ test("Refresh record stays under the pointer when a newer deployment appears", a
     await historyRequested.reached();
     const activity = page.getByRole("region", { name: "Deployment activity" });
     const details = activity.locator("details");
-    if (!(await details.evaluate((element: HTMLDetailsElement) => element.open))) {
+    const isOpen = () => details.evaluate((element: HTMLDetailsElement) => element.open);
+    if (!(await isOpen())) {
       await details.locator("summary").click();
     }
     const record = page.locator(".version-deployment-record");
@@ -1062,7 +1076,9 @@ test("Refresh record stays under the pointer when a newer deployment appears", a
         nextCaptured.run(async () => {
           const response = await route.fetch();
           assert.equal(response.status(), 200);
-          assert.equal((await response.json()).data.deploymentId, next.id);
+          const { data } = await response.json();
+          assert.equal(data.deploymentId, next.id);
+          assert.equal(data.status, "queued");
           nextCaptured.resolve();
           await releaseNext.reached();
           await route.fulfill({ response });
@@ -1083,22 +1099,33 @@ test("Refresh record stays under the pointer when a newer deployment appears", a
     const namesNewVersion = await activity
       .getByText("Reading deployment details for v2…")
       .isVisible();
+    if (foldWhileLoading) {
+      // Fold the replacement itself before the Controller's first queued response arrives.
+      await details.locator("summary").press("Enter");
+      assert.equal(await isOpen(), false, "the reader folded the loading row");
+    }
     releaseNext.resolve();
     await latest.getByRole("link", { name: "v2", exact: true }).waitFor();
-    await activity.getByText("Recorded status: Queued", { exact: true }).waitFor();
+    await activity
+      .getByText("Recorded status: Queued", { exact: true })
+      .waitFor({ state: foldWhileLoading ? "attached" : "visible" });
     await waitForIdleFetches(page);
     assert.equal(hitWhileLoading, true, "the aimed click still reaches Refresh while v2 loads");
     assert.ok(Math.abs(loadingHeight - originalHeight) <= 1, "the open panel did not collapse");
     assert.equal(namesNewVersion, true, "the loading row identifies the new version");
-    assert.equal(await hitsRefresh(), true, "Refresh still stays at that point after v2 arrives");
     assert.equal(recordReads, 0, "the background update did not refresh the selected record");
-    const refreshed = responseTo(page, "GET", url);
-    await page.mouse.click(point.x, point.y);
-    const response = await refreshed;
-    assert.equal(response.status(), 200);
-    assert.equal((await response.json()).data.deploymentId, revisionId);
-    await waitForIdleFetches(page);
-    assert.equal(recordReads, 1);
+    if (foldWhileLoading) {
+      assert.equal(await isOpen(), false, "the queued response preserves the reader's fold");
+    } else {
+      assert.equal(await hitsRefresh(), true, "Refresh still stays at that point after v2 arrives");
+      const refreshed = responseTo(page, "GET", url);
+      await page.mouse.click(point.x, point.y);
+      const response = await refreshed;
+      assert.equal(response.status(), 200);
+      assert.equal((await response.json()).data.deploymentId, revisionId);
+      await waitForIdleFetches(page);
+      assert.equal(recordReads, 1);
+    }
     assert.equal(writes, 0);
     assert.equal(page.url(), selectedUrl);
     assert.equal(await page.getByLabel("Viewing version").inputValue(), revisionId);
@@ -1107,7 +1134,7 @@ test("Refresh record stays under the pointer when a newer deployment appears", a
     releaseHistory.resolve();
     releaseNext.resolve();
   }
-});
+}
 
 // A failed deploy keeps polling while its retire cleanup is pending. Its cleanup's progress and a
 // recovered read are routine: the reader's fold and focus stay; the cleanup's result reveals.

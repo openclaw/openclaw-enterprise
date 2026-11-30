@@ -157,6 +157,10 @@ export const DeploymentRefreshFocus = {
   ...story("deploymentRefreshFocus", { openInNewTab: true }),
   name: "Refresh deployment focus when a newer version appears",
 };
+export const DeploymentReplacementFold = {
+  ...story("deploymentReplacementFold", { openInNewTab: true }),
+  name: "Fold deployment details while a newer version loads",
+};
 export const DeploymentCompletesRereadFails = story("deploymentCompletesRereadFails");
 export const DeploymentStatusReadRecovers = {
   ...story("deploymentStatusReadRecovers"),
