@@ -79,3 +79,7 @@ After RFC submission, record an implementation plan and select the first support
 ## Rationale and alternatives
 
 An external remote or standalone wrapper would bypass shared Repository admission and withdrawal. A full Gitea API adapter introduces operations that the Git workflow does not need. A host switch inside the GitHub Driver mixes distinct provider authority and authentication rules. A dedicated Driver with shared native Git delivery keeps provider ownership explicit and leaves later forge operations to separate review.
+
+## First implementation and transport decision
+
+The first delivery covers registered repository discovery, exact selection policy, private provider identity, and explicit refusal of unsupported runtime delivery. The stock OpenShell Git path documents an HTTP-on-port-443 exception. The existing protected native sender opens verified TLS and its credential backend currently uses prepared GitHub App grants. Enabling Gitea native Git requires either a proxy that enforces HTTPS for each credentialed request or an extension of the existing verified native sender with request-time, revocable static-Source custody. Maintainer feedback is requested on which backend should own that work. Acceptance criteria for Agent clone, push and withdrawal stay open until the chosen runtime passes the installed proof.

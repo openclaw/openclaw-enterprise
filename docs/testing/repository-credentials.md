@@ -300,3 +300,19 @@ The prepared native workflow is verified in
 `tests/integration/postgres-prepared-repository-git-broker.test.ts`, including
 exact-ref enforcement, draft creation, response loss and no replay. That suite
 requires real PostgreSQL; package checks and simulated providers do not replace it.
+
+## Verify a Gitea repository identity
+
+Use a disposable HTTPS Gitea instance and an account with read access to a private fixture repository. Record its numeric ID, rename the fixture, and create a second private repository at the original path. Keep the fixture's read-only token in a local file readable only by the fixture owner. Set the following inputs for the test process.
+
+| Variable                       | Value                                        |
+| ------------------------------ | -------------------------------------------- |
+| `OCC_TEST_GITEA_IDENTITY_REAL` | `1`                                          |
+| `OCC_TEST_GITEA_ORIGIN`        | The fixture's HTTPS origin                   |
+| `OCC_TEST_GITEA_REPOSITORY`    | The canonical `owner/repository` path        |
+| `OCC_TEST_GITEA_REPOSITORY_ID` | The new repository's numeric ID              |
+| `OCC_TEST_GITEA_PREVIOUS_ID`   | The old repository's numeric ID              |
+| `OCC_TEST_GITEA_TOKEN_FILE`    | The read-only token file                     |
+| `NODE_EXTRA_CA_CERTS`          | The fixture CA file when using private trust |
+
+Run `node --test tests/integration/gitea-repository-identity-real.test.ts`. It checks the current private repository and refuses the old ID at the reused path and an invalid credential. Remove the fixture, file and credential after the run. This exercises the real provider's identity endpoint. Installed Agent clone, fetch, push, and withdrawal require a qualified protected sender and separate runtime evidence.
