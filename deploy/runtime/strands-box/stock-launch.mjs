@@ -1,5 +1,5 @@
-import { execFileSync, spawn } from "node:child_process";
-import { prepareStockConfig, requireStockProfile } from "./stock-guard.mjs";
+import { spawn } from "node:child_process";
+import { prepareStockConfig, requireStockProfile, requireStockVersion } from "./stock-guard.mjs";
 import { connectStockControl, pipeStockBox } from "./stock-launch-transport.mjs";
 
 const executable = "/opt/strands-box/strands-box";
@@ -14,8 +14,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     stopBox?.();
   });
 }
-let control;
-try {
+async function main() {
   // Container PID 1 exiting also retires descendants if Box loses supervision.
   if (process.pid !== 1) {
     throw new Error();
@@ -27,46 +26,35 @@ try {
     throw new Error();
   }
   const env = { HOME: "/home/node", PATH: process.env.PATH, EXPERIMENTAL_LINUX_SUPPORT: "TRUE" };
-  const version = execFileSync(executable, ["--version"], {
-    env,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-    timeout: 5000,
-  });
-  if (version.trim() !== "strands-box 0.3.3") {
-    throw new Error();
-  }
+  await requireStockVersion(executable, env, shutdown.signal);
+  const config = prepareStockConfig();
+  const control = await connectStockControl(undefined, undefined, shutdown.signal);
   if (shutdown.signal.aborted) {
-    process.exitCode = 0;
-  } else {
-    const config = prepareStockConfig();
-    control = await connectStockControl(undefined, undefined, shutdown.signal);
-    if (shutdown.signal.aborted) {
-      control.destroy();
-      process.exitCode = 0;
-    } else {
-      // Only Box run receives the real value. Its env:// route substitutes the
-      // placeholder in the nested namespace. Never forward raw Box diagnostics.
-      const box = spawn(executable, ["run", "--config", config], {
-        env: { ...env, OPENAI_API_KEY: key },
-        stdio: ["pipe", "pipe", "ignore"],
-      });
-      const { stop, done } = pipeStockBox(control, box);
-      stopBox = stop;
-      if (shutdown.signal.aborted) {
-        stop();
-      }
-      process.exitCode = await done;
-      if (process.exitCode) {
-        console.error("Stock Strands Box supervision ended.");
-      }
+    control.destroy();
+    return;
+  }
+  // Only Box run receives the real value. Its env:// route substitutes the
+  // placeholder in the nested namespace. Never forward raw Box diagnostics.
+  try {
+    const box = spawn(executable, ["run", "--config", config], {
+      env: { ...env, OPENAI_API_KEY: key },
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const { stop, done } = pipeStockBox(control, box);
+    stopBox = stop;
+    process.exitCode = await done;
+    if (process.exitCode) {
+      console.error("Stock Strands Box supervision ended.");
     }
+  } finally {
+    control.destroy();
   }
+}
+
+try {
+  await main();
 } catch {
-  control?.destroy();
-  if (shutdown.signal.aborted) {
-    process.exitCode = 0;
-  } else {
+  if (!shutdown.signal.aborted) {
     console.error("Stock Strands Box launcher failed to start.");
     process.exitCode = 1;
   }

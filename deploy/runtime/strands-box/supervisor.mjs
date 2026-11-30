@@ -86,7 +86,11 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
           socket.setTimeout(30000, () => socket.destroy());
           socket.once("connect", () => {
             socket.setTimeout(0);
-            send({ id: message.id, type: "opened" });
+            try {
+              send({ id: message.id, type: "opened" });
+            } catch {
+              socket.destroy();
+            }
           });
           channels.set(message.id, socket);
           relay(socket, message.id, send, () => channels.delete(message.id));

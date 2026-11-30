@@ -69,16 +69,11 @@ export async function connectStockControl(
   timeout = RECEIPT_TIMEOUT_MS + START_TIMEOUT_MS,
   signal,
 ) {
-  signal?.throwIfAborted();
   const deadline = performance.now() + timeout;
   do {
     signal?.throwIfAborted();
     try {
       return await new Promise((resolve, reject) => {
-        if (signal?.aborted) {
-          reject(signal.reason);
-          return;
-        }
         const socket = connect(path);
         const onAbort = () => {
           socket.removeListener("error", onError);
