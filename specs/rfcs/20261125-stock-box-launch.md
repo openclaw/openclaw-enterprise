@@ -11,7 +11,7 @@ author: freeqaz-openai
 - **Last updated:** 2026-11-29
 - **RFC PR:** [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370)
 - **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) · [Managed Source #7382](https://github.com/openclaw/openclaw-enterprise/pull/7382)
-- **Related:** [Protected execution #6505](https://github.com/openclaw/openclaw-enterprise/pull/6505) · [Pluggable delivery #7209](https://github.com/openclaw/openclaw-enterprise/pull/7209) · [Credential Design 1.0](20261124-credential-design-1-0/index.md)
+- **Related:** [Protected execution #6505](https://github.com/openclaw/openclaw-enterprise/pull/6505) ([implementation plan](https://github.com/openclaw/openclaw-enterprise/blob/e914420d1a9acec7a744c7033be108b2453944a4/specs/plans/20261118-strands-box.md)) · [Pluggable delivery #7209](https://github.com/openclaw/openclaw-enterprise/pull/7209) · [Credential Design 1.0](20261124-credential-design-1-0/index.md)
 
 ## Summary
 
@@ -141,8 +141,10 @@ above. Capture runtime evidence for each outcome.
 ## Delivery and verification
 
 Earlier builds of both implementation branches ran Box **0.3.1** against a
-controlled TLS provider. Qualify **0.3.3** separately before upgrading the pin. Live OpenAI inference, production upgrades and other node images
-remain unverified.
+controlled TLS provider. PR #7373 pins the dedicated launcher to **0.3.3**. Repeat
+the installed isolation, inference and retirement checks on that release.
+Live OpenAI inference, production upgrades and other node images remain
+unverified.
 
 - [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) (AC-1–3)
   completed a turn with Worker stopped, blocked replacement, checked 17
