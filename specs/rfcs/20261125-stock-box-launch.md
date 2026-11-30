@@ -8,39 +8,32 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261125-stock-box-launch
 - **Created:** 2026-11-25
-- **Last updated:** 2026-11-25
+- **Last updated:** 2026-11-29
 - **RFC PR:** [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370)
 - **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) · [Managed Source #7382](https://github.com/openclaw/openclaw-enterprise/pull/7382)
-- **Related:** [Strands Box protected execution](https://github.com/openclaw/openclaw-enterprise/pull/6505) and [pluggable credential delivery](https://github.com/openclaw/openclaw-enterprise/pull/7209)
+- **Related:** [Protected execution #6505](https://github.com/openclaw/openclaw-enterprise/pull/6505) · [Pluggable delivery #7209](https://github.com/openclaw/openclaw-enterprise/pull/7209) · [Credential Design 1.0](20261124-credential-design-1-0/index.md)
 
 ## Summary
 
-Let an operator opt one Kubernetes tenant into the launcher shipped with Box 0.3.1.
-A saved Agent can use a dedicated OpenAI key. Box holds the key and sends requests
-directly to OpenAI. Every process in the Agent can use the approved route.
+On a dedicated installation, let one Kubernetes tenant use the Box 0.3.1
+launcher. A saved Codex Agent can answer a turn without seeing its OpenAI key.
+Every process in the Agent may use the approved route.
 
 ## Motivation
 
-The [current driver](../../docs/reference/drivers/strands-box.md) requires a
-[container receiver](https://github.com/strands-agents/box/pull/482) missing from
-the release. The stock launcher starts its own child. Kubernetes Restricted
-blocks the unmasked process filesystem the launcher needs to create that child's
-private process view.
+The [current driver](../../docs/reference/drivers/strands-box.md) needs a
+[container receiver](https://github.com/strands-agents/box/pull/482) absent
+from that release. The released launcher starts its own child. To isolate it,
+Box needs unmasked procfs, which Kubernetes Restricted admission denies.
 
 ## Proposal
 
-### Dedicated key
-
-For a dedicated Codex Agent using API key login, set
-`kubernetes.stockLauncher.namespace` to the exact Kubernetes tenant name in
-the Strands Box Sandbox configuration. Use a dedicated installation. This
-option enables the stock launcher and model route and refuses deployments
-outside that tenant. Omit it to keep the current receiver and credential behavior.
-For this tenant, the stock option replaces the separate preview flag proposed in
-[#6948](https://github.com/openclaw/openclaw-enterprise/pull/6948). It applies only
-to Agents with their own approved key and the reviewed endpoint. Reject aliases,
-managed plugins, standalone search and additional credential grants.
-Revoke any previously readable key and use a fresh one.
+Set `kubernetes.stockLauncher.namespace` in the Strands Box Sandbox
+configuration to the exact tenant name. Refuse other tenants. Omit the option
+to keep the receiver and credential defaults. The option replaces the separate
+[preview flag](https://github.com/openclaw/openclaw-enterprise/pull/6948)
+for this tenant. Reject aliases, managed plugins, standalone search, Git,
+additional credential grants, executable rules and conflicting routes.
 
 ```mermaid
 flowchart LR
@@ -49,65 +42,60 @@ flowchart LR
     Box -. authorized request with key .-> OpenAI
 ```
 
-Only the trusted launcher receives the model key from the revision Secret.
-The listener waits for the Worker to pin its certificate in an immutable
-receipt. If the receipt is missing or belongs to a different Pod, Box cannot
-start. A replacement's trusted launcher still receives the key. Revoke it at
-the provider if access must end immediately. Box gives the workload a
-fresh placeholder per execution and substitutes the key on HTTPS `POST api.openai.com/v1/responses`.
-The workload chooses the body, including model and tools. Use a provider project
-with appropriate permissions and spending limits. Reject unsupported credentials
-and conflicting routes. Keep listener authentication and workspace access separate
-from provider access. Refuse malformed or missing placeholders. End the child on supervisor loss
-and require a fresh revision to resume. Hold deployment when retirement is
-uncertain. Stop the old execution before rotating the static key.
+Box gives the workload a fresh placeholder per execution. It substitutes
+the key only on HTTPS `POST api.openai.com/v1/responses` with a valid
+placeholder. The workload chooses the model, tools and request body. Limit
+provider permissions and spending. Revoke previously readable keys.
 
-### Managed Source
+### Launch and retirement
 
-As a second increment, use the existing staged launch when the operator sets
-`kubernetes.stockLauncher.agentGrants` on a dedicated installation. For
-example, an entry `{ agentId, sourceId, profile: "openai-responses" }`
-names a saved Agent and a static model Source. Each process in that Agent
-may use the route. The installation must allow the endpoint. The deployer
-and Agent still need Source permission. Refuse conflicting subjects and
-unlisted Agents. This preview accepts exactly one grant. Never fall back to
-a dedicated key.
+For a **dedicated key**, select API key login. Only the trusted launcher
+receives the key from the revision Secret. Box waits for the Worker to pin
+the listener certificate in an immutable receipt for this Pod. Keep listener
+and workspace credentials separate from model access.
 
-Authenticate the idle Pod before resolving the approved Source. The trusted launcher
+For a **managed Source**, set `kubernetes.stockLauncher.agentGrants` to one
+entry `{ agentId, sourceId, profile: "openai-responses" }`. Allow the
+endpoint at installation scope. Refuse unlisted Agents and conflicting grants.
+Never fall back to a dedicated key.
+
+Authenticate the idle Pod before resolving the static Source. The launcher
 reports its fresh challenge, policy and credential version over the pinned
-diagnostic channel. Worker rechecks the deployer and Agent before Compute
-releases that launch. A replacement cannot reuse the release or request a
-new copy. Its trusted launcher can mount the existing Secret until retirement.
-To rotate, stop the execution, replace the key and redeploy. The delivery owner
-must account for all remaining copies before reporting success. Preserve
-peer bindings and leave withdrawal pending until retirement is confirmed.
-Pending withdrawal of a required model blocks new OCC HTTP chats. An
-already-running process may use the key until Stop.
+channel. Worker rechecks both deployer and Agent permissions. Compute releases
+only that launch. A replacement cannot reuse the release or request a new copy.
+
+In either mode, supervisor loss ends the child. A replacement cannot start
+Box, but its trusted launcher can mount the Secret until retirement. Revoke
+at the provider to end access immediately. Stop under the original Driver
+registrations before rotating a key or changing modes. Confirm retirement
+before admitting a fresh revision.
+
+For a required model Source, pending withdrawal blocks new OCC HTTP chats
+across providers. Running work may continue until Stop. Credential Proxy
+must account for remaining copies and preserve peer bindings. Keep withdrawal
+pending if retirement is uncertain.
 
 ### Kubernetes admission
 
-Keep tenant labels Restricted. Only the approved Pod may select the
-`oce-strands-box` RuntimeClass. The operator installs a cluster-wide validating
-policy and deny binding before adding the class to the API server's Pod Security
-exemptions. Remove the exemption first during teardown. A class exemption skips
-all Pod Security checks, so the guard must enforce the remaining Restricted
-controls, pin the namespace, image and launcher, and reject unapproved changes.
-Require enforcement on updates and ephemeral containers. An absent binding
-would remove this protection. Restrict policy editing and class selection to
-trusted operators. Limit Pod creation, exec and debug access.
+Keep tenant labels Restricted. Install a cluster-wide validating policy and
+deny binding before exempting the `oce-strands-box` RuntimeClass from Pod
+Security. Remove the exemption first at teardown. It skips **all** Pod
+Security checks. The guard must enforce the remaining Restricted controls,
+pin the namespace, image and launcher, and cover updates and ephemeral
+containers. Losing the binding removes that protection. Restrict guard edits,
+class selection, Pod and Secret writes, exec and debug access.
 
-Only the Box container requests unmasked procfs. It uses private user and process
-namespaces, enforced AppArmor and local seccomp. In the workload's private
-mount namespace, Box covers sensitive procfs entries with empty mounts so
-the workload and its children cannot inspect the underlying metadata.
-Compare the result with an ordinary Restricted Pod on the same node.
-Missing or unenforced profiles must prevent launch. Assume no harness sandbox.
+Only Box requests unmasked procfs. Require private user and process namespaces,
+enforced AppArmor and local seccomp. Refuse launch without those profiles.
+Mask sensitive procfs entries with empty mounts in the workload's private
+mount namespace. Assume no Harness sandbox.
 
 ## Interface changes
 
 ### APIs
 
-No changes.
+No new operations. New HTTP chats return 503 while withdrawal of a required
+model Source is pending. Optional withdrawals preserve chat.
 
 ### IAM
 
@@ -115,55 +103,59 @@ No changes.
 
 ### Database entities
 
-No new entities. The managed Source needs [migration 0097](https://github.com/openclaw/openclaw-enterprise/pull/7382)
-to validate the Agent subject in saved policies. Existing executable rules
-keep their meaning. Upgrade all readers before admitting the new subject.
+[Migration 0101](https://github.com/openclaw/openclaw-enterprise/pull/7382)
+extends two deployment policy validators to accept Agent subjects. Existing
+executable rules retain their meaning. Require migration review, matching
+migrators and upgraded API and Worker readers before enabling grants.
 
 ### Driver contracts
 
-Pin the launcher and credential mode to the revision. The dedicated-key
-preview uses ordinary admission. Managed Sources use the paired Sandbox and
-delivery Driver from #7209, with [explicit Agent subjects](https://github.com/openclaw/openclaw-enterprise/pull/7382)
-for network and credential injection. Reject executable grants in both modes.
-Provider traffic stays inside Box’s existing egress path.
+Pin the launcher and credential mode to the revision. Dedicated keys use
+ordinary admission. Managed Sources add an explicit Agent subject to both
+Sandbox network rules and Credential Proxy injection rules. TokenService
+retains custody of the Source. Box enforces the two policies on the same
+egress path.
 
 ## Simplifications
 
-Reuse Box's existing placeholder and HTTP policy in either mode. A model
-relay would add a service to every request. The receiver remains available to
-installations that cannot grant a narrow launch exception.
+Keeping the receiver avoids the admission exception but requires an unreleased
+build. Reusing Box placeholders and HTTP policy avoids a separate model relay.
 
 ## Acceptance Criteria
 
-On an isolated ARM64 Helm installation, the operator configures one tenant
-and the user deploys a saved Agent. Each goal requires runtime evidence.
+Use an isolated ARM64 Helm installation and a saved Agent with the permissions
+above. Capture runtime evidence for each outcome.
 
-- **AC-1 · Inference.** Complete a user turn through a saved Agent. Confirm the authorized request at
-  the provider and verify that the child receives only the placeholder.
-- **AC-2 · Isolation.** Test denial on unapproved routes. Compare sensitive paths in a workload and
-  its child with a Restricted Pod on the same node. Check enforced profiles,
-  process isolation and loss of supervision.
-- **AC-3 · Admission and retirement.** Reject unauthorized use of the class and other departures from Restricted.
-  Verify that stopping the Agent removes its route and that receiver defaults
-  are unchanged.
-- **AC-4 · Managed Source.** Refuse an unapproved Agent, Source or route.
-  Exercise held launch, replacement, rotation and withdrawal. Refuse stale
-  versions and confirm that retirement removes the execution and its copy.
+- **AC-1 · Inference.** Complete a chat turn in each mode. Confirm provider
+  authentication and verify the child receives only the placeholder.
+- **AC-2 · Isolation.** Verify route denial, enforced profiles and child exit
+  on supervisor loss. Compare sensitive paths in the workload and its child
+  with a Restricted Pod on the same node.
+- **AC-3 · Admission and retirement.** Deny unauthorized class use and other
+  departures from Restricted. Confirm Stop removes the route and existing
+  receiver installations retain their defaults.
+- **AC-4 · Managed Source.** Refuse unapproved Agents, Sources and routes.
+  Exercise held launch, replacement, rotation and withdrawal. Reject stale
+  versions. Confirm retirement removes the execution and its copy.
 
 ## Delivery and verification
 
-In [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373), a saved
-Agent with a dedicated key answered through a controlled TLS origin while the Worker was stopped.
-A replacement could not start Box. The operator must qualify each node image
-and separately verify live provider access.
+Both implementation branches ran Box **0.3.1** against a controlled TLS
+provider. Live OpenAI inference, production upgrades and other node images
+remain unverified.
 
-In [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382), a
-saved Agent used a managed Source, stopped, then answered two more turns
-with a replacement key. Withdrawal denied new HTTP chat and Stop removed
-the copy. Stale release and replacement checks used simulated Kubernetes
-objects. Both installed trials used a controlled provider.
+- [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) (AC-1–3)
+  completed a turn with Worker stopped, blocked replacement, checked 17
+  kernel paths and denied 13 altered Pod requests. Receiver adoption used
+  in-memory transport.
+- [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382) (AC-1, AC-4)
+  completed two turns after rotation. Withdrawal blocked new HTTP chat and
+  Stop removed the copy. Stale release and replacement checks used simulated
+  Kubernetes objects.
 
-Qualify this preview independently of the broader #6505 proposal. Keep Git
-disabled until OCE can deliver scoped installation tokens, verify credential
-redaction and demonstrate a push after renewal on the same Agent.
-[Box #703](https://github.com/strands-agents/box/pull/703) proposes renewal.
+Box [0.3.3](https://github.com/strands-agents/box/releases/tag/v0.3.3)
+shipped [expiring credsd token renewal](https://github.com/strands-agents/box/pull/735).
+[Background refresh and retry backoff](https://github.com/strands-agents/box/pull/751)
+merged afterward. Neither change was in these trials. Keep Git disabled until
+OCE delivers scoped installation tokens, verifies redaction and demonstrates
+a push after renewal on the same Agent.
