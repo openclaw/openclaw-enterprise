@@ -527,7 +527,45 @@ checkout_built_state() {
   ' "$state_file" 2>/dev/null
 }
 
+require_state_endpoint() {
+  # Reuse semantics: a journal must record the endpoint that created it and
+  # match the current selection. The embedded JavaScript must not use shell
+  # interpolation.
+  # shellcheck disable=SC2016
+  node -e '
+    const { readFileSync } = require("node:fs");
+    let state;
+    try {
+      state = JSON.parse(readFileSync(process.argv[1], "utf8"));
+    } catch {
+      state = undefined;
+    }
+    const selected = process.env.OCC_K3D_CONTAINER_ENDPOINT;
+    const reject = (message) => {
+      console.error(`k3d: ${message}`);
+      process.exit(1);
+    };
+    if (state === undefined) {
+      reject("prepared state is unreadable; run ./scripts/k3d down");
+    }
+    if (
+      typeof state.containerEndpoint !== "string" ||
+      state.containerEndpoint.length === 0
+    ) {
+      reject(
+        "prepared state does not record the container endpoint that created it; run ./scripts/k3d down and prepare again",
+      );
+    }
+    if (state.containerEndpoint !== selected) {
+      reject(
+        `prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${selected}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET or DOCKER_HOST, or run ./scripts/k3d down`,
+      );
+    }
+  ' "$state_file"
+}
+
 validate_prepared_environment() {
+  require_state_endpoint
   # The embedded JavaScript must not use shell interpolation.
   # shellcheck disable=SC2016
   node -e '
@@ -553,19 +591,6 @@ validate_prepared_environment() {
     }
     if (state.resources.some(({ owner }) => owner !== state.prefix)) {
       reject("prepared state contains a resource owned by another prefix");
-    }
-    if (
-      typeof state.containerEndpoint !== "string" ||
-      state.containerEndpoint.length === 0
-    ) {
-      reject(
-        "prepared state does not record the container endpoint that created it; run ./scripts/k3d down and prepare again",
-      );
-    }
-    if (state.containerEndpoint !== process.env.OCC_K3D_CONTAINER_ENDPOINT) {
-      reject(
-        `prepared state belongs to the ${state.containerEndpoint} container endpoint, but this invocation selected ${process.env.OCC_K3D_CONTAINER_ENDPOINT}. Re-select the creating endpoint with OCC_K3D_CONTAINER_ENGINE, OCC_K3D_PODMAN_SOCKET or DOCKER_HOST, or run ./scripts/k3d down`,
-      );
     }
     const requiredResource = (kind, namePattern) => {
       const matches = state.resources.filter(
@@ -910,6 +935,13 @@ export NODE_RUNTIME_BASE_IMAGE
 
 if [ -f "$state_file" ] && checkout_built_state; then
   fail "prepared native OpenClaw image predates the pinned runtime; run './scripts/k3d down --harness $harness' before retrying"
+fi
+
+# Existing state is reused or resumed, never silently re-homed: admit the
+# recorded endpoint before any preparation side effect. The reset-resume
+# branch would otherwise recreate the database before validation runs.
+if [ -f "$state_file" ]; then
+  require_state_endpoint
 fi
 
 # These subprocesses prepare resources only. The direct model tests below retain

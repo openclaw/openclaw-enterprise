@@ -51,14 +51,16 @@ unchanged.
 
 The selection exports `OCC_K3D_CONTAINER_ENDPOINT`, the identity of the
 chosen service. `scripts/ci/prepare.ts:baseState` records it in the state
-journal; `scripts/k3d:validate_prepared_environment` rejects reuse and
-`scripts/k3d:verify_prepared_endpoint` rejects cleanup when the journal was
-created against a different endpoint. The system and user Podman sockets
-share one state directory name, and `OCC_K3D_STATE_DIR` removes the
-engine-specific name entirely, so the recorded endpoint is the check that
-keeps a journal bound to the service that created it. A journal that
-predates endpoint recording stays cleanable; only a recorded mismatch is
-refused.
+journal; `scripts/k3d:require_state_endpoint` admits the recorded endpoint
+before any existing-state preparation (including the reset-resume branch,
+which would otherwise recreate the database first) and rejects reuse of a
+journal created against a different endpoint, and
+`scripts/k3d:verify_prepared_endpoint` rejects cleanup mismatches. The
+system and user Podman sockets share one state directory name, and
+`OCC_K3D_STATE_DIR` removes the engine-specific name entirely, so the
+recorded endpoint is the check that keeps a journal bound to the service
+that created it. A journal that predates endpoint recording stays
+cleanable; only a recorded mismatch is refused.
 
 ### 2. Run the Linux Podman preflight
 

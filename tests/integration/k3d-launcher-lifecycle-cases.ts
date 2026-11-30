@@ -121,4 +121,27 @@ export function registerLauncherLifecycleCases() {
       /prepared state belongs to the unix:\/\/\/run\/podman\/podman\.sock container endpoint/,
     );
   });
+
+  test("k3d refuses a foreign endpoint before reset-resume preparation", async (context) => {
+    // Reset preserves state.json but removes env and ready; the resume
+    // branch must not recreate the database before the endpoint refusal.
+    await assert.rejects(
+      runLauncher(context, "docker", ["test", "--harness", "openclaw"], {
+        afterReset: true,
+        stateContainerEndpoint: "unix:///run/podman/podman.sock",
+        refuseBeforePrepare: true,
+      }),
+      /prepared state belongs to the unix:\/\/\/run\/podman\/podman\.sock container endpoint/,
+    );
+  });
+
+  test("k3d refuses an unreadable journal before preparation", async (context) => {
+    await assert.rejects(
+      runLauncher(context, "docker", ["test", "--harness", "openclaw"], {
+        corruptState: true,
+        refuseBeforePrepare: true,
+      }),
+      /prepared state is unreadable; run \.\/scripts\/k3d down/,
+    );
+  });
 }

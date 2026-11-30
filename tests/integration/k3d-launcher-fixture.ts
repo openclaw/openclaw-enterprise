@@ -72,6 +72,8 @@ interface LauncherOptions {
   stateContainerEndpoint?: string;
   inheritedConnection?: string;
   stateDirOverride?: string;
+  refuseBeforePrepare?: boolean;
+  corruptState?: boolean;
 }
 
 interface ClipboardResult {
@@ -159,6 +161,8 @@ export async function runLauncher(
     stateContainerEndpoint,
     inheritedConnection,
     stateDirOverride,
+    refuseBeforePrepare = false,
+    corruptState = false,
   }: LauncherOptions = {},
 ): Promise<string | string[] | ClipboardResult | LauncherInvocation> {
   const root = await temporaryDirectory(context, `oce-k3d-${engine}-launcher-`);
@@ -342,78 +346,87 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     afterReset ||
     activeLock ||
     stateContainerEndpoint !== undefined ||
-    stateDirOverride !== undefined
+    stateDirOverride !== undefined ||
+    corruptState
   ) {
     await mkdir(state, { recursive: true });
-    const savedState = preparedState(
-      foreignState ? join(root, "another-checkout") : repositoryRoot,
-      stateVersion,
-      resourceOwner,
-      stateHarness === "openclaw" ? "openshell" : "gateway-routing",
-      stateContainerEndpoint ?? expectedEndpoint,
-    );
-    const checkoutCommit = checkoutBuiltState ? "a".repeat(40) : undefined;
-    await writeFile(
-      join(state, "state.json"),
-      `${JSON.stringify({
-        ...savedState,
-        ...(checkoutCommit ? { env: { OCC_K3D_OPENCLAW_COMMIT: checkoutCommit } } : {}),
-      })}\n`,
-    );
-    // Reset preserves state.json but removes the exported environment and ready marker.
-    if (!afterReset) {
-      const environment = [
-        "OCC_TEST_KUBERNETES_KUBECONFIG=/private/demo/kubeconfig",
-        "OCC_TEST_KUBERNETES_CONTEXT=k3d-demo",
-      ];
-      if (checkoutCommit) {
-        environment.push(
-          `OCC_K3D_OPENCLAW_COMMIT=${checkoutCommit}`,
-          `OCC_TEST_PRODUCTION_CONTROLLER_IMAGE=localhost/controller@sha256:${"e".repeat(64)}`,
-        );
-      }
-      await writeFile(join(state, "env"), `${environment.join("\n")}\n`);
-    }
-    await writeFile(join(state, afterReset ? "reset" : "ready"), "");
-    if (action !== "reset" && action !== "down" && !afterReset) {
+    if (corruptState) {
+      // A truncated journal must fail with the recovery remediation, not a
+      // parser stack trace; seed the unusable state behind a pending reset.
+      await writeFile(join(state, "state.json"), '{"version": 1, "resources": [');
+      await writeFile(join(state, "reset"), "");
+      await writeFile(prepareCount, "0\n");
+    } else {
+      const savedState = preparedState(
+        foreignState ? join(root, "another-checkout") : repositoryRoot,
+        stateVersion,
+        resourceOwner,
+        stateHarness === "openclaw" ? "openshell" : "gateway-routing",
+        stateContainerEndpoint ?? expectedEndpoint,
+      );
+      const checkoutCommit = checkoutBuiltState ? "a".repeat(40) : undefined;
       await writeFile(
-        join(state, "demo.json"),
+        join(state, "state.json"),
         `${JSON.stringify({
-          consolePassword: "development-password",
-          consoleUrl: "http://127.0.0.1:18889/console/agents?namespace=demo",
-          controlUiUrl: "http://127.0.0.1:18888/",
-          gatewayPassword: "gateway-development-password",
-          agentId: "agt_demo",
-          namespace: "demo-namespace",
-          namespaceId: "ns_demo",
-          consoleUsername: "admin@openclaw.local",
-          processId: String(process.pid),
+          ...savedState,
+          ...(checkoutCommit ? { env: { OCC_K3D_OPENCLAW_COMMIT: checkoutCommit } } : {}),
         })}\n`,
       );
-      if (ambiguousDemo) {
-        const otherHarness = stateHarness === "openclaw" ? "codex" : "openclaw";
-        const otherState = join(
-          root,
-          "state",
-          "openclaw-enterprise",
-          `k3d-${engine}-${otherHarness}`,
-        );
-        await mkdir(otherState, { recursive: true });
+      // Reset preserves state.json but removes the exported environment and ready marker.
+      if (!afterReset) {
+        const environment = [
+          "OCC_TEST_KUBERNETES_KUBECONFIG=/private/demo/kubeconfig",
+          "OCC_TEST_KUBERNETES_CONTEXT=k3d-demo",
+        ];
+        if (checkoutCommit) {
+          environment.push(
+            `OCC_K3D_OPENCLAW_COMMIT=${checkoutCommit}`,
+            `OCC_TEST_PRODUCTION_CONTROLLER_IMAGE=localhost/controller@sha256:${"e".repeat(64)}`,
+          );
+        }
+        await writeFile(join(state, "env"), `${environment.join("\n")}\n`);
+      }
+      await writeFile(join(state, afterReset ? "reset" : "ready"), "");
+      if (action !== "reset" && action !== "down" && !afterReset) {
         await writeFile(
-          join(otherState, "demo.json"),
+          join(state, "demo.json"),
           `${JSON.stringify({
-            consolePassword: "other-development-password",
-            gatewayPassword: "other-gateway-development-password",
+            consolePassword: "development-password",
+            consoleUrl: "http://127.0.0.1:18889/console/agents?namespace=demo",
+            controlUiUrl: "http://127.0.0.1:18888/",
+            gatewayPassword: "gateway-development-password",
+            agentId: "agt_demo",
+            namespace: "demo-namespace",
+            namespaceId: "ns_demo",
+            consoleUsername: "admin@openclaw.local",
             processId: String(process.pid),
           })}\n`,
         );
+        if (ambiguousDemo) {
+          const otherHarness = stateHarness === "openclaw" ? "codex" : "openclaw";
+          const otherState = join(
+            root,
+            "state",
+            "openclaw-enterprise",
+            `k3d-${engine}-${otherHarness}`,
+          );
+          await mkdir(otherState, { recursive: true });
+          await writeFile(
+            join(otherState, "demo.json"),
+            `${JSON.stringify({
+              consolePassword: "other-development-password",
+              gatewayPassword: "other-gateway-development-password",
+              processId: String(process.pid),
+            })}\n`,
+          );
+        }
+      } else if (staleDemo) {
+        await writeFile(join(state, "demo.json"), '{"processId":"999999999"}\n');
       }
-    } else if (staleDemo) {
-      await writeFile(join(state, "demo.json"), '{"processId":"999999999"}\n');
-    }
-    await writeFile(prepareCount, "0\n");
-    if (activeLock) {
-      await symlink(`${process.pid}:demo`, join(state, "lifecycle.lock"));
+      await writeFile(prepareCount, "0\n");
+      if (activeLock) {
+        await symlink(`${process.pid}:demo`, join(state, "lifecycle.lock"));
+      }
     }
   }
 
@@ -445,6 +458,15 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       await assert.rejects(access(join(state, "reset")), { code: "ENOENT" });
       assert.ok(error instanceof Error && "stdout" in error && typeof error.stdout === "string");
       assert.doesNotMatch(error.stdout, /test state reset; cluster and images preserved/);
+    }
+    if (refuseBeforePrepare) {
+      // The refusal must precede every preparation side effect: no prepare
+      // call ran, no environment was recreated, and the saved reset marker
+      // and absent ready marker remain exactly as seeded.
+      assert.equal(await readFile(prepareCount, "utf8"), "0\n");
+      await access(join(state, "reset"));
+      await assert.rejects(access(join(state, "ready")), { code: "ENOENT" });
+      await assert.rejects(access(join(state, "env")), { code: "ENOENT" });
     }
     throw error;
   });
