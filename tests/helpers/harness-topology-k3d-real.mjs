@@ -845,32 +845,6 @@ function installationConfiguration(authentication, platformNamespace, slack, opt
   return configuration;
 }
 
-async function captureCommand(command, args, options = {}) {
-  return await new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => {
-      stdout = `${stdout}${chunk.toString()}`.slice(-4096);
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr = `${stderr}${chunk.toString()}`.slice(-4096);
-    });
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      if (code === 0) {
-        resolve(stdout);
-      } else {
-        reject(new Error(`${command} failed (${code}): ${stderr}`));
-      }
-    });
-  });
-}
-
 function assertNoSecretMaterial(value, secrets, description) {
   const serialized = JSON.stringify(value);
   for (const secret of secrets) {
@@ -5747,7 +5721,6 @@ async function assertCrossNamespaceSecretBindingDenied(context, topology) {
 
 async function assertMissingBackendSecretBindingFailsBounded(context, topology) {
   const secret = topology.secretApi.missingBackend;
-  const missingValue = topology.secretApi.missingBackendValue;
   const missing = await createUndeployedAgent(
     topology.request,
     topology.agent.namespaceId,
