@@ -2395,6 +2395,8 @@ exec "$0.fixture" "$@"
     for (const log of [
       '{"event":"migration.completed","history":"providerCompleted"}\n',
       '{"event":"migration.checked","history":null}\n',
+      '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' +
+        '{"event":"migration.checked","history":"completed"}\n',
     ]) {
       const f = await fixture(t, {
         controllerOnly: true,
@@ -2402,7 +2404,7 @@ exec "$0.fixture" "$@"
       });
       await assert.rejects(
         f.run("--preflight-only"),
-        /migration preflight succeeded without migration.checked/,
+        /migration preflight did not report a consistent migration\.checked result/,
       );
       assert.equal(existsSync(join(f.evidence, "startup-preflight-passed")), false);
       await assertStoppedBeforeWriters(f);

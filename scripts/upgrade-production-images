@@ -1628,10 +1628,11 @@ run_preflight_jobs() {
               "$evidence_dir/preflight-migration.log" >/dev/null 2>&1 ||
               message="the selected controller image did not report a successful guarded database migration check; no ${writer_qualifier}OCC writer was stopped. Inspect preflight-migration.log in $evidence_dir and select an image that supports --check-for-installation."
           elif [[ "$component" == migration ]]; then
-            jq -Rse 'split("\n") | any(.[]; try (fromjson |
-              .event == "migration.checked" and (.history | type == "string")) catch false)' \
+            jq -Rse '[split("\n")[] | fromjson? | objects] |
+              any(.[]; .event == "migration.checked" and (.history | type == "string")) and
+              all(.[]; .event != "migration.failed")' \
               "$evidence_dir/preflight-$component.log" >/dev/null 2>&1 ||
-              message="the migration preflight succeeded without migration.checked; no additional OCC writer was stopped."
+              message="the migration preflight did not report a consistent migration.checked result; no additional OCC writer was stopped. Inspect preflight-migration.log in $evidence_dir."
           else
             grep -qx installation-startup-ready "$evidence_dir/preflight-$component.log" ||
               message="the $component startup preflight succeeded without its result line; no ${writer_qualifier}OCC writer was stopped."
