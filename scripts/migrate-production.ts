@@ -133,9 +133,11 @@ try {
   } else if (
     error instanceof Error &&
     "code" in error &&
-    (error.code === "MIGRATION_HISTORY_UNSUPPORTED" ||
+    (error.code === "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" ||
+      error.code === "MIGRATION_HISTORY_UNSUPPORTED" ||
       error.code === "MIGRATION_HISTORY_NOT_EMPTY" ||
       error.code === "MIGRATION_HISTORY_PENDING" ||
+      error.code === "MIGRATION_OAUTH_CONNECTIONS_PENDING" ||
       error.code === "MIGRATION_DEVICE_LOGIN_PENDING" ||
       error.code === "MIGRATION_REGISTRATION_PENDING")
   ) {
