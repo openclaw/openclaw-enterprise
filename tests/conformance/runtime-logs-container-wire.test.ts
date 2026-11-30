@@ -344,7 +344,10 @@ test("a full 1 MiB container window is cut after sanitizing it once", async (t) 
   const started = Date.parse("2026-09-30T12:00:00Z");
   const lines = Array.from({ length: 1000 }, (_, index) => ({
     time: iso(started + index),
-    raw: gatewayJson(`row=${index}; ${"diagnostic detail ".repeat(56)}`),
+    // Mix ordinary lines with a harmless option so the split counter exercises both paths.
+    raw: gatewayJson(
+      `row=${index}; ${index % 2 ? "--verbose " : ""}${"diagnostic detail ".repeat(56)}`,
+    ),
   }));
   assert.ok(lines.reduce((sum, { raw }) => sum + Buffer.byteLength(raw), 0) > 1024 * 1024);
   const stream: RuntimeLogStream = {

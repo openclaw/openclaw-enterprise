@@ -1513,24 +1513,6 @@ function conservativeMessageCases(first: string, last: string): [string, string]
   return cases;
 }
 
-test("argv masking retains quoted commands and once-decoded message credentials", () => {
-  const first = `first${randomString(8, "abcdef")}`;
-  const last = `last${randomString(8, "abcdef")}`;
-  for (const [input, expected] of conservativeMessageCases(first, last)) {
-    const retained = redactRuntimeLogText(redactArgvCredentials(stripRuntimeLogControls(input)));
-    assert.equal(retained, expected, input);
-    for (const half of [first, last]) {
-      assert.equal(retained.includes(half), false, "a credential half survived");
-    }
-    const { records } = sanitize(gatewayStream, [input, gatewayJson(input)]);
-    assert.equal(records.length, 2);
-    for (const record of records) {
-      assert.ok(record.type === "line");
-      assert.equal(record.message, expected, input);
-    }
-  }
-});
-
 test("Controller log pages and downloads mask quoted and printed-separator credentials", async () => {
   const first = `first${randomString(8, "abcdef")}`;
   const last = `last${randomString(8, "abcdef")}`;

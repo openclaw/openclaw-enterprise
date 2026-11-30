@@ -566,18 +566,33 @@ const MYSQL_CLIENTS: ReadonlySet<string> = new Set([
   "mariadb-dump",
   "mariadb-admin",
 ]);
+function literalAlternatives(names: string[]): RegExp {
+  return new RegExp(names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"));
+}
+
 // Any client name above. A token's basename is a substring of the line, so a line that
 // contains none of them names no client and its tokens need no basename lookup.
 // Stateless `test`: keep it without the `g` flag.
-const CLIENT_NAME = new RegExp(
-  [...MYSQL_CLIENTS, ...ARGV_CLIENT_CREDENTIALS.keys()]
-    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|"),
-);
+const CLIENT_NAME = literalAlternatives([...MYSQL_CLIENTS, ...ARGV_CLIENT_CREDENTIALS.keys()]);
 // Path-shaped values after `-p` (`mkdir -p /work/dir`) are not credentials.
 const PATH_VALUE = /^(?:\/|~\/|\.\.?\/)/;
 // argv tokens are separated by whitespace or a literal escape (`--password\npw`).
 const ARGV_SEPARATOR = new RegExp(`(${GAP}+)`);
+const ARGV_FLAGS = [
+  ...ARGV_SECRET_FLAGS,
+  ...ARGV_USERINFO_FLAGS,
+  ...[...ARGV_CLIENT_CREDENTIALS.values()].flatMap((client) => [
+    ...client.secret,
+    ...Object.keys(client.userinfo),
+  ]),
+];
+const MAX_FLAG_LENGTH = Math.max(...ARGV_FLAGS.map((flag) => flag.length));
+// Option recognition requires a literal flag prefix. The only positional
+// credential follows vault login. Supported field decoding preserves both.
+const ARGV_CANDIDATE = literalAlternatives([
+  "vault",
+  ...new Set(ARGV_FLAGS.map((flag) => flag.slice(0, 2))),
+]);
 
 function basename(token: string): string {
   const slash = token.lastIndexOf("/");
@@ -704,6 +719,9 @@ function hasTextEdits(value: string): boolean {
 /** One logfmt string layer, retaining printed gaps rather than emitting controls. */
 function supportedMessages(value: string) {
   const fields: { text: string; boundaries: number[] }[] = [];
+  if (!value.includes('msg="') && !value.includes('message="')) {
+    return fields;
+  }
   const printedEscape = new RegExp(ESCAPE, "y");
   let at = 0;
   let boundary = true;
@@ -774,16 +792,6 @@ function supportedMessages(value: string) {
     at += 1;
   }
   return fields;
-}
-
-function messageSpans(fields: ReturnType<typeof supportedMessages>): Span[] {
-  const spans: Span[] = [];
-  for (const field of fields) {
-    for (const span of argvSpans(field.text, true)) {
-      spans.push({ start: field.boundaries[span.start]!, end: field.boundaries[span.end]! });
-    }
-  }
-  return spans;
 }
 
 type AdmissionForm = "separate" | "short" | "equals" | "positional";
@@ -868,9 +876,13 @@ function completeAdmissions(
 
 /** Once-decoded starts carry their original policy into only the containing field. */
 function messageRecovery(value: string, fields: ReturnType<typeof supportedMessages>) {
-  const at = new Array<FieldRecovery | undefined>(value.length);
+  let at: (FieldRecovery | undefined)[] | undefined;
   const spans: Span[] = [];
+  const exact: Span[] = [];
   for (const field of fields) {
+    if (field.text.length === 0) {
+      continue;
+    }
     const context = argvContext(field.text);
     const raw = publicScan(field.text, false, context);
     const quoted = publicScan(field.text, true, context);
@@ -908,19 +920,22 @@ function messageRecovery(value: string, fields: ReturnType<typeof supportedMessa
         optional: reading.optional.map(lift),
       };
     };
-    at.fill(recover, first, last);
-    const legacy = legacyArgvSpans(context);
-    spans.push(
-      ...mergeSpans(
-        legacy.complete,
-        mergeSpans(
-          completeAdmissions(raw.admissions, context),
-          completeAdmissions(quoted.admissions, context),
-        ),
-      ).map(lift),
+    (at ??= new Array<FieldRecovery | undefined>(value.length)).fill(recover, first, last);
+    for (const span of quoted.exact) {
+      exact.push(lift(span));
+    }
+    const complete = mergeSpans(
+      legacyArgvSpans(context).complete,
+      mergeSpans(
+        completeAdmissions(raw.admissions, context),
+        completeAdmissions(quoted.admissions, context),
+      ),
     );
+    for (const span of complete) {
+      spans.push(lift(span));
+    }
   }
-  return { at, spans: mergeSpans([], spans) };
+  return { at, exact, spans: mergeSpans([], spans) };
 }
 
 interface ArgvResult {
@@ -1013,13 +1028,16 @@ function overlayOrigins(value: MappedText, suppressed: Uint8Array): MappedText {
  * whitespace outside quotes. Independent traversals preserve both legacy argv and final text masks.
  */
 export function redactArgvCredentials(value: string): string {
+  if (!ARGV_CANDIDATE.test(value)) {
+    return value;
+  }
   const context = argvContext(value);
   const raw = publicScan(value, false, context);
   const quoted = publicScan(value, true, context);
   const published = raw.exact;
   const fields = supportedMessages(value);
   const recovery = messageRecovery(value, fields);
-  const headSpans = mergeSpans(mergeSpans(published, quoted.exact), messageSpans(fields));
+  const headSpans = mergeSpans(mergeSpans(published, quoted.exact), recovery.exact);
   const legacy = legacyArgvSpans(context, recovery.at);
   const publicComplete = mergeSpans(
     completeAdmissions(raw.admissions, context, recovery.at),
@@ -1181,13 +1199,6 @@ interface LiteralBoundary extends Span {
   readonly firstOffset: number;
   readonly secondOffset: number;
 }
-
-const MAX_FLAG_LENGTH = Math.max(
-  ...[...ARGV_SECRET_FLAGS, ...ARGV_USERINFO_FLAGS].map((flag) => flag.length),
-  ...[...ARGV_CLIENT_CREDENTIALS.values()].flatMap((client) =>
-    [...client.secret, ...Object.keys(client.userinfo)].map((flag) => flag.length),
-  ),
-);
 
 /** Index word identity and later option boundaries without recognizing flags. */
 function literalBoundaries(value: string, bounds: ArgumentBounds) {
