@@ -191,8 +191,9 @@ service-key bootstrap, TLS, and network enforcement.
 
 Runtime-enabled dedicated Harnesses require private routing and node enrollment
 before Compute can prepare or activate them. Missing wiring raises a configuration
-error before changing workloads; there is no Gateway-local workspace fallback.
-Embedded Harnesses can still use direct access.
+error before changing workloads. A dedicated Codex Gateway started through the
+managed entry point refuses file reads and saves until its workspace node connects.
+Embedded Harnesses can use direct access.
 
 Installation Compute settings enable stable Agent routes:
 

@@ -1008,7 +1008,7 @@ export function createControllerComposition(
     getAgentSandboxPolicy: (principalId, namespaceId, agentId, facet) =>
       publicController.getAgentSandboxPolicy(principalId, namespaceId, agentId, facet),
     selectCompute: selectedCompute,
-    selectChannel: () => publicController.selectedDriver("channel"),
+    channelDriver: (provider) => drivers.channelDriver(provider),
     ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
     gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
   });
@@ -1082,7 +1082,6 @@ export function createControllerComposition(
     transactions,
     authority,
     drivers,
-    selectedChannel: () => publicController.selectedDriver("channel"),
     configurationDriver: configurationOperations.selectedDriver,
     requireBundledChannelBindings,
     selectedCompute,

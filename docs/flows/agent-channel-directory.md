@@ -1,18 +1,19 @@
 ---
 created: 2026-09-27
-updated: 2026-11-26
-last_updated_session: authoring-run/97afbc63-ab09-45c6-bf75-044b4068cfef
+updated: 2026-11-30
+last_updated_session: authoring-run/8b94b609-1688-4ddd-b14f-8cde6d792762
 ---
 
 # Agent Channel Directory Lookup Flow
 
 ## Overview
 
-An authorized caller searches Slack users or channels with a ready static
-Credential Source. OpenClaw Control Plane (OCC) checks the caller's exact access,
-resolves the Source through its TokenService owner, and gives the token in memory
-to the ChannelDriver. The Driver returns names, stable IDs, and workspace identity.
-The Agent or Configuration stores only the selected IDs.
+An authorized caller searches users or channels with a ready static Credential
+Source. OpenClaw Control Plane (OCC) checks the caller's exact access, selects
+the ChannelDriver installed for the named provider, resolves the Source through
+its TokenService owner, and gives the token in memory to that Driver. The Driver
+returns names, stable IDs, and workspace identity. The Agent or Configuration
+stores only the selected IDs.
 
 ## Entry Points
 
@@ -30,15 +31,17 @@ The Agent or Configuration stores only the selected IDs.
 ```mermaid
 graph TD
   %%{init: {"themeVariables":{"fontSize":"14px"},"flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28}}}%%
-  UI["<b>Console</b><br/>Select bot Source"] --> A["<b>Directory API</b><br/>sourceId and edit target"]
+  UI["<b>Console</b><br/>Select bot Source"] --> A["<b>Directory API</b><br/>sourceId, provider and edit target"]
   A --> B["<b>OCC authorization</b><br/>Exact target and Source operate"]
   B --> C["<b>Qualification</b><br/>Ready static Source<br/>OCC + Kubernetes"]
-  C --> D["<b>TokenService</b><br/>Resolve current token"]
+  C --> P["<b>Provider Driver</b><br/>Installed Driver<br/>and its context schema"]
+  P -->|no Driver: 501<br/>bad context: 400| R["<b>Refused</b><br/>before resolution"]
+  P --> D["<b>TokenService</b><br/>Resolve current token"]
   D --> E["<b>OCC recheck</b><br/>Authority, owner, readiness"]
-  E --> F["<b>ChannelDriver</b><br/>Slack via OCC listener"]
+  E --> F["<b>ChannelDriver</b><br/>Provider via OCC listener"]
   F --> G["<b>Safe result</b><br/>Workspace, names, IDs"]
   classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
-  class B,C,D,E,F operation
+  class B,C,P,D,E,F operation
 ```
 
 ## Execution Trace
@@ -47,28 +50,43 @@ graph TD
 
 `packages/occ/src/setup-discovery.ts:SetupDiscovery.channelDirectorySource`
 
-The request names `sourceId` and optionally the Agent or Configuration being
-edited. OCC checks Agent create or exact target update and `operate` on that
-same-Namespace Credential Source. It requires a ready static TokenService Source
-and the qualified OCC TokenService/Kubernetes Compute pair. A missing, foreign,
-or unsupported Source is rejected before credential resolution or provider I/O.
+The request names `sourceId`, the channel `provider`, optional provider-owned
+`context`, and optionally the Agent or Configuration being edited. The API
+treats a request without `provider` as a Slack lookup, so clients written before
+provider selection keep working. OCC checks Agent create or exact target update
+and `operate` on that same-Namespace Credential Source. It requires a ready
+static TokenService Source and the qualified OCC TokenService/Kubernetes Compute
+pair. A missing, foreign, or unsupported Source is rejected before credential
+resolution or provider I/O.
 
 ### 2. Read and use the current value
 
 `packages/occ/src/setup-discovery.ts:SetupDiscovery.lookupChannelDirectory`
 
-Composition binds the Slack Driver to the reserved OCC channel-egress listener
-from the validated Installation configuration. Missing routing prevents provider
+`apps/controller/src/composition/installation-config.ts` builds one Driver for
+each `drivers.channel` selection with `createChannelProviders`, binds it to the
+reserved OCC channel-egress listener from the validated Installation
+configuration, and gives the same provider set to OCC (`installChannelDrivers`)
+and Kubernetes Compute. `DriverRegistry.channelDriver` selects the Driver for
+the request's provider; a provider without one returns 501. Missing routing prevents provider
 I/O; it never enables direct fallback. Directory failures are returned as
 unavailable. Credential validation reports a configuration conflict when the
 managed route is absent. Helm admits only the authorized API Pods to this
 listener. Agent and Harness grants remain separate. See
 [channel egress](channel-egress.md) for policy enforcement and address checks.
 
+OCC selects the ChannelDriver installed for the provider. Without one, it
+returns `501 NOT_IMPLEMENTED`. OCC validates `context` against that Driver's
+`directoryContextSchema()` and returns `400 INVALID_REQUEST` with field paths on
+a mismatch, before the Source owner resolves the token. The bundled Slack
+implementation declares an empty schema, so any context is refused before a
+provider call.
+
 OCC repeats exact authorization before the Source owner resolves the token.
 After resolution, OCC rechecks target and Source authorization, Source readiness,
-owner identity, and Compute qualification before giving the token in process to
-the ChannelDriver. An OpenShell-owned Source is not qualified for this path.
+owner identity, and Compute qualification before it gives the token and the
+validated `context` in process to the ChannelDriver. An OpenShell-owned Source
+is not qualified for this path.
 The bundled Slack implementation rejects a value without the `xoxb-` bot-token
 prefix before any provider request. It requires a bot identity from `auth.test` and pages through `users.list` or
 `conversations.list`. Exact-ID searches and saved IDs use `users.info` or `conversations.info`.
@@ -159,7 +177,11 @@ view.
 
 ## Changelog
 
+- 2026-11-30 12:00: Select the provider's Driver and check its context before Source resolution. (RFC-20261120-channel-provider-drivers - a933f9bb9)
+
 - 2026-11-26 09:34: Describe the accompanying local Source-backed directory candidate and pending Console cutover. (authoring-run/97afbc63-ab09-45c6-bf75-044b4068cfef - efc73b7aad6a82bdcdd5a54975a0852488a6edde)
+
+- 2026-11-24 10:00: Send each lookup to its provider's installed Channel Driver; an omitted provider is Slack. (RFC-20261120-channel-provider-drivers - b9517748410b346b10a97fea7e20d81916ae9c1c)
 
 - 2026-11-20 16:36: Point discovery to the setup catalog module. (authoring-run/81560d43-8d6a-40f6-8c1a-fa669ed36e0d - d7da2d9c7716128fb51147656fec44d22b896cc2)
 

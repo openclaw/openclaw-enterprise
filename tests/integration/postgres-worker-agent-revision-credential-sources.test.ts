@@ -235,8 +235,7 @@ async function slackChannelSourceFixture(fixture: RevisionFixture, context: Test
     effects.providerCalls += 1;
     return Response.json({ ok: true, bot_id: "B0123456789", team_id: "T0123456789" });
   }) satisfies typeof fetch);
-  controller.registerDriver(channel);
-  controller.selectDriver("channel", channel.id);
+  controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
 
   const bot = await enroll(`xoxb-${randomUUID()}`);
   const app = await enroll(`xapp-${randomUUID()}`);

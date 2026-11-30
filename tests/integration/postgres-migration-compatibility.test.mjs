@@ -832,6 +832,17 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
       }
       return { ok: false, code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" };
     }
+    if (code === 1 && output.includes('"code":"MIGRATION_DATABASE_BUSY"')) {
+      assert.ok(stdout === "", "A blocked migration must not report success.");
+      assert.ok(
+        output.includes('"event":"migration.failed"'),
+        "Expected a migration failure event.",
+      );
+      if (refusal !== undefined) {
+        assert.ok(refusal.test(output), "Expected recovery instructions for a busy database.");
+      }
+      return { ok: false, code: "MIGRATION_DATABASE_BUSY" };
+    }
     if (code === 1 && output.includes('"code":"MIGRATION_HISTORY_PENDING"')) {
       return { ok: false, code: "MIGRATION_HISTORY_PENDING" };
     }

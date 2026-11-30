@@ -695,6 +695,7 @@ function directoryLookup() {
   const controller = new OpenClawController(installation, { state: new InMemoryPlatformState() });
   return (input: Partial<Parameters<OpenClawController["lookupChannelDirectory"]>[2]>) =>
     controller.lookupChannelDirectory(administrator, "ns_directory", {
+      provider: "slack",
       sourceId: "source_directory",
       kind: "users",
       ...input,
