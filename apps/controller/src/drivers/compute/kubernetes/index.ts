@@ -3365,6 +3365,142 @@ function requireNativeWorkerSandbox(
   }
 }
 
+function mountConfigMap(
+  volumes: V1Volume[],
+  volumeMounts: V1VolumeMount[],
+  input: {
+    readonly name: string;
+    readonly configMapName: string;
+    readonly keys: readonly string[];
+    readonly mountPath: string;
+    readonly optional?: boolean;
+  },
+): void {
+  const { name, configMapName, keys, mountPath, optional = false } = input;
+  const items = keys.map((key) => ({ key, path: key }));
+  volumes.push({ name, configMap: { name: configMapName, items, optional } });
+  volumeMounts.push({ name, mountPath, readOnly: true });
+}
+
+function deploymentPluginMaterial(
+  input: Pick<DeploymentInput, "role" | "embedded" | "pluginRuntime" | "pluginWarnings"> & {
+    readonly hasRuntime: boolean;
+    readonly provider: SandboxDriver["implementation"] | undefined;
+    readonly harnessEnvironment: PreparedHarnessAuth["environment"] | undefined;
+    readonly publicGithubRead: { readonly skillPath: string } | undefined;
+    readonly statusRevisionId: string | undefined;
+  },
+) {
+  const { role, embedded, pluginRuntime, pluginWarnings = [] } = input;
+  const { hasRuntime, publicGithubRead, statusRevisionId } = input;
+  const variables: V1EnvVar[] = [];
+  const volumes: V1Volume[] = [];
+  const volumeMounts: V1VolumeMount[] = [];
+  const gateway = role === "gateway";
+  let needsPluginStatus = false;
+
+  if (pluginRuntime !== undefined) {
+    const { runtime: spec } = pluginRuntime;
+    // The image supplies releases. Send package identities and reviewed tools, never credentials.
+    if (gateway && !embedded && spec.kind === "openclaw") {
+      const { selections } = spec;
+      const packages = [];
+      for (const install of managedInstalls) {
+        const selection = selections[install.id];
+        if (!selection) {
+          continue;
+        }
+        const binding =
+          install.kind === "mcp" ? managedMcpCredentialBinding(selections, install) : undefined;
+        packages.push({
+          kind: install.kind,
+          packageName: install.packageName,
+          slotId: Object.keys(install.credentials)[0],
+          id: install.id,
+          ...(selection.enabled && { releaseSha256: install.releaseSha256 }),
+          ...(binding?.toolNames.length && { toolNames: binding.toolNames }),
+          ...(binding?.approvalToolNames.length && {
+            approvalToolNames: binding.approvalToolNames,
+          }),
+        });
+      }
+      if (packages.length > 0) {
+        variables.push({ name: MANAGED_PLUGIN_ENVIRONMENT, value: JSON.stringify(packages) });
+      }
+    }
+
+    const codex = spec.kind === "codex";
+    const needsPluginRuntime = gateway
+      ? spec.kind === "openclaw" ||
+        (codex &&
+          (!embedded ||
+            Object.keys(spec.selections).length > 0 ||
+            spec.repositoryBrokerNetworkPolicy !== undefined))
+      : codex && hasRuntime;
+    const hasEnabledPlugins = Object.values(spec.selections).some(({ enabled }) => enabled);
+    // Strands carries the verifier into its launcher. Verifier-based providers install
+    // plugins over stdio before serving, so their Gateway need not wait for plugin status.
+    const providerPreparesPlugins =
+      codex &&
+      !embedded &&
+      (input.provider === "strands-box" ||
+        (gateway
+          ? input.provider === "openshell"
+          : input.harnessEnvironment?.some(({ name }) => name === APP_TOKEN_SHA) === true));
+    if (gateway && providerPreparesPlugins) {
+      variables.push({ name: "OPENCLAW_CODEX_PLUGINS_PREPARED", value: "true" });
+    }
+    if (needsPluginRuntime) {
+      needsPluginStatus = hasEnabledPlugins && !providerPreparesPlugins;
+      const name = PLUGIN_RUNTIME_VOLUME;
+      mountConfigMap(volumes, volumeMounts, {
+        name,
+        keys: [
+          PLUGIN_RUNTIME_MANIFEST,
+          ...(publicGithubRead === undefined ? [] : [PUBLIC_GITHUB_READ_SKILL]),
+          ...(codex && !gateway ? [PLUGIN_RUNTIME_CODEX_CONFIG] : []),
+        ],
+        configMapName: pluginRuntime.name,
+        mountPath: PLUGIN_RUNTIME_DIRECTORY,
+      });
+      if (publicGithubRead !== undefined) {
+        // Both processes read the skill without using the durable workspace.
+        const { skillPath: mountPath } = publicGithubRead;
+        volumeMounts.push({ name, mountPath, subPath: PUBLIC_GITHUB_READ_SKILL, readOnly: true });
+      }
+      if (gateway) {
+        variables.push({
+          name: PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT,
+          value: `${PLUGIN_RUNTIME_DIRECTORY}/${PLUGIN_RUNTIME_MANIFEST}`,
+        });
+      }
+    }
+  }
+
+  const needsPrivateStatus = needsPluginStatus || (hasRuntime && statusRevisionId !== undefined);
+  const port = String(PLUGIN_RUNTIME_STATUS_PORT);
+  if (needsPrivateStatus) {
+    const revisionId = required(statusRevisionId, "Runtime status revision ID");
+    variables.push(
+      { name: "OPENCLAW_AGENT_REVISION_ID", value: revisionId },
+      { name: "OPENCLAW_RUNTIME_STATUS_CONTAINER", value: role },
+      { name: "OPENCLAW_RUNTIME_STATUS_PORT", value: port },
+      { name: "OPENCLAW_POD_UID", valueFrom: { fieldRef: { fieldPath: "metadata.uid" } } },
+    );
+  }
+  if (gateway && needsPluginStatus) {
+    variables.push(
+      { name: "OPENCLAW_PLUGIN_STATUS_CONTAINER", value: role },
+      { name: "OPENCLAW_PLUGIN_STATUS_PORT", value: port },
+    );
+    if (pluginWarnings.length > 0) {
+      const value = JSON.stringify(pluginWarnings);
+      variables.push({ name: "OPENCLAW_PLUGIN_FAILURES_JSON", value });
+    }
+  }
+  return { variables, volumes, volumeMounts, needsPrivateStatus };
+}
+
 function gatewayConfigurationDocument(
   revision: AgentRevision,
   nativeRuntime: NativeRuntimeSnapshot | undefined,
@@ -18123,21 +18259,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           "SandboxDriver TLS trust belongs only to its dedicated Agent Gateway.",
         );
       }
-      volumes.push({
+      mountConfigMap(volumes, volumeMounts, {
         name: HARNESS_TRUST_VOLUME,
-        configMap: {
-          name: this.harnessTrustName(
-            required(ownership.agentId, "Harness trust Agent ID"),
-            configuration.revisionId,
-          ),
-          items: [{ key: HARNESS_TRUST_FILE, path: HARNESS_TRUST_FILE }],
-          optional: false,
-        },
-      });
-      volumeMounts.push({
-        name: HARNESS_TRUST_VOLUME,
+        configMapName: this.harnessTrustName(
+          required(ownership.agentId, "Harness trust Agent ID"),
+          configuration.revisionId,
+        ),
+        keys: [HARNESS_TRUST_FILE],
         mountPath: HARNESS_TRUST_DIRECTORY,
-        readOnly: true,
       });
       variables.push({
         name: "NODE_EXTRA_CA_CERTS",
@@ -18156,25 +18285,16 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         ]
       : [];
     if (configuration !== undefined) {
-      volumes.push({
+      mountConfigMap(volumes, volumeMounts, {
         name: CONFIGURATION_VOLUME,
-        configMap: {
-          name: configuration.name,
-          items: [
-            { key: CONFIGURATION_DOCUMENT, path: CONFIGURATION_DOCUMENT },
-            ...(this.options.executionCluster?.caBundle === undefined
-              ? []
-              : [{ key: "execution-ca.pem", path: "execution-ca.pem" }]),
-          ],
-          optional: false,
-        },
-      });
-      volumeMounts.push({
-        name: CONFIGURATION_VOLUME,
+        configMapName: configuration.name,
+        keys: [
+          CONFIGURATION_DOCUMENT,
+          ...(this.options.executionCluster?.caBundle === undefined ? [] : ["execution-ca.pem"]),
+        ],
         mountPath: writableConfiguration
           ? MANAGED_CONFIGURATION_DIRECTORY
           : CONFIGURATION_DIRECTORY,
-        readOnly: true,
       });
       variables.push({
         name: "OPENCLAW_CONFIG_PATH",
@@ -18196,18 +18316,12 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         });
       }
       if (configuration.workspaceNodeBinding !== undefined) {
-        volumes.push({
+        mountConfigMap(volumes, volumeMounts, {
           name: WORKSPACE_NODE_BINDING_VOLUME,
-          configMap: {
-            name: configuration.workspaceNodeBinding,
-            items: [{ key: WORKSPACE_NODE_BINDING_FILE, path: WORKSPACE_NODE_BINDING_FILE }],
-            optional: true,
-          },
-        });
-        volumeMounts.push({
-          name: WORKSPACE_NODE_BINDING_VOLUME,
+          configMapName: configuration.workspaceNodeBinding,
+          keys: [WORKSPACE_NODE_BINDING_FILE],
           mountPath: WORKSPACE_NODE_BINDING_DIRECTORY,
-          readOnly: true,
+          optional: true,
         });
         variables.push({
           name: "OPENCLAW_WORKSPACE_NODE_PATH",
@@ -18221,145 +18335,21 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         });
       }
     }
-    // The image supplies the releases. Both processes receive only package identities and
-    // reviewed tool selections, never account credentials.
-    if (role === "gateway" && dedicated && pluginRuntime?.runtime.kind === "openclaw") {
-      const { selections } = pluginRuntime.runtime;
-      const packages = [];
-      for (const install of managedInstalls) {
-        const selection = selections[install.id];
-        if (!selection) {
-          continue;
-        }
-        const binding =
-          install.kind === "mcp" ? managedMcpCredentialBinding(selections, install) : undefined;
-        packages.push({
-          kind: install.kind,
-          packageName: install.packageName,
-          slotId: Object.keys(install.credentials)[0],
-          id: install.id,
-          ...(selection.enabled && { releaseSha256: install.releaseSha256 }),
-          ...(binding?.toolNames.length && { toolNames: binding.toolNames }),
-          ...(binding?.approvalToolNames.length && {
-            approvalToolNames: binding.approvalToolNames,
-          }),
-        });
-      }
-      if (packages.length > 0) {
-        variables.push({ name: MANAGED_PLUGIN_ENVIRONMENT, value: JSON.stringify(packages) });
-      }
-    }
-    const needsPluginRuntime =
-      pluginRuntime !== undefined &&
-      ((pluginRuntime.runtime.kind === "openclaw" && role === "gateway") ||
-        (pluginRuntime.runtime.kind === "codex" &&
-          role === "gateway" &&
-          embedded &&
-          (Object.keys(pluginRuntime.runtime.selections).length > 0 ||
-            pluginRuntime.runtime.repositoryBrokerNetworkPolicy !== undefined)) ||
-        (pluginRuntime.runtime.kind === "codex" && role === "agent" && runtime !== undefined) ||
-        (pluginRuntime.runtime.kind === "codex" && role === "gateway" && !embedded));
-    const hasEnabledPlugins =
-      pluginRuntime !== undefined &&
-      Object.values(pluginRuntime.runtime.selections).some((selection) => selection.enabled);
-    const providerPreparesCodexPlugins =
-      dedicated &&
-      pluginRuntime?.runtime.kind === "codex" &&
-      // Strands projects the transport verifier into its contained Codex launcher.
-      // Both verifier-based providers install the selected plugins over stdio
-      // before serving. Their initial Gateway can issue the node setup immediately.
-      (this.sandboxDriver?.implementation === "strands-box" ||
-        (role === "agent"
-          ? harnessAuth?.environment.some(({ name }) => name === APP_TOKEN_SHA) === true
-          : this.sandboxDriver?.implementation === "openshell"));
-    if (providerPreparesCodexPlugins && role === "gateway") {
-      variables.push({ name: "OPENCLAW_CODEX_PLUGINS_PREPARED", value: "true" });
-    }
-    const needsPluginStatus =
-      needsPluginRuntime && hasEnabledPlugins && !providerPreparesCodexPlugins;
-    const statusRevisionId = configuration?.revisionId ?? ownership.revisionId;
-    const needsRuntimeStatus =
-      runtime !== undefined &&
-      (role === "agent" || role === "gateway") &&
-      statusRevisionId !== undefined;
-    const needsPrivateStatus = needsPluginStatus || needsRuntimeStatus;
-    if (needsPluginRuntime) {
-      volumes.push({
-        name: PLUGIN_RUNTIME_VOLUME,
-        configMap: {
-          name: pluginRuntime.name,
-          items: [
-            { key: PLUGIN_RUNTIME_MANIFEST, path: PLUGIN_RUNTIME_MANIFEST },
-            ...(publicGithubRead === undefined
-              ? []
-              : [{ key: PUBLIC_GITHUB_READ_SKILL, path: PUBLIC_GITHUB_READ_SKILL }]),
-            ...(pluginRuntime.runtime.kind === "codex" && role === "agent"
-              ? [{ key: PLUGIN_RUNTIME_CODEX_CONFIG, path: PLUGIN_RUNTIME_CODEX_CONFIG }]
-              : []),
-          ],
-          optional: false,
-        },
-      });
-      volumeMounts.push({
-        name: PLUGIN_RUNTIME_VOLUME,
-        mountPath: PLUGIN_RUNTIME_DIRECTORY,
-        readOnly: true,
-      });
-      if (publicGithubRead !== undefined) {
-        // The Gateway discovers its managed skill; the Harness needs the same
-        // read-only file for native Codex. Neither uses the durable workspace.
-        volumeMounts.push({
-          name: PLUGIN_RUNTIME_VOLUME,
-          mountPath: publicGithubRead.skillPath,
-          subPath: PUBLIC_GITHUB_READ_SKILL,
-          readOnly: true,
-        });
-      }
-      if (role !== "agent") {
-        variables.push({
-          name: PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT,
-          value: `${PLUGIN_RUNTIME_DIRECTORY}/${PLUGIN_RUNTIME_MANIFEST}`,
-        });
-      }
-    }
-    if (needsPrivateStatus) {
-      variables.push(
-        {
-          name: "OPENCLAW_AGENT_REVISION_ID",
-          value: required(statusRevisionId, "Runtime status revision ID"),
-        },
-        {
-          name: "OPENCLAW_RUNTIME_STATUS_CONTAINER",
-          value: role,
-        },
-        {
-          name: "OPENCLAW_RUNTIME_STATUS_PORT",
-          value: String(PLUGIN_RUNTIME_STATUS_PORT),
-        },
-        {
-          name: "OPENCLAW_POD_UID",
-          valueFrom: { fieldRef: { fieldPath: "metadata.uid" } },
-        },
-      );
-    }
-    if (needsPluginStatus && role !== "agent") {
-      variables.push(
-        {
-          name: "OPENCLAW_PLUGIN_STATUS_CONTAINER",
-          value: role,
-        },
-        {
-          name: "OPENCLAW_PLUGIN_STATUS_PORT",
-          value: String(PLUGIN_RUNTIME_STATUS_PORT),
-        },
-      );
-      if (pluginWarnings.length > 0) {
-        variables.push({
-          name: "OPENCLAW_PLUGIN_FAILURES_JSON",
-          value: JSON.stringify(pluginWarnings),
-        });
-      }
-    }
+    const pluginMaterial = deploymentPluginMaterial({
+      role,
+      embedded,
+      pluginRuntime,
+      pluginWarnings,
+      hasRuntime: runtime !== undefined,
+      provider: this.sandboxDriver?.implementation,
+      harnessEnvironment: harnessAuth?.environment,
+      publicGithubRead,
+      statusRevisionId: configuration?.revisionId ?? ownership.revisionId,
+    });
+    variables.push(...pluginMaterial.variables);
+    volumeMounts.push(...pluginMaterial.volumeMounts);
+    volumes.push(...pluginMaterial.volumes);
+    const { needsPrivateStatus } = pluginMaterial;
     if (repositoryMaterial !== undefined) {
       if ((role === "gateway" && !embedded) || runtime === undefined) {
         throw new ConfigurationFailure(
