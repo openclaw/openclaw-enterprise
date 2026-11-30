@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-11-26
-last_updated_session: authoring-run/b6362a0b-1ad4-4db1-9018-9dba014291fc
+updated: 2026-11-30
+last_updated_session: authoring-run/57fc1a58-2a28-4131-a3b3-2374db4f4acf
 ---
 
 # Credential source lifecycle flow
@@ -85,7 +85,7 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 `packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
 
-The caller binds a ready Source in the same Namespace and selects it for Harness authentication. OCC verifies the Source owner, the provider's authorized destination, and the caller's and Agent's Source permissions. Admission uses a valid saved network grant or derives the exact [preset model requests](../reference/credential-sources/managed-static.md#native-model-requests) within the Installation ceiling. OCC records the Source reference and separate network and per-binding injection policies in the Agent revision. For a Plugin connection, OCC also checks the requests reported by the Plugin Driver against the current Source Template. The [native qualifier](../../apps/controller/src/composition/openshell-credential-admission.ts) compiles the complete proposed policy against the selected Sandbox defaults. OCC refuses an unsupported or ambiguous policy before it saves a revision or queues deployment.
+The caller selects a ready Source in the same Namespace for Harness authentication. OCC verifies ownership, the provider destination, and both caller and Agent permissions. Admission uses a valid saved network grant or derives [preset model requests](../reference/credential-sources/managed-static.md#native-model-requests) within the Installation ceiling. The revision stores the Source reference, network policy, and per-binding injection policies. OCC checks Plugin Driver requests against the current Source Template. The [native qualifier](../../apps/controller/src/composition/openshell-credential-admission.ts) compiles that policy against Sandbox defaults. OCC rejects ambiguous or unsupported policy before saving or queuing the revision.
 
 <a id="4-resolve-the-source-at-dispatch"></a>
 <a id="pending-native-integration"></a>
@@ -94,15 +94,15 @@ The caller binds a ready Source in the same Namespace and selects it for Harness
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevisionWorkloads`, `apps/controller/src/worker.ts:configureCredentialDeployment`, `apps/controller/src/drivers/credential-proxy/openshell.ts:configureDeployment`
 
-Compute records an idle Sandbox with model credential routes withheld, opens the authenticated operator enrollment route, and requests Worker configuration. Worker rechecks the deploying actor and Agent's Source access, matches each Source's identity, type, and TokenService instance to the revision snapshot, and refuses withdrawn or unavailable Sources. Proxy receives a resolver limited to admitted Sources.
+Compute records an idle Sandbox without model credential routes, opens the authenticated operator enrollment route, and requests Worker configuration. Worker rechecks actor and Agent access, verifies each Source's identity, type, and TokenService instance against the revision, and refuses withdrawn or unavailable Sources. Proxy can resolve only admitted Sources.
 
-For OCC custody, OpenShell Proxy creates or reuses a Provider per projection, resolving each Source at most once for new copies. Existing Providers attach without renewal. Each binding receives a fresh placeholder; failed attachment triggers cleanup. OpenShell refuses to delete an attached Provider.
+For OCC custody, Proxy creates or reuses one Provider per projection. New copies need at most one resolution per Source. Existing Providers attach without renewal. Each binding gets a fresh placeholder. Failed attachments trigger cleanup. OpenShell refuses to delete attached Providers.
 
 For [OpenShell custody](../reference/credential-sources/managed-static.md#preview-openshell-custody), `apps/controller/src/drivers/token-service/openshell.ts:resolveNativeProvider` verifies Source, Workspace, and Provider identity. Proxy attaches that Provider. `apps/controller/src/drivers/sandbox/openshell.ts:prepareStagedHarness` maps its Source-specific supervisor placeholder to the binding's environment and removes the internal variable before starting the Harness.
 
 Admission freezes the [three OAuth requests](../reference/credential-sources.md#codex-account-model-requests) or [seven PAT requests](../reference/credential-sources/managed-static.md#codex-pat) for one stock executable within the Installation ceiling. Both receive placeholders. Worker also projects trusted account metadata for OAuth.
 
-Sandbox compiles HTTP and managed MCP bindings. MCP checks exact RPCs and selected tools at the approved endpoint. Sandbox refuses overlapping credential-free routes and unsupported broad Plugin grants. For Git, Proxy compares the complete effective policy, allowing name-only rules for approved attached Providers. Compute waits for Sandbox policy and Proxy readiness. See the [Proxy Driver reference](../reference/drivers/credential-proxy.md) for MCP exceptions.
+Sandbox compiles HTTP and managed MCP bindings. MCP checks exact RPCs and selected tools at the approved endpoint. Sandbox refuses overlapping credential-free routes and unsupported broad Plugin grants. For Git, Proxy compares the complete effective policy, allowing name-only rules for approved attached Providers. During staged activation, OpenShell derives the policy request ID from the Agent revision and observed Sandbox resource version. A new version requires a new ID. Compute waits for Sandbox policy and Proxy readiness. See [MCP exceptions](../reference/drivers/credential-proxy.md).
 
 ### 4. Activate and stop the Agent
 
@@ -194,6 +194,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 11:27: Trace OpenShell policy retries after the Sandbox resource version changes. (authoring-run/57fc1a58-2a28-4131-a3b3-2374db4f4acf - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)
 
 - 2026-11-26 09:03: Check serving readiness for an already-persisted Source version without rewriting the Provider. (authoring-run/b6362a0b-1ad4-4db1-9018-9dba014291fc - fdd646b4ab8a8c9ad44a10ecfe09f88acae35735)
 

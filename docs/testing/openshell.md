@@ -259,9 +259,10 @@ and model. Explicit flags override inherited and prepared settings. Native helpe
 bootstrap and its selected native test use `OPENAI_API_KEY`, not `CODEX_ACCESS_TOKEN`.
 Full OpenShell lane preparation still requires a token for its dedicated PAT cases.
 The local helper retains its destination through resource preparation and reset.
-In CI, custom endpoints require focused upstream, refresh, withdrawal, or Gateway
-tool-policy tests. The staged first-Agent test uses the built-in TokenService
-OpenAI preset. Whole-lane CI preparation rejects endpoint overrides before setup.
+The staged first-Agent, model Source withdrawal, and Gateway tool-policy tests use the
+built-in TokenService OpenAI preset at `https://api.openai.com/v1`. The historical
+upstream and refresh tests accept custom endpoints on a matching pre-cutover release.
+Whole-lane CI preparation rejects endpoint overrides before setup.
 
 Both commands disable ServiceAccount token projection for the OpenShell Harness.
 `test` requires an authorized `OPENAI_API_KEY`. `demo` prompts for one if it is unset. `demo` leaves the
