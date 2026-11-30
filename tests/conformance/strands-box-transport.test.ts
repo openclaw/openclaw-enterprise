@@ -8,7 +8,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 import test, { type TestContext } from "node:test";
-import { createServer as createTcpServer, connect, type Server, type Socket } from "node:net";
+import { createServer as createTcpServer, connect, type Server, Socket } from "node:net";
 import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID, createHash } from "node:crypto";
@@ -274,9 +274,21 @@ test(
   { timeout: 3000 },
   async (t) => {
     const harness = await supervisor(t);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const accepted = once(harness.server, "connection");
     const native = await harness.pendingHandshake(harness.server);
+    const [raw]: unknown[] = await accepted;
+    assert.ok(raw instanceof Socket);
     const diagnostic = await harness.pendingHandshake(harness.diagnostics);
+    const listeners = raw.listenerCount("close");
+    const destroy = t.mock.method(raw, "destroy");
+
+    // Stop must cancel the pending deadline before the asynchronous close event.
     harness.stop();
+    assert.equal(raw.listenerCount("close"), listeners - 1);
+    assert.equal(destroy.mock.callCount(), 1);
+    t.mock.timers.tick(5000);
+    assert.equal(destroy.mock.callCount(), 1);
     await Promise.all([native.closed, diagnostic.closed]);
   },
 );
