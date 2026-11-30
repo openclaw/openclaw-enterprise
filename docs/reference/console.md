@@ -46,14 +46,13 @@ HTML.
 
 ## Browse and select a Namespace
 
-The sidebar opens **Agents**, **Credentials**, or **Namespaces**. **Credentials** opens the Secrets tab for the selected Namespace. Installation administrators can also open [Connection templates](connection-templates.md). **Refresh** repeats the read.
-Configure models during creation. [Experimental Backends](backends.md) stay
-hidden. Namespace rows open their Agents.
+**Credentials** lists Namespace Sources and Secrets; administrators can open [Connection templates](connection-templates.md). **Refresh** rereads. Configure models during creation. [Experimental Backends](backends.md) stay hidden. Namespaces open Agents.
 
 | Page          | Scope and permission                                                                                                 |
 | ------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Agents        | Selected Namespace; Namespace `read`, then exact Agent `read` filtering.                                             |
 | Secrets       | Selected Namespace; Namespace `read`, then exact Secret `read` filtering.                                            |
+| Sources       | Selected Namespace; Namespace `read`, then exact Credential Source `read` filtering.                                 |
 | Namespaces    | Installation-wide collection filtered by exact Namespace `read`.                                                     |
 | Observability | External [`observability.url`](configuration.md#installation-startup-configuration) link; Installation `administer`. |
 
@@ -131,8 +130,8 @@ Kubernetes differences, inspection scope, and unavailable states.
 
 ## Manage Namespace Secrets
 
-The **Secrets** page lists metadata, creates Secrets, replaces values, inspects
-consumers, and deletes unreferenced Secrets through the existing Secret API.
+In **Credentials**, view Secret metadata and consumers, create Secrets, replace
+values, or delete unreferenced Secrets.
 Creation needs collection `secret:create`; replacement and deletion need exact
 `secret:update` and `secret:delete`. Read access does not grant mutation or use.
 The API authorizes each operation; a refusal disables the submitted action.
@@ -143,6 +142,8 @@ Namespace. **Refresh** clears it.
 
 Follow [Manage Secrets in the console](../guides/console/secrets.md) for procedures,
 replacement delivery, deletion effects, and uncertain-write recovery.
+
+See [Managed static Sources](credential-sources/managed-static.md#console) for creation and reuse.
 
 ## Agent creation and deployment
 
@@ -168,8 +169,8 @@ versions, and the Slack channel editor are described in
 
 ## Stop and resume an Agent
 
-Select **Stop Agent** or the Agent's list-row Stop icon, review its effect, and
-confirm. Stop requires exact Agent `operate`. It requests shutdown while
+Select **Stop Agent** or its row icon to review the effect. Check the Agent name
+and ID before confirming Stop or Delete. Stop requires exact Agent `operate`. It requests shutdown while
 retaining version history, credentials, gateway state, and workspace files.
 
 An accepted request means shutdown was queued; the list row shows **Stop
@@ -214,9 +215,9 @@ Agent or a Slack lookup, show the API's sentence naming the missing grant; denia
 an Installation administrator, who grants access. A version link the page cannot list says the
 version does not exist or your access does not include it, because a reader granted read per
 version cannot tell the two apart.
-A rejected model credential tells a person without Agent update which grants fix it: Agent
-update to choose another credential, or, for a Secret-backed credential, Secret update on that
-Secret to replace its value. It also says who gives them.
+After startup authentication fails, the Console tells readers without Agent update
+which grants they need and who grants them. Choosing another authentication source
+requires Agent update. Replacing a Secret value requires Secret update on that Secret.
 A refusal the API explains, such as an invalid field, a name already in use or a
 lifecycle change, shows the API's sentence; a rate limit says how long to wait.
 The console also shows named dependency refusals, recorded deployment and policy
