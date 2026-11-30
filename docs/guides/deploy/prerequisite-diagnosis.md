@@ -9,14 +9,14 @@ context, or run commands inside Pods.
 
 ## Keep the credential plugin policy in force
 
-If your organization restricts which programs kubectl can run for credentials,
-use `--require-kuberc` for both diagnosis and EKS address collection. Use this
-mode only when the credential owner approves a policy-only JSON file as the
-authoritative policy for this run. Do not convert a managed YAML file or
-copy selected rules into a weaker policy.
+Set `KUBERC` to the absolute path of the policy-only JSON file approved by
+the credential owner. Diagnosis and EKS inventory enforce that policy
+automatically. Do not convert a managed YAML file or copy selected rules into
+a weaker policy.
 
-Set `KUBERC` to the absolute path the owner supplies. Leave
-`KUBECTL_KUBERC` unset or set to `true`. For example, to run a prepared plan:
+Leave `KUBECTL_KUBERC` unset or set it to `true`. An empty path or a
+conflicting opt-out stops the run. Add `--require-kuberc` to stop even if
+the path disappears from the environment and the context uses a static token.
 
 ```bash
 KUBERC=/secure/occ/operator-policy.json TMPDIR="$RUN_DIR" \
@@ -73,16 +73,19 @@ exist. You need AWS CLI access to call `sts get-caller-identity`,
 `eks describe-cluster`, and `ec2 describe-network-interfaces`. The Kubernetes
 identity needs to read the `default/kubernetes` Service and list its EndpointSlices.
 
-Address collection pins the verified server and CA in a private temporary
-kubeconfig. Set `TMPDIR` to an existing private directory. In the example below,
-use `KUBECTL_KUBERC=false` only with the credential owner's permission to disable
-all kubectl preferences. If policy is required, replace that prefix with the
-owner's absolute `KUBERC` path and add [`--require-kuberc`](#keep-the-credential-plugin-policy-in-force).
+Address collection pins the verified server and CA in a private kubeconfig.
+Set `TMPDIR` to an existing private directory. Supply the
+[approved policy](#keep-the-credential-plugin-policy-in-force).
 
 ```bash
-KUBECTL_KUBERC=false TMPDIR=/secure/occ/prerequisite-run node scripts/diagnose-kubernetes-prerequisites.ts \
+KUBERC=/secure/occ/operator-policy.json TMPDIR=/secure/occ/prerequisite-run \
+  node scripts/diagnose-kubernetes-prerequisites.ts --require-kuberc \
   --inventory-eks "$EKS_CLUSTER_ARN" --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT"
 ```
+
+Inventory requires a policy or an explicit opt-out, even for static credentials.
+Only with the credential owner's approval, unset `KUBERC`, omit
+`--require-kuberc` and set `KUBECTL_KUBERC=false` for this command.
 
 Success prints JSON with `apiCidrs` for API egress and `eks.webhookCidrs` for
 webhook ingress. Each address is IPv4 with a `/32` prefix. API address
@@ -198,12 +201,11 @@ Use an exec plugin, token or client certificate in place of a built-in
 kubeconfig `auth-provider`. The command refuses built-in providers before
 making requests because their refresh can replace credentials in a kubeconfig.
 
-By default, diagnosis disables kubectl preferences so command defaults cannot
-change the target. An approved token or client certificate needs no plugin.
-For an exec plugin, [keep the required policy in force](#keep-the-credential-plugin-policy-in-force).
-Only prefix the command with `KUBECTL_KUBERC=false` if the credential owner
-permits disabling preferences, including the plugin policy. Check inherited
-`KUBECTL_KUBERC=false` or `KUBERC=off` before running the command.
+With both variables unset, diagnosis disables kubectl preferences and refuses
+exec plugins. It accepts tokens and client certificates. Neither command reads
+`~/.kube/kuberc` implicitly. Check for inherited `KUBECTL_KUBERC=false` or
+`KUBERC=off`. Either permits unrestricted exec during diagnosis. Use these
+settings only with the credential owner's approval.
 
 The operator needs named reads of the GatewayClass, Deployments,
 CRDs, namespace and `default/kubernetes` Service, and list access to that
@@ -214,7 +216,7 @@ check needs `get` access to the named Service and NetworkPolicy.
 ## Run and interpret the checks
 
 Set `RUN_DIR` to an existing private directory that contains `prerequisites.json`.
-Use the command-local `KUBECTL_KUBERC=false` prefix when approved for an exec plugin.
+For an exec plugin, [supply the approved policy](#keep-the-credential-plugin-policy-in-force).
 
 ```bash
 RUN_DIR=/secure/occ/prerequisite-run

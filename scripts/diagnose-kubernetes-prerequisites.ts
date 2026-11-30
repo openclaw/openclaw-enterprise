@@ -509,7 +509,7 @@ async function withRequiredKuberc(
     (commandEnv.KUBECTL_KUBERC !== undefined && commandEnv.KUBECTL_KUBERC !== "true")
   ) {
     throw new KubercError(
-      "--require-kuberc requires an absolute KUBERC path and KUBECTL_KUBERC unset or true.",
+      "Policy enforcement requires an absolute KUBERC path and KUBECTL_KUBERC unset or true.",
     );
   }
   const copy = resolve(directory, "kuberc.json");
@@ -1337,8 +1337,8 @@ async function diagnose(
     } else if (
       !requireKuberc &&
       user?.exec?.command &&
-      process.env.KUBERC !== "off" &&
-      process.env.KUBECTL_KUBERC !== "false"
+      commandEnv.KUBERC !== "off" &&
+      commandEnv.KUBECTL_KUBERC !== "false"
     ) {
       // Require the operator to opt out before running an exec plugin with
       // kuberc disabled, even if no policy exists when the context is resolved.
@@ -1346,7 +1346,7 @@ async function diagnose(
         status: "failed",
         summary: "Choose how kubectl should authorize the selected credential plugin.",
         action:
-          "Use --require-kuberc with the credential owner’s policy file, or use an approved non-plugin context. Set KUBECTL_KUBERC=false only if the owner permits disabling preferences.",
+          "Set KUBERC to the credential owner’s policy file, or use an approved non-plugin context. Set KUBECTL_KUBERC=false only if the owner permits disabling preferences.",
       };
     } else if (
       !selectedEndpoint ||
@@ -1908,12 +1908,17 @@ async function main(): Promise<void> {
       context: { type: "string" },
     },
   });
+  // An empty or conflicting selection must never fall back to unrestricted exec.
+  const requireKuberc =
+    values["require-kuberc"] ||
+    (commandEnv.KUBERC !== undefined && commandEnv.KUBERC !== "off") ||
+    (commandEnv.KUBECTL_KUBERC !== undefined && commandEnv.KUBECTL_KUBERC !== "false");
   let config: DiagnosticPlan | InventoryPlan;
   if (values["inventory-eks"] !== undefined && values.config === undefined && !values.json) {
     // Require an explicit choice before a mutable kubeconfig can select a plugin.
-    if (!values["require-kuberc"] && process.env.KUBECTL_KUBERC !== "false") {
+    if (!requireKuberc && commandEnv.KUBECTL_KUBERC !== "false") {
       throw new DiagnosticError(
-        "Use --require-kuberc with the credential owner’s policy file, or obtain the inventory from the infrastructure owner. Running without preferences requires explicit KUBECTL_KUBERC=false and the credential owner’s permission.",
+        "Set KUBERC to the credential owner’s policy file, or obtain the inventory from the infrastructure owner. Running without preferences requires explicit KUBECTL_KUBERC=false and the credential owner’s permission.",
       );
     }
     config = {
@@ -1938,7 +1943,7 @@ async function main(): Promise<void> {
   let report: DiagnosticReport | AddressInventory;
   let cleanupFailed = false;
   try {
-    report = await diagnose(config, directory, cancellation.signal, values["require-kuberc"]);
+    report = await diagnose(config, directory, cancellation.signal, requireKuberc);
   } finally {
     try {
       await rm(directory, { recursive: true, force: true });

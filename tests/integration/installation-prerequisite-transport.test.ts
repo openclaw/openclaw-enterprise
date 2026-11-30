@@ -786,28 +786,20 @@ fi
       ["DenyAll", execUser, 2, "unknown"],
       ["a static token alongside exec", { ...execUser, token: replacementToken }, 1, "failed"],
     ] as const) {
-      await t.test(
-        `required kuberc prevents credential use with ${name}`,
-        policyClient,
-        async () => {
-          await writeFile(policyFile, denyAll);
-          await rm(pluginMarker, { force: true });
-          const checks = await observations(
-            config("bearer", user),
-            code,
-            { KUBERC: policyFile },
-            policyArgs,
-          );
-          assert.equal(checks.get("kubernetes-api")?.status, status);
-          await assert.rejects(stat(pluginMarker), { code: "ENOENT" });
-          assert.equal(httpsRequests.length + httpRequests.length, 0);
-        },
-      );
+      await t.test(`KUBERC alone prevents credential use with ${name}`, policyClient, async () => {
+        await writeFile(policyFile, denyAll);
+        await rm(pluginMarker, { force: true });
+        const checks = await observations(config("bearer", user), code, { KUBERC: policyFile });
+        assert.equal(checks.get("kubernetes-api")?.status, status);
+        await assert.rejects(stat(pluginMarker), { code: "ENOENT" });
+        assert.equal(httpsRequests.length + httpRequests.length, 0);
+      });
     }
     await t.test(
       "required kuberc rejects missing or invalid policy and conflicting flags before authentication",
       async () => {
-        await writeFile(path, execConfig, { mode: 0o600 });
+        // A missing policy must stop the run even if the context now uses a token.
+        await writeFile(path, config("bearer", { token }), { mode: 0o600 });
         await rm(pluginMarker, { force: true });
         httpsRequests.length = 0;
         httpRequests.length = 0;
@@ -1066,8 +1058,7 @@ esac
         const environment = {
           PATH: `${directory}:${process.env.PATH}`,
           TEST_AWS_CALLS: awsCalls,
-          KUBERC: join(directory, "operator-preferences"),
-          TEST_EXPECTED_KUBERC: join(directory, "operator-preferences"),
+          TEST_EXPECTED_KUBERC: "",
         };
         const tunnel = { ...endpoint.verified, "tls-server-name": dnsName };
         await writeFile(
@@ -1287,21 +1278,25 @@ esac
 
               // Direct AWS calls retain the caller's environment. Kubectl must
               // enforce the allowlist when invoking AWS as a credential plugin.
-              const requiredArgs = [...args, "--require-kuberc"];
-              await writeFile(environment.KUBERC, JSON.stringify(allowlist("another-plugin")));
+              const selected = {
+                ...environment,
+                KUBERC: policyFile,
+                TEST_EXPECTED_KUBERC: policyFile,
+              };
+              await writeFile(policyFile, JSON.stringify(allowlist("another-plugin")));
               httpsRequests.length = 0;
               await rm(pluginMarker, { force: true });
               await expectInventoryFailure(
                 supportsPolicy ? /kubernetes-api/u : /stock kubectl/u,
-                requiredArgs,
-                environment,
+                args,
+                selected,
               );
               await assert.rejects(stat(pluginMarker), { code: "ENOENT" });
               assert.equal(httpsRequests.length + httpRequests.length, 0);
 
               if (supportsPolicy) {
-                await writeFile(environment.KUBERC, JSON.stringify(allowlist("aws")));
-                await expectCompleteInventory(environment, requiredArgs);
+                await writeFile(policyFile, JSON.stringify(allowlist("aws")));
+                await expectCompleteInventory(selected, args);
               }
 
               // Valid IPv4 replies cannot conceal a structurally invalid or unrelated item.

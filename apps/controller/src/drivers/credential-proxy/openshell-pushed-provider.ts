@@ -15,6 +15,8 @@ import {
   MANAGED_BY_LABEL,
   SOURCE_ID_LABEL,
   openShellProviderName,
+  openShellStaticBearerProfile,
+  openShellStaticBearerProfileVersion,
 } from "../../backends/openshell.ts";
 import {
   OpenShellProviderAlreadyExistsError,
@@ -97,58 +99,19 @@ function profileForSource(
   environment: string,
   name: string,
 ): OpenShellProviderProfile {
-  return {
+  return openShellStaticBearerProfile({
     id: name,
     displayName: "OCC credential delivery",
-    category: "PROVIDER_PROFILE_CATEGORY_OTHER",
-    credentials: [
-      {
-        name: environment,
-        envVars: [environment],
-        required: true,
-        authStyle: "bearer",
-        headerName: "authorization",
-        stablePlaceholder: true,
-      },
-    ],
-    endpoints: [],
-    binaries: [],
-    inferenceCapable: false,
+    environment,
     annotations: deliveryOwnership(sourceRef),
-  };
+  });
 }
 
 function checkProfile(
   stored: OpenShellStoredProviderProfile | undefined,
-  profile: OpenShellProviderProfile,
+  expected: OpenShellProviderProfile,
 ): string {
-  const definition = stored?.definition;
-  const credentials = Array.isArray(definition?.credentials) ? definition.credentials : [];
-  const credential = asRecord(credentials[0]);
-  const expected = profile.credentials[0]!;
-  if (
-    !stored ||
-    stored.id !== profile.id ||
-    !/^[1-9]\d*$/.test(stored.resourceVersion) ||
-    !isDeepStrictEqual(stored.annotations, profile.annotations) ||
-    !definition ||
-    definition.inference_capable === true ||
-    (Array.isArray(definition.endpoints) && definition.endpoints.length !== 0) ||
-    (Array.isArray(definition.binaries) && definition.binaries.length !== 0) ||
-    (Array.isArray(definition.files) && definition.files.length !== 0) ||
-    credentials.length !== 1 ||
-    !credential ||
-    credential.name !== expected.name ||
-    !isDeepStrictEqual(credential.env_vars, expected.envVars) ||
-    credential.required !== true ||
-    credential.auth_style !== expected.authStyle ||
-    credential.header_name !== expected.headerName ||
-    credential.stable_placeholder !== true ||
-    credential.refresh !== undefined
-  ) {
-    refuse();
-  }
-  return stored.resourceVersion;
+  return openShellStaticBearerProfileVersion(stored, expected) ?? refuse();
 }
 
 function ownsDeliveryProvider(
@@ -369,8 +332,11 @@ export async function prepareOccTokenServiceProviderCopy(input: {
   let resolved: ResolvedCredential;
   try {
     resolved = await input.resolveCredential();
-  } catch {
+  } catch (error) {
     signal.throwIfAborted();
+    if (error instanceof ActivationPendingError && error.code === "CREDENTIAL_ACTIVATION_PENDING") {
+      throw error;
+    }
     refuse();
   }
   if (!resolved.credential || !resolved.version) {
@@ -427,7 +393,7 @@ export async function updateOccTokenServiceProviderCopy(input: {
 }): Promise<
   | {
       readonly provider: OpenShellPushedProvider;
-      readonly update: OpenShellProviderResponse;
+      readonly update?: OpenShellProviderResponse;
     }
   | undefined
 > {
@@ -463,9 +429,6 @@ export async function updateOccTokenServiceProviderCopy(input: {
   }
   const profileVersion = checkProfile(stored, profileForSource(sourceRef, environment, name));
   const current = checkProvider(existing, sourceRef, name, workspace, owner.id, profileVersion);
-  if (!client.updateProviderCredentialsConditionally) {
-    refuse();
-  }
   const resolved = await input.resolveCredential();
   signal.throwIfAborted();
   if (
@@ -475,8 +438,14 @@ export async function updateOccTokenServiceProviderCopy(input: {
   ) {
     refuse();
   }
-  // A prior update may have persisted this Source version before its targets were ready.
-  // Reissuing the conditional delivery obtains fresh receipts for their serving state.
+  // A versioned retry can observe the persisted copy without invalidating its serving generation.
+  // A versionless notification is an explicit delivery repair and still writes the credential.
+  if (input.version === current.sourceVersion) {
+    return { provider: current };
+  }
+  if (!client.updateProviderCredentialsConditionally) {
+    refuse();
+  }
   const updated = await client.updateProviderCredentialsConditionally(
     {
       workspace,
