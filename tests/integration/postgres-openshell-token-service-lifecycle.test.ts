@@ -209,12 +209,17 @@ test(
     // approaching it in JavaScript string length.
     const replacement = "é".repeat(4096);
     const oversized = `${replacement}x`;
+    const shortReplacement = "short-replacement-token";
+    const defaultInputErrorMessage =
+      "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.";
+    const lineBreakErrorMessage =
+      "Static credentials for this TokenService must not contain carriage returns (CR) or line feeds (LF).";
     const base = `/namespaces/${namespaceId}/credential-sources`;
     const profilesBefore = await client.listProviderProfiles(workspace, t.signal);
-    for (const [label, rejectedSecret] of [
-      ["Oversized OpenAI key", oversized],
-      ["Trailing LF OpenAI key", `${original}\n`],
-      ["Trailing CR OpenAI key", `${original}\r`],
+    for (const [label, rejectedSecret, expectedMessage] of [
+      ["Oversized OpenAI key", oversized, defaultInputErrorMessage],
+      ["Trailing LF OpenAI key", `${original}\n`, lineBreakErrorMessage],
+      ["Trailing CR OpenAI key", `${original}\r`, lineBreakErrorMessage],
     ]) {
       const rejectedCreate = await inject("POST", base, {
         name: label,
@@ -224,6 +229,7 @@ test(
       });
       assert.equal(rejectedCreate.statusCode, 400, rejectedCreate.body);
       assert.equal(rejectedCreate.json().error.code, "INVALID_REQUEST");
+      assert.equal(rejectedCreate.json().error.message, expectedMessage);
     }
     const profilesAfter = await client.listProviderProfiles(workspace, t.signal);
     assert.deepEqual(
@@ -337,10 +343,15 @@ test(
     );
     assert.deepEqual(denialAudit.rows, [{ kind: "authorization_denial", outcome: "denied" }]);
 
-    for (const rejectedSecret of [oversized, `${replacement}\n`, `${replacement}\r`]) {
+    for (const [rejectedSecret, expectedMessage] of [
+      [oversized, defaultInputErrorMessage],
+      [`${shortReplacement}\n`, lineBreakErrorMessage],
+      [`${shortReplacement}\r`, lineBreakErrorMessage],
+    ]) {
       const rejectedUpdate = await inject("PATCH", sourcePath, { secret: rejectedSecret });
       assert.equal(rejectedUpdate.statusCode, 400, rejectedUpdate.body);
       assert.equal(rejectedUpdate.json().error.code, "INVALID_REQUEST");
+      assert.equal(rejectedUpdate.json().error.message, expectedMessage);
     }
     assert.equal(
       (await client.getProvider(workspace, name, t.signal))?.resourceVersion,

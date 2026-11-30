@@ -3568,13 +3568,13 @@ test("OpenShell TokenService rejects static credentials containing CR, LF, or NU
 
   // OpenShell rejects CR, LF, and NUL at binding time; TokenService must refuse them at enrollment
   // before writing any Source record, Provider Profile, or Provider.
-  for (const invalid of [
-    "synthetic-token\n",
-    "synthetic-token\r",
-    "synthetic-token\r\n",
-    "line1\nline2",
-    "synthetic-token\0",
-  ]) {
+  for (const [invalid, expectedReason] of [
+    ["synthetic-token\n", "line_break_not_allowed"],
+    ["synthetic-token\r", "line_break_not_allowed"],
+    ["synthetic-token\r\n", "line_break_not_allowed"],
+    ["line1\nline2", "line_break_not_allowed"],
+    ["synthetic-token\0", undefined],
+  ] as const) {
     await assert.rejects(
       driver.createSource(
         {
@@ -3587,7 +3587,11 @@ test("OpenShell TokenService rejects static credentials containing CR, LF, or NU
         },
         t.signal,
       ),
-      TokenServiceSourceInputError,
+      (error: unknown) => {
+        assert.ok(error instanceof TokenServiceSourceInputError);
+        assert.equal(error.reason, expectedReason);
+        return true;
+      },
     );
   }
   assert.equal(f.state.creates.length, 0);
@@ -3620,17 +3624,21 @@ test("OpenShell TokenService rejects static credentials containing CR, LF, or NU
     },
     tokenServiceInstanceId,
   };
-  for (const invalid of [
-    "synthetic-rotated\n",
-    "synthetic-rotated\r",
-    "synthetic-rotated\r\n",
-    "line1\nline2",
-    "synthetic-rotated\0",
-    "",
-  ]) {
+  for (const [invalid, expectedReason] of [
+    ["synthetic-rotated\n", "line_break_not_allowed"],
+    ["synthetic-rotated\r", "line_break_not_allowed"],
+    ["synthetic-rotated\r\n", "line_break_not_allowed"],
+    ["line1\nline2", "line_break_not_allowed"],
+    ["synthetic-rotated\0", undefined],
+    ["", undefined],
+  ] as const) {
     await assert.rejects(
       driver.updateSource(instance, { secret: invalid }, t.signal),
-      TokenServiceSourceInputError,
+      (error: unknown) => {
+        assert.ok(error instanceof TokenServiceSourceInputError);
+        assert.equal(error.reason, expectedReason);
+        return true;
+      },
     );
   }
   assert.equal(f.state.updates.length, 0);

@@ -97,9 +97,15 @@ function validateLifecycle(config: SourceLifecycleConfig): void {
 }
 
 function staticCredential(value: string): string {
-  if (!isNonEmptyString(value) || /[\0\r\n]/.test(value) || !value.isWellFormed()) {
+  if (!isNonEmptyString(value) || value.includes("\0") || !value.isWellFormed()) {
     throw new TokenServiceSourceInputError(
       "A static Source requires one nonempty UTF-8 credential value without NUL, CR, or LF.",
+    );
+  }
+  if (/[\r\n]/.test(value)) {
+    throw new TokenServiceSourceInputError(
+      "OpenShell static credentials must not contain CR or LF.",
+      "line_break_not_allowed",
     );
   }
   if (Buffer.byteLength(value, "utf8") > maxProviderCredentialBytes) {

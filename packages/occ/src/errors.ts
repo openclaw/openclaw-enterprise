@@ -451,8 +451,18 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
   }
 }
 
+export type TokenServiceSourceInputReason = "line_break_not_allowed";
+
 /** A submitted source field failed validation by the selected TokenService. */
-export class TokenServiceSourceInputError extends ScopeViolationError {}
+export class TokenServiceSourceInputError extends ScopeViolationError {
+  readonly reason: TokenServiceSourceInputReason | undefined;
+
+  constructor(message: string, reason?: TokenServiceSourceInputReason) {
+    super(message);
+    this.name = "TokenServiceSourceInputError";
+    this.reason = reason;
+  }
+}
 
 /** This registration was refused before the TokenService attempted any material write. */
 

@@ -991,7 +991,9 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return failure(
       400,
       "INVALID_REQUEST",
-      "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
+      error.reason === "line_break_not_allowed"
+        ? "Static credentials for this TokenService must not contain carriage returns (CR) or line feeds (LF)."
+        : "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
     );
   }
   if (
