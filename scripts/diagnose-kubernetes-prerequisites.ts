@@ -781,6 +781,8 @@ async function kubernetesGet<T>(
       resolve();
     });
   });
+  const proxyConnectionFailure =
+    "Could not connect to the local kubectl proxy for the selected endpoint. No GET was sent for this read.";
   // bind creates the socket file before listen. Retry only local connection
   // failures during startup. No HTTP request exists until this loop finishes.
   async function connectProxy() {
@@ -802,7 +804,7 @@ async function kubernetesGet<T>(
       }
       await delay(20, undefined, { signal: requestSignal });
     }
-    throw new DiagnosticError("The private transport to the selected endpoint could not start.");
+    throw new DiagnosticError(proxyConnectionFailure);
   }
 
   let transport: Socket | undefined;
@@ -890,7 +892,11 @@ async function kubernetesGet<T>(
       throw error;
     }
     if (requestSignal.aborted) {
-      throw new DiagnosticError("The selected endpoint did not respond before the deadline.");
+      throw new DiagnosticError(
+        transport
+          ? "The Kubernetes read exceeded its deadline after connecting to the local kubectl proxy."
+          : `The read deadline expired. ${proxyConnectionFailure}`,
+      );
     }
     throw new DiagnosticError("The read failed or returned incomplete data.");
   } finally {

@@ -23,7 +23,7 @@ const half = body.length / 2;
 // with 206; "no-range" sends it whole and ignores Range; "half" sends the
 // first half, then holds the connection open; "trickle" sends the next 4 bytes
 // each second and never finishes.
-type ServerMode = "fast" | "no-range" | "half" | "truncated" | "trickle" | "missing";
+type ServerMode = "fast" | "no-range" | "half" | "truncated" | "trickle" | "missing" | "edge-618";
 interface CommandResult {
   code: string | number;
   stdout: string;
@@ -45,6 +45,11 @@ async function startServer(t: TestContext, plan: (requestNumber: number) => Serv
     const mode = plan(requests.length);
     if (mode === "missing") {
       response.writeHead(404);
+      response.end();
+      return;
+    }
+    if (mode === "edge-618") {
+      response.writeHead(618);
       response.end();
       return;
     }
@@ -138,6 +143,18 @@ async function readTool(path: string) {
 }
 
 const fastAbort = { DOWNLOAD_PINNED_SPEED_LIMIT: "1000", DOWNLOAD_PINNED_SPEED_TIME: "2" };
+
+test("HTTP 618 is retried and checksum-verified once the release edge recovers", async (t) => {
+  const { url, destination, requests } = await startServer(t, (n) =>
+    n === 1 ? "edge-618" : "fast",
+  );
+  const result = await download(url, destination, sha256);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(requests.length, 2);
+  assert.match(result.stderr, /Transient download failure \(curl exit 22, HTTP 618\)/);
+  assert.match(result.stdout, /: OK$/m);
+  assert.deepEqual(await readFile(destination), body);
+});
 
 test("a stalled download is cut off and retried, then checksum-verified", async (t) => {
   const { url, destination, requests } = await startServer(t, (n) =>
