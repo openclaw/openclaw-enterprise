@@ -6,36 +6,36 @@ last_verified: "2026-11-04"
 
 # What the OpenShell Sandbox suite proves
 
-Use [OpenShell tests](openshell.md#openshell-sandbox) to run the files in
-[advisory coverage](ci/qa-advisory.md#openshell-file-coverage). They share
-[workflow fixtures](../../tests/helpers/openshell-sandbox-workflows.mjs).
-Unless stated otherwise, checks use the default Codex scenario.
+The [OpenShell workflow fixture](../../tests/helpers/openshell-sandbox-workflows.mjs)
+uses OCC TokenService for Gateway tool policy, Scratch, and model Source withdrawal.
+Namespace bootstrap also uses OCC TokenService. In-place network policy, credential
+replacement, Gateway OAuth refresh, upstream outage, and curated Codex Plugin installation
+still select the retired Credential Gateway Driver. Those scenarios require a matching
+pre-cutover release.
+See [current Source verification](../reference/credential-sources.md#implementation-status).
 
 ## Gateway tool policy
 
-The dedicated Agent policy scenario uses the existing production deployment owner
-for either `OCC_TEST_OPENSHELL_HARNESS=openclaw` or `codex`. Both use
-`OPENAI_API_KEY`; the full lane still requires `CODEX_ACCESS_TOKEN` for its
-PAT-specific owners.
+Select `openshell-gateway-tool-policy-real.test.ts` with either
+`OCC_TEST_OPENSHELL_HARNESS=openclaw` or `codex`. Supply `OPENAI_API_KEY` for
+the static OpenAI Source. The Installation admits the stock Harness executable
+for the Source's model requests. The full lane also requires `CODEX_ACCESS_TOKEN`
+for its PAT-specific cases.
 
 The scenario deploys the first revision with Gateway managed mode off so a human
-administrator can run the command-job control. The dedicated model tool policy
-still applies. A live model turn enters through the authenticated Envoy route
-as a Control UI administrator. The test checks a shell task and child task on the Harness,
-creation and execution of a caller-owned schedule, and an allowed schedule update.
+administrator can run the command-job control. A live Control UI administrator turn enters through authenticated Envoy.
+The model runs shell and child tasks on the Harness and creates, runs and updates a caller-owned schedule.
 It then checks refusals to convert that schedule to a command or retarget it to
 another Agent. After a human converts the same owned job to a disabled command,
 model attempts to update, enable or run it must leave the job unchanged and the
 command canary absent. A foreign-job update is also refused. Direct human updates
 and a successful canary command remain positive controls.
 
-These refusals exercise the composed caller-scope and command-job restrictions.
-OpenClaw also tests the individual guards independently.
-
 Separate `tools.invoke` probes check an excluded administrative tool and a denied
 message action. They are direct invocation checks, not model-origin execution.
 
-The scenario then enables Gateway managed mode and deploys a revision with a
+The scenario then stops the Agent, waits for its runtime to be removed,
+enables Gateway managed mode and deploys a revision with a
 narrower tool policy. The Gateway refuses the saved command job. The test
 observes replacement Gateway and Harness Pods and retirement of the old Sandbox
 before continuing the same conversation. It checks that the removed tool is
@@ -43,11 +43,7 @@ withheld from discovery or that its reconstructed callback refuses execution,
 while a permitted automation call still succeeds. This tests policy activation
 through replacement after old work ends. It does not test mid-turn policy changes.
 
-These are fixture assertions; passing evidence remains tied to the tested source
-and images recorded in the implementation PR. A reconstructed Codex thread proves
-that excluded declarations are omitted, not that an old callback was retained and
-denied. The retained/fallback callback paths also have focused OpenClaw owner tests.
-Harness-local configuration, credentials and process protection remain separate work.
+A reconstructed Codex thread checks omission of excluded declarations. OpenClaw owner tests cover retained and fallback callbacks. Harness-local configuration, credentials and process protection require separate proof.
 
 The tool-policy proof reports structured worker failures while it runs. If an
 initial or replacement revision fails to activate, it also reports persisted
@@ -62,28 +58,29 @@ error if evidence collection fails. Printed `ACCESS_DENIED` means the worker's
 fixed `AUTHORIZATION_DENIED` code; this spelling survives the log exporter's
 credential redaction. Queue rows print separately to avoid line clipping.
 
-## Credential source and Harness
+<a id="credential-source-and-harness"></a>
 
-Both modes compose the `openshell` Backend with the Sandbox and Credential
-Gateway Drivers. Through the production API they register a `codex-pat` source
-from `CODEX_ACCESS_TOKEN` for Codex, or an `openai` source from `OPENAI_API_KEY`
-for native OpenClaw and API-key workflows. They check its live
-`ready` status, and bind the Agent with `credential_source`. The Agent service
-principal receives `operate` on the source only, not on the Secret.
+## Legacy credential Source and Harness
+
+Legacy scenarios register a PAT or API-key Source, bind it to the Agent, and
+grant the Agent `operate` on that Source.
+
+After tenant readiness, both modes require restricted Pod Security Admission to
+reject server-side dry runs of privileged and `NET_ADMIN` Pods without relabeling
+the tenant. Admitted OpenShell workloads and model turns supply positive evidence
+in the same journey.
 
 The refresh, withdrawal, and Gateway tool-policy files select the API-key endpoint before loading their shared workflow. They retain the native Codex Harness and their lifecycle and policy checks. Credential-route, Sandbox-policy, and curated-plugin files retain PAT coverage.
 
-The default Codex scenario uses the production Driver path. Compute sends only
-`APP_TOKEN_SHA`; OpenShell supplies `runtime.json`, `config.toml`, and the
-one-shot node setup credential through a provider for that Agent revision. The test
-checks that the raw app-server token and model key are absent from Pod specs and
-nonsecret provider data. It then verifies missing, incorrect, and correct bearer
-requests through the exposed route. Two HTTP chat turns through the Agent Gateway
-exercise the OpenClaw bridge, with successful shell commands verified from the
-native Codex session records. Direct app-server probes then check filesystem,
-network, and credential enforcement. Exact workload identity, approved mounts
-and privileges, source withdrawal, replacement, and cleanup remain required.
-Missing prerequisites fail rather than skip.
+Compute sends only `APP_TOKEN_SHA`; OpenShell supplies `runtime.json`,
+`config.toml`, and the one-shot node setup credential for that Agent revision.
+The Codex scenario checks that Pod specs and nonsecret provider data contain no
+raw app-server token or model key. It verifies missing, incorrect, and correct
+bearer requests. Two HTTP chat turns through the Agent Gateway exercise the
+OpenClaw bridge; native Codex session records verify shell commands. Direct
+app-server probes check filesystem, network, and credential enforcement.
+Workload identity, approved mounts and privileges, withdrawal, replacement, and
+cleanup remain required. Missing prerequisites fail rather than skip.
 
 The refresh case's initial Codex turns also emit `openshell-initial-turnover` measurements.
 The fixture enables structured supervisor logs and waits for the configuration to be
@@ -237,11 +234,11 @@ the second Agent still receives its token. The scenario then checks that:
 
 ## Update and withdrawal
 
-The Codex scenario then updates the source through the API, withdraws it from
-the running Agent, waits for `revoked`, and expects the next model turn in the
-same process to fail. It accepts any turn failure, so it does not yet tell a
-credential rejection from a transport error or a restarted process. The
-[complete OpenShell advisory lane](ci/qa-advisory.md) uses the triggers and trusted-PR selection described on that page.
+The withdrawal case checks the running Harness for exposed credential material,
+pushes the static model Source, replaces its credential, then withdraws the binding.
+It waits for revocation and confirms the same Sandbox lost its model Provider.
+The Harness Pod and process must survive, and the next model turn must fail.
+The failed request alone does not identify the refusal cause.
 
 ### QA matrix selector
 
@@ -274,18 +271,16 @@ PostgreSQL and the queued worker. It renders gateway configuration without
 installing gateway workloads. Selected Drivers create the gateway, signing key,
 and Workspace. The test checks zero persisted Agents, actual Pod readiness,
 gateway health, Workspace ownership, and distinct resources for a later Namespace.
-Operator-installed CRDs, RuntimeClass, RBAC and Envoy Agent routing are prerequisites.
-They do not create the namespace-owned OpenShell gateway or Workspace.
-
+Prerequisites: operator-installed CRDs, RBAC and Envoy Agent routing. Retain restricted tenant PSA; OCE configures no RuntimeClass or exemption.
 Select `OCC_TEST_NAMESPACE_OPENSHELL_REAL=1` with the prepared `openshell` lane
 file environment, or QA scenario `namespace-lifecycle` with
-`OCC_TEST_QA_SANDBOX_ENV`. The advisory matrix includes the file on `main` and
-trusted `full-qa` PRs. Missing preparation fails the selected case.
+`OCC_TEST_QA_SANDBOX_ENV`.
 After both checkpoints, the test creates a native OpenClaw Agent in each Namespace
 through the API, deploys it through the same worker and OpenShell gateway, and
 checks a real model reply through authenticated Agent routing. It deletes each
-Agent through the API before Namespace cleanup. This uses the existing OpenShell
-Credential Gateway topology; it does not prove projected workload identity.
+Agent through the API before Namespace cleanup. Each Agent uses a static OpenAI Source in its own Namespace. The API and worker
+use separate grants on the private TokenService store. This case does not exercise
+projected workload identity.
 
 The selected file requires `OPENAI_API_KEY` and `OCC_TEST_OPENAI_MODEL`. The QA
 entry point requires `OCC_TEST_QA_OPENAI_KEY_FILE`, `OCC_TEST_QA_OPENAI_MODEL` and

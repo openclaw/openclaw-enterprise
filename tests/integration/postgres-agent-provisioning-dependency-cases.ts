@@ -5,7 +5,10 @@ import {
   AgentProvisioningStatusResponse,
   InstallationResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import { provisioningError } from "./postgres-agent-provisioning-setup.ts";
+import {
+  provisioningError,
+  type ProvisioningSecrets,
+} from "./postgres-agent-provisioning-setup.ts";
 
 import {
   CodexPluginDriver,
@@ -17,7 +20,6 @@ import {
   type OpenClawConfigurationDocument,
   type ProvisionAgentBody,
   type SandboxDriver,
-  type SecretWire,
 } from "../../packages/contracts/src/index.ts";
 import {
   ProvisioningSecretDriverError,
@@ -27,12 +29,11 @@ import {
   type ProvisioningPendingEffect,
   type WorkClaim,
 } from "../../packages/occ/src/index.ts";
-import { assertApiError } from "../helpers/api-error.mjs";
+import { assertApiError } from "../helpers/api-error.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.mjs";
 import { openShellSandbox } from "../helpers/openshell-sandbox.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import {
-  CODEX_MODEL_ONLY,
   codexRuntimeOffProvider,
   DEDICATED_STORAGE_ROUTING_REQUIRED,
   dedicatedOpenClawSandboxRefusal,
@@ -41,11 +42,14 @@ import {
   PROVISIONING_NOT_COMPLETED,
   runtimeIdRequired,
   runtimePoliciesConflict,
-  selectablePrimaryRuntimeRequired,
 } from "../helpers/refusal-text.mjs";
+import {
+  CODEX_MODEL_ONLY,
+  selectablePrimaryRuntimeRequired,
+} from "../helpers/refusal-configuration-runtime.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
-import { waitFor } from "../helpers/wait-for.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 import type { createProvisioningFixture } from "./postgres-agent-provisioning-fixture.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 
@@ -56,10 +60,6 @@ type WorkerEvent = Parameters<StopWorkerAfter>[0];
 type RuntimeComputeDriver = ReturnType<typeof createRuntimeComputeDriver>;
 type ExactConfigurationDriver = ConfigurationDriver &
   Required<Pick<ConfigurationDriver, "createExact" | "inspectExact">>;
-type ProvisioningSecrets = Record<
-  "modelKey" | "slackBotToken" | "slackSigningSecret" | "externalServiceToken",
-  SecretWire
->;
 type ProvisioningBody = ProvisionAgentBody & {
   configuration: {
     values: {

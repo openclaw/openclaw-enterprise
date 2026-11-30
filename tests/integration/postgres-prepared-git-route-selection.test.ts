@@ -1,3 +1,4 @@
+import { repositoryAccessSelections } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { get } from "node:https";
@@ -16,10 +17,10 @@ import {
   validateGitHubRepositoryRegistry,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { createPreparedGitHubRegistryFactory } from "../../apps/controller/src/drivers/repo/github/access/warm-registry-factory.ts";
-import { sessionAttempt } from "../conformance/repository-sessions.contract.mjs";
+import { sessionAttempt } from "../conformance/repository-sessions.contract.ts";
 import { disposeBrokerSession, fixture, prepare } from "../fixtures/prepared-repository-git.mjs";
-import { serviceConfigurationData } from "../fixtures/repository-credentials/builders.mjs";
-import { startGitSmartHttpFixture } from "../fixtures/repository-credentials/git.mjs";
+import { serviceConfigurationData } from "../fixtures/repository-credentials/builders.ts";
+import { startGitSmartHttpFixture } from "../fixtures/repository-credentials/git.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 
 test(
@@ -206,10 +207,11 @@ test(
             undefined,
             undefined,
             undefined,
-            bindings,
+            undefined,
+            { defaultProfile: "git-write", repositories: bindings ?? [] },
           );
           assert.ok(updated);
-          assert.deepEqual(updated.repositoryBindings ?? [], bindings);
+          assert.deepEqual(repositoryAccessSelections(updated.repositoryAccess) ?? [], bindings);
           assert.equal(updated.activeRevisionId, revision.id);
         });
 

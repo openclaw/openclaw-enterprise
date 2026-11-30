@@ -35,9 +35,9 @@ selection at `AgentRevision.harness`. All three properties are required.
 
 <a id="resolver"></a>
 
-| Method                                                                          | Requirement | Caller and result                                                                                                                                                                                                                                                                                                              |
-| ------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| <a id="method-harness-resolver"></a>`HarnessResolver(harnessId, executionMode)` | Required    | At deployment, OCC asks the [resolver](../../packages/occ/src/index.ts) for an approved descriptor. The [bundled implementation](../../apps/controller/src/composition/production-harness.ts) returns an ID and version for a recognized pair, or `undefined` otherwise. OCC rejects an unapproved pair before it queues work. |
+| Method                                                                          | Requirement | Caller and result                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <a id="method-harness-resolver"></a>`HarnessResolver(harnessId, executionMode)` | Required    | At deployment, OCC asks the [resolver](../../packages/occ/src/agent-harness-topology.ts) for an approved descriptor. The [bundled implementation](../../apps/controller/src/composition/production-harness.ts) returns an ID and version for a recognized pair, or `undefined` otherwise. OCC rejects an unapproved pair before it queues work. |
 
 ### Supported topology
 
@@ -66,22 +66,21 @@ The worker rechecks authority and source ownership before runtime effects.
 An Agent draft can have an empty `harnessAuth`; deployment requires an
 [explicit binding](../../packages/contracts/src/harness-auth.ts).
 
-| Binding                                | Authority and delivery                                                                                                                                                                                                                                                                                                                                                                                                  |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `api_key` or `codex_pat` from a Secret | The caller and Agent service principal need `operate` on the exact Secret. On Kubernetes the embedded process or dedicated Harness receives the key. PAT login is for dedicated Codex.                                                                                                                                                                                                                                  |
-| `codex_pat` from a ServiceAccount      | The caller needs `read` on the exact ServiceAccount. OCC checks the private Backend binding and records the account's credential reference. Dedicated Codex receives the PAT.                                                                                                                                                                                                                                           |
-| `credential_source`                    | The caller and Agent principal need `operate` on the source. Dedicated OpenClaw or Codex receives a placeholder for proxy-based API-key authentication; the paired Credential Gateway and OpenShell inject the key on egress. Dedicated Codex also supports [external ChatGPT authentication](drivers/credential-gateway.md#external-chatgpt-authentication). All required attachments must be ready before activation. |
-| `runtime`                              | SSH embedded OpenClaw uses operator-managed credentials; gateway readiness excludes model probes. Kubernetes requires protected Dedicated Codex and a qualified Credential Proxy, even without sources or repositories. Deployment saves a plan with no inference route; Proxy refusal saves no revision. Agent provisioning rejects this method.                                                                       |
+| Binding                                | Authority and delivery                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `api_key` or `codex_pat` from a Secret | The caller and Agent service principal need `operate` on the exact Secret. On Kubernetes the embedded process or dedicated Harness receives the key. PAT login is for dedicated Codex.                                                                                                                                                                                                   |
+| `credential_source`                    | The caller and Agent principal need Source `operate`. A dedicated Harness receives a placeholder. The paired Credential Proxy injects the credential on authorized requests. [Codex device login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login) and [issued ServiceAccount PATs](service-accounts.md#version-snapshots-and-credential-delivery) use this binding. |
+| `runtime`                              | SSH embedded OpenClaw uses operator-managed credentials; gateway readiness excludes model probes. Kubernetes requires protected Dedicated Codex and a qualified Credential Proxy, even without sources or repositories. Deployment saves a plan with no inference route; Proxy refusal saves no revision. Agent provisioning rejects this method.                                        |
 
 For embedded OpenClaw, Kubernetes projects the Secret as `OPENAI_API_KEY`,
 `ANTHROPIC_API_KEY`, or `OCE_MODEL_API_KEY`. A custom provider must reference
 `OCE_MODEL_API_KEY` in its Configuration. Dedicated Codex logs in with the key
-or PAT through stdin. With a selected Credential Gateway, choose a compatible
-`credential_source`; deployment rejects Secret-backed and account bindings.
+or PAT through stdin on the direct Secret path. For managed model authentication
+in OpenShell, use a [compatible TokenService Source](credential-sources.md#implementation-status).
 
 The dedicated gateway does not receive the selected Harness model credential.
 The revision records source references, never historical Secret bytes. A managed
-account retains its exact credential reference and Backend ownership. See
+Source records the selected owner and never exposes its credential. See
 [Agent credential grants](agents.md#harness-authentication) and
 [renewal and revocation](../guides/deploy/credential-lifecycle.md).
 
@@ -192,23 +191,24 @@ Configuration takes effect on the next deployment.
 
 ### Native runtime selection
 
-Select `provider/model` (model IDs may contain slashes) and `agentRuntime.id`
-(`openclaw` or `codex`). Agent entries must agree on primary model and Harness.
-Fallbacks must use that provider and Harness; admission preserves their order.
+Agent entries must agree on the primary `provider/model` and Harness. Fallbacks
+share both provider and Harness and retain their order.
 
-The [model policy resolver](../../packages/occ/src/configured-harness.ts) selects
-OpenClaw for no model or an unambiguous built-in provider. OpenAI, Codex, custom
-and plugin-routed providers require explicit runtime policy. Catalog entries
-accept full references or IDs after the first slash; each must be a selected
-primary or fallback. Codex accepts `codex`, or `openai` with the Codex plugin
-enabled for WebSocket app-server transport.
+The [resolver](../../packages/occ/src/configured-harness.ts) defaults to
+OpenClaw for unambiguous built-ins or no selection. OpenAI, Codex, custom
+and plugin-routed providers require `agentRuntime.id` (`openclaw` or `codex`).
+Codex accepts `codex`, or `openai` with the Codex WebSocket app-server plugin enabled.
+
+Catalog rows accept primary and fallback references or IDs. Alternatives require
+IDs without the provider prefix, such as `vendor/model`. Use the primary's provider.
+Set both models' `agentRuntime.id` to `codex` in `agents.defaults.models`.
+Include the alternative's exact reference in `agents.defaults.modelPolicy.allow` if set.
 
 On Kubernetes, a dedicated Codex Gateway with a workspace-node ID or binding
-path preserves `reasoning`, `thinkingLevelMap`, and nonempty
-`compat.supportedReasoningEfforts` containing only `minimal`, `low`, `medium`,
-`high`, `xhigh`, `max`, or `ultra`. Verify against the runtime/model.
-Other `compat` fields, including `thinkingLevels`, are dropped.
-No capabilities are inferred.
+path keeps `reasoning`, `thinkingLevelMap`, and
+`compat.supportedReasoningEfforts` listing only `none`, `minimal`, `low`, `medium`,
+`high`, `xhigh`, `max`, or `ultra`, not all `none`. It drops other `compat`
+fields, including `thinkingLevels`, and infers no capabilities.
 
 An embedded or dedicated Gateway cannot start when an active plugin's startup
 secret input reads an unset variable: Codex `appServer.authToken` or
@@ -283,9 +283,9 @@ A Preset is checked when a launch creates its Configuration.
 - A startup model probe can incur charges.
   A successful probe establishes model access at startup only. SSH checks process
   readiness. Neither establishes that a fallback model works.
-- Retained gateway state does not guarantee recovery of an interrupted turn.
-  Dedicated restart acceptance remains incomplete. For the workload and storage
-  boundaries, see [runtime isolation](security/runtime-isolation.md#agent-runtime-isolation).
+- OpenClaw continues eligible interrupted roots under [native recovery policy](agents/interrupted-turns.md) by
+  admitting another input. It does not restore processes. See dedicated Codex
+  [qualified cases and limits](../testing/harness-restart-recovery.md).
 - Docker Compute rejects all current Harness authentication bindings and cannot
   deploy a new Agent. See [Docker Compute](drivers/docker-compute.md).
 
@@ -296,7 +296,7 @@ A Preset is checked when a launch creates its Configuration.
 | Deployment returns `400 INVALID_REQUEST`                      | Check the primary model, explicit runtime policies, execution mode, and native worker support.                                                                                                                     | Choose a supported pair or configure a qualifying native image. Verify the mode appears in the Installation response.                                                                     |
 | Dedicated native OpenClaw returns `409 RESOURCE_CONFLICT`     | Check whether the Installation has a Sandbox that supports the mode, provisions the Harness, and enforces the required facets.                                                                                     | Do the step that the message names: set `agentRuntime.id` to `codex` for models that Codex accepts, or ask an Installation administrator for a qualifying Sandbox. Then retry deployment. |
 | Agent save or deployment returns `503 DEPENDENCY_UNAVAILABLE` | Check `GET /installation` for `sandboxDriverUnavailable: true`. OCC reports an empty list of OpenClaw execution modes while the selected Driver is unavailable.                                                    | Restore the selected Sandbox. Verify that the mode appears again, then retry the request. Queued provisioning can resume when the Driver returns.                                         |
-| A model probe holds a workload unready                        | Check the [deployment failure cause](agents/deployment.md#model-check-failure-cause). `AUTHENTICATION_FAILED` indicates rejected credentials; `MODEL_PROBE_TIMEOUT` indicates the probe exhausted its time budget. | Correct the binding, provider endpoint, or connectivity and redeploy. Readiness polling does not start another model call. Check that deployment succeeds.                                |
+| A model probe holds a workload unready                        | Review the [deployment failure cause](agents/deployment.md#model-check-failure-cause). For `AUTHENTICATION_FAILED`, verify the credential and model access. `MODEL_PROBE_TIMEOUT` means the probe ran out of time. | Correct the binding, provider endpoint, or connectivity and redeploy. Readiness polling does not start another model call. Check that deployment succeeds.                                |
 | Gateway reports `Waiting for Harness plugin runtime status`   | Inspect Harness login, model probe, and plugin status first.                                                                                                                                                       | Restore the Harness dependency. Check both the gateway endpoint and the AgentRevision's deployment status before sending a turn.                                                          |
 
 ## Implementations

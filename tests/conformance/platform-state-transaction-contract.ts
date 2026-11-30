@@ -18,6 +18,43 @@ import {
 const postgresWorkTargetShape =
   "Controller work requires one exact Namespace, Agent, or revision target shape.";
 
+async function verifyRevisionOrder(
+  store: PlatformStateStore,
+  first: PlatformStateSeed["revision"],
+): Promise<void> {
+  const { namespaceId, agentId } = first;
+  const second = { ...first, id: identifier("rev"), revision: 2 };
+  const third = { ...first, id: identifier("rev"), revision: 3 };
+  await store.transact(async ({ revisions }) => {
+    await revisions.createRevision(first);
+    await revisions.createRevision(third);
+    await revisions.createRevision(second);
+  });
+
+  const identity = ({ id, revision }: Pick<typeof first, "id" | "revision">) => [revision, id];
+  const expected = [first, second, third].map(identity);
+  const assertHistory = () =>
+    store.read(async ({ revisions }) => {
+      const lists = ["listRevisions", "listRevisionMetadata", "listRevisionsForBrowsing"] as const;
+      for (const list of lists) {
+        const rows = await revisions[list](namespaceId, agentId);
+        assert.deepEqual(rows.map(identity), expected, list);
+      }
+    });
+  await assertHistory();
+  await assert.rejects(
+    store.transact(({ revisions }) =>
+      revisions.createRevision({ ...second, id: identifier("rev") }),
+    ),
+    storeRefusal(
+      "ResourceConflictError",
+      "The Agent already has a revision with this number.",
+      postgresIdentityConflict,
+    ),
+  );
+  await assertHistory();
+}
+
 export async function verifyPlatformStateTransactions(
   store: PlatformStateStore,
   {
@@ -46,6 +83,26 @@ export async function verifyPlatformStateTransactions(
         postgresOwnershipViolation,
       ),
       "malformed Compute admission must be rejected",
+    );
+  }
+
+  for (const runtimeInputs of ["", "a".repeat(4097), "bad\nvalue", {}]) {
+    await assert.rejects(
+      store.transact((transaction) =>
+        transaction.revisions.createRevision({
+          ...revision,
+          id: identifier("rev"),
+          revision: 2,
+          // @ts-expect-error A persisted value can have the wrong shape.
+          compute: { ...revision.compute, runtimeInputs },
+        }),
+      ),
+      storeRefusal(
+        "ScopeViolationError",
+        "An AgentRevision requires valid Configuration metadata, a native document, and pinned Harness and Compute descriptors.",
+        postgresOwnershipViolation,
+      ),
+      "malformed runtime inputs must be rejected",
     );
   }
 
@@ -168,6 +225,15 @@ export async function verifyPlatformStateTransactions(
       ),
       { ...providerAgent, backendId: null },
     );
+  });
+
+  // Use the sibling's empty history: both Agents can have revision 1 in this Namespace.
+  await verifyRevisionOrder(store, {
+    ...revision,
+    id: identifier("rev"),
+    agentId: providerAgent.id,
+    configurationId: backendConfiguration.id,
+    servicePrincipalId: providerAgent.servicePrincipalId,
   });
 
   await assert.rejects(
@@ -644,5 +710,36 @@ export async function verifyPlatformStateTransactions(
         ({ resourceId }) => resourceId === rejectedNamespace.id,
       ),
     );
+  });
+
+  // Both storage adapters must retain the private Compute admission for a selected proxy.
+  const proxyConfiguration = { ...configuration, id: identifier("cfg") };
+  const networkProxy = { url: "https://proxy.example:8443" };
+  const proxyAgent = {
+    ...agent,
+    id: identifier("agt"),
+    name: `Proxy owner ${randomUUID()}`,
+    configurationId: proxyConfiguration.id,
+    servicePrincipalId: identifier("service-agent"),
+    networkProxy,
+  };
+  const proxyRevision = {
+    ...revision,
+    id: identifier("rev"),
+    agentId: proxyAgent.id,
+    configurationId: proxyConfiguration.id,
+    servicePrincipalId: proxyAgent.servicePrincipalId,
+    networkProxy,
+    compute: { ...revision.compute, networkProxyAdmission: "private-admission" },
+  };
+  await store.transact(async (transaction) => {
+    await transaction.configurations.createConfiguration(proxyConfiguration);
+    await transaction.agents.createAgent(proxyAgent);
+    await transaction.revisions.createRevision(proxyRevision);
+  });
+  await store.read(async ({ revisions }) => {
+    const saved = await revisions.findRevision(namespace.id, proxyAgent.id, proxyRevision.id);
+    assert.deepEqual(saved?.networkProxy, networkProxy);
+    assert.equal(saved?.compute.networkProxyAdmission, "private-admission");
   });
 }
