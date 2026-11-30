@@ -4899,23 +4899,26 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
     };
   };
   const servingBefore = await harnessProcess();
+  const gateway = topology.gatewayClient();
   const readSandbox = () =>
-    topology
-      .gatewayClient()
-      .getSandbox(
-        { workspace: topology.placement, name: topology.sandbox.metadata.name },
-        AbortSignal.timeout(10_000),
-      );
+    gateway.getSandbox(
+      { workspace: topology.placement, name: topology.sandbox.metadata.name },
+      AbortSignal.timeout(10_000),
+    );
+  const readProvider = (name) =>
+    gateway.getProvider(topology.placement, name, AbortSignal.timeout(10_000));
   const attached = await readSandbox();
   assert.ok(attached?.id && attached.mainProcessInstanceId);
-  assert.equal(
-    attached.spec?.providers?.length,
-    1,
-    "the model-only Sandbox needs exactly one Provider",
-  );
-  assert.ok(
-    typeof attached.spec.providers[0] === "string" && attached.spec.providers[0].length > 0,
-  );
+  // The Harness installs its runtime files through a revision-owned Provider. The model
+  // binding attaches a separate Source-owned delivery copy. Enumeration order is immaterial.
+  const runtimeName = `oce-runtime-${hash(revision.id, 16)}`;
+  const modelName = openShellProviderName(sourceId);
+  assert.deepEqual(attached.spec?.providers?.toSorted(), [runtimeName, modelName].toSorted());
+  const runtime = await readProvider(runtimeName);
+  assert.ok(runtime?.id);
+  assert.equal(runtime.labels["openclaw.dev/namespace-id"], namespaceId);
+  assert.equal(runtime.labels["openclaw.dev/agent-id"], agentId);
+  assert.equal(runtime.labels["openclaw.dev/revision-id"], revision.id);
 
   // Retry delivery on this revision, then update the static credential through its
   // write-only API. The running Harness must continue to serve authenticated turns.
@@ -4924,10 +4927,6 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
   });
   assert.equal(resynced.status, 200, JSON.stringify(resynced.error));
   assert.deepEqual(resynced.data.results, [{ sourceId, outcome: "succeeded" }]);
-  const readProvider = () =>
-    topology
-      .gatewayClient()
-      .getProvider(topology.placement, attached.spec.providers[0], AbortSignal.timeout(10_000));
   const updateCredential = async (secret, previous) => {
     const response = await request(
       "PATCH",
@@ -4939,15 +4938,18 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
     assert.equal(response.status, 200, "the static Source update must reach its delivery Provider");
     assert.equal(response.data.id, sourceId);
     assert.equal(response.data.state, "ready");
-    const current = await readProvider();
+    const current = await readProvider(modelName);
     assert.ok(current?.id && current.id === previous.id);
     assert.ok(BigInt(current.resourceVersion) > BigInt(previous.resourceVersion));
     return current;
   };
   // A no-op PATCH must not pass. Use two distinct values and require the same
   // delivery Provider to advance for each. Restore the real key before a model request.
-  const original = await readProvider();
+  const original = await readProvider(modelName);
   assert.ok(original?.id);
+  assert.equal(original.labels["openclaw.dev/credential-source-id"], sourceId);
+  assert.equal(original.labels["openclaw.dev/namespace-id"], namespaceId);
+  assert.equal(original.labels["openclaw.dev/credential-proxy-delivery"], "static");
   const synthetic = await updateCredential(`synthetic-withdrawal-${randomUUID()}`, original);
   await updateCredential(modelCredential, synthetic);
   const updated = `OCC-OPENSHELL-UPDATED-${randomUUID()}`;
@@ -4984,9 +4986,8 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
   const detached = await readSandbox();
   assert.equal(detached?.id, attached.id);
   assert.equal(detached?.mainProcessInstanceId, attached.mainProcessInstanceId);
-  assert.ok(detached.spec, "the confirmed withdrawal must retain the Sandbox spec");
-  // Protobuf omits an empty repeated field. Any remaining Provider is unexpected here.
-  assert.deepEqual(detached.spec.providers === undefined ? [] : detached.spec.providers, []);
+  assert.deepEqual(detached.spec?.providers, [runtimeName]);
+  assert.equal((await readProvider(runtimeName))?.id, runtime.id);
 
   // A successful turn after withdrawal violates the live-revocation boundary.
   const after = `OCC-OPENSHELL-AFTER-${randomUUID()}`;
