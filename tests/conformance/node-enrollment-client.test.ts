@@ -3,16 +3,36 @@ import test from "node:test";
 import {
   NODE_SETUP_POLL_MS,
   observeNodeSetup,
+  type NodeSetupObservation,
 } from "../../apps/controller/src/gateway/node-enrollment-client.ts";
 
+type GatewayRequest = Parameters<typeof observeNodeSetup>[0];
+type ProtocolParams = Parameters<GatewayRequest>[1];
+type GatewayFixtureOptions = {
+  pairedAt?: number;
+  completion?: unknown;
+  uncertain?: boolean;
+};
+
 // Protocol responses exercise the observation adapter, not native pairing or delivery.
-function gateway({ pairedAt = Infinity, completion, uncertain = false } = {}) {
-  const calls = [];
-  const request = async (method, params) => {
+function recordingGateway(respond: (params: ProtocolParams, readCount: number) => unknown) {
+  const calls: string[] = [];
+  const request: GatewayRequest = async (method, params) => {
     calls.push(method);
     // A receipt must reach its owner before any fallible node lookup or probe.
     assert.equal(method, "device.pair.setupStatus");
-    if (calls.length < pairedAt) {
+    return respond(params, calls.length);
+  };
+  return { request, calls };
+}
+
+function gateway({
+  pairedAt = Infinity,
+  completion,
+  uncertain = false,
+}: GatewayFixtureOptions = {}) {
+  return recordingGateway((params, readCount) => {
+    if (readCount < pairedAt) {
       return {};
     }
     return {
@@ -23,9 +43,12 @@ function gateway({ pairedAt = Infinity, completion, uncertain = false } = {}) {
         ts: 1,
       },
     };
-  };
-  return { request, calls };
+  });
 }
+
+type ReceiptCase = { name: string; status: unknown } & (
+  { outcome: "reject" } | { outcome: "observe"; expected: NodeSetupObservation | undefined }
+);
 
 test("a setup observation without a wait reads the Gateway once", async () => {
   const { request, calls } = gateway();
@@ -35,51 +58,48 @@ test("a setup observation without a wait reads the Gateway once", async () => {
 
 test("setup observation rejects malformed receipts without treating them as absent", async (t) => {
   const receipt = { setupId: "setup-1", access: "node", deviceId: "node-1", ts: 1 };
-  const malformed = [
+  const malformed: readonly (readonly [shape: string, value: unknown])[] = [
     ["array", []],
     ["string", "broken"],
     ["null", null],
     ["number", 1],
     ["boolean", true],
   ];
-  for (const { name, status, invalid, expected } of [
-    { name: "absent receipts", status: {}, expected: undefined },
+  const cases: ReceiptCase[] = [
+    { name: "absent receipts", status: {}, outcome: "observe", expected: undefined },
     ...[
       { completion: receipt },
       { deliveryUncertain: receipt },
       // The schema permits both: confirmed completion keeps precedence.
       { completion: receipt, deliveryUncertain: { ...receipt, deviceId: "node-2" } },
-    ].map((status) => ({
+    ].map((status): ReceiptCase => ({
       name: Object.keys(status).join(" and "),
       status,
+      outcome: "observe",
       expected: {
         deviceId: "node-1",
         delivery: Object.hasOwn(status, "completion") ? "confirmed" : "uncertain",
       },
     })),
-    ...["completion", "deliveryUncertain"].flatMap((field) => [
-      ...malformed.map(([shape, value]) => ({
+    ...["completion", "deliveryUncertain"].flatMap((field): ReceiptCase[] => [
+      ...malformed.map(([shape, value]): ReceiptCase => ({
         name: `${field} is ${shape}`,
         status: { [field]: value },
-        invalid: true,
+        outcome: "reject",
       })),
       {
         name: `malformed ${field} alongside a valid receipt`,
         status: { completion: receipt, deliveryUncertain: receipt, [field]: [] },
-        invalid: true,
+        outcome: "reject",
       },
     ]),
-  ]) {
-    await t.test(name, async () => {
-      const calls = [];
-      const request = async (method) => {
-        calls.push(method);
-        assert.equal(method, "device.pair.setupStatus");
-        return status;
-      };
+  ];
+  for (const entry of cases) {
+    await t.test(entry.name, async () => {
+      const { calls, request } = recordingGateway(() => entry.status);
       // Only a genuinely absent receipt permits the caller to replace expired
       // setup. Malformed evidence must stop before node lookup or renewal.
-      if (invalid) {
+      if (entry.outcome === "reject") {
         await assert.rejects(
           observeNodeSetup(request, "setup-1", AbortSignal.timeout(5_000)),
           /invalid node setup completion/,
@@ -87,7 +107,7 @@ test("setup observation rejects malformed receipts without treating them as abse
       } else {
         assert.deepEqual(
           await observeNodeSetup(request, "setup-1", AbortSignal.timeout(5_000)),
-          expected,
+          entry.expected,
         );
       }
       assert.deepEqual(calls, ["device.pair.setupStatus"]);

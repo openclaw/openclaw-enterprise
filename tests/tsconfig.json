@@ -29,6 +29,7 @@
     "resolveJsonModule": true
   },
   "include": [
+    "conformance/node-enrollment-client.test.ts",
     "integration/ci-prepare-advisory-cases.ts",
     "integration/docker-compute-compose-cases.ts",
     "integration/credential-source-endpoint-cases.ts",
