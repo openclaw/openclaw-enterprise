@@ -858,15 +858,16 @@ test("refocusing during a deployment reread keeps focus on that deployment", asy
 async function assertFocusRingInViewport(link: Locator, label: string) {
   const ring = await link.evaluate((node) => {
     const { top, right, bottom, left } = node.getBoundingClientRect();
+    const clip = node.closest(".table-scroll")?.getBoundingClientRect();
     const style = globalThis.getComputedStyle(node);
     const width = Number.parseFloat(style.outlineWidth);
     const reach = Math.max(0, width + Number.parseFloat(style.outlineOffset));
     return {
       outlined: width > 0 && style.outlineStyle !== "none",
-      top: top - reach,
-      right: globalThis.innerWidth - right - reach,
-      bottom: globalThis.innerHeight - bottom - reach,
-      left: left - reach,
+      top: top - Math.max(0, clip?.top ?? 0) - reach,
+      right: Math.min(globalThis.innerWidth, clip?.right ?? Infinity) - right - reach,
+      bottom: Math.min(globalThis.innerHeight, clip?.bottom ?? Infinity) - bottom - reach,
+      left: left - Math.max(0, clip?.left ?? 0) - reach,
     };
   });
   assert.ok(ring.outlined, `${label} draws a focus ring`);
@@ -881,7 +882,6 @@ for (const { column, change, width } of [
   { column: "Latest deployment", change: "another Agent is added", width: 1440 },
   { column: "Latest deployment", change: "the reader moves focus", width: 390 },
   { column: "Current version", change: "another revision becomes current", width: 1440 },
-  { column: "Latest deployment", change: "another revision becomes current", width: 390 },
 ] as const) {
   test(`Agents list refocus keeps the reader's place on ${column} when ${change}`, async (t) => {
     const { fixture, namespace } = await createReadyConsoleNamespace(t, "Revision link refocus", {
@@ -989,6 +989,204 @@ for (const { column, change, width } of [
       assert.equal(await hasFocus(link), true, `focus returns to the same ${column} link`);
       await page.keyboard.press("Enter");
       await page.waitForURL(originalHref);
+    }
+    assert.deepEqual(nonAuthWriteRequests(writes), []);
+  });
+}
+
+// On a phone the Agent name is above its deployment. Removing an earlier row moves
+// both, so revealing the pending deployment alone can leave the final focus offscreen.
+// In a narrow desktop table the same name can be out of view to the left.
+for (const movement of [
+  "stays put",
+  "refocuses again",
+  "scrolls slightly",
+  "scrolls away",
+  "tabs away",
+  "stays put on a narrow desktop",
+  "pans the table",
+] as const) {
+  test(`Agents list refocus after a replacement deployment when the reader ${movement}`, async (t) => {
+    const kept: { state?: InMemoryPlatformState } = {};
+    const { fixture, namespace } = await createReadyConsoleNamespace(t, "Replacement deployment", {
+      recordOperations: true,
+      wrapState: (base: InMemoryPlatformState) => (kept.state = base),
+    });
+    const before = await fixture.createAgent(
+      namespace.id,
+      "Apricot Agent",
+      nativeValues("apricot"),
+    );
+    const desktop = movement === "pans the table" || movement === "stays put on a narrow desktop";
+    const reveal =
+      movement === "refocuses again" ||
+      movement === "stays put" ||
+      movement === "stays put on a narrow desktop";
+    // A wider name column puts the pending deployment at the right edge of the scroller.
+    const agentName = desktop ? "JuniperProvisioning" : "Juniper Agent";
+    const agent = await fixture.createAgent(namespace.id, agentName, nativeValues("juniper"));
+    const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    // Keep enough rows after the target to scroll past it even after the deletion.
+    if (!desktop) {
+      for (let index = 0; index < 4; index += 1) {
+        await fixture.createAgent(namespace.id, `Zebra ${index}`, nativeValues(`zebra-${index}`));
+      }
+    }
+    const { credentials } = await fixture.createNamespaceMember(
+      "replacement-reader",
+      namespace.id,
+      AGENT_READ,
+    );
+    const viewport = { width: desktop ? 800 : 390, height: 844 };
+    const { page } = await newPage(t, fixture, { browser, context: { viewport } });
+    await trackSettledFetches(page);
+    const writes = apiRequests(page, fixture.origin);
+    await login(page, fixture, `/console/agents?namespace=${namespace.id}`, credentials);
+    const listUrl = page.url();
+    const view = page.locator(settledView);
+    const name = page.getByRole("link", { name: agentName, exact: true });
+    const row = view.getByRole("row").filter({ has: name });
+    const cell = row.locator('td[data-label="Latest deployment"]');
+    const link = cell.getByRole("link");
+    const pending = cell.locator("[data-return-focus-href]");
+    const above = view.getByRole("link", { name: "Apricot Agent", exact: true });
+    const stop = row.getByRole("button", { name: `Stop ${agentName}`, exact: true });
+    const table = view.locator(".table-scroll");
+    const position = () =>
+      table.evaluate((node) => ({ x: window.scrollX, y: window.scrollY, left: node.scrollLeft }));
+    const nameIsClipped = () =>
+      name.evaluate((node) => {
+        const rect = node.getBoundingClientRect();
+        return (
+          rect.bottom < 0 || rect.left < node.closest(".table-scroll")!.getBoundingClientRect().left
+        );
+      });
+    await above.waitFor();
+    await link.waitFor();
+    await waitForIdleFetches(page);
+    await name.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.equal(await hasFocus(link), true);
+    if (desktop) {
+      await link.evaluate((node) => node.scrollIntoView({ inline: "center" }));
+    } else {
+      await link.evaluate((node) => window.scrollBy(0, node.getBoundingClientRect().top - 24));
+    }
+    await assertFocusRingInViewport(link, "Original Latest deployment");
+    assert.equal(await nameIsClipped(), true, "the Agent name starts outside the visible area");
+    await tagView(page);
+
+    const listPath = `/namespaces/${namespace.id}/agents`;
+    assert.ok(kept.state);
+    assert.equal((await fixture.request("DELETE", `${listPath}/${before.id}`)).status, 202);
+    assert.equal(await kept.state.completeAgentDeletion(namespace.id, before.id), true);
+    const { revision: next } = await fixture.seedActiveAgentRevision(
+      namespace.id,
+      agent.id,
+      revision.id,
+    );
+    const hold = () =>
+      holdRequests(t, page, `${fixture.origin}${listPath}/${agent.id}/deployments/${next.id}`, {
+        once: true,
+        method: "GET",
+        afterServer: true,
+      });
+    const read = await hold();
+    let second: Awaited<ReturnType<typeof hold>> | undefined;
+    const listResponse = responseTo(page, "GET", `${fixture.origin}${listPath}`);
+    let beforeRelease: Awaited<ReturnType<typeof position>>;
+    try {
+      await refocusHeld(t, page);
+      assert.equal((await listResponse).status(), 200);
+      assert.equal((await read.requested)?.status(), 200);
+      assert.equal(await viewTag(page), null, "removing the preceding Agent rebuilds the list");
+      assert.equal(await above.count(), 0);
+      assert.equal(await link.count(), 0);
+      assert.equal(await hasFocus(pending), true);
+      await assertFocusRingInViewport(pending, "Pending Latest deployment");
+      await page.keyboard.press("Enter");
+      assert.equal(page.url(), listUrl, "the pending deployment is inactive");
+      assert.equal(
+        await nameIsClipped(),
+        true,
+        "the fallback is offscreen before the read settles",
+      );
+      const restored = await position();
+      if (movement === "tabs away") {
+        await page.keyboard.press("Tab");
+        assert.equal(await hasFocus(stop), true);
+      } else if (movement === "pans the table") {
+        assert.equal(await table.evaluate((node) => node.scrollWidth > node.clientWidth), true);
+        await table.evaluate((node) => {
+          node.scrollLeft = node.scrollWidth;
+        });
+        const panned = await position();
+        assert.ok(panned.left > restored.left, "the table pans toward Actions");
+        assert.equal(panned.x, restored.x);
+        assert.equal(panned.y, restored.y);
+        assert.equal(await hasFocus(pending), true);
+        assert.equal(await nameIsClipped(), true);
+      } else if (movement === "scrolls slightly" || movement === "scrolls away") {
+        await page.evaluate(
+          (delta) => window.scrollBy(0, delta),
+          movement === "scrolls slightly" ? -12 : 400,
+        );
+        assert.notEqual((await position()).y, restored.y);
+        assert.equal(await hasFocus(pending), true);
+        if (movement === "scrolls slightly") {
+          await assertFocusRingInViewport(pending, "Still visible after a small scroll");
+          assert.equal(await nameIsClipped(), true);
+        } else {
+          assert.equal(
+            await pending.evaluate((node) => node.getBoundingClientRect().bottom < 0),
+            true,
+          );
+        }
+      }
+      // The first read is still pending. A trailing row forces a second rebuild
+      // without moving the focused row. An unchanged list replaces only the holder.
+      if (movement === "refocuses again" || movement === "scrolls slightly") {
+        const beforeRefocus = await position();
+        const firstHolder = await pending.elementHandle();
+        await tagView(page);
+        const rebuild = movement === "scrolls slightly";
+        if (rebuild) {
+          await fixture.createAgent(namespace.id, "Zebra 9", nativeValues("zebra-9"));
+        }
+        second = await hold();
+        await refocusHeld(t, page);
+        assert.equal((await second.requested)?.status(), 200);
+        assert.equal(await viewTag(page), rebuild ? null : "kept");
+        assert.equal(await firstHolder.evaluate((node) => node.isConnected), false);
+        assert.equal(await hasFocus(pending), true);
+        await assertFocusRingInViewport(pending, "Second pending Latest deployment");
+        assert.equal(await nameIsClipped(), true);
+        assert.deepEqual(await position(), beforeRefocus);
+      }
+      beforeRelease = await position();
+    } finally {
+      read.release();
+      second?.release();
+    }
+    await link.waitFor();
+    const replacement = new URL(await link.evaluate((node: HTMLAnchorElement) => node.href));
+    const expected = detailUrl(fixture, namespace.id, agent.id, next.id);
+    replacement.searchParams.sort();
+    expected.searchParams.sort();
+    assert.equal(replacement.href, expected.href);
+    if (!reveal) {
+      assert.deepEqual(
+        await position(),
+        beforeRelease,
+        "the late read respects the reader's scroll position",
+      );
+    }
+    assert.equal(await hasFocus(movement === "tabs away" ? stop : name), true);
+    if (reveal) {
+      await assertFocusRingInViewport(name, "Fallback Agent name");
+      await page.keyboard.press("Enter");
+      await page.waitForURL(detailUrl(fixture, namespace.id, agent.id).href);
     }
     assert.deepEqual(nonAuthWriteRequests(writes), []);
   });

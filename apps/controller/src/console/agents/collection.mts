@@ -215,6 +215,12 @@ function retireHidden<Read>(
   }
 }
 
+// On a narrow desktop the table pans independently of the page.
+export function agentListScrollPosition(control: Element) {
+  const left = control.closest(".table-scroll")?.scrollLeft ?? 0;
+  return `${window.scrollX},${window.scrollY},${left}`;
+}
+
 function agentNameLink(item: AgentRead, context: AgentNavigation) {
   const node = link(item.name, `agents/${item.id}`, context);
   if (hasUnbrokenRun(item.name)) {
@@ -475,6 +481,11 @@ export function renderAgentList(context: AgentListContext) {
   function fillRevisionCell(cell: HTMLTableCellElement, ...content: (Node | string)[]) {
     const focused = cell.ownerDocument.activeElement;
     const hadFocus = cell.contains(focused);
+    const reveal =
+      hadFocus &&
+      focused instanceof HTMLElement &&
+      focused.dataset.refocusScroll !== undefined &&
+      focused.dataset.refocusScroll === agentListScrollPosition(focused);
     cell.replaceChildren(...content);
     if (hadFocus) {
       const wanted = focused instanceof HTMLElement ? focused.dataset.refocusKey : undefined;
@@ -484,6 +495,9 @@ export function renderAgentList(context: AgentListContext) {
           ? link
           : cell.closest("tr")?.querySelector("a");
       target?.focus({ preventScroll: true });
+      if (reveal && target && cell.ownerDocument.activeElement === target) {
+        target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
     }
   }
   // Fills a row's Current version cell: the version's number once its row's read finds it

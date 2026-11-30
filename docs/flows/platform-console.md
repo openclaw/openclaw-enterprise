@@ -179,10 +179,10 @@ retains 403s. Reused deployment cells show **Reading deployment…** after 250 m
 for at least 150 ms and regain focus. Pending or failed reads resume. Search
 cancels hidden reads (`collection.mts:retireHidden`). Redisplayed rows read once.
 
-If a version link had focus when you switched tabs and the Agents list rebuilds
-on return, focus waits in the original version column. Enter does nothing during the read.
-`collection.mts:fillRevisionCell` focuses the link if it still opens the same
-Agent revision. Otherwise it focuses the Agent name. If the row disappeared,
+After a tab switch rebuilds Agents, focus waits in the version link’s original
+column. Enter does nothing while it reads. `collection.mts:fillRevisionCell`
+focuses the same revision link or the Agent name. The name stays visible if you
+have not moved focus or scrolled the page or table. If the row disappeared,
 `console.mts:focusInShownView` focuses the heading. Moving focus cancels restoration.
 
 Changed users or session keys clear private state. Missing sessions

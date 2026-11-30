@@ -27,6 +27,7 @@ import {
   renderCreateAgent,
   renderAgentDetail,
 } from "./agents.mjs";
+import { agentListScrollPosition } from "./agents/collection.mjs";
 import {
   isAgentPermissionSummary,
   matchesAgentIdentity,
@@ -1385,6 +1386,10 @@ function focusInShownView() {
       if (!rebuilt && pendingLink && target.dataset.returnFocusHref === pendingLink.href) {
         target.dataset.refocusKey = pendingLink.key;
         target.dataset.refocusFallback = pendingLink.fallbackKey;
+        const position = focused.dataset.refocusScroll;
+        if (position !== undefined && position === agentListScrollPosition(target)) {
+          target.dataset.refocusScroll = position;
+        }
       }
       // The heading is the fallback when neither the control nor its row survived.
       const headingFallback = revealRowTarget && target.dataset.refocusKey === undefined;
@@ -1412,6 +1417,11 @@ function focusInShownView() {
       // If the row is gone, the fallback heading can need the same reveal.
       if (rebuilt && target.dataset.refocusKey !== undefined && (!pendingLink || revealRowTarget)) {
         (target.closest("[data-refocus-area]") ?? target).scrollIntoView({ block: "nearest" });
+        // The pending revision may hand focus to the Agent name, above it on a phone.
+        // Carry the reveal only while the reader stays where this reveal left them.
+        if (pendingLink && target.dataset.returnFocusHref === pendingLink.href) {
+          target.dataset.refocusScroll = agentListScrollPosition(target);
+        }
       }
     },
   };
@@ -2115,7 +2125,10 @@ async function loadPage({
     listRoute !== null &&
     previousMountedRouteKey === listRoute &&
     focused?.matches(".agent-table [data-refocus-key]") &&
-    inViewport(focused)
+    inViewport(focused) &&
+    // A pending link continues the previous reveal only if the reader stayed there.
+    (!focused.hasAttribute("data-return-focus-href") ||
+      focused.getAttribute("data-refocus-scroll") === agentListScrollPosition(focused))
       ? { x: window.scrollX, y: window.scrollY }
       : null;
   const trackDeletionLanding =
