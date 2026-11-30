@@ -2,9 +2,14 @@ import { isDeepStrictEqual } from "node:util";
 
 import type {
   GitHubAppInstallationCredentialSource,
+  RepositoryNetworkPolicyCeiling,
   ResolvedCredential,
 } from "@openclaw-enterprise/contracts";
-import { ResourceStateConflictError, TokenServiceSourceInputError } from "@openclaw-enterprise/occ";
+import {
+  repositoryNetworkLimitForSelection,
+  ResourceStateConflictError,
+  TokenServiceSourceInputError,
+} from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import {
@@ -56,9 +61,30 @@ export function admitGitHubAppSourceScope(
   }
 }
 
+export function isGitHubAppRepositoriesWithinCeiling(
+  repositories: readonly Readonly<{ repository: string; repositoryId?: string }>[],
+  registry: GitHubRepositoryRegistry,
+  ceiling: RepositoryNetworkPolicyCeiling,
+): boolean {
+  return (
+    repositories.length > 0 &&
+    repositories.every((verified) => {
+      const configured = registry.repositories.find((entry) =>
+        matchesConfiguredGitHubRepository(entry, verified),
+      );
+      if (configured === undefined) {
+        return false;
+      }
+      const limit = repositoryNetworkLimitForSelection(ceiling, configured.repository, true);
+      return limit !== undefined && matchesConfiguredGitHubRepository(limit, verified);
+    })
+  );
+}
+
 export function isGitHubAppSourceScopeCurrent(
   { namespaceId, scope }: Readonly<GitHubAppInstallationCredentialSource>,
   registry: GitHubRepositoryRegistry,
+  ceiling?: RepositoryNetworkPolicyCeiling,
 ): boolean {
   const repositoryRefs = scope.repositories.map(
     (verified) =>
@@ -66,6 +92,12 @@ export function isGitHubAppSourceScopeCurrent(
         ?.repositoryRef,
   );
   if (!repositoryRefs.every((ref) => ref !== undefined)) {
+    return false;
+  }
+  if (
+    ceiling !== undefined &&
+    !isGitHubAppRepositoriesWithinCeiling(scope.repositories, registry, ceiling)
+  ) {
     return false;
   }
   try {

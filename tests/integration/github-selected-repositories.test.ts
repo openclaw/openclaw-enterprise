@@ -118,6 +118,10 @@ import {
   validateGitHubRepositoryRegistry,
   resolveSelectedRepositoryGrant,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
+  isGitHubAppRepositoriesWithinCeiling,
+  isGitHubAppSourceScopeCurrent,
+} from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
 
 test("ordinary fresh selections resolve one or N repositories without broadening explicit historical grants", () => {
   const createRegistry = (bPermissions = grant.permissions) =>
@@ -227,5 +231,75 @@ test("ordinary fresh selections resolve one or N repositories without broadening
         bindings: [{ repositoryRef: "a", profile: "git-write" }],
       }),
     { name: "ScopeViolationError" },
+  );
+});
+
+test("GitHub App Source ceiling check enforces pinned owners even with short registry names", () => {
+  const registry = validateGitHubRepositoryRegistry(
+    {
+      version: 1,
+      backendId: "github",
+      providerInstanceId: "github",
+      appId: "10",
+      githubInstallationId: "20",
+      maximumDurationSeconds: 3600,
+      repositories: [
+        {
+          repositoryRef: "app",
+          repository: "app",
+          namespaces: [
+            {
+              namespaceId: "team",
+              profiles: ["github-repository"],
+              nativeGit: "v1",
+              permissions: { metadata: "read", contents: "read" },
+            },
+          ],
+        },
+      ],
+    },
+    "github",
+    { allowNameOnlyNativeRepositories: true },
+  );
+  const orgB = [{ repositoryId: "101", repository: "org-b/app" }];
+  const orgA = [{ repositoryId: "101", repository: "org-a/app" }];
+  const source = (repositories: readonly { repositoryId: string; repository: string }[]) => ({
+    id: "cs_1",
+    namespaceId: "team",
+    name: "GitHub app",
+    type: "github-app-installation" as const,
+    clientId: "ccr_1",
+    ownerCapability: "token_service" as const,
+    tokenServiceInstanceId: "tsi_1",
+    state: "ready" as const,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    scope: {
+      appId: "10",
+      installationId: "20",
+      repositories,
+      permissions: { contents: "read", metadata: "read" },
+    },
+  });
+
+  // A qualified Installation ceiling pins the owner for a short-name registry entry.
+  const pinnedCeiling = [{ repository: "org-a/app", access: "read" as const }];
+  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgB, registry, pinnedCeiling), false);
+  assert.equal(isGitHubAppSourceScopeCurrent(source(orgB), registry, pinnedCeiling), false);
+  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgA, registry, pinnedCeiling), true);
+  assert.equal(isGitHubAppSourceScopeCurrent(source(orgA), registry, pinnedCeiling), true);
+
+  // Combining a qualified ceiling with a short-name entry still pins the qualified owner.
+  const mixedCeiling = [
+    { repository: "org-a/app", access: "read" as const },
+    { repository: "app", access: "write" as const },
+  ];
+  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgB, registry, mixedCeiling), false);
+  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgA, registry, mixedCeiling), true);
+
+  // An empty ceiling delegates nothing; a short-name-only ceiling accepts either owner.
+  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgA, registry, []), false);
+  assert.equal(
+    isGitHubAppRepositoriesWithinCeiling(orgB, registry, [{ repository: "app", access: "read" }]),
+    true,
   );
 });
