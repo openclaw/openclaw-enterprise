@@ -831,6 +831,13 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
       }
       return { ok: false, code: "MIGRATION_REGISTRATION_PENDING" };
     }
+    if (code === 1 && output.includes('"code":"MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"')) {
+      assert.ok(stdout === "", "A blocked OAuth Client must not report migration success.");
+      if (refusal !== undefined) {
+        assert.ok(refusal.test(output), "Expected an OAuth Client cleanup diagnostic.");
+      }
+      return { ok: false, code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" };
+    }
     if (code === 1 && output.includes('"code":"MIGRATION_HISTORY_NOT_EMPTY"')) {
       assert.ok(
         output.includes("use --check to inspect migration history without applying changes"),
@@ -2498,7 +2505,25 @@ test(
        VALUES($1,'oauth2','Confidential','https://accounts.google.com','confidential','https://oauth2.googleapis.com/token','client_secret_post',$2,now())`,
       [confidentialId, instanceId],
     );
+    const publicId = `ccr_${randomUUID()}`;
+    await db.app.query(
+      `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_url,token_endpoint_auth_method,created_at)
+       VALUES($1,'oauth2','Public','https://accounts.google.com','public','https://oauth2.googleapis.com/token','none',now())`,
+      [publicId],
+    );
     const before = await historySnapshot(db);
+    // Both upgrade paths must refuse while the installed release can still clean up.
+    const checks = /** @type {const} */ ([
+      ["--check", undefined],
+      ["--check-for-installation", installationId],
+    ]);
+    for (const [flag, owner] of checks) {
+      assert.deepEqual(
+        await runHistoryCommand(db, "production", flag, /complete private-material cleanup/, owner),
+        { ok: false, code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
+      );
+    }
+    assert.deepEqual(await historySnapshot(db), before);
     assert.deepEqual(
       await runHistoryMigration(db, "production", undefined, undefined, (error) => {
         const failure = error.cause ?? error;
@@ -2516,6 +2541,13 @@ test(
 
     // Simulate the old release completing private-material cleanup before removing the row.
     await db.app.query("DELETE FROM occ.oauth_clients WHERE id=$1", [confidentialId]);
+    for (const [flag, owner] of checks) {
+      assert.deepEqual(await runHistoryCommand(db, "production", flag, undefined, owner), {
+        ok: true,
+        history: "preOAuthEndpointAuthority",
+      });
+    }
+    assert.deepEqual(await historySnapshot(db), before);
     assert.deepEqual(await runHistoryMigration(db, "production"), {
       ok: true,
       history: "preOAuthEndpointAuthority",
@@ -2526,11 +2558,6 @@ test(
       )
     ).rows[0];
     assert.equal(starter.issuer_verification, null);
-    const publicId = `ccr_${randomUUID()}`;
-    await db.app.query(
-      "INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_endpoint_auth_method,created_at) VALUES($1,'oauth2','Public','https://accounts.google.com','public','none',now())",
-      [publicId],
-    );
     const matches = async (version) =>
       (
         await db.app.query("SELECT occ.oauth_client_matches_template($1,$2,$3,$4) AS matches", [
@@ -2618,6 +2645,11 @@ test(
       constraint: "oauth_clients_kind_shape",
     });
     const previous = await historyReceipts(db.migrator);
+    // GitHub App custody also uses a TokenService instance and survives 0097.
+    assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+      ok: true,
+      history: "preNamespaceGitHubAppClients",
+    });
     assert.deepEqual(await runHistoryCommand(db, "production"), {
       ok: true,
       history: "preNamespaceGitHubAppClients",

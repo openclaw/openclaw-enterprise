@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-11-24
-last_updated_session: authoring-run/46f01900-6b22-479c-9e19-3ea5a6e7eaaa
+updated: 2026-11-30
+last_updated_session: authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2
 ---
 
 # Production image upgrade flow
@@ -151,12 +151,12 @@ Admission failure retains protected diagnostics and prevents shutdown.
 images, credentials, mounts, deadline and zero retries. `preflight_startup`
 refuses changed UIDs or multiple children. Job failure overrides child success.
 
-`migrationMode` reads the rendered initialization Job. `--require-current`
-selects separate mode. Invalid and new-install invocations fail. `migrationJob`
-keeps policy labels and checks recognized history with `--check` or
-`--check-for-installation` with the Installation ID. Separate mode records
-migrator and CA Secret identities and requires `migration.checked-for-installation`.
-After cleanup, recheck and bind the Secret identities to the evidence.
+`migrationMode` rejects invalid or new-install invocations. `--require-current`
+selects separate mode. `migrationJob` keeps policy labels.
+`--check` and `--check-for-installation <installation-id>` call `scripts/migration-history.mjs:migrateWithHistory`.
+On schemas 0095 and 0096, confidential OAuth Clients block writer shutdown.
+Migration 0097 rechecks on apply. Separate mode requires `migration.checked-for-installation`.
+After cleanup, it rechecks recorded migrator and CA Secret identities and binds them to evidence.
 
 The API Job tests themes. Both Jobs load startup and Installation
 configuration without database access and check token file readability without
@@ -366,6 +366,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 05:28: Check confidential Clients. (authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2 - 8a70daad6ba69c486993115183e57da48553a8fd)
 
 - 2026-11-24 19:54: Clarify writer previews. (authoring-run/46f01900-6b22-479c-9e19-3ea5a6e7eaaa - 071f8b1ec12648ce2d755e86323cb958a3c005f5)
 

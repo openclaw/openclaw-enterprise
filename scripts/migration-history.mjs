@@ -370,6 +370,26 @@ export async function migrateWithHistory(
         );
       }
     }
+    // Only 0095 and 0096 have TokenService Client custody with 0097 still pending.
+    // Refuse before writers stop. Apply still enforces the same condition in SQL.
+    if (
+      checkOnly &&
+      migrations.length >= 97 &&
+      (history === "preNamespaceGitHubAppClients" || history === "preOAuthEndpointAuthority")
+    ) {
+      const { rows } = await client.query(
+        "SELECT 1 FROM occ.oauth_clients WHERE kind = 'oauth2' AND token_service_instance_id IS NOT NULL LIMIT 1",
+      );
+      if (rows.length > 0) {
+        throw Object.assign(
+          new Error(
+            "Migration 0097 is blocked by confidential OAuth Clients. " +
+              "Ask the Client owner to remove these Clients on the installed release and complete private-material cleanup before retrying the upgrade.",
+          ),
+          { code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
+        );
+      }
+    }
     if (!checkOnly) {
       if (history === "completed") {
         // Keep Drizzle's refusal on read-only sessions, including standbys,

@@ -136,7 +136,8 @@ try {
     (error.code === "MIGRATION_HISTORY_UNSUPPORTED" ||
       error.code === "MIGRATION_HISTORY_NOT_EMPTY" ||
       error.code === "MIGRATION_HISTORY_PENDING" ||
-      error.code === "MIGRATION_REGISTRATION_PENDING")
+      error.code === "MIGRATION_REGISTRATION_PENDING" ||
+      error.code === "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED")
   ) {
     code = error.code;
     operatorMessage = error.message;
