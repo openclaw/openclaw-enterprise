@@ -2977,7 +2977,17 @@ const MANAGED_MCP_POLICY_PATH = "/usr/local/lib/oce/platform-plugins/" + MANAGED
 // outside the operator-selectable catalog. Only a selection containing Ask needs it.
 function configureManagedMcpPolicy(config, installs) {
   const mcp = installs.flatMap(({ mcp }) => mcp ? [mcp] : []);
-  if (!mcp.some(({ approvalToolNames }) => approvalToolNames.length > 0)) return;
+  if (!mcp.some(({ approvalToolNames }) => approvalToolNames.length > 0)) {
+    // The Agent's registry can still discover the extension after the last Ask
+    // rule is removed. Disable it without config so native startup does not
+    // validate a missing servers map. Preserve an explicit operator entry.
+    if (process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== undefined) {
+      const plugins = config.plugins ??= {};
+      const entries = plugins.entries ??= {};
+      entries[MANAGED_MCP_POLICY_ID] ??= { enabled: false };
+    }
+    return;
+  }
   const manifest = JSON.parse(pluginReadFileSync(MANAGED_MCP_POLICY_PATH + "/openclaw.plugin.json", "utf8"));
   const pkg = JSON.parse(pluginReadFileSync(MANAGED_MCP_POLICY_PATH + "/package.json", "utf8"));
   if (manifest.id !== MANAGED_MCP_POLICY_ID || pkg.name !== MANAGED_MCP_POLICY_ID ||
