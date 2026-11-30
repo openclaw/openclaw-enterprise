@@ -16,13 +16,13 @@ import type {
 import {
   composePostgresDevelopment,
   createPostgresControllerAuth,
-} from "../helpers/password-hasher.mjs";
-import { signInToControllerApp } from "../helpers/auth-session.mjs";
+} from "../helpers/password-hasher.ts";
+import { signInToControllerApp } from "../helpers/auth-session.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createDevelopmentComputeDriver } from "../helpers/development.mjs";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
-import { injectJson } from "../helpers/inject-json.mjs";
+import { injectJson } from "../helpers/inject-json.ts";
 import {
   record,
   response,

@@ -22,13 +22,14 @@ seconds. `apply` also waits for the old Pods to stop, up to 5.5 minutes for a
 Gateway that is not ready, so stop such Agents first. Dedicated Gateways keep
 serving until they are deployed again; Harnesses and embedded Gateways are down
 from `apply` until then. Run the commands from a checkout of the target
-release, with cluster-admin `kubectl` for the cluster (`--context`/`--kubeconfig`
-are passed through).
+release. Use Node.js in the range specified by `engines.node` in
+`package.json` (`>=24.22.1 <26 || >=26.12.1`). Use a `kubectl` identity with
+cluster-admin access. Select the cluster with `--context` or `--kubeconfig`.
 
 1. Plan. This only reads:
 
    ```bash
-   node scripts/split-layout-adopt.mjs plan --out /secure/occ/adopt-plan.json
+   node scripts/split-layout-adopt.ts plan --out /secure/occ/adopt-plan.json
    ```
 
    It lists, per tenant, the claims, Secrets and routes to move and the Agents
@@ -52,13 +53,18 @@ are passed through).
    worker stays stopped:
 
    ```bash
-   node scripts/split-layout-adopt.mjs apply --archive /secure/occ/adopt --yes
+   node scripts/split-layout-adopt.ts apply --archive /secure/occ/adopt --yes
    ```
 
    It records each step on the `oce-gateways-*` namespace, so running it again
    after any failure continues. Until step 4 starts the new release,
-   `revert --archive /secure/occ/adopt --yes` restores the old layout and
-   restarts OCC. With `--namespace-id`, revert restores only those tenants and
+   the following command restores the old layout and restarts OCC.
+
+   ```bash
+   node scripts/split-layout-adopt.ts revert --archive /secure/occ/adopt --yes
+   ```
+
+   With `--namespace-id`, revert restores only those tenants and
    restarts the old API; the worker stays stopped until the rest are reverted
    or the new release starts. Keep the archive directory: it holds the old
    routes. Adopt every tenant before the upgrade: once the controller runs
@@ -77,7 +83,7 @@ are passed through).
 6. Delete the old namespaces. After this there is no way back:
 
    ```bash
-   node scripts/split-layout-adopt.mjs finalize --yes
+   node scripts/split-layout-adopt.ts finalize --yes
    ```
 
    It refuses while the controller still runs the images `apply` recorded,
@@ -104,6 +110,10 @@ not come back:
 - the old IDs and Namespace names, so update anything outside OCE that uses them.
 
 Accounts, Installation service keys and the audit history stay in the database.
+
+Before you discard a Namespace, check for Agents that use a direct
+ServiceAccount PAT binding. For an upgrade to the current controller, plan to
+[restore those Namespaces manually](#restore-agents-with-legacy-serviceaccount-pats).
 
 Tested on a 2026-09-28 release Installation with three Namespaces
 and three Agents: the commands took about two minutes, plus the two image
@@ -194,17 +204,15 @@ Configurations, workspace files, transcripts and Secret values.
    for each one, then run the same command again. The ID map records every old
    and new ID. If a write's response has an unexpected status, resource identity,
    or success/error envelope, reconcile that write before resuming; it may already have committed. Redirects are refused: correct `OCC_URL` instead of replaying a write through a redirect. Failed or deleting Namespaces require
-   lifecycle recovery, not another RoleBinding wait. Exit `4` lists what needs a
-   hand: Agents whose deploy failed, such as a service-account Agent without an
-   issued credential, and access bindings it could not re-create. The ID map does
-   not record those bindings, so each rerun lists them again and exits `4`, also
+   lifecycle recovery, not another RoleBinding wait. Exit `4` lists failed
+   deployments and access bindings the importer could not re-create. The ID map
+   omits those bindings, so each rerun lists them again and exits `4`, also
    after you re-create them by hand. Exit `0` does not restore bindings to old
    Agent revisions; the import only logs them.
 
-   Presets are restored after service-account IDs are mapped, so their Harness
-   authentication refers to the restored account. Existing mapped Presets are
-   left unchanged; inspect their account references before resuming an older
-   import. See the [tenant restore flow](../../flows/tenant-restore.md).
+   The importer remaps direct ServiceAccount references in Presets it creates.
+   It leaves existing mapped Presets unchanged. Review those references before
+   reuse. See the [tenant restore flow](../../flows/tenant-restore.md).
 
 7. Put each Harness workspace back once the new Agent's Harness Pod runs:
 
@@ -222,5 +230,19 @@ Configurations, workspace files, transcripts and Secret values.
    done
    ```
 
-8. Check the Agents (`occ agent list`) and re-issue any service-account
-   credentials.
+8. Check the Agents (`occ agent list`) and resolve any failed deployments.
+
+### Restore Agents with legacy ServiceAccount PATs
+
+The current controller rejects creation of Agents with a direct ServiceAccount
+PAT binding. The importer stops with exit `1`, including with `--no-deploy`.
+Use `--skip OLD_NAME` to leave each affected Namespace out of automated import.
+Restore it from the preserved export. If import already stopped, check the saved
+map and reuse any target resources it created.
+
+In the target Namespace, [issue a fresh ServiceAccount PAT](../../reference/service-accounts.md#account-and-credential-lifecycle).
+Use the returned `credential.sourceId` as the model Source when you
+[create the Dedicated Codex Agent through the API](deploy-first-agent.md#2-create-the-configuration-and-agent).
+Follow the guide to grant Source access and deploy. Record the new Agent ID to
+match its workspace archive. Remove direct ServiceAccount selections from any
+imported Presets you plan to reuse.

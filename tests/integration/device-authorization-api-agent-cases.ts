@@ -1,247 +1,231 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Check } from "typebox/value";
-
 import {
   AgentCallerPermissionsResponse,
   AgentDeviceAuthorizationResponse,
-  AgentPluginCatalogResponse,
-  AgentPluginDetailsResponse,
+  AgentRevisionResponse,
   CredentialSourceListResponse,
+  CredentialSourceResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import type { Identity } from "../../packages/contracts/src/index.ts";
-import { DEVICE_ACCESS_TOKEN } from "../helpers/device-credential-gateway.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { bindRole, grantRole } from "../helpers/iam-grants.mjs";
+import { bindRole, grantRole } from "../helpers/iam-grants.ts";
 import {
   assertDeviceAudit,
   assertNoCredentials,
   createFixture,
-  devicePluginId,
   readyLogin,
 } from "./device-authorization-api-fixture.ts";
 
 export function registerDeviceAuthorizationAgentCases(): void {
-  test("Gateway device login saves a source-backed Agent and reuses discovery after closing its login", async (t) => {
+  test("Codex device login creates a canonical OAuth Source only after the grant", async (t) => {
     let approved = false;
     const fixture = await createFixture(t, { approve: async () => approved });
     const login = await fixture.start();
     assertDeviceAudit(fixture, "start");
-    const startResponse = fixture.responses.at(-1);
-    assert.ok(Check(AgentDeviceAuthorizationResponse, startResponse), "start response envelope");
-    const startRequestId = startResponse.meta.requestId;
-    const sourceId = (await fixture.stored(login)).sourceId;
-    const startEvents = fixture.auditSink.events.filter(
-      (event) => event.action === "openclaw.agents.device_authorization.start",
-    );
-    // A completed start records each saved phase once and ties the private session to its source.
-    assert.deepEqual(
-      startEvents.map((event) => event.details?.phase),
-      ["source_registering", "source_ready", "session_pending"],
-    );
-    for (const event of startEvents) {
-      assert.equal(event.actorId, fixture.principal.id);
-      assert.equal(event.requestId, startRequestId);
-      const { details } = event;
-      assert.ok(details, "start audit must identify the source and phase");
-      assert.equal(details.sourceId, sourceId);
-      assert.deepEqual(event.resource, {
-        kind: details.phase === "session_pending" ? "agent" : "credential_source",
-        id: details.phase === "session_pending" ? fixture.namespace.id : sourceId,
-        namespaceId: fixture.namespace.id,
-      });
-    }
-    assert.equal(login.verificationUrl, "https://auth.openai.com/codex/device");
-    assert.equal(login.intervalSeconds, 5);
-    const earlyPoll = await fixture.poll(login);
+    assert.equal((await fixture.stored(login)).sourceId, undefined);
+    const list = async () =>
+      fixture.fixtureResponse(
+        await fixture.request("GET", fixture.sourcesPath),
+        200,
+        CredentialSourceListResponse,
+        "list Sources",
+      ).data;
+    assert.deepEqual(await list(), [], "starting login creates only temporary state");
     const early = fixture.fixtureResponse(
-      earlyPoll,
+      await fixture.poll(login),
       200,
       AgentDeviceAuthorizationResponse,
-      "poll before the device interval",
+      "early poll",
     ).data;
     assert.equal(early.status, "pending");
-    assert.equal(
-      fixture.gateway.calls.some((call) => call.operation === "pollDeviceAuthorization"),
-      false,
-    );
-    const audited = fixture.auditSink.events.length;
+    assert.deepEqual(fixture.issuer.operations, ["start"]);
     await fixture.clock.advance(5000);
-    const pendingPoll = await fixture.poll(login);
-    const pending = fixture.fixtureResponse(
-      pendingPoll,
-      200,
-      AgentDeviceAuthorizationResponse,
-      "poll before device approval",
-    ).data;
-    assert.equal(pending.status, "pending");
     assert.equal(
-      fixture.auditSink.events.length,
-      audited,
-      "pending polls are not audited transitions",
+      fixture.fixtureResponse(
+        await fixture.poll(login),
+        200,
+        AgentDeviceAuthorizationResponse,
+        "pending poll",
+      ).data.status,
+      "pending",
     );
+    assert.deepEqual(await list(), []);
     approved = true;
     await fixture.clock.advance(5000);
-    const readyPoll = await fixture.poll(login);
     const ready = fixture.fixtureResponse(
-      readyPoll,
+      await fixture.poll(login),
       200,
       AgentDeviceAuthorizationResponse,
-      "poll after device approval",
+      "approved poll",
     ).data;
     assert.equal(ready.status, "ready");
-    assert.equal(ready.source?.kind, "credential_source");
+    assert.ok(ready.source);
     assertDeviceAudit(fixture, "poll");
-    const stored: Record<string, unknown> = await fixture.stored(login);
-    assert.equal(stored.sourceId, ready.source.id);
-    assert.equal(stored.version, 2);
-    assert.equal(stored.credentialGatewayId, fixture.gateway.id);
-    assert.equal(stored.credentialRefreshId, fixture.refresh.id);
-    assert.equal(stored.privateState, undefined);
-    assert.equal(stored.credential, undefined);
-    assert.equal(JSON.stringify(stored).includes(DEVICE_ACCESS_TOKEN), false);
-
-    const list = await fixture.request("POST", fixture.pluginsPath, {
-      body: { harnessId: "codex", credentialSource: ready.source, q: "knowledge" },
-    });
-    const catalog = fixture.fixtureResponse(
-      list,
-      200,
-      AgentPluginCatalogResponse,
-      "discover plugins",
+    assert.deepEqual(fixture.issuer.operations, ["start", "poll", "poll", "exchange"]);
+    const source = (await list()).find((entry) => entry.id === ready.source?.id);
+    assert.equal(source?.type, "oauth2-refresh-token");
+    assert.equal(source?.state, "ready");
+    assert.ok(
+      source &&
+        "consent" in source &&
+        source.type === "oauth2-refresh-token" &&
+        source.consent.kind === "builtin_codex",
     );
-    assert.equal(catalog.data.plugins[0]?.remoteId, devicePluginId);
-    const details = await fixture.request("POST", `${fixture.pluginsPath}/details`, {
-      body: { harnessId: "codex", credentialSource: ready.source, pluginId: devicePluginId },
-    });
-    const pluginDetails = fixture.fixtureResponse(
-      details,
-      200,
-      AgentPluginDetailsResponse,
-      "discover plugin details",
+    assert.deepEqual(
+      { issuer: source.consent.issuer, tokenUrl: source.consent.tokenUrl },
+      { issuer: "https://auth.openai.com", tokenUrl: "https://auth.openai.com/oauth/token" },
     );
-    assert.equal(pluginDetails.data.tools?.[0]?.id, "fixture-app/search");
+    assert.ok(source.consent.clientId);
+    const fetched = fixture.fixtureResponse(
+      await fixture.request("GET", `${fixture.sourcesPath}/${source.id}`),
+      200,
+      CredentialSourceResponse,
+      "read completed Codex Source",
+    ).data;
+    assert.equal(fetched.type, "oauth2-refresh-token");
+    assert.ok("consent" in fetched && fetched.type === "oauth2-refresh-token");
+    assert.deepEqual(fetched.consent, source.consent, "read and list derive the same fixed preset");
+    assert.equal((await fixture.stored(login)).sourceId, ready.source.id);
+    assert.equal(
+      (await fixture.request("DELETE", `${fixture.path}/${login.session.id}`)).status,
+      204,
+    );
+    assertDeviceAudit(fixture, "cancel");
+    assert.equal((await fixture.poll(login)).status, 409);
+    assert.equal(
+      (await list()).some((entry) => entry.id === ready.source?.id),
+      true,
+      "closing a ready login retains its Source",
+    );
+    assertNoCredentials(fixture);
+  });
 
-    const harnessAuth = { method: "credential_source", sourceId: ready.source.id };
+  test("a completed Codex OAuth Source admits only the authorized native model routes", async (t) => {
+    const grant = {
+      id: "codex-model",
+      binary:
+        "/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-x64/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex",
+      host: "chatgpt.com",
+      ports: [{ from: 443, to: 443 }],
+    };
+    const fixture = await createFixture(t, { native: true, ceiling: [grant] });
+    const login = await readyLogin(fixture);
+    const auth = { method: "credential_source", sourceId: login.source.id };
     const agent = await fixture.createAgent(
       fixture.namespace.id,
       "OAuth Agent",
       createHarnessConfiguration("codex", "gpt-5.1"),
       {
         executionMode: "dedicated",
-        harnessAuth,
-        credentialSources: [{ sourceId: harnessAuth.sourceId }],
+        harnessAuth: auth,
+        credentialSources: [{ sourceId: login.source.id }],
       },
     );
-    const identities: Identity[] = fixture.policy.identities;
-    identities.push({
+    assert.deepEqual(agent.harnessAuth, auth);
+    assert.ok(agent.servicePrincipalId);
+    // This fixture's Native IAM Driver reads its configured identity and exact bindings.
+    fixture.policy.identities.push({
       id: agent.servicePrincipalId,
       kind: "service_principal",
       namespaceId: agent.namespaceId,
       agentId: agent.id,
     });
     grantRole(fixture.policy, agent.servicePrincipalId, {
-      id: "agent-source",
+      id: "codex-agent-source",
       namespaceId: fixture.namespace.id,
       permissions: { credential_source: ["operate"] },
-      resource: ready.source,
+      resource: login.source,
     });
-    const plugins = {
-      [pluginDetails.data.id]: {
-        enabled: true,
-        tools: { "fixture-app/search": { enabled: true } },
-      },
-    };
-    const updated = await fixture.updateAgent(fixture.namespace.id, agent.id, {
-      configurationId: agent.configurationId,
-      plugins,
-    });
-    const revision = await fixture.deployAgent(fixture.namespace.id, agent.id);
-    assert.deepEqual(updated.harnessAuth, harnessAuth);
-    assert.deepEqual(revision.harnessAuth, harnessAuth);
-    assert.deepEqual(revision.plugins?.plugins, plugins);
-    fixture.responses.push(agent, updated, revision);
-
-    // Closing the UI login erases only its opaque handle. The source remains usable
-    // by the saved Agent without another login, including after the handle expires.
-    const closed = await fixture.request("DELETE", `${fixture.path}/${login.session.id}`);
-    assert.equal(closed.status, 204);
-    assertDeviceAudit(fixture, "cancel");
-    assert.equal((await fixture.poll(login)).status, 409);
-    await fixture.clock.advance(24 * 60 * 60 * 1000);
-    const saved = await fixture.request(
-      "POST",
-      `/namespaces/${fixture.namespace.id}/agents/${agent.id}/plugins`,
-      { body: { q: "knowledge" } },
+    const agentPath = `/namespaces/${fixture.namespace.id}/agents/${agent.id}`;
+    // The Installation ceiling qualifies the stock preset without an Agent-authored rule.
+    const deployment = await fixture.request("POST", `${agentPath}/deploy`, { body: {} });
+    assert.equal(deployment.status, 202, JSON.stringify(deployment.body));
+    const publicRevision = fixture.fixtureResponse(
+      deployment,
+      202,
+      AgentRevisionResponse,
+      "admit Codex Source deployment",
+    ).data;
+    const deployed = await fixture.state.read((view) =>
+      view.revisions.findRevision(fixture.namespace.id, agent.id, publicRevision.id),
     );
-    const savedCatalog = fixture.fixtureResponse(
-      saved,
-      200,
-      AgentPluginCatalogResponse,
-      "discover plugins for the saved Agent",
+    assert.ok(deployed?.credentialDeployment);
+    assert.equal(deployed.credentialDeployment.bindings.length, 1);
+    assert.deepEqual(deployed.sandboxPolicy?.additions ?? [], []);
+    const requests = deployed.credentialDeployment.injectionPolicies[0]?.allowedRequests;
+    assert.deepEqual(deployed.credentialDeployment.networkAccessPolicy.allowed, requests);
+    assert.deepEqual(
+      requests?.map(({ binary, host, requestPolicy }) => [binary, host, requestPolicy]),
+      [
+        [
+          grant.binary,
+          grant.host,
+          { type: "http", method: "POST", path: "/backend-api/codex/responses" },
+        ],
+        [
+          grant.binary,
+          grant.host,
+          { type: "http", method: "GET", path: "/backend-api/wham/accounts/check" },
+        ],
+        [
+          grant.binary,
+          grant.host,
+          { type: "http", method: "GET", path: "/backend-api/wham/config/bundle" },
+        ],
+      ],
     );
-    assert.equal(savedCatalog.data.plugins[0]?.remoteId, devicePluginId);
+    // Source deletion cannot revoke a credential that this admitted Agent still needs.
+    const custody = await fixture.state.read((view) =>
+      view.oauthCredentials.findTokenCustody(fixture.namespace.id, login.source.id),
+    );
+    assert.ok(custody);
+    const deletion = await fixture.request("DELETE", `${fixture.sourcesPath}/${login.source.id}`);
+    assert.equal(deletion.status, 409, JSON.stringify(deletion.body));
+    const retained = await fixture.state.read((view) =>
+      view.credentialSources.findCredentialSource(fixture.namespace.id, login.source.id),
+    );
+    assert.equal(retained?.state, "ready");
+    assert.ok(
+      retained?.ownerCapability === "token_service" && retained.type === "oauth2-refresh-token",
+    );
+    assert.equal(retained.consent.revocationRequestedBy, undefined);
+    assert.deepEqual(
+      await fixture.state.read((view) =>
+        view.oauthCredentials.findTokenCustody(fixture.namespace.id, login.source.id),
+      ),
+      custody,
+    );
     assert.equal(
-      fixture.gateway.calls.filter((call) => call.operation === "startDeviceAuthorization").length,
-      1,
+      await fixture.secretDriver.privateSecrets.withValue(custody.secret, async () => true),
+      true,
     );
-    assert.equal(fixture.gateway.sources.get(ready.source.id), "ready");
-    assert.equal(
-      fixture.gateway.calls.some((call) => call.operation === "removeSource"),
-      false,
-    );
-    const sources = await fixture.request("GET", fixture.sourcesPath);
-    const {
-      data: [source],
-    } = fixture.fixtureResponse(
-      sources,
-      200,
-      CredentialSourceListResponse,
-      "list credential sources",
-    );
-    assert.equal(source?.id, ready.source.id);
-    assert.deepEqual(source.secrets, {});
     assertNoCredentials(fixture);
   });
 
-  test("login handles are actor and Agent scoped while source discovery uses exact Namespace operate grants", async (t) => {
+  test("login handles remain actor, Namespace and Agent scoped before issuer I/O", async (t) => {
     const fixture = await createFixture(t);
-    const account = await fixture.createAccountWithPolicy("other-actor", (principal) => {
+    const other = await fixture.createAccountWithPolicy("other-actor", (principal) =>
       grantRole(fixture.policy, principal.id, {
-        id: "reader-role",
+        id: "other-reader",
         namespaceId: fixture.namespace.id,
         permissions: { namespace: ["read"] },
-        resource: undefined,
-      });
-    });
-    const otherSession = await fixture.signIn(account.credentials);
+      }),
+    );
+    const session = await fixture.signIn(other.credentials);
     assert.equal(
-      (
-        await fixture.request("POST", fixture.path, {
-          session: otherSession,
-          body: { harnessId: "codex" },
-        })
-      ).status,
+      (await fixture.request("POST", fixture.path, { session, body: { harnessId: "codex" } }))
+        .status,
       403,
     );
-    assert.deepEqual(fixture.gateway.calls, []);
-    const [adminRole] = fixture.policy.roles;
-    assert.ok(adminRole, "the fixture must provision its administrator role");
-    bindRole(fixture.policy, account.principal.id, {
-      id: "other-admin-binding",
-      roleId: adminRole.id,
-      namespaceId: undefined,
-      resource: undefined,
-    });
-    const login = await readyLogin(fixture);
-    const before = fixture.gateway.calls.length;
-    assert.equal((await fixture.poll(login, fixture.path, otherSession)).status, 404);
+    assert.deepEqual(fixture.issuer.operations, []);
+    const [admin] = fixture.policy.roles;
+    assert.ok(admin);
+    bindRole(fixture.policy, other.principal.id, { id: "other-admin", roleId: admin.id });
+    const login = await fixture.start();
+    const before = [...fixture.issuer.operations];
+    assert.equal((await fixture.poll(login, fixture.path, session)).status, 404);
     assert.equal(
-      (
-        await fixture.request("DELETE", `${fixture.path}/${login.session.id}`, {
-          session: otherSession,
-        })
-      ).status,
+      (await fixture.request("DELETE", `${fixture.path}/${login.session.id}`, { session })).status,
       404,
     );
     const otherNamespace = await fixture.createNamespace("Other Namespace", { ready: true });
@@ -256,74 +240,55 @@ export function registerDeviceAuthorizationAgentCases(): void {
       createHarnessConfiguration("codex", "gpt-5.1"),
       { executionMode: "dedicated", harnessAuth: null },
     );
-    const agentPath = `/namespaces/${fixture.namespace.id}/agents/${agent.id}/device-authorizations`;
-    assert.equal((await fixture.poll(login, agentPath)).status, 404);
-    assert.equal(
-      (await fixture.request("POST", fixture.path, { body: { harnessId: "openclaw" } })).status,
-      501,
-    );
-    assert.equal(
-      fixture.gateway.calls.length,
-      before,
-      "scope refusals must precede external operations",
-    );
-
-    // A CredentialSource is independently managed: an authorized second operator
-    // may discover with it, but cannot take over the first actor's login handle.
-    assert.equal(
-      (
-        await fixture.request("POST", fixture.pluginsPath, {
-          session: otherSession,
-          body: { harnessId: "codex", credentialSource: login.source, q: "knowledge" },
-        })
-      ).status,
-      200,
-    );
-    fixture.policy.bindings = fixture.policy.bindings.filter(
-      (binding) => binding.id !== "other-admin-binding",
-    );
-    grantRole(fixture.policy, account.principal.id, {
-      id: "agent-creator",
-      namespaceId: fixture.namespace.id,
-      permissions: { agent: ["create"] },
-      resource: undefined,
-    });
-    const denied = await fixture.request("POST", fixture.pluginsPath, {
-      session: otherSession,
-      body: { harnessId: "codex", credentialSource: login.source, q: "knowledge" },
-    });
-    assert.equal(denied.status, 403, JSON.stringify(denied.body));
-
-    for (const [credentialSource, status] of [
-      [{ ...login.source, namespaceId: otherNamespace.id }, 400],
-      [{ ...login.source, id: `cs_${crypto.randomUUID()}` }, 409],
-    ] as const) {
-      const refused = await fixture.request("POST", fixture.pluginsPath, {
-        body: { harnessId: "codex", credentialSource, q: "knowledge" },
-      });
-      assert.equal(refused.status, status, JSON.stringify(refused.body));
-    }
-    const savedLogin = await readyLogin(fixture, agentPath);
+    const path = `/namespaces/${fixture.namespace.id}/agents/${agent.id}/device-authorizations`;
+    assert.equal((await fixture.poll(login, path)).status, 404);
+    assert.deepEqual(fixture.issuer.operations, before);
+    const saved = await readyLogin(fixture, path);
     assertDeviceAudit(fixture, "start", agent.id);
     assertDeviceAudit(fixture, "poll", agent.id);
-    assert.equal((await fixture.poll(savedLogin)).status, 404);
-    assert.equal(
-      (await fixture.request("DELETE", `${agentPath}/${savedLogin.session.id}`)).status,
-      204,
-    );
+    assert.equal((await fixture.poll(saved)).status, 404);
+    assert.equal((await fixture.request("DELETE", `${path}/${saved.session.id}`)).status, 204);
     assertDeviceAudit(fixture, "cancel", agent.id);
     assertNoCredentials(fixture);
   });
 
-  // Each Agent update checks credential source operate on every source the Agent lists, so the
-  // caller permissions answer for Agent saves covers them (finding 2441); the same real PATCH
-  // proves each answer. The Harness source and a second listed source have distinct ids, so the
-  // answer is shown to cover the listed sources and not only the Harness one.
-  test("the Agent sources answer covers the credential sources an Agent update checks", async (t) => {
+  test("starting and finishing device login require exact Agent and Source creation authority without session Secret grants", async (t) => {
     const fixture = await createFixture(t);
+    const operator = await fixture.createAccountWithPolicy("device-operator", (principal) =>
+      grantRole(fixture.policy, principal.id, {
+        id: "device-operator",
+        permissions: { agent: ["create"], credential_source: ["create"] },
+      }),
+    );
+    const session = await fixture.signIn(operator.credentials);
+    const login = await fixture.start(fixture.path, session);
+    const role = fixture.policy.roles.find(({ id }) => id === "device-operator");
+    assert.ok(role);
+    role.permissions = role.permissions.filter(
+      ({ resourceKind }) => resourceKind !== "credential_source",
+    );
+    await fixture.clock.advance(5000);
+    const denied = await fixture.poll(login, fixture.path, session);
+    assert.equal(denied.status, 403);
+    assert.deepEqual(
+      fixture.issuer.operations,
+      ["start", "poll", "exchange"],
+      "issuer grant precedes the final authority check and Source publication",
+    );
+    const sources = await fixture.controller.transact((unit) =>
+      unit.credentialSources.listCredentialSources(fixture.namespace.id),
+    );
+    assert.deepEqual(sources, []);
+  });
+
+  test("the Agent sources answer checks the Codex Source and each bound Secret", async (t) => {
+    const fixture = await createFixture(t, { native: true });
     const login = await readyLogin(fixture);
-    const listed = await readyLogin(fixture);
-    assert.notEqual(listed.source.id, login.source.id);
+    const listed = await fixture.createSecret(
+      fixture.namespace.id,
+      "Bound tool token",
+      "synthetic-token",
+    );
     const harnessAuth = { method: "credential_source", sourceId: login.source.id };
     const agent = await fixture.createAgent(
       fixture.namespace.id,
@@ -332,7 +297,8 @@ export function registerDeviceAuthorizationAgentCases(): void {
       {
         executionMode: "dedicated",
         harnessAuth,
-        credentialSources: [{ sourceId: login.source.id }, { sourceId: listed.source.id }],
+        credentialSources: [{ sourceId: login.source.id }],
+        secretBindings: { EXTERNAL_API_TOKEN: { source: listed.ref, delivery: { type: "env" } } },
       },
     );
     const account = await fixture.createAccountWithPolicy("source-editor", (principal) => {
@@ -362,7 +328,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
     // Agent update and Configuration read, but no operate on the bound sources.
     assert.equal(await answer(), false);
     assert.equal((await save()).status, 403);
-    // Operate on the Harness source only: the other listed source still refuses the update.
+    // The model Source alone is insufficient when the Configuration also binds a Secret.
     grantRole(fixture.policy, account.principal.id, {
       id: "source-editor-source",
       namespaceId: fixture.namespace.id,
@@ -372,10 +338,10 @@ export function registerDeviceAuthorizationAgentCases(): void {
     assert.equal(await answer(), false);
     assert.equal((await save()).status, 403);
     grantRole(fixture.policy, account.principal.id, {
-      id: "source-editor-listed-source",
+      id: "source-editor-bound-secret",
       namespaceId: fixture.namespace.id,
-      permissions: { credential_source: ["operate"] },
-      resource: listed.source,
+      permissions: { secret: ["operate"] },
+      resource: listed.ref,
     });
     assert.equal(await answer(), true);
     const saved = await save();

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { socketDirectory } from "../helpers/socket-directory.mjs";
+import { socketDirectory } from "../helpers/socket-directory.ts";
 import { deferred } from "../helpers/deferred.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import { startRepositoryReceiptServer } from "../../apps/controller/src/backends/repository-credentials/receipt-server.ts";
@@ -170,22 +170,13 @@ for (const failing of [
           },
         },
         closeMetrics: step("metrics"),
-        preparedGitHub: { close: step("github") },
         worker: { stopLoop: step("loop"), stop: step("worker") },
       }),
       (error) => error === failures.get(failing.first),
     );
 
     // The loop stops first and the worker's database pool closes last, with no step skipped.
-    assert.deepEqual(events, [
-      "loop",
-      "transport",
-      "prepared",
-      "receipt",
-      "metrics",
-      "github",
-      "worker",
-    ]);
+    assert.deepEqual(events, ["loop", "transport", "prepared", "receipt", "metrics", "worker"]);
     await assert.rejects(lstat(readinessPath), { code: "ENOENT" });
     // The listener is gone and its socket removed: nothing keeps the process alive.
     assert.equal(await reach(receiptPath), "ENOENT");

@@ -107,19 +107,19 @@ export function candidateDeploymentError(
     };
   }
   // Deployment error messages copy deploymentErrorMessage in
-  // packages/occ/src/state/controller-work.ts; keep them in step.
+  // packages/occ/src/deployment-work-status.ts; keep them in step.
   if (scenario.candidateCredentialRejected) {
     return {
       code: "RUNTIME_AUTHENTICATION_FAILED",
       message:
-        "The model provider rejected this version's credential (HTTP 401 or 403). Check that the key or token is valid and can use the selected model, update or replace the Agent's model credential, then deploy a new version.",
+        "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.",
     };
   }
   if (scenario.candidateModelProbeCause) {
     return {
       code: "RUNTIME_MODEL_PROBE_FAILED",
       message:
-        "The startup model check failed, but not for a rejected credential: for example an unknown model, bad provider settings, a TLS error, a rate limit, or, with Codex, an unreachable provider. Check these and the provider account, then deploy a new version.",
+        "The startup model check failed. No credential rejection was reported. Check the model, provider settings, TLS, rate limits and account. With Codex, check that the provider is reachable. After the fix, someone with deploy access can deploy a new version.",
       data: {
         runtimeFailure: {
           component: "gateway",

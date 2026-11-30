@@ -1,0 +1,870 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { defaultAgentModel } from "../../../apps/controller/src/console/agents/starter-model.mts";
+import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.mjs";
+import {
+  channelProxyDeploymentStep,
+  isChannelProxyDeployment,
+  log,
+  minute,
+  observeAgentStop,
+  occ,
+  root,
+  run,
+  waitFor,
+  type AgentStopState,
+  type ChannelProxyDeployment,
+  type ChannelProxyDeploymentTiming,
+  type RunOptions,
+} from "./process.ts";
+import {
+  kubectl,
+  MalformedSuccessfulApiReplyError,
+  modelEvents,
+  podList,
+  wireField,
+  type LocalSetup,
+  type SmokeStack,
+  type Pod,
+  type SmokeAgent,
+} from "./setup.ts";
+
+async function assertModelAnswered(nonce: string, label: string) {
+  const events = await modelEvents();
+  const answered = events.find(
+    ({ event, status, text, caller }) =>
+      event === "turn-answered" && status === 200 && text === nonce && caller === label,
+  );
+  assert.ok(
+    answered,
+    `${label}: the stand-in provider never answered ${nonce} with this Agent's credential`,
+  );
+  return answered.transport;
+}
+
+export function cli(
+  stack: LocalSetup & Pick<Partial<SmokeStack>, "namespaceId">,
+  args: readonly string[],
+  options: RunOptions = {},
+) {
+  return run(occ, args, {
+    env: {
+      ...process.env,
+      OCC_URL: stack.origin,
+      OCC_SERVICE_KEY_FILE: stack.keyPath,
+      OCC_NAMESPACE: stack.namespaceId,
+    },
+    timeout: 2 * minute,
+    ...options,
+  });
+}
+
+async function cliJson(stack: SmokeStack, args: string[]): Promise<unknown> {
+  const result: unknown = JSON.parse((await cli(stack, [...args, "-o", "json"])).stdout);
+  return result;
+}
+
+// Record the first paired poll that sees each signal. A previous attempt's
+// code does not describe how the Worker spent the elapsed time.
+function deploymentWaitObserver(
+  context: ChannelProxyDeployment | undefined,
+  now = () => performance.now(),
+) {
+  if (!isChannelProxyDeployment(context)) {
+    return;
+  }
+  const started = now();
+  const seen = new Set<string>();
+  const first = (signal: string, elapsed: number) => {
+    if (seen.has(signal)) {
+      return;
+    }
+    seen.add(signal);
+    log(`${context} wait observed ${signal} elapsedMs=${elapsed}`);
+  };
+  return (deployment: unknown, active: boolean, succeeded: boolean) => {
+    try {
+      const elapsed = Math.round(now() - started);
+      if (active) {
+        first("active-revision", elapsed);
+      }
+      if (succeeded) {
+        first("deployment-succeeded", elapsed);
+      }
+      const progress = wireField(deployment, "progress");
+      const attempt = progress == null ? undefined : wireField(progress, "lastAttempt");
+      const code = attempt == null ? undefined : wireField(attempt, "code");
+      switch (code) {
+        case "PREDECESSOR_STOP_YIELDED":
+        case "REVISION_INCOMPLETE":
+        case "WORKSPACE_NODE_PENDING":
+        case "WORKSPACE_NODE_BINDING_PENDING":
+          first(code, elapsed);
+      }
+      if (code === "PREDECESSOR_STOP_YIELDED" && wireField(deployment, "status") === "running") {
+        // The field describes the work row at this poll.
+        const nextAttemptAt = wireField(progress, "nextAttemptAt");
+        if (typeof nextAttemptAt === "string") {
+          first("predecessor-stop-retry-queued", elapsed);
+        } else if (nextAttemptAt === null) {
+          first("predecessor-stop-retry-claimed", elapsed);
+        }
+      }
+    } catch {
+      // A diagnostic failure must not change the outcome of the poll.
+    }
+  };
+}
+
+// A deployment must settle at succeeded with its revision active; a failed
+// status fails the smoke at once. Serving is proven separately by a model turn.
+export async function waitForDeployment(
+  stack: Pick<SmokeStack, "namespaceId" | "api">,
+  agentId: string,
+  revisionId: string | undefined,
+  label: string,
+  options: Parameters<typeof waitFor>[3] & { context?: ChannelProxyDeployment } = {},
+) {
+  const observe = deploymentWaitObserver(options.context, options.now);
+  const base = `/namespaces/${stack.namespaceId}/agents/${agentId}`;
+  await waitFor(
+    `${label} revision ${revisionId}`,
+    async () => {
+      const [deployment, agent] = await Promise.all([
+        stack.api("GET", `${base}/deployments/${revisionId}`),
+        stack.api("GET", base),
+      ]);
+      const status = wireField(deployment, "status");
+      if (status === "failed") {
+        throw new Error(
+          `${label}: deployment failed ${JSON.stringify(wireField(deployment, "error"))}`,
+        );
+      }
+      const active = wireField(agent, "activeRevisionId");
+      const succeeded = status === "succeeded";
+      observe?.(deployment, revisionId !== undefined && active === revisionId, succeeded);
+      return {
+        done: succeeded && active === revisionId,
+        state: { deployment: status, active },
+      };
+    },
+    10 * minute,
+    options,
+  );
+}
+
+// Pending or Running Agent Pods. A terminating Pod (deletionTimestamp set)
+// can still be running during graceful shutdown, so it counts unless the
+// caller asks for live Pods only (gateway selection).
+export async function agentPods(
+  stack: LocalSetup,
+  agentId: string,
+  { includeTerminating = false } = {},
+): Promise<Pod[]> {
+  const { stdout } = await kubectl(stack, [
+    "get",
+    "pods",
+    "--all-namespaces",
+    "-l",
+    `openclaw.dev/agent=${agentId}`,
+    "-o",
+    "json",
+  ]);
+  // Completed setup Pods are history, not workloads.
+  return podList(stdout).filter((pod) => {
+    if (!includeTerminating && pod.metadata.deletionTimestamp) {
+      return false;
+    }
+    const phase = pod.status?.phase;
+    return phase === "Pending" || phase === "Running";
+  });
+}
+
+export function idHash(id: string) {
+  return createHash("sha256").update(id).digest("hex").slice(0, 12);
+}
+
+export interface GatewayPod {
+  namespace: string;
+  pod: string;
+}
+
+interface SubmittedAgentRevision {
+  readonly id: string;
+  readonly createdAt: unknown;
+}
+
+type GatewayTimingContext = ChannelProxyDeployment | "reader-successor" | "codex-after-stop";
+
+function revisionTimestamp(value: unknown): number | undefined {
+  // Local Setup serializes PostgreSQL revision times as UTC ISO strings with milliseconds.
+  if (typeof value !== "string" || value.length !== 24) {
+    return undefined;
+  }
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value ? parsed : undefined;
+}
+
+function kubernetesTimestamp(value: unknown): number | undefined {
+  // Kubernetes core/v1 resource timestamps use UTC with whole-second resolution.
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(value)) {
+    return undefined;
+  }
+  const parsed = Date.parse(value);
+  // Date.parse can normalize invalid calendar dates.
+  if (Number.isFinite(parsed) && new Date(parsed).toISOString() === `${value.slice(0, -1)}.000Z`) {
+    return parsed;
+  }
+  return undefined;
+}
+
+function podConditionTimestamp(pod: Pod, type: "PodScheduled" | "Ready") {
+  const matches = pod.status?.conditions?.filter((condition) => condition?.type === type);
+  const condition = matches?.length === 1 ? matches[0] : undefined;
+  return condition?.status === "True"
+    ? kubernetesTimestamp(condition.lastTransitionTime)
+    : undefined;
+}
+
+function podInterval(start: number | undefined, end: number | undefined): number | undefined {
+  if (start === undefined || end === undefined) {
+    return undefined;
+  }
+  const elapsed = end - start;
+  return elapsed >= 0 && elapsed <= 60 * minute ? elapsed : undefined;
+}
+
+function logPodTiming(
+  context: GatewayTimingContext,
+  message: string,
+  intervals: readonly [name: string, elapsed: number | undefined][],
+) {
+  const fields = intervals.flatMap(([name, elapsed]) =>
+    elapsed === undefined ? [] : [`${name}=${elapsed}`],
+  );
+  if (fields.length > 0) {
+    log(`${context}: ${message} ${fields.join(" ")}`);
+  }
+}
+
+function logGatewayPodIntervals(pod: Pod, context: GatewayTimingContext) {
+  const created = kubernetesTimestamp(pod.metadata.creationTimestamp);
+  const scheduled = podConditionTimestamp(pod, "PodScheduled");
+  const containerStatuses = pod.status?.containerStatuses;
+  const gateways = Array.isArray(containerStatuses)
+    ? containerStatuses.filter((container) => container?.name === "gateway")
+    : [];
+  const gateway = gateways.length === 1 ? gateways[0] : undefined;
+  const started =
+    gateway?.restartCount === 0 &&
+    gateway.lastState?.terminated == null &&
+    gateway.state?.waiting == null &&
+    gateway.state?.terminated == null
+      ? kubernetesTimestamp(gateway.state?.running?.startedAt)
+      : undefined;
+  const ready = gateway?.ready === true ? podConditionTimestamp(pod, "Ready") : undefined;
+
+  // Ready is the latest recorded transition in this sample. These intervals do
+  // not measure the deployment's wall time or the old Pod's retirement.
+  logPodTiming(context, "sampled gateway Pod intervals", [
+    ["createdToScheduledMs", podInterval(created, scheduled)],
+    ["scheduledToGatewayStartMs", podInterval(scheduled, started)],
+    ["gatewayStartToLatestPodReadyMs", podInterval(started, ready)],
+  ]);
+}
+
+function logHarnessPodOffsets(
+  pods: Pod[],
+  agentId: string,
+  revisionId: string,
+  revisionCreated: number | undefined,
+  context: GatewayTimingContext,
+) {
+  const harnesses = pods.filter(
+    ({ metadata: { labels } }) =>
+      labels?.["openclaw.dev/workload-role"] === "agent" &&
+      labels["openclaw.dev/agent"] === agentId &&
+      labels["openclaw.dev/revision"] === revisionId,
+  );
+  const harness = harnesses.length === 1 ? harnesses[0] : undefined;
+  if (harness === undefined) {
+    return;
+  }
+  const created = kubernetesTimestamp(harness.metadata.creationTimestamp);
+  const ready = Array.isArray(harness.status?.conditions)
+    ? podConditionTimestamp(harness, "Ready")
+    : undefined;
+  logPodTiming(context, "sampled harness Pod offsets", [
+    ["revisionToHarnessPodCreationMs", podInterval(revisionCreated, created)],
+    [
+      "revisionToHarnessPodLatestReadyMs",
+      created !== undefined && ready !== undefined && ready >= created
+        ? podInterval(revisionCreated, ready)
+        : undefined,
+    ],
+  ]);
+}
+
+async function gatewayConfigMapCreatedAt(
+  stack: LocalSetup,
+  namespace: string,
+  configMap: string,
+  agentId: string,
+): Promise<number | undefined> {
+  const stdout = await new Promise<string | undefined>((resolve) => {
+    const child = spawn(
+      "kubectl",
+      [
+        "--kubeconfig",
+        stack.kubeconfig,
+        "--context",
+        stack.context,
+        "get",
+        "configmap",
+        configMap,
+        "-n",
+        namespace,
+        "-o",
+        'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.immutable}{"\\t"}{.metadata.creationTimestamp}{"\\t"}{.metadata.deletionTimestamp}',
+      ],
+      { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    // Bound the projected identifiers and timestamps. Discard stderr at spawn.
+    const output = Buffer.alloc(256);
+    let length = 0;
+    let stopped = false;
+    const stop = () => {
+      if (!stopped) {
+        stopped = true;
+        child.kill("SIGKILL");
+        child.stdout.destroy();
+      }
+    };
+    const timer = setTimeout(stop, 2_000);
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (stopped) {
+        return;
+      }
+      if (length + chunk.length > output.length) {
+        stop();
+        return;
+      }
+      chunk.copy(output, length);
+      length += chunk.length;
+    });
+    child.stdout.once("error", stop);
+    child.once("error", () => {
+      stopped = true;
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve(code === 0 && !stopped ? output.toString("utf8", 0, length) : undefined);
+    });
+  });
+  if (stdout === undefined) {
+    return undefined;
+  }
+  const [name, observedNamespace, owner, immutable, createdAt, deletionTimestamp, extra] =
+    stdout.split("\t");
+  if (
+    name === configMap &&
+    observedNamespace === namespace &&
+    owner === agentId &&
+    immutable === "true" &&
+    deletionTimestamp === "" &&
+    extra === undefined
+  ) {
+    return kubernetesTimestamp(createdAt);
+  }
+  return undefined;
+}
+
+export async function readyGateway(
+  stack: LocalSetup,
+  agentId: string,
+  revision: string | SubmittedAgentRevision,
+  context?: GatewayTimingContext,
+): Promise<GatewayPod> {
+  const revisionId = typeof revision === "string" ? revision : revision.id;
+  const pods = await agentPods(stack, agentId);
+  // Same revision match as scripts/first-agent-model.ts: the gateway Pod
+  // mounts its revision's configuration ConfigMap.
+  const configMap = `gateway-${idHash(agentId)}-rev-${idHash(revisionId)}`;
+  const gateways = pods.filter(
+    (pod) =>
+      pod.metadata.labels?.["openclaw.dev/workload-role"] === "gateway" &&
+      pod.spec?.volumes?.some((volume) => volume.configMap?.name === configMap) &&
+      pod.status?.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
+  );
+  assert.equal(
+    gateways.length,
+    1,
+    `expected one Ready gateway Pod for ${revisionId}, found ${gateways.length} of ${pods.length} Agent Pods`,
+  );
+  const gateway = gateways[0]!;
+  const { namespace, name } = gateway.metadata;
+  if (
+    (context === "reader-successor" ||
+      context === "codex-after-stop" ||
+      isChannelProxyDeployment(context)) &&
+    gateway.metadata.labels?.["openclaw.dev/agent"] === agentId
+  ) {
+    try {
+      logGatewayPodIntervals(gateway, context);
+    } catch {
+      // Optional timing data must never change gateway selection or its outcome.
+    }
+    if (typeof revision !== "string") {
+      try {
+        // PostgreSQL and the Kubernetes API server can disagree about wall time.
+        // Pod creation is recorded to whole seconds and may be for a replacement.
+        const revisionCreated = revisionTimestamp(revision.createdAt);
+        const podCreated = kubernetesTimestamp(gateway.metadata.creationTimestamp);
+        const elapsed = podInterval(revisionCreated, podCreated);
+        if (elapsed !== undefined) {
+          log(`${context}: revisionToPodCreationMs=${elapsed}`);
+        }
+        logHarnessPodOffsets(pods, agentId, revisionId, revisionCreated, context);
+        // The snapshot has an Agent label and a revision-derived name. The
+        // revision label on the selected Pod also binds its mount to this deployment.
+        if (
+          elapsed !== undefined &&
+          namespace &&
+          gateway.metadata.labels["openclaw.dev/revision"] === revisionId
+        ) {
+          const snapshotCreated = await gatewayConfigMapCreatedAt(
+            stack,
+            namespace,
+            configMap,
+            agentId,
+          );
+          const beforeSnapshot = podInterval(revisionCreated, snapshotCreated);
+          const afterSnapshot = podInterval(snapshotCreated, podCreated);
+          if (beforeSnapshot !== undefined && afterSnapshot !== undefined) {
+            logPodTiming(context, "sampled gateway configuration snapshot offsets", [
+              ["revisionToGatewayConfigMapCreationMs", beforeSnapshot],
+              ["gatewayConfigMapToPodCreationMs", afterSnapshot],
+            ]);
+          }
+        }
+      } catch {
+        // An unavailable sample must not change the readiness result.
+      }
+    }
+  }
+  return { namespace, pod: name };
+}
+
+// Runs inside the gateway container: one authenticated OpenAI-compatible chat
+// turn through the Agent's own gateway, as a client of the Agent would send it.
+const gatewayTurn = `async function gatewayTurn({ prompt }) {
+  const port = process.env.OPENCLAW_GATEWAY_PORT ?? "8080";
+  try {
+    const response = await fetch(\`http://127.0.0.1:\${port}/v1/chat/completions\`, {
+      method: "POST",
+      headers: {
+        authorization: \`Bearer \${process.env.OPENCLAW_GATEWAY_PASSWORD}\`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "openclaw/default",
+        stream: false,
+        messages: [{ role: "user", content: prompt }],
+      }),
+      signal: AbortSignal.timeout(170_000),
+    });
+    const payload = await response.json().catch(() => undefined);
+    const message = response.status === 200 ? payload?.choices?.[0]?.message : undefined;
+    process.stdout.write(
+      JSON.stringify({
+        status: response.status,
+        role: message?.role === "assistant" ? "assistant" : undefined,
+        content: typeof message?.content === "string" ? message.content : undefined,
+        invalidResponse: payload === undefined,
+      }),
+    );
+  } catch {
+    process.stdout.write("{}");
+  }
+}`;
+
+export function assertChatReply(result: unknown, nonce: string, label: string) {
+  assert.ok(
+    wireField(result, "status") !== undefined,
+    `${label}: chat request failed before an HTTP response`,
+  );
+  assert.equal(wireField(result, "status"), 200, `${label}: chat turn failed`);
+  assert.ok(
+    !wireField(result, "invalidResponse"),
+    `${label}: chat turn returned an unreadable response`,
+  );
+  assert.ok(
+    wireField(result, "role") === "assistant",
+    `${label}: reply was not an assistant message`,
+  );
+  // This smoke uses a deterministic provider that returns the nonce verbatim.
+  // Whitespace is harmless; an echoed prompt is not a completed answer.
+  const content = wireField(result, "content");
+  assert.ok(
+    typeof content === "string" && content.trim() === nonce,
+    `${label}: assistant reply did not equal the nonce`,
+  );
+}
+
+export async function gatewayChat(
+  stack: LocalSetup,
+  { namespace, pod }: GatewayPod,
+  prompt: string,
+): Promise<unknown> {
+  const script = `await (${gatewayTurn})(${JSON.stringify({ prompt })});`;
+  const { stdout } = await kubectl(
+    stack,
+    ["exec", "-i", "-n", namespace, pod, "-c", "gateway", "--", "node", "--input-type=module", "-"],
+    { input: script, timeout: 4 * minute },
+  );
+  const result: unknown = JSON.parse(stdout);
+  return result;
+}
+
+export async function chatTurn(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  revision: string | SubmittedAgentRevision,
+  context?: "codex-after-stop",
+) {
+  const gateway = await readyGateway(stack, agent.id, revision, context);
+  const nonce = `OCE_SMOKE_${randomUUID()}`;
+  const prompt = `Reply with exactly this nonce and no other text: ${nonce}`;
+  const result = await gatewayChat(stack, gateway, prompt);
+  assertChatReply(result, nonce, agent.label);
+  const transport = await assertModelAnswered(nonce, agent.label);
+  const revisionId = typeof revision === "string" ? revision : revision.id;
+  log(`${agent.label}: chat turn on ${revisionId} answered over ${transport}`);
+}
+
+const codexWorkspaceFile = "USER.md";
+
+function codexWorkspaceFilePath(namespaceId: string, agentId: string) {
+  return `/namespaces/${namespaceId}/agents/${agentId}/workspace/files/${codexWorkspaceFile}`;
+}
+
+export async function readCodexWorkspaceFile(
+  stack: Pick<SmokeStack, "api" | "namespaceId">,
+  agent: Pick<SmokeAgent, "id">,
+  content: string,
+): Promise<"confirmed" | "unconfirmed" | "mismatch" | "malformed"> {
+  let file: unknown;
+  try {
+    file = await stack.api("GET", codexWorkspaceFilePath(stack.namespaceId, agent.id));
+  } catch (error) {
+    return error instanceof MalformedSuccessfulApiReplyError ? "malformed" : "unconfirmed";
+  }
+  const matches =
+    file != null &&
+    wireField(file, "name") === codexWorkspaceFile &&
+    wireField(file, "content") === content;
+  return matches ? "confirmed" : "mismatch";
+}
+
+export async function checkCodexWorkspaceFile(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  content: string,
+  { write = false } = {},
+) {
+  // The API client can include the request path and server error in exceptions.
+  // Report only the operation, including when the outcome of a write is unknown.
+  if (write) {
+    try {
+      await stack.api("PUT", codexWorkspaceFilePath(stack.namespaceId, agent.id), { content });
+    } catch {
+      throw new Error("Codex workspace file write could not be confirmed");
+    }
+  }
+  const outcome = await readCodexWorkspaceFile(stack, agent, content);
+  if (outcome === "unconfirmed" || outcome === "malformed") {
+    throw new Error("Codex workspace file read failed");
+  }
+  assert.ok(outcome === "confirmed", "Codex workspace file did not match the expected edit");
+}
+
+export async function readLogs(stack: SmokeStack, agent: SmokeAgent, source: "gateway" | "agent") {
+  const { stdout } = await cli(stack, [
+    "agent",
+    "logs",
+    agent.id,
+    "--source",
+    source,
+    "--tail",
+    "200",
+  ]);
+  assert.ok(
+    stdout.trim().length > 0,
+    `${agent.label}: occ agent logs --source ${source} was empty`,
+  );
+  log(
+    `${agent.label}: occ agent logs --source ${source} returned ${stdout.split("\n").length} lines`,
+  );
+}
+
+// Finding 2198: a stopped Gateway left its agent database lease unreleased,
+// and its Pod and logs were gone before diagnostics ran. Keep the end of each
+// stopping Gateway's log, which carries OpenClaw's shutdown and the agent
+// database clean-close receipt.
+const STOPPED_GATEWAY_LOG_LINES = 300;
+const STOPPED_GATEWAY_LOG_SETTLE_MS = 15_000;
+
+// One line naming how the stopped Gateway's shutdown ended, for green runs too.
+export function stoppedGatewaySummary(output: string) {
+  const receipts = [...output.matchAll(/agent database clean-close receipt: ([a-z-]+)/g)].map(
+    (match) => match[1],
+  );
+  // OpenClaw's gateway/shutdown wording; other subsystems also log "shutdown failed".
+  const shutdown =
+    /shutdown (completed cleanly|failed) in \d+ms|shutdown completed in \d+ms (with warnings)/.exec(
+      output,
+    );
+  const outcome = shutdown === null ? "not logged" : (shutdown[1] ?? `completed ${shutdown[2]}`);
+  return `shutdown ${outcome}; clean-close receipts: ${
+    receipts.length === 0 ? "none" : receipts.join(", ")
+  }`;
+}
+
+// Follows a Gateway container's log until the container exits, keeping the last lines.
+function followGatewayLog(stack: LocalSetup, pod: Pod) {
+  const child = spawn(
+    "kubectl",
+    [
+      "--kubeconfig",
+      stack.kubeconfig,
+      "--context",
+      stack.context,
+      "logs",
+      "--follow",
+      "--tail",
+      String(STOPPED_GATEWAY_LOG_LINES),
+      "-n",
+      pod.metadata.namespace,
+      pod.metadata.name,
+      "-c",
+      "gateway",
+    ],
+    { cwd: root, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  let lines: string[] = [];
+  let partial = "";
+  child.stdout.on("data", (chunk: Buffer) => {
+    const parts = (partial + chunk.toString()).split("\n");
+    partial = parts.pop()!;
+    lines.push(...parts);
+    if (lines.length > 2 * STOPPED_GATEWAY_LOG_LINES) {
+      lines = lines.slice(-STOPPED_GATEWAY_LOG_LINES);
+    }
+  });
+  const closed = new Promise<unknown>((resolveClosed) => {
+    child.once("error", resolveClosed);
+    child.once("close", resolveClosed);
+  });
+  return {
+    async finish() {
+      const settle = delay(STOPPED_GATEWAY_LOG_SETTLE_MS, undefined, { ref: false });
+      await Promise.race([closed, settle]);
+      child.kill("SIGKILL");
+      return [...lines, ...(partial === "" ? [] : [partial])]
+        .slice(-STOPPED_GATEWAY_LOG_LINES)
+        .join("\n");
+    },
+  };
+}
+
+export async function stopAgent(stack: SmokeStack, agent: SmokeAgent) {
+  // A failed Pod read only loses the kept log; it must not fail the stop.
+  const gateways = (await agentPods(stack, agent.id).catch(() => [])).filter(
+    (pod) => pod.metadata.labels?.["openclaw.dev/workload-role"] === "gateway",
+  );
+  if (gateways.length === 0) {
+    log(`${agent.label}: no running gateway Pod to follow through the stop`);
+  }
+  const followers = gateways.map((pod) => followGatewayLog(stack, pod));
+  try {
+    const stopped = await cliJson(stack, ["agent", "stop", agent.id]);
+    assert.equal(
+      wireField(stopped, "desiredRuntimeState"),
+      "stopped",
+      `${agent.label}: stop not accepted`,
+    );
+    // The active revision clears only after Compute reports shutdown; still
+    // verify that no Agent workload remains after the controller reports it.
+    await observeAgentStop(
+      agent.label,
+      async () =>
+        (await stack.api(
+          "GET",
+          `/namespaces/${stack.namespaceId}/agents/${agent.id}`,
+        )) as AgentStopState,
+      () => agentPods(stack, agent.id, { includeTerminating: true }),
+    );
+  } finally {
+    agent.stoppedGatewayLogs = await Promise.all(followers.map((follower) => follower.finish()));
+    for (const output of agent.stoppedGatewayLogs) {
+      log(`${agent.label}: stopped gateway ${stoppedGatewaySummary(output)}`);
+    }
+  }
+}
+
+export async function deployAgent(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  timing?: ChannelProxyDeploymentTiming,
+): Promise<string> {
+  return (await deployAgentRevision(stack, agent, timing)).id;
+}
+
+export async function deployAgentRevision(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  timing?: ChannelProxyDeploymentTiming,
+): Promise<SubmittedAgentRevision> {
+  const measure = channelProxyDeploymentStep(timing);
+  const revision = await measure("submit", async () => {
+    const revision = await cliJson(stack, ["agent", "deploy", agent.id]);
+    const id = wireField(revision, "id") as string | null | undefined;
+    assert.match(id ?? "", /^rev_/, `${agent.label}: deploy returned no revision`);
+    return { id: id!, createdAt: wireField(revision, "createdAt") };
+  });
+  const options = timing && { context: timing.context };
+  await measure("wait", () =>
+    waitForDeployment(stack, agent.id, revision.id, agent.label, options),
+  );
+  await measure("verify", async () => {
+    const current = await stack.api("GET", `/namespaces/${stack.namespaceId}/agents/${agent.id}`);
+    assert.equal(
+      wireField(current, "desiredRuntimeState"),
+      "running",
+      `${agent.label}: not running after deploy`,
+    );
+  });
+  return revision;
+}
+
+export async function runFirstAgent(stack: SmokeStack, modelCredential: string) {
+  const { stdout } = await run(
+    process.execPath,
+    [join(root, "scripts/first-agent.ts"), "smoke-embedded"],
+    {
+      env: {
+        ...process.env,
+        OCC_DEVELOPMENT_STATE_DIRECTORY: stack.directory,
+        OCC_SERVICE_KEY_FILE: stack.keyPath,
+        OCC_URL: stack.origin,
+        OPENAI_API_KEY: modelCredential,
+      },
+      timeout: 15 * minute,
+      label: "first-agent",
+    },
+  );
+  const field = (name: string) => new RegExp(`^${name}: (\\S+)$`, "m").exec(stdout)?.[1];
+  const agent = { label: "embedded", id: field("Agent ID")! };
+  const revisionId = field("Revision")!;
+  const nonce = field("Model response verified");
+  assert.match(agent.id ?? "", /^agt_/, "first-agent printed no Agent ID");
+  stack.agents.push(agent);
+  assert.match(nonce ?? "", /^FIRST_AGENT_/, "first-agent printed no verified nonce");
+  // first-agent waited for this exact revision; recheck it independently.
+  await waitForDeployment(stack, agent.id, revisionId, agent.label);
+  const transport = await assertModelAnswered(nonce!, agent.label);
+  log(`embedded: first-agent model check answered over ${transport}`);
+  return { agent, revisionId };
+}
+
+// The dedicated Codex Agent follows the console's API path: a Namespace Secret
+// for the model key, an exact operate grant for the Agent's service principal,
+// transport credentials, then deployment.
+interface ReaderAddress {
+  peer: { address: string };
+}
+
+interface NetworkProxy {
+  enabled: boolean;
+  mode: "limited";
+  allowLocalBinding: boolean;
+  domains: Record<string, "allow">;
+}
+
+interface CodexValues {
+  plugins: {
+    entries: {
+      codex: { config: { appServer: { mode: string; networkProxy?: NetworkProxy } } };
+    };
+  };
+}
+
+export interface CodexAdmission {
+  agent: SmokeAgent;
+  revisionId: string;
+  configurationId: string;
+  values: CodexValues;
+}
+
+export async function createCodexAgent(
+  stack: SmokeStack,
+  reader: ReaderAddress | undefined,
+  label: string,
+  modelCredential: string,
+): Promise<CodexAdmission> {
+  const base = `/namespaces/${stack.namespaceId}`;
+  const configurationValues: unknown = createHarnessConfiguration("codex", defaultAgentModel);
+  const values = configurationValues as CodexValues;
+  if (reader) {
+    values.plugins.entries.codex.config.appServer.networkProxy = {
+      enabled: true,
+      mode: "limited",
+      allowLocalBinding: false,
+      domains: { [reader.peer.address]: "allow" },
+    };
+  }
+  const [secret, configuration, role] = await Promise.all([
+    stack.api("POST", `${base}/secrets`, {
+      name: `smoke-codex-${randomUUID()}`,
+      value: modelCredential,
+    }),
+    stack.api("POST", `${base}/configurations`, {
+      kind: "agent",
+      values,
+    }),
+    stack.api("POST", `${base}/iam/roles`, {
+      name: `Smoke ${label} Secret operate`,
+      permissions: [{ action: "operate", resourceKind: "secret" }],
+    }),
+  ]);
+  const configurationId = wireField(configuration, "id") as string;
+  const created = await stack.api("POST", `${base}/agents`, {
+    name: `smoke-${label}`,
+    configurationId,
+    executionMode: "dedicated",
+    harnessAuth: { method: "api_key", source: wireField(secret, "ref") },
+  });
+  const agentId = wireField(created, "id") as string;
+  await Promise.all([
+    stack.api("POST", `${base}/iam/access-bindings`, {
+      subjectKind: "identity",
+      subjectId: wireField(created, "servicePrincipalId"),
+      roleId: wireField(role, "id"),
+      resourceKind: "secret",
+      resourceId: wireField(secret, "id"),
+    }),
+    stack.api("GET", `${base}/agents/${agentId}/runtime-credentials`).then(async (credentials) => {
+      if (!wireField(credentials, "transportConfigured")) {
+        await stack.api("POST", `${base}/agents/${agentId}/runtime-credentials`, {});
+      }
+    }),
+  ]);
+  const agent = { label, id: agentId };
+  stack.agents.push(agent);
+  const revisionId = await deployAgent(stack, agent);
+  return { agent, revisionId, configurationId, values };
+}

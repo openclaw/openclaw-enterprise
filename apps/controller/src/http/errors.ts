@@ -15,6 +15,8 @@ import {
   ChannelCredentialError,
   ConfigurationGenerationConflictError,
   ConfigurationHarnessError,
+  NetworkProxyValidationError,
+  NetworkProxyEnforcementUnavailableError,
   ConfigurationSizeError,
   CredentialGatewayNotConfiguredError,
   CredentialSourceConfigError,
@@ -24,6 +26,7 @@ import {
   CredentialWithdrawalInProgressError,
   CredentialWithdrawalNotFoundError,
   DependencyUnavailableError,
+  CredentialDeliveryFailedError,
   DeviceAuthorizationStartError,
   BrowserAuthorizationError,
   IAMAccessBindingRoleError,
@@ -40,6 +43,7 @@ import {
   PluginPolicyValidationError,
   PostgresCommitOutcomeUnknownError,
   QualifiedAuthorizationDeniedError,
+  HiddenResourceAuthorizationDeniedError,
   ResourceConflictError,
   ResourceStateConflictError,
   RetryLaterError,
@@ -54,6 +58,7 @@ import {
   SecretDriverOwnershipError,
   SecretValueError,
   ServiceAccountDriverNotConfiguredError,
+  TokenServiceSourceInputError,
   type RuntimeLogsErrorCode,
 } from "@openclaw-enterprise/occ";
 import {
@@ -660,7 +665,9 @@ const RUNTIME_LOG_FAILURES: Readonly<
 });
 
 type DiscoveryFailureReason =
-  ChannelDirectoryError["reason"] | ModelDiscoveryError["reason"] | PluginDiscoveryError["reason"];
+  | Exclude<ChannelDirectoryError["reason"], "invalid_request">
+  | ModelDiscoveryError["reason"]
+  | PluginDiscoveryError["reason"];
 
 const DISCOVERY_FAILURE_STATUS: Record<DiscoveryFailureReason, number> = {
   credentials_rejected: 400,
@@ -670,9 +677,12 @@ const DISCOVERY_FAILURE_STATUS: Record<DiscoveryFailureReason, number> = {
   unavailable: 503,
 };
 
-const CHANNEL_DIRECTORY_MESSAGES: Record<ChannelDirectoryError["reason"], string> = {
+const CHANNEL_DIRECTORY_MESSAGES: Record<
+  Exclude<ChannelDirectoryError["reason"], "invalid_request">,
+  string
+> = {
   credentials_rejected:
-    "The channel provider rejected the selected credential. Check the Secret and retry.",
+    "The channel provider rejected the selected credential. Check it and retry.",
   missing_scope:
     "The channel credential lacks directory permissions. Update its provider scopes and retry.",
   rate_limited: "The channel provider rate-limited directory lookup. Wait and retry.",
@@ -742,12 +752,12 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   }
   if (error instanceof ChannelCredentialError) {
     const messages = {
-      role_mismatch: "The selected Secret has the wrong token role for this field.",
+      role_mismatch: "The selected credential has the wrong token role for this field.",
       credentials_rejected:
-        "The channel provider rejected this credential. Check the selected Secret.",
+        "The channel provider rejected the selected credential. Check it and retry.",
       unavailable:
         "Channel credential validation is temporarily unavailable. Retry before deploying.",
-      binding_required: "Select an environment-backed Secret for this channel credential.",
+      binding_required: "Select a bound environment credential for this channel field.",
     };
     return failure(
       error.reason === "unavailable" ? 503 : 400,
@@ -758,6 +768,14 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     );
   }
   if (error instanceof ChannelDirectoryError) {
+    if (error.reason === "invalid_request") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "The directory request does not match this channel provider. Check its settings and retry.",
+        error.details,
+      );
+    }
     const mapped = discoveryFailure("CHANNEL_DIRECTORY", error.reason, CHANNEL_DIRECTORY_MESSAGES);
     if (mapped !== undefined) {
       return mapped;
@@ -776,7 +794,7 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       503,
       "DEPENDENCY_UNAVAILABLE",
       error.reason === "unreachable"
-        ? "OCC could not reach the sign-in service at auth.openai.com. An operator must allow HTTPS egress from the API Pods to it (Helm api.modelDiscoveryCidrs), then try again."
+        ? "OCC could not reach the sign-in service at auth.openai.com. Ask an operator to check API Pod DNS, routing, and HTTPS connectivity, then try again."
         : "Device login could not start. Try again.",
     );
   }
@@ -844,7 +862,6 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return failure(400, "INVALID_REQUEST", error.message);
   }
   if (error instanceof RepositoryBindingSelectionError) {
-    // Either repositoryBindings or repositoryAccess can carry the selections, so no detail.
     return failure(400, "INVALID_REQUEST", error.message);
   }
   if (error instanceof SecretBindingValidationError) {
@@ -860,6 +877,9 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
           ? [{ path: destination.bindingsPath, code: destination.code }]
           : pointerDetail(destination.bindingsPath, destination.key, destination.code),
     );
+  }
+  if (error instanceof NetworkProxyValidationError) {
+    return failure(400, "INVALID_REQUEST", error.message);
   }
   if (error instanceof NativeWorkerSupportError) {
     return failure(400, "INVALID_REQUEST", error.message);
@@ -891,7 +911,7 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return failure(400, "INVALID_REQUEST", "The supplied configuration is invalid.");
   }
   if (error instanceof ConfigurationOwnershipError) {
-    return failure(503, "DEPENDENCY_UNAVAILABLE", "A required platform dependency is unavailable.");
+    return dependencyUnavailable();
   }
   if (error instanceof NamespaceNotReadyError) {
     return failure(409, "NAMESPACE_NOT_READY", "The requested Namespace is not ready.");
@@ -920,6 +940,9 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   if (error instanceof NotImplementedError) {
     return failure(501, "NOT_IMPLEMENTED", error.message);
   }
+  if (error instanceof NetworkProxyEnforcementUnavailableError) {
+    return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
+  }
   if (error instanceof PostgresCommitOutcomeUnknownError) {
     return failure(
       503,
@@ -944,8 +967,11 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     }
     return result;
   }
+  if (error instanceof CredentialDeliveryFailedError) {
+    return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
+  }
   if (isDependencyUnavailable(error)) {
-    return failure(503, "DEPENDENCY_UNAVAILABLE", "A required platform dependency is unavailable.");
+    return dependencyUnavailable();
   }
   if (error instanceof ConfigurationGenerationConflictError) {
     // The detail marks a stale read, which a reread fixes, apart from other Configuration
@@ -974,7 +1000,19 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   if (error instanceof ResourceConflictError) {
     return failure(409, "RESOURCE_CONFLICT", "The requested platform resource already exists.");
   }
-  if (error instanceof ScopeViolationError) {
+  if (error instanceof TokenServiceSourceInputError) {
+    return failure(
+      400,
+      "INVALID_REQUEST",
+      error.reason === "line_break_not_allowed"
+        ? "Static credentials for this TokenService must not contain carriage returns (CR) or line feeds (LF)."
+        : "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
+    );
+  }
+  if (
+    error instanceof ScopeViolationError ||
+    error instanceof HiddenResourceAuthorizationDeniedError
+  ) {
     return failure(404, "NOT_FOUND", "The requested platform resource was not found.");
   }
   if (error instanceof CredentialWithdrawalNotFoundError) {
@@ -988,7 +1026,11 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   if (error instanceof AgentPrincipalAuthorizationError) {
     // The Agent's own principal lacks the grant; the caller's denial is below. The text names a
     // stored resource only when the caller sent or may read it (finding 2592).
-    return failure(403, "FORBIDDEN", capped(agentPrincipalDenialMessage(error, denied?.requested)));
+    return failure(
+      403,
+      "FORBIDDEN",
+      capped(agentPrincipalDenialMessage(error, denied?.requested, denied?.agentPrincipalRecovery)),
+    );
   }
   if (error instanceof CallerStateDeniedError) {
     // Fixed text about the caller's own account, session or job, not about a grant.
@@ -1041,11 +1083,7 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
       if (status === 403) {
         return failure(403, "FORBIDDEN", GENERIC_DENIAL);
       }
-      return failure(
-        503,
-        "DEPENDENCY_UNAVAILABLE",
-        "A required platform dependency is unavailable.",
-      );
+      return dependencyUnavailable();
     }
     if (candidate.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
       return failure(413, "PAYLOAD_TOO_LARGE", "The request body exceeds the permitted size.");

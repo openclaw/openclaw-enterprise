@@ -1,53 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { OpenShellCredentialGatewayDriver } from "../../apps/controller/src/drivers/credential-gateway/openshell.ts";
-import type {
-  OpenShellProviderCreateRequest,
-  OpenShellProviderProfile,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import {
   ConfigurationValidationError as SharedConfigurationValidationError,
-  type CredentialRevisionContext,
-  type CredentialSource,
-  type CredentialSourceContext,
-  type CredentialSourceInput,
+  type LegacyCredentialSource,
 } from "../../packages/contracts/src/index.ts";
 import {
   CredentialSourceRegistrationConfigError,
   CredentialSourceRevisionError,
 } from "../../packages/occ/src/index.ts";
-import { assertCredentialSourceReady } from "./sandbox-driver-credential-fixture.ts";
+import {
+  assertCredentialSourceReady,
+  type credentialGatewayOverProviders,
+  type CredentialProviderFixture,
+} from "./sandbox-driver-credential-fixture.ts";
 
-type StoredProfile = OpenShellProviderProfile & { resourceVersion: string };
-type GatewayFixture = {
-  calls: [string, string][];
-  client: {
-    getProviderProfile: (workspace: string, id: string) => Promise<StoredProfile | undefined>;
-  };
-  context: (id: string) => CredentialSourceContext;
-  deletedProfiles: string[];
-  driver: OpenShellCredentialGatewayDriver;
-  driverWith: (options?: {
-    binaries?: string[];
-    toolBinaries?: string[];
-  }) => OpenShellCredentialGatewayDriver;
-  input: () => CredentialSourceInput;
-  profileWrites: [string, string][];
-  profiles: Map<string, StoredProfile>;
-  providers: Map<string, OpenShellProviderCreateRequest>;
-  revisionContext: (sources: CredentialSource[]) => CredentialRevisionContext;
-  source: (id: string) => CredentialSource;
-};
 type FixtureDependencies = {
-  credentialGatewayOverProviders: (options?: { toolBinaries?: string[] }) => GatewayFixture;
-  structuralRefusal: (
-    path: string,
-    keyword: string,
-    code?: string,
-  ) => { path: string; code: string; message: string }[];
+  credentialGatewayOverProviders: typeof credentialGatewayOverProviders;
+  structuralRefusal: typeof import("./sandbox-driver-startup-orchestration.ts").structuralRefusal;
 };
 
-function requiredProfile(profiles: Map<string, StoredProfile>, id: string): StoredProfile {
+function requiredProfile(profiles: CredentialProviderFixture["profiles"], id: string) {
   const profile = profiles.get(id);
   assert.ok(profile, `expected provider profile ${id}`);
   return profile;
@@ -58,7 +31,7 @@ export function registerSandboxCredentialContractCases({
   structuralRefusal,
 }: FixtureDependencies): void {
   /** A bearer-token source of the recording store, registered under `driver`. */
-  function bearerTokenSources(gateway: GatewayFixture) {
+  function bearerTokenSources(gateway: CredentialProviderFixture) {
     const { context } = gateway;
     const endpoint = { host: "api.example.com", env_var: "EXAMPLE_TOKEN" };
     const bearer = (id: string, env_var = endpoint.env_var) => ({
@@ -67,18 +40,18 @@ export function registerSandboxCredentialContractCases({
       config: { ...endpoint, env_var },
     });
     const { namespace, signal } = context("cs_00000000-0000-4000-8000-000000000000");
-    const sourceContext = (source: CredentialSource) => ({ namespace, source, signal });
-    const input = (source: CredentialSource, token = "t0ken") => ({
+    const sourceContext = (source: LegacyCredentialSource) => ({ namespace, source, signal });
+    const input = (source: LegacyCredentialSource, token = "t0ken") => ({
       type: source.type,
       config: source.config,
       secrets: { token },
     });
-    const revisionContext = (sources: CredentialSource[]) => gateway.revisionContext(sources);
-    const providerOf = (source: CredentialSource) =>
+    const revisionContext = (sources: LegacyCredentialSource[]) => gateway.revisionContext(sources);
+    const providerOf = (source: LegacyCredentialSource) =>
       [...gateway.providers.values()].find(
         ({ labels }) => labels["openclaw.dev/credential-source-id"] === source.id,
       );
-    const register = (driver: OpenShellCredentialGatewayDriver, source: CredentialSource) =>
+    const register = (driver: OpenShellCredentialGatewayDriver, source: LegacyCredentialSource) =>
       assertCredentialSourceReady(driver.registerSource(sourceContext(source), input(source)));
     return { bearer, input, providerOf, register, revisionContext, sourceContext };
   }
@@ -264,7 +237,7 @@ export function registerSandboxCredentialContractCases({
     const deployed = bearer("cs_00000000-0000-4000-8000-000000000102", "DEPLOYED_TOKEN");
     await register(driver, updated);
     await register(driver, deployed);
-    const profileOf = (source: CredentialSource) => {
+    const profileOf = (source: LegacyCredentialSource) => {
       const provider = providerOf(source);
       assert.ok(provider);
       return requiredProfile(profiles, provider.type);
