@@ -83,7 +83,7 @@ options, reads TLS files, and checks IP-host certificates. On failover, restart,
 [checks prerequisites](../guides/deploy/prerequisite-diagnosis.md).
 It pins kubeconfig and any selected `KUBERC` policy.
 `--require-kuberc` rejects a missing policy. Without one, exec requires
-`KUBECTL_KUBERC=false`. Each read connects to the private proxy, rechecks
+an explicit opt-out. Each read connects to the private proxy, rechecks
 policy and sends one GET without redirects or retries. Service checks compare
 NetworkPolicy egress grants.
 [EKS inventory](../guides/deploy/prerequisite-diagnosis.md#collect-eks-addresses)
