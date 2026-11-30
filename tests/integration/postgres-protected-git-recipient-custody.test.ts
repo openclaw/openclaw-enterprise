@@ -916,19 +916,28 @@ test(
       f.pool,
       await readFile(peer.custodyKeyPath),
       preparationIssuerAuthority(peer.gh.origin, peer.tls.ca),
-      (session, repositoryNetworkGrants) => ({
-        key: { source: { id: "repository-git:" + session.admissionId } },
-        session,
-        adoption: selectedGitAdoption,
-        grant: resolveSelectedRepositoryGrant(
-          registry,
-          session.namespaceId,
-          session.revisionId,
-          session.bindings!,
-          repositoryNetworkGrants,
-          { narrowPermissions: false },
-        ),
-      }),
+      (session, repositoryNetworkGrants) => {
+        if (
+          session.namespaceId !== namespaceId ||
+          session.binding.profile !== "github-repository" ||
+          !session.bindings
+        ) {
+          return undefined;
+        }
+        return {
+          key: { source: { id: "repository-git:" + session.admissionId } },
+          session,
+          adoption: selectedGitAdoption,
+          grant: resolveSelectedRepositoryGrant(
+            registry,
+            session.namespaceId,
+            session.revisionId,
+            session.bindings,
+            repositoryNetworkGrants,
+            { narrowPermissions: false },
+          ),
+        };
+      },
       custody,
     );
     const preUpgradeSources = await preUpgradeStore.discover();
