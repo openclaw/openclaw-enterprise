@@ -169,9 +169,12 @@ Set `OCC_DOCKER_RUNTIME_IMAGE=openclaw-enterprise-runtime:quickstart` for the
 Compose quickstart. The Docker Compute Driver uses the same image for embedded
 OpenClaw gateways and dedicated Codex app-server containers.
 
-The image preserves the assembled OpenClaw runtime under
-`/app/node_modules/openclaw` and exposes `/app/openclaw.mjs` and `/app/dist` as
-symlinks into that package. `/app/skills` is copied into a real directory so each
+Both `/app/dist` and `/app/openclaw.mjs` link into `/app/node_modules/openclaw`.
+Dedicated Codex Gateways require `node /app/openclaw.mjs` and
+`NODE_DISABLE_COMPILE_CACHE=1`. The stock executable bypasses the
+[workspace guard](../../docs/reference/drivers/kubernetes-compute/networking-and-isolation.md#dedicated-workspace-edits).
+
+`/app/skills` is a real directory so each
 Kubernetes runtime can initialize its own bundled Skill assets. Gateway and
 Harness do not share a runtime-assets volume. Do not flatten `/app/dist`; OpenClaw resolves
 package-local runtime dependencies from its installed package root.

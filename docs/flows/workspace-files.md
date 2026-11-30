@@ -1,7 +1,7 @@
 ---
 created: 2026-08-31
-updated: 2026-11-23
-last_updated_session: authoring-run/49bec6dd-1c1d-4c16-932a-ea8c0ccfdae0
+updated: 2026-11-30
+last_updated_session: authoring-run/7f7be4d7-7f43-4e6d-b42b-71cdd747b1dc
 ---
 
 # Agent Workspace Files Flow
@@ -222,14 +222,14 @@ owns recovery. Native provisioning requires Sandbox; expired unpaired setup awai
   defines timing and validation.
 - Before credential verification, the renewal bridge returns bounded
   `NODE_NOT_READY` so the Gateway can retry.
-- With the status proxy, the Codex Gateway hot-loads `file-transfer` from
-  the Agent's ConfigMap. Activation polls `plugins.list` for an active
-  plugin (eight-second timeout). The SDK uses local backend `operator.read`
-  with the managed password and port. If either is absent, it uses the
-  existing client. Fixed auth refusal reports `GATEWAY_UNAUTHORIZED` and
-  fails activation with `AGENT_GATEWAY_UNAUTHORIZED`. Rate limits and pairing
-  still wait. Without the proxy, startup sets the node ID and losing it fails.
-- The Gateway's own `/home/node/workspace` stays empty. Through
+- With the status proxy, Codex hot-loads `file-transfer` from the Agent ConfigMap.
+  Activation polls `plugins.list` for an active plugin (eight-second timeout).
+  The SDK uses local `operator.read` with managed password and port,
+  otherwise the existing client. `GATEWAY_UNAUTHORIZED` fails activation
+  with `AGENT_GATEWAY_UNAUTHORIZED`. Rate limits and pairing wait.
+  Without the proxy, startup sets the node ID. Losing it fails activation.
+- Before pairing, the [managed Codex Gateway](../reference/drivers/kubernetes-compute/networking-and-isolation.md#dedicated-workspace-edits)
+  refuses workspace reads and saves. Through
   `codexDynamicToolsExclude` (keeping owner entries) Codex loses OpenClaw tools
   acting in the Gateway Pod (`ls`, `read`, `write`, `edit`, `apply_patch`,
   `exec`, `process`, `gateway_exec`, `gateway_process`, `terminal`, `portal`) or
@@ -277,7 +277,7 @@ local; native turns can receive temporary resource copies. See the
 [ownership table](../../specs/plans/30-storage-split-integration.md#where-data-lives).
 Remote channel menus remain deferred to [#241](https://github.com/openclaw/openclaw-enterprise/issues/241).
 
-Only Harness mounts the dedicated workspace, generated images and Codex rollouts.
+Only the Harness mounts dedicated workspaces, generated images and Codex rollouts.
 Rollouts retain history without guaranteeing restart recovery; see
 [restart limits](../reference/harness-execution.md#isolation-and-activation).
 The rest of `CODEX_HOME` stays Pod-local. External OAuth uses ephemeral placeholders
@@ -372,6 +372,7 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-11-30 09:22: Guard dedicated Codex saves. (authoring-run/7f7be4d7-7f43-4e6d-b42b-71cdd747b1dc - 8acaeee359961806b3e7be435779e3ae55fd0556)
 - 2026-11-23 00:59: Clarify browser checks. (authoring-run/49bec6dd-1c1d-4c16-932a-ea8c0ccfdae0 - fc352442c5ac75f023ec877deeb93636e238dd33)
 - 2026-11-22 09:27: Explain bounded reply policy selection. (authoring-run/50df6805-135e-42e6-a549-2a24c9b17fb8 - 1a8d9d9f46da702b830d50cc53215317d602ab4c)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)

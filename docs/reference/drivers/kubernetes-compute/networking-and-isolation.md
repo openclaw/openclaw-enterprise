@@ -189,10 +189,26 @@ with NetworkPolicy enforcement.
 See [gateway routing with Envoy](../../gateway-routing.md) for shared infrastructure,
 service-key bootstrap, TLS, and network enforcement.
 
+<a id="dedicated-workspace-edits"></a>
+
 Runtime-enabled dedicated Harnesses require private routing and node enrollment
 before Compute can prepare or activate them. Missing wiring raises a configuration
-error before changing workloads; there is no Gateway-local workspace fallback.
+error before changing workloads. While a dedicated Codex Gateway waits for
+its workspace node, the Gateway refuses file reads and saves through its
+managed entry point.
 Embedded Harnesses can still use direct access.
+
+**Before replacing an older dedicated Codex Gateway**, pause edits and let
+saves settle. An older Gateway could acknowledge a save to temporary storage
+before pairing. Match the Agent, revision, ready Harness Pod and original
+claim. Compare each acknowledged submission with the file on that volume.
+Keep drafts with unknown save outcomes separately.
+
+On a mismatch or incomplete check, halt the upgrade and keep the original
+Gateway running. Preserve both copies privately. After pairing, have the file
+owner reconcile them before submitting a correction. Verify the persistent
+files before and after replacement. Never overwrite a newer edit or replay
+an uncertain save automatically.
 
 Installation Compute settings enable stable Agent routes:
 
