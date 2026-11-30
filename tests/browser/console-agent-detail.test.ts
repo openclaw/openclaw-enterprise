@@ -1645,6 +1645,8 @@ test("Configuration save protects unsaved Network proxy edits", async (t) => {
     wireBody(fixture, ConfigurationResponse, await response.json()).data.values,
     nextValues,
   );
+  assert.equal(await save.evaluate((button: HTMLButtonElement) => button.disabled), true);
+  assert.equal(await save.evaluate((button) => getComputedStyle(button).cursor), "progress");
   assert.equal(await proxy.isEditable(), false, "Proxy editing waits for the Configuration save");
   patch.release();
   await page.getByText("Configuration saved.", { exact: true }).waitFor();

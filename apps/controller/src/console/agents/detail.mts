@@ -7801,7 +7801,9 @@ export async function renderAgentDetail(
       const reason = configurationReady ? networkProxyNavigationBlock : null;
       setText(proxySaveReason, reason ?? "");
       setHidden(proxySaveReason, !reason);
-      setUnavailable(save, !configurationReady || Boolean(reason), reason ? proxySaveReason : null);
+      // Only a proxy hold stays focusable. Pending saves must keep their native busy state.
+      setUnavailable(save, Boolean(reason), proxySaveReason);
+      save.disabled = !configurationReady;
     }
     data.networkProxy.refreshConfigurationSave = updateSaveAvailability;
     function updateState() {
