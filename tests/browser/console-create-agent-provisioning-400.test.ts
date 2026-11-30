@@ -1558,12 +1558,40 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   );
   // Client discovery does not grant Source creation: the real consent start must enforce create
   // on the exact Namespace before opening an external authorization flow or storing a Source.
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  const scopeFields = dialog.locator("fieldset");
+  const scopeState = () =>
+    scopeFields.locator("input").evaluateAll((inputs) =>
+      inputs.map((input) => ({
+        checked: input.matches(":checked"),
+        disabled: input.matches(":disabled"),
+      })),
+    );
+  const scopesWereDisabled = await scopeFields.evaluate((node) => node.matches(":disabled"));
+  const originalScopes = await scopeState();
   const restoreCreate = revokeAdministratorGrant(fixture, ["create", "credential_source"]);
+  const heldDenial = await holdRequests(t, page, fixture.origin + connectionsPath, {
+    method: "POST",
+    afterServer: true,
+    once: true,
+  });
   const refused = page.waitForResponse(
     (response) =>
       response.url() === fixture.origin + connectionsPath && response.request().method() === "POST",
   );
   await page.mouse.click(point.x, point.y);
+  assert.equal((await heldDenial.requested)?.status(), 403);
+  assert.equal(await choice.isDisabled(), true);
+  assert.equal(await clients.isDisabled(), true);
+  assert.equal(await scopeFields.evaluate((node) => node.matches(":disabled")), true);
+  assert.equal(await scopeFields.locator("input:enabled").count(), 0);
+  assert.equal(await submit.isDisabled(), true);
+  const writesWhileHeld = nonAuthWriteRequests(requests);
+  for (let step = 0; step < 2 && !(await hasFocus(cancel)); step++) {
+    await page.keyboard.press("Tab");
+  }
+  assert.equal(await hasFocus(cancel), true, "Tab reaches Cancel while consent is pending");
+  heldDenial.release();
   const denial = await refused;
   assert.equal(denial.status(), 403);
   const message = checked(ErrorResponse, await denial.json()).error.message;
@@ -1571,8 +1599,16 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   await deniedMessage.waitFor();
   assert.deepEqual((await fixture.request("GET", sourcePath)).data, []);
   assert.equal(issuer.requests.length, 0);
+  assert.equal(await choice.isEnabled(), true);
   assert.equal(await choice.inputValue(), `template:${templateId}`);
+  assert.equal(await clients.isEnabled(), true);
   assert.equal(await clients.inputValue(), clientId);
+  assert.equal(await scopeFields.evaluate((node) => node.matches(":disabled")), scopesWereDisabled);
+  assert.deepEqual(await scopeState(), originalScopes);
+  await nextFrames(page);
+  assert.equal(await hasFocus(cancel), true, "Consent denial preserves focus on Cancel");
+  assert.equal(await fullyInView(cancel), true);
+  assert.deepEqual(nonAuthWriteRequests(requests), writesWhileHeld, "No extra write on settlement");
   assert.equal(pathRequests(requests, "POST", connectionsPath).length, 1);
   assert.equal(pathRequests(requests, "POST", sourcePath).length, 0);
   assert.equal(

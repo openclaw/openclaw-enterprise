@@ -797,10 +797,16 @@ export function renderCredentialSources(context: Context) {
         return;
       }
       const active = new AbortController();
+      const oauthClientId = client.value;
+      const controls = [choice, client, ...details.querySelectorAll("fieldset")].filter(
+        (control) => !control.disabled,
+      );
       consentAttempt = active;
       pending = true;
-      choice.disabled = true;
       submit.disabled = true;
+      for (const control of controls) {
+        control.disabled = true;
+      }
       showResult(element("p", {}, "Opening sign-in…"));
       try {
         const response = await authorizeInNewTab(
@@ -810,7 +816,7 @@ export function renderCredentialSources(context: Context) {
               signal: active.signal,
               body: {
                 connectionTemplateId: template.id,
-                oauthClientId: client!.value,
+                oauthClientId,
                 ...(selectedScopes === undefined ? {} : { selectedScopes }),
               },
             }) as Promise<ConsentStart>,
@@ -867,7 +873,9 @@ export function renderCredentialSources(context: Context) {
       } finally {
         consentAttempt = null;
         pending = false;
-        choice.disabled = false;
+        for (const control of controls) {
+          control.disabled = false;
+        }
         updateSubmit();
         if (active.signal.aborted) {
           closeDialog();
