@@ -54,9 +54,13 @@ simulated data.
    In **Pages / Credentials / Dismiss while loading**, follow the steps for
    Close and Cancel at desktop and phone widths. Keep the pointer over the
    focused button and check that it stays under the pointer as the dialog loads.
+   For the Secret inspector, open this preview in its own tab at 320 px wide,
+   where the actions wrap. Zoom in and repeat the check.
    In **Pages / Credentials / Secrets / Consumers and restricted references**,
-   shorten the window. Scroll to the consumer links and the explanation for
-   unavailable actions. Check that Close stays in reach.
+   shorten the window to 1000 × 360. Tab to the first Agent and check that
+   its focus outline and the Secret name are visible together. Scroll down
+   to the reason Delete is unavailable. Keep the name and Close in view.
+   Repeat at phone width. Press Escape to close the inspector.
 6. Turn on reduced motion (browser developer tools, Rendering, "Emulate CSS media
    feature prefers-reduced-motion: reduce") and reopen a dialog: it appears
    without the fade or slide.

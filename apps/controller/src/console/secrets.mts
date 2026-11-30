@@ -318,10 +318,9 @@ export function renderSecrets(
     );
     const content = element("div", { className: "dialog-body" }, body, notice);
     if (detail) {
-      dialog.append(element("div", { className: "dialog-content" }, header, content), actions);
-    } else {
-      dialog.append(header, content, actions);
+      content.classList.add("dialog-content");
     }
+    dialog.append(header, content, actions);
     dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
       dismiss();

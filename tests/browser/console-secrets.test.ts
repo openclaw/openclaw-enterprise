@@ -930,6 +930,18 @@ test("console Secret creation, replacement, Agent consumers and cleanup use real
   const consumer = detail.getByRole("link", { name: agent.name, exact: true });
   await consumer.waitFor();
   await detail.getByText(agent.id, { exact: true }).waitFor();
+  // Keep the Secret name in view when Tab scrolls a short inspector to its consumer.
+  const libraryViewport = page.viewportSize();
+  assert.ok(libraryViewport);
+  await page.setViewportSize({ width: 1000, height: 360 });
+  await page.keyboard.press("Tab");
+  await nextFrames(page);
+  assert.ok(await hasFocus(consumer));
+  assert.ok(await fullyInView(consumer));
+  const secretHeading = detail.getByRole("heading", { name: secret.name, exact: true });
+  assert.ok(await fullyInView(secretHeading), "the focused consumer still has its Secret name");
+  await page.setViewportSize(libraryViewport);
+  await nextFrames(page);
   // A keyboard reader reaches the blocked Delete Secret and hears why (finding 2925).
   await expectReachableReason(
     page,

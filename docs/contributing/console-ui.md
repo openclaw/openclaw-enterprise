@@ -35,8 +35,10 @@ JavaScript at that URL. Run `pnpm typecheck` to check the browser code.
   `type="button"`. To submit, use a `type="submit"` button associated with the
   form and handle the form’s `submit` event so Enter and clicking take the same path.
   If loading can move the dismissal button, use `.dialog--anchored-footer`.
-  Group the header and body in `.dialog-content` so a long title can scroll
-  with the content. Keep `.dialog-actions` outside that scroll area.
+  Keep `.dialog-actions` outside the scrolling `.dialog-content`. In a long
+  form, the heading can scroll with the body. In an inspector, keep the
+  resource name above the scrolling body so people can tell which item the
+  actions affect. Allow long names to scroll within the header.
   On desktop, reserve a dialog height or set its bottom inset so dismissal stays
   in place, as in `.source-create-dialog` and `.secret-detail-dialog`.
 - **Feedback.** `statusBlock(tone, label, body)` uses `info`, `success`, `warning`,

@@ -3743,6 +3743,16 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   align-items: end;
   justify-content: space-between;
 }
+/* Keep the Secret name in view while the consumer list scrolls. A long Namespace
+   or Secret name can scroll within the header without crowding out the list. */
+.secret-detail-dialog > .dialog-header {
+  flex: none;
+  max-height: calc(
+    (100dvh - var(--visual-viewport-top, 0px) - var(--visual-viewport-bottom, 0px)) * 0.3
+  );
+  overflow: auto;
+  scroll-padding-block: var(--space-1);
+}
 .secret-detail-dialog .dialog-secondary-actions {
   display: flex;
   flex: 1;
@@ -3863,6 +3873,17 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding-block: var(--space-4);
   border-top: 1px solid var(--color-border);
   background: var(--color-surface-2);
+}
+/* The reader may zoom a tall phone until only a few lines fit between the header and actions. */
+.secret-detail-dialog > .dialog-content {
+  min-height: var(--space-10);
+}
+@media (max-height: 480px) {
+  .secret-detail-dialog > .dialog-header,
+  .secret-detail-dialog > .dialog-body,
+  .secret-detail-dialog > .dialog-actions {
+    padding-block: var(--space-2);
+  }
 }
 @media (max-width: 760px) {
   .agent-card {
