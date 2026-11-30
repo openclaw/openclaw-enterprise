@@ -739,6 +739,7 @@ test("repository API credential issuance is refused while ordinary collaboration
   const repositories = [
     { repositoryId: binding.repositoryId, repository: binding.repository },
     { repositoryId: "43", repository: "openclaw/openclaw-enterprise" },
+    { repositoryId: "44", repository: "Fixture/Repository.git" },
   ];
   let scope = "github-repository";
   const { client, keys } = await openShellOnlineGitWire(t, {
@@ -887,14 +888,36 @@ test("repository API credential issuance is refused while ordinary collaboration
       ).decision,
       1,
     );
-    // Double .git suffixes and empty repo slugs must be denied before Git route classification.
-    for (const [path, allowed] of [
-      ["/example/project/info/refs", true],
-      ["/example/project.git/info/refs", true],
-      ["/example/project.git.git/info/refs", false],
-      ["/example/project.GIT.git/info/refs", false],
-      ["/example/.git/info/refs", false],
-    ]) {
+    // Preserve literal `.git` repository identities while rejecting extra suffixes relative to
+    // each admitted identity and refusing empty/reserved repository slugs before classification.
+    const suffixCases =
+      scope === "github-repository"
+        ? [
+            ["/example/project/info/refs", true],
+            ["/example/project.git/info/refs", true],
+            ["/example/project.GIT/info/refs", true],
+            ["/example/project.git.git/info/refs", false],
+            ["/example/project.GIT.git/info/refs", false],
+            ["/example/.git/info/refs", false],
+            ["/Fixture/Repository.git/info/refs", true],
+            ["/fixture/repository.git/info/refs", true],
+            ["/Fixture/Repository.git.git/info/refs", true],
+            ["/FIXTURE/REPOSITORY.GIT.git/info/refs", true],
+            ["/Fixture/Repository/info/refs", false],
+            ["/Fixture/Repository.git.git.git/info/refs", false],
+          ]
+        : [
+            ["/example/project/info/refs", true],
+            ["/example/project.git/info/refs", true],
+            ["/Fixture/Repository.git/info/refs", true],
+            ["/Fixture/Repository.git.git/info/refs", true],
+            ["/example/.github/info/refs", true],
+            ["/example/.github.git/info/refs", true],
+            ["/example/.git/info/refs", false],
+            ["/example/.git.git/info/refs", false],
+            ["/example/..git/info/refs", false],
+          ];
+    for (const [path, allowed] of suffixCases) {
       const before = approvals;
       const discovery = request(path, "GET", Buffer.alloc(0));
       discovery.target.query = "service=git-upload-pack";
