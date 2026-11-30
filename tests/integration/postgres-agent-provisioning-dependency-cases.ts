@@ -506,15 +506,23 @@ export function registerProvisioningDependencyCases({
     },
   );
 
-  test(
-    "losing native Sandbox containment before the worker runs leaves provisioning retryable without effects",
-    { ...requiresPostgres, timeout: 60_000 },
-    async (context) => {
+  const checkSandboxChange =
+    (change: "containment" | "identity" | "backend") => async (context: TestContext) => {
+      const backend = (port: number) => ({
+        id: "provisioning-backend",
+        type: "openshell" as const,
+        configuration: {
+          endpoint: `http://127.0.0.1:${port}`,
+          insecureTransport: "network-policy" as const,
+        },
+        drivers: { sandbox: "sandbox-provisioning" },
+      });
       const drivers = {
         computeDriver: createRuntimeComputeDriver(),
         configurationDriver: createProvisioningConfigurationDriver({
           id: "configuration-provisioning-native-containment",
         }),
+        ...(change === "backend" ? { sandboxBackend: backend(9001) } : {}),
         secretDriver: createTestSecretDriver({ id: "secret-provisioning" }),
         sandboxDriver: {
           id: "sandbox-provisioning",
@@ -533,12 +541,17 @@ export function registerProvisioningDependencyCases({
         body.configuration.values.agents.defaults = dedicatedOpenClawDefaults();
       });
 
-      // The selected Driver has lost process containment since admission. The worker must
-      // revalidate the complete Sandbox contract before creating any provisioning resources.
+      // Only the first case loses capabilities. Both a new ID and a new destination behind
+      // the same ID must also stop the replacement from taking the original job.
       const retry = observeProvisioningRetry();
       const switched = await createFixture(context, {
         ...drivers,
-        sandboxDriver: { ...drivers.sandboxDriver, facets: ["networking", "filesystem"] },
+        ...(change === "backend" ? { sandboxBackend: backend(9002) } : {}),
+        sandboxDriver: {
+          ...drivers.sandboxDriver,
+          ...(change === "identity" ? { id: "sandbox-other" } : {}),
+          ...(change === "containment" ? { facets: ["networking", "filesystem"] as const } : {}),
+        },
         stopWorkerAfter: retry.stopWorkerAfter,
       });
       await retry.expectQueuedRetry(switched, workId);
@@ -566,8 +579,7 @@ export function registerProvisioningDependencyCases({
       assert.deepEqual(resources.rows[0], { agents: 0, configurations: 0, revisions: 0 });
       assert.deepEqual(drivers.computeDriver.calls, []);
 
-      // Status and retry both require the current Sandbox contract. Restoring the complete
-      // Driver makes the queued status readable and the existing attempt eligible again.
+      // Restoring the original, capable Driver makes the same queued job eligible again.
       const message = DEPENDENCY_UNAVAILABLE;
       const status = await switched.request("GET", url);
       assert.equal(status.status, 503, JSON.stringify(status.body));
@@ -603,10 +615,27 @@ export function registerProvisioningDependencyCases({
       await fixture.state.transact((unit) =>
         unit.provisioning.cancel(cleanupClaim, {
           code: "PROVISIONING_CANCELLED",
-          message: "containment revalidation test completed without worker dispatch",
+          message: "Sandbox revalidation test completed without worker dispatch",
         }),
       );
-    },
+    };
+
+  test(
+    "losing native Sandbox containment before the worker runs leaves provisioning retryable without effects",
+    { ...requiresPostgres, timeout: 60_000 },
+    checkSandboxChange("containment"),
+  );
+
+  test(
+    "switching to an equally capable Sandbox before the worker runs leaves provisioning retryable without effects",
+    { ...requiresPostgres, timeout: 60_000 },
+    checkSandboxChange("identity"),
+  );
+
+  test(
+    "changing only the Sandbox Backend endpoint leaves accepted provisioning with the original owner",
+    { ...requiresPostgres, timeout: 60_000 },
+    checkSandboxChange("backend"),
   );
 
   test(

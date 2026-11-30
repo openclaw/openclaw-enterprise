@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import type { RegisteredDriver } from "./driver-registry.ts";
 
 import {
   CONTROLLER_WORK_AUDIT_ACTIONS,
@@ -103,6 +105,14 @@ import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
 interface ProvisioningRequestDependencies {
   readonly installationId: string;
+  readonly sandboxSelection: () => RegisteredDriver | undefined;
+  readonly sandboxConfiguration:
+    | {
+        readonly package: string | undefined;
+        readonly configuration: unknown;
+        readonly backend: unknown;
+      }
+    | undefined;
   readonly resourceValues: Pick<ControllerResourceValues, "now" | "timestamp" | "nextIdentifier">;
   readonly requestAuditId: () => string | undefined;
   readonly backendId: (value: BackendRef | undefined) => BackendRef;
@@ -159,6 +169,34 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     resourceValues,
   } = dependencies;
 
+  const configured = dependencies.sandboxConfiguration;
+  const configurationId =
+    configured === undefined
+      ? null
+      : createHash("sha256").update(canonicalProvisioningJson(configured)).digest("hex");
+
+  function executionOwner() {
+    const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
+    const sandbox = dependencies.sandboxSelection();
+    return {
+      compute: compute.id,
+      sandbox:
+        sandbox === undefined
+          ? null
+          : {
+              id: sandbox.id,
+              implementation: sandbox.implementation,
+              configurationId,
+              owner: sandbox.owner?.ref ?? null,
+            },
+    };
+  }
+
+  function ownsProvisioningExecution(plan: Readonly<Record<string, unknown>>): boolean {
+    // The old plan named only Compute. It cannot distinguish no Sandbox from an unknown owner.
+    return isDeepStrictEqual(asRecord(plan.drivers)?.execution, executionOwner());
+  }
+
   async function provisionAgent(
     principalId: string,
     input: ProvisionAgentInput,
@@ -197,7 +235,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       input.workspaceDefaultsId,
     );
     const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
-    await admitNetworkProxy(compute, networkProxy, executionMode, originalConfiguration.values);
+    const execution = executionOwner();
     const configurationDriver = settings.selectedDriver();
     if (
       compute.validateAgentProvisioning === undefined ||
@@ -280,6 +318,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       originalConfiguration: AgentProvisioningConfigurationInput,
       harnessAuth: HarnessAuthBinding,
     ) {
+      await admitNetworkProxy(compute, networkProxy, executionMode, originalConfiguration.values);
       let configurationInput = originalConfiguration;
       let reservedAgentId: string | undefined;
       if (configurationPreparation !== undefined) {
@@ -502,7 +541,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
               ? {}
               : { workspaceDefaultsId: workspace.workspaceDefaultsId }),
             drivers: {
-              compute: compute.id,
+              // Keep Compute and Sandbox together. An older Worker expecting a bare Compute ID
+              // must refuse the new plan before dispatch instead of ignoring the Sandbox owner.
+              execution,
               configuration: configurationDriver.id,
               iam: dependencies.selectedIAM().id,
             },
@@ -759,6 +800,14 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     }
     const acceptedDrivers = asRecord(record.plan.drivers);
     const compute = runtimeCredentials.runtimeCredentialComputeDriver("provision");
+    // Handed-off and cancelled jobs cannot dispatch again. Older jobs still identify Compute
+    // for the existing status and idempotent replay checks, even though they did not pin Sandbox.
+    const observedOnly = record.revisionId !== undefined || record.status === "cancelled";
+    const acceptedCompute =
+      asRecord(acceptedDrivers?.execution)?.compute ?? acceptedDrivers?.compute;
+    if (observedOnly ? acceptedCompute !== compute.id : !ownsProvisioningExecution(record.plan)) {
+      throw new DependencyUnavailableError("The accepted provisioning Drivers are unavailable.");
+    }
     await admitNetworkProxy(
       compute,
       plan.networkProxy,
@@ -767,8 +816,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     );
     const configurationDriver = settings.selectedDriver();
     if (
-      acceptedDrivers?.compute !== compute.id ||
-      acceptedDrivers.configuration !== configurationDriver.id ||
+      acceptedDrivers?.configuration !== configurationDriver.id ||
       acceptedDrivers.iam !== dependencies.selectedIAM().id ||
       compute.validateAgentProvisioning === undefined ||
       compute.getAgentRuntimeCredentialStatus === undefined ||
@@ -1106,5 +1154,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     getAgentProvisioning,
     retryAgentProvisioning,
     authorizeProvisioningRecord,
+    ownsProvisioningExecution,
   };
 }

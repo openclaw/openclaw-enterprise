@@ -1708,6 +1708,7 @@ export class ControllerWorker {
       preparedTokens: this.preparedTokens,
       state: this.state,
       sandboxNetworkPolicyCeiling: this.policyCeiling,
+      provisioningSandbox: this.tokenServiceDrivers?.installation.drivers.sandbox,
       driverConfigurations: this.driverConfigurations,
       backends: this.backends,
       recordOperations: true,
@@ -3990,6 +3991,8 @@ export class ControllerWorker {
           provisioning.status !== "cancelled" ||
           pendingProvisioningEffect?.ownerPresent !== true ||
           settledProvisioningEffect !== undefined ||
+          // Only the recorded execution may settle an abandoned write during teardown.
+          !this.provisioningController?.ownsProvisioningExecution(provisioning.plan) ||
           abandonAfterMs > 0
         ) {
           return await this.finalizeAgentDeletion(claim, {

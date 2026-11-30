@@ -615,11 +615,12 @@ export function registerRepositoryCases() {
       );
       assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
 
-      // The Installation now has no Sandbox Driver: the Codex network proxy carries the broker
-      // traffic, and the stored setting blocks it.
+      // Keep the accepted owner, but remove its repository path. That reaches the proxy
+      // rule without handing this plan to a different or missing Sandbox.
       computeDriver.validateRepositoryCredentials =
         withoutSandbox.validateRepositoryCredentials.bind(withoutSandbox);
-      const switched = await compose();
+      const { repositoryAccess: _removed, ...sameOwner } = sandboxDriver;
+      const switched = await compose({ sandboxDriver: sameOwner });
       const failed = await workerFailure(switched, namespace.id, body.requestId, "Codex proxy");
       assert.equal(failed.status, "failed");
       assert.equal(failed.agent_id, null, "the refusal comes before the work creates its Agent");

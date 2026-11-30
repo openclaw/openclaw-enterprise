@@ -161,6 +161,9 @@ import { createConfigurationOperations } from "./configuration-operations.ts";
 import { createServiceAccountOperations } from "./service-account-operations.ts";
 
 export interface ControllerOptions {
+  /** Trusted startup settings for the Sandbox selected by both API and Worker. */
+  readonly provisioningSandbox?:
+    { readonly id: string; readonly package?: string; readonly configuration: unknown } | undefined;
   readonly oauthIssuer?: OAuthIssuerOperations;
   /** Key material for sealed authentication-state payloads (device-login challenge and handle). */
   readonly authenticationStateEncryptionSecret?: string;
@@ -1088,6 +1091,15 @@ export function createControllerComposition(
     gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
   });
   const provisioningRequests = createProvisioningRequests({
+    sandboxSelection: () => drivers.selection("sandbox"),
+    sandboxConfiguration: options.provisioningSandbox && {
+      package: options.provisioningSandbox.package,
+      configuration: options.provisioningSandbox.configuration,
+      backend: backends.find(
+        ({ drivers }) =>
+          "sandbox" in drivers && drivers.sandbox === options.provisioningSandbox?.id,
+      ),
+    },
     installationId: admittedInstallation.id,
     resourceValues,
     requestAuditId: currentRequestAuditId,
@@ -1113,6 +1125,7 @@ export function createControllerComposition(
     nextId: resourceValues.nextIdentifier,
     transactions,
     authorizeRecord: provisioningRequests.authorizeProvisioningRecord,
+    ownsExecution: provisioningRequests.ownsProvisioningExecution,
     bindCreator: iamPolicy.bindCreator,
     ensureAgentOperateGrants: agentCredentialAccess.ensureAgentOperateGrants,
     backendId: (ref) => resolveAgentBackendId(backendMap, ref),

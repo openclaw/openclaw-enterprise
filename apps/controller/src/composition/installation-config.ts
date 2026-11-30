@@ -232,6 +232,7 @@ export function installationControllerOptions(
   repositoryRegistry?: GitHubRepositoryRegistry,
 ): Pick<
   ControllerOptions,
+  | "provisioningSandbox"
   | "driverConfigurations"
   | "sandboxNetworkPolicyCeiling"
   | "repositoryNetworkPolicyCeiling"
@@ -282,6 +283,7 @@ export function installationControllerOptions(
       }
     },
     supportsCredentialDeployment: supportsOpenShellCredentialDeployment,
+    provisioningSandbox: installation?.drivers.sandbox,
     driverConfigurations: installationDriverConfigurations(installation),
     sandboxNetworkPolicyCeiling: installation?.sandboxNetworkPolicyCeiling ?? [],
     repositoryNetworkPolicyCeiling: installation?.repositoryNetworkPolicyCeiling ?? [],

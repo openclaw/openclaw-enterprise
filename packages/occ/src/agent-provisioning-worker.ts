@@ -192,6 +192,9 @@ interface ProvisioningWorkerDependencies {
   readonly timestamp: () => string;
   readonly nextId: (kind: "configuration" | "agent") => string;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
+  readonly ownsExecution: ReturnType<
+    typeof createProvisioningRequests
+  >["ownsProvisioningExecution"];
   readonly authorizeRecord: ReturnType<
     typeof createProvisioningRequests
   >["authorizeProvisioningRecord"];
@@ -1026,10 +1029,10 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
         )) ?? record
       );
     }
-    const driver = runtimeCredentials.runtimeCredentialComputeDriver("provision");
-    if (drivers?.compute !== driver.id) {
+    if (!dependencies.ownsExecution(record.plan)) {
       return record;
     }
+    const driver = runtimeCredentials.runtimeCredentialComputeDriver("provision");
     const { namespace, agent } = await transactions.read(async (state) => {
       const namespace = await state.namespaces.findNamespace(record.namespaceId);
       return {
@@ -1267,6 +1270,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       handoffClaim.getStore()?.idempotencyKey === record.workId &&
       record.status === "running"
     ) {
+      if (!dependencies.ownsExecution(record.plan)) {
+        throw new DependencyUnavailableError("The accepted provisioning Drivers are unavailable.");
+      }
       return;
     }
     if (
@@ -1280,6 +1286,9 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       );
     }
     if (record.status === "cancelled" && provisioningHasUnresolvedEffect(record)) {
+      if (!dependencies.ownsExecution(record.plan)) {
+        throw new DependencyUnavailableError("The accepted provisioning Drivers are unavailable.");
+      }
       await settleAbandonedProvisioningEffect(state, namespaceId, agentId);
     }
   }
