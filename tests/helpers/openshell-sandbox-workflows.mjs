@@ -7031,7 +7031,10 @@ async function readScratchAdmission(topology, revision) {
     [topology.namespaceId, revision.agentId, revision.id],
   );
   assert.equal(saved.rowCount, 1);
-  return saved.rows[0].admission;
+  const admission = saved.rows[0].admission;
+  const prefix = "http-chat:v1:";
+  assert.ok(admission.startsWith(prefix));
+  return admission.slice(prefix.length);
 }
 
 async function assertScratchSiblingIsolation(topology) {
