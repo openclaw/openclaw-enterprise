@@ -764,7 +764,8 @@ test("Back keeps focus when saved plugin tools finish loading", async (t) => {
 });
 
 async function heldSavedPluginTools(t: TestContext, result: "same" | "insert" | "omit" | "refuse") {
-  const { fixture, namespace, agent, driver, page, catalogUrl } = await savedCodexPluginFixture(t);
+  const { fixture, namespace, agent, driver, page, path, catalogUrl } =
+    await savedCodexPluginFixture(t);
   const entry = {
     id: "codex-plugin:alpha@openai-curated-remote",
     remoteId: "remote-alpha",
@@ -807,6 +808,7 @@ async function heldSavedPluginTools(t: TestContext, result: "same" | "insert" | 
   await savedToolName.waitFor();
   return {
     page,
+    path,
     dialog,
     row,
     summary,
@@ -837,19 +839,20 @@ test("Tool policy keeps keyboard focus when saved plugin tools finish loading", 
   assert.equal(await row.getAttribute("open"), "", "Enter opens the same tool's policy");
 });
 
+function hasVisibleFocus(node: Element) {
+  const { x, y, width, height } = node.getBoundingClientRect();
+  return (
+    node.matches(":focus-visible") &&
+    node.ownerDocument.elementFromPoint(x + width / 2, y + height / 2) === node
+  );
+}
+
 test("Saved tool checkbox keeps keyboard focus when its name loads", async (t) => {
   const { page, dialog, row, summary, pluginId, tool, other, detailsUrl, held } =
     await heldSavedPluginTools(t, "insert");
   const filter = dialog.getByRole("searchbox", { name: "Filter tools" });
   const checkbox = (name: string) =>
     row.getByRole("checkbox", { name: `${name} enabled override`, exact: true });
-  const hasVisibleFocus = (node: Element) => {
-    const { x, y, width, height } = node.getBoundingClientRect();
-    return (
-      node.matches(":focus-visible") &&
-      node.ownerDocument.elementFromPoint(x + width / 2, y + height / 2) === node
-    );
-  };
 
   await filter.fill("app_hosted");
   await page.keyboard.press("Tab");
@@ -881,6 +884,56 @@ test("Saved tool checkbox keeps keyboard focus when its name loads", async (t) =
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
     [pluginId]: { enabled: true, tools: { [tool.id]: { enabled: false } } },
   });
+});
+
+test("Saved tool enablement keeps keyboard focus when its name loads", async (t) => {
+  const { page, path, dialog, row, summary, tool, other, detailsUrl, held } =
+    await heldSavedPluginTools(t, "insert");
+  const input = page.locator("#agent-plugins");
+  const draft = await input.inputValue();
+  const requests = apiRequests(page, new URL(detailsUrl).origin);
+  const enabled = (name: string) =>
+    row.getByRole("combobox", { name: `Enable ${name}`, exact: true });
+  const checkbox = (name: string) =>
+    row.getByRole("checkbox", { name: `${name} enabled override`, exact: true });
+
+  await dialog.getByRole("searchbox", { name: "Filter tools" }).press("Tab");
+  assert.equal(await summary.evaluate((node) => node.matches(":focus")), true);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  assert.equal(await checkbox(tool.id).evaluate((node) => node.matches(":focus")), true);
+  await page.keyboard.press("Tab");
+  assert.equal(await enabled(tool.id).inputValue(), "true");
+  assert.ok(
+    await enabled(tool.id).evaluate(hasVisibleFocus),
+    "Tab reaches the enablement selector",
+  );
+
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  await summary.getByText(tool.name, { exact: true }).waitFor();
+  assert.deepEqual(
+    await dialog
+      .locator("details[data-tool]:visible")
+      .evaluateAll((rows) => rows.map((item) => item.getAttribute("data-tool"))),
+    [other.id, tool.id],
+  );
+  assert.equal(await row.getAttribute("open"), "");
+  assert.equal(await enabled(tool.name).inputValue(), "true");
+  assert.ok(
+    await enabled(tool.name).evaluate(hasVisibleFocus),
+    "The renamed enablement selector keeps visible keyboard focus",
+  );
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await checkbox(tool.name).evaluate((node) => node.matches(":focus")), true);
+  await settlePageRequests(page);
+  assert.equal(await input.inputValue(), draft);
+  const writes = requests.filter(
+    ({ method, path: target }) =>
+      /^(POST|PUT|PATCH|DELETE)$/.test(method) &&
+      (target === path || target.startsWith(`${path}/`)) &&
+      !(method === "POST" && [`${path}/plugins`, `${path}/plugins/details`].includes(target)),
+  );
+  assert.deepEqual(writes, [], "keyboard navigation and discovery must not write the Agent");
 });
 
 test("The first click toggles a saved tool when its name loads during the press", async (t) => {

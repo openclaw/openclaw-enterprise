@@ -138,6 +138,8 @@ Click **Calendar** and start on `app_calendar/create_event` during
 
 - From **Filter tools**, Tab through the summary to the checkbox. Once the
   name appears, Space should change only this override.
+- From **Filter tools**, Tab to the summary and press Enter. Tab past the checkbox
+  to the Enable dropdown. Its focus and value should survive the rename.
 - Hold the primary mouse button on the summary, away from the switch.
   Release without moving after the names load. Only **Create event** should open.
 - Repeat, releasing over **Delete event** after the names load. Both stay closed.
