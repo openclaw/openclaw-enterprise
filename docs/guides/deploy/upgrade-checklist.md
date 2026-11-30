@@ -208,19 +208,19 @@ Create a private evidence directory and record these values before mutation.
       window spanning two disk snapshots does not prove their contents agree.
       Before booking downtime, restore the database, Gateway state, workspaces,
       and any required Configuration values together on an isolated copy.
-      Before starting restored services, block production traffic and outbound
-      access to production repository, channel, and model providers. A restored
-      worker can otherwise revoke credentials still in use or send live
-      deliveries. Use isolated test endpoints and credentials for checks that
-      need a provider. If you restored Configuration values, read a known saved
-      Configuration through the restored application by its exact Namespace and
-      Configuration IDs. Compare its generation and a representative nonsecret
-      value with the source baseline. Through the same application, verify a
-      known Agent revision and compare a nonsecret setting with that revision's
-      baseline. PostgreSQL stores the revision's immutable configuration
-      snapshot, which can differ from the current draft. Do not print or record
-      sensitive Configuration or Secret material. Reopen an existing session
-      and check a known workspace file. Record the recovery time.
+      Block production traffic and access to production repositories, channels
+      and model providers before starting services. Restored workers can revoke
+      live credentials or send deliveries. Use isolated endpoints and credentials.
+      For a restored Agent, compare a nonsecret revision setting with its
+      baseline in the application. Immutable PostgreSQL revision snapshots can differ
+      from drafts. Never print or record sensitive settings or Secrets.
+      Reopen a session, check a known workspace file and record recovery time.
+      For recovery after production writes, [archive the retained candidate database again](upgrade-baseline.md).
+- [ ] For a restored Configuration, verify both Namespace and Configuration IDs,
+      generation and a nonsecret setting against the baseline in the application.
+      On this isolated copy, have the candidate controller save representative
+      release settings. Have the recovery controller save the same values and
+      deploy a test Agent from that Configuration.
 - [ ] Authentication origin, cookie domain, auth-secret identity, TLS material,
       bootstrap key storage, service-principal and service-key identities,
       repository registry metadata, broker sessions, and external provider or
