@@ -18,7 +18,12 @@ import { codexGatewayModelConfiguration } from "../../apps/controller/src/driver
 import { OPENSHELL_CODEX_APP_SERVER_POLICY } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
 import type { WorkspaceNodeHotApplyReceipt } from "../fixtures/runtime-workspace-node-hot-apply.ts";
-import { runDocker, commandOutput, waitForDockerLog } from "../helpers/runtime-image-docker.ts";
+import {
+  runDocker,
+  runDockerCommand,
+  commandOutput,
+  waitForDockerLog,
+} from "../helpers/runtime-image-docker.ts";
 import { jsonLogEntries } from "../helpers/runtime-image-gateway-observations.ts";
 import {
   imageTestOptions,
@@ -82,8 +87,30 @@ async function workspaceFileOutcome(command: Promise<unknown>) {
     if (!(error instanceof Error) || !("code" in error) || error.code !== 1) {
       return "unexpected-command-failure";
     }
-    if (/\bWorkspace access is stopped or not ready\b/u.test(error.message)) {
-      return "workspace-unavailable";
+    // The Docker error message includes arguments and log tails. Only the
+    // complete JSON reply from gateway call can establish the refusal.
+    const result = asRecord(error);
+    if (result?.killed || result?.timedOut || result?.signal) {
+      return "unexpected-command-failure";
+    }
+    if (typeof result?.stdout === "string" && result.stderr === "") {
+      try {
+        const reply = asRecord(JSON.parse(result.stdout));
+        const reason = asRecord(reply?.error);
+        if (
+          reply?.ok === false &&
+          reason?.type === "gateway_request_error" &&
+          reason.code === "UNAVAILABLE" &&
+          typeof reason.message === "string" &&
+          /^(?:WorkspaceAccessUnavailableError: )?Workspace access is stopped or not ready(?:: code=WORKSPACE_ACCESS_UNAVAILABLE)?$/u.test(
+            reason.message,
+          )
+        ) {
+          return "workspace-unavailable";
+        }
+      } catch {
+        // Unparseable output still needs the diagnostic classification below.
+      }
     }
     // Keep the CLI's failure text private. All other outcomes fail the test.
     if (/ECONNREFUSED|gateway closed/iu.test(error.message)) {
@@ -98,6 +125,23 @@ async function workspaceFileOutcome(command: Promise<unknown>) {
     return "unexpected-exit-1";
   }
 }
+
+test("a failed CLI cannot establish workspace refusal by quoting its message", async () => {
+  const message = "Workspace access is stopped or not ready";
+  const error = { type: "gateway_request_error", code: "UNAVAILABLE", message };
+  for (const reply of [
+    { ok: false, error: { ...error, type: "gateway_transport_error" } },
+    { ok: false, error: { ...error, message: `Expected: ${message}` } },
+    { file: { content: message } },
+  ]) {
+    const command = runDockerCommand(
+      process.execPath,
+      ["-e", "console.log(process.argv[1]); process.exitCode = 1", JSON.stringify(reply)],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(await workspaceFileOutcome(command), "workspace-unavailable");
+  }
+});
 
 async function workspaceConfigWriteFixture(t: TestContext) {
   const state = await temporaryDirectory(t, "oce-workspace-node-config-");
