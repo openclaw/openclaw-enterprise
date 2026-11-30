@@ -59,6 +59,37 @@ export function gatewayRevisionConfigMapName(agentId: string, revisionId: string
   return `gateway-${sha256Hex(agentId, 12)}-rev-${sha256Hex(revisionId, 12)}`;
 }
 
+function findReadyGatewayPod(
+  pods: readonly unknown[] | undefined,
+  agentId: string,
+  revisionId: string,
+  previousUid?: string,
+) {
+  const configMapName = gatewayRevisionConfigMapName(agentId, revisionId);
+  return pods?.find((pod): pod is IdentifiedPod => {
+    if (!isReadyOwnedPod(pod, agentId, "gateway") || pod.metadata.uid === previousUid) {
+      return false;
+    }
+    const volumes = asRecord(asRecord(pod)?.spec)?.volumes;
+    return (
+      Array.isArray(volumes) &&
+      volumes.some(
+        (volume: unknown) => asRecord(asRecord(volume)?.configMap)?.name === configMapName,
+      )
+    );
+  });
+}
+
+export async function readReadyGatewayPod(
+  resources: PodReader,
+  topology: { gatewayPlacement: string; agent: { id: string } },
+  revisionId: string,
+  previousUid?: string,
+) {
+  const pods = await resources("pods", topology.gatewayPlacement);
+  return findReadyGatewayPod(pods, topology.agent.id, revisionId, previousUid);
+}
+
 type TopologyPodSelection = {
   placement: string;
   gatewayPlacement: string;
@@ -91,19 +122,7 @@ export async function readReadyTopologyPods(
   if (inventory.filter(hasReadyCondition).length !== (mode === "dedicated" ? 2 : 1)) {
     return undefined;
   }
-  const configMapName = gatewayRevisionConfigMapName(agentId, revisionId);
-  const gatewayPod = gatewayPods.find((pod): pod is IdentifiedPod => {
-    if (!isReadyOwnedPod(pod, agentId, "gateway")) {
-      return false;
-    }
-    const volumes = asRecord(asRecord(pod)?.spec)?.volumes;
-    return (
-      Array.isArray(volumes) &&
-      volumes.some(
-        (volume: unknown) => asRecord(asRecord(volume)?.configMap)?.name === configMapName,
-      )
-    );
-  });
+  const gatewayPod = findReadyGatewayPod(gatewayPods, agentId, revisionId);
   if (!gatewayPod) {
     return undefined;
   }

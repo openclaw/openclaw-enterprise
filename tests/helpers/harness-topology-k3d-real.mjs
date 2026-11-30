@@ -59,6 +59,7 @@ import {
   gatewayRevisionConfigMapName,
   hasReadyCondition,
   readReadyAgentPod,
+  readReadyGatewayPod,
   readReadyTopologyPods,
 } from "./harness-topology-pods.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
@@ -5301,16 +5302,8 @@ async function kubectlInReadyAgentPod(topology, ...args) {
 }
 
 async function waitForReadyGatewayPod(topology, revisionId, previousUid) {
-  return waitFor(`embedded OpenClaw gateway Pod for revision ${revisionId}`, async () =>
-    (await resources("pods", topology.gatewayPlacement)).find(
-      (pod) =>
-        (previousUid === undefined || pod.metadata.uid !== previousUid) &&
-        !pod.metadata.deletionTimestamp &&
-        pod.metadata.labels?.["openclaw.dev/workload-role"] === "gateway" &&
-        pod.metadata.labels?.["openclaw.dev/agent"] === topology.agent.id &&
-        gatewayConsumesRevision(pod, topology.agent.id, revisionId) &&
-        hasReadyCondition(pod),
-    ),
+  return waitFor(`embedded OpenClaw gateway Pod for revision ${revisionId}`, () =>
+    readReadyGatewayPod(resources, topology, revisionId, previousUid),
   );
 }
 

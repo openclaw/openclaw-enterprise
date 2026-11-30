@@ -42,6 +42,7 @@ import { commandPath, prependPath, writeCommand } from "../helpers/fake-commands
 import {
   hasReadyCondition,
   readReadyAgentPod,
+  readReadyGatewayPod,
   readReadyTopologyPods,
 } from "../helpers/harness-topology-pods.ts";
 import { readJsonLines } from "../helpers/json-lines-file.ts";
@@ -356,6 +357,49 @@ test("a dedicated Harness selects a live Ready Pod for the requested revision", 
   assert.equal(await readReadyAgentPod(list, topology, "next", "replacement"), restarted);
 });
 
+// Gateway labels stay stable. The mounted ConfigMap identifies the revision.
+const gatewayPodLabels = {
+  "openclaw.dev/agent": "worker",
+  "openclaw.dev/workload-role": "gateway",
+};
+const gateway = {
+  metadata: { name: "gateway", uid: "g", labels: gatewayPodLabels },
+  spec: { volumes: [{ configMap: { name: "gateway-87eba76e7f31-rev-c6c1c9a9c854" } }] },
+  status: readyPodStatus,
+};
+const unreadyGateway = {
+  ...gateway,
+  status: { phase: "Running", conditions: [{ type: "Ready", status: "False" }] },
+};
+const terminatingGateway = {
+  ...gateway,
+  metadata: { ...gateway.metadata, deletionTimestamp: "now" },
+};
+const peer = { ...gatewayPodLabels, "openclaw.dev/agent": "peer" };
+const labeledCurrent = { ...gatewayPodLabels, "openclaw.dev/revision": "next" };
+const rejectedGateways: readonly unknown[] = [
+  null,
+  { ...gateway, metadata: undefined },
+  { ...gateway, metadata: { ...gateway.metadata, labels: peer } },
+  { ...gateway, metadata: { ...gateway.metadata, labels: agentPodLabels } },
+  { ...gateway, metadata: { ...gateway.metadata, deletionTimestamp: null } },
+  { ...gateway, spec: undefined },
+  { ...gateway, spec: {} },
+  { ...gateway, spec: { volumes: {} } },
+  { ...gateway, spec: { volumes: [null] } },
+  terminatingGateway,
+  { ...gateway, status: { ...readyPodStatus, phase: "Pending" } },
+  {
+    ...gateway,
+    metadata: { ...gateway.metadata, labels: labeledCurrent },
+    spec: { volumes: [{ configMap: { name: "stale" } }] },
+  },
+  ...[undefined, "", 0].flatMap((invalid) => [
+    { ...gateway, metadata: { ...gateway.metadata, name: invalid } },
+    { ...gateway, metadata: { ...gateway.metadata, uid: invalid } },
+  ]),
+];
+
 test("startup requires the deployed Gateway and Harness in their own placements", async () => {
   const { placement, gatewayPlacement } = podTopology;
   const selection = {
@@ -366,13 +410,6 @@ test("startup requires the deployed Gateway and Harness in their own placements"
   };
   const harness = {
     metadata: { name: "harness", uid: "h", labels: agentPodLabels },
-    status: readyPodStatus,
-  };
-  // Stable Gateway labels: only its immutable configuration identifies the deployed revision.
-  const gatewayLabels = { "openclaw.dev/agent": "worker", "openclaw.dev/workload-role": "gateway" };
-  const gateway = {
-    metadata: { name: "gateway", uid: "g", labels: gatewayLabels },
-    spec: { volumes: [{ configMap: { name: "gateway-87eba76e7f31-rev-c6c1c9a9c854" } }] },
     status: readyPodStatus,
   };
   const split = async (local: unknown[] | undefined, remote: unknown[] | undefined) => {
@@ -388,15 +425,17 @@ test("startup requires the deployed Gateway and Harness in their own placements"
     assert.deepEqual(calls, [placement, gatewayPlacement]);
     return result;
   };
-  const unready = { ...gateway, status: { conditions: [{ type: "Ready", status: "False" }] } };
-  const pair = await split([harness], [unready, gateway]);
+  const pair = await split([harness], [unreadyGateway, gateway]);
   assert.equal(pair?.gatewayPod, gateway);
   assert.equal(pair?.harnessPod, harness);
   assert.equal(await split([gateway], [harness]), undefined, "wrong placements");
   assert.equal(await split([gateway], [gateway]), undefined, "missing Harness");
   assert.equal(await split([harness], []), undefined, "missing Gateway");
-  const terminating = { ...gateway, metadata: { ...gateway.metadata, deletionTimestamp: "now" } };
-  assert.equal(await split([harness], [gateway, terminating]), undefined, "surplus Ready Pod");
+  assert.equal(
+    await split([harness], [gateway, terminatingGateway]),
+    undefined,
+    "surplus Ready Pod",
+  );
   for (const labels of [
     { ...agentPodLabels, "openclaw.dev/agent": "peer" },
     { ...agentPodLabels, "openclaw.dev/revision": "stale" },
@@ -428,24 +467,33 @@ test("startup requires the deployed Gateway and Harness in their own placements"
   assert.deepEqual(calls, [placement]);
   assert.equal(result?.gatewayPod, gateway);
   assert.equal(result?.harnessPod, undefined);
-  const { metadata } = gateway;
-  const peer = { ...gatewayLabels, "openclaw.dev/agent": "peer" };
-  const labeledCurrent = { ...gatewayLabels, "openclaw.dev/revision": "next" };
-  for (const wrong of [
-    { ...gateway, metadata: { ...metadata, labels: peer } },
-    { ...gateway, metadata: { ...metadata, labels: agentPodLabels } },
-    { ...gateway, metadata: { ...metadata, uid: "" } },
-    { ...gateway, spec: {} },
-    terminating,
-    { ...gateway, status: { ...readyPodStatus, phase: "Pending" } },
-    {
-      ...gateway,
-      metadata: { ...metadata, labels: labeledCurrent },
-      spec: { volumes: [{ configMap: { name: "stale" } }] },
-    },
-  ]) {
+  for (const wrong of rejectedGateways) {
     assert.equal(await readReadyTopologyPods(async () => [wrong], shared), undefined);
   }
+});
+
+test("a Gateway rollout waits for a Ready replacement running the requested revision", async () => {
+  const topology = podTopology;
+  const pods = [...rejectedGateways, unreadyGateway];
+  const list = async (kind: string, namespace: string) => {
+    assert.equal(kind, "pods");
+    assert.equal(namespace, topology.gatewayPlacement);
+    return pods;
+  };
+  assert.equal(await readReadyGatewayPod(async () => undefined, topology, "next"), undefined);
+  assert.equal(await readReadyGatewayPod(list, topology, "next"), undefined);
+  const replacement = {
+    ...gateway,
+    metadata: { ...gateway.metadata, name: "gateway-replacement", uid: "replacement" },
+    spec: { volumes: [{ emptyDir: {} }, ...gateway.spec.volumes] },
+  };
+  const previousUid = gateway.metadata.uid;
+  pods.push(gateway);
+  assert.equal(await readReadyGatewayPod(list, topology, "next"), gateway);
+  assert.equal(await readReadyGatewayPod(list, topology, "current"), undefined);
+  assert.equal(await readReadyGatewayPod(list, topology, "next", previousUid), undefined);
+  pods.push(replacement);
+  assert.equal(await readReadyGatewayPod(list, topology, "next", previousUid), replacement);
 });
 
 test("a kubectl read retries a dropped exec stream and returns the next attempt's output", async () => {
