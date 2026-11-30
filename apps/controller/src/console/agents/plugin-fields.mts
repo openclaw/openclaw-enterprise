@@ -1174,6 +1174,10 @@ export function createPluginFields({
     const focusedBack = active?.matches(".plugin-back");
     const focusedToolDisclosure = active?.matches(".plugin-tool-row > summary");
     const focusedToolSwitch = active?.matches("input.plugin-tool-switch");
+    const pressedSwitchTop =
+      focusedToolSwitch && active?.matches(":active:hover")
+        ? active.getBoundingClientRect().top
+        : undefined;
     const diagnostic = jsonObjectDiagnostic(input.value);
     const values = selections(diagnostic);
     const catalogLoading = !configuredOnly && catalog?.status === "loading";
@@ -1941,6 +1945,10 @@ export function createPluginFields({
               node.checkVisibility({ visibilityProperty: true })
             : focusedToolDisclosure || node.getAttribute("aria-label") === focused),
       );
+      // A changed row height can move the pressed switch out from under the pointer.
+      if (pressedSwitchTop !== undefined && control && control === active) {
+        detail.scrollTop += control.getBoundingClientRect().top - pressedSwitchTop;
+      }
       control?.focus();
       if (focusedSelection && control instanceof HTMLInputElement && control.type === "search") {
         control.setSelectionRange(...focusedSelection);
