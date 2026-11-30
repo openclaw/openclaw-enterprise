@@ -3399,15 +3399,18 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: min(72rem, calc(100% - 2 * var(--space-4)));
   height: min(52rem, calc(100% - 2 * var(--space-4)));
 }
-/* The longer message sizes the row so typing does not move the field or its actions. */
-#create-namespace-description {
+/* Size the row to the longer message so changing the hint does not move nearby content. */
+#create-namespace-description,
+.log-follow-hint {
   display: grid;
   overflow-wrap: anywhere;
 }
-#create-namespace-description > span {
+#create-namespace-description > span,
+.log-follow-hint > span {
   grid-area: 1 / 1;
 }
-#create-namespace-description > [aria-hidden="true"] {
+#create-namespace-description > [aria-hidden="true"],
+.log-follow-hint > [aria-hidden="true"] {
   visibility: hidden;
 }
 #create-namespace-conflict {
