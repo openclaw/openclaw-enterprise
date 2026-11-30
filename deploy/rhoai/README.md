@@ -1,4 +1,4 @@
-# OpenShift deployment for RHOAI
+# OCE deployment on OpenShift
 
 Deployment assets for running OpenClaw Enterprise (OCE) and its OpenClaw
 Control Plane (OCC) on Red Hat OpenShift, including the OpenShell gateway, the
@@ -520,11 +520,11 @@ the per-person identity grants.
 ## Upgrade
 
 Use `occ installation upgrade` from the reviewed release checkout; do not
-reapply bootstrap. Follow [Upgrade the RHOAI deployment](UPGRADE.md) to
+reapply bootstrap. Follow [Upgrade the OCE deployment](UPGRADE.md) to
 resolve the published images, check out their source revision, render the
 owner-only profile with `deploy/rhoai/scripts/prepare-upgrade-profile`, then
 run `plan`, `migration check`, and `apply`. The CLI ships in current
-published releases (openclaw/openclaw-enterprise#6504).
+published releases.
 
 ## Verification
 

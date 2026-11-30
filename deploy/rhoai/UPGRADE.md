@@ -1,9 +1,8 @@
-# Upgrade the RHOAI deployment
+# Upgrade the OCE deployment
 
 Use `occ installation upgrade` from the reviewed release checkout; do not
-reapply bootstrap. The CLI ships in current published releases
-(openclaw/openclaw-enterprise#6504); `migration apply`, for a separate
-database migration pause, needs openclaw/openclaw-enterprise#6514.
+reapply bootstrap. The CLI ships in current published releases, including
+`migration apply` for a separate database migration pause.
 
 From this repository (the tooling checkout with `deploy/rhoai`), point
 `OCE_CHECKOUT` at a separate clean release checkout or `git worktree` of this
