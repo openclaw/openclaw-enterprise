@@ -90,7 +90,7 @@ test("credential withdrawal routes authorize the Agent, not the credential sourc
     ["GET", "withdrawal"],
   ] as const) {
     const denied = await injectedRequest(sourceOperator, method, `${path}/${suffix}`);
-    assert.equal(denied.status, 403, JSON.stringify(denied.body));
+    checkedInjectedError(denied, 403, "FORBIDDEN", method);
   }
 
   // Operating the Agent admits both routes; this Agent has no active revision to withdraw from.
@@ -102,7 +102,12 @@ test("credential withdrawal routes authorize the Agent, not the credential sourc
   const { error: conflictError } = checkedInjectedError(conflict, 409, "RESOURCE_CONFLICT");
   assert.match(conflictError.message, /has no active revision to withdraw/);
   const status = await injectedRequest(agentOperator, "GET", `${path}/withdrawal`);
-  assert.notEqual(status.status, 403, JSON.stringify(status.body));
+  const { error: statusError } = checkedInjectedError(status, 404, "NOT_FOUND");
+  assert(
+    statusError.message ===
+      "The Agent has no active version, so it has no credential withdrawals. Deploy the Agent first.",
+    "Expected the withdrawal response to explain that the Agent has no active version",
+  );
 
   // An in-use conflict names what blocks it instead of the generic "already exists" text.
   const configurationInUse = await controller.request(
@@ -335,7 +340,7 @@ test("Create Agent's preflight refuses what Configuration and Agent create would
     { gateway: { auth: { password: "literal-password" } } },
     { name: "taken-agent" },
   );
-  assert.equal(both.status, 400, JSON.stringify(both.body));
+  checkedInjectedError(both, 400, "INVALID_REQUEST");
 });
 
 test("OCC Fastify enforces strict schemas, canonical errors, and its real 64 KiB limit", async () => {
@@ -347,14 +352,14 @@ test("OCC Fastify enforces strict schemas, canonical errors, and its real 64 KiB
     const invalidCreation = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
       body: { name: "invalid-configuration-agent", configurationId },
     });
-    assert.equal(invalidCreation.status, 400);
+    checkedInjectedError(invalidCreation, 400, "INVALID_REQUEST");
 
     const invalidReplacement = await controller.request(
       "PATCH",
       `/namespaces/${namespace.id}/agents/${agent.id}`,
       { body: { configurationId } },
     );
-    assert.equal(invalidReplacement.status, 400);
+    checkedInjectedError(invalidReplacement, 400, "INVALID_REQUEST");
   }
 
   for (const body of [{ configuration: {} }, { draft_spec: {} }]) {
@@ -363,7 +368,7 @@ test("OCC Fastify enforces strict schemas, canonical errors, and its real 64 KiB
       `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
       { body },
     );
-    assert.equal(invalidDeployment.status, 400);
+    checkedInjectedError(invalidDeployment, 400, "INVALID_REQUEST");
   }
 
   for (const key of ["__proto__", "constructor", "prototype"]) {
@@ -395,13 +400,13 @@ test("OCC Fastify enforces strict schemas, canonical errors, and its real 64 KiB
       `/namespaces/${namespace.id}/agents/${agent.id}`,
       { body: { configurationId: agent.configurationId, [extra]: "injected" } },
     );
-    assert.equal(injected.status, 400, extra);
+    checkedInjectedError(injected, 400, "INVALID_REQUEST", extra);
   }
 
   const foreignInstallation = await controller.request("POST", "/namespaces", {
     body: { name: "foreign", installationId: "installation-foreign" },
   });
-  assert.equal(foreignInstallation.status, 400);
+  checkedInjectedError(foreignInstallation, 400, "INVALID_REQUEST");
 
   const namespaceOverride = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
     body: {
@@ -410,7 +415,7 @@ test("OCC Fastify enforces strict schemas, canonical errors, and its real 64 KiB
       namespaceId: "namespace-foreign",
     },
   });
-  assert.equal(namespaceOverride.status, 400);
+  checkedInjectedError(namespaceOverride, 400, "INVALID_REQUEST");
 
   const unexpectedQuery = await controller.request("GET", "/namespaces?owner=foreign");
   checkedInjectedError(unexpectedQuery, 400, "INVALID_REQUEST");
