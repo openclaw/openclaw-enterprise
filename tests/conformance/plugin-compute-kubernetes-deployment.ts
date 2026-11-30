@@ -3,6 +3,7 @@ import test from "node:test";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import {
   PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT,
+  PLUGIN_RUNTIME_DIRECTORY,
   PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT,
   PLUGIN_RUNTIME_READY_MARKER_ENVIRONMENT,
   pluginRuntimeSpecForRevision,
@@ -12,6 +13,7 @@ import {
   codexLinearPluginState,
   codexNoPluginState,
   harnessAuthContext,
+  items,
   record,
   required,
   revision,
@@ -28,6 +30,59 @@ import {
   useRoutedGateway,
   type KubernetesObject,
 } from "./plugin-compute-kubernetes-fixture.ts";
+
+type GatewayDriver = ReturnType<typeof pluginComputeDriver>;
+type DeploymentInput = Parameters<GatewayDriver["deployment"]>[0];
+
+function gatewayDeploymentInput(
+  driver: GatewayDriver,
+  candidate: ReturnType<typeof revision>,
+  name = "gateway-plugin-compute-rev",
+): DeploymentInput {
+  const namespace: DeploymentInput["namespace"] = {
+    name: "oce-plugin-compute",
+    plane: "execution",
+  };
+  return {
+    name,
+    ownership: { namespaceId: tenant.id, agentId: agent.id, revisionId: candidate.id },
+    namespace,
+    images: {
+      runtime: "openclaw-enterprise/gateway-fixture:local",
+      workspaceSetup: "openclaw-enterprise/gateway-fixture:local",
+    },
+    serviceAccountName: "gateway-plugin-compute",
+    role: "gateway",
+    environment: {},
+    loggingLevel: "info",
+    configuration: driver.gatewayConfiguration(candidate, undefined, namespace),
+  };
+}
+
+function checkedGatewayContainer(deployment: KubernetesObject) {
+  const spec = record(record(deployment.spec?.template).spec);
+  const main = record(items(spec.containers)[0]);
+  const mounts = items(main.volumeMounts)
+    .map(record)
+    .filter(({ mountPath }) => mountPath === PLUGIN_RUNTIME_DIRECTORY);
+  assert.equal(mounts.length, 1);
+  const mount = required(mounts[0]);
+  assert.equal(mount.readOnly, true);
+  assert.ok(text(mount.name));
+  const volume = required(
+    items(spec.volumes)
+      .map(record)
+      .find(({ name }) => name === mount.name),
+  );
+  assert.equal(record(volume.configMap).name, "plugin-runtime-gateway-plugin-compute");
+
+  const { container } = renderedPod(deployment);
+  const hasEnv = (name: string) => container.env.some((variable) => variable.name === name);
+  assert.equal(hasEnv(PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT), true);
+  assert.equal(hasEnv(PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT), false);
+  assert.equal(hasEnv(PLUGIN_RUNTIME_READY_MARKER_ENVIRONMENT), false);
+  return container;
+}
 
 export function registerKubernetesDeployment(): void {
   test("Kubernetes dedicated Codex agent mounts plugin-free runtime without plugin status auth", async () => {
@@ -122,48 +177,17 @@ export function registerKubernetesDeployment(): void {
             : undefined,
         ),
       );
-      const deployment = driver.deployment({
-        name: "gateway-plugin-compute-rev",
-        ownership: {
-          namespaceId: tenant.id,
-          agentId: agent.id,
-          revisionId: "revision-plugin-compute-1",
-        },
-        namespace: { name: "oce-plugin-compute", plane: "execution" },
-        images: {
-          runtime: "openclaw-enterprise/gateway-fixture:local",
-          workspaceSetup: "openclaw-enterprise/gateway-fixture:local",
-        },
-        serviceAccountName: "gateway-plugin-compute",
-        role: "gateway",
-        environment: {},
-        loggingLevel: "info",
-        configuration: driver.gatewayConfiguration(revision(), undefined, {
-          name: "oce-plugin-compute",
-          plane: "execution",
+      const container = checkedGatewayContainer(
+        driver.deployment({
+          ...gatewayDeploymentInput(driver, revision()),
+          pluginRuntime: { name: "plugin-runtime-gateway-plugin-compute", runtime },
         }),
-        pluginRuntime: { name: "plugin-runtime-gateway-plugin-compute", runtime },
-      });
-
-      const pod = renderedPod(deployment);
-      assert.equal(
-        pod.volumes.some(
-          (volume) => volume.configMap?.name === "plugin-runtime-gateway-plugin-compute",
-        ),
-        true,
       );
-      const container = pod.container;
-      assert.equal(
-        container.env.some((variable) => variable.name === PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT),
-        true,
-      );
-      assert.equal(
-        container.env.some((variable) => variable.name === PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT),
-        false,
-      );
-      assert.equal(
-        container.env.some((variable) => variable.name === PLUGIN_RUNTIME_READY_MARKER_ENVIRONMENT),
-        false,
+      assert.deepEqual(
+        container.ports
+          .filter(({ name }) => name === "plugin-status")
+          .map(({ containerPort }) => containerPort),
+        [18791],
       );
       assert.equal(
         container.env.some((variable) => variable.name === "OPENCLAW_PLUGIN_STATUS_CONTAINER"),
@@ -390,51 +414,14 @@ export function registerKubernetesDeployment(): void {
         }),
       ),
     );
-    const deployment = driver.deployment({
-      name: "gateway-plugin-compute-rev",
-      ownership: {
-        namespaceId: tenant.id,
-        agentId: agent.id,
-        revisionId: "revision-plugin-compute-1",
-      },
-      namespace: { name: "oce-plugin-compute", plane: "execution" },
-      images: {
-        runtime: "openclaw-enterprise/gateway-fixture:local",
-        workspaceSetup: "openclaw-enterprise/gateway-fixture:local",
-      },
-      serviceAccountName: "gateway-plugin-compute",
-      role: "gateway",
-      environment: {},
-      loggingLevel: "info",
-      configuration: driver.gatewayConfiguration(revision(), undefined, {
-        name: "oce-plugin-compute",
-        plane: "execution",
+    const container = checkedGatewayContainer(
+      driver.deployment({
+        ...gatewayDeploymentInput(driver, revision()),
+        pluginRuntime: { name: "plugin-runtime-gateway-plugin-compute", runtime },
+        pluginWarnings: [
+          { pluginId: "codex-plugin:linear@openai-curated-remote", code: "PLUGIN_AUTH_REQUIRED" },
+        ],
       }),
-      pluginRuntime: { name: "plugin-runtime-gateway-plugin-compute", runtime },
-      pluginWarnings: [
-        { pluginId: "codex-plugin:linear@openai-curated-remote", code: "PLUGIN_AUTH_REQUIRED" },
-      ],
-    });
-
-    const pod = renderedPod(deployment);
-    assert.equal(
-      pod.volumes.some(
-        (volume) => volume.configMap?.name === "plugin-runtime-gateway-plugin-compute",
-      ),
-      true,
-    );
-    const container = pod.container;
-    assert.equal(
-      container.env.some((variable) => variable.name === PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT),
-      true,
-    );
-    assert.equal(
-      container.env.some((variable) => variable.name === PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT),
-      false,
-    );
-    assert.equal(
-      container.env.some((variable) => variable.name === PLUGIN_RUNTIME_READY_MARKER_ENVIRONMENT),
-      false,
     );
     assert.deepEqual(
       container.env
@@ -477,21 +464,7 @@ export function registerKubernetesDeployment(): void {
       const candidate = revision({ pluginApprovers });
       const runtime = required(pluginRuntimeSpecForRevision(candidate));
       const deployment = driver.deployment({
-        name: "gateway-plugin-free",
-        ownership: { namespaceId: tenant.id, agentId: agent.id, revisionId: candidate.id },
-        namespace: { name: "oce-plugin-compute", plane: "execution" },
-        images: {
-          runtime: "openclaw-enterprise/gateway-fixture:local",
-          workspaceSetup: "openclaw-enterprise/gateway-fixture:local",
-        },
-        serviceAccountName: "gateway-plugin-compute",
-        role: "gateway",
-        environment: {},
-        loggingLevel: "info",
-        configuration: driver.gatewayConfiguration(candidate, undefined, {
-          name: "oce-plugin-compute",
-          plane: "execution",
-        }),
+        ...gatewayDeploymentInput(driver, candidate, "gateway-plugin-free"),
         pluginRuntime: { name: "plugin-runtime-gateway-plugin-free", runtime },
       });
       const pod = renderedPod(deployment);
