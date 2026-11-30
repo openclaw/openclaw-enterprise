@@ -18,6 +18,7 @@ import type {
   ProtectedRepositoryGitMaterial,
   RepositoryGitInstallationFence,
   RepositoryGitSendDecision,
+  RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import {
   CredentialDeliveries,
@@ -115,6 +116,7 @@ export interface PreparedRepositorySession {
   readonly driver: RepositoryRevisionState["driver"];
   readonly binding: RepositoryRevisionState["bindings"][number];
   readonly bindings?: RepositoryRevisionState["bindings"];
+  readonly repositoryNetworkGrants?: readonly RepositoryNetworkGrant[];
 }
 
 // A replacement Driver cannot retire another registration's token. After the exact
@@ -171,6 +173,10 @@ function sessionQuery(proxy: Recipient): string {
   'grant',s.cleanup_context #> '{binding,grant}') ||
   CASE WHEN s.cleanup_context#>>'{binding,profile}'='github-repository' THEN
     jsonb_build_object('bindings',grant_state.bindings,'memberSessions',grant_state.member_sessions)
+    || CASE WHEN rev.admitted_spec #>> '{egress_plan,repositoryGitAuthorization}' = 'network-policy'
+              AND rev.admitted_spec->'sandbox_policy' ? 'repositoryNetworkPolicy' THEN
+        jsonb_build_object('repositoryNetworkGrants', rev.admitted_spec #> '{sandbox_policy,repositoryNetworkPolicy,grants}')
+        ELSE '{}'::jsonb END
     ELSE '{}'::jsonb END ||
     CASE WHEN rev.admitted_spec->'repository_credentials' ? 'standingApprovalId' THEN jsonb_build_object(
       'standingApprovalId',rev.admitted_spec #> '{repository_credentials,standingApprovalId}',

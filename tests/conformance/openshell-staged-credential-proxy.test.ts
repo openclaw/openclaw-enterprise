@@ -15,7 +15,16 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
 import { OpenShellCredentialDeliveryRefusedError } from "../../apps/controller/src/drivers/credential-proxy/openshell-pushed-provider.ts";
-import { openShellRepositoryCredentialRequests } from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
+import { admitOpenShellRepositoryCredentials } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
+import {
+  narrowOpenShellRepositoryRoutes,
+  openShellRepositoryCredentialRequests,
+} from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
+import {
+  resolveGitHubRepositoryBinding,
+  validateGitHubRepositoryRegistry,
+} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
 import { isNativeStagedRepositoryRevision } from "../../packages/contracts/src/credential-deployment.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
@@ -3502,4 +3511,187 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   assert.equal(f.state.provider!.metadata.name, sharedProvider);
   assert.deepEqual(Object.keys(record(f.sandbox.spec.policy!.network_policies)), ["baseline"]);
   assert.equal(f.state.profileDeletes.length, 0);
+});
+
+test("staged OpenShell repository policy admits pull_requests write apiLimits consistently while rejecting unsupported limits", async (t) => {
+  const f = await fixture(t);
+  const registry = validateGitHubRepositoryRegistry({
+    version: 1,
+    backendId: "github-primary",
+    providerInstanceId: "github",
+    appId: "10",
+    githubInstallationId: "20",
+    maximumDurationSeconds: 600,
+    repositories: [
+      {
+        repositoryRef: "write",
+        repositoryId: "101",
+        repository: "fixture/write",
+        namespaces: [
+          {
+            namespaceId: namespace.id,
+            profiles: ["github-repository"],
+            nativeGit: "v1",
+            permissions: {
+              metadata: "read",
+              contents: "write",
+              issues: "write",
+              pull_requests: "write",
+            },
+          },
+        ],
+      },
+    ],
+  });
+  const bindings = [
+    resolveGitHubRepositoryBinding(registry, {
+      namespaceId: namespace.id,
+      repositoryRef: "write",
+      profile: "github-repository",
+    }),
+  ];
+  const source = {
+    id: "cs_github",
+    namespaceId: namespace.id,
+    name: "GitHub",
+    type: "github-app-installation" as const,
+    clientId: "cli_github",
+    ownerCapability: "token_service" as const,
+    tokenServiceInstanceId: "tokens",
+    state: "ready" as const,
+    scope: {
+      appId: registry.appId,
+      installationId: registry.githubInstallationId,
+      repositories: [{ repositoryId: "101", repository: "fixture/write" }],
+      permissions: { contents: "write", metadata: "read", pull_requests: "write" },
+    },
+    createdAt: "2026-11-30T00:00:00.000Z",
+  };
+  const repositoryBinding = {
+    bindingRef: "repository",
+    sourceRef: { kind: "credential_source" as const, id: source.id, namespaceId: namespace.id },
+    consumer: { kind: "repository" as const },
+    projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+  };
+  const publishPath = "/repos/fixture/write/pulls";
+
+  // Explicit pull_requests: "write" with default: "none" or issues: "none" must pass admission and route narrowing.
+  for (const apiLimits of [
+    { default: "none" as const, pull_requests: "write" as const },
+    { issues: "none" as const, pull_requests: "write" as const },
+    { pull_requests: "write" as const },
+  ]) {
+    const grants = [{ repository: "fixture/write", access: "write" as const, apiLimits }];
+    const admitted = admitOpenShellRepositoryCredentials(registry, {
+      namespaceId: namespace.id,
+      source,
+      bindings,
+      grants,
+    });
+    assert.ok(admitted);
+    assert.ok(
+      admitted.credentialRequests.some(
+        ({ host, requestPolicy }) =>
+          host === "api.github.com" &&
+          requestPolicy?.method === "POST" &&
+          requestPolicy.path === publishPath,
+      ),
+    );
+    const deployment = {
+      ...f.context.revision.credentialDeployment!,
+      networkAccessPolicy: { allowed: admitted.credentialRequests },
+      bindings: [repositoryBinding],
+      injectionPolicies: [
+        { bindingRef: repositoryBinding.bindingRef, allowedRequests: admitted.credentialRequests },
+      ],
+    };
+    const revision = {
+      ...f.context.revision,
+      sandboxPolicy: {
+        driverId: "sandbox",
+        implementation: "openshell",
+        version: 1 as const,
+        defaults: {},
+        additions: [],
+        repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, [
+          { repository: "fixture/write", access: "write" },
+        ])!,
+      },
+      credentialDeployment: deployment,
+    };
+    const routes = narrowOpenShellRepositoryRoutes(
+      revision,
+      compileOpenShellCredentialPolicy(deployment, undefined, false).credentialRoutes,
+    );
+    assert.ok(
+      routes.some(
+        (route) =>
+          route.host === "api.github.com" &&
+          route.path === publishPath &&
+          route.rules[0]?.allow.method === "POST",
+      ),
+    );
+  }
+
+  // Git-only limits omit publication while staying admitted.
+  for (const apiLimits of [
+    { default: "none" as const },
+    { issues: "none" as const, pull_requests: "none" as const },
+  ]) {
+    const grants = [{ repository: "fixture/write", access: "write" as const, apiLimits }];
+    const admitted = admitOpenShellRepositoryCredentials(registry, {
+      namespaceId: namespace.id,
+      source,
+      bindings,
+      grants,
+    });
+    assert.ok(admitted);
+    assert.equal(
+      admitted.credentialRequests.some(({ host }) => host === "api.github.com"),
+      false,
+    );
+  }
+
+  // Limits that staged OpenShell policy cannot compile (issues read/write, PR read, or PR write on a read grant) fail closed.
+  for (const grant of [
+    {
+      repository: "fixture/write",
+      access: "write" as const,
+      apiLimits: { issues: "read" as const },
+    },
+    {
+      repository: "fixture/write",
+      access: "write" as const,
+      apiLimits: { issues: "write" as const },
+    },
+    {
+      repository: "fixture/write",
+      access: "write" as const,
+      apiLimits: { pull_requests: "read" as const },
+    },
+    {
+      repository: "fixture/write",
+      access: "read" as const,
+      apiLimits: { pull_requests: "write" as const },
+    },
+    {
+      repository: "fixture/write",
+      access: "read" as const,
+      apiLimits: { default: "none" as const, pull_requests: "write" as const },
+    },
+  ]) {
+    assert.throws(
+      () => openShellRepositoryCredentialRequests([grant]),
+      /Expected finite canonical repository grants supported by OpenShell\./,
+    );
+    assert.equal(
+      admitOpenShellRepositoryCredentials(registry, {
+        namespaceId: namespace.id,
+        source,
+        bindings,
+        grants: [grant],
+      }),
+      undefined,
+    );
+  }
 });

@@ -170,7 +170,7 @@ test(
       clock,
       expectedRepositoryIds: repositories.map(({ repositoryId }) => repositoryId),
       additionalRepositories: [repositories[1]!],
-      additionalPermissions: [permissions],
+      additionalPermissions: [{ metadata: "read", contents: "write", pull_requests: "write" }],
       tokenResponse(packet) {
         if (corruptedReply === undefined) {
           return packet;
@@ -1193,6 +1193,12 @@ test(
       gitSource.scope.repositories,
       repositories.map(({ repositoryId, repository }) => ({ repositoryId, repository })),
     );
+    // Staged TokenService Git never exposes /issues routes, so Source issuance drops unreachable issues permission.
+    assert.deepEqual(gitSource.scope.permissions, {
+      contents: "write",
+      metadata: "read",
+      pull_requests: "write",
+    });
     // A requested ref outside the configured Repository choices cannot reach Source issuance.
     const mintsBeforeDeniedSelection = github.issuesOfTokens.length;
     const outside = await request("POST", `${base}/agents`, {
@@ -2248,7 +2254,11 @@ test(
     );
     assert.equal(limitedSource.statusCode, 200, limitedSource.body);
     assert.deepEqual(limitedSource.json().data.scope.repositories, gitSource.scope.repositories);
-    assert.equal(limitedSource.json().data.scope.permissions.pull_requests, "write");
+    assert.deepEqual(limitedSource.json().data.scope.permissions, {
+      contents: "write",
+      metadata: "read",
+      pull_requests: "write",
+    });
     const limitedRequests = limitedPolicy.injectionPolicies.find(
       ({ bindingRef }) => bindingRef === limitedGit.bindingRef,
     )?.allowedRequests;

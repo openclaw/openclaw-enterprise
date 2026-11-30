@@ -148,10 +148,9 @@ identity and grants. Legacy sessions include the configured deadline.
 
 `apps/controller/src/composition/openshell-credential-admission.ts:admitOpenShellRepositoryCredentials`
 adds `gh` PR access for [eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
-when the Agent can read every Source repository. OCC freezes the Source,
-network rules, and injection rules. The Worker rechecks authority. Proxy
-verifies the rules and binds the Git Provider. Renewal preserves Git and PR
-access until withdrawal.
+when the Agent reads every Source repo. Source issuance drops unreachable permissions.
+OCC freezes Source, network, and injection rules; Worker rechecks authority; Proxy
+binds the Git Provider. Renewal keeps access until withdrawal.
 
 Ownership changes after approval lookup return 503. Unbound deploys recheck
 their Driver. Denial or changed bindings or scope block admission.
@@ -300,7 +299,7 @@ erases standing tokens after verified expiry plus skew; uncertain revocations re
 [Standing admission](../../packages/occ/src/repository-policy.ts) requires permission and current scope.
 [Reconciliation](../../apps/controller/src/worker/repository-credentials.ts) retains the bound Installation policy or unbound Repo Driver; conflicts prevent startup.
 Under Namespace/Agent locks, [eligibility](../../packages/occ/src/repository-approval.ts) rejects withdrawal or scope changes with `REPOSITORY_STANDING_POLICY_CHANGED` before release.
-[GitHub](../../apps/controller/src/drivers/repo/github/access/registry.ts) fingerprints exact permissions and repository identity. Issuance/delivery recheck opt-ins and grant; standing delivery requires one binding.
+[GitHub](../../apps/controller/src/drivers/repo/github/access/registry.ts) fingerprints exact permissions and repository identity, narrowing native Git tokens to effective Agent grants. Issuance/delivery recheck opt-ins; standing delivery requires one binding.
 After hook acknowledgement, the [observer](../../apps/controller/src/drivers/egress-proxy/openshell-git-installation.ts)
 rechecks renewal policy and recipient. It refuses expiry, unacknowledged launches and observed-only previews.
 [Cold verification](../../apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts) and

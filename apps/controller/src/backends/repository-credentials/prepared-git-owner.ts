@@ -259,6 +259,7 @@ export async function startPreparedGitHubGitOwner(
             namespaceId,
             session.revisionId,
             session.bindings,
+            session.repositoryNetworkGrants,
           );
           return {
             key: { source: { id: "repository-git:" + session.admissionId } },

@@ -32,12 +32,14 @@ function checkedGrants(
     !isCanonicalRepositoryGrantList(grants) ||
     grants.length === 0 ||
     grants.some(
-      ({ apiLimits }) =>
+      ({ access, apiLimits }) =>
         (apiLimits?.issues !== undefined && apiLimits.issues !== "none") ||
-        (apiLimits?.pull_requests !== undefined && apiLimits.pull_requests !== "none"),
+        (apiLimits?.pull_requests !== undefined &&
+          apiLimits.pull_requests !== "none" &&
+          !(access === "write" && apiLimits.pull_requests === "write")),
     )
   ) {
-    throw new Error("Expected finite canonical Git-only repository grants.");
+    throw new Error("Expected finite canonical repository grants supported by OpenShell.");
   }
   return grants;
 }
