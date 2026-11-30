@@ -193,6 +193,9 @@ const auth: HarnessAuthBinding = { method: "api_key", source: secretRef("sec_dem
 // This is a presentation fixture, not a controller implementation or backend test double.
 // Every request stays inside this frame. Unsupported requests fail visibly, never go live.
 export function installFixture(scenario: FixtureScenario, evidence: FixtureEvidence) {
+  // Only Agent-scoped advice counts denied bindings the caller cannot read.
+  const deniedSecrets = scenario.secretOperateDenied ?? [];
+  const operateDenied = deniedSecrets.filter((id) => id !== scenario.unreadableSecretId);
   const namespaceRechecks = [...(scenario.namespaceRechecks ?? [])];
   let podRolloverStatusReads = 0;
   let harnessStatusReads = 0;
@@ -892,7 +895,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         });
       }
       if (resource === "permissions/secrets" && method === "GET") {
-        return response({ operateDenied: scenario.secretOperateDenied ?? [] });
+        return response({ operateDenied });
       }
       // Members can configure browser access; guided provisioning remains administrator-only.
       if (resource === "agent-capabilities" && method === "GET") {
@@ -960,7 +963,10 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           );
         }
         if (suffix === "/permissions/secrets" && method === "GET") {
-          return response({ operateDenied: scenario.secretOperateDenied ?? [] });
+          return response({
+            operateDenied,
+            unreadableOperateDenied: deniedSecrets.length - operateDenied.length,
+          });
         }
         if (
           suffix === "/native-admin/launch" &&

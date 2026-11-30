@@ -77,6 +77,7 @@ import {
   deployAcceptedVersionUnreadable,
   deployUnreadableSecretsReason,
   FORMER_CURRENT_VERSION_UNREADABLE,
+  PREVIOUS_DEPLOYMENT_AUTH_FAILURE,
   MODEL_CREDENTIAL_REJECTED_REPLACED,
   modelCredentialRejectedReadOnly,
   NEW_VERSIONS_READ,
@@ -3303,9 +3304,8 @@ export async function renderAgentDetail(
       JSON.stringify(latestRevisionDetail.harnessAuth) !== JSON.stringify(currentAgent.harnessAuth)
     );
   }
-  // A recorded rejected model credential in this caller's words, as the recovery banner says it
-  // (finding D752): the API's step needs Agent update. Once the Agent binds another credential the
-  // record no longer asks for anything, so it is not an alert.
+  // Match the recovery banner to this caller's permissions (finding D752). Once the Agent
+  // binds another credential, the recorded authentication failure is no longer an alert.
   function recordedFailureText(error: { code: string }, revisionId: string) {
     if (error.code !== "RUNTIME_AUTHENTICATION_FAILED") {
       return undefined;
@@ -4581,19 +4581,19 @@ export async function renderAgentDetail(
           deployMessage =
             "Select a harness authentication source in Credentials before deployment.";
         } else if (runtimeAuth) {
-          // A rejected operator-managed credential is fixed on the runtime host, not by Deploy.
+          // An operator checks this credential on the runtime host.
           deployMessage = credentialRejected()
-            ? "The last deployment's model credential was rejected; ask an operator to replace it on the runtime host before deploying again."
+            ? `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. Ask an operator to check that the credential is available on the runtime host and can use the selected model before deploying again.`
             : "Configured on the runtime host; OpenClaw Enterprise does not check it. Gateway readiness does not confirm model access.";
         } else {
           const gate =
             credentials?.deployGateMessage() ?? "Credential readiness could not be confirmed.";
-          // Secret values can be updated in place, so a rejected credential warns instead of
-          // blocking. It never reads "Ready to deploy.": deploying again does not fix it.
+          // Secret values can change in place. Warn about the failed authentication without
+          // blocking deployment or saying the draft is ready.
           // Channel edit access does not grant access to change the Agent's authentication source.
           const rejected = rejectedAccess
             ? modelCredentialRejectedReadOnly(rejectedAccess)
-            : "The last deployment's model credential was rejected; update or replace it in Credentials before deploying again.";
+            : `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. Check the model credential. If needed, update or replace it in Credentials before deploying again.`;
           const status = !credentialRejected()
             ? gate
             : gate === "Ready to deploy."
@@ -4649,7 +4649,7 @@ export async function renderAgentDetail(
       }
       updateChecklist();
     }
-    // The last deployment's model credential was rejected and the draft still uses it.
+    // The draft still uses the authentication source from the failed deployment.
     function credentialRejected() {
       return (
         latestDeploymentRecord?.error?.code === "RUNTIME_AUTHENTICATION_FAILED" &&
@@ -4660,7 +4660,7 @@ export async function renderAgentDetail(
       );
     }
     // The next step's checklist (UX spec 3.7): each step is done or still open, with one muted
-    // detail line. A credential the last deployment had rejected keeps its step open.
+    // detail line. The authentication step stays open if the draft uses the same source.
     const checklistSteps = [
       "Edit and save Configuration, plugins, or Channels",
       "Check authentication and credentials",
@@ -4800,7 +4800,7 @@ export async function renderAgentDetail(
         !agent.harnessAuth
           ? "No harness authentication selected"
           : rejected
-            ? "The last deployment's model credential was rejected"
+            ? PREVIOUS_DEPLOYMENT_AUTH_FAILURE
             : authenticationReady
               ? `Saved · ${harnessAuthDescription(agent.harnessAuth)}`
               : authenticationSaveState === "saving" || credentials?.isSaving()
