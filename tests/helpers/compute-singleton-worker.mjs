@@ -213,7 +213,7 @@ async function setup(context, { sandboxDriver } = {}) {
       pool: workerPool,
       mode,
       drivers: {
-        installation: configuration,
+        installation: { ...configuration, backend: [] },
         computeDriver,
         ...(sandboxDriver && { sandboxDriver }),
         configurationDriver: createTestConfigurationDriver({
