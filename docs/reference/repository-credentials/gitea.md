@@ -34,11 +34,13 @@ Installation registry chooses the Credential Source.
 A grant binds the exact Installation Backend, forge origin, repository ID,
 repository path, Namespace, Source ID and access. An old grant fails the
 Driver's current registry check if any of these inputs change. The Driver does
-not contact the forge. A future sender must verify the private repository's
-numeric ID and canonical path over trusted HTTPS before activation and each
-reconfiguration. It can use authorized material for that check. Unless both
-values are verified and match the grant, it must keep the Git route closed and
-withhold the Git credential from the recipient.
+not contact the forge. Before activation and each reconfiguration, a future
+sender must verify three facts at the registered HTTPS origin. The repository
+is still private, its numeric ID matches the grant, and its canonical path
+matches the grant. The sender may use authorized material for this check over
+verified TLS, without following redirects. If any check fails or cannot be
+completed, keep the Git route closed and withhold the Git credential from the
+recipient.
 
 ## Configuration
 
