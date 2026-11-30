@@ -4,6 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
+import { openShellGatewayErrorForm } from "../../scripts/ci/reporter-measurements.ts";
 import {
   createRunnerFixture,
   currentSha,
@@ -42,52 +43,7 @@ async function readMeasurementResult(resultsPath: string) {
   return { artifact, summary, file, measurements, receipts };
 }
 
-export async function checkAllowlistedMeasurements(t: TestContext) {
-  const root = await createRunnerFixture(t);
-  const resultsPath = join(root, "results/measurements.json");
-  const measurement = (value: unknown) => `openclaw-ci-measurement ${JSON.stringify(value)}`;
-  const measurements = (kind: string, samples: readonly Record<string, unknown>[]) =>
-    samples.map((sample) => measurement({ kind, ...sample }));
-  const openshellPhase = {
-    kind: "openshell-sandbox-phase",
-    stage: "exposure-auth",
-    outcome: "passed",
-    elapsedMs: 39_000,
-  };
-  // These receipts travel through the real reporter and runner into the uploaded
-  // result, including after a later failure. Unknown text must never reach a tail.
-  const uuid = "12345678-1234-1234-1234-123456789abc";
-  const sha256 = "a".repeat(64);
-  const opaque = "supplier-instance-123";
-  const opaqueHash = createHash("sha256").update(opaque).digest("hex");
-  const time = "2026-11-05T12:00:00.123456789Z";
-  const forbidden = "unregistered-retention-private-text";
-  const runtimeReceipt = {
-    revisionId: opaque,
-    sandboxId: opaque,
-    sandboxUid: uuid,
-    podUid: uuid,
-    mainProcessInstanceId: opaque,
-    mainProcessStartedAt: time,
-    containers: [
-      {
-        name: opaque,
-        id: opaque,
-        imageId: `containerd://sha256:${sha256}`,
-        startedAt: time,
-        restartCount: 0,
-        output: forbidden,
-      },
-    ],
-    credential: forbidden,
-  };
-  const launchReceipt = {
-    workspace: opaque,
-    sandboxId: opaque,
-    requestId: uuid,
-    executionSeconds: 120,
-    observerMs: 180_000,
-  };
+async function checkGitExpiryObservations(uuid: string, opaque: string, forbidden: string) {
   const expiryObservation = {
     event: "worker.openshell-git-expiry",
     workerUid: uuid,
@@ -97,7 +53,7 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
     check: "retained-provider-profiles",
     failure: "gateway_unavailable",
     rawLog: forbidden,
-  };
+  } as const;
   const expiryDiagnostic = {
     event: "git-expiry-unconfirmed",
     namespaceId: opaque,
@@ -162,9 +118,66 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
         cause: forbidden,
       },
     ],
-  };
-  // The live observer uses this same projection before retaining or emitting a
-  // record. Malicious fields must disappear there, not just in the reporter.
+  } as const;
+
+  const workerWithMatchingRepository = {
+    workerUid: uuid,
+    namespaceMatches: true,
+    repository: "match",
+  } as const;
+  const workerWithAbsentRepository = {
+    workerUid: uuid,
+    namespaceMatches: true,
+    repository: "absent",
+  } as const;
+
+  // Both the direct observer and the reporter must match these six records.
+  const expectedExpiryObservations = [
+    {
+      ...workerWithMatchingRepository,
+      event: "worker.openshell-git-expiry",
+      outcome: "pending",
+      check: "retained-provider-profiles",
+      failure: "gateway_unavailable",
+    },
+    {
+      event: "worker.openshell-git-expiry",
+      workerUid: uuid,
+      namespaceMatches: false,
+      repository: "mismatch",
+      outcome: "retire-runtime",
+      check: "retained-provider-profiles",
+      failure: "failed",
+      grpcStatus: 10,
+    },
+    {
+      ...workerWithMatchingRepository,
+      event: "worker.openshell-git-expiry",
+      outcome: "withdrawn",
+      check: "record-reduced-generation",
+      failure: "gateway_unavailable",
+    },
+    {
+      ...workerWithAbsentRepository,
+      event: "worker.completed",
+      outcome: "success",
+      code: "REPOSITORY_RUNTIME_RETIREMENT_QUEUED",
+    },
+    {
+      ...workerWithAbsentRepository,
+      event: "worker.completed",
+      outcome: "pending",
+      code: "unrecognized",
+    },
+    {
+      ...workerWithAbsentRepository,
+      event: "worker.repository-cleanup-warning",
+      code: "REPOSITORY_CLEANUP_STALLED",
+      cause: "unrecognized",
+    },
+  ] as const;
+
+  // The live observer must strip private fields before retaining records.
   const { projectOpenShellGitExpiryObservation, projectOpenShellGitMaintenanceCompletion } =
     await import("../../scripts/ci/openshell-git-retention.mjs");
   assert.deepEqual(
@@ -178,12 +191,7 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
   );
   const captured = expiryDiagnostic.observations.map(projectOpenShellGitExpiryObservation);
   assert.ok(!JSON.stringify(captured).includes(forbidden));
-  assert.ok(
-    captured[1] && "failure" in captured[1] && "grpcStatus" in captured[1],
-    "Expected a projected expiry failure",
-  );
-  assert.equal(captured[1].failure, "failed");
-  assert.equal(captured[1].grpcStatus, 10);
+  assert.deepEqual(captured, expectedExpiryObservations);
   for (const failure of [
     "launch_sandbox_missing",
     "launch_workload_unconfirmed",
@@ -205,10 +213,6 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
       undefined,
     );
   }
-  assert.ok(captured[4] && "code" in captured[4], "Expected a projected expiry code");
-  assert.equal(captured[4].code, "unrecognized");
-  assert.ok(captured[5] && "cause" in captured[5], "Expected a projected expiry cause");
-  assert.equal(captured[5].cause, "unrecognized");
   for (const field of [
     "outcome",
     "check",
@@ -222,6 +226,213 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
       undefined,
     );
   }
+  return { expiryObservation, expiryDiagnostic, expectedExpiryObservations };
+}
+
+const measurement = (value: unknown) => `openclaw-ci-measurement ${JSON.stringify(value)}`;
+const measurements = (kind: string, samples: readonly Record<string, unknown>[]) =>
+  samples.map((sample) => measurement({ kind, ...sample }));
+
+const nativeInitialPod = {
+  stage: "native-initial",
+  role: "harness",
+  restarts: 0,
+  createdAfterRequestMs: 100,
+  scheduledMs: 100,
+  initializedMs: 200,
+  runningMs: 200,
+  readyMs: 300,
+  observedMs: 400,
+};
+
+const volumeRefresh = {
+  volume: "secret",
+  nudge: "pod-annotation",
+  sample: 1,
+};
+
+const readyModelProbe = {
+  case: "gateway-500m-answer",
+  code: "READY",
+  elapsedMs: 61_234,
+  capMs: 110_000,
+  cpuWaitMs: 4_321,
+  setupMs: 2_345,
+  probeDoneMs: 63_456,
+  readyMs: null,
+};
+
+const singleCpuProbeTimings = {
+  elapsedMs: 1,
+  capMs: 65_000,
+  cpuWaitMs: null,
+  setupMs: 1,
+  probeDoneMs: 1,
+  readyMs: 1,
+};
+
+const contendedModelProbe = {
+  case: "gateway-500m-contended",
+  code: null,
+  elapsedMs: null,
+  capMs: null,
+  cpuWaitMs: null,
+  setupMs: 1,
+  probeDoneMs: null,
+  readyMs: null,
+};
+
+const modelProbeShutdown = {
+  case: "gateway-model-probe",
+  stopped: true,
+  elapsedMs: 4_321,
+  budgetMs: 15_000,
+};
+
+function timingMeasurementDiagnostics() {
+  return [
+    ...measurements("local-first-agent-pod", [
+      { ...nativeInitialPod, environment: "secretauthvalue-env" },
+      { stage: "native-initial", role: "secretauthvalue-role", restarts: 0 },
+    ]),
+
+    ...measurements("local-first-agent", [
+      {
+        stage: "setup",
+        outcome: "passed",
+        elapsedMs: 1234,
+        transcript: "secretauthvalue-transcript",
+      },
+      { stage: "secretauthvalue-stage", outcome: "passed", elapsedMs: 12 },
+      { stage: "setup", outcome: "secretauthvalue-outcome", elapsedMs: 12 },
+      { stage: "setup", outcome: "passed", elapsedMs: "secretauthvalue-time" },
+    ]),
+
+    ...measurements("kubelet-volume-refresh", [
+      { ...volumeRefresh, seconds: 1.234, extra: "secretauthvalue-extra" },
+      { volume: "secretauthvalue-volume", nudge: "none", sample: 0, seconds: 1 },
+      { volume: "configmap", nudge: "none", sample: 0, seconds: "secretauthvalue-seconds" },
+    ]),
+    ...measurements("runtime-model-probe", [
+      { ...readyModelProbe, extra: "secretauthvalue-extra" },
+      { case: "gateway-1cpu-answer", code: "secretauthvalue-code", ...singleCpuProbeTimings },
+      contendedModelProbe,
+      {
+        case: "secretauthvalue-case",
+        code: "READY",
+        elapsedMs: 1,
+        capMs: 1,
+        cpuWaitMs: 1,
+        setupMs: 1,
+        probeDoneMs: 1,
+        readyMs: 1,
+      },
+      {
+        case: "gateway-500m-hang",
+        code: "MODEL_PROBE_TIMEOUT",
+        elapsedMs: "secretauthvalue-elapsed",
+        capMs: 1,
+        cpuWaitMs: 1,
+        setupMs: 1,
+        probeDoneMs: 1,
+        readyMs: 1,
+      },
+    ]),
+    ...measurements("runtime-sigterm", [
+      { ...modelProbeShutdown, extra: "secretauthvalue-extra" },
+      { case: "secretauthvalue-case", stopped: true, elapsedMs: 1, budgetMs: 15_000 },
+      {
+        case: "codex-ready",
+        stopped: "secretauthvalue-stopped",
+        elapsedMs: 1,
+        budgetMs: 15_000,
+      },
+      { case: "codex-ready", stopped: false, elapsedMs: 1.5, budgetMs: 15_000 },
+    ]),
+  ];
+}
+
+export async function checkAllowlistedMeasurements(t: TestContext) {
+  const root = await createRunnerFixture(t);
+  const resultsPath = join(root, "results/measurements.json");
+  const gateway = {
+    kind: "openshell-gateway-turn-failure",
+    checkpoint: "http-status",
+    turn: 1,
+    status: 500,
+  };
+  const plain = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
+  const json = { "content-type": "application/json; charset=utf-8" };
+  const internal = '{"error":{"message":"internal error","type":"api_error"}}';
+  const incomplete =
+    '{"error":{"message":"secretauthvalue-reply","type":"api_error","code":"incomplete_turn"}}';
+  function gatewayReply(headers: Record<string, string>, body: string) {
+    const response = new Response(body, { status: 500, headers });
+    return measurement({ ...gateway, replyForm: openShellGatewayErrorForm(response, body) });
+  }
+  const runtimeBuildCommand = {
+    phase: "setup",
+    stage: "runtime-build",
+    count: 1,
+    failed: 0,
+    elapsedMs: 100,
+  };
+  const openshellPhase = {
+    kind: "openshell-sandbox-phase",
+    stage: "exposure-auth",
+    outcome: "passed",
+    elapsedMs: 39_000,
+  };
+  const migrationBootstrap = {
+    kind: "production-migration-phase",
+    stage: "fixture-bootstrap",
+    outcome: "passed",
+    elapsedMs: 0,
+  };
+  const migrationTimings = [
+    migrationBootstrap,
+    { ...migrationBootstrap, stage: "cli-rebuild", elapsedMs: 240 },
+    { ...migrationBootstrap, stage: "initial-apply-writer-pause", elapsedMs: 19_012 },
+    { ...migrationBootstrap, stage: "migration-apply-verify", elapsedMs: 31_501 },
+    { ...migrationBootstrap, stage: "attested-resume", elapsedMs: 2_400_000 },
+  ];
+  const migrationCanary = "unregistered-production-migration-private-text";
+  // These receipts travel through the real reporter and runner into the uploaded
+  // result, including after a later failure. Unknown text must never reach a tail.
+  const uuid = "12345678-1234-1234-1234-123456789abc";
+  const sha256 = "a".repeat(64);
+  const opaque = "supplier-instance-123";
+  const opaqueHash = createHash("sha256").update(opaque).digest("hex");
+  const time = "2026-11-05T12:00:00.123456789Z";
+  const forbidden = "unregistered-retention-private-text";
+  const runtimeReceipt = {
+    revisionId: opaque,
+    sandboxId: opaque,
+    sandboxUid: uuid,
+    podUid: uuid,
+    mainProcessInstanceId: opaque,
+    mainProcessStartedAt: time,
+    containers: [
+      {
+        name: opaque,
+        id: opaque,
+        imageId: `containerd://sha256:${sha256}`,
+        startedAt: time,
+        restartCount: 0,
+        output: forbidden,
+      },
+    ],
+    credential: forbidden,
+  };
+  const launchReceipt = {
+    workspace: opaque,
+    sandboxId: opaque,
+    requestId: uuid,
+    executionSeconds: 120,
+    observerMs: 180_000,
+  };
+  const { expiryObservation, expiryDiagnostic, expectedExpiryObservations } =
+    await checkGitExpiryObservations(uuid, opaque, forbidden);
   const retainedFailures = ["after-expiry", "after-worker-restart"].map((stage, index) => ({
     event: "retained-execution-failed",
     stage,
@@ -736,13 +947,20 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
           },
           { stage: "secretauthvalue-stage", outcome: "passed", elapsedMs: 123 },
         ]),
+        ...migrationTimings.map((timing) => measurement({ ...timing, command: migrationCanary })),
+        ...[
+          { stage: migrationCanary },
+          { outcome: "failed" },
+          { elapsedMs: 2_400_001 },
+          { elapsedMs: -1 },
+          { elapsedMs: 1.5 },
+        ].map((invalid) =>
+          measurement({ ...migrationBootstrap, ...invalid, command: migrationCanary }),
+        ),
+        `openclaw-ci-measurement {"kind":"production-migration-phase","command":"${migrationCanary}"`,
         measurement({
           kind: "local-first-agent-command",
-          phase: "setup",
-          stage: "runtime-build",
-          count: 1,
-          failed: 0,
-          elapsedMs: 100,
+          ...runtimeBuildCommand,
           args: "secretauthvalue-args",
         }),
         measurement({ ...runtimeFailure, nonzeroExitCount: 1, signaledCount: 1 }),
@@ -767,115 +985,15 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
           failed: 0,
           elapsedMs: 100,
         }),
-        ...measurements("local-first-agent-pod", [
-          {
-            stage: "native-initial",
-            role: "harness",
-            restarts: 0,
-            createdAfterRequestMs: 100,
-            scheduledMs: 100,
-            initializedMs: 200,
-            runningMs: 200,
-            readyMs: 300,
-            observedMs: 400,
-            environment: "secretauthvalue-env",
-          },
-          { stage: "native-initial", role: "secretauthvalue-role", restarts: 0 },
-        ]),
-
-        ...measurements("local-first-agent", [
-          {
-            stage: "setup",
-            outcome: "passed",
-            elapsedMs: 1234,
-            transcript: "secretauthvalue-transcript",
-          },
-          { stage: "secretauthvalue-stage", outcome: "passed", elapsedMs: 12 },
-          { stage: "setup", outcome: "secretauthvalue-outcome", elapsedMs: 12 },
-          { stage: "setup", outcome: "passed", elapsedMs: "secretauthvalue-time" },
-        ]),
-
-        ...measurements("kubelet-volume-refresh", [
-          {
-            volume: "secret",
-            nudge: "pod-annotation",
-            sample: 1,
-            seconds: 1.234,
-            extra: "secretauthvalue-extra",
-          },
-          { volume: "secretauthvalue-volume", nudge: "none", sample: 0, seconds: 1 },
-          { volume: "configmap", nudge: "none", sample: 0, seconds: "secretauthvalue-seconds" },
-        ]),
-        ...measurements("runtime-model-probe", [
-          {
-            case: "gateway-500m-answer",
-            code: "READY",
-            elapsedMs: 61_234,
-            capMs: 110_000,
-            cpuWaitMs: 4_321,
-            setupMs: 2_345,
-            probeDoneMs: 63_456,
-            readyMs: null,
-            extra: "secretauthvalue-extra",
-          },
-          {
-            case: "gateway-1cpu-answer",
-            code: "secretauthvalue-code",
-            elapsedMs: 1,
-            capMs: 65_000,
-            cpuWaitMs: null,
-            setupMs: 1,
-            probeDoneMs: 1,
-            readyMs: 1,
-          },
-          {
-            case: "gateway-500m-contended",
-            code: null,
-            elapsedMs: null,
-            capMs: null,
-            cpuWaitMs: null,
-            setupMs: 1,
-            probeDoneMs: null,
-            readyMs: null,
-          },
-          {
-            case: "secretauthvalue-case",
-            code: "READY",
-            elapsedMs: 1,
-            capMs: 1,
-            cpuWaitMs: 1,
-            setupMs: 1,
-            probeDoneMs: 1,
-            readyMs: 1,
-          },
-          {
-            case: "gateway-500m-hang",
-            code: "MODEL_PROBE_TIMEOUT",
-            elapsedMs: "secretauthvalue-elapsed",
-            capMs: 1,
-            cpuWaitMs: 1,
-            setupMs: 1,
-            probeDoneMs: 1,
-            readyMs: 1,
-          },
-        ]),
-        ...measurements("runtime-sigterm", [
-          {
-            case: "gateway-model-probe",
-            stopped: true,
-            elapsedMs: 4_321,
-            budgetMs: 15_000,
-            extra: "secretauthvalue-extra",
-          },
-          { case: "secretauthvalue-case", stopped: true, elapsedMs: 1, budgetMs: 15_000 },
-          {
-            case: "codex-ready",
-            stopped: "secretauthvalue-stopped",
-            elapsedMs: 1,
-            budgetMs: 15_000,
-          },
-          { case: "codex-ready", stopped: false, elapsedMs: 1.5, budgetMs: 15_000 },
-        ]),
+        ...timingMeasurementDiagnostics(),
+        gatewayReply(plain, "Internal Server Error"),
+        gatewayReply(json, internal),
+        gatewayReply(json, incomplete),
+        gatewayReply({ "content-type": "text/plain" }, "Internal Server Error"),
+        gatewayReply(json, "secretauthvalue-malformed"),
+        gatewayReply(json, incomplete.replace("incomplete_turn", "unknown")),
+        measurement({ ...gateway, replyForm: "secretauthvalue-invalid" }),
+        measurement({ ...gateway, status: 503, replyForm: "incomplete-turn" }),
         measurement({ ...openshellPhase, detail: "secretauthvalue-phase-detail" }),
         measurement({ ...openshellPhase, stage: "secretauthvalue-phase-stage" }),
         measurement({ ...openshellPhase, outcome: "secretauthvalue-phase-outcome" }),
@@ -954,80 +1072,34 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
     otherMeasurements.filter(({ kind }) => kind !== retentionKind),
     [
       { kind: "openshell-stage", stage: "oauth-refresh", outcome: "passed", elapsedMs: 123 },
-      {
-        kind: "local-first-agent-command",
-        phase: "setup",
-        stage: "runtime-build",
-        count: 1,
-        failed: 0,
-        elapsedMs: 100,
-      },
+      ...migrationTimings,
+      { kind: "local-first-agent-command", ...runtimeBuildCommand },
       { ...runtimeFailure, nonzeroExitCount: 1, signaledCount: 1 },
       { ...runtimeFailure, stage: "openshell-agent-sandbox-image" },
       { ...runtimeFailure, elapsedMs: 201 },
       { ...runtimeFailure, elapsedMs: 202 },
       { ...runtimeFailure, elapsedMs: 203, stage: "controller-build" },
-      {
-        kind: "local-first-agent-pod",
-        stage: "native-initial",
-        role: "harness",
-        restarts: 0,
-        createdAfterRequestMs: 100,
-        scheduledMs: 100,
-        initializedMs: 200,
-        runningMs: 200,
-        readyMs: 300,
-        observedMs: 400,
-      },
+      { kind: "local-first-agent-pod", ...nativeInitialPod },
 
       { kind: "local-first-agent", stage: "setup", outcome: "passed", elapsedMs: 1234 },
-      {
-        kind: "kubelet-volume-refresh",
-        volume: "secret",
-        nudge: "pod-annotation",
-        sample: 1,
-        seconds: 1.2,
-      },
-      {
-        kind: "runtime-model-probe",
-        case: "gateway-500m-answer",
-        code: "READY",
-        elapsedMs: 61_234,
-        capMs: 110_000,
-        cpuWaitMs: 4_321,
-        setupMs: 2_345,
-        probeDoneMs: 63_456,
-        readyMs: null,
-      },
+      { kind: "kubelet-volume-refresh", ...volumeRefresh, seconds: 1.2 },
+      { kind: "runtime-model-probe", ...readyModelProbe },
       {
         kind: "runtime-model-probe",
         case: "gateway-1cpu-answer",
         code: "other",
-        elapsedMs: 1,
-        capMs: 65_000,
-        cpuWaitMs: null,
-        setupMs: 1,
-        probeDoneMs: 1,
-        readyMs: 1,
+        ...singleCpuProbeTimings,
       },
-      {
-        kind: "runtime-model-probe",
-        case: "gateway-500m-contended",
-        code: null,
-        elapsedMs: null,
-        capMs: null,
-        cpuWaitMs: null,
-        setupMs: 1,
-        probeDoneMs: null,
-        readyMs: null,
-      },
-      {
-        kind: "runtime-sigterm",
-        case: "gateway-model-probe",
-        stopped: true,
-        elapsedMs: 4_321,
-        budgetMs: 15_000,
-      },
+      { kind: "runtime-model-probe", ...contendedModelProbe },
+      { kind: "runtime-sigterm", ...modelProbeShutdown },
+      { ...gateway, replyForm: "plain-internal-error" },
+      { ...gateway, replyForm: "json-internal-error" },
+      { ...gateway, replyForm: "incomplete-turn" },
+      gateway,
+      gateway,
+      gateway,
+      gateway,
+      { ...gateway, status: 503 },
       openshellPhase,
       unavailableTurnover,
       unexercisedTurnover,
@@ -1225,7 +1297,7 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
   );
   const unconfirmed = receipts.find(({ event }) => event === "git-expiry-unconfirmed");
   assert.ok(unconfirmed, "Expected an unconfirmed expiry receipt");
-  assert.deepEqual(unconfirmed.observations, captured);
+  assert.deepEqual(unconfirmed.observations, expectedExpiryObservations);
   assert.equal(unconfirmed.namespaceIdHash, opaqueHash);
   assert.equal(unconfirmed.agentIdHash, opaqueHash);
   assert.equal(unconfirmed.revisionIdHash, opaqueHash);
@@ -1239,6 +1311,7 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
   for (const output of [result.stdout, result.stderr, artifact]) {
     assert.ok(!output.includes(forbidden));
     assert.ok(!output.includes(opaque));
+    assert.ok(!output.includes(migrationCanary));
   }
 
   // A later failure makes the reporter emit its raw output buffer. Invalid
@@ -1278,8 +1351,13 @@ export async function checkAllowlistedMeasurements(t: TestContext) {
     "Expected the deliberate child failure in diagnostics",
   );
   assert.deepEqual(failure.receipts, receipts);
+  assert.deepEqual(
+    failure.measurements.filter(({ kind }) => kind === migrationBootstrap.kind),
+    migrationTimings,
+  );
   for (const output of [failed.stdout, failed.stderr, failure.artifact, diagnostics]) {
     assert.ok(!output.includes(forbidden));
     assert.ok(!output.includes(opaque));
+    assert.ok(!output.includes(migrationCanary));
   }
 }

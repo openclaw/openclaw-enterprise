@@ -129,6 +129,54 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 83 && completedCount > 83) {
     return "preRevisionEgressInstallations";
   }
+  if (count === 84 && completedCount > 84) {
+    return "preStaticTokenServiceSources";
+  }
+  if (count === 85 && completedCount > 85) {
+    return "preTokenServiceSourceOwnership";
+  }
+  if (count === 86 && completedCount > 86) {
+    return "preRepositoryNetworkPolicy";
+  }
+  if (count === 87 && completedCount > 87) {
+    return "preStandaloneCredentialDeployment";
+  }
+  if (count === 88 && completedCount > 88) {
+    return "preStaticConnectionTemplates";
+  }
+  if (count === 89 && completedCount > 89) {
+    return "preNativeGitDelivery";
+  }
+  if (count === 90 && completedCount > 90) {
+    return "preAgentNetworkProxy";
+  }
+  if (count === 91 && completedCount > 91) {
+    return "preAgentNetworkProxyAdmission";
+  }
+  if (count === 92 && completedCount > 92) {
+    return "preAgentRepositoryApiLimits";
+  }
+  if (count === 93 && completedCount > 93) {
+    return "preTokenServiceSourceBackendRef";
+  }
+  if (count === 94 && completedCount > 94) {
+    return "preTokenServiceCredentialSources";
+  }
+  if (count === 95 && completedCount > 95) {
+    return "preNamespaceGitHubAppClients";
+  }
+  if (count === 96 && completedCount > 96) {
+    return "preOAuthEndpointAuthority";
+  }
+  if (count === 97 && completedCount > 97) {
+    return "preSharedGitSourceRepositoryGrants";
+  }
+  if (count === 98 && completedCount > 98) {
+    return "preGatewayStartupCredentials";
+  }
+  if (count === 99 && completedCount > 99) {
+    return "preNativeGitHubPullRequestPublication";
+  }
   if (count === completedCount) {
     return "completed";
   }
@@ -243,6 +291,95 @@ function catalogAtMigrationCount(count, completedCount) {
   refuse("an incomplete or unsupported development history is installed");
 }
 
+/** @param {import("pg").PoolClient} client @param {string} installationId */
+async function requireInstallation(client, installationId) {
+  const { rows: installations } = await client.query(
+    "SELECT id = $1 AS matches FROM occ.installation LIMIT 2",
+    [installationId],
+  );
+  if (installations.length !== 1 || installations[0]?.matches !== true) {
+    refuse("the selected migration database does not own the expected Installation");
+  }
+}
+
+// Resolve and quote table names before BEGIN. LOCK must precede the first
+// snapshot so a REPEATABLE READ migrator sees commits up to lock acquisition.
+/** @param {import("pg").PoolClient} client */
+async function maintenanceLockStatement(client) {
+  const { rows } = await client.query(`
+    SELECT pg_catalog.string_agg(pg_catalog.format('%I.%I', schemaname, tablename),
+                                 ', ' ORDER BY schemaname, tablename) AS tables
+    FROM pg_catalog.pg_tables WHERE schemaname IN ('occ', 'drizzle')`);
+  const tables = rows[0]?.tables;
+  if (typeof tables !== "string" || !tables) {
+    refuse("no tables found for a pending separate migration");
+  }
+  return `LOCK TABLE ${tables} IN SHARE MODE NOWAIT`;
+}
+
+/** @param {import("pg").PoolClient} client @param {string} statement */
+async function lockMaintenanceTables(client, statement) {
+  try {
+    await client.query(statement);
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "55P03")) {
+      throw error;
+    }
+    throw Object.assign(
+      new Error(
+        "A conflicting database lock blocked the separate migration. Keep writers stopped, " +
+          "reconcile outstanding transactions, the original Job and migration history. Do not replay the Job.",
+      ),
+      { code: "MIGRATION_DATABASE_BUSY" },
+    );
+  }
+}
+
+/**
+ * @param {import("pg").PoolClient} client
+ * @param {number} installedCount
+ * @param {number} targetCount
+ */
+async function checkMigration0097(client, installedCount, targetCount) {
+  // 0095 changes OAuth custody. Once installed, check the same blockers in
+  // the same order as 0097 before writers stop. Apply rechecks in SQL.
+  if (installedCount >= 95 && installedCount < 97 && targetCount >= 97) {
+    /** @type {{ rows: { source: boolean, consent: boolean, confidential: boolean }[] }} */
+    const { rows } = await client.query(
+      `SELECT EXISTS (SELECT 1 FROM occ.credential_sources WHERE oauth_provenance = 'connection_template') AS source,
+              EXISTS (SELECT 1 FROM occ.authentication_states WHERE kind = 'oauth_connection') AS consent,
+              EXISTS (SELECT 1 FROM occ.oauth_clients WHERE kind = 'oauth2' AND token_service_instance_id IS NOT NULL) AS confidential`,
+    );
+    if (!rows[0]) {
+      throw new Error("Could not check OAuth prerequisites for migration 0097.");
+    }
+    const { source, consent, confidential } = rows[0];
+    if (source || consent) {
+      const blockers = [
+        consent && "retained OAuth consent",
+        source && "template-backed OAuth Sources",
+      ]
+        .filter(Boolean)
+        .join(" and ");
+      throw Object.assign(
+        new Error(
+          `Migration 0097 is blocked by ${blockers}. Ask the credential owner to reconcile these records on the installed release before upgrading.`,
+        ),
+        { code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" },
+      );
+    }
+    if (confidential) {
+      throw Object.assign(
+        new Error(
+          "Migration 0097 is blocked by confidential OAuth Clients. " +
+            "Ask the Client owner to remove these Clients on the installed release and complete private-material cleanup before retrying the upgrade.",
+        ),
+        { code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
+      );
+    }
+  }
+}
+
 /**
  * @param {Pick<import("pg").Pool, "connect">} pool
  * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined }} [options]
@@ -267,7 +404,7 @@ export async function migrateWithHistory(
     }
     await client.query("SELECT pg_catalog.pg_advisory_lock($1, $2)", lock);
     locked = true;
-    const history = await preflight(client, manifest, classifyReceipts);
+    const { history, installedCount } = await preflight(client, manifest, classifyReceipts);
     // Check first-install intent while holding the migration lock. A separate --check
     // could observe empty history and then lose a race to another installer.
     if (expectEmpty && history !== "empty") {
@@ -283,15 +420,7 @@ export async function migrateWithHistory(
       if (history === "empty") {
         refuse("the selected migration database has empty Installation history");
       }
-      // Read the actual ledger owner before applying SQL, on the same client
-      // and under the same advisory lock used by the stock migrator.
-      const { rows: installations } = await client.query(
-        "SELECT id = $1 AS matches FROM occ.installation LIMIT 2",
-        [installationId],
-      );
-      if (installations.length !== 1 || installations[0]?.matches !== true) {
-        refuse("the selected migration database does not own the expected Installation");
-      }
+      await requireInstallation(client, installationId);
     }
     if (requireCurrent) {
       if (history !== "completed") {
@@ -304,6 +433,41 @@ export async function migrateWithHistory(
         );
       }
       return history;
+    }
+    if (checkOnly) {
+      await checkMigration0097(client, installedCount, migrations.length);
+    }
+    // Migration 0086 cannot preserve an unfinished managed registration. Detect it
+    // while the old controller can still reconcile it. Apply repeats the check,
+    // and the migration constraint still guards changes after this read.
+    if (history === "preTokenServiceSourceOwnership") {
+      const { rows } = await client.query(
+        "SELECT 1 FROM occ.credential_sources WHERE token_service_instance_id IS NOT NULL AND state = 'registering' LIMIT 1",
+      );
+      if (rows.length > 0) {
+        throw Object.assign(
+          new Error(
+            "Migration 0086 is blocked by an unfinished TokenService registration. " +
+              "Reconcile the registration with its original owner before retrying the upgrade.",
+          ),
+          { code: "MIGRATION_REGISTRATION_PENDING" },
+        );
+      }
+    }
+    // 0082 introduced device logins. Check before stopping writers, while cancellation
+    // is still available. The 0095 transaction guards logins started after this read.
+    if (checkOnly && installedCount >= 82 && installedCount < 95 && migrations.length >= 95) {
+      const { rows } = await client.query(
+        `SELECT 1 FROM occ.authentication_states
+         WHERE kind = 'device_authorization' AND phase NOT IN ('ready', 'cancelled')
+           AND expires_at > pg_catalog.now() LIMIT 1`,
+      );
+      if (rows.length > 0) {
+        throw Object.assign(
+          new Error("Cancel or let outstanding Codex device logins expire before cutover."),
+          { code: "MIGRATION_DEVICE_LOGIN_PENDING" },
+        );
+      }
     }
     if (!checkOnly) {
       if (history === "completed") {
@@ -318,7 +482,26 @@ export async function migrateWithHistory(
       // Pass the verified SQL to Drizzle's stock migrator without reading mutable
       // source files again. Its receipt read and transaction share this backend.
       const db = drizzle(client);
-      await db.dialect.migrate(migrations, db.session, { migrationsFolder: directory });
+      const session = db.session;
+      // Only the Installation-specific maintenance Job requires stopped writers.
+      // Preserve Drizzle's own receipt selection, transaction and SQL bytes.
+      const migrationSession =
+        installationId === undefined || history === "completed"
+          ? session
+          : {
+              execute: session.execute.bind(session),
+              all: session.all.bind(session),
+              /** @param {(tx: unknown) => Promise<void>} apply */
+              transaction: async (apply) => {
+                const statement = await maintenanceLockStatement(client);
+                return session.transaction(async (/** @type {unknown} */ tx) => {
+                  await lockMaintenanceTables(client, statement);
+                  await requireInstallation(client, installationId);
+                  await apply(tx);
+                });
+              },
+            };
+      await db.dialect.migrate(migrations, migrationSession, { migrationsFolder: directory });
     }
     return history;
   } finally {

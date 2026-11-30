@@ -18,11 +18,14 @@ const prerequisiteMessages = [
   "OCC_TEST_OPENSHELL_HELM must point at the Helm binary used to install the namespace-scoped OpenShell gateway.",
 ];
 const deploymentFailed = "OpenShell revision deployment failed.";
+const unsupportedDriverOption =
+  "Installation configuration contains an unsupported option under drivers. Check the Installation configuration reference for supported Driver entries.";
 const teardownFailed = "OpenShell plugin installation fixture teardown failed.";
 const timedOut = "OpenShell plugin installation child timed out; child details withheld.";
 const failureMessages = [
   ...prerequisiteMessages,
   deploymentFailed,
+  unsupportedDriverOption,
   "final native process must discover the installed selection (ERR_ASSERTION)",
   "removed selection must not remain enabled (ERR_ASSERTION)",
   "OpenShell plugin installation assertion failed (ERR_ASSERTION)",
@@ -43,7 +46,10 @@ function canonicalCategories(value: string): string {
   return canonical === value ? canonical : "";
 }
 
-function failureMessage(value: unknown): string | DeploymentFailure {
+function failureMessage(
+  value: unknown,
+  progress: PluginStage | undefined,
+): string | DeploymentFailure {
   const error = record(value);
   // Unwrap only Node's test failure, never arbitrary application cause payloads.
   const cause = error.code === "ERR_TEST_FAILURE" ? record(error.cause) : error;
@@ -69,6 +75,16 @@ function failureMessage(value: unknown): string | DeploymentFailure {
     }
     return deploymentFailed;
   }
+  // Installation's closed() validator names the rejected key. Report only the fixed guidance.
+  if (
+    progress?.stage === "installation" &&
+    progress.outcome === "failed" &&
+    cause.name === "Error" &&
+    cause.code === undefined &&
+    /^drivers contains unsupported option [\w-]+\.$/u.test(message)
+  ) {
+    return unsupportedDriverOption;
+  }
   if (cause.code === "ERR_ASSERTION") {
     const prerequisite = prerequisiteMessages.find((summary) => message === summary);
     if (prerequisite !== undefined) {
@@ -89,7 +105,7 @@ function failureMessage(value: unknown): string | DeploymentFailure {
 
 type PluginStage = {
   kind: "openshell-stage";
-  stage: "installation" | "exposure-auth";
+  stage: "installation" | "exposure-auth" | "plugin-check";
   outcome: "started" | "passed" | "failed";
 };
 
@@ -101,9 +117,9 @@ function validPluginTransition(previous: PluginStage | undefined, next: PluginSt
     return next.stage === previous.stage && next.outcome !== "started";
   }
   return (
-    previous.stage === "installation" &&
     previous.outcome === "passed" &&
-    next.stage === "exposure-auth" &&
+    ((previous.stage === "installation" && next.stage === "exposure-auth") ||
+      (previous.stage === "exposure-auth" && next.stage === "plugin-check")) &&
     next.outcome === "started"
   );
 }
@@ -116,7 +132,9 @@ function nextPluginStage(line: string, previous: PluginStage | undefined): Plugi
     const value = openShellProgress(JSON.parse(line.slice(openShellProgressPrefix.length)));
     if (
       value?.kind === "openshell-stage" &&
-      (value.stage === "installation" || value.stage === "exposure-auth") &&
+      (value.stage === "installation" ||
+        value.stage === "exposure-auth" ||
+        value.stage === "plugin-check") &&
       line === `${openShellProgressPrefix}${JSON.stringify(value)}` &&
       validPluginTransition(previous, value as PluginStage)
     ) {
@@ -130,7 +148,7 @@ function nextPluginStage(line: string, previous: PluginStage | undefined): Plugi
 
 // Only complete, validated stdout stage records precede the terminal frame.
 export default async function* reporter(source: AsyncIterable<{ type: string; data: unknown }>) {
-  // The transition check admits at most four frames across the entire child.
+  // The transition check admits at most six frames across the entire child.
   const pending: string[] = [];
   let progress: PluginStage | undefined;
   const readProgress = boundedProgressLines((line: string) => {
@@ -166,7 +184,7 @@ export default async function* reporter(source: AsyncIterable<{ type: string; da
       if (data.name === pluginInstallCase && data.nesting === 0) {
         const error = record(record(data.details).error);
         if (error.failureType !== "hookFailed") {
-          primary ??= failureMessage(error);
+          primary ??= failureMessage(error, progress);
         }
       }
     }
