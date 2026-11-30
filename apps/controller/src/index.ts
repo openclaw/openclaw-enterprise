@@ -92,6 +92,7 @@ import Fastify, {
 } from "fastify";
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isIPv4 } from "node:net";
 import type { AdmittedCaller } from "./admission/admission-verifier.ts";
 import {
   DEVELOPMENT_BROWSER_ORIGIN_RULE,
@@ -311,50 +312,27 @@ function isJson(text: string): boolean {
 }
 
 function ipv4(value: string): number | undefined {
-  const parts = value.split(".");
-  if (parts.length !== 4) {
+  if (!isIPv4(value)) {
     return undefined;
   }
-  let result = 0;
-  for (const part of parts) {
-    // Same no-leading-zero rule as production trusted proxies and Compute: "010" is not 10.
-    if (!/^(?:0|[1-9][0-9]{0,2})$/.test(part)) {
-      return undefined;
-    }
-    const octet = Number(part);
-    if (octet > 255) {
-      return undefined;
-    }
-    result = (result << 8) | octet;
-  }
-  return result >>> 0;
+  return value.split(".").reduce((address, octet) => address * 256 + Number(octet), 0);
 }
 
-function cidrContains(cidr: string, address: string): boolean {
-  const [network, prefixText] = cidr.split("/");
-  if (network === undefined || prefixText === undefined || cidr.split("/").length !== 2) {
-    throw new Error("Development trusted CIDRs must use IPv4 CIDR notation.");
-  }
-  const prefix = Number(prefixText);
-  // "08" is not prefix 8. Production parseCidr refuses that spelling, and so does Compute.
+function developmentSubnet(cidr: string): { network: number; mask: number } {
+  const [address, prefix, extra] = cidr.split("/");
+  const network = ipv4(address ?? "");
+  const bits = Number(prefix);
   if (
-    !/^(?:0|[1-9][0-9]{0,2})$/.test(prefixText) ||
-    !Number.isInteger(prefix) ||
-    prefix < 0 ||
-    prefix > 32
+    network === undefined ||
+    prefix === undefined ||
+    !/^(?:0|[1-9][0-9]?)$/.test(prefix) ||
+    bits > 32 ||
+    extra !== undefined
   ) {
     throw new Error("Development trusted CIDRs must use IPv4 CIDR notation.");
   }
-  const networkValue = ipv4(network);
-  const addressValue = ipv4(address);
-  if (networkValue === undefined) {
-    throw new Error("Development trusted CIDRs must use IPv4 CIDR notation.");
-  }
-  if (addressValue === undefined) {
-    return false;
-  }
-  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-  return (networkValue & mask) === (addressValue & mask);
+  const mask = bits === 0 ? 0 : -1 << (32 - bits);
+  return { network, mask };
 }
 
 function trustedDevelopmentAddress(
@@ -371,13 +349,11 @@ function trustedDevelopmentAddress(
   const normalized = remoteAddress.startsWith("::ffff:")
     ? remoteAddress.slice("::ffff:".length)
     : remoteAddress;
-  return cidrs.some((cidr) => cidrContains(cidr, normalized));
-}
-
-function validateTrustedDevelopmentCidrs(development: DevelopmentAdmission): void {
-  for (const cidr of development.trustedCidrs ?? []) {
-    cidrContains(cidr, "127.0.0.1");
-  }
+  const peer = ipv4(normalized);
+  return cidrs.some((cidr) => {
+    const { network, mask } = developmentSubnet(cidr);
+    return peer !== undefined && (network & mask) === (peer & mask);
+  });
 }
 
 function developmentBrowserOrigin(development: DevelopmentAdmission): URL | undefined {
@@ -615,7 +591,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       throw new Error("The controller public origin must be an absolute origin URL.");
     }
   }
-  validateTrustedDevelopmentCidrs(development);
+  for (const cidr of development.trustedCidrs ?? []) {
+    developmentSubnet(cidr);
+  }
   if (development.enabled && options.trustedProxies !== undefined) {
     throw new Error("Trusted proxies are a production setting.");
   }
