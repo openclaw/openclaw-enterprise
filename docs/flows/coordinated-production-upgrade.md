@@ -87,7 +87,7 @@ graph TD
 Plan checks profile, images and HEAD. `profile_input` requires colocated profile and receipt.
 `published_image_pair` checks GHCR packages, digests, source, tags and attempts.
 Operators authenticate receipts. Resume and migration apply recover journaled
-digests. Preview shows target and CA. Apply and resume recheck approval and inputs.
+digests. Preview shows target and CA. Apply and resume recheck approval.
 
 Both entrypoints refuse active kubectl preferences. Approved exec plugin environments
 must already disable preferences. Private snapshots reject built-in `auth-provider`.
@@ -134,25 +134,24 @@ reads and records the selected revision and Driver roles in `agent-continuity.js
 Repository credentials require immutable images and common node architecture.
 `scripts/upgrade-image-identity.py:read_platform` verifies OCI hashes (2 MiB per
 blob, 32 MiB total). `scripts/upgrade-repository-image-probe.ts:main` probes
-before preparation and resume. Its negative control requires an absent socket
+before preparation and resume. Its negative control needs an absent socket
 and Docker-confirmed broker exit without OOM or daemon error.
 
 For immutable switches, `prepare_upgrade` validates both Secret identities,
 unrelated data and candidate YAML. `upgrade-evidence.py` binds the snapshots.
-Different immutable Secret data requires a staged successor via
+Different immutable Secret data needs a staged successor via
 `--candidate-values`. Prepared attempts keep their recorded Secret. Denied
 mutable Secret update reviews block preparation. Inconclusive reviews warn.
 
 `preflight_startup` dry-runs Certificate admission before Jobs (45-second
-timeout, including 30 seconds for the webhook). Failure retains protected
-diagnostics and blocks shutdown.
+timeout, 30 for the webhook). Failure keeps protected diagnostics, blocks shutdown.
 
 `scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
 images, credentials, mounts, deadline and zero retries. UID changes, multiple
 children or Job failure override Pod success. A refusal reports an unstarted
-Pod's last Warning event.
+Pod's last Warning.
 
-`migrationMode` rejects invalid and new-install Jobs. `migrationJob` preserves
+`migrationMode` rejects invalid and new-install Jobs. `migrationJob` keeps
 policy labels. Separate mode (`--require-current`) requires
 `migration.checked-for-installation`. After cleanup, record rechecked migrator
 and CA Secret identities.
@@ -160,11 +159,11 @@ and CA Secret identities.
 `--check` and `--check-for-installation` call
 `scripts/migration-history.mjs:migrateWithHistory`.
 [0095/0097 preflight](production-startup.md) refuses cutover and OAuth blockers
-before shutdown. Cleanup advice requires a failed Job whose sole migration event
+before shutdown. Cleanup advice needs a failed Job whose sole migration event
 confirms refusal. Apply rechecks.
 
 The API Job tests themes. Both Jobs load startup and Installation configuration
-without database access and check token file readability without reading tokens.
+without database access and check token readability, not contents.
 
 `connectionPlan` retains private OIDC CA mounts and database preload. A read-only
 `OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
