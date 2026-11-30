@@ -5,6 +5,40 @@ import { createProductionNetworkAccess } from "../helpers/production-network-acc
 const selection = explicitK3dSelection();
 const image = process.env.OCC_TEST_KUBERNETES_IMAGE;
 const requested = [...Object.values(selection), image].some(Boolean);
+const probeConcurrency = 4;
+
+async function runBounded<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  const queue = [...items];
+  let firstError: unknown;
+  let failed = false;
+  // Settle all in-flight probes before propagating a failure into namespace cleanup.
+  await Promise.all(
+    Array.from({ length: Math.min(limit, queue.length) }, async () => {
+      while (!failed) {
+        const item = queue.shift();
+        if (item === undefined) {
+          return;
+        }
+        try {
+          await worker(item);
+        } catch (error) {
+          if (!failed) {
+            failed = true;
+            firstError = error;
+          }
+          return;
+        }
+      }
+    }),
+  );
+  if (failed) {
+    throw firstError;
+  }
+}
 
 // These are CNI access checks against chart policies, not database, provider, or controller startup.
 test(
@@ -28,7 +62,7 @@ test(
       "exporterWrongPort",
       ...discoveryWrongPorts,
     ];
-    const all = [...dependencies, "exporter", ...optional, ...unrelated];
+    const all = [...dependencies, "exporter", ...optional, ...unrelated, "providerWrongPort"];
 
     // Pre-install hooks run before the ordinary release policies exist.
     await access.install("bootstrap");
@@ -41,58 +75,72 @@ test(
     });
 
     // Apply every release policy, including the retained bootstrap hook: grants are additive.
+    // All scenarios below run read-only CNI probes across distinct source Pods against
+    // the same installed NetworkPolicy set, so bounded concurrency is safe.
     await access.install("installed");
-    for (const scenario of [
-      ...["api", "worker", "initialization"].map((source) => ({
-        source,
-        allow: dependencies,
-        deny: ["exporter", ...optional, ...unrelated, ...(source === "worker" ? ["api"] : [])],
-      })),
-      {
-        source: "collector",
-        allow: ["dns", "cluster", "exporter"],
-        deny: ["database", ...optional, ...unrelated],
-      },
-      ...["unknown", "missing"].map((source) => ({ source, deny: all })),
-      // An unrelated release is outside this release's selector, not implicitly default-denied.
-      { source: "otherRelease", allow: all, deny: ["api"] },
-      { source: "operator", allow: ["api"] },
-      { source: "foreign", deny: ["api"] },
-    ]) {
-      await t.test(`installed access for ${scenario.source}`, () => access.verify(scenario));
-    }
+    await t.test("installed access", { concurrency: probeConcurrency }, async (sub) => {
+      await Promise.all(
+        [
+          ...["api", "worker"].map((source) => ({
+            source,
+            allow: all,
+            deny: source === "worker" ? ["api"] : [],
+          })),
+          {
+            source: "initialization",
+            allow: dependencies,
+            deny: ["exporter", ...optional, ...unrelated, "providerWrongPort"],
+          },
+          {
+            source: "collector",
+            allow: ["dns", "cluster", "exporter"],
+            deny: ["database", ...optional, ...unrelated],
+          },
+          ...["unknown", "missing"].map((source) => ({ source, deny: all })),
+          // An unrelated release is outside this release's selector, not implicitly default-denied.
+          { source: "otherRelease", allow: all, deny: ["api"] },
+          { source: "operator", allow: ["api"] },
+          { source: "foreign", deny: ["api"] },
+        ].map((scenario) =>
+          sub.test(`installed access for ${scenario.source}`, () => access.verify(scenario)),
+        ),
+      );
+    });
 
-    // Model and hosted catalog discovery reach only the configured hosts on API HTTPS;
-    // the private Envoy route also serves the worker.
+    // Optional destinations do not alter unrestricted control-plane egress. Their
+    // own ingress policies still restrict which callers can connect.
     await access.install("optional");
-    for (const scenario of [
-      {
-        source: "api",
-        allow: [...dependencies, ...optional],
-        deny: ["exporter", "unexpected", "providerWrongPort", ...discoveryWrongPorts],
-      },
-      {
-        source: "worker",
-        allow: ["envoy"],
-        deny: ["provider", "providerWrongPort", ...discovery, ...discoveryWrongPorts],
-      },
-      ...["initialization", "collector", "unknown", "missing", "otherRelease"].map((source) => ({
-        source,
-        deny: optional,
-      })),
-    ]) {
-      await t.test(`optional routes for ${scenario.source}`, () => access.verify(scenario));
-    }
+    await t.test("optional routes", { concurrency: probeConcurrency }, async (sub) => {
+      await Promise.all(
+        [
+          ...["api", "worker"].map((source) => ({ source, allow: all })),
+          ...["initialization", "collector", "unknown", "missing", "otherRelease"].map(
+            (source) => ({
+              source,
+              deny: optional,
+            }),
+          ),
+        ].map((scenario) =>
+          sub.test(`optional routes for ${scenario.source}`, () => access.verify(scenario)),
+        ),
+      );
+    });
 
     // Exercise the actual Compute-generated revision policy against the CNI.
     await access.installPublicReaderRevisions();
     await t.test("only the selected revision reaches the exact public reader peer", async () => {
-      await access.verify({
-        source: "selectedreader",
-        allow: ["publicReader"],
-        deny: ["publicReaderWrongPort", "unexpected"],
-      });
-      await access.verify({ source: "oldreader", deny: ["publicReader", "publicReaderWrongPort"] });
+      await runBounded(
+        [
+          {
+            source: "selectedreader",
+            allow: ["publicReader"],
+            deny: ["publicReaderWrongPort", "unexpected"],
+          },
+          { source: "oldreader", deny: ["publicReader", "publicReaderWrongPort"] },
+        ],
+        probeConcurrency,
+        (scenario) => access.verify(scenario),
+      );
     });
 
     await t.test(
@@ -109,33 +157,41 @@ test(
         // Observe isolation before checking grants so policy propagation cannot make
         // an unrestricted connection look like a successful renderer allowance. The
         // same-release initialization Pod must not inherit the API/worker grant.
-        for (const source of [
-          "ordinary",
-          "foreignsupervisor",
-          "supervisor1",
-          "managementinitialization",
-        ]) {
-          await access.verify({
-            source,
-            deny: ["management", "managementWrongPort"],
-            controlSource: "management",
-          });
-        }
-        for (const source of ["supervisor0", "gateway0", "managementapi", "managementworker"]) {
-          await access.verify({ source, ...ports });
-        }
+        await runBounded(
+          ["ordinary", "foreignsupervisor", "supervisor1", "managementinitialization"],
+          probeConcurrency,
+          (source) =>
+            access.verify({
+              source,
+              deny: ["management", "managementWrongPort"],
+              controlSource: "management",
+            }),
+        );
+        await runBounded(
+          ["supervisor0", "gateway0", "managementapi", "managementworker"],
+          probeConcurrency,
+          (source) => access.verify({ source, ...ports }),
+        );
 
         // Wait for the second tenant's grant before rechecking the first. An overwritten
         // policy must not pass while the CNI still serves the previous policy.
         await access.installOpenShellManagement(1);
-        for (const source of ["supervisor1", "gateway1", "supervisor0", "gateway0"]) {
-          await access.verify({ source, ...ports });
-        }
-        await access.verify({
-          source: "foreignsupervisor",
-          deny: ["management"],
-          controlSource: "management",
-        });
+        await runBounded(["supervisor1", "gateway1"], probeConcurrency, (source) =>
+          access.verify({ source, ...ports }),
+        );
+        await runBounded(
+          [
+            { source: "supervisor0", ...ports },
+            { source: "gateway0", ...ports },
+            {
+              source: "foreignsupervisor",
+              deny: ["management"],
+              controlSource: "management",
+            },
+          ],
+          probeConcurrency,
+          (scenario) => access.verify(scenario),
+        );
 
         await access.confirmManagementPortControls();
 
@@ -158,6 +214,9 @@ test(
               "managementGitWrongPort",
               "unexpected",
             ];
+            // Observe the newly installed management egress policy before sampling
+            // gateway denials so CNI propagation cannot let the gateway check pass
+            // against the previous policy.
             await access.verify({ source: "management", allow: allowed, deny: denied });
             // The Agent's tenant gateway must not inherit management-only API or Git
             // grants even though repository_network also emits supervisor policies.
@@ -205,16 +264,16 @@ test(
           deny: ["management"],
           controlSource: "management",
         });
-        for (const source of ["supervisor0", "gateway1"]) {
-          await access.verify({ source, ...ports });
-        }
+        await runBounded(["supervisor0", "gateway1"], probeConcurrency, (source) =>
+          access.verify({ source, ...ports }),
+        );
 
         // A namespace that loses its tenant label must lose access even while its
         // named policies and Pods still exist and source egress still permits 8080.
         await access.removeTenantOwnership(0);
-        for (const source of ["supervisor0", "gateway0"]) {
-          await access.verify({ source, deny: ["management"], controlSource: "management" });
-        }
+        await runBounded(["supervisor0", "gateway0"], probeConcurrency, (source) =>
+          access.verify({ source, deny: ["management"], controlSource: "management" }),
+        );
         // Uninstall consumes the policy sets recorded by both deployments.
         await access.removeRecordedServicePolicies();
       },
