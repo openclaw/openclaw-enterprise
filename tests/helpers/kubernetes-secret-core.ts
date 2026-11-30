@@ -51,7 +51,7 @@ export class FakeSecretCoreV1Api
       | "deleteNamespacedSecret"
     >
 {
-  secretUid: string | undefined;
+  secretUid: string | undefined = undefined;
   secrets = new Map<string, SecretRecord>();
   reads = 0;
   deletes: Array<NonNullable<DeleteRequest["body"]>["preconditions"]> = [];

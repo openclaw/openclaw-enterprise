@@ -37,7 +37,7 @@ import {
   authenticatedHeaders,
   signInToControllerApp,
   createTestAuthPrincipal,
-} from "./auth-session.mjs";
+} from "./auth-session.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
 import { createReadyComputeDriver } from "./development.ts";
 import { createHarnessConfiguration } from "./harness-configuration.mjs";

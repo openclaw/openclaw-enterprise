@@ -17,11 +17,14 @@
     "requireEnv": ["NODE_BASE_IMAGE"],
     "nodeBaseImage": true
   },
-  "fileConcurrency": 3,
+  "fileConcurrency": 6,
   "parallelFiles": [
     "tests/integration/production-upgrade-signal-lock.test.ts",
     "tests/integration/codex-model-probe.test.ts",
     "tests/integration/production-tui-proxy.test.ts",
+    "tests/integration/production-image-upgrade-startup-preflight.test.ts",
+    "tests/integration/production-image-upgrade-writer-handoff.test.ts",
+    "tests/integration/production-image-upgrade-fleet-rollback.test.ts",
     "tests/integration/production-image-upgrade-recovery.test.ts",
     "tests/integration/production-upgrade-migration-preflight.test.ts",
     "tests/integration/upgrade-preflight-state.test.ts",
@@ -35,7 +38,7 @@
     "tests/integration/logging-packaging.test.ts",
     "tests/integration/repository-runtime-volume.test.ts",
     "tests/integration/production-image-qualification.test.ts",
-    "tests/integration/development-packaging.test.mjs",
+    "tests/integration/development-packaging.test.ts",
     "tests/integration/container-publication-workflow.test.ts",
     "tests/integration/oidc-ca-trust.test.ts",
     "tests/integration/ci-runtime-artifact.test.ts",
@@ -85,6 +88,15 @@
       "path": "tests/integration/production-image-upgrade-recovery.test.ts"
     },
     {
+      "path": "tests/integration/production-image-upgrade-writer-handoff.test.ts"
+    },
+    {
+      "path": "tests/integration/production-image-upgrade-fleet-rollback.test.ts"
+    },
+    {
+      "path": "tests/integration/production-image-upgrade-startup-preflight.test.ts"
+    },
+    {
       "path": "tests/integration/production-upgrade-migration-preflight.test.ts",
       "expectedTests": [
         "migration preflight preserves labels and refuses ambiguous initialization Jobs"
@@ -114,7 +126,8 @@
         "the staged sign-in chart preserves the historical worker probes for both Helm operations",
         "the production image executes the chart worker probes as the worker user",
         "the plugin request guard installs beside OpenShell without control-plane access",
-        "the optional ChatGPT Backend isolates admin credentials, tenant Secrets, and provider egress to the API",
+        "the optional ChatGPT Backend isolates admin credentials and tenant Secrets to the API",
+        "Helm leaves API and Worker egress unrestricted without widening other workloads",
         "the real Helm renderer rejects mutable images, broad dependencies, and shared credentials",
         "default routing refuses missing operator configuration",
         "private Envoy Gateway routing defaults on with automatic CA and deterministic hostnames",
@@ -139,7 +152,7 @@
       ]
     },
     {
-      "path": "tests/integration/development-packaging.test.mjs",
+      "path": "tests/integration/development-packaging.test.ts",
       "expectedTests": [
         "development packaging isolates precreated credential inputs to the bootstrap service"
       ]
@@ -164,7 +177,7 @@
     {
       "path": "tests/integration/container-registry-real.test.ts",
       "expectedTests": [
-        "publication updates aliases using real Skopeo and a multi-platform registry"
+        "registry publication recovers interrupted image, chart and alias transfers from the original bytes"
       ]
     },
     {
