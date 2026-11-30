@@ -146,27 +146,66 @@ deletion steps.
 
 ## Stock launcher preview
 
-Use a separate, operator-controlled installation for this preview. In the
-`strands-box-sandbox` Driver configuration, keep the node selector and
-control-plane peer. Set these fields, replacing `team-test` with the exact
-Kubernetes tenant name.
+Use a separate, operator-controlled installation for this preview. The stock
+launcher binds one Kubernetes namespace and refuses revisions in any other
+namespace (`SANDBOX_HARNESS_UNSUPPORTED`).
+
+1. Establish the exact Kubernetes namespace name before configuring the stock
+   launcher:
+   - For an OCE-managed Namespace, [look up the generated Kubernetes namespace
+     name](../../guides/deploy/production-agents.md#use-a-driver-managed-kubernetes-namespace)
+     (`oce-<15-hex>`).
+   - To use an existing Kubernetes namespace, [prepare it for Kubernetes
+     Compute](kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation)
+     with the external ownership annotation, all three Restricted labels, and
+     the tenant RoleBindings. Then register it with
+     [`existingNamespace`](../namespaces.md#ownership-and-supported-operations).
+
+   Do not enter the OCE Namespace display name (for example, `team-test`) or
+   `controlPlanePeer.namespace`.
+
+2. Render and install the
+   [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher)
+   for that exact Kubernetes namespace name before adding the RuntimeClass
+   exemption.
+3. Configure `drivers.compute.configuration` and the `strands-box-sandbox`
+   Driver in the Installation. Keep the required Compute settings, the
+   `network.providerHarness` supervisor route above, the node selector, and the
+   control-plane peer. Replace `oce-0123456789abcde` with your exact Kubernetes
+   namespace name:
 
 ```yaml
-kubernetes:
-  stockLauncher:
-    namespace: team-test
-  seccompProfile: oce-strands-box-v0.3.1.json
-policy:
-  network:
-    endpoints:
-      - host: api.openai.com
-        ports: [443]
+drivers:
+  compute:
+    configuration:
+      servicePrincipalCredentials: { mode: disabled }
+      runtime:
+        modelProvider:
+          protocol: openai-responses
+          baseUrl: https://api.openai.com/v1
+          supportsStandaloneWebSearch: false
+  sandbox:
+    id: strands-box-sandbox
+    configuration:
+      kubernetes:
+        stockLauncher:
+          namespace: oce-0123456789abcde
+        seccompProfile: oce-strands-box-v0.3.1.json
+      policy:
+        network:
+          endpoints:
+            - host: api.openai.com
+              ports: [443]
 ```
 
-This installation refuses other tenants. Select a dedicated Codex Agent with
-a static, dedicated OpenAI API key and the Responses endpoint. The preview
-targets unmodified Box 0.3.3. Before enabling it, verify the release distribution
-and requalify the profiles in the
+Disable workload identity projection as shown above. The stock launcher refuses
+a projected service account token. Omit `runtime.modelProvider` to use the
+OpenAI defaults, or use the values shown above. The custom `baseUrl` in the
+default receiver example is incompatible with the stock launcher.
+
+Select a dedicated Codex Agent with a static, dedicated OpenAI API key and the
+Responses endpoint. The preview targets unmodified Box 0.3.3. Before enabling
+it, verify the release distribution and requalify the profiles in the
 [deployment and isolation requirements](../../flows/strands-box-companion.md#stock-launcher).
 
 The trusted launcher reads the key from the revision Secret and passes it to

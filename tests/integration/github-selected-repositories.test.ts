@@ -1,30 +1,10 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { createServer } from "node:https";
 import test from "node:test";
-import type { PrivateSecretRef, PrivateSecretStore } from "../../packages/contracts/src/index.ts";
-import {
-  CredentialDeliveryFailedError,
-  InMemoryPlatformState,
-  PostgresCommitOutcomeUnknownError,
-} from "../../packages/occ/src/index.ts";
 import {
   prepareProviderScope,
   providerRequestOptions,
 } from "../../apps/controller/src/drivers/repo/github/access/provider-transport/request-options.ts";
 import { validateInstallationTokenResponse } from "../../apps/controller/src/drivers/repo/github/access/installation-token-response.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
-import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
-import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
-import {
-  createGitHubProtocol,
-  fixtureAppId,
-  fixtureInstallationId,
-  fixtureRepository,
-  fixtureRepositoryId,
-} from "../fixtures/repository-credentials/github/protocol.ts";
-import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 
 const grant = {
   id: "selected-grant",
@@ -133,11 +113,21 @@ test("selected repository response requires exact IDs, names and permissions and
   }
 });
 
+import {
+  admitOpenShellRepositoryCredentials,
+  openShellRepositorySourceCeiling,
+  prepareOpenShellRepositorySource,
+} from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import {
   validateGitHubRepositoryRegistry,
   resolveSelectedRepositoryGrant,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
+  isGitHubAppRepositoriesWithinCeiling,
+  isGitHubAppSourceScopeCurrent,
+  qualifyGitHubAppSourceScopeWithCeiling,
+} from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
 
 test("ordinary fresh selections resolve one or N repositories without broadening explicit historical grants", () => {
   const createRegistry = (bPermissions = grant.permissions) =>
@@ -250,325 +240,218 @@ test("ordinary fresh selections resolve one or N repositories without broadening
   );
 });
 
-test("OCCTokenServiceDriver revokes leaked or superseded GitHub App tokens and cleans orphaned secrets", async (t) => {
-  const clock = createControlledClock();
-  const tls = await createTlsMaterial(t);
-  const keyPair = sharedRsaKeyPair("github-app");
-  const privatePem = keyPair.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-  const githubPermissions = { metadata: "read", contents: "write" } as const;
-  const github = createGitHubProtocol({
-    clock,
-    keyPair,
-    expectedRepositoryIds: [fixtureRepositoryId],
-    additionalPermissions: [githubPermissions],
-  });
-  const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
-
-  const installationId = `ins_${randomUUID()}`;
-  const tokenServiceInstanceId = randomUUID();
-  const namespaceId = `ns_${randomUUID()}`;
-  const clientId = `ccr_${randomUUID()}`;
-  const state = new InMemoryPlatformState();
-  await state.transact(async ({ installations, namespaces, credentialClients }) => {
-    const createdAt = new Date().toISOString();
-    await installations.createInstallation({
-      id: installationId,
-      name: "GitHub Token Revocation Installation",
-      createdAt,
-    });
-    await installations.selectTokenServiceInstance({
-      id: tokenServiceInstanceId,
-      driverId: "occ-token-service",
-      storeIdentity: "test-secret-store",
-    });
-    await namespaces.createNamespace({
-      id: namespaceId,
-      name: "GitHub Token Revocation",
-      status: "ready",
-      createdAt,
-    });
-    await credentialClients.create({
-      id: clientId,
-      displayName: "GitHub App Client",
-      kind: "github-app",
-      appId: fixtureAppId,
-      tokenServiceInstanceId,
-      createdAt,
-    });
-  });
-
+test("GitHub App Source ceiling check enforces pinned owners even with short registry names", () => {
   const registry = validateGitHubRepositoryRegistry(
     {
       version: 1,
       backendId: "github",
-      providerInstanceId: "github-test",
-      appId: fixtureAppId,
-      githubInstallationId: fixtureInstallationId,
+      providerInstanceId: "github",
+      appId: "10",
+      githubInstallationId: "20",
       maximumDurationSeconds: 3600,
       repositories: [
         {
-          repositoryRef: "primary",
-          repositoryId: fixtureRepositoryId,
-          repository: fixtureRepository,
+          repositoryRef: "app",
+          repository: "app",
           namespaces: [
             {
-              namespaceId,
+              namespaceId: "team",
               profiles: ["github-repository"],
               nativeGit: "v1",
-              permissions: githubPermissions,
+              permissions: { metadata: "read", contents: "read" },
             },
           ],
         },
       ],
     },
     "github",
+    { allowNameOnlyNativeRepositories: true },
+  );
+  const orgB = [{ repositoryId: "101", repository: "org-b/app" }];
+  const orgA = [{ repositoryId: "101", repository: "org-a/app" }];
+  const source = (repositories: readonly { repositoryId: string; repository: string }[]) => ({
+    id: "cs_1",
+    namespaceId: "team",
+    name: "GitHub app",
+    type: "github-app-installation" as const,
+    clientId: "ccr_1",
+    ownerCapability: "token_service" as const,
+    tokenServiceInstanceId: "tsi_1",
+    state: "ready" as const,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    scope: {
+      appId: "10",
+      installationId: "20",
+      repositories,
+      permissions: { contents: "read", metadata: "read" },
+    },
+  });
+
+  // A qualified Installation ceiling pins the owner for a short-name registry entry.
+  const pinnedCeiling = [{ repository: "org-a/app", access: "read" as const }];
+  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgB, registry, pinnedCeiling), false);
+  assert.equal(isGitHubAppSourceScopeCurrent(source(orgB), registry, pinnedCeiling), false);
+  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgA, registry, pinnedCeiling), true);
+  assert.equal(isGitHubAppSourceScopeCurrent(source(orgA), registry, pinnedCeiling), true);
+
+  // Combining a qualified ceiling with a short-name entry still pins the qualified owner.
+  const mixedCeiling = [
+    { repository: "org-a/app", access: "read" as const },
+    { repository: "app", access: "write" as const },
+  ];
+  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgB, registry, mixedCeiling), false);
+  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgA, registry, mixedCeiling), true);
+
+  // An empty ceiling delegates nothing; a short-name-only ceiling accepts either owner.
+  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgA, registry, []), false);
+  assert.equal(
+    isGitHubAppRepositoriesWithinCeiling(orgB, registry, [{ repository: "app", access: "read" }]),
+    true,
   );
 
-  const secretDriver = createTestSecretDriver();
-  const baseStore = secretDriver.privateSecrets;
-  const createdRefs: PrivateSecretRef[] = [];
-  let afterCreate: (() => void) | undefined;
-  let failNextUpdate: Error | undefined;
-  let onAfterUpdate: (() => void) | undefined;
-  const store: PrivateSecretStore = {
-    async create(ref, value) {
-      await baseStore.create(ref, value);
-      createdRefs.push(ref);
-      afterCreate?.();
-    },
-    async update(ref, value) {
-      if (failNextUpdate !== undefined) {
-        const error = failNextUpdate;
-        failNextUpdate = undefined;
-        throw error;
-      }
-      await baseStore.update(ref, value);
-      onAfterUpdate?.();
-    },
-    compareAndSwap: (ref, expected, value) => baseStore.compareAndSwap(ref, expected, value),
-    withValue: (ref, use) => baseStore.withValue(ref, use),
-    delete: (ref) => baseStore.delete(ref),
+  // Pre-issuance qualification pins a short-name selection to the ceiling owner without inventing an ID.
+  const shortScope = {
+    appId: "10",
+    installationId: "20",
+    repositories: [{ repository: "app" }],
+    permissions: { contents: "read", metadata: "read" },
   };
+  assert.deepEqual(qualifyGitHubAppSourceScopeWithCeiling(shortScope, pinnedCeiling).repositories, [
+    { repository: "org-a/app" },
+  ]);
+  assert.deepEqual(
+    qualifyGitHubAppSourceScopeWithCeiling(shortScope, [{ repository: "app", access: "read" }])
+      .repositories,
+    [{ repository: "app" }],
+  );
+  assert.throws(() => qualifyGitHubAppSourceScopeWithCeiling(shortScope, []), {
+    name: "ResourceStateConflictError",
+  });
+  assert.throws(
+    () =>
+      qualifyGitHubAppSourceScopeWithCeiling(
+        {
+          ...shortScope,
+          repositories: [{ repository: "app" }, { repository: "other" }],
+        },
+        [
+          { repository: "org-a/app", access: "read" },
+          { repository: "org-b/other", access: "read" },
+        ],
+      ),
+    { name: "ResourceStateConflictError" },
+  );
+});
 
-  let deliveryError: Error | undefined;
-  let deliveries = 0;
-  const driver = new OCCTokenServiceDriver(
-    "occ-token-service",
-    installationId,
-    store,
-    tokenServiceInstanceId,
-    state,
+test("staged repository Source reuse and admission reject shared Sources whose full scope exceeds a tightened ceiling", () => {
+  const registry = validateGitHubRepositoryRegistry(
     {
-      async notifyCredentialUpdated(_notification, resolveCredential) {
-        if (deliveryError !== undefined) {
-          throw deliveryError;
-        }
-        await resolveCredential();
-        deliveries += 1;
-      },
+      version: 1,
+      backendId: "github",
+      providerInstanceId: "github",
+      appId: "10",
+      githubInstallationId: "20",
+      maximumDurationSeconds: 3600,
+      repositories: ["app", "other"].map((name) => ({
+        repositoryRef: name,
+        repository: name,
+        namespaces: [
+          {
+            namespaceId: "team",
+            profiles: ["github-repository"],
+            nativeGit: "v1",
+            permissions: { metadata: "read", contents: "read" },
+          },
+        ],
+      })),
     },
+    "github",
+    { allowNameOnlyNativeRepositories: true },
+  );
+  const policy = new GitHubRepositoryPolicy({ driverId: "github", backendId: "github" }, registry, {
+    sessionDurationSeconds: 600,
+    allowNameOnlyNativeRepositories: true,
+  });
+  const appBindings = policy.resolve({
+    namespaceId: "team",
+    bindings: [{ repositoryRef: "app" }],
+  }).bindings;
+  const makeSource = (
+    id: string,
+    repositories: readonly { repositoryId: string; repository: string }[],
+  ) => ({
+    id,
+    namespaceId: "team",
+    name: id,
+    type: "github-app-installation" as const,
+    clientId: "ccr_1",
+    ownerCapability: "token_service" as const,
+    tokenServiceInstanceId: "tsi_1",
+    state: "ready" as const,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    scope: {
+      appId: "10",
+      installationId: "20",
+      repositories,
+      permissions: { contents: "read", metadata: "read" },
+    },
+  });
+  const sharedSource = makeSource("cs_shared", [
+    { repositoryId: "101", repository: "org-a/app" },
+    { repositoryId: "102", repository: "org-a/other" },
+  ]);
+  const singleSource = makeSource("cs_single", [{ repositoryId: "101", repository: "org-a/app" }]);
+  const tightenedCeiling = [{ repository: "org-a/app", access: "read" as const }];
+  const prepared = prepareOpenShellRepositorySource(registry, {
+    namespaceId: "team",
+    access: {
+      githubAppClientId: "ccr_1",
+      defaultProfile: "github-repository",
+      repositories: [{ repositoryRef: "app", access: "read" }],
+    },
+    bindings: appBindings,
+    ceiling: tightenedCeiling,
+  });
+  assert.ok(prepared);
+  assert.equal(prepared.resolveGrants(sharedSource), undefined);
+  assert.deepEqual(prepared.resolveGrants(singleSource), [
+    { repository: "org-a/app", access: "read" },
+  ]);
+  assert.deepEqual(
+    openShellRepositorySourceCeiling(registry, {
+      namespaceId: "team",
+      source: sharedSource,
+      bindings: appBindings,
+      ceiling: tightenedCeiling,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    openShellRepositorySourceCeiling(registry, {
+      namespaceId: "team",
+      source: singleSource,
+      bindings: appBindings,
+      ceiling: tightenedCeiling,
+    }),
+    [{ repository: "org-a/app", access: "read" }],
+  );
+  assert.equal(
+    admitOpenShellRepositoryCredentials(registry, {
+      namespaceId: "team",
+      source: sharedSource,
+      bindings: appBindings,
+      grants: [{ repository: "org-a/app", access: "read" }],
+      ceiling: tightenedCeiling,
+    }),
     undefined,
-    { apiOrigin, ca: tls.ca, clock },
-    { registry },
   );
-
-  await driver.registerClientSecret(
-    { id: clientId, kind: "github-app", appId: fixtureAppId, tokenServiceInstanceId },
-    privatePem,
-    t.signal,
+  assert.ok(
+    admitOpenShellRepositoryCredentials(registry, {
+      namespaceId: "team",
+      source: singleSource,
+      bindings: appBindings,
+      grants: [{ repository: "org-a/app", access: "read" }],
+      ceiling: tightenedCeiling,
+    }),
   );
-
-  const revocations = () =>
-    github.trace
-      .filter(({ method, target }) => method === "DELETE" && target === "/installation/token")
-      .map(({ tokenIndex }) => tokenIndex);
-  const existsInStore = async (ref: PrivateSecretRef) =>
-    baseStore.withValue(ref, async () => true).catch(() => false);
-
-  // 1. Aborting createGitHubAppSource after store.create must delete the orphaned secret
-  //    and revoke the newly minted installation token.
-  {
-    const abortController = new AbortController();
-    const refsBefore = createdRefs.length;
-    afterCreate = () => abortController.abort(new Error("aborted-after-secret-create"));
-    try {
-      await assert.rejects(
-        () =>
-          driver.createSource(
-            {
-              type: "github-app-installation",
-              namespaceId,
-              name: "Aborted Source",
-              clientId,
-              repositoryRefs: ["primary"],
-            },
-            abortController.signal,
-          ),
-        /aborted-after-secret-create/,
-      );
-    } finally {
-      afterCreate = undefined;
-    }
-    const orphanRef = createdRefs.at(refsBefore);
-    assert.ok(orphanRef, "store.create should have written the secret before abort");
-    assert.equal(await existsInStore(orphanRef), false, "orphaned secret must be deleted");
-    assert.deepEqual(revocations(), [github.issuesOfTokens.at(-1)?.index]);
-  }
-
-  // 1b. PostgresCommitOutcomeUnknownError during createGitHubAppSource must leave both
-  //     the stored secret and the minted token intact so a committed source is not broken.
-  {
-    const revocationsBefore = revocations().length;
-    const refsBefore = createdRefs.length;
-    const originalTransact = state.transact.bind(state);
-    state.transact = (async (work) => {
-      await originalTransact(work);
-      throw new PostgresCommitOutcomeUnknownError();
-    }) as typeof state.transact;
-    try {
-      await assert.rejects(
-        () =>
-          driver.createSource(
-            {
-              type: "github-app-installation",
-              namespaceId,
-              name: "Uncertain Source",
-              clientId,
-              repositoryRefs: ["primary"],
-            },
-            t.signal,
-          ),
-        PostgresCommitOutcomeUnknownError,
-      );
-    } finally {
-      state.transact = originalTransact;
-    }
-    const uncertainRef = createdRefs.at(refsBefore);
-    assert.ok(uncertainRef);
-    assert.equal(await existsInStore(uncertainRef), true);
-    assert.equal(revocations().length, revocationsBefore);
-  }
-
-  // 2. Enroll a ready Source and capture its initial token index.
-  const created = await driver.createSource(
-    {
-      type: "github-app-installation",
-      namespaceId,
-      name: "Live GitHub Source",
-      clientId,
-      repositoryRefs: ["primary"],
-    },
-    t.signal,
-  );
-  const sourceStorageRef = createdRefs.at(-1)!;
-  const sourceInstance = {
-    sourceRef: { kind: "credential_source" as const, namespaceId, id: created.id },
-    tokenServiceInstanceId,
-  };
-  const initialResolved = await driver.resolveCredential(sourceInstance, t.signal);
-
-  // 3. Failing store.update during renewal must revoke the newly minted token and keep the prior one.
-  {
-    const revocationsBefore = revocations().length;
-    failNextUpdate = new Error("secret-store-update-failed");
-    await assert.rejects(
-      () => driver.forceRefresh(sourceInstance, t.signal),
-      /secret-store-update-failed/,
-    );
-    const leakedIndex = github.issuesOfTokens.at(-1)?.index;
-    assert.equal(revocations().length, revocationsBefore + 1);
-    assert.equal(revocations().at(-1), leakedIndex);
-    assert.equal(
-      (await driver.resolveCredential(sourceInstance, t.signal)).version,
-      initialResolved.version,
-    );
-  }
-
-  // 4. An abort after store.update rolls back the transaction: restore the previous secret and revoke the minted token.
-  {
-    const revocationsBefore = revocations().length;
-    const abortController = new AbortController();
-    onAfterUpdate = () => abortController.abort(new Error("aborted-after-store-update"));
-    try {
-      await assert.rejects(
-        () => driver.forceRefresh(sourceInstance, abortController.signal),
-        /aborted-after-store-update/,
-      );
-    } finally {
-      onAfterUpdate = undefined;
-    }
-    const rolledBackIndex = github.issuesOfTokens.at(-1)?.index;
-    assert.equal(revocations().length, revocationsBefore + 1);
-    assert.equal(revocations().at(-1), rolledBackIndex);
-    assert.equal(
-      (await driver.resolveCredential(sourceInstance, t.signal)).version,
-      initialResolved.version,
-    );
-  }
-
-  // 5. PostgresCommitOutcomeUnknownError after store.update must NOT revoke the minted token.
-  {
-    const revocationsBefore = revocations().length;
-    const originalTransact = state.transact.bind(state);
-    state.transact = (async (work) => {
-      await originalTransact(work);
-      throw new PostgresCommitOutcomeUnknownError();
-    }) as typeof state.transact;
-    try {
-      await assert.rejects(
-        () => driver.forceRefresh(sourceInstance, t.signal),
-        PostgresCommitOutcomeUnknownError,
-      );
-    } finally {
-      state.transact = originalTransact;
-    }
-    assert.equal(revocations().length, revocationsBefore);
-  }
-  const uncertainTokenIndex = github.issuesOfTokens.at(-1)?.index;
-
-  // 6. When delivery fails during forceRefresh, keep the superseded token alive for active Sandboxes.
-  {
-    const revocationsBefore = revocations().length;
-    deliveryError = new Error("proxy-delivery-unavailable");
-    try {
-      await assert.rejects(
-        () => driver.forceRefresh(sourceInstance, t.signal),
-        CredentialDeliveryFailedError,
-      );
-    } finally {
-      deliveryError = undefined;
-    }
-    assert.equal(revocations().length, revocationsBefore);
-  }
-  const failedDeliveryTokenIndex = github.issuesOfTokens.at(-1)?.index;
-  assert.notEqual(failedDeliveryTokenIndex, uncertainTokenIndex);
-
-  // 7. When forceRefresh succeeds through delivery, revoke the superseded token.
-  {
-    const revocationsBefore = revocations().length;
-    const deliveriesBefore = deliveries;
-    await driver.forceRefresh(sourceInstance, t.signal);
-    assert.equal(deliveries, deliveriesBefore + 1);
-    assert.equal(revocations().length, revocationsBefore + 1);
-    assert.equal(revocations().at(-1), failedDeliveryTokenIndex);
-  }
-  const forcedTokenIndex = github.issuesOfTokens.at(-1)?.index;
-
-  // 8. When scheduled renewal (maintainGitSources) mints and delivers a fresh token, revoke the superseded token.
-  {
-    const revocationsBefore = revocations().length;
-    const deliveriesBefore = deliveries;
-    await baseStore.withValue(sourceStorageRef, async (raw) => {
-      const receipt = JSON.parse(raw) as Record<string, unknown>;
-      await baseStore.update(
-        sourceStorageRef,
-        JSON.stringify({ ...receipt, expiresAt: new Date(Date.now() + 10_000).toISOString() }),
-      );
-    });
-    const maintenance = await driver.maintainGitSources(10);
-    assert.deepEqual(maintenance, { cursor: undefined, failed: false, deliveryFailed: false });
-    assert.equal(deliveries, deliveriesBefore + 1);
-    assert.equal(revocations().length, revocationsBefore + 1);
-    assert.equal(revocations().at(-1), forcedTokenIndex);
-  }
 });

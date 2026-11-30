@@ -88,8 +88,8 @@ test("Edit Slack Channel credentials and Configuration with Credential Sources",
       }
     },
   );
-  fixture.controller.registerDriver(slackDriver);
-  fixture.controller.selectDriver("channel", slackDriver.id);
+  // The controlled Slack Driver replaces the Installation's bundled Slack provider.
+  fixture.controller.installChannelDrivers([{ provider: "slack", driver: slackDriver }]);
   const app = (await enroll("App credential", "xapp")).source;
   const botEnrollment = await enroll("Bot credential");
   const bot = botEnrollment.source;
@@ -157,6 +157,7 @@ test("Edit Slack Channel credentials and Configuration with Credential Sources",
       const browse = await browseResponse;
       assert.equal(browse.status(), 200, await browse.text());
       assert.deepEqual(browse.request().postDataJSON(), {
+        provider: "slack",
         sourceId: bot.id,
         kind: "channels",
         query: "platform",
@@ -527,8 +528,8 @@ test("Create an Agent with Slack Credential Sources and approvers", async (t) =>
       throw new Error(`Unexpected controlled provider method ${url.pathname}`);
     },
   );
-  fixture.controller.registerDriver(slack);
-  fixture.controller.selectDriver("channel", slack.id);
+  // The controlled Slack Driver replaces the Installation's bundled Slack provider.
+  fixture.controller.installChannelDrivers([{ provider: "slack", driver: slack }]);
   const { page } = await newPage(t, fixture);
   const lookupPath = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
   const responseFor = (query: string) =>

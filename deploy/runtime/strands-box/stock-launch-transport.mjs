@@ -58,27 +58,56 @@ export async function acceptStockControl(
   });
 }
 
-/** @returns {Promise<import("node:net").Socket>} */
+/**
+ * @param {string} [path]
+ * @param {number} [timeout]
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<import("node:net").Socket>}
+ */
 export async function connectStockControl(
   path = STOCK_CONTROL_SOCKET,
   timeout = RECEIPT_TIMEOUT_MS + START_TIMEOUT_MS,
+  signal,
 ) {
   const deadline = performance.now() + timeout;
   do {
+    signal?.throwIfAborted();
     try {
       return await new Promise((resolve, reject) => {
         const socket = connect(path);
-        socket.once("error", reject);
-        socket.once("connect", () => {
-          socket.removeListener("error", reject);
+        const onAbort = () => {
+          socket.removeListener("error", onError);
+          socket.removeListener("connect", onConnect);
+          socket.on("error", () => {});
+          socket.destroy();
+          reject(signal.reason);
+        };
+        const onError = (error) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(error);
+        };
+        const onConnect = () => {
+          signal?.removeEventListener("abort", onAbort);
+          socket.removeListener("error", onError);
           resolve(socket);
-        });
+        };
+        socket.once("error", onError);
+        socket.once("connect", onConnect);
+        signal?.addEventListener("abort", onAbort, { once: true });
       });
     } catch (error) {
+      signal?.throwIfAborted();
       if (error.code !== "ENOENT" && error.code !== "ECONNREFUSED") {
         throw error;
       }
-      await delay(Math.max(0, Math.min(100, deadline - performance.now())));
+      try {
+        await delay(Math.max(0, Math.min(100, deadline - performance.now())), undefined, {
+          signal,
+        });
+      } catch (delayError) {
+        signal?.throwIfAborted();
+        throw delayError;
+      }
     }
   } while (performance.now() < deadline);
   throw new Error("Strands Box control connection timed out");
