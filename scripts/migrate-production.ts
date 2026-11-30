@@ -130,6 +130,9 @@ try {
   if (error instanceof UnsupportedPostgresVersionError) {
     code = "MIGRATION_SERVER_UNSUPPORTED";
     operatorMessage = error.message;
+  } else if (error instanceof Error && "code" in error && error.code === "ECONNREFUSED") {
+    operatorMessage =
+      "A connection was refused. Check that PostgreSQL is listening at the configured address and port and that the migration process can reach it.";
   } else if (
     error instanceof Error &&
     "code" in error &&
