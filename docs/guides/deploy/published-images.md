@@ -90,6 +90,28 @@ labels establish consistency; the publication record establishes which bytes
 passed the image checks. If the record is missing or either reference differs,
 stop and ask the publisher to identify the approved pair.
 
+A rebuild of the same commit can produce different digests. To check both
+references in Bash, download the `container-publication-<run-id>-<attempt>`
+artifact from the approved run. Extract it outside the checkout and set
+`receipt_dir` to that directory in the shell where you selected the images.
+
+```bash
+if [[ -n "${receipt_dir:-}" ]] && jq -es '
+  length == 1 and (.[0] |
+    type == "array" and
+    map([.image, .sourceSha, .destination + "@" + .digest]) == [
+      ["controller", env.OCE_IMAGE_REVISION, env.CONTROLLER_IMAGE],
+      ["runtime", env.OCE_IMAGE_REVISION, env.RUNTIME_IMAGE]
+    ])
+' "$receipt_dir/publication.json" >/dev/null; then
+  echo "Both images match the publication receipt."
+else
+  unset CONTROLLER_IMAGE RUNTIME_IMAGE OCE_IMAGE_REVISION
+  echo "Cannot confirm the published pair. Stop before installation." >&2
+  false
+fi
+```
+
 Compare the source commit with your checkout:
 
 ```bash

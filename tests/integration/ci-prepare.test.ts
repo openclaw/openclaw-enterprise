@@ -582,9 +582,26 @@ test("Image Runtime Startup terminal notices fit one step and require canonical 
   );
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "");
+  const setup = async (entry: string) => {
+    const clock = await spawnResult(
+      process.execPath,
+      [fileURLToPath(noticeModule), startupLane, entry, "101.02"],
+      { env: startupNoticeEnv },
+    );
+    assert.equal(clock.status, 0, clock.stderr);
+    assert.equal(clock.stdout, "");
+    return clock.stderr;
+  };
+  const entryNotice = await setup("99.99");
+  assert.equal(
+    entryNotice,
+    `${startupBinding.replace(" preparation::", " setup::")} phase=entry-to-prepare event=finish outcome=success elapsed_ms=1030\n`,
+  );
+  assert.equal(await setup("99.999"), "");
   assert.ok(
-    result.stderr.split("\n").filter((line) => line.startsWith("::notice ")).length <= 10,
-    "all six phase outcomes must fit the Actions step's notice limit",
+    (entryNotice + result.stderr).split("\n").filter((line) => line.startsWith("::notice "))
+      .length <= 10,
+    "setup and preparation must fit the Actions step's notice limit",
   );
   assert.equal(
     result.stderr,

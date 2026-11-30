@@ -338,11 +338,13 @@ async function stopAtApplyCleanup(prepared: Awaited<ReturnType<typeof prepareSep
       ...stopped,
       preflightFault: { target: "job.batch", mode: "delete-refused" },
       preflightResults: {
-        migration: {
+        "--apply-for-installation": {
           phase: "Succeeded",
-          log:
-            '{"event":"migration.completed","history":"preAuthenticationStates"}\n' +
-            '{"event":"migration.checked","history":"completed"}\n',
+          log: '{"event":"migration.completed","history":"preAuthenticationStates"}\n',
+        },
+        "--require-current-for-installation": {
+          phase: "Succeeded",
+          log: '{"event":"migration.checked","history":"completed"}\n',
         },
       },
     }),
@@ -701,6 +703,15 @@ exec "$0.fixture" "$@"
         "unsupported history",
         { phase: "Failed", log: "diagnostic\n" + unsupported },
         /does not support the installed database history \(MIGRATION_HISTORY_UNSUPPORTED\).*Preserve the database and select an image verified against this history/,
+      ],
+      [
+        "successful Job with a conflicting failure receipt",
+        {
+          phase: "Succeeded",
+          log:
+            '{"event":"migration.checked-for-installation","history":"completed"}\n' + unsupported,
+        },
+        /did not report a successful guarded database migration check/,
       ],
       [
         "conflicting guarded receipt",
@@ -1418,33 +1429,46 @@ exec "$0.fixture" "$@"
       },
     );
 
-    await t.test("busy migration names the lock while keeping the original Job", async (t) => {
-      const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
-      const marker = "private-job-marker";
-      await writeFile(
-        statePath,
-        JSON.stringify({
-          ...stopped,
-          preflightResults: {
-            "--apply-for-installation": {
-              phase: "Failed",
-              log: marker + '\n{"event":"migration.failed","code":"MIGRATION_DATABASE_BUSY"}\n',
+    const busy = '{"event":"migration.failed","code":"MIGRATION_DATABASE_BUSY"}\n';
+    const completed = '{"event":"migration.completed","history":"completed"}\n';
+    for (const [name, phase, log] of [
+      ["busy migration names the lock while keeping the original Job", "Failed", busy],
+      [
+        "a check result alongside completion holds the original apply Job",
+        "Succeeded",
+        completed + '{"event":"migration.checked","history":"providerCompleted"}\n',
+      ],
+      ["conflicting apply receipts hold a successful Job", "Succeeded", completed + busy],
+      ["conflicting apply receipts do not diagnose a lock", "Failed", busy + completed],
+    ] as const) {
+      await t.test(name, async (t) => {
+        const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
+        const marker = "private-job-marker";
+        await writeFile(
+          statePath,
+          JSON.stringify({
+            ...stopped,
+            preflightResults: {
+              "--apply-for-installation": {
+                phase,
+                log: marker + "\n" + log,
+              },
             },
-          },
-        }),
-      );
-      await assert.rejects(attempt(), (error: Error & { stderr?: string }) => {
-        const message = error.stderr ?? "";
-        assert.match(message, /MIGRATION_DATABASE_BUSY/);
-        assert.match(message, /migration-deploy-apply\/preflight-migration\.log/);
-        assert.match(message, /Do not replay the Job/);
-        assert.equal(message.includes(marker), false);
-        return true;
+          }),
+        );
+        await assert.rejects(attempt(), (error: Error & { stderr?: string }) => {
+          const message = error.stderr ?? "";
+          assert.equal(message.includes("MIGRATION_DATABASE_BUSY"), log === busy);
+          assert.match(message, /migration-deploy-apply\/preflight-migration\.log/);
+          assert.match(message, /Do not replay the Job/);
+          assert.equal(message.includes(marker), false);
+          return true;
+        });
+        assert.equal(field((await readMigrationStages(f)).apply, "state"), "creating");
+        await assert.rejects(attempt(), /evidence directory is locked/);
+        await assertHeld(1);
       });
-      assert.equal(field((await readMigrationStages(f)).apply, "state"), "creating");
-      await assert.rejects(attempt(), /evidence directory is locked/);
-      await assertHeld(1);
-    });
+    }
 
     await t.test("an older candidate rejecting guarded apply never advances", async (t) => {
       const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
@@ -2393,7 +2417,14 @@ exec "$0.fixture" "$@"
   test("a completed migration preflight without a valid check result leaves writers running", async (t) => {
     for (const log of [
       '{"event":"migration.completed","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":"completed"}\n' +
+        '{"event":"migration.checked","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":"completed"}\n' +
+        '{"event":"migration.completed","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":" "}\n',
       '{"event":"migration.checked","history":null}\n',
+      '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' +
+        '{"event":"migration.checked","history":"completed"}\n',
     ]) {
       const f = await fixture(t, {
         controllerOnly: true,
@@ -2401,7 +2432,7 @@ exec "$0.fixture" "$@"
       });
       await assert.rejects(
         f.run("--preflight-only"),
-        /migration preflight succeeded without migration.checked/,
+        /migration preflight did not report a consistent migration\.checked result/,
       );
       assert.equal(existsSync(join(f.evidence, "startup-preflight-passed")), false);
       await assertStoppedBeforeWriters(f);

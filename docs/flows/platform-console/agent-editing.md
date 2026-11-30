@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-11-29
-last_updated_session: authoring-run/4d4edc1f-7036-4717-b1fd-1dc18806010a
+updated: 2026-11-30
+last_updated_session: authoring-run/0ffb8917-a4a3-4954-a4dc-804964e58b67
 ---
 
 # Console Agent editing and runtime requests
@@ -72,10 +72,10 @@ With Configuration `read`, **Draft credentials** and **Draft repositories** open
 **Load older versions** appends, retaining selection and focusing the picker after pagination.
 `deploymentStatus`/`deploymentErrorCode` mark failures after reload, excluding superseded/stopped.
 
-**Deployment** shows activity, selected records and diagnostics
-(`agents/deployment-evidence.mts`). `console.css` prevents activity/label scroll anchoring.
-`detail.mts:renderTab` offers Retry for transient snapshot errors.
-After `FIRST_ACTIVITY_WAIT_MS`, completion folds unless cleanup, warnings,
+**Deployment** shows activity, records and diagnostics (`agents/deployment-evidence.mts`).
+Open panels hold their height while replacements load. `console.css` can anchor the viewed record.
+Queued responses respect the fold. Failures show recovery. `renderTab` offers Retry for transient errors.
+Completion folds after `FIRST_ACTIVITY_WAIT_MS` unless cleanup, warnings,
 repository access or overview errors need attention. Outcomes remain.
 
 **Refresh deployment** queues the latest readable record, then parallel Agent/history
@@ -117,14 +117,13 @@ syntax error. Show the message alongside it when space permits. Reduce oversized
 numbers like `1e400`.
 
 `detail.mts:saveConfiguration` rereads Agent and Configuration before PATCHing
-`{ values, expectedGeneration }`, preserving `secretBindings`. Responses must confirm
-Configuration/Namespace identity, newer generation, and submitted values/bindings.
-Reload before retrying unknown outcomes.
-
-Focused **Save Configuration** passes focus to **Checking Configuration…**.
-Success focuses **Edit Configuration** unless focus moved.
-ID/generation mismatches or stale `409` responses require **Reload draft**.
-Keep edits, focus the marked button, and reveal the alert.
+`{ values, expectedGeneration }`, preserving `secretBindings`. Confirm Configuration/Namespace
+identity, newer generation and values/bindings. Save proxy changes or
+**Cancel proxy edits** before **Save Configuration**. Proxy controls wait through save or
+recovery. Proxy edits clear prior confirmations. Unknown outcomes, mismatches or
+stale `409` require **Reload draft**. Keep edits until reload. Reveal the alert
+and focus Reload unless focus moved.
+Focused Save passes focus to **Checking Configuration…**, then **Edit Configuration** unless moved.
 During [tab return](../platform-console.md#2-resolve-the-session-before-private-reads),
 `console.mts:revalidateMountedAgent` first reconfirms access to that inert view.
 Newer focus or selection cancels restoration and scrolling.
@@ -331,6 +330,8 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 14:02: Protect proxy drafts. (authoring-run/0ffb8917-a4a3-4954-a4dc-804964e58b67 - e49236002a17ef0283e34cef99c6c966cd7a58b1)
 
 - 2026-11-29 19:35: Selection freshness and cleanup polls. (authoring-run/4d4edc1f-7036-4717-b1fd-1dc18806010a - f2fd88d2be10fad32a68b461af4e4e144b431f8c)
 - 2026-11-25 03:23: Version notices. (authoring-run/d934978e-9431-406a-9237-dbffc2d7d88b - 6850c03bd0f10b154eed337d8598417d53b62499)

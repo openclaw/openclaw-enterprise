@@ -232,9 +232,9 @@ have applied the policy. Follow [SandboxPolicy recovery](../sandbox-policies.md#
 for an unconfirmed outcome. The setting cannot reopen terminal operations.
 Restore the normal limit after affected work finishes.
 
-A runtime reporting a deterministic credential rejection fails deployment earlier with
-`RUNTIME_AUTHENTICATION_FAILED`, and one whose startup model probe ran out of
-CPU at its limit with `RUNTIME_CPU_STARVED`. Other failures that need a new
+If the runtime reports a startup authentication failure, deployment ends early with
+`RUNTIME_AUTHENTICATION_FAILED`. If the startup model probe runs out of CPU at
+its limit, deployment ends with `RUNTIME_CPU_STARVED`. Other failures that need a new
 version fail it early too: `RUNTIME_MODEL_PROBE_TIMEOUT`,
 `RUNTIME_MODEL_PROBE_FAILED`, `RUNTIME_LOGIN_FAILED`, `RUNTIME_STARTUP_FAILED`,
 `RUNTIME_STATE_LOCK_UNVERIFIED`, and a workspace setup refusal (`WORKSPACE_SETUP_REFUSED`). A dedicated gateway that refuses its own in-Pod CLI as

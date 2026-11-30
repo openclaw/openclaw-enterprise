@@ -27,6 +27,7 @@ import {
   renderCreateAgent,
   renderAgentDetail,
 } from "./agents.mjs";
+import { agentListScrollPosition, linkFocus } from "./agents/collection.mjs";
 import {
   isAgentPermissionSummary,
   matchesAgentIdentity,
@@ -122,7 +123,7 @@ interface MountedView {
   };
   deferredAgentSearch?: AgentSearchFocus;
   metaReads: Set<string>;
-  resumeHandlers: Set<() => void>;
+  resumeHandlers: Set<(returning?: { key: string; href: string } | null) => void>;
   revalidators: Set<() => Promise<unknown>>;
   resumeDrafts?: () => void;
   tabNavigation?: TabNavigation;
@@ -133,7 +134,7 @@ interface MountedView {
   diagnostics?: Shell["diagnostics"];
 }
 
-type ReturnFocus = { href: string } | { key: string };
+type ReturnFocus = NonNullable<ReturnType<typeof linkFocus>> | { key: string };
 
 interface RetainedView {
   owner: string;
@@ -1104,8 +1105,9 @@ function retainMountedView(returnControl: Element | null, scrollY = window.scrol
   let agentReturnControl: RetainedView["agentReturnControl"] = null;
   let returnFocus: ReturnFocus | null = null;
   if (returnControl instanceof HTMLElement && view.contains(returnControl)) {
-    if (returnControl instanceof HTMLAnchorElement) {
-      returnFocus = { href: returnControl.dataset.returnFocusHref ?? returnControl.href };
+    const link = linkFocus(returnControl);
+    if (link) {
+      returnFocus = link;
     } else if (returnControl.dataset.refocusKey) {
       returnFocus = { key: returnControl.dataset.refocusKey };
     } else if (state?.agent) {
@@ -1317,6 +1319,31 @@ function focusSearchRetry(view: HTMLElement, signal: AbortSignal, discard: () =>
   }
 }
 
+function keyedControl(view: HTMLElement, key: string, fallbackKey: string | null) {
+  const controls = Array.from(
+    view.querySelectorAll<HTMLElement & { disabled?: boolean }>("[data-refocus-key]"),
+  );
+  const find = (wanted: string | null) =>
+    controls.find(
+      (item) => item.dataset.refocusKey === wanted && !item.disabled && item.checkVisibility(),
+    );
+  return find(key) ?? find(fallbackKey);
+}
+
+function returnControlIn(view: HTMLElement, target: ReturnFocus) {
+  if ("href" in target && target.pendingLink) {
+    return keyedControl(view, target.pendingLink.key, target.pendingLink.fallbackKey);
+  }
+  const selector =
+    "href" in target ? "a[href], [data-return-focus-href]" : "button[data-refocus-key]";
+  return Array.from(view.querySelectorAll<HTMLElement & { href?: string }>(selector)).find(
+    (item) =>
+      ("href" in target
+        ? (item.dataset.returnFocusHref ?? item.href) === target.href
+        : item.dataset.refocusKey === target.key) && item.checkVisibility(),
+  );
+}
+
 // The control focused in the shown page, which a refocus recheck blurs when it holds the page
 // inert (finding 1654). restore() gives focus back once the page remounts (an input keeps its
 // caret), unless the reader has moved focus since. A deployment link that the list's reread
@@ -1341,44 +1368,45 @@ function focusInShownView() {
   ) {
     return null;
   }
-  const href =
-    (focused instanceof HTMLAnchorElement ? focused.href : undefined) ??
-    focused.dataset.returnFocusHref ??
-    null;
+  const link = linkFocus(focused);
+  const href = link?.href;
   const key = inView ? (focused.dataset?.refocusKey ?? null) : null;
   const fallbackKey = key ? (focused.dataset.refocusFallback ?? null) : null;
+  // A version link can be replaced by a pending control with the same key and a row fallback.
+  const pendingLink = inView ? (link?.pendingLink ?? null) : null;
   return {
-    restore(remounted: HTMLElement, { rebuilt = false, revealHeading = false } = {}) {
+    pendingLink,
+    restore(remounted: HTMLElement, { rebuilt = false, revealRowTarget = false } = {}) {
       if (!document.hasFocus() || document.activeElement !== document.body) {
         return;
       }
-      const keyed = (wanted: string | null) =>
-        wanted
-          ? Array.from(
-              remounted.querySelectorAll<HTMLElement & { disabled?: boolean }>(
-                "[data-refocus-key]",
-              ),
-            ).find(
-              (item) =>
-                item.dataset.refocusKey === wanted && !item.disabled && item.checkVisibility(),
-            )
-          : undefined;
       const target = rebuilt
         ? key &&
-          (keyed(key) ?? keyed(fallbackKey) ?? app.querySelector<HTMLHeadingElement>(".content h1"))
+          (keyedControl(remounted, key, fallbackKey) ??
+            app.querySelector<HTMLHeadingElement>(".content h1"))
         : shellControl
           ? shellUI.matchingControl(focused)
           : remounted.contains(focused)
             ? focused
-            : href &&
-              Array.from(remounted.querySelectorAll<HTMLElement>("[data-return-focus-href]")).find(
-                (item) => item.dataset.returnFocusHref === href,
-              );
+            : pendingLink
+              ? keyedControl(remounted, pendingLink.key, pendingLink.fallbackKey)
+              : href &&
+                Array.from(
+                  remounted.querySelectorAll<HTMLElement>("[data-return-focus-href]"),
+                ).find((item) => item.dataset.returnFocusHref === href);
       if (!target) {
         return;
       }
+      // A second refocus can replace the pending deployment. Carry its reveal
+      // only if the reader stayed where the first one left them.
+      if (!rebuilt && pendingLink && target.dataset.refocusKey === pendingLink.key) {
+        const position = focused.dataset.refocusScroll;
+        if (position !== undefined && position === agentListScrollPosition(target)) {
+          target.dataset.refocusScroll = position;
+        }
+      }
       // The heading is the fallback when neither the control nor its row survived.
-      const headingFallback = revealHeading && target.dataset.refocusKey === undefined;
+      const headingFallback = revealRowTarget && target.dataset.refocusKey === undefined;
       target.focus({ preventScroll: !headingFallback });
       if (
         rebuilt &&
@@ -1401,8 +1429,13 @@ function focusInShownView() {
       // viewport's bottom with its row note below the fold (finding 2976). Keep the control's
       // area (the cell with its note) in view, moving the page only as far as that needs.
       // If the row is gone, the fallback heading can need the same reveal.
-      if (rebuilt && target.dataset.refocusKey !== undefined) {
+      if (rebuilt && target.dataset.refocusKey !== undefined && (!pendingLink || revealRowTarget)) {
         (target.closest("[data-refocus-area]") ?? target).scrollIntoView({ block: "nearest" });
+        // The pending revision may hand focus to the Agent name, above it on a phone.
+        // Carry the reveal only while the reader stays where this reveal left them.
+        if (pendingLink && target.dataset.returnFocusHref === pendingLink.href) {
+          target.dataset.refocusScroll = agentListScrollPosition(target);
+        }
       }
     },
   };
@@ -2042,6 +2075,13 @@ async function loadPage({
     shownFeature === "secrets" &&
     current.agentId &&
     focused?.matches("button[data-refocus-key]");
+  // Forward from the list can revisit the Agent without a new link activation.
+  const historyLink =
+    agentHistory && focused instanceof HTMLElement && focused.closest(".agent-table")
+      ? linkFocus(focused)
+      : null;
+  const leavingAgentLink =
+    historyLink && new URL(historyLink.href).pathname === current.url.pathname;
   const outgoingAgentView =
     fromNavigation &&
     restoreHistory !== null &&
@@ -2057,6 +2097,7 @@ async function loadPage({
     returnControl:
       leavingDraftControl ||
       leavingSecretRow ||
+      leavingAgentLink ||
       (focused instanceof HTMLAnchorElement &&
         (openingAgent || focused.matches("[data-return-focus-href]")))
         ? focused
@@ -2106,7 +2147,10 @@ async function loadPage({
     listRoute !== null &&
     previousMountedRouteKey === listRoute &&
     focused?.matches(".agent-table [data-refocus-key]") &&
-    inViewport(focused)
+    inViewport(focused) &&
+    // A pending link continues the previous reveal only if the reader stayed there.
+    (!focused.hasAttribute("data-return-focus-href") ||
+      focused.getAttribute("data-refocus-scroll") === agentListScrollPosition(focused))
       ? { x: window.scrollX, y: window.scrollY }
       : null;
   const trackDeletionLanding =
@@ -2178,9 +2222,13 @@ async function loadPage({
     retainedView?.state?.agent?.id === current.agentId &&
     current.url.searchParams.get("revision") === "draft" &&
     (current.url.searchParams.get("tab") ?? "configuration") === "configuration";
+  const trackReturnFocus =
+    trackSecretReturn ||
+    returningToDraft ||
+    (fromNavigation && restoreHistory && listRoute && retainedFocus);
   let returnFocusMoved = Boolean(returningToDraft && shellHadFocus);
   const mayReturnFocus = () =>
-    !(trackSecretReturn || returningToDraft) ||
+    !trackReturnFocus ||
     (!returnFocusMoved && document.hasFocus() && (!returningToDraft || !document.hidden));
   const onFocus = (event: FocusEvent) => {
     // Chrome can refocus the same control before or after visibilitychange.
@@ -2202,7 +2250,7 @@ async function loadPage({
       }
     }
   };
-  if (search || trackSecretReturn || returningToDraft || trackDeletionLanding || rowScroll) {
+  if (search || trackReturnFocus || trackDeletionLanding || rowScroll) {
     document.addEventListener("focusin", onFocus, { capture: true, signal: lifetime.signal });
   }
   if (returningToDraft && retainedView?.agentReturnControl && shownPage?.agentId === agentId) {
@@ -2747,6 +2795,10 @@ async function loadPage({
     ) {
       returnFocus = retainedFocus;
     }
+    const returningRevision =
+      fromNavigation && listRoute && returnFocus && "href" in returnFocus
+        ? returnFocus.pendingLink
+        : null;
     // Move focus to the Agent's heading only if the opening heading still owns it.
     focusAgentResult = document.activeElement === pendingAgentHeading;
     // Holding the page made it inert. If the reader moved on, don't reclaim focus even if
@@ -2807,7 +2859,7 @@ async function loadPage({
       retainedState.resumeDrafts?.();
       // Timers that fired while the view was detached stopped; let them re-arm.
       for (const resume of retainedState.resumeHandlers) {
-        resume();
+        resume(returningRevision ?? undefined);
       }
       navigateAgentTab = retainedState.tabNavigation;
       leaveGuard = retainedState.leaveGuard ?? null;
@@ -2839,7 +2891,7 @@ async function loadPage({
     // The destination rebuilds: a retained view that did not match is stale from here on.
     forgetRetainedView(taken);
     // Check before replacing the list. A shorter list can clamp the scroll position.
-    const revealRefocusHeading =
+    const revealRefocusTarget =
       rowScroll !== null &&
       restoreFocus !== null &&
       rowScroll.x === window.scrollX &&
@@ -3350,6 +3402,10 @@ async function loadPage({
         items,
         permissions: firstPermissions,
         resumed: resumingView,
+        refocusLink:
+          owner === previousOwner && previousMountedRouteKey === listRoute
+            ? (restoreFocus?.pendingLink ?? null)
+            : returningRevision,
       });
       showChatLinkFailure(shell.view, chatLinkFailure);
       updateDeletionStatusNotice(shell.view, showDeletionStatusNotice);
@@ -3359,7 +3415,7 @@ async function loadPage({
       // to the body (finding D814).
       const rebuiltView = shell.view;
       restoreRefocus = () =>
-        refocused?.restore(rebuiltView, { rebuilt: true, revealHeading: revealRefocusHeading });
+        refocused?.restore(rebuiltView, { rebuilt: true, revealRowTarget: revealRefocusTarget });
     } else if (current.feature === "namespaces") {
       renderNamespaces(
         {
@@ -3714,20 +3770,12 @@ async function loadPage({
           (returnFocus && document.activeElement === heldHeading))
       ) {
         const target = returnFocus;
+        const revision = target && "href" in target ? target.pendingLink : null;
         // A deployment being reread can receive return focus, but is not a link until it settles.
         const focusTarget =
           target &&
           (!current.agentId || document.hasFocus()) &&
-          Array.from(
-            shell.view.querySelectorAll<HTMLElement & { href?: string }>(
-              "href" in target ? "a[href], [data-return-focus-href]" : "button[data-refocus-key]",
-            ),
-          ).find(
-            (item) =>
-              ("href" in target
-                ? (item.dataset.returnFocusHref ?? item.href) === target.href
-                : item.dataset.refocusKey === target.key) && item.checkVisibility(),
-          );
+          returnControlIn(shell.view, target);
         // A rebuild started at the top. Restore the snapshot's scroll and let focus
         // bring the shortcut into view if the page changed height.
         const rebuiltList =
@@ -3744,9 +3792,19 @@ async function loadPage({
         if (restoreScroll && retainedView) {
           window.scrollTo({ top: retainedView.scrollY, left: 0 });
         }
+        const revealName =
+          revision && focusTarget && focusTarget.dataset.refocusKey === revision.fallbackKey;
         (focusTarget || app.querySelector<HTMLHeadingElement>(".content h1"))?.focus({
-          preventScroll: !(restoreScroll || revealFallback),
+          preventScroll: !(restoreScroll || revealFallback || revealName),
         });
+        if (
+          revision &&
+          focusTarget &&
+          document.activeElement === focusTarget &&
+          inViewport(focusTarget)
+        ) {
+          focusTarget.dataset.refocusScroll = agentListScrollPosition(focusTarget);
+        }
       }
       if (fromRefresh && document.activeElement === document.body) {
         // The held page's shell, and the Refresh button pressed in it, were replaced.
