@@ -1184,6 +1184,51 @@ esac
       );
       assert.equal(httpsRequests.length + httpRequests.length, 0);
     });
+    await t.test("waits for the local listener without replaying a connected read", async () => {
+      const bin = join(directory, "delayed-proxy");
+      await mkdir(bin);
+      // Only the Service read uses this socket. bind() publishes the path
+      // before listen(). Leave the listener up to expose any duplicate GET.
+      await writeFile(
+        join(bin, "kubectl"),
+        `#!/usr/bin/env python3
+import os, socket, sys, time
+args = sys.argv[1:]
+if "--accept-paths=^${servicePath}$" not in args:
+    os.environ["PATH"] = os.environ["TEST_ORIGINAL_PATH"]
+    os.execvp("kubectl", ["kubectl", *args])
+listener = socket.socket(socket.AF_UNIX)
+listener.bind(args[args.index("--unix-socket") + 1])
+time.sleep(0.3)
+listener.listen()
+while True:
+    connection, _ = listener.accept()
+    with connection:
+        data = connection.recv(4096)
+        with open(os.environ["TEST_REQUESTS"], "a") as log:
+            print("GET" if data.startswith(b"GET ") else "other", file=log)
+        if os.environ["TEST_REPLY"] == "denied":
+            connection.sendall(b"HTTP/1.1 403 Forbidden\\r\\nContent-Length: 0\\r\\n\\r\\n")
+`,
+        { mode: 0o700 },
+      );
+      for (const reply of ["denied", "closed"]) {
+        const marker = join(directory, reply + "-reads");
+        await writeFile(marker, "");
+        const checks = await observations(verifiedConfig, null, {
+          PATH: `${bin}:${process.env.PATH}`,
+          TEST_ORIGINAL_PATH: process.env.PATH,
+          TEST_REQUESTS: marker,
+          TEST_REPLY: reply,
+        });
+        assert.equal(await readFile(marker, "utf8"), "GET\n");
+        const decision = checks.get("service-egress");
+        assert.equal(decision?.status, "unknown");
+        if (reply === "denied") {
+          assert.match(decision.summary, /not authorized/u);
+        }
+      }
+    });
     await t.test("denied dependency reads give access guidance", async () => {
       dependencyReply = serviceReply("dependency", {
         clusterIP: "10.32.0.2",

@@ -586,27 +586,40 @@ async function kubernetesGet<T>(
     });
   });
   try {
-    while (!(await stat(localSocket).catch(() => undefined))?.isSocket()) {
+    let response: IncomingMessage | undefined;
+    while (!response) {
+      requestSignal.throwIfAborted();
       if (closed) {
         throw new DiagnosticError(
           "The private transport to the selected endpoint could not start.",
         );
       }
-      await delay(20, undefined, { signal: requestSignal });
+      if ((await stat(localSocket).catch(() => undefined))?.isSocket()) {
+        response = await new Promise<IncomingMessage | undefined>((resolve, reject) => {
+          get(
+            {
+              socketPath: localSocket,
+              agent: false,
+              path,
+              headers: { host: "localhost", accept: "application/json" },
+              signal: requestSignal,
+            },
+            resolve,
+          ).once("error", (error: NodeJS.ErrnoException) => {
+            // bind() exposes the path before listen(). Only a failed local
+            // connect is safe to repeat. Never replay a connected request.
+            if (error.syscall === "connect" && error.code === "ECONNREFUSED") {
+              resolve(undefined);
+            } else {
+              reject(error);
+            }
+          });
+        });
+      }
+      if (!response) {
+        await delay(20, undefined, { signal: requestSignal });
+      }
     }
-
-    const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      get(
-        {
-          socketPath: localSocket,
-          agent: false,
-          path,
-          headers: { host: "localhost", accept: "application/json" },
-          signal: requestSignal,
-        },
-        resolve,
-      ).once("error", reject);
-    });
     const code = response.statusCode ?? 0;
     const optionalNotFound = code === 404 && optional;
     if (code !== 200 && !optionalNotFound) {
