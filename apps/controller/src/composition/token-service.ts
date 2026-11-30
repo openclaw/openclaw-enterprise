@@ -13,6 +13,10 @@ import {
 import {
   CredentialDeliveryFailedError,
   DependencyUnavailableError,
+  repositoryAccessAuthorizesStagedRevision,
+  repositoryCleanupWorkKey,
+  repositoryRemovalWorkKey,
+  repositoryRetirementWorkKey,
   type OpenClawController,
   type PlatformStateStore,
 } from "@openclaw-enterprise/occ";
@@ -225,18 +229,26 @@ export async function installTokenServiceDriver(
       ) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
-      const { agent, revision, withdrawals, source } = await state.read(async (view) => ({
-        agent: await view.agents.findAgent(sourceRef.namespaceId, agentId),
-        revision: await view.revisions.findRevision(sourceRef.namespaceId, agentId, revisionId),
-        withdrawals: await view.credentialSources.listCredentialWithdrawals(
-          sourceRef.namespaceId,
-          revisionId,
-        ),
-        source: await view.credentialSources.findCredentialSource(
-          sourceRef.namespaceId,
-          sourceRef.id,
-        ),
-      }));
+      const withdrawalKeys = [
+        repositoryRemovalWorkKey(revisionId),
+        repositoryRetirementWorkKey(revisionId),
+        repositoryCleanupWorkKey(revisionId, "expiry"),
+      ] as const;
+      const { agent, revision, withdrawals, source, repositoryWithdrawals } = await state.read(
+        async (view) => ({
+          agent: await view.agents.findAgent(sourceRef.namespaceId, agentId),
+          revision: await view.revisions.findRevision(sourceRef.namespaceId, agentId, revisionId),
+          withdrawals: await view.credentialSources.listCredentialWithdrawals(
+            sourceRef.namespaceId,
+            revisionId,
+          ),
+          source: await view.credentialSources.findCredentialSource(
+            sourceRef.namespaceId,
+            sourceRef.id,
+          ),
+          repositoryWithdrawals: await view.operations.findWorkByKeys(withdrawalKeys),
+        }),
+      );
       const deployment = revision?.credentialDeployment;
       if (
         agent?.status !== "active" ||
@@ -268,6 +280,8 @@ export async function installTokenServiceDriver(
       );
       if (
         !isNativeStagedRepositoryRevision(revision) ||
+        withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined) ||
+        !repositoryAccessAuthorizesStagedRevision(agent.repositoryAccess, revision, source) ||
         !activeBindings.some(
           ({ sourceRef: bound, consumer }) =>
             consumer.kind === "repository" && bound.id === sourceRef.id,

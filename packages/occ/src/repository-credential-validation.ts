@@ -1,8 +1,10 @@
 import type {
   AdmittedRepositoryBinding,
+  AgentRevision,
   RepositoryAccess,
   RepositoryRevisionState,
   SourceBackedRepositoryRevisionState,
+  StoredCredentialSource,
 } from "@openclaw-enterprise/contracts";
 import { isInstallationRepositoryProfile } from "@openclaw-enterprise/contracts";
 import { hasControlCharacter, immutableCopy } from "@openclaw-enterprise/utils";
@@ -180,5 +182,95 @@ export function validRepositoryRevisionState(
     typeof value.deadlineWallMs === "number" &&
     Number.isSafeInteger(value.deadlineWallMs) &&
     value.deadlineWallMs > 0
+  );
+}
+
+/**
+ * Whether an Agent's saved `repositoryAccess` still authorizes every admitted repository
+ * binding and access level of a staged GitHub App Source revision under the same Client.
+ */
+export function repositoryAccessAuthorizesStagedRevision(
+  access: Readonly<RepositoryAccess> | undefined,
+  revision: Readonly<
+    Pick<
+      AgentRevision,
+      | "namespaceId"
+      | "harnessAuth"
+      | "credentialDeployment"
+      | "repositoryCredentials"
+      | "sandboxPolicy"
+    >
+  >,
+  source: Readonly<StoredCredentialSource> | undefined,
+): boolean {
+  const repositoryBinding = revision.credentialDeployment?.bindings.find(
+    ({ consumer }) => consumer.kind === "repository",
+  );
+  const repositoryCredentials = revision.repositoryCredentials;
+  const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
+  if (
+    !access?.githubAppClientId ||
+    access.repositories.length === 0 ||
+    !repositoryBinding ||
+    repositoryBinding.sourceRef.namespaceId !== revision.namespaceId ||
+    repositoryCredentials?.authorization !== "credential_source" ||
+    repositoryCredentials.bindings.length === 0 ||
+    !grants?.length ||
+    source?.ownerCapability !== "token_service" ||
+    source.type !== "github-app-installation" ||
+    source.namespaceId !== revision.namespaceId ||
+    source.id !== repositoryBinding.sourceRef.id ||
+    source.state !== "ready" ||
+    source.clientId !== access.githubAppClientId ||
+    revision.harnessAuth.method !== "credential_source" ||
+    source.tokenServiceInstanceId !== revision.harnessAuth.tokenServiceInstanceId
+  ) {
+    return false;
+  }
+  const contents = source.scope.permissions.contents;
+  if (contents !== "read" && contents !== "write") {
+    return false;
+  }
+  const authorized = new Map<string, "read" | "write">();
+  for (const admitted of repositoryCredentials.bindings) {
+    if (admitted.profile !== "github-repository") {
+      return false;
+    }
+    const selection = access.repositories.find(
+      (entry) =>
+        entry.repositoryRef === admitted.repositoryRef &&
+        (entry.profile ?? access.defaultProfile) === admitted.profile,
+    );
+    if (
+      (selection?.access !== "read" && selection?.access !== "write") ||
+      (selection.access === "write" && contents !== "write")
+    ) {
+      return false;
+    }
+    const pin = admitted.grant.repositoryId;
+    const normalizedPin = pin.toLowerCase();
+    const matching = source.scope.repositories.filter(({ repositoryId, repository }) => {
+      const canonical = repository.toLowerCase();
+      return (
+        pin === repositoryId ||
+        normalizedPin === `github-repository:${canonical}` ||
+        normalizedPin === `github-repository:${canonical.split("/")[1]}`
+      );
+    });
+    const repository = matching[0]?.repository.toLowerCase();
+    if (matching.length !== 1 || !repository || authorized.has(repository)) {
+      return false;
+    }
+    authorized.set(repository, selection.access);
+  }
+  return (
+    authorized.size === grants.length &&
+    grants.every(({ repository, access: granted }) => {
+      const allowed = authorized.get(repository.toLowerCase());
+      if (allowed === undefined) {
+        return false;
+      }
+      return granted === "read" || allowed === "write";
+    })
   );
 }

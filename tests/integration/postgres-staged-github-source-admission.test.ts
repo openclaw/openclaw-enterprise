@@ -169,6 +169,7 @@ test(
     const github = createGitHubProtocol({
       clock,
       expectedRepositoryIds: repositories.map(({ repositoryId }) => repositoryId),
+      allowRequestedSubset: true,
       additionalRepositories: [repositories[1]!],
       additionalPermissions: [permissions],
       tokenResponse(packet) {
@@ -2039,6 +2040,201 @@ test(
     assert.equal(deliveryAttempts, attemptsBeforeSharedFailure + 1);
     assert.equal((await readReceipt()).deliveryPending, true);
 
+    // Upgrading Read to Write on the draft keeps the narrower running Read revision authorized.
+    const readPeerPath = `${base}/agents/${readPeerId}`;
+    const readUpgraded = await request("PATCH", readPeerPath, {
+      configurationId: config.json().data.id,
+      repositoryAccess: selected("write"),
+    });
+    assert.equal(readUpgraded.statusCode, 200, readUpgraded.body);
+    assert.equal(await work(repositoryRemovalWorkKey(readPeerRevision.id)), undefined);
+    const readRestored = await request("PATCH", readPeerPath, {
+      configurationId: config.json().data.id,
+      repositoryAccess: selected("read"),
+    });
+    assert.equal(readRestored.statusCode, 200, readRestored.body);
+    assert.equal(await work(repositoryRemovalWorkKey(readPeerRevision.id)), undefined);
+
+    // Switching githubAppClientId on an active staged revision immediately queues finite withdrawal,
+    // blocks further token delivery to the old Provider, and lets the Worker detach the Source.
+    const clientChangeAPI = await startRenewalAPI();
+    await waitFor(
+      "pending renewal delivery to clear before testing Client change withdrawal",
+      async () => (await readReceipt()).deliveryPending === undefined || undefined,
+    );
+    const switchedClient = await request("PATCH", readPeerPath, {
+      configurationId: config.json().data.id,
+      repositoryAccess: { ...selected("read"), githubAppClientId: namespaceClientId },
+    });
+    assert.equal(switchedClient.statusCode, 200, switchedClient.body);
+    assert.equal((await work(repositoryRemovalWorkKey(readPeerRevision.id)))?.state, "queued");
+    const attemptsBeforeClientSwitch = deliveryAttempts;
+    const refusedAfterClientSwitch = await inject("POST", renewalPath, undefined, clientChangeAPI);
+    await clientChangeAPI.close();
+    assert.equal(refusedAfterClientSwitch.statusCode, 503, refusedAfterClientSwitch.body);
+    assert.equal(deliveryAttempts, attemptsBeforeClientSwitch);
+
+    // Activate the Write peer, verify renewal succeeds while Write is saved, then downgrade Write
+    // to Read and confirm immediate withdrawal queuing, delivery refusal, and Worker detachment.
+    const writePeerId = agents[0];
+    assert.ok(writePeerId);
+    const [writePeerRevision] = await state.read((view) =>
+      view.revisions.listRevisions(namespaceId, writePeerId),
+    );
+    assert.ok(writePeerRevision && isNativeStagedRepositoryRevision(writePeerRevision));
+    const writePeerWorkKey = `agent_revision:${writePeerRevision.id}:reconcile`;
+    await pool.query(
+      `UPDATE occ.controller_work SET available_at=clock_timestamp()
+       WHERE namespace_id=$1 AND idempotency_key=$2 AND state='queued'`,
+      [namespaceId, writePeerWorkKey],
+    );
+    const lifecycleWorker = createControllerWorker({
+      pool: new pg.Pool({ connectionString: databaseUrl }),
+      drivers,
+      pollIntervalMs: 15,
+      maxAttempts: 1,
+      emit() {},
+    });
+    try {
+      await lifecycleWorker.start();
+      const readClientRemoval = await succeed(repositoryRemovalWorkKey(readPeerRevision.id));
+      assert.equal(readClientRemoval.reasonCode, "REPOSITORY_ACCESS_WITHDRAWN");
+      await succeed(writePeerWorkKey);
+      assert.equal(
+        (await state.read((view) => view.agents.findAgent(namespaceId, writePeerId)))
+          ?.activeRevisionId,
+        writePeerRevision.id,
+      );
+      assert.ok(
+        withdraw.mock.calls.some(
+          ({ arguments: [revision, source] }) =>
+            revision.id === readPeerRevision.id && source.id === gitSource.id,
+        ),
+      );
+    } finally {
+      await lifecycleWorker.stop();
+    }
+
+    gateway.sandboxes.delete(sandboxName);
+    const writeSandboxName = runtime.sandboxDriver?.harnessResource?.({
+      namespace: placedRecipient,
+      revision: writePeerRevision,
+    })?.resourceName;
+    assert.ok(writeSandboxName);
+    const writeDeployment = writePeerRevision.credentialDeployment;
+    assert.ok(writeDeployment);
+    const writeRoutes = narrowOpenShellRepositoryRoutes(
+      writePeerRevision,
+      compileOpenShellCredentialPolicy(writeDeployment, undefined, false).credentialRoutes,
+    );
+    const { idle: writeBaseline, combined: writeLoadedPolicy } =
+      openShellRepositoryDeploymentPolicy(
+        writePeerRevision,
+        { version: 1, network_policies: writePeerRevision.sandboxPolicy?.defaults },
+        writeRoutes,
+      );
+    const writeEffectivePolicy = structuredClone(writeLoadedPolicy);
+    for (const endpoint of Object.values(asRecord(writeEffectivePolicy.network_policies) ?? {})
+      .flatMap((rule) => {
+        const list = asRecord(rule)?.endpoints;
+        return Array.isArray(list) ? list : [];
+      })
+      .map(asRecord)) {
+      if (endpoint?.credential_binding) {
+        endpoint.provider_credentialed = true;
+      }
+    }
+    const writeTarget = {
+      sandboxId: randomUUID(),
+      sandboxName: writeSandboxName,
+      loadedPolicy: writeLoadedPolicy,
+      effectivePolicy: writeEffectivePolicy,
+      admission: {
+        policy_version: 1,
+        policy_hash: "b".repeat(64),
+        config_revision: "1",
+        provider_env_revision: "1",
+        state: 2,
+      },
+      serving: true,
+      observationReads: 0,
+      policyReads: 0,
+    };
+    attachedRecipient = writeTarget;
+    gateway.sandboxes.set(writeSandboxName, {
+      id: writeTarget.sandboxId,
+      name: writeSandboxName,
+      workspace,
+      labels: {},
+      annotations: {
+        "openclaw.dev/agent-id": writePeerRevision.agentId,
+        "openclaw.dev/revision-id": writePeerRevision.id,
+      },
+      spec: {
+        policy: writeBaseline,
+        provider_attachment_epoch: randomUUID(),
+        providers: [modelDelivery.name, provider.name],
+      },
+      serviceUrls: {},
+      phase: "SANDBOX_PHASE_READY",
+      configurationActivated: true,
+      configurationAdmission: writeTarget.admission,
+      mainProcessInstanceId: randomUUID(),
+    });
+    const writeRenewalAPI = await startRenewalAPI();
+    await waitFor(
+      "pending renewal delivery to clear for the authorized Write peer",
+      async () => (await readReceipt()).deliveryPending === undefined || undefined,
+    );
+    const authorizedWriteRotate = await inject("POST", renewalPath, undefined, writeRenewalAPI);
+    assert.equal(authorizedWriteRotate.statusCode, 200, authorizedWriteRotate.body);
+
+    const writePeerPath = `${base}/agents/${writePeerId}`;
+    const downgraded = await request("PATCH", writePeerPath, {
+      configurationId: config.json().data.id,
+      repositoryAccess: selected("read"),
+    });
+    assert.equal(downgraded.statusCode, 200, downgraded.body);
+    assert.equal((await work(repositoryRemovalWorkKey(writePeerRevision.id)))?.state, "queued");
+    const attemptsBeforeDowngrade = deliveryAttempts;
+    const refusedAfterDowngrade = await inject("POST", renewalPath, undefined, writeRenewalAPI);
+    assert.equal(refusedAfterDowngrade.statusCode, 503, refusedAfterDowngrade.body);
+    assert.equal(deliveryAttempts, attemptsBeforeDowngrade);
+
+    // Re-adding Write on the draft cannot lift the recorded finite withdrawal on this revision.
+    const readdedWrite = await request("PATCH", writePeerPath, {
+      configurationId: config.json().data.id,
+      repositoryAccess: selected("write"),
+    });
+    assert.equal(readdedWrite.statusCode, 200, readdedWrite.body);
+    const refusedAfterReadd = await inject("POST", renewalPath, undefined, writeRenewalAPI);
+    await writeRenewalAPI.close();
+    assert.equal(refusedAfterReadd.statusCode, 503, refusedAfterReadd.body);
+    assert.equal(deliveryAttempts, attemptsBeforeDowngrade);
+
+    const downgradeWorker = createControllerWorker({
+      pool: new pg.Pool({ connectionString: databaseUrl }),
+      drivers,
+      pollIntervalMs: 15,
+      maxAttempts: 1,
+      emit() {},
+    });
+    try {
+      await downgradeWorker.start();
+      const downgradeRemoval = await succeed(repositoryRemovalWorkKey(writePeerRevision.id));
+      assert.equal(downgradeRemoval.reasonCode, "REPOSITORY_ACCESS_WITHDRAWN");
+      assert.ok(
+        withdraw.mock.calls.some(
+          ({ arguments: [revision, source] }) =>
+            revision.id === writePeerRevision.id && source.id === gitSource.id,
+        ),
+      );
+    } finally {
+      await downgradeWorker.stop();
+    }
+    gateway.sandboxes.delete(writeSandboxName);
+    attachedRecipient = undefined;
+
     // An exact-Namespace Client participates in the same ordinary Agent deployment path;
     // the already-enrolled Installation Client's Source cannot satisfy this distinct pin.
     const mintsBeforeScopedDeployment = github.issuesOfTokens.length;
@@ -2095,8 +2291,8 @@ test(
     assert.equal(scopedSource.json().data.clientId, namespaceClientId);
     assert.deepEqual(scopedSource.json().data.scope.repositories, gitSource.scope.repositories);
 
-    // OpenClaw can push to the same target using the same Source. Omitting the other private
-    // repository leaves a possible fork head outside the Agent grants and withholds publication.
+    // OpenClaw selecting only the second repository must mint an exact one-repository Source
+    // instead of reusing the wider two-repository Source, preserving least privilege and PR creation.
     const openClawConfiguration = await request("POST", `${base}/configurations`, {
       kind: "agent",
       values: createHarnessConfiguration("openclaw", "gpt-4.1"),
@@ -2154,8 +2350,16 @@ test(
     );
     const git = policy.bindings.find(({ consumer }) => consumer.kind === "repository");
     assert.ok(git);
-    assert.equal(git.sourceRef.id, scopedBinding.sourceRef.id);
-    assert.equal(github.issuesOfTokens.length, mintsBeforeOpenClaw);
+    assert.notEqual(git.sourceRef.id, scopedBinding.sourceRef.id);
+    assert.equal(github.issuesOfTokens.length, mintsBeforeOpenClaw + 1);
+    const openClawSource = await request("GET", `${base}/credential-sources/${git.sourceRef.id}`);
+    assert.equal(openClawSource.statusCode, 200, openClawSource.body);
+    assert.deepEqual(openClawSource.json().data.scope.repositories, [
+      {
+        repositoryId: secondRepository.repositoryId,
+        repository: secondRepository.repository,
+      },
+    ]);
     assert.deepEqual(revision.sandboxPolicy?.repositoryNetworkPolicy?.grants, [
       { repository: secondRepository.repository, access: "write" },
     ]);
@@ -2165,24 +2369,55 @@ test(
     assert.ok(gitRoutes);
     assert.ok(gitRoutes.allowedRequests.every(({ binary }) => binary !== "/usr/local/bin/node"));
     assert.deepEqual(
-      gitRoutes.allowedRequests,
+      gitRoutes.allowedRequests.filter(({ host }) => host === "github.com"),
       policy.networkAccessPolicy.allowed.filter(({ host }) => host === "github.com"),
     );
     assert.deepEqual(
+      gitRoutes.allowedRequests.filter(({ host }) => host === "api.github.com"),
+      scopedPublication,
+    );
+    assert.deepEqual(
       policy.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
-      [metadataRequest(secondRepository.repository)],
+      [metadataRequest(secondRepository.repository), ...scopedPublication],
     );
     assert.deepEqual(
       new Set(
-        gitRoutes.allowedRequests.map(
-          ({ requestPolicy }) => `${requestPolicy?.method} ${requestPolicy?.path}`,
-        ),
+        gitRoutes.allowedRequests
+          .filter(({ host }) => host === "github.com")
+          .map(({ requestPolicy }) => `${requestPolicy?.method} ${requestPolicy?.path}`),
       ),
       new Set([
         `GET /${secondRepository.repository}.git/info/refs`,
         `POST /${secondRepository.repository}.git/git-upload-pack`,
         `POST /${secondRepository.repository}.git/git-receive-pack`,
       ]),
+    );
+    // A peer Agent requesting the exact same one-repository scope reuses that exact Source.
+    const openClawPeer = await request("POST", `${base}/agents`, {
+      ...openClawDraft,
+      name: "Dedicated OpenClaw Exact Peer",
+    });
+    assert.equal(openClawPeer.statusCode, 201, openClawPeer.body);
+    const mintsBeforePeer = github.issuesOfTokens.length;
+    const peerDeploy = await request(
+      "POST",
+      `${base}/agents/${openClawPeer.json().data.id}/deploy`,
+      {},
+    );
+    assert.equal(peerDeploy.statusCode, 202, peerDeploy.body);
+    assert.equal(github.issuesOfTokens.length, mintsBeforePeer);
+    const peerRevision = await state.read((view) =>
+      view.revisions.findRevision(
+        namespaceId,
+        openClawPeer.json().data.id,
+        peerDeploy.json().data.id,
+      ),
+    );
+    assert.equal(
+      peerRevision?.credentialDeployment?.bindings.find(
+        ({ consumer }) => consumer.kind === "repository",
+      )?.sourceRef.id,
+      git.sourceRef.id,
     );
 
     const fullRepositoryPolicy = scopedRevision.sandboxPolicy.repositoryNetworkPolicy;

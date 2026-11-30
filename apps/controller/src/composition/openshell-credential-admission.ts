@@ -84,7 +84,7 @@ function selectedSourceRepositories(
         matchesConfiguredGitHubRepository(configured, verified),
       ),
     )
-    .map(({ repository }) => ({ repository, access }));
+    .map(({ repository }) => ({ repository: repository.toLowerCase(), access }));
 }
 
 /** Qualify Installation limits using only GitHub identities in this authorized Source. */
@@ -148,7 +148,10 @@ export function prepareOpenShellRepositorySource(
       installationId: registry.githubInstallationId,
       resolveGrants(source) {
         const verified = selectedSourceRepositories(registry, { namespaceId, source, bindings });
-        if (verified.length !== requested.length) {
+        if (
+          source.scope.repositories.length !== requested.length ||
+          verified.length !== requested.length
+        ) {
           return undefined;
         }
         const grants = requested.flatMap(({ repository, limit, access }) => {
@@ -157,7 +160,7 @@ export function prepareOpenShellRepositorySource(
               matchesConfiguredGitHubRepository(repository, entry) &&
               matchesConfiguredGitHubRepository(limit, entry),
           );
-          return match ? [{ repository: match.repository, access }] : [];
+          return match ? [{ repository: match.repository.toLowerCase(), access }] : [];
         });
         return grants.length === requested.length ? grants : undefined;
       },
@@ -185,7 +188,8 @@ export function admitOpenShellRepositoryCredentials(
       !grants.every((grant) =>
         selected.some(
           ({ repository, access }) =>
-            repository === grant.repository && (access === "write" || grant.access === "read"),
+            repository === grant.repository.toLowerCase() &&
+            (access === "write" || grant.access === "read"),
         ),
       )
     ) {
