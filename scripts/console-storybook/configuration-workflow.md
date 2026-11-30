@@ -130,6 +130,11 @@ At 1440 and 390 px, open a plugin with a saved tool override. Tab to
 should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
 Focus should stay there.
 
+In **Pages → Agent detail → Tool policy while saved tools load**, click
+**Calendar** at each width. From **Filter tools**, Tab to the saved tool's
+summary, then Tab to its checkbox. When the label changes to **Create event**,
+press Space. Check that only its override changes. Close without saving.
+
 For the mouse checks, open the simulated **Pages → Agent detail → Tool policy
 while saved tools load** story at each width. Click **Calendar**. As soon as
 **Loading tools…** appears, press and hold the primary mouse button on the

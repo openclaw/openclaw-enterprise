@@ -1171,6 +1171,7 @@ export function createPluginFields({
     const focusedHeading = active?.matches(".plugin-detail h3");
     const focusedBack = active?.matches(".plugin-back");
     const focusedToolDisclosure = active?.matches(".plugin-tool-row > summary");
+    const focusedToolSwitch = active?.matches("input.plugin-tool-switch");
     const diagnostic = jsonObjectDiagnostic(input.value);
     const values = selections(diagnostic);
     const catalogLoading = !configuredOnly && catalog?.status === "loading";
@@ -1920,15 +1921,19 @@ export function createPluginFields({
     } else if ((focusedHeading || focusedBack) && focusedPlugin === tabState().activeId) {
       detail.querySelector<HTMLElement>(focusedBack ? ".plugin-back" : "h3")?.focus();
     } else if (focused || focusedToolDisclosure) {
-      // Details can supply a tool's name after its disclosure already has focus.
+      // Discovery can change a tool's name while its summary or checkbox has focus.
       const selector = focusedToolDisclosure
         ? ".plugin-tool-row:not([hidden]) > summary"
         : "[aria-label]";
       const control = [...detail.querySelectorAll<HTMLElement>(selector)].find(
         (node) =>
-          (focusedToolDisclosure || node.getAttribute("aria-label") === focused) &&
           node.closest<HTMLElement>(".plugin-card")?.dataset.plugin === focusedPlugin &&
-          node.closest<HTMLElement>("[data-tool]")?.dataset.tool === focusedTool,
+          node.closest<HTMLElement>("[data-tool]")?.dataset.tool === focusedTool &&
+          (focusedToolSwitch
+            ? node.matches("input.plugin-tool-switch:enabled") &&
+              !node.closest("[hidden], [inert]") &&
+              node.checkVisibility({ visibilityProperty: true })
+            : focusedToolDisclosure || node.getAttribute("aria-label") === focused),
       );
       control?.focus();
       if (focusedSelection && control instanceof HTMLInputElement && control.type === "search") {

@@ -837,6 +837,52 @@ test("Tool policy keeps keyboard focus when saved plugin tools finish loading", 
   assert.equal(await row.getAttribute("open"), "", "Enter opens the same tool's policy");
 });
 
+test("Saved tool checkbox keeps keyboard focus when its name loads", async (t) => {
+  const { page, dialog, row, summary, pluginId, tool, other, detailsUrl, held } =
+    await heldSavedPluginTools(t, "insert");
+  const filter = dialog.getByRole("searchbox", { name: "Filter tools" });
+  const checkbox = (name: string) =>
+    row.getByRole("checkbox", { name: `${name} enabled override`, exact: true });
+  const hasVisibleFocus = (node: Element) => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return (
+      node.matches(":focus-visible") &&
+      node.ownerDocument.elementFromPoint(x + width / 2, y + height / 2) === node
+    );
+  };
+
+  await filter.fill("app_hosted");
+  await page.keyboard.press("Tab");
+  assert.equal(await summary.evaluate((node) => node.matches(":focus")), true);
+  await page.keyboard.press("Tab");
+  assert.equal(await checkbox(tool.id).isChecked(), true);
+  assert.equal(
+    await checkbox(tool.id).evaluate(hasVisibleFocus),
+    true,
+    "Tab reaches the saved checkbox",
+  );
+
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  await summary.getByText(tool.name, { exact: true }).waitFor();
+  assert.deepEqual(
+    await dialog
+      .locator("details[data-tool]:visible")
+      .evaluateAll((rows) => rows.map((item) => item.getAttribute("data-tool"))),
+    [other.id, tool.id],
+  );
+  assert.equal(await filter.inputValue(), "app_hosted");
+  assert.equal(
+    await checkbox(tool.name).evaluate(hasVisibleFocus),
+    true,
+    "The renamed checkbox keeps visible focus",
+  );
+
+  await page.keyboard.press("Space");
+  assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
+    [pluginId]: { enabled: true, tools: { [tool.id]: { enabled: false } } },
+  });
+});
+
 test("Tool policy opens on mouse release when the saved tool name loads during the press", async (t) => {
   const { page, dialog, row, summary, savedToolName, pluginId, tool, detailsUrl, held } =
     await heldSavedPluginTools(t, "same");
