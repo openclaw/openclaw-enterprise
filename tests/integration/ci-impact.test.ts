@@ -3641,7 +3641,12 @@ test("test-only selection is limited to pull request events", async (t) => {
   );
 });
 
-async function buildMatrix(t: TestContext, mode: string, lanes: string) {
+async function buildMatrix(
+  t: TestContext,
+  mode: string,
+  lanes: string,
+  event: Record<string, string> = {},
+) {
   const output = join(temporaryDirectorySync(t, "ci-impact-matrix-"), "output");
   writeFileSync(output, "");
   const result = await run(
@@ -3650,6 +3655,9 @@ async function buildMatrix(t: TestContext, mode: string, lanes: string) {
     {
       env: {
         ...process.env,
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_REF: "refs/pull/1/merge",
+        ...event,
         GITHUB_OUTPUT: output,
         SELECT_MODE: mode,
         SELECT_LANES: lanes,
@@ -3711,8 +3719,17 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
       assert.equal(row.runner, "blacksmith-4vcpu-ubuntu-2404", row.lane);
     }
   }
-  const valid: [string, string, LaneRow[], string][] = [
+  const valid: [string, string, LaneRow[], string, Record<string, string>?][] = [
     ["full", "", table, "true"],
+    [
+      "full",
+      "",
+      table.map((row) =>
+        row.lane === "logging-collector" ? { ...row, runner: "blacksmith-2vcpu-ubuntu-2404" } : row,
+      ),
+      "true",
+      mainPushEnvironment,
+    ],
     ["docs", "", table, "true"],
     [
       "tests",
@@ -3722,8 +3739,10 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
     ],
     [
       "tests",
-      '["checks-baseline-1","k3d-fixture-state"]',
-      table.filter((row) => ["checks-baseline-1", "k3d-fixture-state"].includes(row.lane)),
+      '["checks-baseline-1","k3d-fixture-state","logging-collector"]',
+      table.filter((row) =>
+        ["checks-baseline-1", "k3d-fixture-state", "logging-collector"].includes(row.lane),
+      ),
       "false",
     ],
     [
@@ -3744,8 +3763,8 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
     "[1]",
   ];
   await settle([
-    ...valid.map(async ([mode, lanes, matrix, withFixture]) => {
-      const result = await buildMatrix(t, mode, lanes);
+    ...valid.map(async ([mode, lanes, matrix, withFixture, event]) => {
+      const result = await buildMatrix(t, mode, lanes, event);
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(
         result.matrix,
