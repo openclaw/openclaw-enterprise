@@ -194,11 +194,11 @@ Only fresh bootstrap creates OCE's `default` Namespace via
 `OpenClawController.createNamespace` as the bootstrap Principal.
 Reconciliation queues atomically with Installation/IAM and audit. The worker
 provisions Driver infrastructure. Operators provide tenant RoleBindings.
-Bootstrap registers supplied credentials and prints only non-secret attempt IDs.
+Fresh bootstrap validates and registers credentials. Output contains non-secret attempt details.
 [`--verify-existing`](../reference/settings/production.md#production-installation-bootstrap-environment)
 checks a populated candidate with the incumbent ID and a read-only snapshot.
-Helm runs ordinary bootstrap. Invalid credentials or inconsistent accounts/IAM
-fail the Job. Helm failure does not imply database-hook rollback.
+Helm runs ordinary bootstrap. Inconsistent accounts or IAM fail the Job.
+Helm failure does not imply database-hook rollback.
 
 ### 4. Start private API and worker Deployments
 
