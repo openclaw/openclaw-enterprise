@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import type { TestContext } from "node:test";
 import { createSecureContext } from "node:tls";
@@ -12,7 +13,10 @@ import {
   createRuntimeAuditReplaySigner,
   runtimeAuditReplayVerifier,
 } from "../../packages/audit/src/index.ts";
-import { recordDedicatedModel } from "../../deploy/runtime/managed-runtime-audit/dedicated.mjs";
+import {
+  recordDedicatedModel,
+  subscribeDedicatedCalls,
+} from "../../deploy/runtime/managed-runtime-audit/dedicated.mjs";
 import {
   ResourceConflictError,
   ScopeViolationError,
@@ -618,6 +622,87 @@ export async function checkGatewayAudit(
   );
   assert.ok(ambiguousHttp?.event === "http_chat");
   assert.equal(ambiguousHttp.turnId, undefined);
+
+  // Start at the Gateway's worker channel. The producer has a separate upstream
+  // integration test. Exercise the OCE subscriber, private listener, storage and read API.
+  const workerChannel = channel("openclaw.worker.model");
+  const firstCall = randomUUID();
+  const secondCall = randomUUID();
+  const workerTurn = {
+    sessionId: session.sessionId,
+    runId: turn.turnId,
+    provider: "openai",
+    model: "gpt-4.1",
+    occurredAtMs: Date.now(),
+  };
+  const workerEvents: Record<string, unknown>[] = [];
+  const close = subscribeDedicatedCalls((event: Record<string, unknown>) =>
+    workerEvents.push(event),
+  );
+  try {
+    for (const record of [
+      { modelCallId: firstCall, stage: "started" },
+      { modelCallId: firstCall, stage: "attempt", attempt: 1, httpStatus: 200 },
+      { modelCallId: firstCall, stage: "succeeded" },
+      { modelCallId: secondCall, stage: "started" },
+      { modelCallId: secondCall, stage: "attempt", attempt: 1, httpStatus: 400 },
+      { modelCallId: secondCall, stage: "attempt", attempt: 2, httpStatus: 200 },
+      { modelCallId: secondCall, stage: "succeeded" },
+    ]) {
+      workerChannel.publish({ ...workerTurn, ...record, requestBody: "private request" });
+    }
+    // Reject attempts with two different results. A malformed record must not
+    // enter the queue or make a chat wait for the database.
+    workerChannel.publish({
+      ...workerTurn,
+      modelCallId: firstCall,
+      stage: "attempt",
+      attempt: 2,
+      httpStatus: 200,
+      transportError: true,
+    });
+    assert.equal(workerEvents.length, 0);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(workerEvents.length, 7);
+    assert.ok(!JSON.stringify(workerEvents).includes("private request"));
+    for (const event of workerEvents) {
+      assert.equal(await post(event, replacement.token), 204);
+    }
+    // A replay must not create a second attempt.
+    assert.equal(await post(workerEvents[4], replacement.token), 204);
+  } finally {
+    close();
+  }
+  const dedicatedPage = await input.readPage(revision.agentId);
+  const calls = dedicatedPage.events.filter(
+    (entry) =>
+      entry.event === "runtime_activity" &&
+      "modelCallId" in entry.details &&
+      (entry.details.modelCallId === firstCall || entry.details.modelCallId === secondCall),
+  );
+  assert.equal(calls.length, 7);
+  const requests = calls.flatMap((entry) => {
+    if (
+      entry.event !== "runtime_activity" ||
+      entry.action !== "openclaw.runtime.model_attempt.observed"
+    ) {
+      return [];
+    }
+    assert.equal(entry.details.turnId, workerTurn.runId);
+    assert.equal(entry.details.sessionId, workerTurn.sessionId);
+    assert.equal(entry.details.agentRevisionId, replacementId);
+    return [
+      [entry.details.modelCallId, entry.details.attempt, entry.details.httpStatus, entry.outcome],
+    ];
+  });
+  assert.deepEqual(
+    requests.sort(),
+    [
+      [firstCall, 1, 200, "success"],
+      [secondCall, 1, 400, "failure"],
+      [secondCall, 2, 200, "success"],
+    ].sort(),
+  );
   return {
     end: historicalEnd,
     sessionEventId: replayRows.rows[0].id as string,

@@ -113,23 +113,23 @@ after 30 seconds and can continue credential cleanup.
 | `openclaw.runtime.model_response.observed` | Dedicated OpenClaw or Codex response. `responseIdHash` identifies the provider response.  |
 | `openclaw.runtime.model_error.observed`    | Dedicated OpenClaw worker saved an assistant error. `errorCode` can give the HTTP status. |
 
-Each turn includes `sessionId` and `turnId`, even without a session start.
-Recovery can reuse a turn ID. Without a result, the outcome is unknown.
+Each turn includes `sessionId` and `turnId`. Recovery can reuse turn IDs.
+Without a result, the outcome is unknown.
 OCE hashes IDs that fail format checks or exceed
 256 characters. [Message links](#open-the-message-for-a-turn) require
 original session and message IDs but allow hashed turn IDs.
 
-Group HTTP attempts within a revision and turn by `modelCallId`. Each
-identifies the `model`, `provider` and a distinct `modelAttemptId`.
-`attempt` starts at 1 per call. `httpStatus` comes from response headers.
-`failureCode: TRANSPORT_ERROR` means the request failed before headers arrived.
-HTTP 200 cannot confirm stream completion. With different call IDs,
-the records alone cannot identify a retry.
+Group a turn's HTTP attempts by revision and `modelCallId`. Each has a
+`model`, `provider` and unique `modelAttemptId`. `attempt` starts at 1 per call.
+`httpStatus` comes from response headers. `TRANSPORT_ERROR` means failure before
+headers. HTTP 200 cannot confirm stream completion. Different call IDs
+cannot prove a retry.
 
 - Embedded OpenClaw reports OpenAI Responses, Chat Completions and Anthropic
   Messages attempts. The full `traceparent` must match a model call. Background
   session recap calls are not reported. A trace exporter can prevent a match.
-- Dedicated OpenClaw reports saved provider responses and errors, but omits request attempts and retries.
+- The current dedicated OpenClaw image reports saved responses and errors.
+  Call and retry records require worker support.
 - Dedicated Codex requires a managed Pod on the control cluster with a
   direct Gateway connection. An HTTP 503 retry can share the call ID.
   A stream retry starts a new call. Call starts can appear after the request.

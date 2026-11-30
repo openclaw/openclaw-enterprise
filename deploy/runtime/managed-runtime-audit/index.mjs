@@ -4,7 +4,7 @@ import {
 } from "openclaw/plugin-sdk/agent-lifecycle";
 
 import { subscribeCodexAttempts, subscribeCodexResponses } from "./codex.mjs";
-import { recordDedicatedModel } from "./dedicated.mjs";
+import { recordDedicatedModel, subscribeDedicatedCalls } from "./dedicated.mjs";
 import { subscribeOpenClawAttempts } from "./openclaw.mjs";
 import { createAuditSink } from "./sink.mjs";
 
@@ -188,9 +188,13 @@ function createService(runtime) {
           }
         }),
       );
-      if (sink.source === "openclaw" && !process.env.OPENCLAW_NATIVE_WORKER_PROFILE) {
-        owner.embedded = subscribeOpenClawAttempts(sink.emit);
-        setup.defer(owner.embedded.close);
+      if (sink.source === "openclaw") {
+        if (process.env.OPENCLAW_NATIVE_WORKER_PROFILE) {
+          setup.defer(subscribeDedicatedCalls(sink.emit));
+        } else {
+          owner.embedded = subscribeOpenClawAttempts(sink.emit);
+          setup.defer(owner.embedded.close);
+        }
       }
       if (sink.source === "codex") {
         setup.defer(subscribeCodexResponses(sink.emit));

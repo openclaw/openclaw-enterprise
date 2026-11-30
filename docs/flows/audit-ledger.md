@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-11-30 11:23"
-last_updated_session: "authoring-run/6cb20677-15be-4267-a3d6-ed37259b12c4"
+updated: "2026-11-30 13:32"
+last_updated_session: "authoring-run/9b482bb7-9cf2-48e0-99d5-a644354a3cfe"
 ---
 
 # Audit ledger flow
@@ -248,21 +248,22 @@ the original deployer's authority and can restart the Gateway and Codex
 worker. With audit off, Compute revokes
 the grant after Gateway replacement.
 
-The plugin records new sessions on `session_start`.
+The plugin records `session_start`.
 `deploy/runtime/managed-runtime-audit/index.mjs:recordLifecycle` records
-turn starts and results with session and run IDs. It needs no prior
-session record or OCC confirmation.
+turns by session and run ID without waiting for a session record or OCC.
 
-For embedded OpenClaw, `model_call_started` supplies a trace, model API, and call ID.
+For embedded OpenClaw,
 `deploy/runtime/managed-runtime-audit/openclaw.mjs:subscribeOpenClawAttempts`
-observes Undici POST requests to the selected `/responses`, `/chat/completions`, or
-`/messages` endpoint. `traceparent` must match one active call. The plugin numbers
-requests at creation and queues the HTTP status or `TRANSPORT_ERROR` before headers.
-It retains no URL or body.
+matches the POST `traceparent` to one active call on `/responses`,
+`/chat/completions` or `/messages`. It numbers requests and queues the HTTP
+status or `TRANSPORT_ERROR`. It discards URLs and bodies.
 
-`deploy/runtime/managed-runtime-audit/dedicated.mjs:recordDedicatedModel` requires a saved assistant row, worker
-commit key, and matching session and turn. It reports the response ID hash or error
-code without text. The message ID gives a stable event ID.
+For dedicated OpenClaw,
+`deploy/runtime/managed-runtime-audit/dedicated.mjs:recordDedicatedModel`
+uses the worker commit key, session, turn and message ID to report a saved
+response hash or error code. `subscribeDedicatedCalls` queues call and attempt
+metadata from `openclaw.worker.model` after the callback returns.
+The current image does not publish this channel.
 
 `deploy/runtime/managed-runtime-audit/codex-worker.mjs:configureServingAudit`
 sets local Codex trace export in its dedicated Pod on the control cluster.
@@ -344,6 +345,8 @@ It matches OpenClaw HTTP inputs by the `openai-http` channel and `<turn ID>:user
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 13:32: Trace dedicated worker model observations. (authoring-run/9b482bb7-9cf2-48e0-99d5-a644354a3cfe - c5adc3e51e8436fd4f8f2ab8afd51169b2941668)
 
 - 2026-11-30 11:23: Preserve request shutdown, HTTP chat, account, and Namespace audit behavior after merging main. (authoring-run/6cb20677-15be-4267-a3d6-ed37259b12c4 - 8f8933d44aa21e0d55f5e1dc0492cf2dd15dd789)
 

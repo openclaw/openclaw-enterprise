@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 
 import { runtimeAuditReference } from "./runtime-reference.ts";
 
@@ -26,6 +27,81 @@ function reportingErrorCode(message) {
   if (typeof message.errorMessage === "string") {
     return message.errorMessage.match(/^([45][0-9]{2})(?:\s|$)/)?.[1];
   }
+}
+
+// Only Gateways with worker model observations publish this channel. Keep the
+// committed transcript records independent. They identify a saved response.
+export function subscribeDedicatedCalls(emit) {
+  const observations = channel("openclaw.worker.model");
+  let closed = false;
+
+  function observe(event) {
+    if (!event || closed) {
+      return;
+    }
+    const { sessionId, runId, provider, model, modelCallId, stage, occurredAtMs } = event;
+    if (
+      ![sessionId, runId, provider, model, modelCallId].every(exactReference) ||
+      provider === "codex" ||
+      !Number.isSafeInteger(occurredAtMs) ||
+      occurredAtMs < 0 ||
+      occurredAtMs > Date.now() + 60_000
+    ) {
+      return;
+    }
+    const common = {
+      sessionId,
+      turnId: runId,
+      modelCallId,
+      provider,
+      model,
+      occurredAt: new Date(occurredAtMs).toISOString(),
+    };
+    let fields;
+    let identity = modelCallId;
+    if (stage === "attempt") {
+      const { attempt, httpStatus, transportError } = event;
+      const status = Number.isInteger(httpStatus) && httpStatus >= 200 && httpStatus <= 599;
+      if (
+        !Number.isInteger(attempt) ||
+        attempt < 1 ||
+        attempt > 1000 ||
+        !(status
+          ? transportError === undefined
+          : httpStatus === undefined && transportError === true)
+      ) {
+        return;
+      }
+      identity = createHash("sha256")
+        .update(JSON.stringify([sessionId, runId, modelCallId, attempt]))
+        .digest("hex");
+      fields = {
+        action: "openclaw.runtime.model_attempt.observed",
+        modelAttemptId: identity,
+        attempt,
+        ...(status ? { httpStatus } : { failureCode: "TRANSPORT_ERROR" }),
+      };
+    } else if (stage === "started") {
+      fields = { action: "openclaw.runtime.model_call.started" };
+    } else if (stage === "succeeded" || stage === "cancelled" || stage === "failed") {
+      fields = { action: "openclaw.runtime.model_call.completed", outcome: stage };
+    } else {
+      return;
+    }
+    // The Gateway sends the worker reply before the disk queue writes this event.
+    const eventId = stableId(fields.action, sessionId, runId, identity);
+    setImmediate(() => {
+      if (!closed) {
+        emit({ ...common, ...fields, eventId });
+      }
+    });
+  }
+
+  observations.subscribe(observe);
+  return () => {
+    closed = true;
+    observations.unsubscribe(observe);
+  };
 }
 
 export function recordDedicatedModel(emit, { target, messageId, message, runId }) {
