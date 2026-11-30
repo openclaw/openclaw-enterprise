@@ -2617,7 +2617,7 @@ test("Without a provisioning Sandbox Driver, Create Agent withholds Dedicated Op
     await presetPage.locator("#agent-harness-hint").textContent(),
     "This Agent cannot run OpenClaw with Dedicated execution on this installation.",
   );
-  assert.equal(await presetPage.locator("#create-panel-basics > [role=status]").innerText(), "");
+  assert.equal(await presetPage.locator("#create-agent-capability-status").innerText(), "");
   assert.equal(
     await presetPage.getByRole("button", { name: "Create Agent", exact: true }).isDisabled(),
     true,
@@ -2762,7 +2762,7 @@ test("With a selected Sandbox Driver that admits no OpenClaw mode, Create Agent 
   await alert.waitFor();
   assert.equal(await alert.textContent(), NO_OPENCLAW_MODE);
   const runtimeSummary = page.locator(".launch-runtime summary");
-  const createStatus = page.locator("#create-panel-basics > [role=status]");
+  const createStatus = page.locator("#create-agent-capability-status");
   assert.match(await runtimeSummary.innerText(), /Execution mode unavailable/);
   assert.equal(await createStatus.innerText(), "");
   const create = page.getByRole("button", { name: "Create Agent", exact: true });
@@ -3088,7 +3088,7 @@ test("Without a Sandbox Driver, the same Create Agent steps save an Embedded Ope
   assert.equal(await mode.locator('option[value="embedded"]').isDisabled(), false);
   assert.match(await page.locator(".launch-runtime summary").innerText(), /Embedded/);
   assert.match(
-    await page.locator("#create-panel-basics > [role=status]").innerText(),
+    await page.locator("#create-agent-capability-status").innerText(),
     /Embedded Agents are saved as drafts/,
   );
   assert.equal(
