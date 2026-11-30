@@ -184,7 +184,7 @@ jobs:
             matrix=$table
             fixture=true
           fi
-          # Collector finished before the other required jobs on two CPUs in full main runs.
+          # On full pushes to main, Collector finished ahead of the last required lane on two CPUs.
           # Keep four for PRs where it can be the last required job.
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$SELECT_MODE" = full ]; then
             matrix=$(jq -c '(.[] | select(.lane == "logging-collector") | .runner) = "blacksmith-2vcpu-ubuntu-2404"' <<<"$matrix")
