@@ -2619,8 +2619,6 @@ function renderAgentForm(
     field("Agent name", name, "Unique within this Namespace."),
     authSection,
     nativeAdminField,
-    capabilityStatus,
-    retryCapabilityDiscovery,
     element(
       "details",
       { className: "launch-runtime" },
@@ -4968,6 +4966,9 @@ function renderAgentForm(
     tabs,
     form,
     channelsPanel,
+    // Why Create waits, and its retry, show on every tab: they are not one tab's fields.
+    capabilityStatus,
+    retryCapabilityDiscovery,
     // The outcome leads; the saved-resources line identifies what was kept (finding 1862).
     feedback,
     savedStatus,

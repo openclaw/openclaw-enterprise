@@ -1674,8 +1674,7 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
   ]);
   assert.equal(await access.inputValue(), "write");
   const save = page.getByRole("button", { name: "Save Agent draft" });
-  // The line that says why Save waits is on Basics.
-  await openCreateTab(page, "basics");
+  // The line that says why Save waits shows on Repositories too: it is outside the tab panels.
   await page
     .getByText(
       "Select a GitHub App Client and approved repository access before saving the Agent draft.",
@@ -1683,7 +1682,6 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
     .waitFor();
   assert.equal(await save.isDisabled(), true);
   assert.equal(await warning.count(), 0);
-  await openCreateTab(page, "repositories");
 
   await access.selectOption("read");
   const remove = page.getByRole("button", { name: `Remove ${tooling.repository}`, exact: true });
