@@ -2,7 +2,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { verifyOpenShellLinearRead } from "../helpers/openshell-linear-read.mjs";
+import { verifyOpenShellLinearRead } from "../helpers/openshell-linear-read.ts";
 
 test(
   "shipped OpenShell Agent installs Linear and executes an authenticated read",

@@ -2,12 +2,51 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
+import type { TestContext } from "node:test";
+import {
+  renderPresetTemplate,
+  validatePresetTemplate,
+} from "../../packages/contracts/src/index.ts";
+import { asRecord } from "../../packages/utils/src/index.ts";
 import { createQaInstallation } from "./qa-installation.mjs";
 import { createNativePluginAssertions } from "./native-plugin-assertions.ts";
 import { protectedText, redactQaError } from "./qa-secrets.ts";
 import { waitFor } from "./qa-wait.ts";
 import { nativeProvisioningPath } from "./local-first-agent-native-diagnostics.ts";
+
+type DeployedAgent = {
+  id: string;
+  namespaceId: string;
+  revision: { id: string };
+};
+
+// The JS fixture infers the defaulted policy path as undefined, but forwards a string path to dev-up.
+type OpenShellInstallationFactory = (
+  context: TestContext,
+  controlPlane: "kubernetes",
+  artifacts: string,
+  options: {
+    repositoryInputs: false;
+    sandboxDriver: "openshell";
+    sandboxNetworkPolicyFile: string;
+  },
+) => ReturnType<typeof createQaInstallation>;
+const createOpenShellInstallation = createQaInstallation as typeof createQaInstallation &
+  OpenShellInstallationFactory;
+
+function requireRecord(value: unknown, description: string): Record<string, unknown> {
+  const record = asRecord(value);
+  assert.ok(record, `${description} must be an object`);
+  return record;
+}
+
+function requireString(value: unknown, description: string): string {
+  assert.ok(
+    typeof value === "string" && value.length > 0,
+    `${description} must be a nonempty string`,
+  );
+  return value;
+}
 
 const nativeReadScript = String.raw`
 (async () => {
@@ -69,7 +108,8 @@ socket.on("message", (data) => {
 // Use the shipped controller's existing route key, cluster DNS and CA. This
 // client sends a normal Agent request through OCE routing without extracting a
 // Gateway password or changing any running workload.
-async function sendLinearRead({ namespaceId, agentId, sessionKey, prompt }) {
+// This source runs in the controller container as plain JavaScript, not TypeScript.
+const sendLinearReadScript = `async function sendLinearRead({ namespaceId, agentId, sessionKey, prompt }) {
   const assert = (await import("node:assert/strict")).default;
   const { readFile } = await import("node:fs/promises");
   const { createRequire } = await import("node:module");
@@ -95,7 +135,7 @@ async function sendLinearRead({ namespaceId, agentId, sessionKey, prompt }) {
     const connected = Promise.withResolvers();
     const signal = AbortSignal.timeout(600_000);
     client = new GatewayClient({
-      url: `wss://${authority}/namespaces/${namespaceId}/agents/${agentId}`,
+      url: \`wss://\${authority}/namespaces/\${namespaceId}/agents/\${agentId}\`,
       clientName: "gateway-client",
       mode: "backend",
       role: "operator",
@@ -134,28 +174,34 @@ async function sendLinearRead({ namespaceId, agentId, sessionKey, prompt }) {
     signal.throwIfAborted();
     assert.equal(result.status, "ok");
     process.stdout.write(
-      "OCE_LINEAR_READ " + JSON.stringify({ ok: true, runId: sent.runId }) + "\n",
+      "OCE_LINEAR_READ " + JSON.stringify({ ok: true, runId: sent.runId }) + "\\n",
     );
   } catch {
-    process.stdout.write("OCE_LINEAR_READ " + JSON.stringify({ ok: false, stage }) + "\n");
+    process.stdout.write("OCE_LINEAR_READ " + JSON.stringify({ ok: false, stage }) + "\\n");
     process.exitCode = 1;
   } finally {
     clearTimeout(timer);
     await client?.stopAndWait({ timeoutMs: 1_000 }).catch(() => undefined);
   }
-}
+}`;
 
-export async function verifyOpenShellLinearRead(context, artifacts) {
+export async function verifyOpenShellLinearRead(context: TestContext, artifacts: string) {
   const token = await protectedText(process.env.OCC_TEST_QA_CODEX_TOKEN_FILE, "Codex credential");
   const model = process.env.OCC_TEST_QA_CODEX_MODEL;
   const prompt = process.env.OCC_TEST_CODEX_LINEAR_PROMPT;
   const toolName = process.env.OCC_TEST_CODEX_LINEAR_TOOL_NAME;
   const resultPattern = process.env.OCC_TEST_CODEX_LINEAR_RESULT_EXPECT;
-  assert.ok(model?.trim(), "Select an authorized Codex model with OCC_TEST_QA_CODEX_MODEL");
-  assert.ok(prompt?.trim(), "OCC_TEST_CODEX_LINEAR_PROMPT must request a harmless Linear read");
-  assert.ok(toolName?.trim(), "OCC_TEST_CODEX_LINEAR_TOOL_NAME must identify the real read tool");
+  assert.ok(model && model.trim(), "Select an authorized Codex model with OCC_TEST_QA_CODEX_MODEL");
   assert.ok(
-    resultPattern?.trim(),
+    prompt && prompt.trim(),
+    "OCC_TEST_CODEX_LINEAR_PROMPT must request a harmless Linear read",
+  );
+  assert.ok(
+    toolName && toolName.trim(),
+    "OCC_TEST_CODEX_LINEAR_TOOL_NAME must identify the real read tool",
+  );
+  assert.ok(
+    resultPattern && resultPattern.trim(),
     "OCC_TEST_CODEX_LINEAR_RESULT_EXPECT must identify known Linear data",
   );
 
@@ -192,7 +238,7 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
     { mode: 0o600, flag: "wx" },
   );
 
-  const f = await createQaInstallation(context, "kubernetes", artifacts, {
+  const f = await createOpenShellInstallation(context, "kubernetes", artifacts, {
     repositoryInputs: false,
     sandboxDriver: "openshell",
     sandboxNetworkPolicyFile: policyFile,
@@ -203,52 +249,78 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
     waitFor,
     proofMode: "codex",
   });
-  let deployedAgent;
-  let sessionKey;
+  let deployedAgent: DeployedAgent | undefined;
+  let sessionKey: string | undefined;
   try {
-    assert.ok(f.configuration.drivers.plugin.some(({ id }) => id === "codex-plugin"));
-    const base = `/namespaces/${f.namespace.id}`;
-    const preset = JSON.parse(
-      await readFile(new URL("../../deploy/presets/standard-codex.json", import.meta.url), "utf8"),
+    // Startup adds these fields after constructing the JS fixture's initial object.
+    const { configuration, namespace, state } = requireRecord(f, "QA installation");
+    const plugins = asRecord(asRecord(configuration)?.drivers)?.plugin;
+    assert.ok(
+      Array.isArray(plugins) &&
+        plugins.some((plugin: unknown) => asRecord(plugin)?.id === "codex-plugin"),
+    );
+    const namespaceId = requireString(asRecord(namespace)?.id, "Namespace ID");
+    const base = `/namespaces/${namespaceId}`;
+    const preset = requireRecord(
+      JSON.parse(
+        await readFile(
+          new URL("../../deploy/presets/standard-codex.json", import.meta.url),
+          "utf8",
+        ),
+      ),
+      "Standard Codex preset",
     );
     const name = `linear-read-${f.suffix}`;
-    const rendered = renderPresetTemplate(preset.template, {
+    const rendered = renderPresetTemplate(validatePresetTemplate(preset.template), {
       name,
       model,
       modelSecret: "provided-through-secret-api",
     });
-    rendered.configuration.values.agents.defaults.skipBootstrap = true;
+    const values = rendered.configuration?.values;
+    assert.ok(values, "Standard Codex preset must render configuration values");
+    const agents = requireRecord(values.agents, "Rendered agents configuration");
+    const defaults = requireRecord(agents.defaults, "Rendered agent defaults");
+    defaults.skipBootstrap = true;
 
     // The real Secret, Credential Source and provisioning APIs own all Agent mutation.
     // No imported ServiceAccount Driver, hand-written adapter or workload mutation is used.
-    const secret = await f.api("POST", `${base}/secrets`, {
-      name: `${name}-credential`,
-      value: token,
-    });
-    const source = await f.api("POST", `${base}/credential-sources`, {
-      name: `${name}-source`,
-      type: "codex-pat",
-      config: {},
-      secrets: { access_token: secret.ref },
-    });
+    const secret = requireRecord(
+      await f.api("POST", `${base}/secrets`, { name: `${name}-credential`, value: token }),
+      "Secret response",
+    );
+    const source = requireRecord(
+      await f.api("POST", `${base}/credential-sources`, {
+        name: `${name}-source`,
+        type: "codex-pat",
+        config: {},
+        secrets: { access_token: requireRecord(secret.ref, "Secret reference") },
+      }),
+      "Credential source response",
+    );
     assert.equal(source.state, "ready");
     const pluginId = "codex-plugin:linear@openai-curated-remote";
-    const submitted = await f.api("POST", `${base}/agents/provision`, {
-      requestId: `req_${randomUUID()}`,
-      name,
-      executionMode: "dedicated",
-      harnessAuth: { method: "credential_source", sourceId: source.id },
-      configuration: { kind: "agent", values: rendered.configuration.values },
-      plugins: {
-        [pluginId]: {
-          enabled: true,
-          toolDefaults: { approval: "provider_default", reviewer: "auto" },
+    const submitted = requireRecord(
+      await f.api("POST", `${base}/agents/provision`, {
+        requestId: `req_${randomUUID()}`,
+        name,
+        executionMode: "dedicated",
+        harnessAuth: {
+          method: "credential_source",
+          sourceId: requireString(source.id, "Credential source ID"),
         },
-      },
-    });
-    const provisioningPath = nativeProvisioningPath(f.namespace.id, submitted.provisioning);
+        configuration: { kind: "agent", values },
+        plugins: {
+          [pluginId]: {
+            enabled: true,
+            toolDefaults: { approval: "provider_default", reviewer: "auto" },
+          },
+        },
+      }),
+      "Provisioning submission",
+    );
+    const provisioningPath = nativeProvisioningPath(namespaceId, submitted.provisioning);
     const provisioned = await waitFor("OpenShell Linear provisioning", async () => {
-      const work = await f.api("GET", provisioningPath);
+      const work = requireRecord(await f.api("GET", provisioningPath), "Provisioning status");
       assert.notEqual(
         work.status,
         "failed",
@@ -256,17 +328,35 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
       );
       return work.status === "succeeded" && work;
     });
-    const agent = await f.api("GET", `${base}/agents/${provisioned.agentId}`);
-    agent.revision = await f.api(
-      "GET",
-      `${base}/agents/${agent.id}/revisions/${provisioned.revisionId}`,
+    const provisionedAgentId = requireString(provisioned.agentId, "Provisioned Agent ID");
+    const provisionedRevisionId = requireString(provisioned.revisionId, "Provisioned revision ID");
+    const agentResponse = requireRecord(
+      await f.api("GET", `${base}/agents/${provisionedAgentId}`),
+      "Agent response",
     );
-    f.agents.push(agent);
+    const agentId = requireString(agentResponse.id, "Agent ID");
+    const revision: unknown = await f.api(
+      "GET",
+      `${base}/agents/${agentId}/revisions/${provisionedRevisionId}`,
+    );
+    const cleanupTarget = Object.assign(agentResponse, {
+      id: agentId,
+      namespaceId: requireString(agentResponse.namespaceId, "Agent namespace ID"),
+      revision,
+    });
+    // Register cleanup before validating the revision fields used for observation.
+    const cleanupAgents: Pick<DeployedAgent, "id" | "namespaceId">[] = f.agents;
+    cleanupAgents.push(cleanupTarget);
+    const revisionResponse = requireRecord(revision, "Revision response");
+    const revisionId = requireString(revisionResponse.id, "Revision ID");
+    const agent = Object.assign(cleanupTarget, {
+      revision: Object.assign(revisionResponse, { id: revisionId }),
+    });
     deployedAgent = agent;
     const deployment = await waitFor("OpenShell Linear deployment", async () => {
-      const status = await f.api(
-        "GET",
-        `${base}/agents/${agent.id}/deployments/${agent.revision.id}`,
+      const status = requireRecord(
+        await f.api("GET", `${base}/agents/${agent.id}/deployments/${agent.revision.id}`),
+        "Deployment status",
       );
       assert.notEqual(status.status, "failed", "Linear deployment must succeed without repair");
       return status.status === "succeeded" && status;
@@ -276,20 +366,31 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
       [],
       "Linear must be installed without an authentication warning",
     );
-    assert.equal(agent.revision.plugins.plugins[pluginId].enabled, true);
+    const revisionPlugins = asRecord(asRecord(agent.revision.plugins)?.plugins);
+    assert.equal(asRecord(revisionPlugins?.[pluginId])?.enabled, true);
 
     // Kubernetes access below observes the deployed runtime and forwards its API;
     // it does not change configuration, credentials, Pods, or native state.
-    const harness = await f.pod(agent, "agent");
-    assert.equal(harness.metadata.labels["openclaw.dev/network-profile"], "provider-fenced-v1");
-    const owner = harness.metadata.ownerReferences?.find(({ kind }) => kind === "Sandbox");
-    assert.ok(owner?.name && owner.uid, "OpenShell must own the actual Codex Harness Pod");
-    const sandbox = await f.resource(
-      "sandboxes.agents.x-k8s.io",
-      owner.name,
-      harness.metadata.namespace,
+    const harness = requireRecord(await f.pod(agent, "agent"), "Harness Pod");
+    const metadata = requireRecord(harness.metadata, "Harness Pod metadata");
+    assert.equal(asRecord(metadata.labels)?.["openclaw.dev/network-profile"], "provider-fenced-v1");
+    const references = metadata.ownerReferences;
+    const owner = Array.isArray(references)
+      ? asRecord(references.find((reference: unknown) => asRecord(reference)?.kind === "Sandbox"))
+      : undefined;
+    assert.ok(
+      typeof owner?.name === "string" && owner.name && typeof owner.uid === "string" && owner.uid,
+      "OpenShell must own the actual Codex Harness Pod",
     );
-    assert.equal(sandbox.metadata.uid, owner.uid);
+    const sandbox = requireRecord(
+      await f.resource(
+        "sandboxes.agents.x-k8s.io",
+        owner.name,
+        requireString(metadata.namespace, "Harness Pod namespace"),
+      ),
+      "OpenShell Sandbox",
+    );
+    assert.equal(asRecord(sandbox.metadata)?.uid, owner.uid);
 
     // Query installed state from the Gateway's existing authorized connection
     // inputs. Its reusable transport token never leaves the Gateway container.
@@ -312,7 +413,7 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
         "exec",
         "-i",
         "--namespace",
-        f.state.platformNamespace,
+        requireString(asRecord(state)?.platformNamespace, "Platform namespace"),
         "deployment/openclaw-enterprise-api",
         "-c",
         "api",
@@ -322,7 +423,7 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
         "-",
       ],
       {
-        input: `await (${sendLinearRead.toString()})(${JSON.stringify({
+        input: `await (${sendLinearReadScript})(${JSON.stringify({
           namespaceId: agent.namespaceId,
           agentId: agent.id,
           sessionKey,
@@ -335,8 +436,12 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
     );
     const receipt = routed.split("\n").find((line) => line.startsWith("OCE_LINEAR_READ "));
     assert.ok(receipt, "OCE Gateway route must return a turn receipt");
-    const turn = JSON.parse(receipt.slice("OCE_LINEAR_READ ".length));
+    const turn = requireRecord(
+      JSON.parse(receipt.slice("OCE_LINEAR_READ ".length)),
+      "OCE Gateway turn receipt",
+    );
     assert.equal(turn.ok, true, `OCE Gateway turn failed at ${turn.stage}`);
+    const gatewayRunId = requireString(turn.runId, "OCE Gateway run ID");
     // A model claim is insufficient: require the exact native call linked to a
     // successful result matching known Linear data in this marked Agent turn.
     const toolEvidence = await native.assertSessionToolCallEvidence(agent, {
@@ -352,7 +457,7 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
       toolName,
       installedAndUsed: true,
       nativeToolResultVerified: true,
-      gatewayRunId: turn.runId,
+      gatewayRunId,
       sessionId: toolEvidence.sessionId,
       toolCallId: toolEvidence.toolCallId,
       setup: "shipped Kubernetes/OpenShell installation and public OCE provisioning APIs",
@@ -378,7 +483,7 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
           /* Keep the original failure if logs are unavailable. */
         }
       }
-      let binding;
+      let binding: Awaited<ReturnType<typeof native.readCodexSessionBinding>> | undefined;
       if (sessionKey !== undefined) {
         try {
           binding = await native.readCodexSessionBinding(deployedAgent, { sessionKey });
@@ -387,9 +492,16 @@ export async function verifyOpenShellLinearRead(context, artifacts) {
         }
       }
       for (const [method, params, name] of [
-        ["mcpServerStatus/list", { threadId: binding?.threadId, serverName: "codex_apps" }, "mcp"],
+        [
+          "mcpServerStatus/list",
+          {
+            threadId: binding && "threadId" in binding ? binding.threadId : undefined,
+            serverName: "codex_apps",
+          },
+          "mcp",
+        ],
         ["config/read", { includeLayers: false }, "plugin-config"],
-      ]) {
+      ] as const) {
         try {
           const status = await f.execRole(deployedAgent, "gateway", [
             "node",
