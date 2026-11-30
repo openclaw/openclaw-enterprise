@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,14 +37,17 @@ const (
 	// rewrite the Keycloak host to it.
 	developmentKeycloakEnvoyService = "occ-development-keycloak"
 	// k3d publishes 127.0.0.1:443 to this NodePort of the Envoy Service.
-	developmentKeycloakNodePort     = 30443
-	developmentKeycloakHostPort     = 443
-	developmentKeycloakTLSSecret    = "occ-development-keycloak-tls"
-	developmentKeycloakRealm        = "oce"
-	developmentKeycloakClientID     = "oce-console"
-	developmentKeycloakRealmFile    = "tests/fixtures/keycloak/realm-oce.json"
-	developmentKeycloakImageFile    = "tests/fixtures/keycloak/image.json"
-	developmentKeycloakRealmHashKey = "openclaw.dev/realm-sha256"
+	developmentKeycloakNodePort = 30443
+	developmentKeycloakHostPort = 443
+	// Envoy Gateway listens on 10443 for a 443 listener; NetworkPolicy matches
+	// the Pod port after DNAT, not the Service port (dogfood finding D82).
+	developmentKeycloakEnvoyTargetPort = 10443
+	developmentKeycloakTLSSecret       = "occ-development-keycloak-tls"
+	developmentKeycloakRealm           = "oce"
+	developmentKeycloakClientID        = "oce-console"
+	developmentKeycloakRealmFile       = "tests/fixtures/keycloak/realm-oce.json"
+	developmentKeycloakImageFile       = "tests/fixtures/keycloak/image.json"
+	developmentKeycloakRealmHashKey    = "openclaw.dev/realm-sha256"
 	// The chart's Gateway name for release openclaw-enterprise; the routing CA
 	// Issuer and root Secret derive from it.
 	developmentChartGatewayName = "openclaw-enterprise-agent-gateways"
@@ -237,7 +241,7 @@ type developmentKeycloakInput struct {
 
 // developmentKeycloakManifests renders everything the profile applies before
 // the TLS Secret mirror: the Keycloak workload and Gateway in their own
-// Namespace, the listener Certificate in the release
+// Namespace, the listener Certificate and API egress in the release
 // Namespace, and the CoreDNS rewrite.
 func developmentKeycloakManifests(in developmentKeycloakInput) []any {
 	host := developmentKeycloakHost(in.Cluster)
@@ -641,12 +645,62 @@ func developmentKeycloakSubject(realm []byte, username string) (string, error) {
 	return "", fmt.Errorf("%s has no user %s with a fixed ID", developmentKeycloakRealmFile, username)
 }
 
+// validateDevelopmentKeycloakService accepts only the dedicated Gateway's Service.
+func validateDevelopmentKeycloakService(data []byte) error {
+	var service struct {
+		Metadata struct {
+			Name      string            `json:"name"`
+			Namespace string            `json:"namespace"`
+			Labels    map[string]string `json:"labels"`
+		} `json:"metadata"`
+		Spec struct {
+			Type       string            `json:"type"`
+			ClusterIP  string            `json:"clusterIP"`
+			ClusterIPs []string          `json:"clusterIPs"`
+			Selector   map[string]string `json:"selector"`
+			Ports      []struct {
+				Protocol   string `json:"protocol"`
+				Port       int    `json:"port"`
+				TargetPort int    `json:"targetPort"`
+				NodePort   int    `json:"nodePort"`
+			} `json:"ports"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(data, &service); err != nil {
+		return fmt.Errorf("read Keycloak Envoy Service: %w", err)
+	}
+	if service.Metadata.Name != developmentKeycloakEnvoyService || service.Metadata.Namespace != "envoy-gateway-system" || service.Spec.Type != "NodePort" {
+		return fmt.Errorf("Keycloak Envoy Service identity does not match the owned publication")
+	}
+	for key, want := range map[string]string{
+		"gateway.envoyproxy.io/owning-gateway-name":      developmentKeycloakGateway,
+		"gateway.envoyproxy.io/owning-gateway-namespace": developmentKeycloakNamespace,
+	} {
+		if service.Metadata.Labels[key] != want || service.Spec.Selector[key] != want {
+			return fmt.Errorf("Keycloak Envoy Service is not owned by the dedicated Gateway")
+		}
+	}
+	if len(service.Spec.Ports) != 1 || service.Spec.Ports[0].Protocol != "TCP" || service.Spec.Ports[0].Port != 443 || service.Spec.Ports[0].TargetPort != developmentKeycloakEnvoyTargetPort || service.Spec.Ports[0].NodePort != developmentKeycloakNodePort {
+		return fmt.Errorf("Keycloak Envoy Service does not expose the expected TLS listener")
+	}
+	if len(service.Spec.ClusterIPs) == 0 || service.Spec.ClusterIP != service.Spec.ClusterIPs[0] {
+		return fmt.Errorf("Keycloak Envoy Service has no consistent ClusterIP addresses")
+	}
+	for _, value := range service.Spec.ClusterIPs {
+		address, err := netip.ParseAddr(value)
+		if err != nil || !address.IsGlobalUnicast() || !address.Is4() || address.Zone() != "" {
+			return fmt.Errorf("Keycloak Envoy Service requires a unicast IPv4 ClusterIP")
+		}
+	}
+	return nil
+}
+
 // developmentKeycloakSignInValues derives the second Helm pass from the first:
 // OIDC sign-in against the development Keycloak, the bootstrap administrator as
 // the recovery account, and passwords for that account only. It preserves native
 // Agent administration and the hosts used to derive the shared session cookie scope.
 // Every key is an existing chart value.
-func developmentKeycloakSignInValues(first []byte, cluster, recoveryUserID string) ([]byte, error) {
+func developmentKeycloakSignInValues(first []byte, cluster, recoveryUserID string, service []byte) ([]byte, error) {
 	if !developmentRecoveryUserID.MatchString(recoveryUserID) {
 		return nil, fmt.Errorf("the development administrator's user ID is not a valid auth.recoveryUserId")
 	}
@@ -657,6 +711,9 @@ func developmentKeycloakSignInValues(first []byte, cluster, recoveryUserID strin
 	auth, _ := values["auth"].(map[string]any)
 	if baseURL, _ := auth["baseUrl"].(string); !strings.HasPrefix(baseURL, "https://") {
 		return nil, fmt.Errorf("Keycloak sign-in needs the first Helm pass's HTTPS auth.baseUrl")
+	}
+	if err := validateDevelopmentKeycloakService(service); err != nil {
+		return nil, err
 	}
 	issuer := developmentKeycloakIssuer(cluster)
 	endpoints := issuer + "/protocol/openid-connect/"
@@ -723,7 +780,11 @@ func (r *runner) signInDevelopmentKeycloak(ctx context.Context, state *developme
 	if err != nil {
 		return err
 	}
-	values, err := developmentKeycloakSignInValues(first, state.Cluster, userID)
+	service, err := r.output(ctx, "kubectl", "--kubeconfig", filepath.Join(state.directory, "kubeconfig"), "--context", "k3d-"+state.Cluster, "-n", "envoy-gateway-system", "get", "service", developmentKeycloakEnvoyService, "-o", "json")
+	if err != nil {
+		return fmt.Errorf("read owned Keycloak Envoy Service: %w", err)
+	}
+	values, err := developmentKeycloakSignInValues(first, state.Cluster, userID, service)
 	if err != nil {
 		return err
 	}

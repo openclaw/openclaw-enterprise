@@ -40,7 +40,7 @@ export function registerProviderCases() {
       await settle(
         cases.map(async ({ preset, proxy, googleEnabled }) => {
           const label = `${preset}, Google ${googleEnabled ? "on" : "off"}`;
-          // Reuse these renders to cover the example install's egress and Secret
+          // Reuse these renders to cover the example install's Secret
           // placement: only the API receives sign-in and trusted-proxy settings.
           const environment = await renders(
             label,

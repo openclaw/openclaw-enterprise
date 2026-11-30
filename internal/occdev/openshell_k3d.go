@@ -296,7 +296,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	}()
 
 	var runtimeImage string
-	if sandboxDriver == "none" {
+	selectedRuntime := r.env["OCC_KUBERNETES_RUNTIME_IMAGE"] != ""
+	verifyCodexSandbox := sandboxDriver == "none" && r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] != "danger-full-access"
+	if verifyCodexSandbox && !selectedRuntime {
 		runtimeImage, err = r.importRuntime(ctx, state)
 		if err != nil {
 			return err
@@ -305,17 +307,30 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 
 	// Nothing below needs the controller, PostgreSQL or repository images until
 	// the network check, so import them while the Codex sandbox check and the
-	// routing controller rollouts wait on the cluster. OpenShell's runtime follows
-	// PostgreSQL/repository imports in the same sibling, so builds stay serial. The
-	// network check needs only the controller image and runs in this overlap
-	// too; the platform install below still waits for it.
+	// routing controller rollouts wait on the cluster. A selected runtime image
+	// is never built, so Sandbox Driver none imports it in the Codex branch
+	// alongside those images; source builds stay serial (before this overlap when
+	// the Codex check needs the runtime image, and after PostgreSQL/repository
+	// imports when it does not). The network check needs only the controller
+	// image and runs in this overlap too; the platform install below still waits
+	// for it.
 	var codexSeccompProfile, routingPodCIDR string
 	var controllerImage, postgresImage, repositoryImage string
 	var assets *openShellDevelopmentAssets
 	err = r.concurrently(ctx, func(ctx context.Context, r *runner) error {
 		var err error
 		if sandboxDriver == "none" {
-			codexSeccompProfile, err = r.prepareDevelopmentCodexSandbox(ctx, state, runtimeImage, timeoutSeconds)
+			codexRuntimeImage := ""
+			if verifyCodexSandbox {
+				if selectedRuntime {
+					runtimeImage, err = r.importRuntime(ctx, state)
+					if err != nil {
+						return err
+					}
+				}
+				codexRuntimeImage = runtimeImage
+			}
+			codexSeccompProfile, err = r.prepareDevelopmentCodexSandbox(ctx, state, codexRuntimeImage, timeoutSeconds)
 			if err != nil {
 				if ctx.Err() != nil {
 					return err
@@ -357,11 +372,13 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 					return fmt.Errorf("import the development repository service image: %w", err)
 				}
 			}
-			if sandboxDriver == "openshell" {
+			if sandboxDriver == "openshell" || (sandboxDriver == "none" && !verifyCodexSandbox) {
 				runtimeImage, err = r.importRuntime(ctx, state)
 				if err != nil {
 					return err
 				}
+			}
+			if sandboxDriver == "openshell" {
 				// Large image imports finish before the smaller OpenShell assets, so
 				// image GC cannot evict them. Prepare the controller/CRDs and images
 				// while probes finish; platform trust and credentials still wait below
@@ -485,6 +502,9 @@ func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developm
 		if err != nil {
 			return err
 		}
+	}
+	if err := r.setDefaultOpenShellModelCeiling(ctx, state); err != nil {
+		return err
 	}
 	if err := writeInstallation(state, inputs.runtimeImage, inputs.openShell, openShellGatewayAddress, inputs.codexSeccompProfile, statusProxySource); err != nil {
 		return err
@@ -889,10 +909,13 @@ func (r *runner) helmUpgrade(ctx context.Context, state *developmentState, value
 }
 
 // applyDevelopmentRestartEgress keeps the control plane connected after
-// `k3d cluster stop` and `start` or a host reboot. Isolated workers need access
-// to PostgreSQL by Pod label and to the owned k3d network subnet because their
-// addresses can change on restart. Upgrade preflight Pods need the same access.
-// The API Pod has unrestricted egress and must not be selected by these policies.
+// `k3d cluster stop` and `start` or a host reboot. The chart admits PostgreSQL
+// and the Kubernetes API only as explicit /32 hosts, and both addresses can
+// change on restart. This launcher-owned policy adds the same egress by
+// PostgreSQL Pod label and by the owned k3d network subnet. The image upgrade
+// helper's startup preflight Pods (component upgrade-preflight) check the
+// candidate database and Compute as the API and worker do, so they get the
+// same egress; without it a moved PostgreSQL Pod refuses every upgrade.
 func (r *runner) applyDevelopmentRestartEgress(ctx context.Context, state *developmentState, clusterIP string, clusterPort int) error {
 	subnet, err := r.developmentNodeSubnet(ctx, state, clusterIP)
 	if err != nil {
@@ -911,7 +934,7 @@ func (r *runner) applyDevelopmentRestartEgress(ctx context.Context, state *devel
 			map[string]any{
 				"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": kubernetesMetadata("openclaw-development-postgres-egress", namespace, labels),
 				"spec": map[string]any{
-					"podSelector": components("worker", "initialization", "upgrade-preflight"), "policyTypes": []string{"Egress"},
+					"podSelector": components("api", "worker", "initialization", "upgrade-preflight"), "policyTypes": []string{"Egress"},
 					"egress": []any{map[string]any{
 						"to":    []any{map[string]any{"podSelector": map[string]any{"matchLabels": map[string]string{"app": "postgres"}}}},
 						"ports": []any{map[string]any{"protocol": "TCP", "port": 5432}},
@@ -921,7 +944,7 @@ func (r *runner) applyDevelopmentRestartEgress(ctx context.Context, state *devel
 			map[string]any{
 				"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": kubernetesMetadata("openclaw-development-kubernetes-egress", namespace, labels),
 				"spec": map[string]any{
-					"podSelector": components("worker", "initialization", "upgrade-preflight", "collector"), "policyTypes": []string{"Egress"},
+					"podSelector": components("api", "worker", "initialization", "upgrade-preflight", "collector"), "policyTypes": []string{"Egress"},
 					"egress": []any{map[string]any{
 						"to":    []any{map[string]any{"ipBlock": map[string]string{"cidr": subnet}}},
 						"ports": []any{map[string]any{"protocol": "TCP", "port": clusterPort}},
@@ -1086,11 +1109,7 @@ func developmentOpenShellNetworkPolicies(namespace string, labels map[string]str
 			map[string]any{
 				"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": kubernetesMetadata("openclaw-enterprise-openshell-egress", namespace, labels),
 				"spec": map[string]any{
-					"podSelector": map[string]any{"matchLabels": map[string]string{
-						"app.kubernetes.io/name":      "openclaw-enterprise",
-						"app.kubernetes.io/instance":  "openclaw-enterprise",
-						"app.kubernetes.io/component": "worker",
-					}},
+					"podSelector": controlPlaneClients,
 					"policyTypes": []string{"Egress"},
 					"egress":      []any{map[string]any{"to": []any{map[string]any{"podSelector": map[string]any{"matchLabels": gatewayLabels}}}, "ports": port}},
 				},

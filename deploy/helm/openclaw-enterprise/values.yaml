@@ -156,7 +156,9 @@ repositoryCredentials:
   # Preserve the current hostname during upgrades; it pins TLS and sessions.
   hostname: ""
   backendId: ""
-  # Operator-created immutable, versioned ConfigMap shared by all three consumers.
+  # Mount this operator-created versioned ConfigMap in API, worker and Installation checks.
+  # Set it for selected TokenService Git even when the legacy sender is disabled; configure
+  # the GitHub Backend registryPath as /etc/openclaw/repository-registry/registry.json.
   registryConfigMapName: ""
   registryKey: registry.json
   serviceConfigSecretName: ""
@@ -172,8 +174,6 @@ repositoryCredentials:
   # gatewayRouting.caSecretName, never with a credential Secret.
   publicCaSecretName: ""
   publicCaKey: ca.crt
-  upstreamCidrs: []
-  upstreamPort: 443 # decimal, without leading zeros
 
 # Anonymous reads of known public GitHub repositories, for ordinary dedicated
 # Codex Agents whose authored proxy allows the exact Service IP. No GitHub App or token required.
@@ -280,6 +280,12 @@ channelEgress:
   inspectionPort: 19004
   # Include every Pod, Service and node CIDR, including public node addresses.
   excludedCidrs: []
+  # Installation-approved proxy endpoints and their exact IPv4 /32 addresses.
+  upstreamProxies: []
+  # Complete public/private trust bundle in the Envoy namespace.
+  proxyTrust:
+    caSecretName: ""
+    caKey: ca.pem
   image: envoyproxy/envoy@sha256:ccb37e93d8274a525fe00d67287716dbe3d58bc4237d7627af9e64fae0fd25c8
   replicas: 1
   resources:
@@ -305,8 +311,6 @@ executionCluster:
   apiKubeconfigSecretName: ""
   workerKubeconfigSecretName: ""
   kubeconfigKey: kubeconfig
-  apiCidrs: []
-  apiPort: 6443
 
 dns:
   namespace: kube-system
@@ -358,20 +362,6 @@ openshellGit:
   issuerPublicKeyConfigMapName: ""
   # Trusted OpenShell Gateway and supervisor callers: namespace and Pod labels required.
   clients: []
-
-# Optional OCE custody for explicitly enrolled, Agent-scoped GitHub metadata reads.
-# In the Installation's drivers.credential_proxy.configuration.preparedGitHub set
-# custodyKeyPath: /etc/openclaw/prepared-github/custody.key. Supply a dedicated
-# Secret with exactly 32 random binary bytes at custody.key, keep it stable across
-# API and worker restarts, and protect its backup separately from the database.
-# The issuer's App key belongs to an OCC Secret, never to this Secret or Helm values.
-preparedGitHub:
-  custodySecretName: ""
-  # Operator-maintained, exact api.github.com IPv4 destinations for issue/retire.
-  issuerCidrs: []
-  issuerPort: 443 # decimal, without leading zeros
-  # Optional public ca.crt for an explicitly configured private HTTPS issuer.
-  issuerCaConfigMapName: ""
 
 # Closed OpenShell canary only: operator-owned Namespace, no initialization Job.
 # Bind the existing OCE Namespace ID and independently observed Kubernetes UID.

@@ -81,7 +81,7 @@ function input(controlPlane: TestInput = {}) {
 function codexInput(codex: TestInput = {}) {
   return {
     runtime: { ...input({}).runtime, codexSeccompProfile: "profiles/codex.json" },
-    codex,
+    codex: { ...codex },
   };
 }
 
@@ -96,7 +96,6 @@ const repositoryInput = {
   appKeySecretName: "occ-repository-app-key",
   tlsSecretName: "occ-repository-tls",
   publicCaSecretName: "occ-repository-ca",
-  upstreamCidrs: ["192.0.2.30/32"],
 };
 
 test("profile renderer refuses the retired signing gateway without preparing outputs", async () => {

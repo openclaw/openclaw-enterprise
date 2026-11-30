@@ -1,6 +1,7 @@
 package occdev
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json/v2"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -494,7 +496,7 @@ func firstPassValues(t *testing.T) []byte {
 }
 
 func TestKeycloakSignInValuesEnableOIDCForTheRecoveryAdministrator(t *testing.T) {
-	data, err := developmentKeycloakSignInValues(firstPassValues(t), "occ-dev-test", "user_Admin-1")
+	data, err := developmentKeycloakSignInValues(firstPassValues(t), "occ-dev-test", "user_Admin-1", keycloakServiceJSON(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -588,11 +590,11 @@ func assertChartValues(t *testing.T, values map[string]any, key string) {
 }
 
 func TestKeycloakSignInValuesRefuseAnHTTPConsoleOrAnInvalidUserID(t *testing.T) {
-	if _, err := developmentKeycloakSignInValues(firstPassValues(t), "occ-dev-test", "-bad id"); err == nil {
+	if _, err := developmentKeycloakSignInValues(firstPassValues(t), "occ-dev-test", "-bad id", keycloakServiceJSON(t)); err == nil {
 		t.Fatal("an invalid recovery user ID was accepted")
 	}
 	plain, _ := json.Marshal(map[string]any{"auth": map[string]string{"baseUrl": "http://127.0.0.1:3000"}})
-	if _, err := developmentKeycloakSignInValues(plain, "occ-dev-test", "user1"); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+	if _, err := developmentKeycloakSignInValues(plain, "occ-dev-test", "user1", keycloakServiceJSON(t)); err == nil || !strings.Contains(err.Error(), "HTTPS") {
 		t.Fatalf("an HTTP base URL was accepted: %v", err)
 	}
 }
@@ -690,7 +692,8 @@ func TestKeycloakSignInRunsTheSecondPassAndAttachesAlice(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(directory, "helm-values.json"), firstPassValues(t), 0600); err != nil {
 		t.Fatal(err)
 	}
-	fakeEngine(t, "kubectl", `"apply -f "*) cp "$3" "`+record+`/applied-$(basename "$3")" ;;
+	fakeEngine(t, "kubectl", `"--kubeconfig "*" get service occ-development-keycloak -o json") printf '%s\n' `+shellQuote(string(keycloakServiceJSON(t)))+` ;;
+"apply -f "*) cp "$3" "`+record+`/applied-$(basename "$3")" ;;
 `)
 	fakeEngine(t, "helm", `"upgrade --install openclaw-enterprise "*) while [ $# -gt 0 ]; do [ "$1" = -f ] && cp "$2" "`+record+`/helm-values.json"; shift; done; touch "`+record+`/upgraded" ;;
 `)
@@ -795,6 +798,106 @@ func TestDevelopmentConsoleTrustsOnlyTheBrowserCA(t *testing.T) {
 		}
 		if err := console.call(context.Background(), http.MethodGet, "/api/auth/providers", nil, nil); err == nil || !strings.Contains(err.Error(), "certificate") {
 			t.Fatalf("%s: a certificate from another CA was trusted: %v", origin, err)
+		}
+	}
+}
+
+// This is the Kubernetes Service response, not a caller-provided allowlist.
+func keycloakServiceJSON(t *testing.T) []byte {
+	t.Helper()
+	return mustJSON(t, map[string]any{
+		"metadata": map[string]any{"name": "occ-development-keycloak", "namespace": "envoy-gateway-system", "labels": map[string]string{
+			"gateway.envoyproxy.io/owning-gateway-name": "keycloak", "gateway.envoyproxy.io/owning-gateway-namespace": "occ-development-keycloak",
+		}},
+		"spec": map[string]any{"type": "NodePort", "clusterIP": "10.43.0.42", "clusterIPs": []string{"10.43.0.42"},
+			"selector": map[string]string{"gateway.envoyproxy.io/owning-gateway-name": "keycloak", "gateway.envoyproxy.io/owning-gateway-namespace": "occ-development-keycloak"},
+			"ports":    []any{map[string]any{"protocol": "TCP", "port": 443, "targetPort": 10443, "nodePort": 30443}},
+		},
+	})
+}
+
+func TestKeycloakSignInRejectsUnownedOrInvalidService(t *testing.T) {
+	for name, mutate := range map[string]func(map[string]any){
+		"wrong name":        func(s map[string]any) { s["metadata"].(map[string]any)["name"] = "other" },
+		"wrong namespace":   func(s map[string]any) { s["metadata"].(map[string]any)["namespace"] = "default" },
+		"wrong owner":       func(s map[string]any) { s["metadata"].(map[string]any)["labels"] = map[string]string{} },
+		"wrong destination": func(s map[string]any) { s["spec"].(map[string]any)["selector"] = map[string]string{} },
+		"wrong listener":    func(s map[string]any) { s["spec"].(map[string]any)["ports"] = []any{} },
+		"headless":          func(s map[string]any) { s["spec"].(map[string]any)["clusterIP"] = "None" },
+		"missing addresses": func(s map[string]any) { delete(s["spec"].(map[string]any), "clusterIPs") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var service map[string]any
+			if err := json.Unmarshal(keycloakServiceJSON(t), &service); err != nil {
+				t.Fatal(err)
+			}
+			mutate(service)
+			if _, err := developmentKeycloakSignInValues(firstPassValues(t), "occ-dev-test", "user1", mustJSON(t, service)); err == nil {
+				t.Fatal("unsafe Service accepted")
+			}
+		})
+	}
+	for _, address := range []string{"0.0.0.0", "127.0.0.1", "169.254.1.1", "224.0.0.1", "::", "::1", "fe80::1", "ff02::1", "10.0.0.0/8", "::ffff:10.43.0.42", "fd00::42", "invalid"} {
+		t.Run(address, func(t *testing.T) {
+			var service map[string]any
+			if err := json.Unmarshal(keycloakServiceJSON(t), &service); err != nil {
+				t.Fatal(err)
+			}
+			spec := service["spec"].(map[string]any)
+			spec["clusterIP"], spec["clusterIPs"] = address, []string{address}
+			if err := validateDevelopmentKeycloakService(mustJSON(t, service)); err == nil {
+				t.Fatal("unsafe address accepted")
+			}
+		})
+	}
+}
+
+func TestKeycloakSecondPassUsesControlPlaneEgress(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("Helm is required to verify the rendered policy set")
+	}
+	first := map[string]any{}
+	if err := json.Unmarshal(firstPassValues(t), &first); err != nil {
+		t.Fatal(err)
+	}
+	delete(first, "repositoryCredentials")
+	first["bootstrap"] = map[string]any{"adminEmail": developmentAdministratorEmail, "credentials": map[string]string{"secretName": "bootstrap-credentials"}}
+	first["api"] = map[string]any{"clients": []any{map[string]any{"namespace": "oce-system", "podLabels": map[string]string{"app.kubernetes.io/name": "occ-kubernetes-dev-client"}}}}
+	first["images"] = map[string]string{"controller": "controller@" + profileTestDigest}
+	first["database"] = map[string]any{"cidrs": []string{"10.42.0.20/32"}}
+	first["channelEgress"] = map[string]any{"enabled": false}
+	first["cluster"] = map[string]any{"cidrs": []string{"172.30.42.3/32"}, "port": 6443}
+	second, err := developmentKeycloakSignInValues(mustJSON(t, first), "occ-dev-test", "user1", keycloakServiceJSON(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "values.json")
+	if err := os.WriteFile(path, second, 0600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(helm, "template", "openclaw-enterprise", "deploy/helm/openclaw-enterprise", "--namespace", "oce-system", "-f", path)
+	command.Dir = repositoryRoot(t)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Helm render: %v\n%s", err, output)
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(output))
+	for {
+		var item map[string]any
+		err := decoder.Decode(&item)
+		if err == io.EOF {
+			t.Fatal("missing control-plane egress policy")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item["kind"] == "NetworkPolicy" && field(t, item, "metadata", "name") == "openclaw-enterprise-control-plane-egress" {
+			rules := field(t, item, "spec", "egress").([]any)
+			if len(rules) != 1 || len(rules[0].(map[string]any)) != 0 {
+				t.Fatalf("control-plane egress = %v", rules)
+			}
+			return
 		}
 	}
 }

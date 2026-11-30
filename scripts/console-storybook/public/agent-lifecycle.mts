@@ -23,12 +23,12 @@ type StoredAgent = {
   backendId?: unknown;
   executionMode?: unknown;
   gatewayManagedMode?: unknown;
+  networkProxy?: unknown;
   harnessAuth?: unknown;
   credentialSources?: unknown;
   plugins?: unknown;
   pluginApprovers?: unknown;
   repositoryAccess?: unknown;
-  repositoryBindings?: unknown;
   configurationReadError?: unknown;
 };
 export type StoredDeployment = Omit<
@@ -52,6 +52,7 @@ export type CreatedRevision = {
   revision: number;
   backendId: unknown;
   gatewayManagedMode: unknown;
+  networkProxy?: unknown;
   createdAt: string;
   configurationId: string;
   configurationKind: StoredConfiguration["kind"];
@@ -92,6 +93,7 @@ type UnreadableRevision = Pick<
 };
 type StoredRevision = CreatedRevision | UnreadableRevision;
 type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
+  agentNetworkProxy?: AgentWire["networkProxy"];
   harnessOverrides?: Record<string, unknown>;
   candidateSuperseded?: boolean;
   candidateSelected?: boolean;
@@ -108,7 +110,6 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   agentPlugins?: AgentWire["plugins"];
   agentPluginApprovers?: AgentWire["pluginApprovers"];
   repositoryAccess?: AgentWire["repositoryAccess"];
-  repositoryBindings?: AgentWire["repositoryBindings"];
   workspaceFiles?: Readonly<Record<string, string>>;
   pluginCapabilities?: { driver: unknown };
   policyState?: string;
@@ -120,12 +121,14 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   deploymentLastAttempt?: NonNullable<AgentDeploymentStatusWire["progress"]>["lastAttempt"];
   candidateDeploymentWarnings?: AgentDeploymentStatusWire["warnings"];
   candidateActivates?: boolean;
+  candidateFailsOnPoll?: true;
   emptyAgents?: boolean;
   unreadableAgentConfiguration?: string;
   unreadableRevisionConfiguration?: string;
   transport?: boolean;
   stoppedOnListReread?: boolean;
   deletingOnListReread?: boolean;
+  deploymentOnListReread?: "same" | "replacement";
   deletingOnRefresh?: boolean;
   stopElsewhereOnReread?: boolean;
   failedRedeployOnReread?: boolean;
@@ -147,12 +150,6 @@ function property(value: unknown, key: string): unknown {
 }
 function optionalProperty(value: unknown, key: string): unknown {
   return value === null || value === undefined ? undefined : property(value, key);
-}
-function repositoryBindings(value: unknown): readonly unknown[] {
-  if (!Array.isArray(value)) {
-    throw new TypeError("Invalid preview repository bindings");
-  }
-  return value;
 }
 function spreadProperties(value: unknown): Record<string, unknown> {
   const boxed: unknown = Object(value);
@@ -183,6 +180,7 @@ function lastPageRevision(page: StoredRevision[]) {
 }
 
 const currentRevisionId = "rev_00000000-0000-4000-8000-000000000006";
+const otherAgentId = "agt_00000000-0000-4000-8000-000000000002";
 const candidateRevisionId = "rev_00000000-0000-4000-8000-000000000007";
 const hiddenRevisionId = "rev_00000000-0000-4000-8000-000000000008";
 // v8, deployed from elsewhere after the page loaded (failedRedeployOnReread).
@@ -248,6 +246,9 @@ export function createAgentLifecycle(
     configurationId: config.id,
     executionMode: "dedicated",
     gatewayManagedMode: true,
+    ...(scenario.agentNetworkProxy === undefined
+      ? {}
+      : { networkProxy: structuredClone(scenario.agentNetworkProxy) }),
     harnessAuth: selectedAuth,
     credentialSources: structuredClone(
       scenario.credentialSources ??
@@ -265,15 +266,11 @@ export function createAgentLifecycle(
     ...(scenario.repositoryAccess
       ? { repositoryAccess: structuredClone(scenario.repositoryAccess) }
       : {}),
-    ...(scenario.repositoryBindings
-      ? { repositoryBindings: structuredClone(scenario.repositoryBindings) }
-      : {}),
   };
   for (const [name, content] of Object.entries(scenario.workspaceFiles ?? {})) {
     files.set(`${agent.id}/${name}`, content);
   }
 
-  agents.set(seedAgentId, agent);
   credentials.set(seedAgentId, { transportConfigured: scenario.transport !== false });
   function snapshot(owner: StoredAgent, id: string, revision: number): CreatedRevision {
     const configuration =
@@ -297,6 +294,9 @@ export function createAgentLifecycle(
       revision,
       backendId: owner.backendId ?? null,
       gatewayManagedMode: owner.gatewayManagedMode,
+      ...(owner.networkProxy === undefined
+        ? {}
+        : { networkProxy: structuredClone(owner.networkProxy) }),
       configurationId: configuration.id,
       configurationKind: configuration.kind,
       configurationGeneration: configuration.generation,
@@ -334,20 +334,29 @@ export function createAgentLifecycle(
       compute: { id: "kubernetes-demo", implementation: "kubernetes" },
       ...(scenario.policyState ? { sandboxDriverId: "sandbox-story" } : {}),
       servicePrincipalId: owner.servicePrincipalId,
-      ...(optionalProperty(owner.repositoryBindings, "length")
+      ...(isRecord(owner.repositoryAccess) &&
+      Array.isArray(owner.repositoryAccess.repositories) &&
+      owner.repositoryAccess.repositories.length
         ? {
             repositoryCredentials: {
               driver: { id: "github-demo", implementation: "github" },
               deadlineWallMs: Date.parse(createdAt) + 3600000,
-              bindings: repositoryBindings(owner.repositoryBindings).map((binding) => ({
-                ...spreadProperties(binding),
-                backendId: "github-demo",
-                grant: {
-                  providerInstanceId: "github-demo",
-                  repositoryId: `demo-${property(binding, "repositoryRef")}`,
-                  grantId: `demo-${property(binding, "repositoryRef")}-${property(binding, "profile")}`,
-                },
-              })),
+              bindings: owner.repositoryAccess.repositories.map((binding: unknown) => {
+                const repositoryRef = property(binding, "repositoryRef");
+                const profile =
+                  optionalProperty(binding, "profile") ??
+                  property(owner.repositoryAccess, "defaultProfile");
+                return {
+                  repositoryRef,
+                  profile,
+                  backendId: "github-demo",
+                  grant: {
+                    providerInstanceId: "github-demo",
+                    repositoryId: `demo-${repositoryRef}`,
+                    grantId: `demo-${repositoryRef}-${profile}`,
+                  },
+                };
+              }),
             },
           }
         : {}),
@@ -432,27 +441,37 @@ export function createAgentLifecycle(
             ? deploymentError(candidate.createdAt)
             : null,
         warnings: scenario.candidateDeploymentWarnings ?? [],
-        // The next status poll records success and selects v7 for service.
-        ...(scenario.candidateActivates ? { reads: 0 } : {}),
+        // The first read is pending, and the next poll records the configured outcome.
+        ...(scenario.candidateActivates || scenario.candidateFailsOnPoll ? { reads: 0 } : {}),
       });
     }
   }
-  if (scenario.emptyAgents) {
-    agents.clear();
-  } else {
+  if (!scenario.emptyAgents) {
     const otherAgent = {
       ...agent,
-      id: "agt_00000000-0000-4000-8000-000000000002",
+      id: otherAgentId,
       name: "Documentation assistant",
     };
     delete otherAgent.activeRevisionId;
-    agents.set(otherAgent.id, otherAgent);
+    if (scenario.deploymentOnListReread) {
+      const stopped = { ...otherAgent, desiredRuntimeState: "stopped" };
+      agents.set(otherAgentId, { ...stopped, name: "Apricot assistant" });
+      agents.set(seedAgentId, agent);
+      // Leave room to scroll the deployment to the top of a phone after the first row goes.
+      for (let index = 1; index <= 4; index += 1) {
+        const id = nextId("agt");
+        agents.set(id, { ...stopped, id, name: `Support assistant ${index}` });
+      }
+    } else {
+      agents.set(seedAgentId, agent);
+      agents.set(otherAgent.id, otherAgent);
+    }
   }
   if (scenario.unreadableAgentConfiguration) {
     delete agent.harnessAuth;
     delete agent.plugins;
     delete agent.pluginApprovers;
-    delete agent.repositoryBindings;
+    delete agent.repositoryAccess;
     agent.configurationReadError = {
       code: "SAVED_CONFIGURATION_UNREADABLE",
       field: scenario.unreadableAgentConfiguration,
@@ -515,6 +534,25 @@ export function createAgentLifecycle(
         // Another person's deletion of the first Agent started after the list's first read.
         if (scenario.deletingOnListReread && reread) {
           agent.status = "deleting";
+        }
+        // While the tab was away another person removed the preceding row and may have deployed v2.
+        if (scenario.deploymentOnListReread && agentListReadCount === 2) {
+          agents.delete(otherAgentId);
+          if (scenario.deploymentOnListReread === "replacement") {
+            const next = snapshot(agent, "rev_00000000-0000-4000-8000-000000000002", 2);
+            revisions.set(next.id, next);
+            deployments.set(next.id, {
+              deploymentId: next.id,
+              namespaceId,
+              agentId: agent.id,
+              status: "succeeded",
+              cleanup: null,
+              progress: null,
+              error: null,
+              warnings: [],
+            });
+            agent.activeRevisionId = next.id;
+          }
         }
         return response([...agents.values()]);
       }
@@ -584,6 +622,9 @@ export function createAgentLifecycle(
       }
       if (method === "PATCH") {
         Object.assign(saved, body);
+        if (saved.networkProxy === null) {
+          delete saved.networkProxy;
+        }
         return response(saved);
       }
       if (method === "DELETE") {
@@ -660,6 +701,9 @@ export function createAgentLifecycle(
           backendId: item.backendId,
           configurationId: item.configurationId,
           configurationGeneration: item.configurationGeneration,
+          ...("networkProxy" in item && item.networkProxy !== undefined
+            ? { networkProxy: item.networkProxy }
+            : {}),
           harness:
             item.agentId === seedAgentId &&
             scenario.unrecordedHarnessRevision === item.revision &&
@@ -717,10 +761,18 @@ export function createAgentLifecycle(
         }
       }
       if (deployment.reads !== undefined && ++deployment.reads > 1) {
-        deployment.status = "succeeded";
+        delete deployment.reads;
         deployment.progress = null;
-        saved.desiredRuntimeState = "running";
-        saved.activeRevisionId = deployment.deploymentId;
+        if (scenario.candidateFailsOnPoll && deployment.deploymentId === candidateRevisionId) {
+          deployment.status = "failed";
+          deployment.error ??= deploymentError(
+            revisions.get(candidateRevisionId)?.createdAt ?? createdAt,
+          );
+        } else {
+          deployment.status = "succeeded";
+          saved.desiredRuntimeState = "running";
+          saved.activeRevisionId = deployment.deploymentId;
+        }
       }
       const { reads: _reads, cleanupReads: _cleanupReads, ...status } = deployment;
       return response(status);

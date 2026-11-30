@@ -70,7 +70,8 @@ For a private CA, set `auth.oidc.caSecretName` and `auth.oidc.caSecretKey`; see
 the Keycloak root with any selected Gateway CA for the API only. Do not set
 `NODE_EXTRA_CA_CERTS` separately.
 
-The API Server must reach Keycloak’s token and JWKS endpoints. If your cluster restricts this traffic, check the destination port after the Service forwards it and the ingress policy on the receiving Pods.
+The API has unrestricted control-plane egress. Verify the Keycloak endpoint's
+DNS, route, TLS trust, and destination-side ingress in the selected topology.
 
 ## Create the OCE client
 

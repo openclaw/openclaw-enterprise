@@ -91,7 +91,7 @@ export function managedCodexInput(overrides: SiteOverrides = {}): SiteInput {
   });
 }
 
-export function repositoryConfiguration(upstreamCidrs: string[] = ["192.0.2.30/32"]) {
+export function repositoryConfiguration() {
   return {
     enabled: true,
     authority: "prepared-git",
@@ -103,7 +103,6 @@ export function repositoryConfiguration(upstreamCidrs: string[] = ["192.0.2.30/3
     appKeySecretName: "occ-repository-app-key",
     tlsSecretName: "occ-repository-tls",
     publicCaSecretName: "occ-repository-public-ca",
-    upstreamCidrs,
   };
 }
 

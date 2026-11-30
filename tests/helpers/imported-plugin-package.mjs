@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-/** @param {{ mcpUrl?: string, skillName?: string | null, referencePages?: readonly string[] }} [options] */
+/** @param {{ mcpUrl?: string, secondMcpUrl?: string, skillName?: string | null, referencePages?: readonly string[] }} [options] */
 export async function importedPluginPackage(t, marker, options = {}) {
-  const { mcpUrl, skillName = "import-probe", referencePages = [] } = options;
+  const { mcpUrl, secondMcpUrl, skillName = "import-probe", referencePages = [] } = options;
   const root = await mkdtemp(join(tmpdir(), "oce-plugin-package-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(
@@ -49,6 +49,15 @@ export async function importedPluginPackage(t, marker, options = {}) {
             url: mcpUrl,
             headers: { Authorization: "Bearer ${PROBE_BEARER}" },
           },
+          ...(secondMcpUrl
+            ? {
+                secondary: {
+                  type: "streamable-http",
+                  url: secondMcpUrl,
+                  headers: { Authorization: "Bearer ${SECONDARY_BEARER}" },
+                },
+              }
+            : {}),
         },
       }),
     );

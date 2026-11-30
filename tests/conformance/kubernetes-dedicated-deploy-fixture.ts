@@ -20,7 +20,7 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { supervisorPeerLabels } from "../fixtures/kubernetes-provider-readiness.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { labelSelectorLabels, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 import {
@@ -332,6 +332,23 @@ export function recordingNativeSandbox(provisions: SandboxHarnessContext[]) {
     SandboxDriver,
     "workspaceNodePeerLabels" | "provisionHarness" | "harnessEndpoint"
   >;
+}
+
+export function refusingNativeSandbox(provisions: SandboxHarnessContext[], nextError: () => Error) {
+  return {
+    ...recordingNativeSandbox(provisions),
+    async workspaceNodePeerLabels() {
+      return undefined;
+    },
+    async provisionHarness(context) {
+      provisions.push(context);
+      throw nextError();
+    },
+    async harnessStatus() {
+      return assert.fail("failed provisioning is reported without a status read");
+    },
+    async withdrawHarnessExposure() {},
+  } satisfies Partial<SandboxDriver>;
 }
 
 export function readyNativeHarnessPod(

@@ -100,7 +100,11 @@ auth:
 OIDC supports [native browser access](native-admin.md); enable it separately
 when users need Agent chat or administration.
 
-Rendering fails on invalid URLs, a shared Secret, an HTTP base URL, an unknown `tokenAuth`, or a label over 40 characters. The API Server connects to the token and JWKS URLs. The chart leaves API egress to the cluster operator. If another policy restricts it, allow both destinations at their translated ports.
+Rendering fails on the URL rules above, a shared Secret, an HTTP base URL,
+an unknown `tokenAuth`, or a label over 40 characters. The API refuses the same
+values at startup. The API uses the chart's unrestricted
+[control-plane egress](../../reference/settings/production.md#required-production-controller-environment).
+Check DNS, routing, TLS trust, and destination-side ingress if the provider is unreachable.
 
 The API reads these variables; see
 [production settings](../../reference/settings/oidc.md):

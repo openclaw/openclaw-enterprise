@@ -79,7 +79,8 @@ provider. Rendering fails on incomplete Google values, a shared Secret, an HTTP 
 native administration, an invalid CIDR, or an allowed domain that is not a DNS name. It
 also fails when `allowedDomains` is set without `auth.google.enabled`.
 
-The API Server connects to Google over HTTPS. If your cluster restricts API Server egress, allow access to the configured Google endpoints.
+The API uses the chart's unrestricted [control-plane egress](../../reference/settings/production.md#required-production-controller-environment).
+Verify DNS and HTTPS connectivity to the Google token and key endpoints.
 
 The API reads these variables; see
 [production settings](../../reference/settings/production.md#google-sign-in):

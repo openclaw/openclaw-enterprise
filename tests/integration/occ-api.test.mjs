@@ -43,7 +43,7 @@ import {
   createInjectedControllerFixture,
   createNamespace,
   createProvisioningCapableComputeDriver,
-  createReadyNamespace,
+  grantAgentSourceOperate,
   identifier,
   injectedRequest,
   readyNamespaceFixture as bootstrapReadyNamespace,
@@ -52,10 +52,10 @@ import {
 import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
 import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
-import { assertApiError } from "../helpers/api-error.mjs";
+import { assertApiError } from "../helpers/api-error.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { validateModelCredentialReferences } from "../../apps/controller/src/drivers/configuration/model-auth.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -81,11 +81,10 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "../../packages/occ/src/index.ts";
-import { authenticatedHeaders } from "../helpers/auth-session.mjs";
+import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createReadyComputeDriver } from "../helpers/development.mjs";
-import { jsonLineDestination } from "../helpers/json-lines.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createReadyComputeDriver } from "../helpers/development.ts";
+import { jsonLineDestination } from "../helpers/json-lines.ts";
 import {
   AGENT_DELETING,
   DEDICATED_STORAGE_ROUTING_REQUIRED,
@@ -97,7 +96,7 @@ import { availablePort } from "../helpers/available-port.ts";
 import { stopProcess } from "../helpers/stop-process.mjs";
 import { servedAs } from "../helpers/agent-identity.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
-import { admittedConfiguration } from "../helpers/admitted-configuration.mjs";
+import { admittedConfiguration } from "../helpers/admitted-configuration.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { prepareFixture, slackFirstDeploymentFixture } from "./occ-api-first-deployment-fixture.ts";
 
@@ -359,7 +358,7 @@ async function firstDeploymentFixture({ ready = true, slackFetch } = {}) {
     listRevisionMetadata,
     work,
     secretDriver,
-    channelDriver,
+    channelDrivers: [{ provider: "slack", driver: channelDriver }],
     providerCalls,
   };
 }
@@ -464,7 +463,7 @@ test("first-deployment CLI recovers a lost committed response with the original 
   }
 });
 
-test("guarded first deployment enforces exact Secret operate before backend, provider, and admission", async (t) => {
+test("guarded first deployment enforces exact Source operate before custody, provider, and admission", async (t) => {
   for (const stage of [
     "before",
     "before-backend",
@@ -473,14 +472,24 @@ test("guarded first deployment enforces exact Secret operate before backend, pro
     "cross-namespace",
   ]) {
     const beforeResponse = t.mock.fn();
-    const { controller, namespace, agent, bot, path, intent, work, secretDriver, providerCalls } =
-      await slackFirstDeploymentFixture(true, beforeResponse);
+    const {
+      controller,
+      namespace,
+      agent,
+      bot,
+      path,
+      intent,
+      work,
+      sourceOwner,
+      sourceReads,
+      providerCalls,
+    } = await slackFirstDeploymentFixture(true, beforeResponse);
     const fixture = controller.fixture;
     const deny = () =>
       fixture.state.restrictions.push({
-        id: `deny-secret-${stage}`,
+        id: `deny-source-${stage}`,
         namespaceId: namespace.id,
-        resourceKind: "secret",
+        resourceKind: "credential_source",
         resourceId: bot.id,
         action: "operate",
         effect: "deny",
@@ -499,15 +508,15 @@ test("guarded first deployment enforces exact Secret operate before backend, pro
       };
     }
     if (stage === "after-backend") {
-      const withValue = secretDriver.withValue.bind(secretDriver);
-      secretDriver.withValue = (secret, use) =>
-        withValue(secret, (value) => {
-          deny();
-          return use(value);
-        });
+      const resolve = sourceOwner.resolveCredential.bind(sourceOwner);
+      sourceOwner.resolveCredential = async (...args) => {
+        const result = await resolve(...args);
+        deny();
+        return result;
+      };
     }
     if (stage === "before-admission") {
-      // Revoke Secret authority after the provider request and before locked admission.
+      // Revoke Source authority after the provider request and before locked admission.
       beforeResponse.mock.mockImplementationOnce(deny);
     }
     if (stage === "cross-namespace") {
@@ -557,10 +566,10 @@ test("guarded first deployment enforces exact Secret operate before backend, pro
       [],
     );
     assert.equal(providerCalls(), stage === "before-admission" ? 1 : 0);
-    const reads = secretDriver.calls.filter((call) => call.operation === "withValue").length;
+    const reads = sourceReads();
     assert.equal(reads, ["after-backend", "before-admission"].includes(stage) ? 1 : 0);
     t.diagnostic(
-      JSON.stringify({ stage, sender: providerCalls(), withValue: reads, work: work().length }),
+      JSON.stringify({ stage, sender: providerCalls(), sourceReads: reads, work: work().length }),
     );
   }
 });
@@ -590,294 +599,6 @@ test("OCC Fastify serves singleton, Namespace, Configuration, and Agent resource
     missingRevisionId,
     missingAgentId,
   }));
-
-test("Agent drafts and revisions support up to 64 distinct credential sources and expose only their IDs", async () => {
-  const controller = await configuredController({
-    computeDriver: createReadyComputeDriver("compute-credential-sources", {
-      validateHarnessAuth() {},
-      async stopRevision() {},
-      // Compute owns runtime placement; the gateway sees the paired Sandbox's Namespace.
-      async resolveSandboxNamespace(namespace) {
-        return { ...namespace, name: `placed-${namespace.id.slice(-12)}` };
-      },
-    }),
-  });
-  const { fixture } = controller;
-  await bootstrap(controller);
-  const namespace = await createReadyNamespace(controller, "credential-source-binding");
-  const gateway = {
-    id: "credential-gateway-api",
-    capability: "credential_gateway",
-    implementation: "test-recording-gateway",
-    validateSourceConfig() {},
-    async listSourceTypes() {
-      return [
-        {
-          type: "registry",
-          config: [{ name: "host", required: true }],
-          secrets: [],
-          rotation: "none",
-        },
-      ];
-    },
-    async registerSource() {
-      return { state: "ready" };
-    },
-    async updateSource() {
-      return { state: "ready" };
-    },
-    async rotateSource() {
-      return { state: "ready" };
-    },
-    async sourceStatus() {
-      return { state: "ready" };
-    },
-    async removeSource() {},
-    async attachForRevision(context) {
-      return context.sources.map((entry) => ({ sourceId: entry.id, ref: entry.id }));
-    },
-    async attachmentStatus(context) {
-      return context.sources.map((entry) => ({ sourceId: entry.id, state: "ready" }));
-    },
-    async withdraw() {
-      return { state: "revoked" };
-    },
-  };
-  const sandbox = {
-    id: "sandbox-api",
-    capability: "sandbox",
-    implementation: "test-sandbox",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-    facets: ["networking", "filesystem", "process"],
-    async cleanup() {},
-  };
-  for (const driver of [gateway, sandbox]) {
-    fixture.controller.registerDriver(driver);
-    fixture.controller.selectDriver(driver.capability, driver.id);
-  }
-  const sources = [];
-  for (let i = 0; i < 65; i++) {
-    const registered = await controller.request(
-      "POST",
-      `/namespaces/${namespace.id}/credential-sources`,
-      {
-        body: {
-          name: `registry-${i}`,
-          type: "registry",
-          config: { host: `registry-${i}.example.com` },
-        },
-      },
-    );
-    assert.equal(registered.status, 201, JSON.stringify(registered.body));
-    sources.push({ sourceId: registered.data.id });
-  }
-  const credentialSources = sources.slice(0, 64);
-  const configuration = await createConfiguration(controller, namespace.id, {
-    agents: {
-      defaults: {
-        model: "codex/gpt-5.6-sol",
-        models: { "codex/gpt-5.6-sol": { agentRuntime: { id: "codex" } } },
-      },
-    },
-  });
-  const created = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
-    body: {
-      name: "credential-source-agent",
-      configurationId: configuration.id,
-      executionMode: "dedicated",
-      harnessAuth: { method: "runtime" },
-      credentialSources,
-    },
-  });
-  assert.equal(created.status, 201, JSON.stringify(created.body));
-  assert.deepEqual(created.data.credentialSources, credentialSources);
-  // An object array declared uniqueItems: listing one source twice names the rule.
-  const repeated = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
-    body: {
-      name: "credential-source-agent-repeated",
-      configurationId: configuration.id,
-      executionMode: "dedicated",
-      harnessAuth: { method: "runtime" },
-      credentialSources: [sources[0], sources[0]],
-    },
-  });
-  assert.equal(repeated.status, 400, JSON.stringify(repeated.body));
-  assert.equal(
-    repeated.body.error.message,
-    "The request does not match the operation contract: body /credentialSources has an unsupported value (expected no duplicate items).",
-  );
-  assert.deepEqual(repeated.body.error.details, [
-    { path: "/credentialSources", code: "INVALID_VALUE" },
-  ]);
-  const agentPath = `/namespaces/${namespace.id}/agents/${created.data.id}`;
-  const overflow = await controller.request("PATCH", agentPath, {
-    body: { configurationId: configuration.id, credentialSources: sources },
-  });
-  assertApiError(overflow, 400, "INVALID_REQUEST");
-  assert.match(overflow.body.error.message, /credentialSources.*at most 64 items/);
-  assert.deepEqual(
-    (await controller.request("GET", agentPath)).data.credentialSources,
-    credentialSources,
-  );
-
-  const roleId = `credential-source-operate-${created.data.id}`;
-  fixture.state.roles.push({
-    id: roleId,
-    namespaceId: namespace.id,
-    permissions: [{ action: "operate", resourceKind: "credential_source" }],
-  });
-  for (const { sourceId } of credentialSources) {
-    fixture.state.bindings.push({
-      id: `${roleId}-${sourceId}`,
-      namespaceId: namespace.id,
-      subjectKind: "identity",
-      subjectId: created.data.servicePrincipalId,
-      roleId,
-      resourceKind: "credential_source",
-      resourceId: sourceId,
-    });
-  }
-  fixture.state.identities.push({
-    kind: "service_principal",
-    id: created.data.servicePrincipalId,
-    namespaceId: namespace.id,
-    agentId: created.data.id,
-  });
-  const deployed = await controller.request("POST", `${agentPath}/deploy`);
-  assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
-  // The gateway and type frozen at admission are private admission metadata.
-  assert.deepEqual(deployed.data.credentialSources, credentialSources);
-  const revision = await controller.request("GET", `${agentPath}/revisions/${deployed.data.id}`);
-  assert.equal(revision.status, 200, JSON.stringify(revision.body));
-  assert.deepEqual(revision.data.credentialSources, credentialSources);
-});
-
-test("refresh source PATCH and rotate refuse a stale refresh token and audit a failed gateway effect", async () => {
-  const controller = await configuredController({
-    computeDriver: createReadyComputeDriver("compute-credential-refresh", {
-      async resolveSandboxNamespace(namespace) {
-        return { ...namespace, name: `placed-${namespace.id.slice(-12)}` };
-      },
-    }),
-  });
-  const { fixture } = controller;
-  await bootstrap(controller);
-  const namespace = await createReadyNamespace(controller, "credential-source-refresh-audit");
-  const gateway = {
-    id: "credential-gateway-refresh-api",
-    capability: "credential_gateway",
-    implementation: "test-recording-gateway",
-    validateSourceConfig() {},
-    async listSourceTypes() {
-      return [
-        {
-          type: "oauth-user",
-          config: [{ name: "client_id", required: true }],
-          secrets: [{ name: "refresh_token", required: true, issuerRotated: true }],
-          rotation: "refresh",
-        },
-      ];
-    },
-    async registerSource() {
-      return { state: "ready" };
-    },
-    async updateSource() {
-      throw new Error("not exercised");
-    },
-    async sourceStatus() {
-      return { state: "ready" };
-    },
-    async removeSource() {},
-    async attachForRevision() {
-      throw new Error("not exercised");
-    },
-    async attachmentStatus() {
-      throw new Error("not exercised");
-    },
-    async withdraw() {
-      throw new Error("not exercised");
-    },
-  };
-  let mint = { state: "ready" };
-  const refresh = {
-    id: "credential-refresh-api",
-    capability: "credential_refresh",
-    implementation: "test-recording-refresh",
-    async configureRefresh() {
-      return { state: "pending" };
-    },
-    async rotate() {
-      return mint;
-    },
-    async refreshStatus() {
-      return mint;
-    },
-    async removeRefresh() {},
-  };
-  const sandbox = {
-    id: "sandbox-refresh-api",
-    capability: "sandbox",
-    implementation: "test-sandbox",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-    facets: ["networking", "filesystem", "process"],
-    async cleanup() {},
-  };
-  for (const driver of [gateway, refresh, sandbox]) {
-    fixture.controller.registerDriver(driver);
-    fixture.controller.selectDriver(driver.capability, driver.id);
-  }
-  const secret = async () => {
-    const created = await controller.request("POST", `/namespaces/${namespace.id}/secrets`, {
-      body: { name: `refresh-token-${randomUUID()}`, value: "synthetic-refresh-token" },
-    });
-    assert.equal(created.status, 201, JSON.stringify(created.body));
-    return created.data.ref;
-  };
-  const source = await controller.request(
-    "POST",
-    `/namespaces/${namespace.id}/credential-sources`,
-    {
-      body: {
-        name: "oauth-user",
-        type: "oauth-user",
-        config: { client_id: "occ-tools" },
-        secrets: { refresh_token: await secret() },
-      },
-    },
-  );
-  assert.equal(source.status, 201, JSON.stringify(source.body));
-  const sourcePath = `/namespaces/${namespace.id}/credential-sources/${source.data.id}`;
-
-  // Re-sending the recorded refresh token is refused before any gateway effect.
-  const stale = await controller.request("PATCH", sourcePath, { body: {} });
-  assert.equal(stale.status, 409, JSON.stringify(stale.body));
-  assert.match(stale.body.error.message, /newer refresh_token.*new sign-in/);
-
-  mint = { state: "failed", failureCode: "oauth_invalid_grant", recoveryAction: "reauthorize" };
-  const rotated = await controller.request("POST", `${sourcePath}/rotate`);
-  assert.equal(rotated.status, 503, JSON.stringify(rotated.body));
-  const updated = await controller.request("PATCH", sourcePath, {
-    body: { secrets: { refresh_token: await secret() } },
-  });
-  assert.equal(updated.status, 503, JSON.stringify(updated.body));
-
-  // Both failures changed the gateway, so each is audited; the refusal changed nothing.
-  const events = fixture.auditSink.events.filter(
-    (event) => event.kind === "mutation" && event.resource.id === source.data.id,
-  );
-  assert.deepEqual(
-    events.map(({ action, outcome, reasonCode }) => [action, outcome, reasonCode]),
-    [
-      ["openclaw.credential_sources.create", "success", undefined],
-      ["openclaw.credential_sources.rotate", "failure", "CREDENTIAL_REFRESH_ROTATION_FAILED"],
-      ["openclaw.credential_sources.update", "failure", "CREDENTIAL_REFRESH_UPDATE_FAILED"],
-    ],
-  );
-  for (const event of events.slice(1)) {
-    assert.equal(event.actorId, fixture.principal.id);
-    assert.match(event.requestId, identifier("req"));
-  }
-});
 
 test("Agent deletion closes every synchronous mutation boundary before teardown", async () => {
   await runAgentDeletionMutationBoundary({
@@ -1055,6 +776,11 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   const deploy = await controller.request("POST", `${path}/deploy`);
   assert.equal(deploy.status, 400, JSON.stringify(deploy.body));
   assert.match(deploy.body.error.message, /Clear the Agent's existing plugin selections/);
+  // Clearing the old selection uses its saved Driver, even after the Configuration names a new Harness.
+  const cleared = await controller.request("PATCH", path, {
+    body: { configurationId: configuration.id, plugins: {} },
+  });
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
   // A second Agent in the same Installation can select and admit a plugin through Codex.
   const codexAgent = await controller.request("POST", agentsPath, {
     body: {
@@ -1075,6 +801,10 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
 
   // The Sandbox can provision native workers. The replacement Compute cannot deliver the package.
   await changeHarness("openclaw");
+  const restored = await controller.request("PATCH", path, {
+    body: { configurationId: configuration.id, plugins },
+  });
+  assert.equal(restored.status, 200, JSON.stringify(restored.body));
   const unsupportedCompute = createReadyComputeDriver("compute-without-packages", {
     validateHarnessAuth() {},
     async stopRevision() {},
@@ -1095,6 +825,14 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
     driver: { id: driver.id, implementation: driver.implementation },
     plugins,
   });
+
+  // A credential-free selection must remain removable when its old Driver is unavailable.
+  controller.fixture.controller.installPluginDrivers([]);
+  const removedWithoutDriver = await controller.request("PATCH", path, {
+    body: { configurationId: configuration.id, plugins: {} },
+  });
+  assert.equal(removedWithoutDriver.status, 200, JSON.stringify(removedWithoutDriver.body));
+  assert.deepEqual(removedWithoutDriver.data.plugins, {});
 });
 
 test("plugin preview and publication share an upload budget per authenticated principal", async () => {
@@ -1149,10 +887,13 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   await bootstrap(controller);
   const ns = await createNamespace(controller, "plugin-publisher");
   const other = await createNamespace(controller, "unrelated-plugin-namespace");
-  // This API fixture exercises revision admission after Compute has provisioned the tenant.
-  await controller.fixture.platformState.transact((state) =>
-    state.namespaces.transitionNamespaceStatus(ns.id, "provisioning", "ready"),
-  );
+  // Both Namespaces must be ready for catalog reads. A missing release in the second
+  // Namespace must fail because of its ownership, not because provisioning is incomplete.
+  for (const tenant of [ns, other]) {
+    await controller.fixture.platformState.transact((state) =>
+      state.namespaces.transitionNamespaceStatus(tenant.id, "provisioning", "ready"),
+    );
+  }
   const driver = new OCCPluginDriver();
   controller.fixture.controller.installPluginDrivers([new CodexPluginDriver(), driver]);
   controller.fixture.controller.registerDriver(sandbox);
@@ -1329,16 +1070,25 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   assertApiError(conflict, 400, "INVALID_REQUEST");
   assert.match(conflict.body.error.message, /Two enabled plugins provide the skill "oce-google"/);
   await bindHarnessKey(controller.fixture, ns.id, agent.data);
-  // Refuse before admitting a revision while the pinned Gateway cannot enforce selected skill sources.
+  // Deployment records only the selected release identity. The worker loads the reviewed files
+  // from the Namespace-owned archive, even if another release with the same name is published.
   const deployed = await controller.request("POST", `${nsPath}/agents/${agent.data.id}/deploy`);
-  assert.equal(deployed.status, 409, JSON.stringify(deployed.body));
-  assert.match(deployed.body.error.message, /upstream pinned skill source support/);
+  assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
+  const reviewedNext = await preview(nsPath, v2);
+  assert.equal(reviewedNext.status, 200, JSON.stringify(reviewedNext.body));
+  const next = await publish(nsPath, v2, reviewedNext.data);
+  assert.equal(next.status, 200, JSON.stringify(next.body));
+  assert.notEqual(next.data.digest, saved.data.digest);
   const history = await controller.fixture.platformState.read((view) =>
     view.revisions.listRevisions(ns.id, agent.data.id),
   );
-  assert.deepEqual(history, []);
+  assert.equal(history.length, 1);
+  const revision = history[0];
+  assert.equal(revision.id, deployed.data.id);
+  assert.equal(revision.plugins.importedReleases[pluginId].digest, saved.data.digest);
+  assert.equal(JSON.stringify(revision).includes("contentBase64"), false);
   const release = await controller.fixture.platformState.read((view) =>
-    view.pluginReleases.find(ns.id, saved.data.digest),
+    view.pluginReleases.find(ns.id, revision.plugins.importedReleases[pluginId].digest),
   );
   const files = release.skills[0].files;
   assert.equal(
@@ -1347,42 +1097,6 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
       "base64",
     ).toString(),
     "marker-before-upgrade",
-  );
-  // Imported MCP discovery must stop before trying the legacy Secret-based path.
-  const mcpArchive = await importedPluginPackage(t, "mcp-release", {
-    mcpUrl: "https://example.com/mcp",
-    skillName: null,
-  });
-  const mcpReview = await preview(nsPath, mcpArchive);
-  const mcpRelease = await publish(nsPath, mcpArchive, mcpReview.data);
-  assert.equal(mcpRelease.status, 200, JSON.stringify(mcpRelease.body));
-  const blocked = await controller.request(
-    "POST",
-    `${nsPath}/agents/${agent.data.id}/plugins/details`,
-    {
-      body: {
-        pluginId: `occ-import:${mcpRelease.data.digest}`,
-        managedConnection: { slot: "probe", sourceId: `cs_${randomUUID()}` },
-      },
-    },
-  );
-  assert.equal(blocked.status, 409, JSON.stringify(blocked.body));
-  assert.match(blocked.body.error.message, /Plugin credential delivery.*unavailable/);
-  const selectedMcp = await controller.request("PATCH", nsPath + "/agents/" + agent.data.id, {
-    body: {
-      configurationId: agent.data.configurationId,
-      plugins: { [`occ-import:${mcpRelease.data.digest}`]: { enabled: true } },
-    },
-  });
-  assert.equal(selectedMcp.status, 200, JSON.stringify(selectedMcp.body));
-  const blockedDeploy = await controller.request(
-    "POST",
-    `${nsPath}/agents/${agent.data.id}/deploy`,
-  );
-  assert.equal(blockedDeploy.status, 409, JSON.stringify(blockedDeploy.body));
-  assert.match(
-    blockedDeploy.body.error.message,
-    /MCP deployment requires Plugin credential delivery/,
   );
 });
 
@@ -1779,18 +1493,13 @@ registerSshAdmissionCases();
 
 async function bindSlackDeploymentCredentials(fixture, namespaceId, agent, { app, bot }) {
   await bindHarnessKey(fixture, namespaceId, agent);
-  for (const secret of [app, bot]) {
-    fixture.state.bindings.push({
-      id: `slack-${secret.id}`,
-      namespaceId,
-      subjectKind: "identity",
-      subjectId: agent.servicePrincipalId,
-      roleId: `harness-key-${agent.id}`,
-      resourceKind: "secret",
-      resourceId: secret.id,
-    });
+  for (const source of [app, bot]) {
+    grantAgentSourceOperate(fixture, namespaceId, agent, source.id);
   }
 }
+
+const qualifiedSlackDelivery = (compute, owner) =>
+  compute.id === "compute-provisioning-api" && owner.implementation === "occ/token-service";
 
 test("Agent provisioning and deploy name a refused channel token reference form before Slack validation", async () => {
   // Finding 2506: provisioning ran the Slack Channel Driver's check before the Configuration rules
@@ -1808,6 +1517,7 @@ test("Agent provisioning and deploy name a refused channel token reference form 
       implementation: "occ/kubernetes",
     },
     configurationDriver,
+    gatewayStartupSourceDelivery: qualifiedSlackDelivery,
   });
   await runChannelReferenceRefusals(controller, configurationDriver, assertNoAgentsInNamespace);
 });
@@ -1816,6 +1526,7 @@ test("Slack validation rejects swapped credentials and preserves authorization",
   const controller = await configuredController({
     computeDriver: createProvisioningCapableComputeDriver(),
     configurationDriver: createProvisioningCapableConfigurationDriver(),
+    gatewayStartupSourceDelivery: qualifiedSlackDelivery,
   });
   const { fixture, namespace, base, app, bot, saveConfiguration, createAgent, provision } =
     await createSlackValidationFixture(controller, "slack-admission");
@@ -1831,13 +1542,12 @@ test("Slack validation rejects swapped credentials and preserves authorization",
     }
     return new Response(JSON.stringify(response));
   });
-  fixture.controller.registerDriver(channel);
-  fixture.controller.selectDriver("channel", channel.id);
+  fixture.controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
   const configuration = slackValidationConfiguration({
     appSource: bot.ref,
     botSource: app.ref,
   });
-  // A foreign channel Secret is an invalid request, not a scope miss from channel validation.
+  // A foreign channel Source is an invalid request, not a scope miss from channel validation.
   const foreignBot = { ...bot.ref, namespaceId: `ns_${randomUUID()}` };
   const foreign = await provision({
     ...configuration,
@@ -1863,7 +1573,7 @@ test("Slack validation rejects swapped credentials and preserves authorization",
   fixture.state.restrictions.push({
     id: "deny-bot",
     namespaceId: namespace.id,
-    resourceKind: "secret",
+    resourceKind: "credential_source",
     resourceId: bot.id,
     action: "operate",
     effect: "deny",
@@ -1908,7 +1618,7 @@ test("Slack validation rejects swapped credentials and preserves authorization",
   assert.equal((await provision(configuration)).body.error.code, "CHANNEL_CREDENTIAL_UNAVAILABLE");
   response = enterprise;
   // Named accounts do not hide the top-level tokens: OpenClaw starts them as the
-  // implicit default account, so they need Secret-backed refs too.
+  // implicit default account, so they need Source bindings too.
   const namedAccounts = structuredClone(configuration);
   namedAccounts.values.channels.slack.appToken = "xapp-plaintext-default";
   namedAccounts.values.channels.slack.botToken = "xoxb-plaintext-default";
@@ -1951,6 +1661,7 @@ test("Slack validation reads a whole ${NAME} token as the env SecretRef it binds
   const controller = await configuredController({
     computeDriver: createProvisioningCapableComputeDriver(),
     configurationDriver: createProvisioningCapableConfigurationDriver(),
+    gatewayStartupSourceDelivery: qualifiedSlackDelivery,
   });
   const { fixture, namespace, base, app, bot, saveConfiguration, createAgent, provision } =
     await createSlackValidationFixture(controller, "slack-whole-reference");
@@ -1960,8 +1671,7 @@ test("Slack validation reads a whole ${NAME} token as the env SecretRef it binds
     tokens.push(options.headers.authorization);
     return new Response(JSON.stringify({ ok: true, bot_id: "B123", team_id: "T123" }));
   });
-  fixture.controller.registerDriver(channel);
-  fixture.controller.selectDriver("channel", channel.id);
+  fixture.controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
   // Configuration save accepts the whole-reference form and Edit Slack keeps it; OpenClaw reads
   // it as the env SecretRef to that name (finding 2511).
   const configuration = slackValidationConfiguration({
@@ -1997,6 +1707,7 @@ test("Slack activation without managed egress fails before provider transport", 
   const controller = await configuredController({
     computeDriver: createProvisioningCapableComputeDriver(),
     configurationDriver: createProvisioningCapableConfigurationDriver(),
+    gatewayStartupSourceDelivery: qualifiedSlackDelivery,
   });
   const { fixture, namespace, base, app, bot, saveConfiguration, createAgent, provision } =
     await createSlackValidationFixture(controller, "slack-no-route");
@@ -2011,8 +1722,7 @@ test("Slack activation without managed egress fails before provider transport", 
     undefined,
     { expectProxy: true },
   );
-  fixture.controller.registerDriver(channel);
-  fixture.controller.selectDriver("channel", channel.id);
+  fixture.controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
   const configuration = slackValidationConfiguration({
     appSource: app.ref,
     botSource: app.ref,
@@ -2169,27 +1879,4 @@ test("saved-Agent discovery offers managed packages only where Agent save admits
 
 test("ordinary deployment admits only the Configuration and Drivers whose channels were validated", async (t) => {
   await firstDeploymentCases.runOrdinaryChannelAdmission(t);
-});
-
-test("deployment credential use retains the selected Secret storage object after its read", async () => {
-  const { controller, namespace, bot, path, intent, secretDriver, providerCalls, work } =
-    await slackFirstDeploymentFixture();
-  const replacement = createTestSecretDriver({ id: "replacement-secret-storage" });
-  controller.fixture.controller.registerDriver(replacement);
-  const withValue = secretDriver.withValue.bind(secretDriver);
-  secretDriver.withValue = (secret, use) =>
-    withValue(secret, (value) => {
-      controller.fixture.controller.selectDriver("secret", replacement.id);
-      return use(value);
-    });
-  const result = await controller.request("POST", `${path}/deploy-first`, { body: intent });
-  assert.equal(result.status, 503, JSON.stringify(result.body));
-  assert.equal(providerCalls(), 0, "a replaced storage selection must prevent provider dispatch");
-  assert.equal(work().length, 0);
-  assert.equal(
-    secretDriver.calls.filter((call) => call.operation === "withValue" && call.secret.id === bot.id)
-      .length,
-    1,
-  );
-  assert.equal(namespace.id, bot.ref.namespaceId);
 });

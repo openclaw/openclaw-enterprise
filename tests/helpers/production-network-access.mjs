@@ -189,6 +189,9 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
       database: 5432,
       cluster: 6443,
       exporter: 443,
+      provider: 443,
+      authentication: 443,
+      catalog: 443,
       unexpected: 443,
     }).map(async ([name, port]) => {
       targets[name] = { host: await pod(name, destinations, {}, port), port };
@@ -209,7 +212,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     ),
     port: 10443,
   };
-  for (const name of ["database", "cluster", "exporter"]) {
+  for (const name of ["database", "cluster", "exporter", "provider", "authentication", "catalog"]) {
     targets[`${name}WrongPort`] = { ...targets[name], port: targets[name].port + 1 };
   }
 
@@ -226,9 +229,9 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     "gatewayRouting.gatewayClassName": "fixture",
     "gatewayRouting.apiKeySecretName": "fixture",
   };
-  const chart = async (overrides = {}) =>
+  const chart = async (overrides = {}, release) =>
     parseProductionChart(
-      (await renderProductionChart({ ...values, ...overrides }, { namespace })).stdout,
+      (await renderProductionChart({ ...values, ...overrides }, { namespace, release })).stdout,
     );
   const baseline = await chart();
   const sources = {};
@@ -355,26 +358,24 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
         ];
         const managementSources = {
           management: { namespace: system, labels: management },
-          managementapi: { namespace: system, labels: sources.api.labels },
-          managementworker: { namespace: system, labels: sources.worker.labels },
           managementinitialization: { namespace: system, labels: sources.initialization.labels },
           ordinary: { namespace, labels: { app: "ordinary-tenant" } },
           foreignsupervisor: { namespace: envoyNamespace, labels: supervisor },
         };
-        // The worker needs a source grant. Only the management ingress policy
-        // decides whether the API can reach this listener.
-        resources.push(
-          policy("management-worker-egress", system, {
-            podSelector: { matchLabels: sources.worker.labels },
-            policyTypes: ["Egress"],
-            egress: [
-              {
-                to: [{ podSelector: { matchLabels: management } }],
-                ports: [{ protocol: "TCP", port: 8080 }],
-              },
-            ],
-          }),
+        for (const component of ["api", "worker"]) {
+          const labels = sources[component].labels;
+          managementSources[`management${component}`] = { namespace: system, labels };
+        }
+        const controlPlaneEgress = baseline.find(
+          (object) =>
+            object.kind === "NetworkPolicy" &&
+            object.metadata.name === "openclaw-enterprise-control-plane-egress",
         );
+        assert.ok(controlPlaneEgress, "the chart must provide control-plane egress");
+        resources.push({
+          ...controlPlaneEgress,
+          metadata: { ...controlPlaneEgress.metadata, namespace: system },
+        });
         managementTenants = [];
         for (const [index, space] of [namespace, destinations].entries()) {
           const id = `ns_${randomUUID()}`;
@@ -436,7 +437,12 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
       // Let each selected caller send to the second listener. Leave the unconfigured
       // tenant unrestricted until its production policies have been applied.
       await apply(
-        ["managementworker", `supervisor${tenantIndex}`, `gateway${tenantIndex}`].map((name) =>
+        [
+          "managementapi",
+          "managementworker",
+          `supervisor${tenantIndex}`,
+          `gateway${tenantIndex}`,
+        ].map((name) =>
           policy("verify-management-port-" + name, sources[name].namespace, {
             podSelector: { matchLabels: sources[name].labels },
             policyTypes: ["Egress"],
@@ -736,19 +742,37 @@ print(json.dumps(payload))
     },
     async install(phase) {
       const documents =
-        phase === "routing" ? await chart({ "gatewayRouting.enabled": true }) : baseline;
+        phase === "optional"
+          ? await chart({
+              "backend.chatgpt.enabled": true,
+              "gatewayRouting.enabled": true,
+            })
+          : baseline;
       const policies = documents.filter(
         (object) =>
           object?.kind === "NetworkPolicy" &&
           (phase !== "bootstrap" || object.metadata.annotations?.["helm.sh/hook"]),
       );
+      if (phase === "optional") {
+        // The unrelated release was unrestricted in the baseline. Isolate its probe
+        // before checking that this release's discovery grant cannot authorize it.
+        const isolation = (await chart({}, "other")).find(
+          ({ kind, metadata }) =>
+            kind === "NetworkPolicy" && metadata.name === "openclaw-enterprise-default-deny",
+        );
+        assert.ok(isolation, "the unrelated release must render its own default-deny policy");
+        policies.push({
+          ...isolation,
+          metadata: { ...isolation.metadata, name: "other-release-default-deny" },
+        });
+      }
       await apply(
         policies.map((policy) => ({
           ...policy,
           metadata: { ...policy.metadata, namespace: policy.metadata.namespace ?? namespace },
         })),
       );
-      envoyEnabled = phase === "routing";
+      envoyEnabled = phase === "optional";
     },
     /** @param {Parameters<typeof verifyNetworkAccess>[0]} scenario */
     verify(scenario) {

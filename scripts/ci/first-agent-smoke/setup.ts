@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { configureModelProviderDNS } from "../../../tests/helpers/runtime-model-provider.mjs";
+import { configureModelProviderDNS } from "../../../tests/helpers/runtime-model-provider.ts";
 import {
   minute,
   modelAddress,
@@ -20,6 +20,8 @@ import {
 
 type Api = (method: string, path: string, body?: unknown) => Promise<unknown>;
 
+export class MalformedSuccessfulApiReplyError extends Error {}
+
 export function createApi(origin: string, key: string): Api {
   return async (method, path, body) => {
     const url = new URL(path, origin);
@@ -30,15 +32,25 @@ export function createApi(origin: string, key: string): Api {
     );
     let response: Response;
     try {
+      const signal = AbortSignal.timeout(30_000);
+      const json = body === undefined ? undefined : JSON.stringify(body);
+      // Fetch can resend buffered bodies on HTTP 421. Give PUT a one-shot stream.
+      const putBody =
+        json !== undefined && method.toUpperCase() === "PUT" ? new Blob([json]) : undefined;
       response = await fetch(url, {
         method,
         redirect: "error",
-        signal: AbortSignal.timeout(30_000),
+        signal,
         headers: {
+          // This smoke rolls the API Deployment. Do not retain a NodePort connection
+          // to a Pod that can be removed during the next rollout.
+          connection: "close",
           "x-api-key": key,
           ...(body === undefined ? {} : { "content-type": "application/json" }),
+          ...(putBody ? { "content-length": String(putBody.size) } : {}),
         },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        body: putBody?.stream() ?? json ?? null,
+        ...(putBody ? { duplex: "half" as const } : {}),
       });
     } catch (error) {
       const failure = error as Error & { cause?: NodeJS.ErrnoException };
@@ -50,11 +62,17 @@ export function createApi(origin: string, key: string): Api {
     try {
       envelope = JSON.parse(text);
     } catch {
-      throw new Error(`${method} ${path}: HTTP ${response.status} without JSON`);
+      const message = `${method} ${path}: HTTP ${response.status} without JSON`;
+      throw response.ok ? new MalformedSuccessfulApiReplyError(message) : new Error(message);
     }
     if (!response.ok) {
       throw new Error(
         `${method} ${path}: HTTP ${response.status} ${JSON.stringify(wireField(envelope, "error"))}`,
+      );
+    }
+    if (envelope === null) {
+      throw new MalformedSuccessfulApiReplyError(
+        `${method} ${path}: HTTP ${response.status} without a response envelope`,
       );
     }
     return wireField(envelope, "data");
@@ -199,7 +217,14 @@ export interface Pod {
   };
   status?: {
     phase?: string;
-    conditions?: { type: string; status: string }[];
+    conditions?: { type: string; status: string; lastTransitionTime?: unknown }[];
+    containerStatuses?: {
+      name: string;
+      ready?: boolean;
+      restartCount?: number;
+      state?: { running?: { startedAt?: unknown }; waiting?: unknown; terminated?: unknown };
+      lastState?: { terminated?: unknown };
+    }[];
   };
 }
 
@@ -302,10 +327,12 @@ export async function routeModelProvider(
     journey = "PROBE_PUBLIC_READ_JOURNEY",
     cleanup = [],
     credentialDigests,
+    slackStandIn = false,
   }: {
     journey?: string;
     cleanup?: (() => Promise<unknown>)[];
     credentialDigests?: Record<string, string>;
+    slackStandIn?: boolean;
   } = {},
 ) {
   await run("docker", ["network", "create", "--subnet", modelNetwork.subnet, modelNetwork.name]);
@@ -348,6 +375,7 @@ export async function routeModelProvider(
     `PROBE_ENDPOINT_ECHO_PATTERN=${noncePattern}`,
     "--env",
     `${journey}=1`,
+    ...(slackStandIn ? ["--env", "PROBE_SLACK_STANDIN=1"] : []),
     // With digests, the stand-in answers only these credentials and names each caller.
     ...(credentialDigests === undefined ? [] : ["--env", "PROBE_ENDPOINT_CREDENTIAL_DIGESTS"]),
     "--entrypoint",
@@ -375,6 +403,7 @@ export async function routeModelProvider(
     modelAddress,
     platformNamespace: stack.state.platformNamespace,
     serverFile: "oce-first-agent-smoke.server",
+    additionalHosts: slackStandIn ? ["slack.com", "wss-primary.slack.com"] : [],
   });
 }
 
@@ -384,6 +413,8 @@ interface ModelEvent {
   text?: string;
   caller?: string;
   transport?: string;
+  method?: string;
+  peer?: string;
 }
 
 export async function modelEvents(): Promise<ModelEvent[]> {

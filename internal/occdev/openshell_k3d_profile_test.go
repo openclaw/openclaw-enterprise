@@ -186,11 +186,9 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 
 	var installation struct {
 		Drivers struct {
-			CredentialGateway struct {
-				Configuration struct {
-					Binaries []string `yaml:"binaries"`
-				} `yaml:"configuration"`
-			} `yaml:"credential_gateway"`
+			TokenService struct {
+				ID string `yaml:"id"`
+			} `yaml:"token_service"`
 			Sandbox struct {
 				Configuration struct {
 					StartupDelayMs *int `yaml:"startupDelayMs"`
@@ -224,12 +222,8 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 	if sandbox.StartupDelayMs != nil {
 		t.Fatalf("development must use observed readiness without a fixed delay: %d", *sandbox.StartupDelayMs)
 	}
-	if !reflect.DeepEqual(installation.Drivers.CredentialGateway.Configuration.Binaries, []string{
-		"/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-x64/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex",
-		"/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-arm64/node_modules/@openai/codex/vendor/aarch64-unknown-linux-musl/bin/codex",
-		"/usr/local/bin/node",
-	}) {
-		t.Fatalf("unexpected OpenShell credential binary allowlist: %#v", installation.Drivers.CredentialGateway.Configuration.Binaries)
+	if installation.Drivers.TokenService.ID != "occ" || strings.Contains(text, "credential_gateway:") {
+		t.Fatal("the local OpenShell profile must use OCC TokenService for Source enrollment")
 	}
 	// Only OpenShell supervisors may use the tenant callback egress rule.
 	if len(sandbox.Gateway.NetworkPolicyResources) == 0 || !reflect.DeepEqual(
@@ -263,26 +257,15 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 func TestKubernetesOnlyOpenShellGatewayAdmitsOnlyItsClients(t *testing.T) {
 	policies := developmentOpenShellNetworkPolicies("oce-system", map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"})
 	items := jsonValue(t, policies).(map[string]any)["items"].([]any)
-	var ingress, egress map[string]any
+	var ingress map[string]any
 	for _, item := range items {
 		policy := item.(map[string]any)
 		if policy["metadata"].(map[string]any)["name"] == "openclaw-development-openshell-ingress" {
 			ingress = policy["spec"].(map[string]any)
-		} else if policy["metadata"].(map[string]any)["name"] == "openclaw-enterprise-openshell-egress" {
-			egress = policy["spec"].(map[string]any)
 		}
 	}
 	if ingress == nil {
 		t.Fatal("missing OpenShell gateway ingress policy")
-	}
-	// The API can reach OpenShell through admitted ingress without an Egress policy
-	// selecting and isolating it; only the worker needs an outbound exception.
-	if egress == nil || !reflect.DeepEqual(egress["podSelector"], jsonValue(t, map[string]any{"matchLabels": map[string]string{
-		"app.kubernetes.io/name":      "openclaw-enterprise",
-		"app.kubernetes.io/instance":  "openclaw-enterprise",
-		"app.kubernetes.io/component": "worker",
-	}})) {
-		t.Fatalf("OpenShell egress must select only the worker: %#v", egress)
 	}
 	// The worker provisions Sandboxes, the API registers credential sources,
 	// supervisors call back, and dedicated Agent Gateways relay to OpenShell-exposed
@@ -813,14 +796,14 @@ func TestKubernetesOnlyControlPlaneKeepsPostgreSQLAcrossClusterRestart(t *testin
 	component := func(spec map[string]any) any {
 		return spec["podSelector"].(map[string]any)["matchExpressions"].([]any)[0].(map[string]any)["values"]
 	}
-	if !reflect.DeepEqual(component(database), jsonValue(t, []string{"worker", "initialization", "upgrade-preflight"})) ||
+	if !reflect.DeepEqual(component(database), jsonValue(t, []string{"api", "worker", "initialization", "upgrade-preflight"})) ||
 		!reflect.DeepEqual(database["egress"], jsonValue(t, []any{map[string]any{
 			"to":    []any{map[string]any{"podSelector": map[string]any{"matchLabels": map[string]string{"app": "postgres"}}}},
 			"ports": []any{map[string]any{"protocol": "TCP", "port": 5432}},
 		}})) {
 		t.Fatalf("unexpected PostgreSQL restart egress: %#v", database)
 	}
-	if !reflect.DeepEqual(component(cluster), jsonValue(t, []string{"worker", "initialization", "upgrade-preflight", "collector"})) ||
+	if !reflect.DeepEqual(component(cluster), jsonValue(t, []string{"api", "worker", "initialization", "upgrade-preflight", "collector"})) ||
 		!reflect.DeepEqual(cluster["egress"], jsonValue(t, []any{map[string]any{
 			"to":    []any{map[string]any{"ipBlock": map[string]any{"cidr": "172.30.42.0/24"}}},
 			"ports": []any{map[string]any{"protocol": "TCP", "port": 6443}},

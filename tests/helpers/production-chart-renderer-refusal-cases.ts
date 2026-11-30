@@ -9,7 +9,6 @@ const executionKubeconfigValues = {
   "executionCluster.enabled": "true",
   "executionCluster.apiKubeconfigSecretName": "execution-api",
   "executionCluster.workerKubeconfigSecretName": "execution-worker",
-  "executionCluster.apiCidrs[0]": "10.44.0.2/32",
 };
 
 const googleRecoveryValues = {

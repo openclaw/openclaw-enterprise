@@ -1,17 +1,16 @@
 ---
 created: "2026-09-20"
-updated: "2026-11-20"
-last_updated_session: "authoring-run/fda3d531-de1b-4732-984e-f4c3f1c19868"
+updated: "2026-11-30"
+last_updated_session: "authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c"
 ---
 
 # Namespace IAM Policy Flow
 
 ## Overview
 
-The OCC API and CLI list, read, and create Namespace Roles, exact AccessBindings,
-and ServicePrincipals. Callers can also delete Roles and AccessBindings. OCC
-checks authority and Namespace ownership before the selected IAM Driver writes
-policy. Policy and audit commit in the same State transaction.
+OCC lists, reads and creates Namespace Roles, AccessBindings and ServicePrincipals.
+Callers can delete Roles and AccessBindings. OCC authorizes each write in its
+Namespace. Policy and audit commit together.
 
 ## Entry Points
 
@@ -106,7 +105,7 @@ Configured Roles cannot grant Installation permissions.
 [Plugin publication](agent-plugins.md) uses this fence.
 
 Roles require nonempty, duplicate-free Namespace resource permissions.
-The Namespace itself supports `read` and `publish_plugins`. `iamRolePermissions`
+Namespace actions include `read` and `publish_plugins`. `iamRolePermissions`
 also refuses action/kind pairs outside `SUPPORTED_PERMISSION_ACTIONS` (contracts),
 because no operation checks them, and then any `create` Permission, because `create`
 is checked on the Namespace and this API binds only exact resources
@@ -298,6 +297,7 @@ behavior.
 
 ## Changelog
 
+- 2026-11-30 13:48: Explain the Namespace publication grant and policy fence. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - 4ae1eb1db6f89cc9fab76188f903ad7a5d0072ef)
 - 2026-11-20 17:01: Point to deployment grant creation in the Agent credential access module. (authoring-run/fda3d531-de1b-4732-984e-f4c3f1c19868 - 91d5a4bc0ddd450d83d4ec939dd9c377cc145f8e)
 
 - 2026-11-20 16:54: Point to Agent draft operations. (authoring-run/1d1eaa12-f12f-4086-bf6e-c99b882c7f39 - 193c5644e642321ea5c5f626cdf1d49729637cab)

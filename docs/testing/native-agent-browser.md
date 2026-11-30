@@ -18,7 +18,7 @@ Prepare the [Kubernetes runtime prerequisites](kubernetes.md#kubernetes-model-tu
 and the [Keycloak host prerequisites](kubernetes.md#run-the-keycloak-lane).
 Use a disposable k3d cluster and a dedicated database. The lane requires an
 existing authorized model credential, digest-pinned runtime images, Chromium,
-and a free `127.0.0.1:443` for Keycloak. Keep credentials in the
+and the loopback port required by the selected container engine. Keep credentials in the
 [private test environment](README.md#requirements-and-credentials).
 
 From the repository root:
@@ -150,7 +150,7 @@ and browser-key headers. HTTP and WebSocket administrative operations must
 still fail. Reconnect and replacement of the test Agent's Gateway Pod with
 retained storage must preserve both profiles and their attribution.
 
-Related `native-admin-k3d-real.test.mjs` cases cover administrator access, Agent
+Related `native-admin-k3d-real.test.ts` cases cover administrator access, Agent
 boundaries, workspace persistence, and dedicated redeployment. They require
 withdrawal to close the affected real stream within 30 seconds while another
 person completes a model turn. Regrant as an operator must retain the profile

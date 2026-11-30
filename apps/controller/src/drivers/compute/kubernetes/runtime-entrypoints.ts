@@ -346,7 +346,34 @@ function managedPluginInstallations() {
   return (Array.isArray(settings) ? settings : [settings]).map(readManagedPluginInstallation);
 }
 
-function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, slotId, toolNames = [], approvalToolNames = [] }) {
+function validateManagedMcpTools(server, toolNames, approvalToolNames) {
+  if (!Array.isArray(toolNames) || !toolNames.every((name) => typeof name === "string" &&
+      /^[a-zA-Z](?:[a-zA-Z0-9_-]*[a-zA-Z0-9])?$/.test(name) &&
+      ("oce_mcp_" + server + "_" + name).length <= 64) ||
+      new Set(toolNames.map((name) => name.toLowerCase())).size !== toolNames.length) {
+    throw new Error("The selected MCP tools must have distinct literal names and OpenClaw aliases within 64 characters.");
+  }
+  if (!Array.isArray(approvalToolNames) || !approvalToolNames.every((name) => toolNames.includes(name)) ||
+      new Set(approvalToolNames).size !== approvalToolNames.length) {
+    throw new Error("MCP human approval is limited to selected upstream tools.");
+  }
+}
+
+function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, slotId, toolNames = [], approvalToolNames = [], manifestName, server, url, environment }) {
+  if (kind === "imported-mcp") {
+    const suffix = require("node:crypto").createHash("sha256").update(releaseSha256 + ":" + manifestName + ":" + url).digest("hex").slice(0, 24);
+    const endpoint = require("node:url").URL.parse(url);
+    if (typeof releaseSha256 !== "string" || !/^[a-f0-9]{64}$/.test(releaseSha256) ||
+        (id !== undefined && id !== "occ-import:" + releaseSha256) ||
+        typeof manifestName !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(manifestName) || Object.hasOwn(Object.prototype, manifestName) ||
+        server !== (/^[a-zA-Z](?:[a-zA-Z0-9_-]{0,21}[a-zA-Z0-9])?$/.test(manifestName) ? manifestName : "import_" + suffix.slice(0,16)) ||
+        environment !== "PLUGIN_MCP_" + suffix.toUpperCase() + "_TOKEN" ||
+        !endpoint || endpoint.href !== url || endpoint.protocol !== "https:" || endpoint.username || endpoint.password ||
+        endpoint.search || endpoint.hash) throw new Error("Invalid revision-owned MCP connection.");
+    validateManagedMcpTools(server, toolNames, approvalToolNames);
+    return { id, kind: "mcp", imported: true,
+      mcp: { server, localServer: "oce_mcp_" + server, url, delivery: { env: environment }, toolNames, approvalToolNames } };
+  }
   if ((kind !== "cli" && kind !== "mcp") || typeof packageName !== "string" || !/^[a-z][a-z0-9-]*$/.test(packageName)) {
     throw new Error("The managed plugin package type or name is invalid.");
   }
@@ -370,17 +397,10 @@ function readManagedPluginInstallation({ id, kind, packageName, releaseSha256, s
     )) throw new Error("The managed CLI installation paths are invalid.");
     return { id, kind, root, release, skills, skill, credential };
   }
-  if (!Array.isArray(toolNames) || (release ? !credential?.mcp?.server : toolNames.length > 0) ||
-      !toolNames.every((name) => typeof name === "string" &&
-        /^[a-zA-Z](?:[a-zA-Z0-9_-]*[a-zA-Z0-9])?$/.test(name) &&
-        ("oce_mcp_" + credential?.mcp?.server + "_" + name).length <= 64) ||
-      new Set(toolNames.map((name) => name.toLowerCase())).size !== toolNames.length) {
-    throw new Error("The selected MCP tools must have distinct literal names and OpenClaw aliases within 64 characters.");
+  if (release ? !credential?.mcp?.server : !Array.isArray(toolNames) || toolNames.length > 0) {
+    throw new Error("The managed MCP package has no credential for these tools.");
   }
-  if (!Array.isArray(approvalToolNames) || !approvalToolNames.every((name) => toolNames.includes(name)) ||
-      new Set(approvalToolNames).size !== approvalToolNames.length) {
-    throw new Error("MCP human approval is limited to selected upstream tools.");
-  }
+  validateManagedMcpTools(credential?.mcp?.server, toolNames, approvalToolNames);
   const mcp = credential && {
     delivery: credential.delivery,
     server: credential.mcp.server,
@@ -696,7 +716,13 @@ function pluginRuntimeHelpers(
   includeOpenClawInstaller: boolean,
   includeWorkspaceProbeTransport = false,
   inspectedWorkspace = false,
+  immutableProviderCommand = false,
 ): string {
+  // Provider-owned commands must match the stored admission byte for byte. Managed
+  // PAT launches already skip disabled-only preparation with the transport verifier.
+  const skipDisabledCatalog = immutableProviderCommand
+    ? ""
+    : " || !hasEnabledPluginSelections(runtime)";
   // Keep the shared OpenShell launcher within its command size limit.
   const transport = includeWorkspaceProbeTransport
     ? {
@@ -2271,7 +2297,7 @@ async function installCodexPlugins(runtime, failures = [], request) {
   if (Object.keys(selections).length > 0 && typeof request !== "function") {
     throw new Error("Codex plugin preparation requires a native request caller.");
   }
-  if (process.env.CODEX_LOGIN_MODE === "api_key") {
+  if (process.env.CODEX_LOGIN_MODE === "api_key"${skipDisabledCatalog}) {
     return disableCodexSelectionsWithoutChatGptLogin(selections, failures, request);
   }
   const deadline = Date.now() + CODEX_PLUGIN_RUNTIME_INSTALL_DEADLINE_MS;
@@ -2625,29 +2651,30 @@ function publishAgentPluginSkillPath() {
 
 export const GATEWAY_RUNTIME_ENTRYPOINT = gatewayRuntimeEntrypoint(false);
 
-type GatewayWorkspaceNodeProfile = {
-  readonly kind: "inspected-dedicated-codex";
-  readonly revisionId: string;
-  readonly bindingPath: string;
-};
+type GatewayWorkspaceNodeProfile =
+  | {
+      readonly kind: "inspected-dedicated-codex";
+      readonly revisionId: string;
+      readonly bindingPath: string;
+    }
+  | { readonly kind: "inspected-dedicated-openclaw"; readonly revisionId: string };
 
 function inspectedWorkspaceNodeRuntime(profile: GatewayWorkspaceNodeProfile): string {
+  const nativeWorker = profile.kind === "inspected-dedicated-openclaw";
   return String.raw`
-const inspectedWorkspaceNode = ${JSON.stringify({
-    revisionId: profile.revisionId,
-    bindingPath: profile.bindingPath,
-  })};
+const inspectedWorkspaceNode = ${JSON.stringify(profile)};
 
 function requireInspectedWorkspaceNodeLaunch(initialConfigPath) {
   if (
-    !process.env.APP_SERVER_URL ||
-    process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== undefined ||
-    process.env.OPENCLAW_WORKSPACE_NODE_ID !== undefined ||
-    workspaceNodeBindingPath !== inspectedWorkspaceNode.bindingPath ||
+    ${
+      nativeWorker
+        ? 'process.env.APP_SERVER_URL !== undefined || process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== "dedicated-native" || workspaceNodeBindingPath !== undefined || (process.env.OPENCLAW_WORKSPACE_NODE_ID !== undefined && !/^[a-f0-9]{64}$/u.test(process.env.OPENCLAW_WORKSPACE_NODE_ID)) ||'
+        : "!process.env.APP_SERVER_URL || process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== undefined || process.env.OPENCLAW_WORKSPACE_NODE_ID !== undefined || workspaceNodeBindingPath !== inspectedWorkspaceNode.bindingPath ||"
+    }
     process.env.OPENCLAW_AGENT_REVISION_ID !== inspectedWorkspaceNode.revisionId ||
     initialConfigPath !== "/etc/openclaw/openclaw.json"
   ) {
-    throw new Error("Inspected workspace replies require a managed dedicated Codex launch with its revision-owned node binding.");
+    throw new Error("Inspected workspace replies require the admitted dedicated Harness launch and revision-owned node binding.");
   }
 }
 
@@ -2727,9 +2754,11 @@ export function gatewayRuntimeEntrypoint(
   if (
     workspaceNodeProfile !== undefined &&
     (!managedMode ||
-      workspaceNodeProfile.kind !== "inspected-dedicated-codex" ||
+      (workspaceNodeProfile.kind !== "inspected-dedicated-codex" &&
+        workspaceNodeProfile.kind !== "inspected-dedicated-openclaw") ||
       !workspaceNodeProfile.revisionId ||
-      !workspaceNodeProfile.bindingPath.startsWith("/"))
+      (workspaceNodeProfile.kind === "inspected-dedicated-codex" &&
+        !workspaceNodeProfile.bindingPath.startsWith("/")))
   ) {
     throw new Error("Invalid inspected workspace node launch profile.");
   }
@@ -2974,7 +3003,17 @@ const MANAGED_MCP_POLICY_PATH = "/usr/local/lib/oce/platform-plugins/" + MANAGED
 // outside the operator-selectable catalog. Only a selection containing Ask needs it.
 function configureManagedMcpPolicy(config, installs) {
   const mcp = installs.flatMap(({ mcp }) => mcp ? [mcp] : []);
-  if (!mcp.some(({ approvalToolNames }) => approvalToolNames.length > 0)) return;
+  if (!mcp.some(({ approvalToolNames }) => approvalToolNames.length > 0)) {
+    // The Agent's registry can still discover the extension after the last Ask
+    // rule is removed. Disable it without config so native startup does not
+    // validate a missing servers map. Preserve an explicit operator entry.
+    if (process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== undefined) {
+      const plugins = config.plugins ??= {};
+      const entries = plugins.entries ??= {};
+      entries[MANAGED_MCP_POLICY_ID] ??= { enabled: false };
+    }
+    return;
+  }
   const manifest = JSON.parse(pluginReadFileSync(MANAGED_MCP_POLICY_PATH + "/openclaw.plugin.json", "utf8"));
   const pkg = JSON.parse(pluginReadFileSync(MANAGED_MCP_POLICY_PATH + "/package.json", "utf8"));
   if (manifest.id !== MANAGED_MCP_POLICY_ID || pkg.name !== MANAGED_MCP_POLICY_ID ||
@@ -3021,27 +3060,30 @@ function installGatewayPlugins(runtime, failures, installs) {
 
   // The init container verified these release bytes and mounted the output read-only.
   const selectedImports = importedIds.filter((id) => selections[id].enabled);
+  let hasImportedSkills = false;
   if (selectedImports.length) {
     const material = JSON.parse(pluginReadFileSync("/run/oce/imported-plugins/release.json", "utf8"));
     if (JSON.stringify(material.ids) !== JSON.stringify(selectedImports)) throw new Error("The imported plugin material does not match this Agent revision.");
-    if (Object.keys(material.pins ?? {}).length > 0) throw new Error("Imported skill deployment requires an upstream pinned skill source capability.");
+    if (typeof material.hasSkills !== "boolean") throw new Error("Invalid imported plugin material.");
+    hasImportedSkills = material.hasSkills;
   }
   // Only native packages go through OpenClaw's installer. Managed releases are in the image.
-  for (const { id, release, skill } of installs) {
+  for (const { id, release, skill, imported } of installs) {
     if (skill) verifiedPluginFile(skill.instructions, release.skillSha256);
-    if (selections[id]?.enabled !== Boolean(release)) throw new Error("The managed plugin selection differs from the runtime release.");
+    if (selections[id]?.enabled !== Boolean(release || imported)) throw new Error("The managed plugin selection differs from the runtime release.");
   }
   for (const { id } of installs) delete selections[id];
   for (const id of importedIds) delete selections[id];
   const native = { ...runtime, manifest: { ...runtime.manifest, selections } };
   const result = installOpenClawPlugins(native, failures);
   const config = readOpenClawConfig();
-  if (selectedImports.length) {
+  if (hasImportedSkills) {
+    // Use native extra-directory discovery. Workspace skills keep their normal precedence.
     const load = (config.skills ??= {}).load ??= {};
     load.extraDirs = [...new Set([...(load.extraDirs ?? []), "/run/oce/imported-plugins/skills"])];
     writeOpenClawConfig(config);
-    result.successfulPluginIds.push(...selectedImports);
   }
+  result.successfulPluginIds.push(...selectedImports);
   for (const { id, release, skills: skillsDirectory, skill } of installs) {
     if (skill || (skillsDirectory && config.skills?.load?.extraDirs?.includes(skillsDirectory))) {
       const skills = config.skills ??= {};
@@ -4410,9 +4452,13 @@ function codexReadinessFailure(url, token) {
 }
 `;
 
-const BOX_HTTPS_PROVIDER_ARGUMENTS = String.raw`// Box's HTTP egress proxy strips Upgrade. An OpenAI provider with native HTTPS
-// retains the account-selected backend URL and PAT authentication.
-const httpsProviderArguments = loginMode === "codex_pat" && pluginRuntime?.manifest.modelEndpoint === undefined ? [
+function nativeHttpsProviderArguments(loginMode: "codex_pat" | "chatgptAuthTokens"): string {
+  const comment =
+    loginMode === "codex_pat"
+      ? "// Box's HTTP egress proxy strips Upgrade. An OpenAI provider with native HTTPS\n// retains the account-selected backend URL and PAT authentication."
+      : "// The account provider uses native HTTPS with the account-selected backend URL.";
+  return String.raw`${comment}
+const httpsProviderArguments = loginMode === ${JSON.stringify(loginMode)} && pluginRuntime?.manifest.modelEndpoint === undefined ? [
   "-c", 'model_provider="oce-openai-https"',
   "-c", 'model_providers.oce-openai-https.name="OpenAI"',
   "-c", 'model_providers.oce-openai-https.wire_api="responses"',
@@ -4421,6 +4467,7 @@ const httpsProviderArguments = loginMode === "codex_pat" && pluginRuntime?.manif
   "-c", 'model_providers.oce-openai-https.supports_standalone_web_search=true',
 ] : [];
 `;
+}
 
 // Only newly admitted OpenShell PAT launches carry this transcript rule.
 const OPENSHELL_PAT_RECOVERY = String.raw`
@@ -4483,17 +4530,24 @@ function agentRuntimeEntrypoint({
   withNode = false,
   patRecovery = false,
   boxHttps = false,
+  accountHttps = false,
   explicitProxy = false,
   nativeGit = false,
 } = {}): string {
   const processFailed = patRecovery ? "!cleanExit" : "result.status !== 0 || result.error";
+  let httpsArguments = "";
+  if (boxHttps) {
+    httpsArguments = nativeHttpsProviderArguments("codex_pat");
+  } else if (accountHttps) {
+    httpsArguments = nativeHttpsProviderArguments("chatgptAuthTokens");
+  }
   return String.raw`
 const { createHash } = require("node:crypto");
 const { mkdirSync, mkdtempSync, rmSync } = require("node:fs");
 const { spawn, spawnSync } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
 
-${pluginRuntimeHelpers(!withNode)}
+${pluginRuntimeHelpers(!withNode, false, false, !computeOwned)}
 ${AUTH_PROBE_FAILURE_HELPER}
 ${CODEX_FAILURE_OUTPUT_CLASS_HELPER}
 ${CODEX_STDERR_FILTER_HELPER}
@@ -4612,7 +4666,7 @@ if (pluginRuntime !== undefined) {
   assertCodexPluginRuntime(pluginRuntime);
   writeCodexConfigToml(pluginRuntime);
 }
-${boxHttps ? BOX_HTTPS_PROVIDER_ARGUMENTS : ""}// A Credential Gateway supplies an opaque token, so native CLI prefix detection cannot
+${httpsArguments}// A Credential Gateway supplies an opaque token, so native CLI prefix detection cannot
 // classify it. The native PAT auth-file contract still hydrates and validates account metadata.
 const providerManagedPat = loginMode === "codex_pat" && process.env.OCE_CODEX_CREDENTIAL_SOURCE === "1";
 if (providerManagedPat) {
@@ -4867,7 +4921,7 @@ function probeCodexAuthentication(timeout) {
     ];
     result = spawnSync(codexExecutable(), [
       ...nativeTelemetryArguments,
-${boxHttps ? "      ...httpsProviderArguments,\n" : ""}${disableUnboundedConnectionRetries ? '      "--disable", "unbounded_connection_retries",\n' : ""}      ...disabled.flatMap((feature) => ["--disable", feature]),
+${boxHttps || accountHttps ? "      ...httpsProviderArguments,\n" : ""}${disableUnboundedConnectionRetries ? '      "--disable", "unbounded_connection_retries",\n' : ""}      ...disabled.flatMap((feature) => ["--disable", feature]),
       "-a", "never", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
       "--skip-git-repo-check", "--json", "--sandbox", "read-only", "--cd", directory,
       "--model", modelId,
@@ -5090,7 +5144,7 @@ if (digest === undefined) {
 }
 const nativeArguments = [
     ...nativeTelemetryArguments,
-${boxHttps ? "    ...httpsProviderArguments,\n" : ""}    // Preserve the admitted model selection for native policy readback.
+${boxHttps || accountHttps ? "    ...httpsProviderArguments,\n" : ""}    // Preserve the admitted model selection for native policy readback.
     "-c",
     "model=" + JSON.stringify(process.env.OPENCLAW_HARNESS_MODEL.slice(process.env.OPENCLAW_HARNESS_MODEL.indexOf("/") + 1)),
     // Managed container tools must retain the runtime PATH, including Skill dependencies.
@@ -5407,6 +5461,7 @@ ${
   PATH: harnessPath,
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: configPath,
+  OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: "1",
   OPENCLAW_NO_AUTO_UPDATE: "1",
 };
 if (process.env.OPENCLAW_NODE_CA_PEM) {
@@ -5476,7 +5531,7 @@ function holdUnverifiableStateLock(check) {
     console.error(${JSON.stringify(unverifiableStateLockLine("Harness"))} + holders.join(" "));
     check = "gateway-state-lock";
   }
-  holdStartupFailure(check, "UNAVAILABLE");
+  ${role === "file-node" ? "publishWorkspaceOutcome(check);\n  " : ""}holdStartupFailure(check, "UNAVAILABLE");
 }
 // The node state on the Agent's workspace claim outlives runtime image upgrades.
 // Native setup and both children open it, so Doctor migrates it first, with the
@@ -5485,7 +5540,7 @@ function holdUnverifiableStateLock(check) {
 (async () => {
 const outdatedDatabases = outdatedOpenClawDatabases(state);
 if ((outdatedDatabases.length > 0 || openClawMaintenancePending(state)) && !(await migrateOpenClawState(state, outdatedDatabases, nodeEnv))) {
-  ${role === "file-node" ? 'publishWorkspaceOutcome("state-migration");\n  ' : ""}holdUnverifiableStateLock("state-migration");
+  holdUnverifiableStateLock("state-migration");
   return;
 }
 // The workspace belongs to the Harness. Native setup creates missing defaults
@@ -5536,7 +5591,7 @@ if (baseline.error || baseline.status !== 0) {
       ") " + workspaceBaselineReport(baselineResultPath) +
       " Codex was not started. Fix the cause, then deploy the Agent again.",
   );
-  ${role === "file-node" ? 'publishWorkspaceOutcome("workspace-baseline");\n  ' : ""}holdUnverifiableStateLock("workspace-baseline");
+  holdUnverifiableStateLock("workspace-baseline");
   return;
 }
 logStartupPhase("workspace-baseline", baselineStartedAt);
@@ -5894,7 +5949,7 @@ function compactWorkspaceNodeLaunch(child: string): string {
 export interface CodexLaunch {
   readonly providerOwned: boolean;
   readonly protected: boolean;
-  readonly openShellProgram?: "pat" | "ordinary";
+  readonly openShellProgram?: "pat" | "ordinary" | "account";
   readonly withNode?: boolean;
   readonly workspaceSetup?: boolean;
   readonly nativeGit?: boolean;
@@ -5959,6 +6014,17 @@ export function codexLaunchEntrypoint(
       ));
     }
     return (patEntrypoint ??= agentRuntimeEntrypoint({ patRecovery: true }));
+  }
+  if (openShellProgram === "account") {
+    const child = agentRuntimeEntrypoint({
+      protected: protectedLaunch,
+      withNode: Boolean(withNode),
+      accountHttps: true,
+    });
+    if (!withNode) {
+      return child;
+    }
+    return compactWorkspaceNodeLaunch(child);
   }
   if (!withNode) {
     if (strandsBox && !protectedLaunch) {
@@ -6034,7 +6100,9 @@ if (boundCredentialEnv !== undefined && (
 // marker after restart; unrelated raw environment values are never treated as credentials.
 const credentialEnvironments = [
   ...${JSON.stringify(managedPluginCredentialEnvironments)},
-  ...installs.flatMap(({ kind, release }) => Object.values(release?.credentials ?? {}).map((slot) => ({ env: slot.delivery.env, kind }))),
+  ...installs.flatMap(({ kind, release, imported, mcp }) => imported
+    ? [{ env: mcp.delivery.env, kind }]
+    : Object.values(release?.credentials ?? {}).map((slot) => ({ env: slot.delivery.env, kind }))),
 ];
 for (const { env, kind } of credentialEnvironments) {
   if (!isManagedPluginPlaceholder(env, process.env[env], kind)) delete process.env[env];
@@ -6053,9 +6121,9 @@ for (const install of installs) {
   // A withdrawn account leaves only its own MCP definition staged with discovery disabled.
   if (!install.mcp) continue;
   const { delivery, server, localServer, toolNames } = install.mcp;
-  const bytes = verifiedPluginFile(join(install.root, "mcp.json"), release.mcpServersSha256);
-  const manifest = JSON.parse(bytes);
-  const endpoint = manifest.mcpServers[server];
+  const endpoint = install.imported
+    ? { type: "streamable-http", url: install.mcp.url }
+    : JSON.parse(verifiedPluginFile(join(install.root, "mcp.json"), release.mcpServersSha256)).mcpServers[server];
   if (endpoint?.type !== "streamable-http" || new URL(endpoint.url).protocol !== "https:") {
     throw new Error("The managed MCP server declaration is invalid.");
   }
@@ -6063,6 +6131,7 @@ for (const install of installs) {
   const matchingPlaceholder = isManagedPluginPlaceholder(delivery.env, placeholder, "mcp");
   const enabled = toolNames.length > 0 && matchingPlaceholder;
   if (!matchingPlaceholder) delete process.env[delivery.env];
+  if (Object.hasOwn(mcpServers, localServer)) throw new Error("Managed MCP server identities must be distinct.");
   mcpServers[localServer] = {
     enabled,
     transport: endpoint.type,
@@ -6152,7 +6221,13 @@ const nodeEnv = {
   ...(pluginBins.length > 0 && { PATH: [...pluginBins, process.env.PATH].filter(Boolean).join(require("node:path").delimiter) }),
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: workerConfigPath,
+  OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: "1",
 };
+if (pluginBins.length > 0) {
+  // Only verified installation directories can satisfy the Agent's tool lookup configuration.
+  const execution = JSON.parse(nodeEnv.OPENCLAW_NODE_WORKER_EXECUTION ?? "{}");
+  nodeEnv.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify({ ...execution, pathPrepend: pluginBins });
+}
 const gatewayCa = process.env.OPENCLAW_NODE_CA_PEM || (
   process.env.OPENCLAW_NODE_CA_PATH
     ? readFileSync(process.env.OPENCLAW_NODE_CA_PATH, "utf8")
@@ -6178,6 +6253,7 @@ const doctorEnv = {
   TMPDIR: temporary,
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: workerConfigPath,
+  OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: nodeEnv.OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF,
   OPENCLAW_NO_AUTO_UPDATE: "1",
   ...(nodeEnv.NODE_EXTRA_CA_CERTS === undefined ? {} : { NODE_EXTRA_CA_CERTS: nodeEnv.NODE_EXTRA_CA_CERTS }),
 };

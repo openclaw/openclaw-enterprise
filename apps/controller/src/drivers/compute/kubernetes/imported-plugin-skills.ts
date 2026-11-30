@@ -72,10 +72,10 @@ for (const [index, release] of releases.entries()) {
 const skillsRoot = path.join(target, "skills");
 fs.rmSync(skillsRoot, { recursive: true, force: true });
 fs.mkdirSync(skillsRoot, { recursive: true });
-const pins = Object.create(null);
+const skillNames = new Set();
 for (const release of releases) {
   for (const skill of release.skills) {
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name) || Object.hasOwn(pins, skill.name)) throw new Error("Invalid or duplicate imported skill name.");
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name) || skillNames.has(skill.name)) throw new Error("Invalid or duplicate imported skill name.");
     const directory = path.join(skillsRoot, skill.name);
     fs.mkdirSync(directory);
     for (const file of skill.files) {
@@ -86,10 +86,10 @@ for (const release of releases) {
       fs.writeFileSync(destination, Buffer.from(file.contentBase64, "base64"), { flag: "wx", mode: file.executable ? 0o555 : 0o444 });
     }
     if (!fs.statSync(path.join(directory, "SKILL.md")).isFile()) throw new Error("Missing imported SKILL.md.");
-    pins[skill.name] = path.join(directory, "SKILL.md");
+    skillNames.add(skill.name);
   }
 }
-fs.writeFileSync(path.join(target, "release.json"), JSON.stringify({ ids, pins }));
+fs.writeFileSync(path.join(target, "release.json"), JSON.stringify({ ids, hasSkills: skillNames.size > 0 }));
 `;
 
 export function importedPluginDeployment(material: ImportedPluginMaterial, image: string) {

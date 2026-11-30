@@ -279,6 +279,9 @@ function hostedServer(name: string, value: unknown, portable: boolean): Imported
   if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/u.test(name)) {
     return "The dedicated worker needs an MCP server name of at most 64 letters, digits, underscores or hyphens, starting with a letter.";
   }
+  if (Object.hasOwn(Object.prototype, name)) {
+    return "An MCP server name cannot use a reserved object property.";
+  }
   const server = asRecord(value);
   if (
     !server ||

@@ -4,7 +4,8 @@ import {
   normalizePluginDesiredState,
   importedPluginDigest,
   pluginRuntimeHarnessRequirement,
-  type CredentialSource,
+  type ConnectionTemplateVersion,
+  type StoredCredentialSource,
   type HarnessAuthBinding,
   type InspectedPluginPackage,
   type OpenClawConfigurationDocument,
@@ -28,7 +29,6 @@ interface AgentPluginValidationDependencies {
   readonly pluginDriver: (harnessId: string, forConfiguration: boolean) => PluginDriver;
   readonly computeImplementation: () => string;
   readonly sandboxImplementation: () => string | undefined;
-  readonly credentialGatewayImplementation: () => string | undefined;
 }
 
 function invalidPluginRequest(): never {
@@ -98,8 +98,9 @@ export function validatePluginSettings(
 export async function validatePluginCredentialSources(
   driver: PluginDriver | undefined,
   plugins: PluginDesiredState | undefined,
-  sources: readonly CredentialSource[],
+  sources: readonly StoredCredentialSource[],
   harnessAuth?: HarnessAuthBinding | null,
+  templates?: ReadonlyMap<string, ConnectionTemplateVersion>,
   releases?: Readonly<Record<string, InspectedPluginPackage>>,
 ): Promise<void> {
   if (plugins && Object.keys(plugins).length) {
@@ -107,6 +108,7 @@ export async function validatePluginCredentialSources(
       plugins,
       sources,
       harnessAuth?.method === "credential_source" ? harnessAuth.sourceId : undefined,
+      templates,
       releases,
     );
   }
@@ -136,7 +138,7 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
         authorized = true;
       }
       const release = await state.pluginReleases.find(namespaceId, digest);
-      if (!release || !driver.inspectPackage) {
+      if (!release || release.digest !== digest || !driver.inspectPackage) {
         throw new ConfigurationHarnessError(
           "The imported plugin release is unavailable in this Namespace.",
         );
@@ -187,13 +189,15 @@ export function createAgentPluginValidation(dependencies: AgentPluginValidationD
     driver: PluginDriver,
     plugins: PluginDesiredState | undefined,
     harness: Readonly<Pick<RevisionHarnessDescriptor, "id" | "mode">>,
+    stagedPluginIds?: ReadonlySet<string>,
   ): void {
     if (plugins === undefined || Object.keys(plugins).length === 0) {
       return;
     }
     driver.validatePlacement?.(plugins, harness, dependencies.computeImplementation(), {
       sandbox: dependencies.sandboxImplementation(),
-      gateway: dependencies.credentialGatewayImplementation(),
+      gateway: undefined,
+      ...(stagedPluginIds === undefined ? {} : { stagedPluginIds }),
     });
     const required = pluginRuntimeHarnessRequirement(driver.implementation, harness);
     if (required !== undefined) {

@@ -173,7 +173,6 @@ export async function enableInstalledOidcNativeAdmin({
     jwksUrl: `${issuer}/jwks`,
     tokenAuth: "client_secret_post",
     displayName: "Test SSO",
-    // No provider network is needed. Do not widen this test's API Internet access.
   });
   expected.agentNativeAdmin.sessionMode = "host-only-exchange";
   const valuesFile = join(directory, "values.json");

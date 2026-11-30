@@ -141,7 +141,6 @@ export function registerSignInCases(): void {
         /name: OCC_AUTH_OIDC_TOKEN_AUTH\n\s+value: "client_secret_basic"/,
       );
       assert.match(oidcManifests, /name: OCC_AUTH_OIDC_DISPLAY_NAME\n\s+value: "Acme SSO"/);
-      assert.doesNotMatch(oidcManifests, /name: openclaw-enterprise-api-oidc-login-egress/);
       for (const requireVerifiedEmail of [undefined, true, false, null, "false"]) {
         const input = externalSignInInput({
           google: undefined,

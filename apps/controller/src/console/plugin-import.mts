@@ -102,7 +102,7 @@ export function pluginImportControl(
         element(
           "p",
           { className: "hint" },
-          "Publishing records these hosted MCP servers. They cannot run until Plugin credential delivery supports an enrolled Source and Connection Template.",
+          "After publication, select an account and choose the tools each server can run on the Agent.",
         ),
       );
     }
@@ -111,7 +111,7 @@ export function pluginImportControl(
         element(
           "p",
           { className: "hint" },
-          "Imported skills cannot deploy until the pinned OpenClaw runtime supports skill installation. Deploying a release that contains skills is refused.",
+          "A workspace skill with the same name can override an imported skill. Review skill names before deployment.",
         ),
       );
     }

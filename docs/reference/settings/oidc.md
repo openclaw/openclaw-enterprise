@@ -23,7 +23,10 @@ configured token URL, fetches keys only from the configured JWKS URL, and refuse
 The browser visits the configured authorization URL; the API does not fetch it. The issuer still
 must match the signed ID token exactly.
 
-The API Server connects to the configured token and JWKS URLs. The chart leaves API egress to the cluster operator. If a separate policy restricts it, allow both destinations at their translated ports. Rendering rejects invalid endpoint settings, a shared credential Secret, or an HTTP base URL. OIDC supports native Agent access.
+The API uses the chart's unrestricted [control-plane egress](production.md#required-production-controller-environment).
+Rendering rejects invalid endpoint settings,
+a Secret shared with Google or another chart credential Secret, or an HTTP base URL.
+OIDC supports native Agent access.
 
 `auth.oidc.caSecretName` and `auth.oidc.caSecretKey` optionally select a public PEM
 CA bundle from a Secret in the release namespace. Both default to empty; set both

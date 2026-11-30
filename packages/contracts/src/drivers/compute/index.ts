@@ -16,8 +16,9 @@ import type {
 import type { Driver, DriverRegistrationRef, SelectedDriverRegistration } from "../index.ts";
 import type {
   Agent,
+  AgentNetworkProxy,
   AgentRevision,
-  CredentialSource,
+  StoredCredentialSource,
   CredentialSourceType,
   HarnessAuthSnapshot,
   InspectedPluginPackage,
@@ -28,9 +29,9 @@ import type {
   ResolvedHarnessAuth,
   RevisionHarnessDescriptor,
   Scope,
+  SourceProviderPresetId,
   SecretBindings,
   SecretEnvironmentProjection,
-  ServiceAccountCredential,
 } from "../../index.ts";
 import type {
   AdmittedRepositoryBinding,
@@ -67,6 +68,15 @@ export interface ComputeRevisionContext {
   readonly loadImportedPluginReleases?: () => Promise<
     Readonly<Record<string, InspectedPluginPackage>> | undefined
   >;
+  /** Worker-owned authorization and resolution for exported Gateway startup credentials. */
+  readonly gatewayStartupCredentials?: {
+    authorize(signal: AbortSignal): Promise<void>;
+    resolve(
+      signal: AbortSignal,
+    ): Promise<
+      Readonly<Record<string, { readonly value: string; readonly sourceVersion?: string }>>
+    >;
+  };
   /** Worker configures the exact staged target without exposing source resolution to Compute. */
   readonly configureCredentialDeployment?: (
     expected: CredentialDeploymentConfiguration,
@@ -85,8 +95,13 @@ export interface ComputeRevisionContext {
   readonly workspaceSetup?: Readonly<WorkspaceSetup>;
   readonly harnessAuth: ResolvedHarnessAuth;
   /** Non-model sources resolved again at dispatch, in admission order. */
-  readonly credentialSources?: readonly Readonly<CredentialSource>[];
+  readonly credentialSources?: readonly Readonly<StoredCredentialSource>[];
   readonly secretEnvironment: readonly SecretEnvironmentProjection[];
+  /** Exact authorized Secret identity for the Gateway channel proxy; never projected to Gateway. */
+  readonly networkProxyCredential?: Pick<
+    SecretEnvironmentProjection,
+    "secretId" | "namespaceId" | "agentId" | "backendRef"
+  >;
   readonly repositoryCredentials?: readonly RepositoryCredentialRuntimeBinding[];
 }
 
@@ -317,6 +332,11 @@ export interface ComputeDriver extends Driver {
   readonly supportsWorkspaceSetup?: true;
   /** Enforces Gateway administration restrictions for managed Agent revisions. */
   readonly supportsGatewayManagedMode?: true;
+  /** Admit a Gateway-channel-only upstream selection and return private immutable routing intent. */
+  admitGatewayChannelProxy?(
+    selection: Readonly<AgentNetworkProxy>,
+    context: { readonly executionMode: HarnessExecutionMode; readonly channelsEnabled: boolean },
+  ): Promise<string>;
   readonly capability: "compute";
   /** Deployment must observe and provision Agent-owned runtime credentials before saving a revision. */
   readonly requiresAgentRuntimeCredentials?: true;
@@ -405,11 +425,12 @@ export interface ComputeDriver extends Driver {
     harness: RevisionHarnessDescriptor,
     auth: HarnessAuthSnapshot,
     configuration: OpenClawConfigurationDocument,
+    modelPreset?: SourceProviderPresetId,
   ): Readonly<Record<string, unknown>>;
   /** Check source consent against the resolved settings before any credential delivery. */
   validateHarnessCredentialSources?(
     harness: RevisionHarnessDescriptor,
-    sources: readonly Readonly<import("../../index.ts").CredentialSource>[],
+    sources: readonly Readonly<import("../../index.ts").StoredCredentialSource>[],
   ): void;
   /**
    * Withdraw expired Git access or a durably withdrawn standing or finite grant.
@@ -456,15 +477,6 @@ export interface ComputeDriver extends Driver {
     request: AgentRuntimeLogRequest,
   ): Promise<AgentRuntimeLogChunk>;
   deleteAgentRuntimeCredentials?(binding: ComputeAgentBinding): Promise<void>;
-  /**
-   * Removes a ServiceAccount's account-owned access-token Secret. A force-delete with no
-   * ServiceAccount Driver left calls it so no copy of the unrevoked token stays behind.
-   */
-  deleteServiceAccountCredential?(input: {
-    readonly namespaceId: string;
-    readonly serviceAccountId: string;
-    readonly secretRef: ServiceAccountCredential["secretRef"];
-  }): Promise<void>;
   getGatewayEndpoint?(revision: AgentRevision): string | undefined;
   /**
    * Resolve a private browser transport for an already-authorized, exact AgentRevision.
@@ -516,7 +528,7 @@ export interface ComputeDriver extends Driver {
    */
   withdrawCredentialSource?(
     revision: Readonly<AgentRevision>,
-    source: Readonly<CredentialSource>,
+    source: Readonly<StoredCredentialSource>,
     signal: AbortSignal,
     options?: CredentialPolicyWithdrawalOptions,
   ): Promise<CredentialAttachmentStatus>;

@@ -26,6 +26,7 @@ type ControllerTopologyManifestInputs = {
   authSecret: string;
   controller: { apiAccount: string; account: string };
   controllerImage: string;
+  controlPlaneAuditEnabled?: boolean;
   databaseAddress: string;
   databaseServiceName: string;
   inClusterDatabaseUrl: URL;
@@ -41,6 +42,7 @@ type ControllerTopologyManifestInputs = {
   nativeAdminDomain: string;
   nativeAdminEnabled: boolean;
   platformNamespace: string;
+  installationSecretNamespace?: string;
   workerOptions: {
     pollIntervalMs: number;
     leaseDurationMs: number;
@@ -56,6 +58,7 @@ export function buildControllerTopologyManifests({
   authSecret,
   controller,
   controllerImage,
+  controlPlaneAuditEnabled,
   databaseAddress,
   databaseServiceName,
   inClusterDatabaseUrl,
@@ -71,6 +74,7 @@ export function buildControllerTopologyManifests({
   nativeAdminDomain,
   nativeAdminEnabled,
   platformNamespace,
+  installationSecretNamespace,
   workerOptions,
   workspaceGateway,
 }: ControllerTopologyManifestInputs) {
@@ -122,6 +126,12 @@ export function buildControllerTopologyManifests({
   ];
   const apiEnvironment: EnvironmentVariable[] = [
     { name: "NODE_ENV", value: "production" },
+    ...(installationSecretNamespace === undefined
+      ? []
+      : [{ name: "OCC_INSTALLATION_SECRET_NAMESPACE", value: installationSecretNamespace }]),
+    ...(controlPlaneAuditEnabled
+      ? [{ name: "OCC_CONTROL_PLANE_AUDIT_ENABLED", value: "true" }]
+      : []),
     {
       name: "OCC_CONFIG_PATH",
       value: "/etc/openclaw/installation/installation.yaml",
@@ -266,16 +276,8 @@ export function buildControllerTopologyManifests({
     apiVersion: "networking.k8s.io/v1",
     kind: "NetworkPolicy",
     metadata: { name: `${name}-isolation`, namespace: platformNamespace },
-    spec: { podSelector: { matchLabels: labels }, policyTypes: ["Ingress"] },
-  };
-  const workerName = "openclaw-enterprise-worker";
-  const workerLabels = { ...labels, "app.kubernetes.io/component": "worker" };
-  const workerIsolation = {
-    apiVersion: "networking.k8s.io/v1",
-    kind: "NetworkPolicy",
-    metadata: { name: `${workerName}-isolation`, namespace: platformNamespace },
     spec: {
-      podSelector: { matchLabels: workerLabels },
+      podSelector: { matchLabels: labels },
       policyTypes: ["Ingress", "Egress"],
       ingress: [],
       egress: [
@@ -306,6 +308,8 @@ export function buildControllerTopologyManifests({
   };
   // Use the production worker entrypoint inside the same network as its private
   // Gateway route, with the worker's own identity and only its required mounts.
+  const workerName = "openclaw-enterprise-worker";
+  const workerLabels = { ...labels, "app.kubernetes.io/component": "worker" };
   const workerVolumes = ["installation", "gateway-api-key", "gateway-ca"];
   const workerDeployment = {
     apiVersion: "apps/v1",
@@ -333,7 +337,9 @@ export function buildControllerTopologyManifests({
                   [
                     "NODE_ENV",
                     "OCC_CONFIG_PATH",
+                    "OCC_CONTROL_PLANE_AUDIT_ENABLED",
                     "OCC_DATABASE_URL",
+                    "OCC_INSTALLATION_SECRET_NAMESPACE",
                     "OCC_GATEWAY_API_KEY_PATH",
                     "NODE_EXTRA_CA_CERTS",
                   ].includes(name),
@@ -376,6 +382,9 @@ export function buildControllerTopologyManifests({
       },
     },
   };
+  const workerIsolation = structuredClone(apiIsolation);
+  workerIsolation.metadata.name = `${workerName}-isolation`;
+  workerIsolation.spec.podSelector.matchLabels = workerLabels;
 
   return {
     manifests: {
