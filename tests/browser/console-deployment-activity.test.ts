@@ -314,6 +314,7 @@ test(
     const card = page.locator(".version-deployment-record");
     const refresh = card.getByRole("button", { name: "Refresh record", exact: true });
     const summary = page.getByRole("region", { name: "Agent state at a glance" });
+    const liveServing = summary.locator(".stat").filter({ hasText: "Live serving" });
     const latestDeployment = summary
       .locator(".stat")
       .filter({ hasText: "Latest visible deployment" });
@@ -373,6 +374,23 @@ test(
     assert.equal(await completed.isVisible(), true);
     assert.equal(await summarySuccess.count(), 0);
     assert.equal(await detailsSuccess.count(), 0);
+    assert.match(await summary.innerText(), /Last known selection\s+None/);
+    assert.equal(
+      await summary.getByText("No version is currently selected for service.").count(),
+      0,
+    );
+    assert.equal(await liveServing.getByText("Not verified", { exact: true }).isVisible(), true);
+    assert.equal(
+      await page
+        .getByText(
+          "No version was selected at the last check. Browsing does not deploy or roll back.",
+          {
+            exact: true,
+          },
+        )
+        .isVisible(),
+      true,
+    );
     await waitForIdleFetches(page);
     await page.clock.runFor(DEPLOYMENT_POLL_MS);
     await waitForIdleFetches(page);
@@ -398,6 +416,8 @@ test(
     assert.equal(await completed.isVisible(), true);
     assert.equal(await summarySuccess.count(), 0);
     assert.equal(await detailsSuccess.count(), 0);
+    assert.match(await summary.innerText(), /Last known selection\s+None/);
+    assert.equal(await liveServing.getByText("Not verified", { exact: true }).isVisible(), true);
     release.resolve();
     await waitForIdleFetches(page);
     await failure.waitFor({ state: "detached" });
@@ -410,6 +430,165 @@ test(
     assert.deepEqual([recordReads, overviewReads, revisionReads], [5, 2, 2]);
   },
 );
+
+for (const [name, earlierOverview] of [
+  ["cleanup polling preserves selection freshness after Stop", "failed before Stop"],
+  [
+    "an earlier failed overview preserves the Stop selection and warns about history",
+    "failed after Stop",
+  ],
+  ["an earlier successful overview preserves the Stop state", "succeeded after Stop"],
+] as const) {
+  test(name, { timeout: 30_000 }, (t) => checkSelectionFreshnessAfterStop(t, earlierOverview));
+}
+
+async function checkSelectionFreshnessAfterStop(
+  t: TestContext,
+  earlierOverview: "failed before Stop" | "failed after Stop" | "succeeded after Stop",
+) {
+  const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+  const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
+  await fixture.activateRevision(namespace.id, agent.id, revisionId, undefined);
+  const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
+  await page.clock.install();
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revisionId, "deployment"));
+  const summary = page.getByRole("region", { name: "Agent state at a glance" });
+  const activity = page.getByRole("region", { name: "Deployment activity" });
+  const refresh = activity.getByRole("button", { name: "Refresh deployment", exact: true });
+  const warning = activity.getByText(/Current version and version history could not be refreshed/);
+  const card = page.locator(".version-deployment-record");
+  await card.getByText("Recorded outcome: Queued", { exact: true }).waitFor();
+  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 100));
+  await waitForIdleFetches(page);
+  const selection = summary.getByText(/^(Selected for service|Last known selection)$/);
+  assert.match(await summary.innerText(), /Selected for service\s+v1/);
+
+  const agentUrl = url.split("/deployments/")[0]!;
+  const heldHistory = callbackGate("the earlier overview's history read");
+  const heldAgent = callbackGate("the earlier overview's Agent read");
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  if (earlierOverview === "succeeded after Stop") {
+    await page.route(
+      agentUrl,
+      async (route) => {
+        await heldAgent.run(async () => {
+          const response = await route.fetch();
+          assert.equal(response.status(), 200);
+          const { data } = await response.json();
+          assert.equal(data.id, agent.id);
+          assert.equal(data.activeRevisionId, revisionId);
+          assert.equal(data.desiredRuntimeState, "running");
+          heldAgent.resolve();
+          await release.promise;
+          await route.fulfill({ response });
+        });
+      },
+      { times: 1 },
+    );
+  }
+  let historyReads = 0;
+  await page.route(`${agentUrl}/revisions`, async (route) => {
+    historyReads++;
+    if (historyReads !== 1 || earlierOverview === "failed before Stop") {
+      await route.abort("connectionfailed");
+      return;
+    }
+    await heldHistory.run(async () => {
+      if (earlierOverview === "succeeded after Stop") {
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        heldHistory.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      } else {
+        heldHistory.resolve();
+        await release.promise;
+        await route.abort("connectionfailed");
+      }
+    });
+  });
+  control.succeeded = true;
+  control.cleanup = "queued";
+  if (earlierOverview === "succeeded after Stop") {
+    // Only the held history response can tell this page about v2.
+    await fixture.deployAgent(namespace.id, agent.id);
+  }
+  await refresh.click();
+  if (earlierOverview === "failed before Stop") {
+    await warning.waitFor();
+    assert.equal(await selection.innerText(), "Last known selection");
+  } else {
+    await heldHistory.reached();
+    if (earlierOverview === "succeeded after Stop") {
+      await heldAgent.reached();
+    }
+    assert.equal(await refresh.getAttribute("aria-disabled"), "true");
+    assert.equal(await warning.isVisible(), false);
+  }
+  assert.equal(historyReads, 1);
+
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page
+    .getByRole("region", { name: "Stop Agent", exact: true })
+    .getByRole("button", { name: "Stop Agent", exact: true })
+    .click();
+  const stopped = responseTo(page, "POST", `${agentUrl}/stop`);
+  await page
+    .getByRole("dialog", { name: "Stop this Agent?" })
+    .getByRole("button", { name: "Stop Agent", exact: true })
+    .click();
+  const response = await stopped;
+  assert.equal(response.status(), 202);
+  const { data } = await response.json();
+  assert.equal(data.id, agent.id);
+  assert.equal(data.desiredRuntimeState, "stopped");
+  assert.equal(data.activeRevisionId, revisionId);
+  const stopRequested = summary.getByText("Stop requested", { exact: true });
+  await stopRequested.waitFor();
+  assert.match(await summary.innerText(), /Selected for service\s+v1/);
+
+  await page.getByRole("tab", { name: "Deployment", exact: true }).click();
+  release.resolve();
+  if (earlierOverview !== "succeeded after Stop") {
+    await card.getByText("Recorded outcome: Completed", { exact: true }).waitFor();
+  }
+  await refresh.and(page.locator('[aria-disabled="false"]')).waitFor();
+  await waitForIdleFetches(page);
+  if (earlierOverview === "succeeded after Stop") {
+    assert.equal(await warning.isVisible(), false);
+  } else {
+    await warning.waitFor();
+  }
+  assert.match(await summary.innerText(), /Selected for service\s+v1/);
+  assert.equal(await stopRequested.isVisible(), true);
+
+  if (earlierOverview === "succeeded after Stop") {
+    const latest = summary.locator(".stat").filter({ hasText: "Latest visible deployment" });
+    assert.equal(await latest.getByRole("link", { name: "v2", exact: true }).isVisible(), true);
+    return;
+  }
+
+  // A changed cleanup outcome makes the record-only poll observable in the UI.
+  control.cleanup = "claimed";
+  const polled = responseTo(page, "GET", url);
+  await page.clock.runFor(DEPLOYMENT_POLL_MS);
+  assert.equal((await polled).status(), 200);
+  await activity.getByText(/Revision cleanup is running/).waitFor();
+  await waitForIdleFetches(page);
+  assert.equal(historyReads, 1, "cleanup polls do not reread version history");
+  assert.equal(await selection.innerText(), "Selected for service");
+  assert.equal(await warning.isVisible(), true);
+
+  // A new failed pair makes selection stale even after Stop confirmed it.
+  await refresh.click();
+  await summary.getByText("Last known selection", { exact: true }).waitFor();
+  await waitForIdleFetches(page);
+  assert.equal(historyReads, 2);
+  assert.equal(await warning.isVisible(), true);
+  assert.match(await summary.innerText(), /Last known selection\s+v1/);
+}
 
 for (const viewport of [
   { width: 1440, height: 1000 },

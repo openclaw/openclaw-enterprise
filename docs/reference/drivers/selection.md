@@ -67,6 +67,13 @@ Credential Gateway (`credential_gateway`) and Credential Refresh
 (`credential_refresh`) selections are retired and unsupported. Enroll managed
 credentials through TokenService instead.
 
+With OCC TokenService, an installed Sandbox package can return one registration
+for `sandbox` and `credential_proxy_delivery`. Select the package under
+`drivers.sandbox` and set `drivers.token_service.id` to `occ`. No separate
+delivery setting is needed. New staged credential deployments still require
+the bundled OpenShell policy check. To retire delivered Source copies, OCC
+needs the OpenShell Credential Proxy and the Sandbox placement.
+
 Installed packages run unsandboxed with control-plane authority and
 access to controller credentials, database state, and Kubernetes identity.
 OCC asks selected IAM to authorize operations, but malicious IAM can disregard

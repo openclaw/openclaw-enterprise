@@ -308,6 +308,10 @@ button[aria-busy="true"] {
 :where(button:focus-visible) {
   scroll-margin-block: var(--space-1);
 }
+/* Keep the focus ring in view when a pending version link is revealed at the viewport edge. */
+:where(.agent-current-version, .agent-deployment) > [data-refocus-key] {
+  scroll-margin: var(--space-2);
+}
 .focus-inset:focus-visible,
 .focus-inset:has(input:focus-visible),
 .agent-tabs button:focus-visible,
@@ -3051,6 +3055,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 /* Name links underline on hover and focus. Revision and deployment links keep their underline. */
 .agent-table td:first-child > a {
   color: var(--color-link);
+  scroll-margin: var(--space-2);
   font-size: var(--text-base);
   font-weight: var(--weight-semibold);
   text-decoration-color: transparent;

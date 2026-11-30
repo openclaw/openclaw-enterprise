@@ -1,7 +1,6 @@
 # Review the Agent detail layout
 
-Start on desktop, then test at 390 px. These stories simulate API responses and
-cannot verify persistence or live runtime behavior.
+Test desktop first, then 390 px. Simulations cannot verify persistence or runtime behavior.
 
 Open **Pages / Agent detail / First version** at desktop width. Focus the selected tab,
 then press End and Left to focus the tab before last. Narrow the window to
@@ -224,13 +223,13 @@ On slow returns, “Still checking…” stays visible until **Credentials** ope
    Run it for the actual controls and response envelopes. Storybook simulates
    those Controller responses.
 
-9. Open **Rejected credential, binding editor cannot deploy**
-   (`credentialRejectedBindingEditor`). Recovery must offer **Open Credentials**
-   and ask for Agent deploy, without instructing the actor to deploy. Follow the
-   link, check tab focus, and save the authentication source. Agent update,
-   Configuration read and source operate permit this binding edit; Secret update
-   is separate. Deployment remains unavailable. Repeat at phone width.
-10. Open **Rejected credential, hidden Secret updater cannot rebind**
+9. Open **Authentication failed, binding editor cannot deploy**
+   (`credentialRejectedBindingEditor`). Expect a startup authentication error
+   without a provider status. Follow **Open Credentials**, check focus and save.
+   Agent update, Configuration read and source operate permit this edit.
+   Secret update is separate. Expect a request for Agent deploy. Deployment
+   remains unavailable. Repeat at phone width.
+10. Open **Authentication failed, hidden Secret updater cannot rebind**
     (`credentialRejectedHiddenSecretUpdater`). Recovery and draft guidance must
     explain Secret update for replacement and source operate for rebinding and
     deployment. Configuration editing and Agent deploy do not supply that grant.
@@ -254,13 +253,16 @@ was requested and cleanup could not be confirmed. The row still shows **Deleting
 Open **Namespaces**, then return to **Agents** and check that the notice has cleared.
 Use **Reset story** to repeat the simulated status response.
 
-11. Open **Components / Stop Agent / First Deployment Failed**. The Agent has no
-    selected version and its latest readable deployment failed. Check that **Stop
-    Agent** remains enabled: a newer queued deployment can be unreadable. Open the
-    confirmation, then Cancel. Check **Denied** still offers no Stop control.
-    These stories do not prove revision filtering or Stop authorization; the mixed-history
-    browser regression exercises those through the Controller and Native IAM.
-    Confirm Stop: its result replaces the action description, without repeating it.
-    In **First deployment queued**, confirm Stop and check **Deployment cancellation
-    requested**, not a claim that cleanup finished. The lifecycle browser regression
-    covers another actor deploying and stopping later; that read must remove the old result.
+11. In **Components / Stop Agent / First Deployment Failed**, no version is
+    selected. Newer queued work may be hidden, so **Stop Agent** stays enabled.
+    Cancel the confirmation, then reopen and confirm. The result replaces the
+    action description without repeating it. **Denied** has no Stop control.
+    In **First deployment queued**, Stop reports **Deployment cancellation
+    requested** without claiming cleanup finished. Controller and Native IAM tests
+    cover mixed-history filtering, Stop authorization and clearing the result
+    after another actor deploys and stops.
+
+In **New version completes, Agent reread fails**, **Configuration** shows
+v7 as **Deployed version** and v6 as **Last known selection**. In **Deployment**,
+**Refresh deployment** confirms v7. View v6, return to **Deployment** and refresh.
+Confirm v6 stays open with v7 selected.

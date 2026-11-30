@@ -384,7 +384,7 @@ export function renderAgentLogs(
   async function showRunningVersion(noPod: boolean) {
     const ticket = ++runningVersionReads;
     const answer = noPod ? await runningVersion().catch(() => null) : null;
-    if (!current() || ticket !== runningVersionReads) {
+    if ((noPod && !current()) || ticket !== runningVersionReads) {
       return;
     }
     const label = answer?.label ?? null;
@@ -401,6 +401,10 @@ export function renderAgentLogs(
           ]
         : []),
     );
+  }
+  function clearRunningVersion() {
+    // The overview can invalidate a hint while its Logs tab is parked.
+    void showRunningVersion(false);
   }
   // The latest deployment's failure, from the Agent page's recovery card. That card sits above
   // the tabs, about 700 px above this view at phone width, so a redeploy from elsewhere that
@@ -896,7 +900,7 @@ export function renderAgentLogs(
     statusDenied = true;
     description = unobservedDescription();
     strip.replaceChildren();
-    void showRunningVersion(false);
+    clearRunningVersion();
     renderPickers();
     if (first && !logsDenied) {
       firstLogRead = readLogs({ restart: true });
@@ -1088,6 +1092,8 @@ export function renderAgentLogs(
         );
         if (error.status === 403) {
           offerLogsWithoutStatus();
+        } else {
+          clearRunningVersion();
         }
         // Authorization and support failures do not change on their own.
         if (error.status === 403 || error.status === 404 || error.status === 501) {
@@ -1589,5 +1595,5 @@ export function renderAgentLogs(
     .then(() => firstLogRead)
     .catch(() => {})
     .finally(showFirstView);
-  return { section, firstView, showDeploymentFailure, showServingChange };
+  return { section, firstView, showDeploymentFailure, showServingChange, clearRunningVersion };
 }

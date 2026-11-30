@@ -2260,16 +2260,23 @@ export function createAgentDetailScenarios({
         deployed: true,
         candidateDeploymentStatus: "running",
         candidateActivates: true,
-        // The page's own Agent read answers; the reread after the deployment completes fails.
+        // Fail the first Agent reread after deployment completes so a manual retry can recover.
         rules: [
-          { suffix: "/agents/agt_00000000-0000-4000-8000-000000000001", skip: 1, status: 503 },
+          {
+            suffix: "/agents/agt_00000000-0000-4000-8000-000000000001",
+            skip: 1,
+            once: true,
+            status: 503,
+          },
         ],
         description:
-          "v7's deployment completes, but the Agent reread that would make it current fails. The notice says the deployment completed and that the current version could not be refreshed, rather than Deploying beside Completed. The deployment and the failure are simulated.",
+          "v7's simulated deployment completes and the Agent reread fails once. The Console shows v6 as the last known selection until a manual refresh confirms v7.",
         steps: [
           'On arrival the notice begins "Deploying version" and Selected for service reads v6.',
-          'Within about 5 s the notice reads "Deployed version · read-only admitted snapshot. Its deployment completed, but the current version could not be refreshed."',
+          'After about 5 s the notice begins "Deployed version" and says the current version could not be refreshed.',
+          'The summary reads "Last known selection" with v6. In Viewing version, find "v6 · Last known selection" and keep viewing v7. The text below says "The last known selection was v6. Browsing does not deploy or roll back."',
           'Open Deployment. Latest visible deployment reads "v7 · Completed" and the summary warns "Current version and history may be out of date." Deployment details says the current version and version history could not be refreshed.',
+          'Select Refresh deployment. Selected for service now reads v7, and the picker still shows v7, now labeled "Selected for service". Return to Configuration and check that the notice begins "Current version".',
         ],
       },
       deploymentStatusReadRecovers: {
@@ -2561,18 +2568,18 @@ export function createAgentDetailScenarios({
       },
       draftCredentialRejected: {
         group: "Pages/Agent detail",
-        name: "Next step after a rejected credential",
+        name: "Next step after authentication fails",
         path: draft,
         deployed: true,
         candidateDeploymentStatus: "failed",
         candidateCredentialRejected: true,
         description:
-          "The provider rejected v7's model credential and the draft still uses it. Prepare this version keeps Check authentication and credentials open and never says Ready to deploy: deploying again does not fix the credential.",
+          "Model authentication failed when v7 started. The draft still uses the same credential.",
         steps: [
-          "In Prepare this version, the first step has a check and the second an open ring with the detail The last deployment's model credential was rejected.",
-          "Beside Deploy new version the status asks to update or replace the credential in Credentials first. Deploy stays enabled because a Secret value can be updated in place.",
+          "In Prepare this version, check that the first step has a check. The second has an open ring and reports the authentication failure on a previous deployment.",
+          "Beside Deploy new version, check that the status asks you to check the credential and replace it if needed. Deploy stays enabled because a Secret value can change in place.",
         ],
-        gap: "The rejected credential is simulated deployment evidence; this story does not call a model provider.",
+        gap: "This story simulates a failed deployment. It does not call a model provider.",
       },
       draftRetiredSetting: {
         group: "Pages/Agent detail",
@@ -2591,7 +2598,7 @@ export function createAgentDetailScenarios({
       },
       credentialRejectedBindingEditor: {
         group: "Pages/Agent detail",
-        name: "Rejected credential, binding editor cannot deploy",
+        name: "Authentication failed, binding editor cannot deploy",
         path: draft,
         deployed: true,
         candidateDeploymentStatus: "failed",
@@ -2614,7 +2621,7 @@ export function createAgentDetailScenarios({
         description:
           "Simulated recovery for an editor with Agent update, Configuration read and bound-source operate, but no Agent deploy. Secret metadata is readable; Secret update is not needed to choose an authentication source.",
         steps: [
-          "Read Deployment needs attention: choose a valid authentication source in Credentials, and ask an Installation administrator for Agent deploy on it. It must not instruct this actor to deploy or offer Deploy again.",
+          "Check that Deployment needs attention asks you to check the authentication source in Credentials and request Agent deploy from an Installation administrator. It must not ask you to deploy or offer Deploy again.",
           "Select Open Credentials. Confirm the draft Credentials tab is selected and focused, and Save authentication source is enabled. Save the selected source and check the saved feedback; Deploy new version remains unavailable.",
           "Repeat at 390px. Check the recovery message, link and keyboard focus remain usable.",
         ],
@@ -2622,7 +2629,7 @@ export function createAgentDetailScenarios({
       },
       credentialRejectedHiddenSecretUpdater: {
         group: "Pages/Agent detail",
-        name: "Rejected credential, hidden Secret updater cannot rebind",
+        name: "Authentication failed, hidden Secret updater cannot rebind",
         path: draft,
         deployed: true,
         candidateDeploymentStatus: "failed",
