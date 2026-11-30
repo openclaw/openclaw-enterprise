@@ -172,9 +172,7 @@ const reviewedImports: ReviewedModules = {
   },
   "drivers/repo/gitea/policy.ts": {
     "node:crypto": ["createHash"],
-    "node:https": ["request"],
     "@openclaw-enterprise/occ": ["ScopeViolationError"],
-    "@openclaw-enterprise/utils": ["asRecord", "readCappedBody"],
   },
   "drivers/repo/github/access/registry.ts": {
     "node:crypto": ["createHash"],

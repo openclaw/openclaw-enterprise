@@ -679,9 +679,9 @@ function installationRepositoryConfiguration(input: unknown, mode: "development"
   const portable = githubRepositoryConfiguration(portableSelection);
   // Preserve native/prepared validation before transport validation. Proxy preview
   // augmentation must not enter the raw selection used for the legacy digest.
+  // Keep the legacy GitHub configuration shape used by githubRepositoryAuthorityIdentity.
   return {
     ...portable,
-    implementation: "github" as const,
     selection,
     transport: openShellRepositoryConfiguration(openShell, mode),
   };
@@ -700,7 +700,7 @@ function selectGitHubRepositoryDelivery(
     stagedTokenService: boolean;
   },
 ): "native" | "protected" | "token-service" | undefined {
-  if (!repository || repository.implementation !== "github") {
+  if (!repository || ("implementation" in repository && repository.implementation === "gitea")) {
     return undefined;
   }
   const { nativeSender, prepared, transport } = repository;
@@ -1065,15 +1065,17 @@ async function composeInstallationConfiguration(
     configuration.repository,
     options.mode,
   );
+  const repositoryImplementation =
+    repositoryConfiguration && "implementation" in repositoryConfiguration
+      ? repositoryConfiguration.implementation
+      : "github";
   let repoSelection =
     repositoryConfiguration &&
     (selected(
       repositoryConfiguration.selection,
       "repo",
-      repositoryConfiguration.implementation,
-      repositoryConfiguration.implementation === "gitea"
-        ? GiteaRepositoryDriver
-        : GitHubRepositoryPolicy,
+      repositoryImplementation,
+      repositoryImplementation === "gitea" ? GiteaRepositoryDriver : GitHubRepositoryPolicy,
       "repository",
     ) as SelectedDriverConfiguration<Readonly<{ sessionDurationSeconds: number }>>);
   if (repositoryConfiguration && repoSelection) {

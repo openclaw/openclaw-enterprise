@@ -239,17 +239,21 @@ function validBoundRepositorySource(
     hasControlCharacter(source.repository) ||
     !isDeepStrictEqual(source.grant, binding.grant) ||
     (source.access !== "read" && source.access !== "write")
-  )
+  ) {
     return false;
+  }
   const segments = source.repository.split("/");
   if (
     segments.length !== 2 ||
     segments.some(
       (segment) => !segment || segment === "." || segment === ".." || /[%?\\#]/u.test(segment),
     )
-  )
+  ) {
     return false;
-  if (!isNonEmptyString(source.origin) || !URL.canParse(source.origin)) return false;
+  }
+  if (!isNonEmptyString(source.origin) || !URL.canParse(source.origin)) {
+    return false;
+  }
   const url = new URL(source.origin);
   return (
     url.protocol === "https:" && url.origin === source.origin && !url.username && !url.password
@@ -813,7 +817,9 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     bindings: readonly AdmittedRepositoryBinding[],
     origin: "request" | "saved",
   ): boolean {
-    if (!driver.resolveGitBinding) return false;
+    if (!driver.resolveGitBinding) {
+      return false;
+    }
     const [binding] = bindings;
     let source: RepositorySourceBinding | undefined;
     if (binding && bindings.length === 1) {

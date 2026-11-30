@@ -42,8 +42,8 @@ graph TD
 `apps/controller/src/composition/repository-credentials/gitea.ts:loadGiteaRepositoryPolicy`
 loads the Backend's registry. The Driver validates the HTTPS origin, rejects
 duplicate repository paths and IDs, and associates each Namespace entry with a
-registered Source ID and maximum access. Startup rejects the registry if its
-Backend ID differs from the selected Backend.
+registered Source ID and maximum access. Startup rejects a mismatched Backend ID,
+port zero, or a Namespace catalog larger than the 1,001 choices OCC can return.
 
 ### 2. List and resolve the Agent selection
 
@@ -60,20 +60,13 @@ selection. A Gitea binding requires a verified protected Git recipient. Stock
 delivery has no such path, so the controller refuses the deployment. It does
 not start a repository credential Provider or issue an Agent Git credential.
 
-### 4. Verify forge identity in the provider test
-
-`apps/controller/src/drivers/repo/gitea/policy.ts:verifyRepositoryIdentity`
-reconstructs the registered binding and requests its repository metadata over
-HTTPS without redirects. It compares the private repository's numeric ID and
-canonical path. The real Gitea fixture verifies this Driver operation. The
-stock deployment path does not reach this probe.
-
 ## Debugging and Verification
 
 Run `node --test tests/conformance/gitea-repository-policy.test.ts` for registry,
-scope, and grant checks. The [Agent API test](../../../tests/integration/repository-credentials-admission.test.mjs) verifies authorized discovery, save, and deployment refusal. See the [repository test guide](../../testing/repository-credentials.md)
-for the real Gitea fixture. A passing provider probe does not establish
-protected clone, fetch, push, or withdrawal.
+scope, and grant checks. The [Agent API test](../../../tests/integration/repository-credentials-admission.test.mjs)
+checks discovery, save, and deployment refusal. After refusal, the Agent's
+revision list stays empty. The [implementation plan](../../../specs/plans/20261130-gitea-repository-driver.md)
+tracks the sender and provider checks required before an Agent can use Git.
 
 ## Related docs
 

@@ -1,9 +1,4 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
-import type { IncomingMessage } from "node:http";
-import https, { type RequestOptions } from "node:https";
-import { syncBuiltinESMExports } from "node:module";
-import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { GiteaRepositoryDriver } from "../../apps/controller/src/drivers/repo/gitea/index.ts";
@@ -76,29 +71,6 @@ test("repository discovery and binding enforce Namespace policy and keep registe
   );
 });
 
-test("Repository requests are confined to one HTTPS host, repository and granted smart Git actions", () => {
-  const driver = new GiteaRepositoryDriver(owner, registry, configuration);
-  const resolve = (profile: string) => {
-    const [binding] = driver.resolve({
-      namespaceId: "team",
-      bindings: [{ repositoryRef: "app", profile }],
-    }).bindings;
-    assert.ok(binding);
-    const plan = driver.resolveGitBinding({ namespaceId: "team", binding });
-    assert.ok(plan);
-    return plan;
-  };
-  assert.equal(resolve("git-read").origin, "https://forge.example.test:8443");
-  assert.deepEqual(resolve("git-read").rules, [
-    { method: "GET", path: "/team/app.git/info/refs", service: "git-upload-pack" },
-    { method: "POST", path: "/team/app.git/git-upload-pack" },
-  ]);
-  assert.deepEqual(resolve("git-write").rules.slice(2), [
-    { method: "GET", path: "/team/app.git/info/refs", service: "git-receive-pack" },
-    { method: "POST", path: "/team/app.git/git-receive-pack" },
-  ]);
-});
-
 test("startup rejects a registry that can redirect a credential or identify the same path twice", () => {
   for (const origin of [
     "http://forge.example.test",
@@ -125,51 +97,4 @@ test("startup rejects a registry that can redirect a credential or identify the 
       ),
     { message: "The Gitea repository registry is invalid." },
   );
-});
-
-test("provider verification refuses a recreated or public repository at the same authorized path", async (context) => {
-  const driver = new GiteaRepositoryDriver(owner, registry, configuration);
-  const [binding] = driver.resolve({
-    namespaceId: "team",
-    bindings: [{ repositoryRef: "app", profile: "git-read" }],
-  }).bindings;
-  assert.ok(binding);
-  let identity = { id: 41, private: true, full_name: "Team/App" };
-  const request = context.mock.method(
-    https,
-    "request",
-    (url: string, options: RequestOptions, respond: (response: IncomingMessage) => void) => {
-      assert.equal(url, "https://forge.example.test:8443/api/v1/repos/team/app");
-      assert.equal(options.rejectUnauthorized, true);
-      return Object.assign(new EventEmitter(), {
-        end() {
-          const response = Object.assign(new PassThrough(), { statusCode: 200 });
-          respond(response as unknown as IncomingMessage);
-          response.end(JSON.stringify(identity));
-        },
-      });
-    },
-  );
-  syncBuiltinESMExports();
-  const scope = {
-    namespaceId: "team",
-    binding,
-    credential: "fixture-only",
-    signal: new AbortController().signal,
-  };
-  try {
-    assert.equal(await driver.verifyRepositoryIdentity(scope), true);
-    identity = { ...identity, id: 55 };
-    assert.equal(await driver.verifyRepositoryIdentity(scope), false);
-    identity = { ...identity, id: 41, private: false };
-    assert.equal(await driver.verifyRepositoryIdentity(scope), false);
-    assert.equal(
-      await driver.verifyRepositoryIdentity({ ...scope, namespaceId: "platform" }),
-      false,
-    );
-    assert.equal(request.mock.callCount(), 3);
-  } finally {
-    request.mock.restore();
-    syncBuiltinESMExports();
-  }
 });

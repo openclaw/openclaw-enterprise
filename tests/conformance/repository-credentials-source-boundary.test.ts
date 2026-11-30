@@ -926,9 +926,9 @@ test("credential source boundary rejects new raw capabilities in the real source
       /registry.ts is not reviewed for/,
     ],
     [
-      "the Gitea identity owner cannot open plaintext HTTP",
-      'import { request } from "node:http";',
-      /unreviewed runtime import from node:http/,
+      "the Gitea policy cannot send credentials over HTTPS",
+      'import { request } from "node:https";',
+      /unreviewed runtime import from node:https/,
       "drivers/repo/gitea/policy.ts",
     ],
     [

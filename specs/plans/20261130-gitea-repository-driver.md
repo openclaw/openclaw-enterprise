@@ -14,17 +14,14 @@ rfc: ../rfcs/20261130-gitea-repository-driver.md
 
 The connected policy slice lets an Installation select the Gitea Backend and
 Repository Driver, list registered repositories for a Namespace, and validate a
-saved Agent selection. The Driver builds exact Git rules and checks the current
-repository identity against a real Gitea server when called with an authorized
-credential. The stock runtime refuses Gitea deployment before credential
+saved Agent selection. The stock runtime refuses Gitea deployment before credential
 delivery. Leave RFC goals G1 and G2 open until a supported real Agent completes
 the protected workflow.
 
 ## Contract and source touchpoints
 
 - [Gitea Driver](../../apps/controller/src/drivers/repo/gitea/index.ts) owns the
-  registry, Source reference, repository ID, selected access, request rules, and
-  HTTPS Gitea metadata check. A saved grant changes when its registered identity
+  registry, Source reference, repository ID, and selected access. A saved grant changes when its registered identity
   or scope changes.
 - [Installation composition](../../apps/controller/src/composition/installation-config.ts)
   selects the exact Driver and Backend. The registry contains Source IDs. It
@@ -44,8 +41,9 @@ the protected workflow.
    Source ID selection with the Installation-owned registry. Leave stock
    protected delivery unavailable while no sender can enforce the admitted
    HTTPS Git policy.
-3. After choosing a compatible sender, invoke the Driver's repository identity
-   check at the boundary that obtains authorized material from TokenService.
+3. After choosing a compatible sender, add the Git request rules and check
+   the private repository's numeric ID and canonical path over verified HTTPS
+   with material from TokenService.
    Revalidate before activation and before reconfiguration. An identity mismatch
    prevents releasing the credential or opening a route.
 4. Exercise clone, fetch, push, denial, and withdrawal through the genuine
@@ -56,8 +54,8 @@ the protected workflow.
 
 | Required outcome                           | Real check and prerequisites                                                                                                                                                                  | Result or remaining proof                                                                                                       |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Namespace and profile policy               | Gitea policy conformance cases                                                                                                                                                                | Four focused cases passed.                                                                                                      |
-| Repository recreation denial               | Driver probes two numeric IDs for one private path on disposable Gitea 1.27 over verified HTTPS                                                                                               | One pass, zero skips. Matching repository accepted, predecessor and invalid credential refused.                                 |
+| Namespace and profile policy               | Gitea policy conformance cases                                                                                                                                                                | Discovery, binding, and registry validation pass.                                                                               |
+| Repository recreation denial               | Historical provider-only experiment at `26021fb2de86`                                                                                                                                         | Matching ID accepted, predecessor and invalid credential refused. Repeat with the production sender before enabling delivery.   |
 | Installed selection and stock refusal      | [Installation validation](../../tests/integration/sandbox-driver-startup-validation.test.ts) and [authenticated Agent API](../../tests/integration/repository-credentials-admission.test.mjs) | Discovery and save pass. Foreign repositories and disallowed writes are denied. Deployment returns 409 and creates no revision. |
 | AC-1 and AC-2, runtime success and denials | Dedicated Agent, qualified sender, and disposable private repositories                                                                                                                        | Pending sender and real Agent QA.                                                                                               |
 | AC-3, credential and route withdrawal      | Stop or withdraw an admitted Gitea grant in the real Agent workflow                                                                                                                           | Pending sender and real Agent QA.                                                                                               |
@@ -75,8 +73,8 @@ before deployment can succeed.
 ## Delivery record
 
 - Gitea Driver policy and provider identity verification are in `26021fb2de86`.
-  The provider probe proves Gitea metadata behavior. It leaves protected Agent
-  Git operations and lifecycle qualification open.
+  That historical probe tested Gitea metadata only. Add credential use and
+  Git request rules with the sender that enforces them in the Agent workflow.
 
 ## Manual Notes
 

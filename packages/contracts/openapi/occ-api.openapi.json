@@ -12336,6 +12336,7 @@
                             "anyOf": [
                               { "const": "chatgpt", "type": "string" },
                               { "const": "github", "type": "string" },
+                              { "const": "gitea", "type": "string" },
                               { "const": "openshell", "type": "string" }
                             ]
                           }

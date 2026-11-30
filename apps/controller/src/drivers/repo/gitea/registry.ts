@@ -53,6 +53,7 @@ function gitOrigin(value: unknown): string {
   if (
     !origin ||
     origin.protocol !== "https:" ||
+    origin.port === "0" ||
     (value !== origin.origin && value !== origin.origin + "/") ||
     !domain.test(origin.hostname) ||
     isIP(origin.hostname)
@@ -128,6 +129,17 @@ export function validateGiteaRepositoryRegistry(
     return invalidRegistry();
   }
   const registered = repositories.map(registration);
+  // OCC must be able to return each Namespace's entire catalog in one options response.
+  const optionsByNamespace = new Map<string, number>();
+  for (const entry of registered) {
+    for (const { namespaceId } of entry.namespaces) {
+      const count = (optionsByNamespace.get(namespaceId) ?? 0) + 1;
+      if (count > 1001) {
+        throw new Error("The Gitea registry allows at most 1,001 repositories per Namespace.");
+      }
+      optionsByNamespace.set(namespaceId, count);
+    }
+  }
   for (const key of ["repositoryRef", "repositoryId", "repository"] as const) {
     if (new Set(registered.map((entry) => entry[key])).size !== registered.length) {
       return invalidRegistry();

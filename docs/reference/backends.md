@@ -15,7 +15,7 @@ Backends have no OCC resource or write API. Installation administrators can
 discover nonsecret configured IDs and types through `GET /backends`.
 
 [Configure the ChatGPT Backend](../guides/integrations/chatgpt.md) for the
-operator workflow. The bundled Backend types are ChatGPT, GitHub, and OpenShell.
+operator workflow. The bundled Backend types are ChatGPT, GitHub, Gitea, and OpenShell.
 
 A **model provider** identifies the service used by a model (for example, OpenAI).
 The **Provider → Model** choice in Agent setup selects model configuration; a
@@ -66,7 +66,7 @@ the same rule, so any configured ChatGPT Backend ID can be selected. A GitHub
 Backend ID must also fit in 200 UTF-16 code units (for example, 100 characters
 outside the Basic Multilingual Plane), because repository bindings store it
 under that bound. `openai` is an operator-chosen ID. The bundled types are
-`chatgpt`, `github`, and `openshell`; each has its own closed configuration and
+`chatgpt`, `github`, `gitea`, and `openshell`; each has its own closed configuration and
 required member Drivers. A ChatGPT workspace UUID identifies the upstream workspace, not a Namespace.
 
 `apiKeyPath` must be an absolute mounted file path. The key needs
@@ -84,6 +84,13 @@ characters, but cannot be `.` or start with `..`; the unchanged default is
 selected `service_account` Driver must be configured together with matching IDs.
 OCC selects one Driver per capability, so only one ChatGPT Backend is supported.
 Missing, conflicting, or unselected members reject configuration.
+
+### Gitea repository selection
+
+The [Gitea Backend](repository-credentials/gitea.md) reads an Installation
+registry. Administrators can list it, and Agents can save an authorized
+repository selection. Stock deployments refuse that selection before creating a
+revision because they lack a qualified Gitea sender.
 
 ### GitHub repository credentials
 
@@ -254,8 +261,8 @@ No Backend is inferred from model configuration or an account, and saving an
 Agent makes no upstream call. At deployment, OCC writes the chosen Backend ID to the Agent revision.
 PostgreSQL stores it in the `backend_id` column. Later draft edits leave that value unchanged.
 
-A GitHub Backend ID is invalid in this field; the general `/backends` inventory
-includes both types. Configure this association through the Agent API or a Preset.
+GitHub and Gitea Backend IDs are invalid in this field. The general `/backends`
+inventory includes both repository Backends. Configure this association through the Agent API or a Preset.
 The Create Agent model-provider selector does not configure it. Repository access
 uses the separate admitted binding policy.
 

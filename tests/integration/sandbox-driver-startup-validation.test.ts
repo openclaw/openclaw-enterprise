@@ -414,24 +414,23 @@ test("startup refuses OpenShell settings its schema leaves open", async (t) => {
 test("startup selects a Gitea repository policy without authorizing an unqualified Git sender", async (t) => {
   const directory = await temporaryDirectory(t, "gitea-installation-");
   const registryPath = join(directory, "repositories.json");
-  await writeFile(
-    registryPath,
-    JSON.stringify({
-      version: 1,
-      backendId: "private-forge",
-      providerInstanceId: "fixture-forge",
-      origin: "https://git.example.test",
-      repositories: [
-        {
-          repositoryRef: "private-app",
-          repositoryId: "42",
-          repository: "example/app",
-          namespaces: [{ namespaceId: "team", sourceId: "forge-source", maximumAccess: "write" }],
-        },
-      ],
-    }),
-    { mode: 0o600 },
-  );
+  const registry = {
+    version: 1,
+    backendId: "private-forge",
+    providerInstanceId: "fixture-forge",
+    origin: "https://git.example.test:8443",
+    repositories: [
+      {
+        repositoryRef: "private-app",
+        repositoryId: "42",
+        repository: "example/app",
+        namespaces: [{ namespaceId: "team", sourceId: "forge-source", maximumAccess: "write" }],
+      },
+    ],
+  };
+  const writeRegistry = (value: typeof registry) =>
+    writeFile(registryPath, JSON.stringify(value), { mode: 0o600 });
+  await writeRegistry(registry);
   const configuration = {
     ...createInstallationDriverConfiguration(),
     repository: {
@@ -475,4 +474,37 @@ test("startup selects a Gitea repository policy without authorizing an unqualifi
     }),
     /unsupported option preparedGitHub/,
   );
+
+  // A credential must never go to the default HTTPS port when the registry pins port zero.
+  await writeRegistry({ ...registry, origin: "https://git.example.test:0" });
+  await assert.rejects(loadInstallationFile(t, configuration), {
+    message: "The Gitea repository registry is invalid.",
+  });
+
+  // The options limit applies to the visible Namespace catalog, not the entire forge.
+  const repositories = Array.from({ length: 1002 }, (_, index) => ({
+    repositoryRef: `r${index}`,
+    repositoryId: String(index + 1),
+    repository: `example/r${index}`,
+    namespaces: [{ namespaceId: "team", sourceId: "forge-source", maximumAccess: "read" }],
+  }));
+  await writeRegistry({ ...registry, repositories });
+  await assert.rejects(loadInstallationFile(t, configuration), /1,001 repositories per Namespace/);
+
+  const [first, ...remaining] = repositories;
+  assert.ok(first);
+  await writeRegistry({
+    ...registry,
+    repositories: [
+      {
+        ...first,
+        namespaces: [{ namespaceId: "other", sourceId: "forge-source", maximumAccess: "read" }],
+      },
+      ...remaining,
+    ],
+  });
+  const accepted = await loadInstallationFile(t, configuration);
+  assert.ok(accepted?.repositoryAdmission);
+  const catalog = await accepted.repositoryAdmission.policy.listOptions({ namespaceId: "team" });
+  assert.equal(catalog.options.length, 1001);
 });

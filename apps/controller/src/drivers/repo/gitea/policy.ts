@@ -1,7 +1,4 @@
 import { createHash } from "node:crypto";
-import type { IncomingMessage } from "node:http";
-import { request as httpsRequest } from "node:https";
-import { Readable } from "node:stream";
 
 import type {
   AdmittedRepositoryBinding,
@@ -13,7 +10,6 @@ import type {
   RepositoryPolicyDriver,
 } from "@openclaw-enterprise/contracts";
 import { ScopeViolationError } from "@openclaw-enterprise/occ";
-import { asRecord, readCappedBody } from "@openclaw-enterprise/utils";
 
 import {
   type GiteaAccess,
@@ -28,21 +24,12 @@ const profileAccess = new Map<string, GiteaAccess>([
 
 const maxSeconds = Math.floor(Number.MAX_SAFE_INTEGER / 1000);
 
-export type GiteaGitRule =
-  | {
-      readonly method: "GET";
-      readonly path: string;
-      readonly service: "git-upload-pack" | "git-receive-pack";
-    }
-  | { readonly method: "POST"; readonly path: string };
-
 export interface GiteaGitBinding {
   readonly origin: string;
   readonly repository: string;
   readonly sourceId: string;
   readonly access: GiteaAccess;
   readonly grant: AdmittedRepositoryBinding["grant"];
-  readonly rules: readonly GiteaGitRule[];
 }
 
 function validConfiguration(value: unknown): value is { sessionDurationSeconds: number } {
@@ -56,41 +43,6 @@ function validConfiguration(value: unknown): value is { sessionDurationSeconds: 
     value.sessionDurationSeconds >= 1 &&
     value.sessionDurationSeconds <= maxSeconds
   );
-}
-
-function gitRules(repository: string, access: GiteaAccess): readonly GiteaGitRule[] {
-  const base = "/" + repository + ".git";
-  const services =
-    access === "read"
-      ? (["git-upload-pack"] as const)
-      : (["git-upload-pack", "git-receive-pack"] as const);
-  return Object.freeze(
-    services.flatMap((service): GiteaGitRule[] => [
-      Object.freeze({ method: "GET", path: base + "/info/refs", service }),
-      Object.freeze({ method: "POST", path: base + "/" + service }),
-    ]),
-  );
-}
-
-function repositoryResponse(
-  plan: GiteaGitBinding,
-  credential: string,
-  signal: AbortSignal,
-): Promise<IncomingMessage> {
-  return new Promise((resolve, reject) => {
-    const request = httpsRequest(
-      plan.origin + "/api/v1/repos/" + plan.repository,
-      {
-        method: "GET",
-        headers: { accept: "application/json", authorization: "Bearer " + credential },
-        rejectUnauthorized: true,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-      },
-      resolve,
-    );
-    request.once("error", reject);
-    request.end();
-  });
 }
 
 export class GiteaRepositoryDriver implements RepositoryPolicyDriver {
@@ -217,41 +169,6 @@ export class GiteaRepositoryDriver implements RepositoryPolicyDriver {
     return plan;
   }
 
-  async verifyRepositoryIdentity(input: {
-    readonly namespaceId: string;
-    readonly binding: AdmittedRepositoryBinding;
-    readonly credential: string;
-    readonly signal: AbortSignal;
-  }): Promise<boolean> {
-    const plan = this.resolveGitBinding(input);
-    if (!plan || !/^[A-Za-z0-9._~+/-]+=*$/u.test(input.credential)) {
-      return false;
-    }
-    try {
-      const response = await repositoryResponse(plan, input.credential, input.signal);
-      if (response.statusCode !== 200) {
-        response.destroy();
-        return false;
-      }
-      const bytes = await readCappedBody(Readable.toWeb(response), 64 * 1024);
-      if (!bytes) {
-        return false;
-      }
-      const identity = asRecord(JSON.parse(bytes.toString("utf8")));
-      return (
-        identity !== undefined &&
-        identity.private === true &&
-        typeof identity.full_name === "string" &&
-        identity.full_name.toLowerCase() === plan.repository &&
-        typeof identity.id === "number" &&
-        Number.isSafeInteger(identity.id) &&
-        String(identity.id) === plan.grant.repositoryId
-      );
-    } catch {
-      return false;
-    }
-  }
-
   #binding(namespaceId: string, binding: RepositoryBindingRequest): GiteaGitBinding | undefined {
     const access = profileAccess.get(binding.profile ?? "git-read");
     const entry = this.#registry.repositories.find(
@@ -291,7 +208,6 @@ export class GiteaRepositoryDriver implements RepositoryPolicyDriver {
       sourceId,
       access,
       grant: Object.freeze({ providerInstanceId, repositoryId, grantId }),
-      rules: gitRules(repository, access),
     });
   }
 }

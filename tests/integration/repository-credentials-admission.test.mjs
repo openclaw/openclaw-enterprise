@@ -359,6 +359,7 @@ async function fixture(
     }
     const app = createFastifyApp({
       controller,
+      backendSummaries: backends,
       iamDriver: iam,
       resolveHarness: resolveApprovedHarness,
       auditSink,
@@ -506,6 +507,10 @@ test("authenticated Agent discovery and save bind registered repositories while 
       };
     },
   });
+  const backends = await f.request("GET", "/backends");
+  assert.equal(backends.status, 200, JSON.stringify(backends));
+  assert.deepEqual(backends.data, [{ id: backendId, type: "gitea" }]);
+
   const catalog = await f.request("GET", `${f.collection}/repository-options`);
   assert.equal(catalog.status, 200, JSON.stringify(catalog));
   assert.equal(JSON.stringify(catalog).includes("forge-source"), false);
@@ -540,7 +545,11 @@ test("authenticated Agent discovery and save bind registered repositories while 
   await f.prepareDeployment(agent);
   const deployment = await f.request("POST", `${f.collection}/${agent.id}/deploy`);
   assert.equal(deployment.status, 409, JSON.stringify(deployment));
-  assert.match(JSON.stringify(deployment), /verified protected Git recipient/);
+  assert.match(deployment.error.message, /verified protected Git recipient/);
+  // An inactive Agent can still have a queued revision. Verify the refusal left none behind.
+  const revisions = await f.request("GET", `${f.collection}/${agent.id}/revisions`);
+  assert.equal(revisions.status, 200, JSON.stringify(revisions));
+  assert.deepEqual(revisions.data, []);
   const current = await f.controller.getAgent(f.actorId, f.namespace.id, agent.id);
   assert.ok(!current.activeRevisionId);
 });

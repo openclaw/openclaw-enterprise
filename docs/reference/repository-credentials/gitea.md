@@ -33,9 +33,7 @@ Installation registry chooses the Credential Source.
 
 A grant binds the exact Installation Backend, forge origin, repository ID,
 repository path, Namespace, Source ID and access. An old grant fails the
-Driver's current registry check if any of these inputs change. The Driver can
-verify the current private repository through the Gitea REST API without
-following redirects. This verification does not enable credential delivery.
+Driver's current registry check if any of these inputs change. The Driver does not contact the forge. A future sender must check the repository's identity before it uses a credential.
 
 ## Configuration
 
@@ -53,7 +51,7 @@ backend:
     drivers:
       repo: private-repo
     configuration:
-      registryPath: /etc/openclaw/repositories/gitea.json
+      registryPath: /etc/openclaw/repository-registry/registry.json
 ```
 
 | Setting                                           | Type    | Requirement | Value and constraints                                                                                                           |
@@ -63,8 +61,8 @@ backend:
 | `version`                                         | Integer | Required    | Registry format version `1`.                                                                                                    |
 | `backendId`                                       | String  | Required    | Must equal the Installation Backend ID.                                                                                         |
 | `providerInstanceId`                              | String  | Required    | Stable identifier for this forge instance.                                                                                      |
-| `origin`                                          | String  | Required    | HTTPS DNS origin, with optional port. No URL credentials, path, query, or fragment.                                             |
-| `repositories`                                    | Array   | Required    | At least one unique reference, numeric ID, and lowercase owner/repository path.                                                 |
+| `origin`                                          | String  | Required    | HTTPS DNS origin, with an optional nonzero port. No URL credentials, path, query, or fragment.                                  |
+| `repositories`                                    | Array   | Required    | At least one unique reference, numeric ID, and lowercase owner/repository path. Each Namespace can list at most 1,001 entries.  |
 | `namespaces`                                      | Array   | Required    | Each repository has one or more Namespace entries with `namespaceId`, `sourceId`, and `maximumAccess` set to `read` or `write`. |
 
 Example registry entry:
@@ -93,14 +91,14 @@ Example registry entry:
 ```
 
 Use the Gitea numeric repository ID as a string and the OCC Namespace ID.
-The `git-read` profile selects upload-pack discovery and requests. The
-`git-write` profile also selects receive-pack discovery and requests. The
+The `git-read` and `git-write` profiles record the requested access. Neither
+profile enables Git traffic on the stock runtime. The
 registry stores the [managed Credential Source](../credential-sources.md) ID.
 Keep its token in TokenService custody.
 
 ## Limits
 
-Selection and provider identity checks are available. Agent clone, fetch, push,
+Discovery and selection checks are available. Agent clone, fetch, push,
 and credential withdrawal have no qualified Gitea runtime in the stock
 Installation. The GitHub prepared sender and GitHub credential profiles do not
 qualify a Gitea selection.
