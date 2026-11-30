@@ -124,8 +124,15 @@ import {
   validateGitHubRepositoryRegistry,
   resolveSelectedRepositoryGrant,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
+  PreparedRepositoryGitStore,
+  type PreparedRepositorySession,
+} from "../../apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts";
+import { selectBundledRepositoryGitCustody } from "../../apps/controller/src/composition/repository-credentials/custody-selection.ts";
+import { selectedGitAdoption } from "../../apps/controller/src/drivers/repo/access/protected-repository-git-installation.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import type { AgentRevision, RepositoryNetworkGrant } from "../../packages/contracts/src/index.ts";
+import type { PostgresPool } from "../../packages/occ/src/index.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import {
   isGitHubAppRepositoriesWithinCeiling,
@@ -575,7 +582,7 @@ test("native Git token issuance narrows permissions to effective Agent grants", 
     return requestBody.permissions;
   };
 
-  // Read-only grant downgrades contents/issues/pull_requests to read and drops unreachable scopes.
+  // Read-only grant downgrades contents/issues/pull_requests to read and omits workflows/actions.
   assert.deepEqual(mintedPermissions(singleBinding, [{ repository: "team/a", access: "read" }]), {
     contents: "read",
     issues: "read",
@@ -583,7 +590,16 @@ test("native Git token issuance narrows permissions to effective Agent grants", 
     pull_requests: "read",
   });
 
-  // Hiding pull_requests must omit pull_requests from the token so /issues cannot leak PR objects.
+  // Write grant preserves approved workflows: write alongside contents/issues/pull_requests: write, dropping unreachable actions.
+  assert.deepEqual(mintedPermissions(singleBinding, [{ repository: "team/a", access: "write" }]), {
+    contents: "write",
+    issues: "write",
+    metadata: "read",
+    pull_requests: "write",
+    workflows: "write",
+  });
+
+  // Coarse-grained v1 bundles issues and pull_requests behind the same REST read gate while capping write per operation.
   assert.deepEqual(
     mintedPermissions(singleBinding, [
       {
@@ -596,10 +612,10 @@ test("native Git token issuance narrows permissions to effective Agent grants", 
       contents: "write",
       issues: "read",
       metadata: "read",
+      pull_requests: "read",
+      workflows: "write",
     },
   );
-
-  // Hiding issues must omit issues from the token so POST /pulls cannot convert an issue into a PR.
   assert.deepEqual(
     mintedPermissions(singleBinding, [
       {
@@ -610,30 +626,34 @@ test("native Git token issuance narrows permissions to effective Agent grants", 
     ]),
     {
       contents: "write",
+      issues: "read",
       metadata: "read",
       pull_requests: "write",
+      workflows: "write",
     },
   );
 
-  // Git-only default: "none" omits both issues and pull_requests and caps contents by Git access.
-  assert.deepEqual(
-    mintedPermissions(singleBinding, [
-      { repository: "team/a", access: "read", apiLimits: { default: "none" } },
-    ]),
-    {
-      contents: "read",
-      metadata: "read",
-    },
-  );
-  assert.deepEqual(
-    mintedPermissions(singleBinding, [
-      { repository: "team/a", access: "write", apiLimits: { default: "none" } },
-    ]),
-    {
-      contents: "write",
-      metadata: "read",
-    },
-  );
+  // Git-only grants omit both issues and pull_requests, keep workflows: write only on Git write, and cap contents by Git access.
+  for (const apiLimits of [
+    { default: "none" as const },
+    { issues: "none" as const, pull_requests: "none" as const },
+  ]) {
+    assert.deepEqual(
+      mintedPermissions(singleBinding, [{ repository: "team/a", access: "read", apiLimits }]),
+      {
+        contents: "read",
+        metadata: "read",
+      },
+    );
+    assert.deepEqual(
+      mintedPermissions(singleBinding, [{ repository: "team/a", access: "write", apiLimits }]),
+      {
+        contents: "write",
+        metadata: "read",
+        workflows: "write",
+      },
+    );
+  }
 
   // When a bound sibling has no grant, PR creation is withheld and token pull_requests narrows to read.
   assert.deepEqual(mintedPermissions(bothBindings, [{ repository: "team/a", access: "write" }]), {
@@ -641,7 +661,21 @@ test("native Git token issuance narrows permissions to effective Agent grants", 
     issues: "write",
     metadata: "read",
     pull_requests: "read",
+    workflows: "write",
   });
+
+  // Pre-narrowing compatibility retains the registry permission map while still enforcing native Git validation.
+  assert.deepEqual(
+    resolveSelectedRepositoryGrant(
+      registry,
+      "team",
+      "revision-pre-upgrade",
+      singleBinding,
+      [{ repository: "team/a", access: "read" }],
+      { narrowPermissions: false },
+    ).permissions,
+    broadPermissions,
+  );
 
   // Omitting grants preserves the online-request contract; empty grants fail closed on native Git.
   assert.deepEqual(
@@ -652,4 +686,134 @@ test("native Git token issuance narrows permissions to effective Agent grants", 
     () => resolveSelectedRepositoryGrant(registry, "team", "revision-empty", singleBinding, []),
     /Native Git requires finite repository access with a nonempty network policy/,
   );
+});
+
+test("PreparedRepositoryGitStore preserves pre-upgrade session identity and reconciles existing pre-narrowing families", async () => {
+  const broadPermissions = {
+    metadata: "read",
+    contents: "write",
+    issues: "write",
+    pull_requests: "write",
+    actions: "write",
+    workflows: "write",
+  };
+  const registry = validateGitHubRepositoryRegistry(
+    {
+      version: 1,
+      backendId: "github",
+      providerInstanceId: "github",
+      appId: "10",
+      githubInstallationId: "20",
+      maximumDurationSeconds: 3600,
+      repositories: [
+        {
+          repositoryRef: "a",
+          repositoryId: "101",
+          repository: "team/a",
+          namespaces: [
+            {
+              namespaceId: "team",
+              profiles: ["github-repository"],
+              nativeGit: "v1",
+              permissions: broadPermissions,
+            },
+          ],
+        },
+      ],
+    },
+    "github",
+  );
+  const policy = new GitHubRepositoryPolicy({ driverId: "github", backendId: "github" }, registry, {
+    sessionDurationSeconds: 600,
+  });
+  const bindings = policy.resolve({
+    namespaceId: "team",
+    bindings: [{ repositoryRef: "a" }],
+  }).bindings;
+  const session: PreparedRepositorySession = {
+    namespaceId: "team",
+    agentId: "agt_1",
+    revisionId: "rev_1",
+    admissionId: "adm_1",
+    sessionId: "ses_1",
+    driver: { id: "github", implementation: "github" },
+    binding: bindings[0]!,
+    bindings,
+  };
+  const grants: readonly RepositoryNetworkGrant[] = [
+    { repository: "team/a", access: "read", apiLimits: { default: "none" } },
+  ];
+  const preUpgradeFamily = {
+    key: { source: { id: "repository-git:" + session.admissionId } },
+    session,
+    adoption: selectedGitAdoption,
+    grant: resolveSelectedRepositoryGrant(registry, "team", session.revisionId, bindings, grants, {
+      narrowPermissions: false,
+    }),
+  };
+
+  const existingFamilies = new Map<string, typeof preUpgradeFamily>();
+  let observedSessionSql = "";
+  const pool = {
+    async connect() {
+      return {
+        async query(sql: string, values?: unknown[]) {
+          if (sql.includes("AS repository_network_grants")) {
+            observedSessionSql = sql;
+            return { rows: [{ session, repository_network_grants: grants }], rowCount: 1 };
+          }
+          if (sql.includes("FROM occ.prepared_github_families f WHERE f.source_id=$1")) {
+            const saved =
+              typeof values?.[0] === "string" ? existingFamilies.get(values[0]) : undefined;
+            const matches =
+              saved !== undefined && JSON.stringify(values?.[1]) === JSON.stringify(saved);
+            return { rows: matches ? [{ "?column?": 1 }] : [], rowCount: matches ? 1 : 0 };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+        release() {},
+      };
+    },
+  } as unknown as PostgresPool;
+
+  const store = new PreparedRepositoryGitStore(
+    pool,
+    Buffer.alloc(32, 1),
+    "https://api.github.com#default",
+    (currentSession, repositoryNetworkGrants, policyOptions) => ({
+      key: { source: { id: "repository-git:" + currentSession.admissionId } },
+      session: currentSession,
+      adoption: selectedGitAdoption,
+      grant: resolveSelectedRepositoryGrant(
+        registry,
+        currentSession.namespaceId,
+        currentSession.revisionId,
+        currentSession.bindings!,
+        repositoryNetworkGrants,
+        policyOptions?.compatibility === "pre-narrowing" ? { narrowPermissions: false } : undefined,
+      ),
+    }),
+    selectBundledRepositoryGitCustody({
+      id: "openshell",
+      implementation: "openshell",
+      configurationId: "c".repeat(64),
+    }),
+  );
+
+  // Fresh post-upgrade admission uses narrowed permissions and keeps session identity unchanged.
+  const freshSources = await store.discover();
+  assert.equal(freshSources.length, 1);
+  assert.equal(Object.hasOwn(freshSources[0]!.session, "repositoryNetworkGrants"), false);
+  assert.equal(observedSessionSql.includes("'repositoryNetworkGrants'"), false);
+  assert.equal(freshSources[0]!.grant.profile, "github-repository");
+  assert.deepEqual(freshSources[0]!.grant.permissions, {
+    contents: "read",
+    metadata: "read",
+  });
+
+  // Pre-upgrade persisted family without repositoryNetworkGrants in source.session reconciles with its saved grant.
+  existingFamilies.set(preUpgradeFamily.key.source.id, preUpgradeFamily);
+  const upgradedSources = await store.discover();
+  assert.equal(upgradedSources.length, 1);
+  assert.deepEqual(upgradedSources[0], preUpgradeFamily);
 });

@@ -19,7 +19,6 @@ import type {
   githubInstallationProfile as installationProfile,
   RepositoryApiLevel,
   RepositoryApiLimits,
-  RepositoryApiMaximum,
   RepositoryApprovalScope,
   RepositoryBindingRequest,
   RepositoryNetworkGrant,
@@ -810,43 +809,48 @@ export function createGitHubRepositoryDeliveryResolver(
   };
 }
 
-function maxRepositoryApiLevel(
-  operations: readonly RepositoryApiMaximum[],
-  resource: "issues" | "pull_requests",
+function capRepositoryPermission(
+  approved: string | undefined,
+  allowWrite: boolean,
 ): "read" | "write" | undefined {
-  let highest: "read" | "write" | undefined;
-  for (const operation of operations) {
-    const level = operation[resource];
-    if (level === "write") {
-      return "write";
-    }
-    if (level === "read") {
-      highest = "read";
-    }
+  if (approved === "write") {
+    return allowWrite ? "write" : "read";
   }
-  return highest;
+  return approved === "read" ? "read" : undefined;
 }
 
-/** Narrow per-revision native Git token permissions to the maximum effective grant capability. */
+/** Narrow per-revision native Git token permissions with coarse-grained v1 scoping. */
 function narrowNativeGitPermissions(
   permissions: Readonly<Record<string, string>>,
   grants: readonly RepositoryNetworkGrant[],
   scopedRest: RepositoryGitRestAuthority | undefined,
 ): Readonly<Record<string, string>> {
-  const contents =
-    permissions.contents === "write"
-      ? grants.some(({ access }) => access === "write")
-        ? "write"
-        : "read"
-      : permissions.contents === "read"
-        ? "read"
-        : undefined;
+  const contents = capRepositoryPermission(
+    permissions.contents,
+    grants.some(({ access }) => access === "write"),
+  );
+  const workflows = contents === "write" && permissions.workflows === "write" ? "write" : undefined;
   const operations = repositoryGitRestOperations(grants, scopedRest);
-  const issues = maxRepositoryApiLevel(operations, "issues");
-  const pullRequests = maxRepositoryApiLevel(operations, "pull_requests");
+  // Bundle issues and pull requests behind the same REST gate; Git-only grants omit both.
+  const allowRest = operations.some(
+    (operation) => operation.issues !== "none" || operation.pull_requests !== "none",
+  );
+  const issues = allowRest
+    ? capRepositoryPermission(
+        permissions.issues,
+        operations.some((operation) => operation.issues === "write"),
+      )
+    : undefined;
+  const pullRequests = allowRest
+    ? capRepositoryPermission(
+        permissions.pull_requests,
+        operations.some((operation) => operation.pull_requests === "write"),
+      )
+    : undefined;
   return canonicalPermissions({
     metadata: "read",
     ...(contents !== undefined && { contents }),
+    ...(workflows !== undefined && { workflows }),
     ...(issues !== undefined && { issues }),
     ...(pullRequests !== undefined && { pull_requests: pullRequests }),
   });
@@ -858,12 +862,14 @@ function narrowGitHubRepositorySourcePermissions(
   permissions: Readonly<Record<string, string>>,
 ): Readonly<Record<string, string>> {
   const contents = permissions.contents;
+  const workflows = contents === "write" && permissions.workflows === "write" ? "write" : undefined;
   const createPullRequests =
     contents === "write" &&
     selected.some(({ policy }) => scopedRestPermissions(policy)?.createPullRequests === true);
   return canonicalPermissions({
     metadata: "read",
     ...(contents !== undefined && { contents }),
+    ...(workflows !== undefined && { workflows }),
     ...(createPullRequests && { pull_requests: "write" }),
   });
 }
@@ -874,6 +880,7 @@ export function resolveSelectedRepositoryGrant(
   revisionId: string,
   bindings: readonly AdmittedRepositoryBinding[],
   repositoryNetworkGrants?: readonly RepositoryNetworkGrant[],
+  options?: { readonly narrowPermissions?: boolean },
 ): GitHubRepositoryGrant {
   const scope = resolveSelectedRepositoryScope(registry, namespaceId, bindings);
   const repositories = requireRepositoryIds(scope.repositories);
@@ -896,9 +903,10 @@ export function resolveSelectedRepositoryGrant(
           repositoryNetworkGrants,
         )
       : undefined;
-  const permissions = nativeGit
-    ? narrowNativeGitPermissions(scope.permissions, repositoryNetworkGrants, scopedRest)
-    : scope.permissions;
+  const permissions =
+    nativeGit && options?.narrowPermissions !== false
+      ? narrowNativeGitPermissions(scope.permissions, repositoryNetworkGrants, scopedRest)
+      : scope.permissions;
   return Object.freeze({
     id: bindings[0]!.grant.grantId,
     isolationId: revisionId,

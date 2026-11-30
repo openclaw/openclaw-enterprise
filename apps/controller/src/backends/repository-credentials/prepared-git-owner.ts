@@ -230,7 +230,7 @@ export async function startPreparedGitHubGitOwner(
     options.pool,
     custody,
     authority,
-    (session) => {
+    (session, repositoryNetworkGrants, policyOptions) => {
       const { driver, binding, namespaceId } = session;
       const { repositoryRef, profile } = binding;
       if (session.standingApprovalId !== undefined) {
@@ -259,7 +259,10 @@ export async function startPreparedGitHubGitOwner(
             namespaceId,
             session.revisionId,
             session.bindings,
-            session.repositoryNetworkGrants,
+            repositoryNetworkGrants,
+            policyOptions?.compatibility === "pre-narrowing"
+              ? { narrowPermissions: false }
+              : undefined,
           );
           return {
             key: { source: { id: "repository-git:" + session.admissionId } },
