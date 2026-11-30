@@ -41,6 +41,10 @@ credentials, and supported workspace state follow ordinary
 Settle deployments, pending Stops, and Agent deletions under the old controller.
 Previously stopped Agents stay stopped. Do not delete Agents for this procedure.
 
+If channels are enabled, [check each replacement Agent's egress](#preserve-agent-egress-during-replacement)
+before rehearsal. One public or unconfirmed active revision blocks the transition
+before the first Stop. A channel-only upgrade with channels disabled retains revisions.
+
 Provide an OCC service key with Installation inventory, Agent read/operate/deploy,
 Configuration read, and AgentRevision read access for the affected fleet. Configure
 `OCC_URL`, `OCC_SERVICE_KEY_FILE`, and, when required, `OCC_CA_BUNDLE`. Keep
@@ -142,3 +146,38 @@ After completion, verify a model turn, channel delivery, OCC directory lookup,
 and allowed/denied egress for the affected Agents. Successful deployment status
 alone does not prove a Slack exchange or model execution. Use ordinary image
 upgrades for subsequent releases; they do not invoke this procedure again.
+
+## Preserve Agent egress during replacement
+
+Before a runtime upgrade or an enabled channel transition, check every running
+Agent that the upgrade will redeploy. Controller-only upgrades retain revisions.
+If an upgrade has already started, reconcile it with its original helper and
+journal before changing inventory. Inspect revision responses privately.
+
+1. Run `occ --output json --namespace NAMESPACE_ID agent revision AGENT_ID REVISION_ID`
+   with the Agent's `activeRevisionId`. Match all three IDs. Require readable
+   `harness.configuration` and `harness.overrides` objects and no
+   `configurationReadError`. Automatic Deploy selects `restricted`. A fully
+   readable legacy revision with no `networkEgressMode` also uses `restricted`.
+   If all targets use `restricted`, proceed to rehearsal. If a read is incomplete
+   or a mode is invalid, defer the upgrade until you can verify the exact revision.
+2. For `public` egress, obtain approval for the interruption and continued
+   public access. Confirm the target Installation permits public egress. Record
+   the IDs, reviewed Configuration, Harness overrides and mode in protected evidence. If you cannot confirm the settings
+   or obtain approval, defer the upgrade.
+3. Settle work and [stop each public Agent](../../reference/api.md#post-namespacesnamespaceidagentsagentidstop)
+   with the `expectedActiveRevisionId` query parameter set to the reviewed ID. Wait for each Stop
+   to settle and the active revision to clear. Start a fresh upgrade with those
+   Agents stopped. Use separate, new evidence directories for rehearsal and
+   execution. Keep the original evidence.
+4. After the upgrade, recheck the saved draft and approvals. Use the
+   [Deployment API](../../reference/api.md#post-namespacesnamespaceidagentsagentiddeploy)
+   for that Namespace and Agent. Set `networkEgressMode` to `public` explicitly
+   and supply the reviewed `harnessOverrides`. Omission of the mode selects
+   `restricted`. Record the returned revision ID, verify deployment success
+   and confirm the Agent selects that revision with the approved settings.
+   Check allowed and denied traffic.
+
+If a Stop or Deploy response is lost, reconcile revision history, deployment
+status and audit events before taking further action. Keep the operation on
+hold while acceptance is uncertain.
