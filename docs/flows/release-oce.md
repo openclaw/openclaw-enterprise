@@ -1,7 +1,7 @@
 ---
 created: "2026-11-24"
-updated: "2026-11-25"
-last_updated_session: authoring-run/7c685762-5846-42ed-80aa-4038fc0856b2
+updated: "2026-11-30"
+last_updated_session: authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58
 ---
 
 # OpenClaw Enterprise release flow
@@ -33,8 +33,9 @@ graph TD
   Check -->|rehearsal| End["Check destinations and report artifacts"]
   Check -->|publish| Lock["Acquire shared publication lock"]
   Lock --> Recheck["Verify original evidence and destinations"]
-  Recheck --> Image["Verify immutable images and chart"]
-  Image --> CLI["Verify and publish GitHub Release"]
+  Recheck --> Image["Publish immutable images"]
+  Image --> Chart["Verify and publish chart"]
+  Chart --> CLI["Verify and publish GitHub Release"]
   CLI --> Alias["Update selected image aliases"]
   Approval -->|images only| Native["Build and test both native images"]
   Native --> ImageLock["Acquire shared publication lock"]
@@ -74,22 +75,25 @@ destinations with read permissions, then ends.
 
 ### 3. Verify each public write
 
-`scripts/ci/cli-release.ts:publish` runs after verification of the immutable
-source and version tags and the chart. The caller holds the shared
+`.github/workflows/release-oce-publish.yml:jobs.immutable` calls
+**Publish OCE images** to write and verify the immutable source and version
+tags from the qualified archives. Chart publication uses those image digests.
+`scripts/ci/cli-release.ts:publish` runs after chart verification. The caller holds the shared
 `enterprise-container-publish` lock from its evidence checks through both
 alias updates. Keep external writers off these tags during the release. Package jobs can write
 GHCR packages. The CLI publisher can write repository contents. It verifies
 the release tag, uploads missing draft assets, and compares the downloaded
 files to the prepared binaries and checksum file before publishing the draft.
 Release OCE also downloads the five public assets without credentials.
-`scripts/ci/release-registry.ts:advanceReleaseAliases` then verifies each alias
+The release calls the image publisher again to update the aliases.
+`scripts/ci/release-registry.ts:advanceReleaseAliases` verifies each alias
 against its recorded prior digest or the intended release digest before moving it.
 
 With `images_only=true`, the caller requires `publish=true`.
 It skips Full Integration, chart and CLI preparation, and
-release qualification. `.github/workflows/release-oce.yml:jobs.publish-images` acquires the shared publication lock,
-records the previous alias digests before publication, verifies each image's
-immutable source tag, then moves both selected aliases.
+release qualification. `.github/workflows/release-oce.yml:jobs.publish-images`
+calls the same image publisher under the shared publication lock. It records
+the previous alias digests, verifies both source tags, then moves both aliases.
 The `container-publication-<run-id>-1` receipt identifies the two published images. The full release
 version tags, chart, CLI binaries, and GitHub Release belong to the qualified path.
 
@@ -136,6 +140,8 @@ qualification record.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 11:25: Trace the shared image publisher through immutable tags and final aliases. (authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58 - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)
 
 - 2026-11-25 08:15: Document image-only recovery from the original image archives and alias digests. (authoring-run/7c685762-5846-42ed-80aa-4038fc0856b2 - 684a6e0aeb28e8952f268c7b3989f172caad3f72)
 
