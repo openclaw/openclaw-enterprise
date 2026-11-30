@@ -147,6 +147,16 @@ press and hold the same tool ID while **Loading tools…** is visible. When the
 names appear, keep holding the button, move onto the **Delete event** summary,
 and release. Both policies should remain closed.
 
+Reset the same preview. Click **Calendar** and press and hold the primary mouse
+button on the checkbox for `app_calendar/create_event` before its name loads.
+If the checkbox shifts when **Create event** appears, keep holding and follow
+that same checkbox. Release on it. Only the **Create event** override should
+change, and it should change once.
+
+Reset the preview again. Click **Calendar** and hold the primary mouse button on
+the same checkbox before its name loads. When the name appears, move outside
+the checkbox and release. No override should change. Close without saving.
+
 In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
 Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**
 and check that focus moves to Calendar's default reviewer. Select **Human**.
