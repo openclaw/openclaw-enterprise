@@ -21,6 +21,7 @@ import { readReadyStatusFromHandler } from "./plugin-compute-status.ts";
 import {
   assertDeliberateRestart,
   DELIBERATE_RESTART,
+  pollPeerAndStopChild,
   startCodexGatewaySupervisor,
 } from "./plugin-compute-supervisor.ts";
 
@@ -83,10 +84,7 @@ async function startRespawnRefusedGateway(t: test.TestContext) {
   gateway.validation = validateLockRefusal;
   gateway.lockInspection = heldLock;
   gateway.peerStatus = { ...gateway.peerStatus, startupId: "agent-startup-2" };
-  const respawn = gateway.pollPeer();
-  await waitForCondition("the stale Gateway stop", () => first.killed.length === 1);
-  first.exit(null, "SIGTERM");
-  await respawn;
+  await pollPeerAndStopChild(gateway, first);
   assert.equal(heldCheck(gateway), "gateway-state-lock");
   return gateway;
 }

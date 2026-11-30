@@ -23,7 +23,13 @@ import {
   readReadyStatusFromHandler,
   readStatusFromHandler,
 } from "./plugin-compute-status.ts";
-import { DELIBERATE_RESTART, startCodexGatewaySupervisor } from "./plugin-compute-supervisor.ts";
+import {
+  DELIBERATE_RESTART,
+  linearPluginEntry,
+  pollPeerAndStopChild,
+  restartedPeerWithLinear,
+  startCodexGatewaySupervisor,
+} from "./plugin-compute-supervisor.ts";
 
 export function registerGatewayPeerState(): void {
   // On a first dedicated deploy the Gateway starts alongside its Harness, and the
@@ -203,32 +209,13 @@ export function registerGatewayPeerState(): void {
     const gateway = await startCodexGatewaySupervisor(t, {
       writableConfig: true,
       savedFiles: previous.files,
-      initialPeerStatus: {
-        ...previous.peerStatus,
-        startupId: "agent-startup-2",
-        podUid: "agent-pod-2",
-        successfulPluginIds: ["codex-plugin:linear@openai-curated-remote"],
-        failures: [],
-      },
+      initialPeerStatus: restartedPeerWithLinear(previous.peerStatus),
     });
     assert.equal(
       property(required(gateway.children[0]).config, "messages", "responsePrefix"),
       "Native admin edit",
     );
-    assert.equal(
-      property(
-        required(gateway.children[0]).config,
-        "plugins",
-        "entries",
-        "codex",
-        "config",
-        "codexPlugins",
-        "plugins",
-        "linear",
-        "enabled",
-      ),
-      true,
-    );
+    assert.equal(linearPluginEntry(required(gateway.children[0]).config).enabled, true);
     assert.equal(required(gateway.children[0]).token, gateway.token("agent-startup-2"));
     assert.equal(property(gateway.status(), "phase"), "ready");
     assert.deepEqual(gateway.exits, []);
@@ -238,38 +225,16 @@ export function registerGatewayPeerState(): void {
     test(`Codex gateway supervisor replays provenance after an interrupted bridge write (after=${after})`, async (t) => {
       const previous = await startCodexGatewaySupervisor(t, { writableConfig: true });
       const first = required(previous.children[0]);
-      previous.peerStatus = {
-        ...previous.peerStatus,
-        startupId: "agent-startup-2",
-        podUid: "agent-pod-2",
-        successfulPluginIds: ["codex-plugin:linear@openai-curated-remote"],
-        failures: [],
-      };
+      previous.peerStatus = restartedPeerWithLinear(previous.peerStatus);
       previous.failConfigWrite = { remaining: 2, after };
-      const respawn = previous.pollPeer();
-      await waitForCondition("the stale Gateway stop", () => first.killed.length === 1);
-      first.exit(null, "SIGTERM");
-      await respawn;
+      await pollPeerAndStopChild(previous, first);
       assert.deepEqual(previous.exits, [DELIBERATE_RESTART]);
       const gateway = await startCodexGatewaySupervisor(t, {
         writableConfig: true,
         savedFiles: previous.files,
         initialPeerStatus: previous.peerStatus,
       });
-      assert.equal(
-        property(
-          required(gateway.children[0]).config,
-          "plugins",
-          "entries",
-          "codex",
-          "config",
-          "codexPlugins",
-          "plugins",
-          "linear",
-          "enabled",
-        ),
-        true,
-      );
+      assert.equal(linearPluginEntry(required(gateway.children[0]).config).enabled, true);
       assert.equal(property(gateway.status(), "phase"), "ready");
       assert.deepEqual(gateway.exits, []);
     });
@@ -280,19 +245,10 @@ export function registerGatewayPeerState(): void {
     const first = required(previous.children[0]);
     const record = "/home/node/.openclaw/openclaw.json.oce-peer-bridge.json";
     const kept = previous.files.get(record);
-    previous.peerStatus = {
-      ...previous.peerStatus,
-      startupId: "agent-startup-2",
-      podUid: "agent-pod-2",
-      successfulPluginIds: ["codex-plugin:linear@openai-curated-remote"],
-      failures: [],
-    };
+    previous.peerStatus = restartedPeerWithLinear(previous.peerStatus);
     // The record is replaced through a pending file, so a crash mid-write leaves the old one.
     previous.tearWrite = (path) => path.startsWith(record);
-    const respawn = previous.pollPeer();
-    await waitForCondition("the stale Gateway stop", () => first.killed.length === 1);
-    first.exit(null, "SIGTERM");
-    await respawn;
+    await pollPeerAndStopChild(previous, first);
     assert.deepEqual(previous.exits, [DELIBERATE_RESTART]);
     assert.equal(previous.tearWrite, undefined, "the record write should have been interrupted");
     assert.equal(previous.files.get(record), kept);
@@ -302,20 +258,7 @@ export function registerGatewayPeerState(): void {
       savedFiles: previous.files,
       initialPeerStatus: previous.peerStatus,
     });
-    assert.equal(
-      property(
-        required(gateway.children[0]).config,
-        "plugins",
-        "entries",
-        "codex",
-        "config",
-        "codexPlugins",
-        "plugins",
-        "linear",
-        "enabled",
-      ),
-      true,
-    );
+    assert.equal(linearPluginEntry(required(gateway.children[0]).config).enabled, true);
     assert.equal(property(gateway.status(), "phase"), "ready");
     assert.deepEqual(gateway.exits, []);
   });

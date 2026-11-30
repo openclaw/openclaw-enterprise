@@ -8,6 +8,7 @@ import {
   nodeRequire,
   parseJson,
   pluginAppServerToken,
+  property,
   record,
   required,
   revision,
@@ -15,16 +16,42 @@ import {
   waitForCondition,
 } from "./plugin-compute-fixtures.ts";
 
+type GatewaySupervisor = Awaited<ReturnType<typeof startGatewaySupervisor>>;
+type PeerStatus = GatewaySupervisor["peerStatus"];
+
+export function restartedPeerWithLinear(previous: PeerStatus): PeerStatus {
+  return {
+    ...previous,
+    startupId: "agent-startup-2",
+    podUid: "agent-pod-2",
+    successfulPluginIds: ["codex-plugin:linear@openai-curated-remote"],
+    failures: [],
+  };
+}
+
+export async function pollPeerAndStopChild(
+  gateway: GatewaySupervisor,
+  child: GatewaySupervisor["children"][number],
+) {
+  const poll = gateway.pollPeer();
+  await waitForCondition("the stale Gateway stop", () => child.killed.length === 1);
+  child.exit(null, "SIGTERM");
+  await poll;
+}
+
+export function linearPluginEntry(config: unknown) {
+  return record(
+    property(config, "plugins", "entries", "codex", "config", "codexPlugins", "plugins", "linear"),
+  );
+}
+
 // EX_TEMPFAIL: the status a Kubernetes Gateway wrapper exits with when it restarts its own
 // container on purpose (finding 3041).
 export const DELIBERATE_RESTART = 75;
 
 // The wrapper names a deliberate restart once: in a startup phase line, which the runtime
 // logs API keeps, and in the container's termination message.
-export function assertDeliberateRestart(
-  gateway: Awaited<ReturnType<typeof startGatewaySupervisor>>,
-  code: string,
-) {
+export function assertDeliberateRestart(gateway: GatewaySupervisor, code: string) {
   const restarts = gateway.logs.flatMap((line) => {
     try {
       const entry = record(parseJson(text(line)));
