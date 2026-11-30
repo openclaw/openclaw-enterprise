@@ -661,7 +661,9 @@ async function agentWithoutGrant(
   const secrets = new Map<string, SecretMetadata>();
   const secretBindings: Record<string, SecretBinding> = {};
   for (const key of bindings) {
-    const secret = await createSecret(fixture, namespace.id, `Bound ${key}`, `value-${key}`);
+    // Shaped like the Slack token each standard key holds; deployment checks the role.
+    const value = key === "SLACK_APP_TOKEN" ? `xapp-${key}` : `xoxb-${key}`;
+    const secret = await createSecret(fixture, namespace.id, `Bound ${key}`, value);
     secrets.set(key, secret);
     secretBindings[key] = envBinding(secret);
   }

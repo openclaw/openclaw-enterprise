@@ -368,7 +368,7 @@ export function pluginApproverScenarios(draft: string) {
       ...pluginApproversInherited,
       name: "Tool policy while saved tools load",
       description:
-        "Selecting Calendar gives you ten seconds to press a closed tool policy before the simulated catalog returns the saved tools' names.",
+        "Selecting Calendar gives you ten seconds to press a tool checkbox or a closed policy disclosure before the saved tool names load.",
       actions: [click("Plugins"), click("Configure plugins")],
       rules: [{ suffix: "/plugins/details", method: "POST", delayMs: 10_000 }],
       pluginDiscovery: {
@@ -388,6 +388,9 @@ export function pluginApproverScenarios(draft: string) {
         "Try each gesture at 1440 px and 390 px. Select Calendar, then scroll to the tool rows if needed. While Loading tools… is visible and both policies are closed, press and hold the primary mouse button on the app_calendar/create_event label. Keep clear of the enablement switch.",
         "Wait for Create event and Delete event to appear. Release without moving the pointer. Only Create event should open.",
         "Reset story or reload the standalone preview. Select Calendar and press and hold the same tool ID again. When the names appear, move to the Delete event summary with the button still held, then release. Both policies should remain closed.",
+        "Reset the story, click Calendar and hold the app_calendar/create_event checkbox while Loading tools… is visible. Follow that checkbox if it moves, then release on the renamed Create event checkbox. Only Create event should turn on. Close without saving.",
+        "Reset the story, click Calendar and hold the same checkbox while the tool ID is visible. After the names appear, release outside both checkboxes. Neither override should change. Close without saving.",
+        "Reset the story and click Calendar. While app_calendar/create_event is shown, Tab from Filter tools to its summary and press Enter. Tab past the checkbox to Enable app_calendar/create_event. When Create event appears, the same dropdown should keep focus without a value change. Close without saving.",
       ],
     },
     pluginApproversOverrides: {

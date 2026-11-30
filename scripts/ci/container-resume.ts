@@ -4,12 +4,14 @@ import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { releaseWorkflow } from "./container-release/admission.ts";
+import {
+  readStandalonePublicationWorkflow,
+  releaseWorkflow,
+} from "./container-release/admission.ts";
 import {
   github,
   githubPages,
   publishPrepared,
-  publishWorkflow,
   repository,
   verifyCi,
   verifyEnvironment,
@@ -56,13 +58,14 @@ async function verifyPreparation(env: NodeJS.ProcessEnv) {
     releaseWorkflow,
     "Use Release OCE recovery for images prepared by Release OCE.",
   );
-  const workflow: unknown = await github(
-    `repos/${repository}/actions/workflows/container-publish.yml`,
-  );
-  assert.equal(property(workflow, "path"), publishWorkflow);
+  const {
+    path,
+    definition: workflow,
+    workflowSha,
+  } = await readStandalonePublicationWorkflow(runResponse, env.SOURCE_SHA);
+  assert.equal(property(workflow, "path"), path);
   assert.equal(property(workflow, "state"), "active");
   assert.equal(property(runResponse, "workflow_id"), property(workflow, "id"));
-  assert.equal(property(runResponse, "path"), publishWorkflow);
   assert.equal(String(property(runResponse, "id")), env.PREPARATION_RUN_ID);
   assert.equal(
     String(property(runResponse, "run_attempt")),
@@ -71,7 +74,6 @@ async function verifyPreparation(env: NodeJS.ProcessEnv) {
   );
   assert.equal(optionalProperty(property(runResponse, "repository"), "full_name"), repository);
   assert.equal(optionalProperty(property(runResponse, "head_repository"), "full_name"), repository);
-  assert.equal(property(runResponse, "head_sha"), env.SOURCE_SHA);
   assert.equal(property(runResponse, "head_branch"), "main");
   assert.equal(property(runResponse, "event"), "workflow_dispatch");
   assert.equal(property(runResponse, "status"), "completed");
@@ -94,7 +96,7 @@ async function verifyPreparation(env: NodeJS.ProcessEnv) {
       return jobName === name || (name.startsWith("Assemble ") && jobName === `prepare / ${name}`);
     });
     assert.equal(selected.length, 1, `Exactly one successful ${name} job is required.`);
-    assert.equal(property(selected[0], "head_sha"), env.SOURCE_SHA);
+    assert.equal(property(selected[0], "head_sha"), workflowSha);
     assert.equal(property(selected[0], "status"), "completed");
     assert.equal(
       property(selected[0], "conclusion"),
@@ -115,7 +117,7 @@ async function verifyPreparation(env: NodeJS.ProcessEnv) {
     );
     assert.equal(
       optionalProperty(property(artifactResponse, "workflow_run"), "head_sha"),
-      env.SOURCE_SHA,
+      workflowSha,
     );
     const artifact = { id: property(artifactResponse, "id") as number };
     assert.ok(Number.isSafeInteger(artifact.id) && artifact.id > 0);
@@ -123,7 +125,7 @@ async function verifyPreparation(env: NodeJS.ProcessEnv) {
     assert.match(digest, /^sha256:[a-f0-9]{64}$/);
     return { image, id: String(artifact.id), name, digest };
   });
-  return { artifacts: selected, workflowCiAttempt };
+  return { artifacts: selected, workflowCiAttempt, workflowSha };
 }
 
 async function resume(directory: string | undefined, env: NodeJS.ProcessEnv) {
@@ -153,7 +155,7 @@ async function resume(directory: string | undefined, env: NodeJS.ProcessEnv) {
   );
   const producer = {
     sourceSha: env.SOURCE_SHA,
-    workflowSha: env.SOURCE_SHA,
+    workflowSha: preparation.workflowSha,
     runId: env.PREPARATION_RUN_ID,
     attempt: env.PREPARATION_ATTEMPT,
     ciRunId,
