@@ -1151,13 +1151,17 @@ test("Strands admission binds Dedicated Codex to the revision listener", async (
   controller.registerDriver(sandbox);
   controller.selectDriver("sandbox", sandbox.id);
 
-  // Test both a missing preset and a custom app server. The saved Configuration
-  // belongs to the caller. Only the revision gets the listener credentials by reference.
+  // Test a missing preset, a custom app server, an openai/<model> configuration,
+  // and a disabled codex entry. The saved Configuration belongs to the caller.
+  // Only the revision gets the listener credentials by reference.
   const custom = {
     transport: "stdio",
     url: "wss://other.example.test",
     authToken: "${APP_SERVER_URL}",
     headers: { Host: "other.example.test" },
+    networkProxy: { enabled: true },
+    sandbox: "workspace-write",
+    approvalsReviewer: "auto_review",
     mode: "yolo",
     approvalPolicy: "on-request",
   };
@@ -1166,15 +1170,69 @@ test("Strands admission binds Dedicated Codex to the revision listener", async (
     url: "${APP_SERVER_URL}",
     authToken: "${APP_SERVER_TOKEN}",
   };
-  for (const [name, appServer] of [
-    ["No preset", undefined],
-    ["Custom transport", custom],
-    ["Implicit mode", implicitMode],
+  const openaiModelValues: OpenClawConfigurationDocument = {
+    agents: {
+      defaults: {
+        model: "openai/gpt-5.1",
+        models: { "openai/gpt-5.1": { agentRuntime: { id: "codex" } } },
+      },
+    },
+    plugins: {
+      entries: {
+        codex: {
+          enabled: true,
+          config: {
+            appServer: {
+              transport: "websocket",
+              url: "wss://other.example.test",
+              headers: { Host: "other.example.test" },
+              sandbox: "workspace-write",
+              approvalsReviewer: "auto_review",
+            },
+          },
+        },
+      },
+    },
+  };
+  const disabledPluginValues: OpenClawConfigurationDocument = {
+    ...codexSandboxConfiguration(),
+    plugins: {
+      entries: {
+        codex: {
+          enabled: false,
+          config: {
+            appServer: {
+              sandbox: "workspace-write",
+              approvalPolicy: "on-request",
+            },
+          },
+        },
+      },
+    },
+  };
+  for (const [name, values, expectedMode, expectedApprovalPolicy] of [
+    ["No preset", codexSandboxConfiguration(), "guardian", undefined],
+    [
+      "Custom transport",
+      {
+        ...codexSandboxConfiguration(),
+        plugins: { entries: { codex: { config: { appServer: custom } } } },
+      },
+      custom.mode,
+      custom.approvalPolicy,
+    ],
+    [
+      "Implicit mode",
+      {
+        ...codexSandboxConfiguration(),
+        plugins: { entries: { codex: { config: { appServer: implicitMode } } } },
+      },
+      "guardian",
+      undefined,
+    ],
+    ["OpenAI model", openaiModelValues, "guardian", undefined],
+    ["Disabled plugin", disabledPluginValues, "guardian", "on-request"],
   ] as const) {
-    const values: OpenClawConfigurationDocument = {
-      ...codexSandboxConfiguration(),
-      ...(appServer && { plugins: { entries: { codex: { config: { appServer } } } } }),
-    };
     const target = await createDedicatedAgentForSandboxAdmission(
       controller,
       name,
@@ -1186,21 +1244,64 @@ test("Strands admission binds Dedicated Codex to the revision listener", async (
       target,
       resolveApprovedDevelopmentHarness,
     );
-    const config = nested(revision.configuration, "plugins", "entries", "codex", "config");
+    const codexEntry = nested(revision.configuration, "plugins", "entries", "codex");
+    assert.equal(codexEntry.enabled, true);
+    const config = nested(codexEntry, "config");
     const server = nested(config, "appServer");
     assert.equal(server.transport, "websocket");
     assert.equal(server.url, "${APP_SERVER_URL}");
     assert.equal(server.authToken, "${APP_SERVER_TOKEN}");
     assert.equal(server.tlsPeerCertificate, "${OPENCLAW_HARNESS_TLS_PEER_CERTIFICATE}");
+    assert.equal(server.sandbox, "danger-full-access");
+    assert.equal(server.approvalsReviewer, "user");
     assert.equal(Object.hasOwn(server, "headers"), false);
-    assert.equal(server.mode, appServer === custom ? custom.mode : "guardian");
-    assert.equal(server.approvalPolicy, appServer === custom ? custom.approvalPolicy : undefined);
+    assert.equal(Object.hasOwn(server, "networkProxy"), false);
+    assert.equal(server.mode, expectedMode);
+    assert.equal(server.approvalPolicy, expectedApprovalPolicy);
     const saved = await controller.getConfiguration(
       "principal-admin",
       target.namespaceId,
       revision.configurationId,
     );
     assert.deepEqual(saved.values, values);
+  }
+
+  const dedicatedCodex = {
+    id: "codex",
+    version: "1.0.0",
+    mode: "dedicated" as const,
+  };
+  const explicitUndefinedMode = sandbox.configureAgent(
+    {
+      ...codexSandboxConfiguration(),
+      plugins: {
+        entries: {
+          codex: {
+            config: {
+              appServer: { mode: undefined },
+            },
+          },
+        },
+      },
+    } as unknown as OpenClawConfigurationDocument,
+    dedicatedCodex,
+  );
+  assert.equal(
+    nested(explicitUndefinedMode, "plugins", "entries", "codex", "config", "appServer").mode,
+    "guardian",
+  );
+  for (const appServer of [null, "websocket", []]) {
+    assert.throws(
+      () =>
+        sandbox.configureAgent(
+          {
+            ...codexSandboxConfiguration(),
+            plugins: { entries: { codex: { config: { appServer } } } },
+          } as unknown as OpenClawConfigurationDocument,
+          dedicatedCodex,
+        ),
+      { code: "SANDBOX_HARNESS_UNSUPPORTED" },
+    );
   }
 });
 

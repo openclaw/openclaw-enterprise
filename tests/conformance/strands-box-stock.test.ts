@@ -13,15 +13,22 @@ import {
   strandsBoxStaticNetworkPolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
 import {
+  StrandsBoxSandboxDriver,
   validateConfiguration,
   type StrandsBoxOptions,
 } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
+import { agentRuntimeConfiguration } from "../../packages/occ/src/agent-harness-topology.ts";
 import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
+import { routedGatewayConfiguration } from "../helpers/kubernetes-routed-scenarios.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
 type Routing = Parameters<typeof strandsBoxStaticNetworkPolicy>[4];
 
-async function preparedHarness(): Promise<{ context: Context; routing: Routing }> {
+async function preparedHarness(
+  configuration?: OpenClawConfigurationDocument,
+  configureWith?: StrandsBoxSandboxDriver,
+): Promise<{ context: Context; routing: Routing }> {
   // Capture the real Compute-generated launch description, including the
   // distinct model and transport keys in one revision-owned Secret.
   const routing: Routing = {
@@ -33,7 +40,19 @@ async function preparedHarness(): Promise<{ context: Context; routing: Routing }
   const fixture = providerEndpointFixture({
     servicePrincipalCredentials: { mode: "disabled" },
     gatewayRouting: routing,
+    ...(configuration !== undefined && { revisionOverrides: { configuration } }),
   });
+  if (configuration !== undefined && configureWith !== undefined) {
+    Object.assign(fixture.revision, {
+      configuration: agentRuntimeConfiguration(
+        configuration,
+        fixture.revision.harness,
+        fixture.driver,
+        configureWith,
+        "info",
+      ),
+    });
+  }
   Object.assign(fixture.sandbox, { implementation: "strands-box" });
   Object.assign(fixture.revision.compute, {
     admission: fixture.driver.admitRevision(fixture.revision),
@@ -256,4 +275,82 @@ test("stock rendering refuses credential aliases, extra authorities and another 
     () => render({ ...context, revision: { ...context.revision, sandboxPolicy } }, routing),
     unsupported,
   );
+});
+
+test("custom Dedicated Codex configurations render cleanly in stock and receiver modes", async () => {
+  const routing: Routing = {
+    hostname: "agents.example.internal",
+    gatewayName: "oce-agent-gateways",
+    gatewayNamespace: "openclaw-system",
+    envoyNamespace: "envoy-gateway-system",
+  };
+  const driver = new StrandsBoxSandboxDriver(selection("oce-tenant"), {
+    id: "strands",
+    authentication: { mode: "inCluster" },
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    routing,
+  });
+  const baseGateway = { ...routedGatewayConfiguration(), controlUi: { enabled: false } };
+  const cases: readonly [string, OpenClawConfigurationDocument, string | undefined][] = [
+    [
+      "codex model without plugin block",
+      {
+        agents: {
+          defaults: {
+            model: "codex/gpt-5.1",
+            models: { "codex/gpt-5.1": { agentRuntime: { id: "codex" } } },
+          },
+        },
+        gateway: baseGateway,
+      },
+      undefined,
+    ],
+    [
+      "openai model with custom appServer and approvalPolicy",
+      {
+        agents: {
+          defaults: {
+            model: "openai/gpt-5.1",
+            models: { "openai/gpt-5.1": { agentRuntime: { id: "codex" } } },
+          },
+        },
+        gateway: baseGateway,
+        plugins: {
+          entries: {
+            codex: {
+              enabled: true,
+              config: {
+                appServer: {
+                  transport: "websocket",
+                  url: "wss://other.example.test",
+                  authToken: "${APP_SERVER_URL}",
+                  headers: { Host: "other.example.test" },
+                  approvalPolicy: "on-request",
+                },
+              },
+            },
+          },
+        },
+      },
+      'approval_policy = "on-request"',
+    ],
+  ];
+
+  for (const [, raw, expectedApprovalLine] of cases) {
+    const { context, routing: preparedRouting } = await preparedHarness(raw, driver);
+    const configToml = context.requirements.files.find((file) => file.name === "config.toml");
+    assert.ok(configToml);
+    if (expectedApprovalLine === undefined) {
+      assert.doesNotMatch(configToml.content, /approval_policy/u);
+    } else {
+      assert.match(configToml.content, new RegExp(expectedApprovalLine, "u"));
+    }
+
+    const stock = render(context, preparedRouting, selection(context.namespace.name));
+    assert.equal(stock.workload.stockTransport, true);
+    assert.match(stock.data["box.toml"]!, /secret\.inject = "phantom"/u);
+
+    const receiver = render(context, preparedRouting, selection());
+    assert.match(receiver.data["box.toml"]!, /container-agent = true/u);
+  }
 });

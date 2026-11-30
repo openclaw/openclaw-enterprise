@@ -36,6 +36,7 @@ import type {
   AgentRevision,
   ErrorDetail,
   OpenClawConfigurationDocument,
+  OpenClawConfigurationValue,
   RevisionHarnessDescriptor,
   SandboxDriver,
   SandboxHarnessContext,
@@ -475,7 +476,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     harness: Readonly<RevisionHarnessDescriptor>,
   ): OpenClawConfigurationDocument {
     this.requireHarness(harness);
-    function object(value: unknown): Record<string, unknown> {
+    function object(value: unknown): Record<string, OpenClawConfigurationValue> {
       if (value === undefined) {
         return {};
       }
@@ -486,7 +487,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           "Strands Box requires object-shaped Codex configuration.",
         );
       }
-      return record;
+      return record as Record<string, OpenClawConfigurationValue>;
     }
     const plugins = object(configuration.plugins);
     const entries = object(plugins.entries);
@@ -497,6 +498,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const {
       networkProxy: _networkProxy,
       headers: _headers,
+      mode,
       ...appServer
     } = object(config.appServer);
     // Box owns process, filesystem and network isolation. A native proxy or
@@ -514,9 +516,9 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
             config: {
               ...config,
               appServer: {
-                // Match the Dedicated Codex preset when the caller omits its mode.
-                mode: "guardian",
                 ...appServer,
+                // Match the Dedicated Codex preset when the caller omits its mode.
+                mode: mode === undefined ? "guardian" : mode,
                 // Use the Agent’s transport token only with the listener and
                 // certificate that Compute supplies for this revision.
                 transport: "websocket",
