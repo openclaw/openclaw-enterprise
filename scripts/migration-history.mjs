@@ -292,6 +292,30 @@ function catalogAtMigrationCount(count, completedCount) {
 }
 
 /**
+ * @param {import("pg").PoolClient} client
+ * @param {number} installedCount
+ * @param {number} targetCount
+ */
+async function checkMigration0097(client, installedCount, targetCount) {
+  // 0095 introduced Client custody. Check before shutdown while the installed
+  // release can still remove confidential Clients. Apply rechecks in SQL.
+  if (installedCount >= 95 && installedCount < 97 && targetCount >= 97) {
+    const { rows } = await client.query(
+      "SELECT 1 FROM occ.oauth_clients WHERE kind = 'oauth2' AND token_service_instance_id IS NOT NULL LIMIT 1",
+    );
+    if (rows.length > 0) {
+      throw Object.assign(
+        new Error(
+          "Migration 0097 is blocked by confidential OAuth Clients. " +
+            "Ask the Client owner to remove these Clients on the installed release and complete private-material cleanup before retrying the upgrade.",
+        ),
+        { code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
+      );
+    }
+  }
+}
+
+/**
  * @param {Pick<import("pg").Pool, "connect">} pool
  * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined }} [options]
  */
@@ -353,25 +377,8 @@ export async function migrateWithHistory(
       }
       return history;
     }
-    // Only 0095 and 0096 have TokenService Client custody with 0097 still pending.
-    // Refuse before writers stop. Apply still enforces the same condition in SQL.
-    if (
-      checkOnly &&
-      migrations.length >= 97 &&
-      (history === "preNamespaceGitHubAppClients" || history === "preOAuthEndpointAuthority")
-    ) {
-      const { rows } = await client.query(
-        "SELECT 1 FROM occ.oauth_clients WHERE kind = 'oauth2' AND token_service_instance_id IS NOT NULL LIMIT 1",
-      );
-      if (rows.length > 0) {
-        throw Object.assign(
-          new Error(
-            "Migration 0097 is blocked by confidential OAuth Clients. " +
-              "Ask the Client owner to remove these Clients on the installed release and complete private-material cleanup before retrying the upgrade.",
-          ),
-          { code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
-        );
-      }
+    if (checkOnly) {
+      await checkMigration0097(client, installedCount, migrations.length);
     }
     // Migration 0086 cannot preserve an unfinished managed registration. Detect it
     // while the old controller can still reconcile it. Apply repeats the check,

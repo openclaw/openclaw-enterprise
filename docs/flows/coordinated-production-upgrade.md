@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-11-30
-last_updated_session: authoring-run/90d06479-ea43-49a9-9fcf-0911ab433484
+last_updated_session: authoring-run/e74978fb-a7a8-468c-914e-a7faee96a76f
 ---
 
 # Production image upgrade flow
@@ -143,30 +143,31 @@ Different immutable Secret data requires a staged successor via
 `--candidate-values`. Prepared attempts keep their recorded Secret. Denied
 mutable Secret update reviews block preparation. Inconclusive reviews warn.
 
-`preflight_startup` dry-run applies rendered Certificates before Jobs. Its
-45-second request covers the webhook's 30-second maximum and response time.
-Admission failure retains protected diagnostics and prevents shutdown.
+`preflight_startup` dry-runs Certificate admission before Jobs (45-second
+timeout, including 30 seconds for the webhook). Failure retains protected
+diagnostics and blocks shutdown.
 
 `scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
-images, credentials, mounts, deadline and zero retries. `preflight_startup`
-refuses changed UIDs or multiple children. Job failure overrides child success.
+images, credentials, mounts, deadline and zero retries. UID changes, multiple
+children or Job failure override Pod success.
 
-`migrationMode` rejects invalid and new-install Jobs. `--require-current` selects
-separate mode. `migrationJob` keeps policy labels. `--check` and
-`--check-for-installation <installation-id>` call `scripts/migration-history.mjs:migrateWithHistory`.
-With 0097 preflight, the selected image refuses confidential OAuth Clients before
-writer shutdown on schemas 0095–0096. Apply rechecks.
-Separate mode requires `migration.checked-for-installation`. After cleanup, bind
-rechecked migrator and CA Secret identities to evidence.
+`migrationMode` rejects invalid and new-install Jobs. `migrationJob` preserves
+policy labels. Separate mode (`--require-current`) requires
+`migration.checked-for-installation`. After cleanup, record rechecked migrator
+and CA Secret identities.
 
-The API Job tests themes. Both Jobs load startup and Installation
-configuration without database access and check token file readability without
-reading tokens.
+`--check` and `--check-for-installation` call
+`scripts/migration-history.mjs:migrateWithHistory`. On 0095–0096, images with
+0097 preflight refuse confidential OAuth Clients before shutdown. The CLI shows cleanup
+instructions only if the Job fails with this single migration event. Apply rechecks.
+
+The API Job tests themes. Both Jobs load startup and Installation configuration
+without database access and check token file readability without reading tokens.
 
 `connectionPlan` retains private OIDC CA mounts and database preload. A read-only
-`OCC_DATABASE_URL` query must return the Installation matching OCC and the Secret.
-Statement and lock timeouts are five seconds, with 15 seconds for the full
-check. Logs omit connection errors and rows.
+`OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
+(five seconds per statement or lock, 15 overall). Logs omit connection errors
+and rows.
 
 `preflight_resume` checks history and writer identities before shutdown or Helm,
 even when stopped. Completed Helm releases skip these Jobs. Preflight verifies
@@ -366,6 +367,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a7a8-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
 
 - 2026-11-30 06:43: Clarify image requirement. (authoring-run/90d06479-ea43-49a9-9fcf-0911ab433484 - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
 

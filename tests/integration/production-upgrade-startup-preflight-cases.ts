@@ -645,7 +645,19 @@ exec "$0.fixture" "$@"
       '{"event":"migration.failed","code":"MIGRATION_HISTORY_UNSUPPORTED","message":"private detail"}\n';
     const login =
       '{"event":"migration.failed","code":"MIGRATION_DEVICE_LOGIN_PENDING","message":"private detail"}\n';
+    const cleanup =
+      '{"event":"migration.failed","code":"MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED","message":"private detail"}\n';
     for (const [scenario, guarded, refusal] of [
+      [
+        "confidential OAuth Client",
+        { phase: "Failed", log: "diagnostic\n" + cleanup },
+        /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED.*No OCC writer was stopped.*Client owner.*installed release.*private-material cleanup/,
+      ],
+      [
+        "conflicting cleanup receipt",
+        { phase: "Failed", log: cleanup + ordinary.log },
+        /failed the guarded database migration check/,
+      ],
       [
         "pending device login",
         { phase: "Failed", log: "diagnostic\n" + login },
@@ -688,19 +700,21 @@ exec "$0.fixture" "$@"
     ] as const) {
       await t.test(scenario, async (t) => {
         const { f, originalSecrets } = await separateMigrationFixture(t, fixture, helm, repository);
+        const blocksBothModes =
+          scenario === "pending device login" || scenario === "confidential OAuth Client";
         await writeFile(
           join(f.directory, "state.json"),
           JSON.stringify({
             ...(await f.state()),
-            // A confirmed login refusal applies to both modes. An ordinary success
+            // A confirmed migration refusal applies to both modes. An ordinary success
             // must never substitute for a guarded check before writer shutdown.
             preflightResults: {
-              "--check": scenario === "pending device login" ? guarded : ordinary,
+              "--check": blocksBothModes ? guarded : ordinary,
               "--check-for-installation": guarded,
             },
           }),
         );
-        if (scenario === "unsupported option" || scenario === "pending device login") {
+        if (scenario === "unsupported option" || blocksBothModes) {
           const check = f.run(
             "--migration-check-only",
             "--candidate-installation",
@@ -708,7 +722,7 @@ exec "$0.fixture" "$@"
             "--evidence-dir",
             join(f.directory, "standalone-migration-check"),
           );
-          if (scenario === "pending device login") {
+          if (blocksBothModes) {
             await assert.rejects(check, { code: 1, stderr: refusal });
           } else {
             assert.match((await check).stdout, /Migration check passed/);
@@ -719,6 +733,9 @@ exec "$0.fixture" "$@"
           assert.equal(error.code, 1);
           assert.match(String(error.stderr), refusal);
           assert.doesNotMatch(String(error.stderr), /private detail/);
+          if (scenario === "conflicting cleanup receipt") {
+            assert.doesNotMatch(String(error.stderr), /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED/);
+          }
           if (scenario === "conflicting login receipt") {
             assert.doesNotMatch(String(error.stderr), /MIGRATION_DEVICE_LOGIN_PENDING/);
           }

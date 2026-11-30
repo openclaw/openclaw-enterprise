@@ -2489,6 +2489,17 @@ test(
   },
 );
 
+/** @param {pg.Client} client @param {string} instanceId */
+async function insertConfidentialOAuthClient(client, instanceId) {
+  const confidentialId = `ccr_${randomUUID()}`;
+  await client.query(
+    `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_url,token_endpoint_auth_method,token_service_instance_id,created_at)
+     VALUES($1,'oauth2','Confidential','https://accounts.google.com','confidential','https://oauth2.googleapis.com/token','client_secret_post',$2,now())`,
+    [confidentialId, instanceId],
+  );
+  return confidentialId;
+}
+
 test(
   "OAuth endpoint authority refuses confidential Client custody before dropping its address",
   requiresHistoryPostgres,
@@ -2498,7 +2509,6 @@ test(
     const installationId = `ins_${randomUUID()}`;
     const namespaceId = `ns_${randomUUID()}`;
     const instanceId = randomUUID();
-    const confidentialId = `ccr_${randomUUID()}`;
     await db.app.query(
       "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'OAuth fixture',now())",
       [installationId],
@@ -2511,11 +2521,7 @@ test(
       "INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity) VALUES($1,$2,'occ','fixture')",
       [installationId, instanceId],
     );
-    await db.app.query(
-      `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_url,token_endpoint_auth_method,token_service_instance_id,created_at)
-       VALUES($1,'oauth2','Confidential','https://accounts.google.com','confidential','https://oauth2.googleapis.com/token','client_secret_post',$2,now())`,
-      [confidentialId, instanceId],
-    );
+    const confidentialId = await insertConfidentialOAuthClient(db.app, instanceId);
     const publicId = `ccr_${randomUUID()}`;
     await db.app.query(
       `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_url,token_endpoint_auth_method,created_at)
@@ -2656,7 +2662,14 @@ test(
       constraint: "oauth_clients_kind_shape",
     });
     const previous = await historyReceipts(db.migrator);
-    // GitHub App custody also uses a TokenService instance and survives 0097.
+    // 0095 is the first schema with TokenService custody for confidential Clients.
+    // The same instance can own a GitHub App, which must survive 0097.
+    const confidentialId = await insertConfidentialOAuthClient(db.app, instanceId);
+    assert.deepEqual(
+      await runHistoryCommand(db, "production", "--check", /complete private-material cleanup/),
+      { ok: false, code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
+    );
+    await db.app.query("DELETE FROM occ.oauth_clients WHERE id=$1", [confidentialId]);
     assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
       ok: true,
       history: "preNamespaceGitHubAppClients",

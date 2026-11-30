@@ -1671,14 +1671,20 @@ run_preflight_jobs() {
                 select(.event | strings | startswith("migration.")) | [.event, .code]] |
               if . == [["migration.failed", "MIGRATION_HISTORY_UNSUPPORTED"]] then "unsupported"
               elif . == [["migration.failed", "MIGRATION_DEVICE_LOGIN_PENDING"]] then "login"
+              elif . == [["migration.failed", "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"]] then "oauth"
               else empty end
             ' "$evidence_dir/preflight-migration.log" 2>/dev/null) || migration_failure=''
           fi
           # A failed child can be observed before the Job reaches a terminal condition.
-          if [[ "$migration_failure" == login ]] && jq -e '
+          if [[ "$migration_failure" == login || "$migration_failure" == oauth ]] && ! jq -e '
             [.status.conditions[]? | select(.status == "True") | .type] |
             any(. == "Failed") and all(. != "Complete" and . != "SuccessCriteriaMet")
           ' "$evidence_dir/preflight-migration-job-status.json" >/dev/null 2>&1; then
+            migration_failure=''
+          fi
+          if [[ "$migration_failure" == oauth ]]; then
+            message="confidential OAuth Clients block migration 0097 (MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED). No ${writer_qualifier}OCC writer was stopped. Ask the Client owner to remove affected Clients on the installed release and confirm private-material cleanup before retrying. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == login ]]; then
             message="outstanding Codex device logins block the upgrade (MIGRATION_DEVICE_LOGIN_PENDING). No ${writer_qualifier}OCC writer was stopped. Cancel the logins if the old controller is available or wait for them to expire. Keep any stopped writers stopped."
           elif [[ "$component" == migration && -n "${guarded_migration_id:-}" ]]; then
             if [[ "$migration_failure" == unsupported ]]; then
