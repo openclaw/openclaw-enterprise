@@ -113,6 +113,11 @@ test("selected repository response requires exact IDs, names and permissions and
   }
 });
 
+import {
+  admitOpenShellRepositoryCredentials,
+  openShellRepositorySourceCeiling,
+  prepareOpenShellRepositorySource,
+} from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import {
   validateGitHubRepositoryRegistry,
@@ -121,6 +126,7 @@ import {
 import {
   isGitHubAppRepositoriesWithinCeiling,
   isGitHubAppSourceScopeCurrent,
+  qualifyGitHubAppSourceScopeWithCeiling,
 } from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
 
 test("ordinary fresh selections resolve one or N repositories without broadening explicit historical grants", () => {
@@ -301,5 +307,151 @@ test("GitHub App Source ceiling check enforces pinned owners even with short reg
   assert.equal(
     isGitHubAppRepositoriesWithinCeiling(orgB, registry, [{ repository: "app", access: "read" }]),
     true,
+  );
+
+  // Pre-issuance qualification pins a short-name selection to the ceiling owner without inventing an ID.
+  const shortScope = {
+    appId: "10",
+    installationId: "20",
+    repositories: [{ repository: "app" }],
+    permissions: { contents: "read", metadata: "read" },
+  };
+  assert.deepEqual(qualifyGitHubAppSourceScopeWithCeiling(shortScope, pinnedCeiling).repositories, [
+    { repository: "org-a/app" },
+  ]);
+  assert.deepEqual(
+    qualifyGitHubAppSourceScopeWithCeiling(shortScope, [{ repository: "app", access: "read" }])
+      .repositories,
+    [{ repository: "app" }],
+  );
+  assert.throws(() => qualifyGitHubAppSourceScopeWithCeiling(shortScope, []), {
+    name: "ResourceStateConflictError",
+  });
+  assert.throws(
+    () =>
+      qualifyGitHubAppSourceScopeWithCeiling(
+        {
+          ...shortScope,
+          repositories: [{ repository: "app" }, { repository: "other" }],
+        },
+        [
+          { repository: "org-a/app", access: "read" },
+          { repository: "org-b/other", access: "read" },
+        ],
+      ),
+    { name: "ResourceStateConflictError" },
+  );
+});
+
+test("staged repository Source reuse and admission reject shared Sources whose full scope exceeds a tightened ceiling", () => {
+  const registry = validateGitHubRepositoryRegistry(
+    {
+      version: 1,
+      backendId: "github",
+      providerInstanceId: "github",
+      appId: "10",
+      githubInstallationId: "20",
+      maximumDurationSeconds: 3600,
+      repositories: ["app", "other"].map((name) => ({
+        repositoryRef: name,
+        repository: name,
+        namespaces: [
+          {
+            namespaceId: "team",
+            profiles: ["github-repository"],
+            nativeGit: "v1",
+            permissions: { metadata: "read", contents: "read" },
+          },
+        ],
+      })),
+    },
+    "github",
+    { allowNameOnlyNativeRepositories: true },
+  );
+  const policy = new GitHubRepositoryPolicy({ driverId: "github", backendId: "github" }, registry, {
+    sessionDurationSeconds: 600,
+    allowNameOnlyNativeRepositories: true,
+  });
+  const appBindings = policy.resolve({
+    namespaceId: "team",
+    bindings: [{ repositoryRef: "app" }],
+  }).bindings;
+  const makeSource = (
+    id: string,
+    repositories: readonly { repositoryId: string; repository: string }[],
+  ) => ({
+    id,
+    namespaceId: "team",
+    name: id,
+    type: "github-app-installation" as const,
+    clientId: "ccr_1",
+    ownerCapability: "token_service" as const,
+    tokenServiceInstanceId: "tsi_1",
+    state: "ready" as const,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    scope: {
+      appId: "10",
+      installationId: "20",
+      repositories,
+      permissions: { contents: "read", metadata: "read" },
+    },
+  });
+  const sharedSource = makeSource("cs_shared", [
+    { repositoryId: "101", repository: "org-a/app" },
+    { repositoryId: "102", repository: "org-a/other" },
+  ]);
+  const singleSource = makeSource("cs_single", [{ repositoryId: "101", repository: "org-a/app" }]);
+  const tightenedCeiling = [{ repository: "org-a/app", access: "read" as const }];
+  const prepared = prepareOpenShellRepositorySource(registry, {
+    namespaceId: "team",
+    access: {
+      githubAppClientId: "ccr_1",
+      defaultProfile: "github-repository",
+      repositories: [{ repositoryRef: "app", access: "read" }],
+    },
+    bindings: appBindings,
+    ceiling: tightenedCeiling,
+  });
+  assert.ok(prepared);
+  assert.equal(prepared.resolveGrants(sharedSource), undefined);
+  assert.deepEqual(prepared.resolveGrants(singleSource), [
+    { repository: "org-a/app", access: "read" },
+  ]);
+  assert.deepEqual(
+    openShellRepositorySourceCeiling(registry, {
+      namespaceId: "team",
+      source: sharedSource,
+      bindings: appBindings,
+      ceiling: tightenedCeiling,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    openShellRepositorySourceCeiling(registry, {
+      namespaceId: "team",
+      source: singleSource,
+      bindings: appBindings,
+      ceiling: tightenedCeiling,
+    }),
+    [{ repository: "org-a/app", access: "read" }],
+  );
+  assert.equal(
+    admitOpenShellRepositoryCredentials(registry, {
+      namespaceId: "team",
+      source: sharedSource,
+      bindings: appBindings,
+      grants: [{ repository: "org-a/app", access: "read" }],
+      ceiling: tightenedCeiling,
+    }),
+    undefined,
+  );
+  assert.ok(
+    admitOpenShellRepositoryCredentials(registry, {
+      namespaceId: "team",
+      source: singleSource,
+      bindings: appBindings,
+      grants: [{ repository: "org-a/app", access: "read" }],
+      ceiling: tightenedCeiling,
+    }),
   );
 });

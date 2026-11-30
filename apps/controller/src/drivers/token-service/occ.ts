@@ -31,7 +31,6 @@ import type {
   TokenServiceSourceInstance,
 } from "@openclaw-enterprise/contracts";
 import {
-  repositoryNetworkLimitForSelection,
   ResourceStateConflictError,
   PostgresCommitOutcomeUnknownError,
   CredentialDeliveryFailedError,
@@ -61,6 +60,7 @@ import {
   admitGitHubAppSourceScope,
   decodeGitHubAppSourceCredential,
   isGitHubAppSourceScopeCurrent,
+  qualifyGitHubAppSourceScopeWithCeiling,
   resolveGitHubAppSourceCredential,
 } from "./github-app-source.ts";
 
@@ -473,21 +473,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (githubApp === undefined) {
       throw new ResourceStateConflictError("GitHub App Source enrollment is unavailable.");
     }
-    const scope = admitGitHubAppSourceScope(input, githubApp.registry);
-    if (
-      !scope.repositories.every(
-        ({ repository }) =>
-          repositoryNetworkLimitForSelection(
-            githubApp.repositoryNetworkPolicyCeiling,
-            repository,
-            true,
-          ) !== undefined,
-      )
-    ) {
-      throw new ResourceStateConflictError(
-        "The GitHub App repository selection exceeds the Installation ceiling.",
-      );
-    }
+    const scope = qualifyGitHubAppSourceScopeWithCeiling(
+      admitGitHubAppSourceScope(input, githubApp.registry),
+      githubApp.repositoryNetworkPolicyCeiling,
+    );
     const client = await this.state.read(async ({ namespaces, credentialClients }) => {
       const namespace = await namespaces.findNamespace(ref.namespaceId);
       if (namespace?.status !== "ready") {

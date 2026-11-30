@@ -1,6 +1,7 @@
 import { constants, createPrivateKey, sign } from "node:crypto";
 import { Agent, request as sendRequest } from "undici";
 
+import { ResourceStateConflictError } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import {
   parseInstallationTokenResponse,
@@ -221,7 +222,9 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
               ({ repository }) => !repository.toLowerCase().startsWith(`${owner}/`),
             )
           ) {
-            throw new Error();
+            throw new ResourceStateConflictError(
+              "The GitHub installation account does not match the allowed repository owner.",
+            );
           }
         }
         const { expected, body } = selectedScope(selection);
@@ -255,7 +258,10 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         } finally {
           reply.body.fill(0);
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof ResourceStateConflictError) {
+          throw error;
+        }
         /* Never expose issuer response details or credential material. */
       }
       if (isGitHubWireCredential(candidate)) {

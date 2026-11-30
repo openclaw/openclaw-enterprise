@@ -61,6 +61,34 @@ export function admitGitHubAppSourceScope(
   }
 }
 
+export function qualifyGitHubAppSourceScopeWithCeiling(
+  scope: GitHubAppRepositorySelection,
+  ceiling: RepositoryNetworkPolicyCeiling,
+): GitHubAppRepositorySelection {
+  const repositories = scope.repositories.map((entry) => {
+    const limit = repositoryNetworkLimitForSelection(ceiling, entry.repository, true);
+    if (limit === undefined) {
+      throw new ResourceStateConflictError(
+        "The GitHub App repository selection exceeds the Installation ceiling.",
+      );
+    }
+    return entry.repository.includes("/") || !limit.repository.includes("/")
+      ? entry
+      : { ...entry, repository: limit.repository };
+  });
+  const pinnedOwners = new Set(
+    repositories
+      .filter(({ repository }) => repository.includes("/"))
+      .map(({ repository }) => repository.slice(0, repository.indexOf("/")).toLowerCase()),
+  );
+  if (pinnedOwners.size > 1) {
+    throw new ResourceStateConflictError(
+      "The GitHub App repository selection exceeds the Installation ceiling.",
+    );
+  }
+  return { ...scope, repositories };
+}
+
 export function isGitHubAppRepositoriesWithinCeiling(
   repositories: readonly Readonly<{ repository: string; repositoryId?: string }>[],
   registry: GitHubRepositoryRegistry,
@@ -84,7 +112,7 @@ export function isGitHubAppRepositoriesWithinCeiling(
 export function isGitHubAppSourceScopeCurrent(
   { namespaceId, scope }: Readonly<GitHubAppInstallationCredentialSource>,
   registry: GitHubRepositoryRegistry,
-  ceiling?: RepositoryNetworkPolicyCeiling,
+  ceiling: RepositoryNetworkPolicyCeiling,
 ): boolean {
   const repositoryRefs = scope.repositories.map(
     (verified) =>
@@ -94,10 +122,7 @@ export function isGitHubAppSourceScopeCurrent(
   if (!repositoryRefs.every((ref) => ref !== undefined)) {
     return false;
   }
-  if (
-    ceiling !== undefined &&
-    !isGitHubAppRepositoriesWithinCeiling(scope.repositories, registry, ceiling)
-  ) {
+  if (!isGitHubAppRepositoriesWithinCeiling(scope.repositories, registry, ceiling)) {
     return false;
   }
   try {

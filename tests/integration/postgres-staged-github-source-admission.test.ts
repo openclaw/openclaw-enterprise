@@ -2416,15 +2416,17 @@ test(
       { mode: 0o644 },
     );
 
-    // The GitHub App installation genuinely belongs to org-b, so minting "app" returns org-b/app
-    // consistently across GET /app/installations and POST /access_tokens.
+    // The GitHub App installation genuinely belongs to org-b, so GET /app/installations reports
+    // account.login "org-b" and minting "app"/"other" returns org-b/app and org-b/other.
     const clock = createControlledClock();
     const tls = await createTlsMaterial(t);
+    const expectedRepositoryIds: string[] = [fixtureRepositoryId, "74"];
     const github = createGitHubProtocol({
       clock,
       repository: "org-b/app",
       repositoryId: fixtureRepositoryId,
-      expectedRepositoryIds: [fixtureRepositoryId],
+      expectedRepositoryIds,
+      additionalRepositories: [{ repository: "org-b/other", repositoryId: "74" }],
       additionalPermissions: [permissions],
     });
     const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
@@ -2437,6 +2439,12 @@ test(
           id: "model",
           binary: OPEN_SHELL_CODEX_BINARIES[0]!,
           host: "chatgpt.com",
+          ports: [{ from: 443, to: 443 }],
+        },
+        {
+          id: "repository-metadata",
+          binary: "/usr/bin/curl",
+          host: "api.github.com",
           ports: [{ from: 443, to: 443 }],
         },
       ],
@@ -2606,18 +2614,26 @@ test(
     assert.equal(agent.statusCode, 201, agent.body);
     const agentId: string = agent.json().data.id;
 
-    // Deployment mints against the org-b installation for short name "app", sees org-b/app violates
-    // the org-a/app ceiling, revokes the token immediately, and persists no Source or revision.
+    // Deployment qualifies short name "app" with the ceiling owner "org-a/app", checks
+    // GET /app/installations, sees account "org-b", and refuses with 409 before POST /access_tokens.
     const secretCreatesBeforeDeploy = core.calls.createNamespacedSecret;
     const deploy = await request("POST", `${base}/agents/${agentId}/deploy`, {});
     assert.equal(deploy.statusCode, 409, deploy.body);
     assert.equal(deploy.json().error.code, "RESOURCE_CONFLICT");
-    assert.equal(github.issuesOfTokens.length, 1);
-    const deployRevocations = github.trace.filter(
-      ({ method, target }) => method === "DELETE" && target === "/installation/token",
+    assert.equal(
+      github.trace.filter(
+        ({ method, target }) =>
+          method === "GET" && target === `/app/installations/${fixtureInstallationId}`,
+      ).length,
+      1,
     );
-    assert.equal(deployRevocations.length, 1);
-    assert.equal(deployRevocations[0]?.tokenIndex, github.issuesOfTokens[0]?.index);
+    assert.equal(github.issuesOfTokens.length, 0);
+    assert.equal(
+      github.trace.filter(
+        ({ method, target }) => method === "DELETE" && target === "/installation/token",
+      ).length,
+      0,
+    );
     assert.equal(core.calls.createNamespacedSecret, secretCreatesBeforeDeploy);
     assert.equal(
       (
@@ -2633,8 +2649,8 @@ test(
       [],
     );
 
-    // Direct Source enrollment enforces the same ceiling: org-b/app is revoked before persisting,
-    // and "other" (absent from the Installation ceiling) is refused before minting at all.
+    // Direct Source enrollment enforces the same pre-issuance check: org-b/app is refused with 409
+    // before POST /access_tokens, and "other" (absent from ceiling) fails before any GitHub call.
     const directOwnerMismatch = await request("POST", `${base}/credential-sources`, {
       name: "Direct org-b app",
       type: "github-app-installation",
@@ -2642,14 +2658,11 @@ test(
       repositoryRefs: ["app"],
     });
     assert.equal(directOwnerMismatch.statusCode, 409, directOwnerMismatch.body);
-    assert.equal(github.issuesOfTokens.length, 2);
-    const allRevocations = github.trace.filter(
-      ({ method, target }) => method === "DELETE" && target === "/installation/token",
-    );
-    assert.equal(allRevocations.length, 2);
-    assert.equal(allRevocations[1]?.tokenIndex, github.issuesOfTokens[1]?.index);
+    assert.equal(directOwnerMismatch.json().error.code, "RESOURCE_CONFLICT");
+    assert.equal(github.issuesOfTokens.length, 0);
     assert.equal(core.calls.createNamespacedSecret, secretCreatesBeforeDeploy);
 
+    const traceCountBeforeOutsideCeiling = github.trace.length;
     const directOutsideCeiling = await request("POST", `${base}/credential-sources`, {
       name: "Direct outside ceiling",
       type: "github-app-installation",
@@ -2657,7 +2670,8 @@ test(
       repositoryRefs: ["other"],
     });
     assert.equal(directOutsideCeiling.statusCode, 409, directOutsideCeiling.body);
-    assert.equal(github.issuesOfTokens.length, 2);
+    assert.equal(github.trace.length, traceCountBeforeOutsideCeiling);
+    assert.equal(github.issuesOfTokens.length, 0);
     assert.equal(
       (
         await pool.query(
@@ -2668,53 +2682,268 @@ test(
       0,
     );
 
-    // An existing Source enrolled under a broader short-name ceiling cannot be resolved or renewed
-    // once the Installation ceiling pins a different owner.
+    // Defense-in-depth: if GET /app/installations matches the pinned ceiling owner "org-a" but
+    // POST /access_tokens unexpectedly returns "org-b/app", TokenService rejects the token and
+    // attempts best-effort revocation without persisting custody—even if revocation fails.
     const instanceId = nativeController.currentTokenServiceInstanceId();
-    const broaderOwner = new OCCTokenServiceDriver(
-      owner.id,
-      controller.installation.id,
-      store,
-      instanceId,
-      state,
-      undefined,
-      undefined,
-      { apiOrigin, ca: tls.ca, clock },
-      {
-        registry: runtime.repositoryRegistry,
-        repositoryNetworkPolicyCeiling: [{ repository: "app", access: "read" }],
-      },
-    );
-    const enrolledUnderBroadCeiling = await broaderOwner.createSource(
-      {
-        type: "github-app-installation",
-        namespaceId,
-        name: "Enrolled under short-name ceiling",
-        clientId,
-        repositoryRefs: ["app"],
-      },
-      t.signal,
-    );
-    const sourceInstance = {
+    for (const revokeStatus of [204, 500]) {
+      const unexpectedGithub = createGitHubProtocol({
+        clock,
+        repository: "org-a/app",
+        repositoryId: fixtureRepositoryId,
+        expectedRepositoryIds: [fixtureRepositoryId],
+        additionalPermissions: [permissions],
+        revokeStatus,
+        tokenResponse(packet) {
+          const [first, ...rest] = packet.repositories;
+          assert.ok(first);
+          return {
+            ...packet,
+            repositories: [{ ...first, full_name: "org-b/app" }, ...rest],
+          };
+        },
+      });
+      const unexpectedOrigin = await listen(t, createServer(tls, unexpectedGithub.handleRequest));
+      const unexpectedOwner = new OCCTokenServiceDriver(
+        owner.id,
+        controller.installation.id,
+        store,
+        instanceId,
+        state,
+        undefined,
+        undefined,
+        { apiOrigin: unexpectedOrigin, ca: tls.ca, clock },
+        {
+          registry: runtime.repositoryRegistry,
+          repositoryNetworkPolicyCeiling: [{ repository: "org-a/app", access: "read" }],
+        },
+      );
+      await assert.rejects(
+        () =>
+          unexpectedOwner.createSource(
+            {
+              type: "github-app-installation",
+              namespaceId,
+              name: `Unexpected repo reply ${revokeStatus}`,
+              clientId,
+              repositoryRefs: ["app"],
+            },
+            t.signal,
+          ),
+        /did not issue a usable installation token/,
+      );
+      assert.equal(unexpectedGithub.issuesOfTokens.length, 1);
+      const revocations = unexpectedGithub.trace.filter(
+        ({ method, target }) => method === "DELETE" && target === "/installation/token",
+      );
+      assert.equal(revocations.length, 1);
+      assert.equal(revocations[0]?.tokenIndex, unexpectedGithub.issuesOfTokens[0]?.index);
+      assert.equal(core.calls.createNamespacedSecret, secretCreatesBeforeDeploy);
+      assert.equal(
+        (
+          await pool.query(
+            "SELECT 1 FROM occ.credential_sources WHERE namespace_id=$1 AND type='github-app-installation'",
+            [namespaceId],
+          )
+        ).rowCount,
+        0,
+      );
+    }
+
+    // Helper to compose an API controller + TokenService with a specific Installation ceiling.
+    const composeForCeiling = async (
+      repositoryNetworkPolicyCeiling: readonly { repository: string; access: "read" | "write" }[],
+    ) => {
+      const ceilingRuntime = await loadInstallationFile(
+        t,
+        {
+          ...installation,
+          repositoryNetworkPolicyCeiling: [...repositoryNetworkPolicyCeiling],
+          backend: [...installation.backend, backend],
+          repository: { id: backend.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
+        },
+        {
+          createOpenShellBackend: (definition) =>
+            createOpenShellBackend(definition, { gatewayClient }),
+        },
+      );
+      assert.ok(ceilingRuntime?.repositoryRegistry && ceilingRuntime.repositoryAdmission);
+      Reflect.set(
+        ceilingRuntime.computeDriver,
+        "apiClients",
+        Promise.resolve({
+          core,
+          apps: {
+            async listNamespacedDeployment() {
+              return { items: [] };
+            },
+          },
+        }),
+      );
+      const ceilingDelivery = credentialSourceDeliveryBinding(ceilingRuntime);
+      assert.ok(ceilingDelivery);
+      const ceilingController = OpenClawController.forInstallation(
+        controller.installation,
+        {
+          state,
+          ...installationControllerOptions(
+            ceilingRuntime.installation,
+            ceilingRuntime.repositoryRegistry,
+          ),
+          credentialSourceDelivery: ceilingDelivery,
+          namespaceLifecycleBindings: ceilingRuntime.namespaceLifecycleBindings,
+          backends: ceilingRuntime.installation.backend,
+        },
+        ceilingRuntime.repositoryAdmission,
+      );
+      for (const capability of ["iam", "configuration", "secret"] as const) {
+        const selected = controller.selectedDriver(capability);
+        ceilingController.registerDriver(selected);
+        ceilingController.selectDriver(capability, selected.id);
+      }
+      ceilingController.registerDriver(ceilingRuntime.computeDriver);
+      ceilingController.selectDriver("compute", ceilingRuntime.computeDriver.id);
+      installSelectedSandboxDrivers(ceilingController, ceilingRuntime);
+      const ceilingOwner = await installTokenServiceDriver(
+        ceilingController,
+        { ...ceilingRuntime, secretDriver: driver },
+        state,
+        { githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock } },
+      );
+      assert.ok(ceilingOwner);
+      const ceilingApp = createApp(ceilingController);
+      return {
+        owner: ceilingOwner,
+        request: (
+          method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
+          url: string,
+          body?: unknown,
+        ) => inject(method, url, body, ceilingApp),
+      };
+    };
+
+    // Enroll a shared ready Source covering both org-b/app and org-b/other under a wider ceiling.
+    const broader = await composeForCeiling([
+      { repository: "org-b/app", access: "read" },
+      { repository: "org-b/other", access: "read" },
+    ]);
+    const sharedCreated = await broader.request("POST", `${base}/credential-sources`, {
+      name: "Shared org-b app and other",
+      type: "github-app-installation",
+      clientId,
+      repositoryRefs: ["app", "other"],
+    });
+    assert.equal(sharedCreated.statusCode, 201, sharedCreated.body);
+    const sharedSourceId: string = sharedCreated.json().data.id;
+    const sharedSourceInstance = {
       sourceRef: {
         kind: "credential_source" as const,
         namespaceId,
-        id: enrolledUnderBroadCeiling.id,
+        id: sharedSourceId,
       },
       tokenServiceInstanceId: instanceId,
     };
-    assert.ok((await broaderOwner.resolveCredential(sourceInstance, t.signal)).credential);
+    assert.ok((await broader.owner.resolveCredential(sharedSourceInstance, t.signal)).credential);
+
+    // Tightening the Installation ceiling to remove org-b/other invalidates the shared Source for
+    // resolution and renewal, AND forces deployment of an Agent requesting only "app" to skip the
+    // over-broad shared Source and enroll a clean single-repository Source instead.
+    const tightened = await composeForCeiling([{ repository: "org-b/app", access: "read" }]);
     const mintsBeforeTightenedCheck = github.issuesOfTokens.length;
     await assert.rejects(
-      () => owner.resolveCredential(sourceInstance, t.signal),
+      () => tightened.owner.resolveCredential(sharedSourceInstance, t.signal),
       /scope is no longer approved/,
     );
     await assert.rejects(
-      () => owner.forceRefresh(sourceInstance, t.signal),
+      () => tightened.owner.forceRefresh(sharedSourceInstance, t.signal),
       /scope is no longer approved/,
     );
-    const maintenance = await owner.maintainGitSources(10);
+    const maintenance = await tightened.owner.maintainGitSources(10);
     assert.equal(maintenance.failed, true);
     assert.equal(github.issuesOfTokens.length, mintsBeforeTightenedCheck);
+
+    // Also verify the earlier org-a/app ceiling rejects the org-b shared Source without minting.
+    await assert.rejects(
+      () => owner.resolveCredential(sharedSourceInstance, t.signal),
+      /scope is no longer approved/,
+    );
+    assert.equal(github.issuesOfTokens.length, mintsBeforeTightenedCheck);
+
+    // Deploy the Agent requesting only "app" under the tightened org-b/app ceiling: must skip
+    // sharedSourceId (whose full scope includes org-b/other) and enroll a clean org-b/app Source.
+    expectedRepositoryIds.splice(1);
+    const tightenedDeploy = await tightened.request("POST", `${base}/agents/${agentId}/deploy`, {});
+    assert.equal(tightenedDeploy.statusCode, 202, tightenedDeploy.body);
+    assert.equal(github.issuesOfTokens.length, mintsBeforeTightenedCheck + 1);
+    const revisions = await state.read((view) =>
+      view.revisions.listRevisions(namespaceId, agentId),
+    );
+    assert.equal(revisions.length, 1);
+    const deployedRepoBinding = revisions[0]!.credentialDeployment?.bindings.find(
+      ({ consumer }) => consumer.kind === "repository",
+    );
+    assert.ok(deployedRepoBinding);
+    const cleanSourceId = deployedRepoBinding.sourceRef.id;
+    assert.notEqual(cleanSourceId, sharedSourceId);
+    assert.deepEqual(revisions[0]!.sandboxPolicy?.repositoryNetworkPolicy?.grants, [
+      { repository: "org-b/app", access: "read" },
+    ]);
+    const cleanSource = await state.read((view) =>
+      view.credentialSources.findCredentialSource(namespaceId, cleanSourceId),
+    );
+    assert.ok(
+      cleanSource?.ownerCapability === "token_service" &&
+        cleanSource.type === "github-app-installation",
+    );
+    assert.deepEqual(
+      cleanSource.scope.repositories.map(({ repository }) => repository),
+      ["org-b/app"],
+    );
+    await tightened.owner.assertCurrentGitHubAppSourceScope(cleanSource);
+    assert.ok(
+      (
+        await tightened.owner.resolveCredential(
+          {
+            sourceRef: { kind: "credential_source", namespaceId, id: cleanSourceId },
+            tokenServiceInstanceId: instanceId,
+          },
+          t.signal,
+        )
+      ).credential,
+    );
+
+    // A second Agent requesting "app" reuses the clean Source while still skipping sharedSourceId.
+    const secondAgent = await tightened.request("POST", `${base}/agents`, {
+      name: `Clean reuse ${randomUUID()}`,
+      configurationId: config.json().data.id,
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [{ sourceId: modelSource.id }],
+      repositoryAccess: {
+        githubAppClientId: clientId,
+        defaultProfile: "github-repository",
+        repositories: [{ repositoryRef: "app", access: "read" }],
+      },
+    });
+    assert.equal(secondAgent.statusCode, 201, secondAgent.body);
+    const secondAgentId: string = secondAgent.json().data.id;
+    const mintsBeforeSecondDeploy = github.issuesOfTokens.length;
+    const secondDeploy = await tightened.request(
+      "POST",
+      `${base}/agents/${secondAgentId}/deploy`,
+      {},
+    );
+    assert.equal(secondDeploy.statusCode, 202, secondDeploy.body);
+    assert.equal(github.issuesOfTokens.length, mintsBeforeSecondDeploy);
+    const secondRevisions = await state.read((view) =>
+      view.revisions.listRevisions(namespaceId, secondAgentId),
+    );
+    assert.equal(secondRevisions.length, 1);
+    assert.equal(
+      secondRevisions[0]!.credentialDeployment?.bindings.find(
+        ({ consumer }) => consumer.kind === "repository",
+      )?.sourceRef.id,
+      cleanSourceId,
+    );
   },
 );
