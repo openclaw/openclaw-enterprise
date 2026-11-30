@@ -125,37 +125,24 @@ Press Enter. The list should return with **Search plugins** focused. Open anothe
 plugin and move focus to **Done** while its tools load. Check that focus stays
 on **Done**.
 
-At 1440 and 390 px, open a plugin with a saved tool override. Tab to
-**Tool policy** while the tool shows its ID. When its name appears, Enter
-should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
-Focus should stay there.
+At 1440 and 390 px, open **Pages → Agent detail → Saved Tool Policy While
+Loading**. The preview is titled **Tool policy while saved tools load**.
+For each check, choose **Reset story** or reload the standalone preview.
+Click **Calendar** and start on `app_calendar/create_event` during
+**Loading tools…**. Close without saving.
 
-Open **Pages → Agent detail → Saved Tool Policy While Loading** at each width.
-The preview is titled **Tool policy while saved tools load**. Click **Calendar**.
-From **Filter tools**, Tab to the saved tool's summary, then Tab to its checkbox.
-When the label changes to **Create event**, press Space. Check that only its
-override changes. Close without saving.
-
-For the mouse checks, reset the same story at each width. Click **Calendar**. As soon as
-**Loading tools…** appears, press and hold the primary mouse button on the
-`app_calendar/create_event` summary, away from its enablement switch. Keep the
-pointer still until the tool names appear, then release. Only **Create event**
-should open.
-
-Choose **Reset story** or reload the standalone preview. Click **Calendar** and
-press and hold the same tool ID while **Loading tools…** is visible. When the
-names appear, keep holding the button, move onto the **Delete event** summary,
-and release. Both policies should remain closed.
-
-Reset the same preview. Click **Calendar** and press and hold the primary mouse
-button on the checkbox for `app_calendar/create_event` before its name loads.
-If the checkbox shifts when **Create event** appears, keep holding and follow
-that same checkbox. Release on it. Only the **Create event** override should
-change, and it should change once.
-
-Reset the preview again. Click **Calendar** and hold the primary mouse button on
-the same checkbox before its name loads. When the name appears, move outside
-the checkbox and release. No override should change. Close without saving.
+- From **Filter tools**, Tab to the summary. When **Create event** appears,
+  Enter should open its policy.
+- Repeat, returning to **Filter tools** with Shift+Tab before the name arrives.
+  Focus should stay there.
+- Tab through the summary to the checkbox. Once the name appears, Space
+  should change only this override.
+- Hold the primary mouse button on the summary, away from the switch.
+  Release without moving after the names load. Only **Create event** should open.
+- Repeat, releasing over **Delete event** after the names load. Both stay closed.
+- Hold the checkbox. Follow it if it shifts and release on it after the name
+  loads. Only **Create event** should toggle once.
+- Repeat, releasing outside the checkbox. Neither override should change.
 
 In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
 Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**
