@@ -1026,8 +1026,7 @@ export function createPluginFields({
         "data-tool": tool.id,
         disabled: !selected?.enabled || (!managed && tool.available === false),
       },
-      element("legend", {}, tool.name),
-      tool.description ? element("p", { className: "hint" }, tool.description) : null,
+      element("legend", { className: "visually-hidden" }, tool.name),
       tool.available === false
         ? element(
             "p",
@@ -1101,8 +1100,13 @@ export function createPluginFields({
     }
     if (reviewerAtPluginScope) {
       fields.controls.append(
-        button("Set reviewer for all tools", () =>
-          defaultReviewer?.querySelector("select")?.focus(),
+        element(
+          "div",
+          { className: "plugin-control" },
+          fields.reviewer,
+          button("Set reviewer for all tools", () =>
+            defaultReviewer?.querySelector("select")?.focus(),
+          ),
         ),
       );
     }

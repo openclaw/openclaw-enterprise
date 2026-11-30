@@ -130,10 +130,9 @@ At 1440 and 390 px, open a plugin with a saved tool override on the signed-in Ag
 should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
 Focus should stay there.
 
-At both widths, open **Pages → Agent detail → Saved Tool Policy While
-Loading**. The preview is titled **Tool policy while saved tools load**.
-For each check, choose **Reset story** or reload the standalone preview.
-Click **Calendar** and start on `app_calendar/create_event` during
+At both widths, open **Pages → Agent detail → Saved Tool Policy While Loading**,
+titled **Tool policy while saved tools load**. Use **Reset story** or reload before
+each check. Select **Calendar** and start on `app_calendar/create_event` during
 **Loading tools…**. Close without saving.
 
 - From **Filter tools**, Tab through the summary to the checkbox. Once the
@@ -142,6 +141,7 @@ Click **Calendar** and start on `app_calendar/create_event` during
   to the Enable dropdown. Its focus and value should survive the rename.
 - Hold the primary mouse button on the summary, away from the switch.
   Release without moving after the names load. Only **Create event** should open.
+  Its full description and provider should each appear once.
 - Repeat, releasing over **Delete event** after the names load. Both stay closed.
 - Hold the checkbox. Follow it if it shifts and release on it after the name
   loads. Only **Create event** should toggle once.

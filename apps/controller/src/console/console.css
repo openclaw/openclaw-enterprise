@@ -317,6 +317,7 @@ button[aria-busy="true"] {
 .agent-tabs button:focus-visible,
 .log-pane:focus-visible,
 .plugin-list-item:focus-visible,
+.plugin-unavailable-trigger:focus-visible,
 .repository-card-toggle:focus-visible,
 .repository-result:has(input:focus-visible),
 .slack-directory-result.active,
@@ -4216,13 +4217,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   margin-left: auto;
   font-size: var(--text-xs);
 }
-.plugin-dialog {
-  overflow: hidden;
-}
 .plugin-dialog[open] {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
 }
 .plugin-dialog > p {
   margin: 0;
@@ -4231,7 +4229,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .plugin-dialog > p:empty {
   display: none;
 }
-.plugin-access-help,
 .plugin-setup-reminder {
   padding: var(--space-3) var(--space-4);
   background: var(--color-surface-2);
@@ -4240,14 +4237,15 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .plugin-access-help {
   flex-shrink: 0;
+  padding-block: var(--space-2);
+  border-block: 1px solid var(--line);
 }
 .plugin-access-help > .hint {
-  margin: 0;
-  font-size: var(--text-sm);
+  margin: 0 0 var(--space-1);
 }
 .plugin-access-details {
-  margin-top: var(--space-2);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
+  line-height: var(--text-md--line-height);
 }
 .plugin-access-details > summary {
   width: fit-content;
@@ -4258,7 +4256,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   max-height: min(12rem, 25dvh);
   margin-top: var(--space-3);
   overflow: auto;
-  overscroll-behavior: contain;
 }
 .plugin-access-instructions > .hint {
   margin-top: 0;
@@ -4275,31 +4272,39 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .plugin-dialog-header h2,
 .plugin-detail-header h3 {
   margin: 0;
+  font-weight: var(--weight-semibold);
+}
+.plugin-dialog-header h2 {
+  font-size: var(--text-2xl);
+  line-height: var(--text-2xl--line-height);
+  letter-spacing: var(--tracking-tight);
 }
 .plugin-dialog-header {
   flex-shrink: 0;
 }
 .plugin-workspace {
   display: grid;
-  grid-template-columns: minmax(15rem, 18rem) minmax(0, 1fr);
+  grid-template-columns: minmax(15rem, 20rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
-  min-height: 0;
-  gap: var(--space-6);
+  /* Let the dialog scroll when the keyboard or expanded guidance leaves little room. */
+  min-height: 12rem;
+  gap: var(--space-3);
+  margin-inline: calc(-1 * var(--space-1));
 }
 .plugin-browser,
 .plugin-detail {
   min-width: 0;
   min-height: 0;
+  /* Leave room for focus rings inside each scroller without adding a second gutter. */
+  padding: var(--space-1);
   overflow: auto;
-  overscroll-behavior: contain;
 }
 .plugin-browser {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  /* Room for the focus ring of the search field and the buttons at the scroller's edge. */
-  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-2);
+  padding-inline-end: var(--space-4);
   border-right: 1px solid var(--line);
 }
 .plugin-browser > :not(.plugin-list) {
@@ -4359,26 +4364,31 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding-top: var(--space-3);
   border-top: 1px solid var(--line);
 }
-.plugin-tabs [aria-pressed="true"],
-.plugin-list-item[aria-current="true"] {
+.plugin-tabs [aria-pressed="true"] {
   background: var(--color-accent-subtle);
   border-color: var(--accent);
 }
 .plugin-list-item {
-  /* A list row, not a button: the light edge, like the version list. */
-  border-color: var(--line);
-  flex-direction: column;
-  align-items: stretch;
+  border: 0;
+  border-inline-start: var(--space-1) solid transparent;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  padding: var(--space-2);
   gap: var(--space-2);
   width: 100%;
   text-align: left;
   overflow-wrap: anywhere;
 }
+.plugin-list-item[aria-current="true"] {
+  background: var(--color-accent-subtle);
+  border-inline-start-color: var(--accent);
+}
 .plugin-identity {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   min-width: 0;
+  font-weight: var(--weight-semibold);
   overflow-wrap: anywhere;
 }
 .plugin-logo {
@@ -4406,11 +4416,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: 40px;
   height: 40px;
 }
-.plugin-list-item .badge {
-  align-self: flex-start;
-  /* Under the name: the 32px logo plus the identity gap. */
-  margin-left: calc(32px + var(--space-3));
-}
 .plugin-detail-empty {
   margin: var(--space-12) var(--space-8);
   text-align: center;
@@ -4425,13 +4430,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   /* Keep a catalog choice readable while short windows scroll the surrounding browser. */
   min-height: 8rem;
   overflow: auto;
-  gap: var(--space-2);
-  padding: var(--space-1);
-}
-.plugin-card {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  padding: var(--space-4);
 }
 .plugin-controls {
   display: flex;
@@ -4442,8 +4440,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .plugin-control {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-1);
   flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* A hint below one selector should not push its neighbors down. */
 .plugin-controls:has(.hint) > .plugin-control {
@@ -4542,17 +4543,22 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-weight: var(--weight-medium);
 }
 .plugin-tool {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  padding: var(--space-3);
-  margin-block: var(--space-3);
+  border: 0;
+  padding: 0;
+  margin: var(--space-4) 0;
   min-width: 0;
 }
+.plugin-tool > legend {
+  padding: 0;
+  font-weight: var(--weight-semibold);
+}
+.plugin-card .slack-approver-field {
+  border: 0;
+  padding: 0;
+}
 .plugin-tool-row {
-  margin-block: var(--space-3);
-  padding: var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--line);
 }
 .plugin-tool-row > summary {
   display: grid;
@@ -4562,9 +4568,15 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   overflow-wrap: anywhere;
 }
 .plugin-tool-row > summary .plugin-tool-heading,
-.plugin-tool-row > summary .plugin-id,
-.plugin-tool-description {
+.plugin-tool-row > summary .plugin-id {
   grid-column: 1;
+  margin-top: 0;
+}
+.plugin-tool-heading strong {
+  font-size: var(--text-lg);
+  line-height: var(--text-lg--line-height);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-strong);
 }
 .plugin-tool-actions {
   display: flex;
@@ -4582,37 +4594,48 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .plugin-tool-switch {
   appearance: none;
-  position: relative;
-  flex: 0 0 36px;
-  width: 36px;
-  height: 20px;
+  /* Center the switch in a full touch target without enlarging the track. */
+  display: grid;
+  place-items: center;
+  flex: 0 0 var(--touch-min);
+  width: var(--touch-min);
+  height: var(--touch-min);
   margin: 0;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-pill);
-  background: var(--color-surface-2);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
   cursor: pointer;
 }
 .plugin-tool-switch::before {
   content: "";
-  position: absolute;
+  grid-area: 1 / 1;
+  width: 36px;
+  height: 20px;
+  box-sizing: border-box;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-2);
+}
+.plugin-tool-switch::after {
+  content: "";
+  grid-area: 1 / 1;
   width: 14px;
   height: 14px;
-  top: 2px;
-  left: 2px;
+  transform: translateX(-8px);
   border-radius: 50%;
-  background: var(--color-surface);
-}
-.plugin-tool-switch:checked {
-  background: var(--accent);
+  background: var(--color-text-muted);
 }
 .plugin-tool-switch:checked::before {
-  left: 18px;
+  background: var(--accent);
 }
-.plugin-tool-switch:indeterminate::before {
-  width: 14px;
+.plugin-tool-switch:checked::after {
+  transform: translateX(8px);
+  background: var(--color-on-accent);
+}
+.plugin-tool-switch:indeterminate::after {
   height: 2px;
-  top: 8px;
-  left: 10px;
+  transform: none;
   border-radius: 0;
   background: var(--accent);
 }
@@ -4620,16 +4643,34 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   opacity: 0.6;
   cursor: not-allowed;
 }
+@media (forced-colors: active) {
+  .plugin-list-item {
+    border-inline-start-color: Canvas;
+  }
+  .plugin-list-item[aria-current="true"] {
+    border-inline-start-color: Highlight;
+  }
+  .plugin-tool-switch::after {
+    outline: 1px solid CanvasText;
+  }
+}
 .plugin-tool-description {
+  grid-column: 1 / -1;
+  margin-top: var(--space-1);
+}
+.plugin-tool-row:not([open]) .plugin-tool-description {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
-  margin-top: var(--space-2);
 }
 .plugin-tool-row .plugin-tool {
-  border: 0;
-  padding: 0;
+  /* Keep the visually hidden legend in its fieldset's scroll area. */
+  position: relative;
+  margin: var(--space-1) 0 0;
+}
+.plugin-tool-row .plugin-tool > .hint {
+  margin: var(--space-1) 0 0;
 }
 .plugin-id {
   overflow-wrap: anywhere;
@@ -4657,14 +4698,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-top: 1px solid var(--line);
 }
 @media (max-width: 1100px) {
-  .plugin-tool-row > summary {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .plugin-tool-actions {
-    grid-column: 1;
-    grid-row: auto;
-    margin-top: var(--space-3);
-  }
   .plugin-dialog {
     padding: var(--space-4);
   }
@@ -4673,7 +4706,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   }
   .plugin-browser {
     border: 0;
-    padding: var(--space-2);
+    padding-inline-end: var(--space-1);
   }
   .plugin-workspace[data-show-details="true"] .plugin-browser,
   .plugin-workspace[data-show-details="false"] .plugin-detail {
@@ -4682,6 +4715,30 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   .plugin-back {
     display: inline-block;
     margin-bottom: var(--space-4);
+  }
+}
+@media (max-width: 520px) {
+  .plugin-dialog-header h2 {
+    font-size: var(--text-xl);
+    line-height: var(--text-xl--line-height);
+  }
+  .plugin-dialog button,
+  .plugin-dialog select,
+  .plugin-dialog input[type="search"],
+  .plugin-access-details > summary {
+    min-height: var(--touch-min);
+  }
+  .plugin-tool-row > summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .plugin-tool-actions {
+    grid-column: 1;
+    grid-row: auto;
+    justify-content: space-between;
+    margin-top: var(--space-2);
+  }
+  .plugin-control {
+    flex-basis: 100%;
   }
 }
 
@@ -5135,12 +5192,6 @@ html:has(#create-agent-form) {
 .plugin-external-links:empty {
   display: none;
 }
-.plugin-access-help > p {
-  margin: 0 0 var(--space-2);
-}
-.plugin-access-help {
-  flex-shrink: 0;
-}
 .plugin-list-row {
   position: relative;
 }
@@ -5149,12 +5200,13 @@ html:has(#create-agent-form) {
 }
 .plugin-unavailable-trigger {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  inset-block: 0;
+  right: 0;
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: var(--touch-min);
+  height: var(--touch-min);
+  margin-block: auto;
   padding: 0;
   border: 0;
   background: transparent;
