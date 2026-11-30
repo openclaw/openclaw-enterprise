@@ -385,6 +385,29 @@ export async function migrateWithHistory(
         );
       }
     }
+    // 0095 can remove legacy Sources and their consent. Check only after that
+    // transition. 0097 refuses retained consent even after consumption or expiry.
+    if (checkOnly && installedCount >= 95 && installedCount < 97 && migrations.length >= 97) {
+      const { rows } = await client.query(
+        `SELECT EXISTS (SELECT 1 FROM occ.authentication_states WHERE kind = 'oauth_connection') AS consent,
+                EXISTS (SELECT 1 FROM occ.credential_sources WHERE oauth_provenance = 'connection_template') AS source`,
+      );
+      const { consent, source } = rows[0];
+      if (consent || source) {
+        const blockers = [
+          consent && "retained OAuth consent",
+          source && "template-backed OAuth Sources",
+        ]
+          .filter(Boolean)
+          .join(" and ");
+        throw Object.assign(
+          new Error(
+            `Migration 0097 is blocked by ${blockers}. Ask the credential owner to reconcile these records on the installed release before upgrading.`,
+          ),
+          { code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" },
+        );
+      }
+    }
     if (!checkOnly) {
       if (history === "completed") {
         // Keep Drizzle's refusal on read-only sessions, including standbys,

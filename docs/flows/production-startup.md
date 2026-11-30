@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: "2026-11-25"
-last_updated_session: "authoring-run/0ad789eb-4f86-4c27-93c3-08f6e51106f7"
+updated: "2026-11-30"
+last_updated_session: "authoring-run/08477ed1-bf6a-436c-9259-6ac40e33509d"
 ---
 
 # Production Startup Flow
@@ -166,36 +166,38 @@ Doctor reports Helm separately; write errors exit `1`.
 `scripts/migrate-production.ts:1`, `scripts/migration-history.mjs:migrateWithHistory`
 
 After source verification, [PostgreSQL below 17](../reference/settings/operations.md#postgresql-server-compatibility)
-fails with `MIGRATION_SERVER_UNSUPPORTED` before locking or catalog access.
+fails before locking or catalog access (`MIGRATION_SERVER_UNSUPPORTED`).
 On SIGINT/SIGTERM a second connection terminates the uniquely named session.
 If cancellation fails, the migrator logs `migration.cancellation-failed` and
-awaits completion. Cleanup ignores repeated signals.
+awaits completion. Cleanup ignores repeated signals and releases the lock and client.
 
-Under the advisory lock, the migrator verifies [history](../reference/settings/operations.md#migration-history),
-roles, catalogs and grants against native or reviewed restore digests before
-DDL or bootstrap. Unfinished managed TokenService registrations block check
-and apply on 0085 (`MIGRATION_REGISTRATION_PENDING`). SQL enforces this constraint.
-Unexpired, unfinished Codex device logins block [credential cutover](../../migrations/0095_credential_cutover.sql)
-during [upgrade preflight](coordinated-production-upgrade.md), before writer
-shutdown (`MIGRATION_DEVICE_LOGIN_PENDING`). The transaction rechecks for new logins.
+Under the advisory lock, the migrator verifies
+[history](../reference/settings/operations.md#migration-history), roles, catalogs
+and grants against native or reviewed restore digests before DDL or bootstrap. Unfinished managed
+TokenService registrations block check and apply on 0085
+(`MIGRATION_REGISTRATION_PENDING`, enforced in SQL).
+
+Before writers stop, [upgrade preflight](coordinated-production-upgrade.md)
+checks migrations without changing rows. Unexpired, unfinished Codex device logins block
+[0095](../../migrations/0095_credential_cutover.sql) (`MIGRATION_DEVICE_LOGIN_PENDING`).
+With 0095 or 0096 installed, template-backed OAuth Sources or retained consent
+(even consumed or expired) block [0097](../../migrations/0097_oauth_endpoint_authority.sql)
+(`MIGRATION_OAUTH_CONNECTIONS_PENDING`). Each migration rechecks in its transaction.
 Apply skips Drizzle only for completed history with `transaction_read_only` off.
-Cleanup releases the lock and client.
 
 `scripts/lib/bootstrap-configuration.ts:bootstrapConfiguration` requires an HTTPS
 Console origin before database access, including during `--verify-existing`.
 
 `scripts/bootstrap-installation.mjs` creates or verifies Installation,
-human/service administrators, IAM seed, audit evidence, and initial service key.
-Fresh bootstrap creates `default` via `OpenClawController.createNamespace`
-as the bootstrap Principal. Queued reconciliation commits with Installation/IAM
-state and audit. Existing Installations add no Namespace; this is not Kubernetes'
-`default`. The worker provisions Driver-owned infrastructure; operators provide
-tenant RoleBindings. Bootstrap registers the supplied credentials and emits only
-non-secret attempt IDs on stdout.
-Use [`--verify-existing`](../reference/settings/production.md#production-installation-bootstrap-environment)
-to check a populated candidate using the incumbent ID and a read-only database
-snapshot. The Helm initialization Job continues to use ordinary bootstrap.
-Invalid fresh credential inputs or inconsistent existing accounts/IAM identity
+human/service administrators, IAM seed, audit evidence and initial service key.
+Only fresh bootstrap creates OCE's `default` Namespace via
+`OpenClawController.createNamespace` as the bootstrap Principal.
+Reconciliation queues atomically with Installation/IAM and audit. The worker
+provisions Driver infrastructure. Operators provide tenant RoleBindings.
+Bootstrap registers supplied credentials and prints only non-secret attempt IDs.
+[`--verify-existing`](../reference/settings/production.md#production-installation-bootstrap-environment)
+checks a populated candidate with the incumbent ID and a read-only snapshot.
+Helm runs ordinary bootstrap. Invalid credentials or inconsistent accounts/IAM
 fail the Job. Helm failure does not imply database-hook rollback.
 
 ### 4. Start private API and worker Deployments
@@ -328,9 +330,8 @@ The shell initializes the missing annotation, patches with UID and
   mounts or authentication.
 - If the chart requires initialization, [confirm the recorded Job completed](../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
   before checking API and worker rollouts.
-- `pnpm db:migrate:production --check` reports the accepted database history
-  without applying migrations. `MIGRATION_HISTORY_UNSUPPORTED` needs the database
-  inspected; initialization never repairs its ledger.
+- `pnpm db:migrate:production --check` checks history without applying migrations.
+  On `MIGRATION_HISTORY_UNSUPPORTED`, inspect the database. Initialization never repairs the ledger.
 - The API emits `listening`; the worker emits `worker.started`, then `worker.health`.
   `listening` reports `startupMs` (since process start) and per-phase `phasesMs`.
 - For `KUBERNETES_VERSION_BELOW_MINIMUM`, upgrade Kubernetes to 1.35 or later.
@@ -372,6 +373,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 07:27: Trace OAuth preflight refusal. (authoring-run/08477ed1-bf6a-436c-9259-6ac40e33509d - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
 
 - 2026-11-25 06:34: Trace device login refusal. (authoring-run/0ad789eb-4f86-4c27-93c3-08f6e51106f7 - 738d973508be39f8c8f426d7e4688d209d094404)
 
