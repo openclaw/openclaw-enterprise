@@ -469,10 +469,33 @@ let historyFixture;
 after(async () => {
   // A fixture that failed to resolve already failed its tests and owns no pool.
   await historyFixture?.then(
-    (fixture) => fixture.admin.end(),
+    async (fixture) => {
+      try {
+        await cleanupHistoryTemplates(fixture);
+      } finally {
+        await fixture.admin.end();
+      }
+    },
     () => {},
   );
 });
+
+function createHistoryTemplateCache() {
+  return {
+    /** @type {Map<string, Promise<string>>} */
+    pending: new Map(),
+    /** @type {Map<"canonical" | "provider", Map<number, string>>} */
+    ready: new Map([
+      ["canonical", new Map()],
+      ["provider", new Map()],
+    ]),
+    /** @type {Set<string>} */
+    created: new Set(),
+    /** @type {Promise<unknown>} */
+    queue: Promise.resolve(),
+  };
+}
+
 /** @returns {Promise<HistoryFixture>} */
 function migrationHistoryFixture() {
   historyFixture ??= resolveMigrationHistoryFixture();
@@ -480,6 +503,7 @@ function migrationHistoryFixture() {
 }
 
 async function resolveMigrationHistoryFixture() {
+  const templateCache = createHistoryTemplateCache();
   if (historySelectors.every((value) => value === undefined)) {
     const fixture = await ownedPostgres();
     // Resolve the Compose service's container to read its administrator credential.
@@ -492,6 +516,7 @@ async function resolveMigrationHistoryFixture() {
       container,
       ...(await historyAdministrator(container, "127.0.0.1", fixture.port)),
       databasePrefix: "openclaw_ci_canonical",
+      templateCache,
     };
   }
   assert.ok(historySelectors.every((value) => typeof value === "string" && value.length > 0));
@@ -524,6 +549,7 @@ async function resolveMigrationHistoryFixture() {
     container,
     databasePrefix,
     ...(await historyAdministrator(container, url.hostname, port)),
+    templateCache,
   };
 }
 
@@ -558,23 +584,183 @@ async function historyAdmin(fixture, database, sql) {
  * @property {string} databasePrefix
  * @property {string} adminUrl
  * @property {pg.Pool} admin
+ * @property {ReturnType<typeof createHistoryTemplateCache>} templateCache
  */
+
+/** @param {HistoryFixture} fixture @param {string} databaseLabel */
+function historyDatabaseName(fixture, databaseLabel) {
+  const suffix = randomUUID().replaceAll("-", "").slice(0, 8);
+  const labelLength = 63 - fixture.databasePrefix.length - suffix.length - 2;
+  assert.ok(labelLength > 0);
+  const name = `${fixture.databasePrefix}_${databaseLabel.slice(0, labelLength)}_${suffix}`;
+  assert.match(name, /^[a-z0-9_]+$/);
+  return name;
+}
+
+/** @param {HistoryFixture} fixture */
+async function cleanupHistoryTemplates(fixture) {
+  await Promise.allSettled([...fixture.templateCache.pending.values()]);
+  const errors = [];
+  for (const name of fixture.templateCache.created) {
+    try {
+      await historyAdmin(fixture, "postgres", `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  fixture.templateCache.created.clear();
+  if (errors.length === 1) {
+    throw errors[0];
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "Failed to clean up migration template databases.");
+  }
+}
+
+/**
+ * Create one idle template database for `(lineage, length)` by cloning `baseTemplate`
+ * (at `basePrefix`) when available and applying only the delta migrations `basePrefix..length`.
+ * All connections to the template are closed before it is returned so PostgreSQL can
+ * clone it with `CREATE DATABASE ... TEMPLATE`.
+ *
+ * @param {HistoryFixture} fixture
+ * @param {"canonical" | "provider"} lineage
+ * @param {number} length
+ * @param {string | undefined} baseTemplate
+ * @param {number} basePrefix
+ */
+async function createPrefixTemplateDatabase(fixture, lineage, length, baseTemplate, basePrefix) {
+  const tag = lineage === "provider" ? `tmpl_p_${length}` : `tmpl_c_${length}`;
+  const name = historyDatabaseName(fixture, tag);
+  const from = baseTemplate ? ` TEMPLATE ${baseTemplate}` : "";
+  await historyAdmin(fixture, "postgres", `CREATE DATABASE ${name}${from}`);
+  fixture.templateCache.created.add(name);
+
+  if (baseTemplate) {
+    // TEMPLATE copies schema ACLs but not database-level grants.
+    await historyAdmin(fixture, "postgres", `GRANT CREATE ON DATABASE ${name} TO occ_migrator`);
+  } else {
+    await historyAdmin(
+      fixture,
+      name,
+      `GRANT CREATE ON DATABASE ${name} TO occ_migrator; REVOKE CREATE ON SCHEMA public FROM PUBLIC; CREATE SCHEMA occ AUTHORIZATION occ_migrator; CREATE SCHEMA drizzle AUTHORIZATION occ_migrator;`,
+    );
+  }
+
+  if (lineage === "provider" && length === 31) {
+    const migration = new URL(fixture.migrationUrl);
+    migration.pathname = `/${name}`;
+    const migrator = new pg.Client({ connectionString: migration.toString() });
+    try {
+      await migrator.connect();
+      await installProviderCompletedHistory({ migrator });
+      assert.equal((await historyReceipts(migrator)).length, 31);
+    } finally {
+      await migrator.end();
+    }
+    return name;
+  }
+
+  if (length > basePrefix) {
+    const migration = new URL(fixture.migrationUrl);
+    migration.pathname = `/${name}`;
+    const migrator = new pg.Client({ connectionString: migration.toString() });
+    try {
+      await migrator.connect();
+      await installCanonicalPrefix({ migrator }, length, { from: basePrefix });
+      assert.equal((await historyReceipts(migrator)).length, length);
+    } finally {
+      await migrator.end();
+    }
+  }
+
+  return name;
+}
+
+/**
+ * @param {HistoryFixture} fixture
+ * @param {"canonical" | "provider"} lineage
+ * @param {number} length
+ */
+async function buildPrefixTemplate(fixture, lineage, length) {
+  const cache = fixture.templateCache;
+  const readyForLineage = cache.ready.get(lineage);
+  assert.ok(readyForLineage, `Unknown template lineage: ${lineage}`);
+  const alreadyReady = readyForLineage.get(length);
+  if (alreadyReady) {
+    return alreadyReady;
+  }
+
+  // Reuse the highest completed prefix strictly below `length` so each template only
+  // replays its delta migrations instead of the full history from 0.
+  let basePrefix = -1;
+  let baseTemplate;
+  for (const [cachedPrefix, cachedName] of readyForLineage.entries()) {
+    if (cachedPrefix < length && cachedPrefix > basePrefix) {
+      basePrefix = cachedPrefix;
+      baseTemplate = cachedName;
+    }
+  }
+
+  if (lineage === "provider" && baseTemplate === undefined) {
+    assert.ok(length >= 31, `Provider lineage requires prefix >= 31 (got ${length}).`);
+    const base31 = await createPrefixTemplateDatabase(fixture, "provider", 31, undefined, 0);
+    readyForLineage.set(31, base31);
+    cache.pending.set("provider:31", Promise.resolve(base31));
+    if (length === 31) {
+      return base31;
+    }
+    basePrefix = 31;
+    baseTemplate = base31;
+  }
+
+  const templateName = await createPrefixTemplateDatabase(
+    fixture,
+    lineage,
+    length,
+    baseTemplate,
+    basePrefix === -1 ? 0 : basePrefix,
+  );
+  readyForLineage.set(length, templateName);
+  return templateName;
+}
+
+/**
+ * @param {HistoryFixture} fixture
+ * @param {"canonical" | "provider"} lineage
+ * @param {number} length
+ * @returns {Promise<string>}
+ */
+function ensurePrefixTemplate(fixture, lineage, length) {
+  const key = `${lineage}:${length}`;
+  const existing = fixture.templateCache.pending.get(key);
+  if (existing) {
+    return existing;
+  }
+  // Serialize template builds so concurrent subtests chain incrementally instead of
+  // replaying overlapping prefixes from 0 in parallel.
+  const build = fixture.templateCache.queue.then(() =>
+    buildPrefixTemplate(fixture, lineage, length),
+  );
+  fixture.templateCache.queue = build.catch(() => {});
+  fixture.templateCache.pending.set(key, build);
+  return build;
+}
 
 /**
  * @param {import("node:test").TestContext} context
  * @param {HistoryFixture} fixture
  * @param {string} label
- * @param {{ schemas?: boolean, prefix?: number, copyLabel?: string }} [options]
+ * @param {{ schemas?: boolean, prefix?: number, copyLabel?: string, lineage?: "canonical" | "provider" }} [options]
  */
 async function historyDatabase(
   context,
   fixture,
   label,
-  { schemas = true, prefix = 0, copyLabel } = {},
+  { schemas = true, prefix = 0, copyLabel, lineage = "canonical" } = {},
 ) {
   /** @type {{ name: string, clients: pg.Client[] }[]} */
   const databases = [];
-  const force = copyLabel ? "" : " WITH (FORCE)";
   context.after(async () => {
     // Drain owned sessions and attempt every drop even if an earlier cleanup fails.
     const drained = await Promise.allSettled(
@@ -585,7 +771,7 @@ async function historyDatabase(
       .map(({ reason }) => reason);
     for (const { name } of databases) {
       try {
-        await historyAdmin(fixture, "postgres", `DROP DATABASE ${name}${force}`);
+        await historyAdmin(fixture, "postgres", `DROP DATABASE ${name} WITH (FORCE)`);
       } catch (error) {
         errors.push(error);
       }
@@ -600,11 +786,7 @@ async function historyDatabase(
 
   /** @param {string} databaseLabel @param {string} [template] */
   async function createDatabase(databaseLabel, template) {
-    const suffix = randomUUID().replaceAll("-", "").slice(0, 8);
-    const labelLength = 63 - fixture.databasePrefix.length - suffix.length - 2;
-    assert.ok(labelLength > 0);
-    const name = `${fixture.databasePrefix}_${databaseLabel.slice(0, labelLength)}_${suffix}`;
-    assert.match(name, /^[a-z0-9_]+$/);
+    const name = historyDatabaseName(fixture, databaseLabel);
     /** @type {pg.Client[]} */
     const clients = [];
     const from = template ? ` TEMPLATE ${template}` : "";
@@ -613,31 +795,34 @@ async function historyDatabase(
     return { name, clients };
   }
 
+  if (schemas && (prefix > 0 || copyLabel !== undefined || lineage === "provider")) {
+    const template = await ensurePrefixTemplate(fixture, lineage, prefix);
+    const { name, clients } = await createDatabase(label, template);
+    await historyAdmin(fixture, "postgres", `GRANT CREATE ON DATABASE ${name} TO occ_migrator`);
+    if (copyLabel) {
+      const { name: copyName, clients: copyClients } = await createDatabase(copyLabel, template);
+      await historyAdmin(
+        fixture,
+        "postgres",
+        `GRANT CREATE ON DATABASE ${copyName} TO occ_migrator`,
+      );
+      const copy = await connectHistoryDatabase(fixture, copyName, copyClients);
+      return { ...(await connectHistoryDatabase(fixture, name, clients)), copy };
+    }
+    return connectHistoryDatabase(fixture, name, clients);
+  }
+
+  assert.equal(
+    lineage,
+    "canonical",
+    "Provider lineage databases require initial occ/drizzle schemas.",
+  );
   const { name, clients } = await createDatabase(label);
   await historyAdmin(
     fixture,
     name,
     `GRANT CREATE ON DATABASE ${name} TO occ_migrator; REVOKE CREATE ON SCHEMA public FROM PUBLIC;${schemas ? " CREATE SCHEMA occ AUTHORIZATION occ_migrator; CREATE SCHEMA drizzle AUTHORIZATION occ_migrator;" : ""}`,
   );
-
-  if (copyLabel) {
-    const migration = new URL(fixture.migrationUrl);
-    migration.pathname = `/${name}`;
-    const migrator = new pg.Client({ connectionString: migration.toString() });
-    try {
-      await migrator.connect();
-      await installCanonicalPrefix({ migrator }, prefix);
-    } finally {
-      await migrator.end();
-    }
-
-    // TEMPLATE requires an idle source and copies schema ACLs but not database grants.
-    const { name: copyName, clients: copyClients } = await createDatabase(copyLabel, name);
-    await historyAdmin(fixture, "postgres", `GRANT CREATE ON DATABASE ${copyName} TO occ_migrator`);
-    const copy = await connectHistoryDatabase(fixture, copyName, copyClients);
-    return { ...(await connectHistoryDatabase(fixture, name, clients)), copy };
-  }
-
   const db = await connectHistoryDatabase(fixture, name, clients);
   if (prefix > 0) {
     await installCanonicalPrefix(db, prefix);
@@ -691,14 +876,14 @@ async function coveringNewestPrefix(table, contiguousFrom, rows) {
   return rows;
 }
 
-async function installCanonicalPrefix(db, length, { entries: selectedEntries } = {}) {
+async function installCanonicalPrefix(db, length, { entries: selectedEntries, from = 0 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "openclaw-canonical-prefix-"));
   try {
     await mkdir(join(directory, "meta"));
     const journal = JSON.parse(
       await readFile(join(migrationsDirectory, "meta/_journal.json"), "utf8"),
     );
-    const entries = selectedEntries ?? journal.entries.slice(0, length);
+    const entries = selectedEntries ?? journal.entries.slice(from, length);
     for (const entry of entries) {
       await writeFile(
         join(directory, `${entry.tag}.sql`),
@@ -1600,12 +1785,13 @@ test(
 
 test(
   "Canonical migration preserves pending SandboxPolicy custody across the published 0076 and 0077 predecessors",
-  requiresHistoryPostgres,
+  concurrentHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
     const manifest = JSON.parse(
       await readFile(join(migrationsDirectory, "meta/_canonical-history.json"), "utf8"),
     );
+    const subtests = [];
     for (const [prefix, history] of await coveringNewestPrefix("pending SandboxPolicy", 76, [
       [76, "preControlPlaneAudit"],
       [77, "prePendingSandboxPolicyApplication"],
@@ -1632,7 +1818,7 @@ test(
       [98, "preGatewayStartupCredentials"],
       [99, "preNativeGitHubPullRequestPublication"],
     ])) {
-      await context.test(`populated canonical ${prefix}`, async (child) => {
+      const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
           prefix,
           copyLabel: "unknown_policy_slot",
@@ -1777,7 +1963,9 @@ test(
           assert.deepEqual(await historySnapshot(unknown), unknownBefore);
         }
       });
+      subtests.push(subtest);
     }
+    await Promise.all(subtests);
   },
 );
 
@@ -3819,10 +4007,12 @@ test(
       [99, "preNativeGitHubPullRequestPublication"],
     ])) {
       const subtest = context.test(history, async (child) => {
-        const db = await historyDatabase(child, fixture, "providercontinuation");
-        await installProviderCompletedHistory(db);
-        // Stock Drizzle appends later canonical migrations while retaining Provider fingerprints.
-        await installCanonicalPrefix(db, prefix);
+        // Clone the cached incremental Provider lineage template at `prefix`, which
+        // retains Provider fingerprints through 0030 and appends canonical migrations.
+        const db = await historyDatabase(child, fixture, "providercontinuation", {
+          prefix,
+          lineage: "provider",
+        });
         const receipts = await historyReceipts(db.migrator);
         assert.equal(receipts.length, prefix);
         assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
@@ -3874,7 +4064,7 @@ async function logicalRestoreSnapshot(db, identityReader = db.app) {
 
 test(
   "Current canonical logical restore preserves data and refuses catalog tampering",
-  requiresHistoryPostgres,
+  concurrentHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
     const source = await historyDatabase(context, fixture, "dump");
@@ -3946,6 +4136,7 @@ test(
     }
 
     // The production command must recognize archives from each predecessor.
+    const predecessorSubtests = [];
     for (const [prefix, history] of [
       [88, "preStaticConnectionTemplates"],
       [89, "preNativeGitDelivery"],
@@ -3960,7 +4151,7 @@ test(
       [98, "preGatewayStartupCredentials"],
       [99, "preNativeGitHubPullRequestPublication"],
     ]) {
-      await context.test(history, async (child) => {
+      const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
           prefix,
         });
@@ -3978,7 +4169,9 @@ test(
           history: "completed",
         });
       });
+      predecessorSubtests.push(subtest);
     }
+    await Promise.all(predecessorSubtests);
 
     // Start each hostile case from the accepted archive; never undo digest-sensitive DDL.
     const catalogRefusal = /catalog objects or effective grants differ/;
@@ -4020,7 +4213,7 @@ test(
 
 test(
   "Restored published prefixes upgrade to a reviewed completed catalog",
-  requiresHistoryPostgres,
+  concurrentHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
     const { entries } = JSON.parse(
@@ -4032,27 +4225,33 @@ test(
     for (let prefix = 63; prefix < entries.length; prefix += 1) {
       prefixes.push(prefix);
     }
+    const subtests = [];
     for (const prefix of prefixes) {
-      // A subtest per prefix drops its databases before the next one is built.
-      await context.test(`restored prefix ${prefix} upgrades to completed`, async (subtest) => {
-        const previous = await historyDatabase(subtest, fixture, "previous", { prefix });
-        const restored = await restoreHistoryArchive(
-          subtest,
-          fixture,
-          await dumpHistoryArchive(fixture, previous),
-        );
-        const upgrade = await runHistoryMigration(restored, "production");
-        assert.equal(upgrade.ok, true);
-        assert.notEqual(upgrade.history, "completed");
-        subtest.diagnostic(
-          `Upgraded restored prefix ${prefix}: ${catalogDigest(await migrationCatalog(restored.migrator))}`,
-        );
-        assert.deepEqual(await runHistoryMigration(restored, "production", "--check"), {
-          ok: true,
-          history: "completed",
-        });
-      });
+      // Each subtest owns and drops its own predecessor and restored databases.
+      const subtest = context.test(
+        `restored prefix ${prefix} upgrades to completed`,
+        async (subtest) => {
+          const previous = await historyDatabase(subtest, fixture, "previous", { prefix });
+          const restored = await restoreHistoryArchive(
+            subtest,
+            fixture,
+            await dumpHistoryArchive(fixture, previous),
+          );
+          const upgrade = await runHistoryMigration(restored, "production");
+          assert.equal(upgrade.ok, true);
+          assert.notEqual(upgrade.history, "completed");
+          subtest.diagnostic(
+            `Upgraded restored prefix ${prefix}: ${catalogDigest(await migrationCatalog(restored.migrator))}`,
+          );
+          assert.deepEqual(await runHistoryMigration(restored, "production", "--check"), {
+            ok: true,
+            history: "completed",
+          });
+        },
+      );
+      subtests.push(subtest);
     }
+    await Promise.all(subtests);
   },
 );
 
