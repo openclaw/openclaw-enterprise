@@ -259,8 +259,8 @@ without another model request.
 In both OpenClaw modes, two user inputs in one HTTP request must produce
 a completed turn without a message ID. Message lookup must return HTTP 404.
 
-For embedded OpenClaw, match each traced HTTPS request to the turn by
-attempt ID. Check the result and order. Exclude requests without a trace.
+For embedded OpenClaw, the test provider records session recaps separately.
+Match each chat request to the turn by attempt ID. Check the result and order.
 Expect two successful calls and a retry after HTTP 503 or 400
 (`previous_response_not_found`). Chat must continue while PostgreSQL
 rejects the turn start.

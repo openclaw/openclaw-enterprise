@@ -1322,12 +1322,10 @@ async function checkModelRetry(
   status: 400 | 503 | "TRANSPORT_ERROR" = 503,
 ) {
   const codex = label === "codex";
-  // A session recap can send the same nonce outside the turn. OpenClaw's
-  // diagnostic header identifies the attempts that belong to the turn; the
-  // independent provider hashes that header without logging its value.
+  // The provider records session recaps separately. Every embedded chat
+  // request, including its retry, must have an independently verified ID.
   const provider = (await modelEvents()).filter(
-    (event) =>
-      event.caller === label && event.text === nonce && (codex || event.attemptId !== undefined),
+    (event) => event.caller === label && event.text === nonce,
   );
   const requests = provider.filter(
     (event) =>
@@ -1347,6 +1345,10 @@ async function checkModelRetry(
   );
   assert.equal(providerResults.length, requests.length, "the provider missed a request result");
   if (!codex) {
+    assert.ok(
+      requests.every((event) => event.attemptId !== undefined),
+      "missing attempt ID",
+    );
     assert.deepEqual(
       providerResults.map((e) => e.attemptId),
       requests.map((e) => e.attemptId),

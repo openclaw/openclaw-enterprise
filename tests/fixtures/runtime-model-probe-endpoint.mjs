@@ -210,6 +210,43 @@ function answerText(request) {
 const failedAuditNonces = new Set();
 const auditToolResults = new Map();
 
+function isActivityRecap(payload) {
+  if (!Array.isArray(payload?.input) || payload.input.length !== 2) {
+    return false;
+  }
+  const [instruction, user] = payload.input;
+  const inputText = (item) => {
+    const content = item?.content;
+    if (typeof content === "string") {
+      return content;
+    }
+    if (Array.isArray(content) && content.length === 1 && content[0]?.type === "input_text") {
+      return content[0].text;
+    }
+  };
+  const systemText = inputText(instruction);
+  const userText = inputText(user);
+  if (
+    (instruction?.role !== "system" && instruction?.role !== "developer") ||
+    typeof systemText !== "string" ||
+    !systemText.startsWith("Write an Activity recap for someone scanning their tasks") ||
+    user?.role !== "user" ||
+    typeof userText !== "string"
+  ) {
+    return false;
+  }
+  try {
+    const recap = JSON.parse(userText);
+    return (
+      typeof recap?.previousRecap === "string" &&
+      Array.isArray(recap.messages) &&
+      typeof recap.omittedContent === "boolean"
+    );
+  } catch {
+    return false;
+  }
+}
+
 function auditToolId(caller, text) {
   // OpenClaw preserves provider-style call IDs when it resends full history.
   return caller === "embedded" ? `call_${text.slice(-20)}` : text;
@@ -692,9 +729,11 @@ const server = createServer(
         );
         return;
       }
+      let payload;
       let model = "unknown";
       try {
-        model = JSON.parse(body).model;
+        payload = JSON.parse(body);
+        model = payload.model;
       } catch {
         // A malformed body still gets an answer; the caller validates it.
       }
@@ -721,6 +760,13 @@ const server = createServer(
         return;
       }
       const attemptId = requestAttemptId(request);
+      if (auditFailures && caller === "embedded" && isActivityRecap(payload)) {
+        // OpenClaw sends this separate utility request with chat text inside its JSON input.
+        // It is not a chat continuation and must not enter the tool fault scenario.
+        emit({ event: "activity-recap", transport: "https", caller, attemptId });
+        sseResponse(response, answerEvents(model, "Activity summary ready."));
+        return;
+      }
       const audit = auditFault("https", model, body, caller, attemptId);
       if (audit !== undefined) {
         if (audit.fault === "transport") {
