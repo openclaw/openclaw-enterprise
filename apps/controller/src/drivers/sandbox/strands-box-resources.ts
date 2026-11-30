@@ -2,7 +2,10 @@ import type { KubernetesObject } from "@kubernetes/client-node";
 import type { SandboxHarnessContext } from "@openclaw-enterprise/contracts";
 import { sha256Hex } from "@openclaw-enterprise/utils";
 import { posix } from "node:path";
-import { harnessWorkspacePreparationScript } from "../compute/kubernetes/index.ts";
+import {
+  harnessWorkspacePreparationScript,
+  type KubernetesGatewayRoutingOptions,
+} from "../compute/kubernetes/index.ts";
 import {
   NATIVE_HOOK_CREDENTIAL_DIRECTORY,
   RUNTIME_WRAPPER_COMMAND,
@@ -14,6 +17,7 @@ import {
 } from "../compute/workspace-setup-runtime.ts";
 import { nodeProgramArguments } from "../compute/node-program.ts";
 import { resolverEgress } from "../kubernetes/network-policy.ts";
+import { boxConfigFiles } from "./strands-box-config.ts";
 import {
   OPENAI_RESPONSES,
   STOCK_BOX_PROFILE,
@@ -61,10 +65,13 @@ function relative(path: string): void {
   }
 }
 
-function grantRoots(paths: readonly string[]): string[] {
-  return [...new Set(paths)].filter(
-    (path) => !paths.some((other) => other !== path && path.startsWith(`${other}/`)),
-  );
+function harnessPort(context: SandboxHarnessContext): number {
+  const entry = context.requirements.environment.find(({ name }) => name === "APP_SERVER_PORT");
+  const port = entry && "value" in entry ? Number(entry.value) : NaN;
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || port === STRANDS_STATUS_PORT) {
+    refuse();
+  }
+  return port;
 }
 
 export function strandsBoxService(
@@ -74,11 +81,7 @@ export function strandsBoxService(
   hash: string,
   diagnostic: boolean,
 ) {
-  const entry = context.requirements.environment.find(({ name }) => name === "APP_SERVER_PORT");
-  const port = entry && "value" in entry ? Number(entry.value) : NaN;
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || port === STRANDS_STATUS_PORT) {
-    refuse();
-  }
+  const port = harnessPort(context);
   return {
     apiVersion: "v1",
     kind: "Service",
@@ -99,6 +102,85 @@ export function strandsBoxService(
   };
 }
 
+export function strandsBoxEndpointEgress({ cidr, port }: { cidr: string; port: number }) {
+  return { to: [{ ipBlock: { cidr } }], ports: [{ protocol: "TCP", port }] };
+}
+
+export function strandsBoxGatewayEgress(routing: KubernetesGatewayRoutingOptions) {
+  return {
+    to: [
+      {
+        namespaceSelector: {
+          matchLabels: { "kubernetes.io/metadata.name": routing.envoyNamespace },
+        },
+        podSelector: {
+          matchLabels: {
+            "app.kubernetes.io/component": "proxy",
+            "app.kubernetes.io/managed-by": "envoy-gateway",
+            "app.kubernetes.io/name": "envoy",
+            "gateway.envoyproxy.io/owning-gateway-namespace": routing.gatewayNamespace,
+            "gateway.envoyproxy.io/owning-gateway-name": routing.gatewayName,
+          },
+        },
+      },
+    ],
+    ports: [{ protocol: "TCP", port: routing.envoyHttpsTargetPort ?? 10443 }],
+  };
+}
+
+export type StrandsBoxGateway = {
+  readonly host: string;
+  readonly port: number;
+  readonly egress: ReturnType<typeof strandsBoxGatewayEgress>;
+};
+
+/** Static routes depend on prepared inputs, including enrollment intent even after its Secret is retired. */
+export function strandsBoxStaticNetworkPolicy(
+  context: SandboxHarnessContext,
+  options: StrandsBoxOptions,
+  labels: Readonly<Record<string, string>>,
+  dns: Parameters<typeof resolverEgress>[0],
+  routing: KubernetesGatewayRoutingOptions,
+) {
+  const gateway = context.requirements.environment.some(
+    ({ name }) => name === "OPENCLAW_NODE_SETUP_CODE",
+  );
+  return {
+    podSelector: { matchLabels: labels },
+    policyTypes: ["Ingress", "Egress"],
+    ingress: [
+      {
+        from: [
+          {
+            podSelector: {
+              matchLabels: {
+                "openclaw.dev/namespace": context.namespace.id,
+                "openclaw.dev/agent": context.revision.agentId,
+                "openclaw.dev/workload-role": "gateway",
+              },
+            },
+          },
+        ],
+        ports: [{ protocol: "TCP", port: harnessPort(context) }],
+      },
+      {
+        from: [
+          {
+            namespaceSelector: {
+              matchLabels: {
+                "kubernetes.io/metadata.name": options.kubernetes.controlPlanePeer.namespace,
+              },
+            },
+            podSelector: { matchLabels: options.kubernetes.controlPlanePeer.podLabels },
+          },
+        ],
+        ports: [{ protocol: "TCP", port: STRANDS_STATUS_PORT }],
+      },
+    ],
+    egress: [...(gateway ? [strandsBoxGatewayEgress(routing)] : []), resolverEgress(dns)],
+  };
+}
+
 /** Prepared revision inputs drive projections; Box config contains no Secret values. */
 export function strandsBoxResources(
   context: SandboxHarnessContext,
@@ -107,15 +189,9 @@ export function strandsBoxResources(
   labels: Readonly<Record<string, string>>,
   hash: string,
   transportHash: string,
-  dns: Parameters<typeof resolverEgress>[0],
-  gateway:
-    | {
-        readonly host: string;
-        readonly port: number;
-        readonly egress: Readonly<Record<string, unknown>>;
-      }
-    | undefined,
-  cidrs: readonly { readonly cidr: string; readonly port: number }[],
+  gateway: StrandsBoxGateway | undefined,
+  networkPolicy: ReturnType<typeof strandsBoxStaticNetworkPolicy>,
+  endpointEgress: readonly ReturnType<typeof strandsBoxEndpointEgress>[],
 ): readonly KubernetesObject[] {
   const r = context.requirements;
   // Keep Compute's exact init options with the supervisor. Only the original
@@ -378,23 +454,34 @@ export function strandsBoxResources(
     privateDirectories: PRIVATE,
   };
   data["workload.json"] = JSON.stringify(manifest);
-  const route = modelKey ? responsesRoute() : undefined;
-  const policy = route ? [route.policy] : receiverEndpointPermits(options.policy.network);
-  const shellWorkspace = workspace.replace(/^\/home\/node(?=\/)/u, "~");
-  policy.push(
-    '@id("workspace_shell")\npermit (principal, action == Box::Action::"shell:exec", resource);',
-    `@id("workspace_files")\npermit (principal, action in [Box::Action::"fs:read", Box::Action::"fs:write", Box::Action::"fs:delete"], resource)\nwhen { context.input.path == ${JSON.stringify(shellWorkspace)} || context.input.path like ${JSON.stringify(`${shellWorkspace}/*`)} };`,
-    '@id("dev_null")\npermit (principal, action in [Box::Action::"fs:read", Box::Action::"fs:write"], resource)\nwhen { context.input.path == "/dev/null" };',
+  Object.assign(
+    data,
+    boxConfigFiles({
+      name,
+      state: "/run/strands-box/state",
+      policyFile: `${ROOT}/policy.dw`,
+      command: [
+        "/usr/local/bin/node",
+        "--jitless",
+        "/opt/oce/strands-box/inner.mjs",
+        `${ROOT}/workload.json`,
+      ],
+      workspace,
+      read,
+      write,
+      exec: [
+        "/usr/bin/tini",
+        "/usr/bin/env",
+        "/usr/local/bin/node",
+        "/usr/lib/aarch64-linux-gnu",
+        "/app/node_modules",
+        "/opt/oce/runtime",
+      ],
+      network: modelKey
+        ? { routes: [responsesRoute()] }
+        : { receiver: receiverEndpointPermits(options.policy.network) },
+    }),
   );
-  data["policy.dw"] = policy.join("\n");
-  // File subPath projections avoid the atomic symlink generation directory that
-  // the Box config protection masks. Secret references remain private files.
-  const launchMode = modelKey ? "" : "[experimental-features]\ncontainer-agent = true\n";
-  data["box.toml"] =
-    `name = "${name.slice(0, 32)}"\nbox_dir = "/run/strands-box/state"\npolicy = "${ROOT}/policy.dw"\n${launchMode}[agent]\ncommand = ["/usr/local/bin/node", "--jitless", "/opt/oce/strands-box/inner.mjs", "${ROOT}/workload.json"]\nworkspace = ${JSON.stringify(workspace)}\n[agent.filesystem]\nread = ${JSON.stringify(grantRoots(read))}\nwrite = ${JSON.stringify(grantRoots(write))}\nexec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/aarch64-linux-gnu", "/app/node_modules", "/opt/oce/runtime"]\n`;
-  if (route) {
-    data["box.toml"] += route.egress;
-  }
   const securityContext = {
     allowPrivilegeEscalation: false,
     readOnlyRootFilesystem: true,
@@ -575,47 +662,7 @@ mv -T preparing image`,
     apiVersion: "networking.k8s.io/v1",
     kind: "NetworkPolicy",
     metadata,
-    spec: {
-      podSelector: { matchLabels: labels },
-      policyTypes: ["Ingress", "Egress"],
-      ingress: [
-        {
-          from: [
-            {
-              podSelector: {
-                matchLabels: {
-                  "openclaw.dev/namespace": context.namespace.id,
-                  "openclaw.dev/agent": context.revision.agentId,
-                  "openclaw.dev/workload-role": "gateway",
-                },
-              },
-            },
-          ],
-          ports: [{ protocol: "TCP", port }],
-        },
-        {
-          from: [
-            {
-              namespaceSelector: {
-                matchLabels: {
-                  "kubernetes.io/metadata.name": options.kubernetes.controlPlanePeer.namespace,
-                },
-              },
-              podSelector: { matchLabels: options.kubernetes.controlPlanePeer.podLabels },
-            },
-          ],
-          ports: [{ protocol: "TCP", port: STRANDS_STATUS_PORT }],
-        },
-      ],
-      egress: [
-        ...(gateway ? [gateway.egress] : []),
-        resolverEgress(dns),
-        ...cidrs.map(({ cidr, port: targetPort }) => ({
-          to: [{ ipBlock: { cidr } }],
-          ports: [{ protocol: "TCP", port: targetPort }],
-        })),
-      ],
-    },
+    spec: { ...networkPolicy, egress: [...networkPolicy.egress, ...endpointEgress] },
   };
   const pod = {
     apiVersion: "v1",

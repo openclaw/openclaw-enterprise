@@ -29,8 +29,10 @@ import {
   element,
   field as formField,
   fieldError,
+  focusSaveOutcome,
   followEditorError,
   jsonObjectDiagnostic,
+  mayReturnFocus,
   setFieldError,
   setHidden,
   setStatusTone,
@@ -2969,11 +2971,25 @@ function renderAgentForm(
           stagedChannelSecrets = [...stagedChannelSecrets, ...(options.changedSecrets ?? [])];
         }
         configurationError.clear();
-        setTimeout(() => {
-          if (context.isCurrent()) {
-            renderChannelEditor();
-          }
-        }, 0);
+      },
+      onSaved: (focus) => {
+        if (
+          !context.isCurrent() ||
+          !channels.isConnected ||
+          channels.parentElement !== channelEditor
+        ) {
+          return;
+        }
+        // Closing the drawer may have returned focus to the opener we are about to replace.
+        const restoreFocus = mayReturnFocus(channels);
+        renderChannelEditor();
+        if (restoreFocus && focus) {
+          const action = [
+            ...channelEditor.querySelectorAll<HTMLButtonElement>(".channel-actions button"),
+          ].find((node) => node.textContent === focus && !node.closest("[hidden], [inert]"));
+          const heading = action?.closest(".channel-card")?.querySelector("h2");
+          focusSaveOutcome(channelEditor, [action], heading);
+        }
       },
     });
     const excludeKeys = slack.support(values).supported

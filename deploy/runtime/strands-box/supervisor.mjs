@@ -13,6 +13,37 @@ import {
 } from "./transport.mjs";
 
 const HANDSHAKE_TIMEOUT_MS = 5000;
+const WORKSPACE_OUTCOME_CHECKS = new Set([
+  "workspace-baseline",
+  "state-migration",
+  "gateway-state-lock",
+]);
+
+export async function readWorkspaceOutcome(socketPath) {
+  const socket = connect(socketPath);
+  socket.setTimeout(3000, () => socket.destroy(new Error("Workspace outcome timed out")));
+  let body = "";
+  for await (const chunk of socket) {
+    body += chunk;
+    if (body.length > 1024) {
+      throw new Error("Invalid workspace outcome size");
+    }
+  }
+  const outcome = JSON.parse(body);
+  if (
+    outcome?.state === "failed" &&
+    outcome.runtimeFailure?.component === "agent" &&
+    WORKSPACE_OUTCOME_CHECKS.has(outcome.runtimeFailure.check) &&
+    outcome.runtimeFailure.code === "UNAVAILABLE" &&
+    Number.isFinite(Date.parse(outcome.runtimeFailure.checkedAt))
+  ) {
+    return outcome.runtimeFailure;
+  }
+  if (outcome?.state !== "ready") {
+    throw new Error("Invalid workspace outcome");
+  }
+  return undefined;
+}
 
 function connectionKey(socket) {
   // The raw and TLS sockets expose the same TCP endpoints, including the listener.

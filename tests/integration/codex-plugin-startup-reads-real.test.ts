@@ -14,15 +14,14 @@ test(
   },
   async (t) => {
     const runtimeImage = process.env.OCC_TEST_KUBERNETES_AGENT_IMAGE;
+    assert.ok(runtimeImage, "an immutable native runtime image is required");
     assert.match(
-      runtimeImage ?? "",
+      runtimeImage,
       /(?:^sha256:|@sha256:)[a-f0-9]{64}$/,
       "an immutable native runtime image is required",
     );
-    assert.ok(
-      process.env.CODEX_ACCESS_TOKEN,
-      "an explicitly authorized service-account token is required",
-    );
+    const accessToken = process.env.CODEX_ACCESS_TOKEN;
+    assert.ok(accessToken, "an explicitly authorized service-account token is required");
     const { randomUUID } = await import("node:crypto");
     const name = `oce-native-startup-${randomUUID()}`;
     const child = spawn(
@@ -60,7 +59,7 @@ const version = spawnSync("codex", ["--version"], { encoding: "utf8" });
 assert.equal(version.status, 0);
 assert.equal(version.stdout.trim(), "codex-cli 0.164.0", "native proof is pinned to the reviewed runtime");
 const login = spawnSync("codex", ["-c", "cli_auth_credentials_store=file", "login", "--with-access-token"], {
-  input: ${JSON.stringify(process.env.CODEX_ACCESS_TOKEN)}, encoding: "utf8", timeout: 30000,
+  input: ${JSON.stringify(accessToken)}, encoding: "utf8", timeout: 30000,
 });
 assert.equal(login.status, 0, "native service-account login must succeed");
 const server = spawn("codex", ["-c", 'otel.exporter="none"', "app-server", "--listen", "ws://127.0.0.1:4500", "--ws-auth", "capability-token", "--ws-token-sha256", createHash("sha256").update(process.env.APP_SERVER_TOKEN).digest("hex")], {
@@ -120,8 +119,8 @@ ${PLUGIN_RUNTIME_HELPERS}
 `;
     child.stdin.end(nativeScript);
     const [code] = await once(child, "exit");
-    assert.equal(code, 0, errors.replaceAll(process.env.CODEX_ACCESS_TOKEN, "[REDACTED]"));
-    const receipt = JSON.parse(output.trim());
+    assert.equal(code, 0, errors.replaceAll(accessToken, "[REDACTED]"));
+    const receipt: unknown = JSON.parse(output.trim());
     assert.deepEqual(receipt, {
       version: "codex-cli 0.164.0",
       nativeReadCount: 6,

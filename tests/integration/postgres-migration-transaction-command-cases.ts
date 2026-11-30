@@ -17,7 +17,9 @@ export type MigrationCommandResult =
   | {
       ok: false;
       code:
+        | "MIGRATION_DATABASE_BUSY"
         | "MIGRATION_HISTORY_PENDING"
+        | "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"
         | "MIGRATION_DEVICE_LOGIN_PENDING"
         | "MIGRATION_OAUTH_CONNECTIONS_PENDING"
         | "MIGRATION_HISTORY_UNSUPPORTED"
