@@ -824,12 +824,30 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
     if (code === 1 && output.includes('"code":"MIGRATION_HISTORY_PENDING"')) {
       return { ok: false, code: "MIGRATION_HISTORY_PENDING" };
     }
+    if (code === 1 && output.includes('"code":"MIGRATION_DEVICE_LOGIN_PENDING"')) {
+      assert.ok(stdout === "", "A blocked migration must not report success.");
+      assert.ok(
+        output.includes('"event":"migration.failed"'),
+        "Expected a migration failure event.",
+      );
+      if (refusal !== undefined) {
+        assert.ok(refusal.test(output), "Expected device login cancellation or expiry advice.");
+      }
+      return { ok: false, code: "MIGRATION_DEVICE_LOGIN_PENDING" };
+    }
     if (code === 1 && output.includes('"code":"MIGRATION_REGISTRATION_PENDING"')) {
       assert.ok(stdout === "", "A blocked registration must not report migration success.");
       if (refusal !== undefined) {
         assert.ok(refusal.test(output), "Expected a safe TokenService registration diagnostic.");
       }
       return { ok: false, code: "MIGRATION_REGISTRATION_PENDING" };
+    }
+    if (code === 1 && output.includes('"code":"MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"')) {
+      assert.ok(stdout === "", "A blocked OAuth Client must not report migration success.");
+      if (refusal !== undefined) {
+        assert.ok(refusal.test(output), "Expected an OAuth Client cleanup diagnostic.");
+      }
+      return { ok: false, code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" };
     }
     if (code === 1 && output.includes('"code":"MIGRATION_HISTORY_NOT_EMPTY"')) {
       assert.ok(
@@ -1573,6 +1591,10 @@ test(
       [93, "preTokenServiceSourceBackendRef"],
       [94, "preTokenServiceCredentialSources"],
       [95, "preNamespaceGitHubAppClients"],
+      [96, "preOAuthEndpointAuthority"],
+      [97, "preSharedGitSourceRepositoryGrants"],
+      [98, "preGatewayStartupCredentials"],
+      [99, "preNativeGitHubPullRequestPublication"],
     ])) {
       await context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2011,6 +2033,10 @@ test(
       [93, "preTokenServiceSourceBackendRef"],
       [94, "preTokenServiceCredentialSources"],
       [95, "preNamespaceGitHubAppClients"],
+      [96, "preOAuthEndpointAuthority"],
+      [97, "preSharedGitSourceRepositoryGrants"],
+      [98, "preGatewayStartupCredentials"],
+      [99, "preNativeGitHubPullRequestPublication"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -2463,6 +2489,120 @@ test(
   },
 );
 
+/** @param {pg.Client} client @param {string} instanceId */
+async function insertConfidentialOAuthClient(client, instanceId) {
+  const confidentialId = `ccr_${randomUUID()}`;
+  await client.query(
+    `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_url,token_endpoint_auth_method,token_service_instance_id,created_at)
+     VALUES($1,'oauth2','Confidential','https://accounts.google.com','confidential','https://oauth2.googleapis.com/token','client_secret_post',$2,now())`,
+    [confidentialId, instanceId],
+  );
+  return confidentialId;
+}
+
+test(
+  "OAuth endpoint authority refuses confidential Client custody before dropping its address",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "oauth_endpoint_authority", { prefix: 96 });
+    const installationId = `ins_${randomUUID()}`;
+    const namespaceId = `ns_${randomUUID()}`;
+    const instanceId = randomUUID();
+    await db.app.query(
+      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'OAuth fixture',now())",
+      [installationId],
+    );
+    await db.app.query(
+      "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'OAuth fixture','ready',now())",
+      [namespaceId],
+    );
+    await db.app.query(
+      "INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity) VALUES($1,$2,'occ','fixture')",
+      [installationId, instanceId],
+    );
+    const confidentialId = await insertConfidentialOAuthClient(db.app, instanceId);
+    const publicId = `ccr_${randomUUID()}`;
+    await db.app.query(
+      `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_url,token_endpoint_auth_method,created_at)
+       VALUES($1,'oauth2','Public','https://accounts.google.com','public','https://oauth2.googleapis.com/token','none',now())`,
+      [publicId],
+    );
+    const before = await historySnapshot(db);
+    // Both upgrade paths must refuse while the installed release can still clean up.
+    const checks = /** @type {const} */ ([
+      ["--check", undefined],
+      ["--check-for-installation", installationId],
+    ]);
+    for (const [flag, owner] of checks) {
+      assert.deepEqual(
+        await runHistoryCommand(db, "production", flag, /complete private-material cleanup/, owner),
+        { ok: false, code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
+      );
+    }
+    assert.deepEqual(await historySnapshot(db), before);
+    assert.deepEqual(
+      await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+        const failure = error.cause ?? error;
+        assert.equal(failure.code, "55000");
+        assert.match(failure.message, /complete private-material cleanup/);
+      }),
+      { ok: false, code: "MIGRATION_FAILED" },
+    );
+    assert.deepEqual(await historySnapshot(db), before);
+    assert.deepEqual(
+      (await db.app.query("SELECT token_url FROM occ.oauth_clients WHERE id=$1", [confidentialId]))
+        .rows,
+      [{ token_url: "https://oauth2.googleapis.com/token" }],
+    );
+
+    // Simulate the old release completing private-material cleanup before removing the row.
+    await db.app.query("DELETE FROM occ.oauth_clients WHERE id=$1", [confidentialId]);
+    for (const [flag, owner] of checks) {
+      assert.deepEqual(await runHistoryCommand(db, "production", flag, undefined, owner), {
+        ok: true,
+        history: "preOAuthEndpointAuthority",
+      });
+    }
+    assert.deepEqual(await historySnapshot(db), before);
+    assert.deepEqual(await runHistoryMigration(db, "production"), {
+      ok: true,
+      history: "preOAuthEndpointAuthority",
+    });
+    const starter = (
+      await db.app.query(
+        "SELECT t.id,v.issuer_verification FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
+      )
+    ).rows[0];
+    assert.equal(starter.issuer_verification, null);
+    const matches = async (version) =>
+      (
+        await db.app.query("SELECT occ.oauth_client_matches_template($1,$2,$3,$4) AS matches", [
+          namespaceId,
+          starter.id,
+          version,
+          publicId,
+        ])
+      ).rows[0].matches;
+    assert.equal(await matches(1), false, "the seeded version remains unverified");
+    await db.app.query(
+      `INSERT INTO occ.oauth_connection_template_versions(template_id,version,issuer,mode,authorization_url,token_url,revocation_url,scopes,authorization_parameters,destinations,observed_metadata,issuer_verification,created_at)
+       SELECT template_id,2,issuer,mode,authorization_url,token_url,revocation_url,scopes,authorization_parameters,destinations,observed_metadata,'{"tokenEndpointAuthMethods":["none"]}'::jsonb,now()
+       FROM occ.oauth_connection_template_versions WHERE template_id=$1 AND version=1`,
+      [starter.id],
+    );
+    assert.equal(await matches(2), true, "verified methods admit the same-issuer client");
+    assert.deepEqual(
+      (
+        await db.migrator.query(
+          "SELECT column_name FROM information_schema.columns WHERE table_schema='occ' AND table_name='oauth_clients' AND column_name IN ('token_url','revocation_url')",
+        )
+      ).rows,
+      [],
+    );
+  },
+);
+
 test(
   "Namespace GitHub App Clients enforce Source ownership after upgrading 0095",
   requiresHistoryPostgres,
@@ -2522,6 +2662,18 @@ test(
       constraint: "oauth_clients_kind_shape",
     });
     const previous = await historyReceipts(db.migrator);
+    // 0095 is the first schema with TokenService custody for confidential Clients.
+    // The same instance can own a GitHub App, which must survive 0097.
+    const confidentialId = await insertConfidentialOAuthClient(db.app, instanceId);
+    assert.deepEqual(
+      await runHistoryCommand(db, "production", "--check", /complete private-material cleanup/),
+      { ok: false, code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
+    );
+    await db.app.query("DELETE FROM occ.oauth_clients WHERE id=$1", [confidentialId]);
+    assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+      ok: true,
+      history: "preNamespaceGitHubAppClients",
+    });
     assert.deepEqual(await runHistoryCommand(db, "production"), {
       ok: true,
       history: "preNamespaceGitHubAppClients",
@@ -2910,6 +3062,19 @@ test(
     const retainedBefore = await retainedData();
     assert.equal(before.receipts.length, 94);
     assert.equal(retainedBefore.length, 4);
+    // Refuse before writer shutdown so the old controller can still cancel the login.
+    assert.deepEqual(
+      await runHistoryCommand(
+        db,
+        "production",
+        "--check-for-installation",
+        /Cancel or let outstanding Codex device logins expire before cutover/u,
+        installationId,
+      ),
+      { ok: false, code: "MIGRATION_DEVICE_LOGIN_PENDING" },
+    );
+    assert.deepEqual(await historySnapshot(db), before);
+    assert.deepEqual(await retainedData(), retainedBefore);
     assert.deepEqual(
       await runHistoryMigration(db, "production", undefined, undefined, (error) => {
         assert.ok(error instanceof Error);
@@ -2933,6 +3098,10 @@ test(
          private_state=NULL, version=version+1 WHERE id=$1`,
       [activeId],
     );
+    assert.deepEqual(await runHistoryCommand(db, "production", "--check"), {
+      ok: true,
+      history: "preTokenServiceCredentialSources",
+    });
     assert.deepEqual(await runHistoryMigration(db, "production"), {
       ok: true,
       history: "preTokenServiceCredentialSources",
@@ -3151,6 +3320,10 @@ test(
       [93, "preTokenServiceSourceBackendRef"],
       [94, "preTokenServiceCredentialSources"],
       [95, "preNamespaceGitHubAppClients"],
+      [96, "preOAuthEndpointAuthority"],
+      [97, "preSharedGitSourceRepositoryGrants"],
+      [98, "preGatewayStartupCredentials"],
+      [99, "preNativeGitHubPullRequestPublication"],
     ])) {
       const subtest = context.test(history, async (child) => {
         const db = await historyDatabase(child, fixture, "providercontinuation");
@@ -3289,6 +3462,10 @@ test(
       [93, "preTokenServiceSourceBackendRef"],
       [94, "preTokenServiceCredentialSources"],
       [95, "preNamespaceGitHubAppClients"],
+      [96, "preOAuthEndpointAuthority"],
+      [97, "preSharedGitSourceRepositoryGrants"],
+      [98, "preGatewayStartupCredentials"],
+      [99, "preNativeGitHubPullRequestPublication"],
     ]) {
       await context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -3460,6 +3637,10 @@ test(
       [93, "preTokenServiceSourceBackendRef"],
       [94, "preTokenServiceCredentialSources"],
       [95, "preNamespaceGitHubAppClients"],
+      [96, "preOAuthEndpointAuthority"],
+      [97, "preSharedGitSourceRepositoryGrants"],
+      [98, "preGatewayStartupCredentials"],
+      [99, "preNativeGitHubPullRequestPublication"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });

@@ -209,7 +209,8 @@ test("Agent provisioning refuses an enabled channel without an installed Channel
       configuration: {
         kind: "agent",
         values: {
-          ...createHarnessConfiguration("openclaw", "gpt-4.1"),
+          // Dedicated Codex needs no containment SandboxDriver, so only the channel differs.
+          ...createHarnessConfiguration("codex", "gpt-5"),
           channels: { slack: { enabled, mode: "socket" } },
         },
       },

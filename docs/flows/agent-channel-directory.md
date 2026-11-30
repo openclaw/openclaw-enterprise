@@ -1,26 +1,27 @@
 ---
 created: 2026-09-27
-updated: 2026-11-24
-last_updated_session: authoring-run/81560d43-8d6a-40f6-8c1a-fa669ed36e0d
+updated: 2026-11-30
+last_updated_session: authoring-run/8b94b609-1688-4ddd-b14f-8cde6d792762
 ---
 
 # Agent Channel Directory Lookup Flow
 
 ## Overview
 
-An operator searches Slack users or channels while creating or editing an
-Agent. The Console uses the selected bot Secret to show names and workspace
-identity, then saves only the selected IDs in channel Configuration. OpenClaw
-Control Plane (OCC) authorizes and reads the Secret, then sends the request to
-the ChannelDriver installed for the named provider, which owns provider calls. This flow ends when the Console displays candidates or an
-actionable error.
+An authorized caller searches users or channels with a ready static Credential
+Source. OpenClaw Control Plane (OCC) checks the caller's exact access, selects
+the ChannelDriver installed for the named provider, resolves the Source through
+its TokenService owner, and gives the token in memory to that Driver. The Driver
+returns names, stable IDs, and workspace identity. The Agent or Configuration
+stores only the selected IDs.
 
 ## Entry Points
 
-- Trigger: the Console Slack editor searches or resolves saved IDs, or an
-  authorized caller posts to the Namespace channel directory route.
+- Trigger: an authorized caller posts a search or saved-ID lookup to the
+  Namespace channel directory route with `sourceId`.
 - Assumptions: the caller can create an Agent or update the exact Agent or
-  Configuration, and can operate the selected same-Namespace Secret.
+  Configuration, and can operate the selected same-Namespace Source. Its owner
+  and Compute must be the qualified OCC TokenService and Kubernetes Compute pair.
 - Source: `apps/controller/src/console/agents/slack-directory.mts:createSlackDirectoryField`,
   `packages/occ/src/setup-discovery.ts:SetupDiscovery.lookupChannelDirectory`,
   `packages/occ/src/driver-registry.ts:DriverRegistry.channelDriver`,
@@ -30,36 +31,34 @@ actionable error.
 
 ```mermaid
 graph TD
-  A["Operator selects bot Secret and searches"] --> B["OCC checks edit target and exact Secret operate"]
-  B -->|denied or missing| X["Return safe lookup error"]
-  B -->|authorized| P{"Driver installed for the provider?"}
-  P -->|no| U["Return 501; Console offers exact-ID entry"]
-  P -->|yes| K{"Context matches the Driver's schema?"}
-  K -->|no| I["Return 400 before the Secret read"]
-  K -->|yes| C["SecretDriver reads current value"]
-  C --> D["OCC rechecks target, Secret grant, and backend identity"]
-  D -->|changed| X
-  D -->|current| M{"Managed OCC listener configured?"}
-  M -->|no| X
-  M -->|yes| H["Tunnel through the reserved Envoy listener"]
-  H --> E["Slack Driver reads workspace and directory pages"]
-  E -->|provider error| X
-  E --> F["Console shows names and exact IDs"]
-  F --> G["Configuration saves selected IDs"]
+  %%{init: {"themeVariables":{"fontSize":"14px"},"flowchart":{"htmlLabels":true,"nodeSpacing":24,"rankSpacing":28}}}%%
+  UI["<b>Console</b><br/>Select bot Source"] --> A["<b>Directory API</b><br/>sourceId, provider and edit target"]
+  A --> B["<b>OCC authorization</b><br/>Exact target and Source operate"]
+  B --> C["<b>Qualification</b><br/>Ready static Source<br/>OCC + Kubernetes"]
+  C --> P["<b>Provider Driver</b><br/>Installed Driver<br/>and its context schema"]
+  P -->|no Driver: 501<br/>bad context: 400| R["<b>Refused</b><br/>before resolution"]
+  P --> D["<b>TokenService</b><br/>Resolve current token"]
+  D --> E["<b>OCC recheck</b><br/>Authority, owner, readiness"]
+  E --> F["<b>ChannelDriver</b><br/>Provider via OCC listener"]
+  F --> G["<b>Safe result</b><br/>Workspace, names, IDs"]
+  classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
+  class B,C,P,D,E,F operation
 ```
 
 ## Execution Trace
 
-### 1. Authorize the selected Secret
+### 1. Authorize and qualify the selected Source
 
-`packages/occ/src/setup-discovery.ts:SetupDiscovery.channelDirectorySecret`
+`packages/occ/src/setup-discovery.ts:SetupDiscovery.channelDirectorySource`
 
-The request names a same-Namespace Secret, the channel `provider`, optional
-provider-owned `context`, and optionally an Agent or Configuration being
-edited. The API treats a request without `provider` as a Slack lookup, so
-clients written before provider selection keep working. OCC checks the matching create or exact update
-permission and Secret `operate`, then reads the resource and Secret from
-platform state. A missing or foreign target is rejected before provider I/O.
+The request names `sourceId`, the channel `provider`, optional provider-owned
+`context`, and optionally the Agent or Configuration being edited. The API
+treats a request without `provider` as a Slack lookup, so clients written before
+provider selection keep working. OCC checks Agent create or exact target update
+and `operate` on that same-Namespace Credential Source. It requires a ready
+static TokenService Source and the qualified OCC TokenService/Kubernetes Compute
+pair. A missing, foreign, or unsupported Source is rejected before credential
+resolution or provider I/O.
 
 ### 2. Read and use the current value
 
@@ -77,14 +76,20 @@ managed route is absent. Helm admits only the authorized API Pods to this
 listener. Agent and Harness grants remain separate. See
 [channel egress](channel-egress.md) for policy enforcement and address checks.
 
-The selected SecretDriver invokes `withValue` and verifies backend ownership.
-OCC rechecks grants and Secret backend identity after the read. It passes the
-token and the validated `context` only in process to the ChannelDriver. Before
-the Secret read, OCC validates `context` against the Driver's
+OCC selects the ChannelDriver installed for the provider. Without one, it
+returns `501 NOT_IMPLEMENTED`. OCC validates `context` against that Driver's
 `directoryContextSchema()` and returns `400 INVALID_REQUEST` with field paths on
-a mismatch. The bundled Slack implementation declares an empty schema, so any
-context is refused before a provider call. It
-requires a bot identity from `auth.test` and pages through `users.list` or
+a mismatch, before the Source owner resolves the token. The bundled Slack
+implementation declares an empty schema, so any context is refused before a
+provider call.
+
+OCC repeats exact authorization before the Source owner resolves the token.
+After resolution, OCC rechecks target and Source authorization, Source readiness,
+owner identity, and Compute qualification before it gives the token and the
+validated `context` in process to the ChannelDriver. An OpenShell-owned Source
+is not qualified for this path.
+The bundled Slack implementation rejects a value without the `xoxb-` bot-token
+prefix before any provider request. It requires a bot identity from `auth.test` and pages through `users.list` or
 `conversations.list`. Exact-ID searches and saved IDs use `users.info` or `conversations.info`.
 The response contains at most 100 candidates and pagination state, never the token.
 An incomplete page cannot establish that a name is absent or unique.
@@ -97,7 +102,7 @@ serves credential validation; no automatic retry is added. Successful responses
 have an 8,000,000-byte streaming cap before decoded JSON is checked against the
 existing limit of 2,000,000 UTF-16 code units. Overflow cancels the body read and returns `invalid_response`.
 
-### 3. Display names and save IDs
+### 3. Save selected IDs in the Console
 
 `apps/controller/src/console/channels/slack.mts:appendFields`,
 `apps/controller/src/console/agents/slack-directory.mts:createSlackDirectoryField`
@@ -105,12 +110,12 @@ existing limit of 2,000,000 UTF-16 code units. Overflow cancels the body read an
 The Console presents bot-token selection before channel access and explains that
 name lookup needs that token. It debounces typing and shows each candidate's name,
 exact ID, and workspace. The directory result panel overlays the form, following
-the Secret picker pattern in `apps/controller/src/console/console.css`. Closing
+the credential picker pattern in `apps/controller/src/console/console.css`. Closing
 results on focus loss cancels pending searches without moving the clicked control;
 name-status hints retain their layout space while results are open. It buffers the provider's complete returned batch and divides it into
 [display pages](../reference/drivers/slack-channel.md). Previous and Next reuse
 those pages before Next follows the provider cursor. An empty provider page with
-a continuation still offers Next. New input, dismissal, or a changed Secret
+a continuation still offers Next. New input, dismissal, or a changed Source
 cancels the queued search and its browser request; generation checks also discard
 obsolete responses. Browser cancellation does not guarantee cancellation of
 provider work already started by the API.
@@ -122,13 +127,13 @@ remain workspace-qualified. Arrow keys move the active option; Enter confirms it
 Escape closes the list and retains input focus and text. With the list closed,
 plain Down starts a fresh authorized search and activates its first current result.
 Clicking the focused input also starts a fresh search, without an active option.
-Neither action commits a selection. Dismissal, new input, or a changed Secret
+Neither action commits a selection. Dismissal, new input, or a changed Source
 cancels pending activation with the search.
 It resolves saved IDs again when the editor opens or the
-selected Secret changes. A view sends the first of these name lookups alone
+selected Source changes. A view sends the first of these name lookups alone
 (`slack-directory.mjs:nameLookupInTurn`, `request-turns.mjs`); the others wait
 until one succeeds, then go at once. A `403` answers the lookups waiting behind
-it for the same Secret, unsent, so each field shows that refusal and the API
+it for the same Source, unsent, so each field shows that refusal and the API
 audits one denial; once no lookup is pending, a later one asks again. A lookup
 still waiting when its page is left is not sent. A denied or failed lookup leaves manual exact-ID entry
 available; no directory result changes the saved Configuration until the
@@ -140,12 +145,12 @@ inert; moving focus to another Console control closes the list. Read-only
 directory lookups do not invalidate tab retention, so a completed search can
 keep its picker when switching Agent tabs and returning.
 Those results are from the last authorized lookup. A new search rechecks the
-exact edit target and Secret `operate` grant, and denied Agent access removes the
+exact edit target and selected credential's `operate` grant, and denied Agent access removes the
 view.
 
 ## Debugging and Verification
 
-- A denied lookup requires checking the exact edit permission and Secret
+- A denied Source lookup requires checking the exact edit permission and Source
   `operate` grant. A token, scope, rate limit, or provider error returns a
   safe code without the token or upstream payload.
 - An unavailable lookup requires the managed OCC listener. Check the
@@ -164,7 +169,7 @@ view.
 
 - [ChannelDriver contract](../reference/drivers/channel.md)
 - [Bundled Slack Channel Driver](../reference/drivers/slack-channel.md)
-- [SecretDriver contract](../reference/drivers/secret.md)
+- [Credential Sources](../reference/credential-sources.md)
 - [Agent plugin deployment flow](agent-plugins.md)
 
 ## Manual Notes
@@ -172,6 +177,10 @@ view.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 12:00: Select the provider's Driver and check its context before Source resolution. (RFC-20261120-channel-provider-drivers - a933f9bb9)
+
+- 2026-11-26 09:34: Describe the accompanying local Source-backed directory candidate and pending Console cutover. (authoring-run/97afbc63-ab09-45c6-bf75-044b4068cfef - efc73b7aad6a82bdcdd5a54975a0852488a6edde)
 
 - 2026-11-24 10:00: Send each lookup to its provider's installed Channel Driver; an omitted provider is Slack. (RFC-20261120-channel-provider-drivers - b9517748410b346b10a97fea7e20d81916ae9c1c)
 

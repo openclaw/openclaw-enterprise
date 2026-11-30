@@ -8,10 +8,11 @@ author: miguelbranco80
 
 - **ID:** RFC-20261120-channel-provider-drivers
 - **Created:** 2026-11-20
-- **Last updated:** 2026-11-24
+- **Last updated:** 2026-11-30
 - **Implementation plan:** [RFC-20261120-channel-provider-drivers plan](../plans/20261120-channel-provider-drivers.md)
 - **Related:** [RFC-20261118-channel-egress](20261118-channel-egress.md),
-  [ChannelDriver contract](../../docs/reference/drivers/channel.md)
+  [ChannelDriver contract](../../docs/reference/drivers/channel.md),
+  [Credential Sources](../../docs/reference/credential-sources.md)
 
 ## Summary
 
@@ -50,8 +51,8 @@ end up in the shared API or in the Compute configuration.
 - Drivers for other providers, such as Microsoft Teams. A separate change can
   add one on this contract.
 - Third-party Channel Driver packages. Only bundled Drivers are selectable.
-- Typed Secrets. A Secret is not bound to one provider; see
-  [Rationale](#rationale-and-alternatives).
+- Provider-specific Credential Sources. A Source is not bound to one provider;
+  see [Rationale](#rationale-and-alternatives).
 - Changes to how channel traffic is allowed. Each Channel Driver still declares
   its provider's hosts, and Envoy allows only those hosts. An optional
   [channel proxy](../../docs/reference/drivers/kubernetes-compute/channel-egress.md#upstream-proxy-configuration)
@@ -90,19 +91,19 @@ provider can add its own settings, such as Teams storage hosts.
 
 A lookup request can name its `provider`. A request without one goes to Slack,
 so clients written before this change, including a Console tab that is open
-during an upgrade, keep working. OCC checks the caller and the Secret as it does
-today, then selects the Driver for the provider. If no Driver is installed for
+during an upgrade, keep working. OCC checks the caller and the Credential Source as
+it does today, then selects the Driver for the provider. If no Driver is installed for
 the provider, OCC returns `501 NOT_IMPLEMENTED`, as it does today when no
 Channel Driver is installed.
 
 Optional `context` holds the provider's lookup fields, such as a tenant ID. Each
 Driver declares these fields with `directoryContextSchema()`, a closed JSON
-Schema. OCC checks `context` against it before it reads the Secret. A request
+Schema. OCC checks `context` against it before it resolves the Source. A request
 that does not match gets `400 INVALID_REQUEST`, which names a missing or
 malformed field and reports an unknown key as `/context`. Slack declares no
 fields, so an empty `context` passes and any key is refused. A Driver can still
 refuse input that a schema cannot express, such as a cursor from another
-lookup; that refusal comes after OCC reads the Secret and calls the Driver.
+lookup; that refusal comes after OCC resolves the Source and calls the Driver.
 
 ### Credential checks at deployment
 
@@ -128,7 +129,7 @@ egress; it does not repeat the channel checks.
 ### IAM
 
 No changes. A lookup still needs edit permission on its target and `operate` on
-the same-Namespace Secret.
+the same-Namespace Credential Source.
 
 ### Database entities
 
@@ -163,7 +164,7 @@ Driver that forwards each request to the correct provider.
   lookup without `provider` reaches the Slack Driver.
 - **AC-3 — OCC checks declared lookup fields:** A lookup that misses a required
   field, or sends a value the schema refuses, gets `400 INVALID_REQUEST` that
-  names the field. OCC does not read the Secret or call the provider. Any key
+  names the field. OCC does not resolve the Source or call the provider. Any key
   in a Slack lookup's context is refused the same way.
 - **AC-4 — Selection controls installation:** With an empty `drivers.channel`,
   OCC refuses to deploy an Agent that enables Slack, on SSH Compute as on
@@ -197,15 +198,17 @@ AC-5 runs through real deployment admission.
   checks, and nothing can read which fields a provider needs. Rejected after
   maintainer review.
 - **One schema for the whole channel setup,** including Agent configuration and
-  Secret bindings. The native plugin already owns the `channels.*` schema, and
+  credential bindings. The native plugin already owns the `channels.*` schema, and
   the Console editors cannot be built from such a schema, so nothing would use
   it. A later proposal can extend the method if something needs it.
 - **Name the method `provideConfiguration()`.** That name suggests the Driver's
   Installation settings. `directoryContextSchema()` says what it covers.
-- **Bind a Secret to one provider.** Secrets have no type. A caller with
-  `operate` on a Secret can already use it in any provider's Agent
+- **Bind a Credential Source to one provider.** A static Source has no
+  provider, and the [Gateway startup credentials RFC](20261125-gateway-startup-credentials.md)
+  lets any static Source fill a Gateway binding without a provider profile. A
+  caller with `operate` on a Source can already bind it in any provider's Agent
   configuration, so a lookup with another provider gives no new access. A
-  Secret type is a separate decision.
+  provider type for Sources is a separate decision.
 
 ## References
 

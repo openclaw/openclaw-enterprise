@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-11-24
-last_updated_session: authoring-run/46f01900-6b22-479c-9e19-3ea5a6e7eaaa
+updated: 2026-11-30
+last_updated_session: authoring-run/e74978fb-a7a8-468c-914e-a7faee96a76f
 ---
 
 # Production image upgrade flow
@@ -143,29 +143,31 @@ Different immutable Secret data requires a staged successor via
 `--candidate-values`. Prepared attempts keep their recorded Secret. Denied
 mutable Secret update reviews block preparation. Inconclusive reviews warn.
 
-`preflight_startup` dry-run applies rendered Certificates before Jobs. Its
-45-second request covers the webhook's 30-second maximum and response time.
-Admission failure retains protected diagnostics and prevents shutdown.
+`preflight_startup` dry-runs Certificate admission before Jobs (45-second
+timeout, including 30 seconds for the webhook). Failure retains protected
+diagnostics and blocks shutdown.
 
 `scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
-images, credentials, mounts, deadline and zero retries. `preflight_startup`
-refuses changed UIDs or multiple children. Job failure overrides child success.
+images, credentials, mounts, deadline and zero retries. UID changes, multiple
+children or Job failure override Pod success.
 
-`migrationMode` reads the rendered initialization Job. `--require-current`
-selects separate mode. Invalid and new-install invocations fail. `migrationJob`
-keeps policy labels and checks recognized history with `--check` or
-`--check-for-installation` with the Installation ID. Separate mode records
-migrator and CA Secret identities and requires `migration.checked-for-installation`.
-After cleanup, recheck and bind the Secret identities to the evidence.
+`migrationMode` rejects invalid and new-install Jobs. `migrationJob` preserves
+policy labels. Separate mode (`--require-current`) requires
+`migration.checked-for-installation`. After cleanup, record rechecked migrator
+and CA Secret identities.
 
-The API Job tests themes. Both Jobs load startup and Installation
-configuration without database access and check token file readability without
-reading tokens.
+`--check` and `--check-for-installation` call
+`scripts/migration-history.mjs:migrateWithHistory`. On 0095–0096, images with
+0097 preflight refuse confidential OAuth Clients before shutdown. The CLI shows cleanup
+instructions only if the Job fails with this single migration event. Apply rechecks.
+
+The API Job tests themes. Both Jobs load startup and Installation configuration
+without database access and check token file readability without reading tokens.
 
 `connectionPlan` retains private OIDC CA mounts and database preload. A read-only
-`OCC_DATABASE_URL` query must return the Installation matching OCC and the Secret.
-Statement and lock timeouts are five seconds, with 15 seconds for the full
-check. Logs omit connection errors and rows.
+`OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
+(five seconds per statement or lock, 15 overall). Logs omit connection errors
+and rows.
 
 `preflight_resume` checks history and writer identities before shutdown or Helm,
 even when stopped. Completed Helm releases skip these Jobs. Preflight verifies
@@ -230,8 +232,8 @@ Stop other writers and autoscalers. Keep nodes reachable.
 `observe_quiescence_writers` saves live Deployments separately from PATCH inputs.
 
 At zero Worker replicas, resume requires private `worker-stop-confirmed.json`
-matching attempt, UID and generation. Missing or invalid receipts block before
-Agent Stop and preserve PATCH inputs. Valid receipts skip Worker PATCH and inventory.
+matching attempt, UID and generation before Agent Stop. Preserve PATCH inputs.
+Skip Worker PATCH and inventory.
 
 For a [one-off channel transition](channel-egress.md#0-install-or-upgrade-channel-routing),
 check running Worker patch access. Preview each running writer's PATCH before
@@ -239,18 +241,17 @@ Agent Stop. With both writers stopped, verify recorded Stops instead.
 Reread Deployments and recheck the receipt. UID, generation or replica changes
 block. Use fresh resource versions.
 
-Before writer shutdown, check named patch access and refresh inventory if the
-Worker runs. Denials block. Inconclusive reviews warn. Only recorded channel
-Stops may change inventory. If both writers run, `preview_writer_stop` checks
-the Worker PATCH before API shutdown. Server dry runs must return zero replicas.
+If the Worker runs, check named patch access and refresh inventory.
+Denials block. Inconclusive reviews warn. Only recorded channel Stops may
+change inventory. Preview Worker shutdown before API shutdown. Previews require zero replicas.
 
-Live PATCHes test UID, resource version and replicas. Conflicts can leave the
-API stopped. The Worker response must confirm UID, next generation and zero
-replicas. After drain, recheck UIDs, zero replicas and receipt. Separate
-handoff also requires both generations before Helm.
+PATCHes test UID, resource version and replicas. Before stopping the Worker,
+`observe_stopped_writer` confirms zero replicas on the original API Deployment.
+Conflicts can leave the API stopped. Worker acknowledgement requires UID,
+next generation and zero replicas. After drain, recheck Deployments and receipt.
 
-Separate mode rechecks Secret identities, records writer UIDs and generations,
-and exits 3. Keep writers stopped. Managed apply requires irreversible SQL
+Separate mode verifies Secret identities, records writer UIDs and generations,
+and exits 3. Both generations must match before Helm. Keep writers stopped. Managed apply requires irreversible SQL
 approval. Recheck both writers and the Worker receipt before new intent or a
 SQL-capable Job. Unknown effects retain the lock and kubeconfig. Retry requires
 cleanup of failed verification. Resume requires completed verification and
@@ -367,6 +368,13 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a7a8-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
+
+- 2026-11-30 06:43: Clarify image requirement. (authoring-run/90d06479-ea43-49a9-9fcf-0911ab433484 - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
+
+- 2026-11-30 05:28: Check confidential Clients. (authoring-run/8420c4ed-eed9-4d08-90fd-a02c3f3878f2 - 8a70daad6ba69c486993115183e57da48553a8fd)
+
+- 2026-11-30 03:58: Confirm API shutdown. (authoring-run/162a1d71-293f-4beb-96b3-14cd628e128d - 139c81c2b30a4f5aa157afec986947cc7e58ec85)
 - 2026-11-24 19:54: Clarify writer previews. (authoring-run/46f01900-6b22-479c-9e19-3ea5a6e7eaaa - 071f8b1ec12648ce2d755e86323cb958a3c005f5)
 
 - 2026-11-24 11:03: Detect extra writers. (authoring-run/65f2170e-577d-4f04-84c2-0403229d45f7 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)

@@ -94,6 +94,7 @@ type AgentDetailScenario = {
   observabilityDenied?: true;
   candidateDeploymentStatus?: AgentDeploymentStatusWire["status"];
   candidateActivates?: true;
+  candidateFailsOnPoll?: true;
   deploymentLastAttempt?: NonNullable<AgentDeploymentStatusWire["progress"]>["lastAttempt"];
   bootstrapFailure?: true;
   cleanupStatus?: "queued";
@@ -288,6 +289,11 @@ export function createAgentDetailScenarios({
   const slackSourceId = "cs_00000000-0000-4000-8000-000000000001";
 
   const slackEntry = { id: slackPluginId, name: "Slack", tools: [] };
+  const googleWorkspaceEntry = {
+    id: "occ-plugin:google@1.0.0",
+    name: "Google Workspace",
+    tools: [],
+  };
 
   const slackTool = {
     id: "slack_search_public",
@@ -359,6 +365,12 @@ export function createAgentDetailScenarios({
     { selector: ".agent-access-consent input", click: true },
     click("Share Agent"),
   ] satisfies StoryAction[];
+  const savedChatGPTPluginCatalog = {
+    auth: "oauth",
+    pluginCapabilities,
+    pluginDiscovery,
+  } satisfies Pick<AgentDetailScenario, "auth" | "pluginCapabilities" | "pluginDiscovery">;
+
   // Keep these groups separate to preserve their original catalog insertion points.
   return {
     savedLogin: {
@@ -367,10 +379,8 @@ export function createAgentDetailScenarios({
         name: "Saved ChatGPT login for plugin editing (Experimental)",
         path: `${draft}&tab=plugins`,
         deployed: true,
-        auth: "oauth",
+        ...savedChatGPTPluginCatalog,
         agentPlugins: structuredClone(pluginSelectionState),
-        pluginCapabilities,
-        pluginDiscovery,
         description:
           "Plugin browsing uses the Agent's saved credential source without another login. Saving plugin selections never replaces authentication.",
         steps: [
@@ -932,6 +942,7 @@ export function createAgentDetailScenarios({
         group: "Pages/Agent detail",
         name: "Plugin selections JSON error",
         path: `${draft}&tab=plugins`,
+        pluginCapabilities,
         actions: [{ selector: "#agent-plugins", value: "[]" }, click("Save plugin selections")],
         description:
           "Save with Plugin selections JSON that is not an object: the error shows under the JSON and focus moves to it, with no browser bubble.",
@@ -939,6 +950,7 @@ export function createAgentDetailScenarios({
           "Confirm the array error appears below the raw JSON editor and the editor has focus.",
           'Replace the draft with {"sample":{"enabled":true,"driverPolicy":{"destructiveEnabled":1e400}}}. Collapse the JSON editor and choose Save plugin selections. The editor opens and takes focus with a number-range error; no save request starts.',
           "Open Configure plugins. The existing invalid-JSON guidance appears, focus stays in the dialog, and the raw draft remains unchanged. Correct the number before using policy controls.",
+          'Close Configure plugins. Paste {"sample":{“enabled":false}} into Plugin selections JSON. Tab to Save plugin selections and press Enter. Replace the curly quote at the cursor with a straight double quote. The error clears without saving the draft.',
         ],
       },
       agentAuthenticationRequiredFields: {
@@ -1417,11 +1429,10 @@ export function createAgentDetailScenarios({
       },
       draftSourcesOperateDenied: {
         group: "Pages/Agent detail",
-        name: "Version draft, editor cannot operate a bound Secret",
+        name: "Version draft, editor cannot operate a bound Credential Source",
         path: `${draft}&tab=configuration`,
         deployed: true,
         slack: true,
-        secretOperateDenied: ["sec_demo_slack_app_token", "sec_demo_slack_bot_token"],
         agentPermissionSummary: {
           update: true,
           deploy: false,
@@ -1431,12 +1442,12 @@ export function createAgentDetailScenarios({
           configurationUpdate: true,
           configurationRead: true,
           configurationSecretsOperate: false,
-          configurationSecretsOperateDeniedBindings: [],
+          configurationSecretsOperateDeniedBindings: ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"],
           agentSourcesOperate: false,
           sandboxPolicyRead: false,
         },
         description:
-          "The permission answer allows Agent and Configuration update but not operate on a Secret the Configuration binds, which every save checks. Each editor is disabled, so the draft reads as read-only with this access, as for a viewer.",
+          "The permission answer allows Agent and Configuration update but not operate on Credential Sources the Configuration binds, which every save checks. Each editor is disabled, so the draft reads as read-only with this access, as for a viewer.",
         steps: [
           "Read the notice: Version draft · read-only with your access.",
           "In Configuration, read that saving needs Secret operate on Slack app token (simulated) and Slack bot token (simulated). No Edit Configuration button is offered. View native Configuration still opens the saved JSON.",
@@ -1478,10 +1489,8 @@ export function createAgentDetailScenarios({
         name: "Return before plugin prefetch starts",
         path: draft,
         deployed: true,
-        auth: "codex_pat",
+        ...savedChatGPTPluginCatalog,
         agentPlugins: structuredClone(pluginSelectionState),
-        pluginCapabilities,
-        pluginDiscovery,
         actions: [click("Plugins"), click("Configuration")],
         description:
           "The fixture leaves Plugins while catalog prefetch is deferred. Returning can load the catalog without losing saved selections.",
@@ -1489,7 +1498,27 @@ export function createAgentDetailScenarios({
           "After the initial Configuration view settles, select Plugins and open Configure plugins. Calendar should load and Load plugins should be enabled; Loading plugins must not persist.",
           "Close and reopen the picker. Calendar's saved policy is unchanged. Repeat from Reset story to inspect the skipped prefetch again.",
         ],
-        gap: "Catalog responses and the saved Agent are simulated. This verifies Console recovery, not plugin installation or a live runtime.",
+        gap: "The saved ChatGPT login, catalog responses, and Agent are simulated. This verifies Console recovery without installing a plugin or running an Agent.",
+      },
+      pluginsSearchWhileLoading: {
+        ...slackMcpBase,
+        name: "Keep the plugin search while the catalog loads",
+        path: draft,
+        credentialSources: [],
+        pluginDiscovery: {
+          ...slackMcpBase.pluginDiscovery,
+          pages: {
+            initial: { plugins: [googleWorkspaceEntry, slackEntry], nextCursor: null },
+          },
+        },
+        rules: [{ suffix: "/plugins/capabilities", method: "GET", delayMs: 10_000, once: true }],
+        description:
+          "Type a search before the catalog is available, then close the picker. When you reopen it, the results match what you typed.",
+        steps: [
+          "Select Plugins. While the catalog check is pending, open Configure plugins, type Workspace in Search plugins, and choose Done.",
+          "Wait about 10 seconds for the catalog check to finish, then reopen Configure plugins. Search plugins still shows Workspace, and the only result is Google Workspace.",
+        ],
+        gap: "The Agent, capabilities, and searchable catalog are simulated.",
       },
       slackMcpTools: {
         ...slackMcpBase,
@@ -1559,6 +1588,15 @@ export function createAgentDetailScenarios({
         description:
           "Review the compatible simulated MCP Template, the first eligible OAuth Client selected by default, and its preselected scopes in the same account consent dialog used by Create Agent.",
         gap: "Storybook supplies Template and Plugin metadata. It does not complete OAuth, create a Source, or grant an Agent access.",
+      },
+      pluginAccountConsentMultipleClients: {
+        ...accountConsent,
+        oauthCatalog: "plugin-consent-multiple-clients",
+        name: "Choose an eligible OAuth Client",
+        description:
+          "The first eligible Client is selected automatically. Choosing another Client preserves that explicit selection for consent.",
+        steps: ["Choose Support alternate and confirm it remains selected."],
+        gap: "Client eligibility is simulated. This does not complete OAuth or create a Source.",
       },
       pluginAccountConsentNoClients: {
         ...accountConsent,
@@ -1631,7 +1669,7 @@ export function createAgentDetailScenarios({
         pluginDiscovery: {
           pages: {
             initial: {
-              plugins: [{ id: "occ-plugin:google@1.0.0", name: "Google Workspace", tools: [] }],
+              plugins: [googleWorkspaceEntry],
               nextCursor: null,
             },
           },
@@ -1643,8 +1681,8 @@ export function createAgentDetailScenarios({
           click("Connect account"),
         ],
         description:
-          "An Installation admin sees the existing Google OAuth Template that needs a client and can configure it instead of creating a duplicate. Connect stays unavailable until a client is assigned.",
-        gap: "Template and permission responses are simulated. This does not register an OAuth client or start consent.",
+          "An Installation administrator sees the unverified Google starter and can edit it instead of creating a duplicate. Consent remains unavailable until a verified version and eligible client exist.",
+        gap: "Template verification and permission responses are simulated. This does not contact Google, register an OAuth client, or start consent.",
       },
       slackMcpSavedToolsUnavailable: {
         ...slackMcpBase,
@@ -1675,22 +1713,20 @@ export function createAgentDetailScenarios({
         name: "Edit plugins in new version",
         path: draft,
         deployed: true,
-        auth: "codex_pat",
+        ...savedChatGPTPluginCatalog,
         agentPlugins: structuredClone(pluginSelectionState),
-        pluginCapabilities,
-        pluginDiscovery,
         actions: [click("Plugins")],
         description:
           "Edit Agent-owned plugin selections on the draft while the admitted version keeps its original snapshot.",
         steps: [
-          "The first catalog page loads in the background when the Plugins tab opens, using the saved Service Accounts token. Open Configure plugins to review Calendar's saved policy.",
+          "The first catalog page loads in the background when the Plugins tab opens, using the simulated saved ChatGPT login. Open Configure plugins to review Calendar's saved policy.",
           "Open Calendar and inspect the tool IDs beneath their titles. Type create into Filter tools, then clear it; filtering should keep the cursor in the search box.",
           "In Available, select Calendar, filter tools by create, and expand Create event. Switch to Configured, filter plugins by Calendar, and choose Calendar with a different tool filter. Round-trip the tabs: each keeps its selection, query, tool filter, and expanded rows without another catalog request.",
           "In Configured, open More actions and choose Remove Calendar. Its details clear even though Available still lists it. Add Calendar again from Available; Configured must not restore the removed detail state.",
           "In Configure plugins, change Calendar's tool policy, add Documents from the next page, and select Done.",
           "Select Save plugin selections. The tab updates in place: the page keeps its scroll and focus moves to Plugin selections saved. Then select Deploy new version and compare the new version with the earlier immutable plugin snapshot.",
         ],
-        gap: "Catalog and deployment responses are simulated. This does not verify plugin access, installation, policy enforcement, or a live Agent turn.",
+        gap: "The saved ChatGPT login, catalog, and deployment responses are simulated. This does not verify plugin access, installation, policy enforcement, or a live Agent turn.",
       },
     } satisfies Record<string, AgentDetailScenario>,
 
@@ -1713,12 +1749,12 @@ export function createAgentDetailScenarios({
           { selector: '[aria-label="Default plugin approvers people results"] [role="option"]' },
         ],
         description:
-          "The selected bot Secret resolves names within Demo workspace. The open Alex search keeps its results on browser refocus; choosing one shows their name and handle and saves a team-qualified selector.",
+          "The selected bot Credential Source resolves names within Demo workspace. The open Alex search keeps its results on browser refocus; choosing one shows their name and handle and saves a team-qualified selector.",
         steps: [
           "Switch to another browser tab and return. The open query and results remain while Agent access is checked.",
           "Move focus to another Console control to close the list, then focus the search field to reopen it.",
         ],
-        gap: "The fixture simulates directory data; it does not contact Slack or read a real Secret.",
+        gap: "The fixture simulates directory data; it does not contact Slack or read a real credential.",
       },
       pluginApproversDirectoryUnavailable501: {
         group: "Pages/Agent detail",
@@ -1764,6 +1800,40 @@ export function createAgentDetailScenarios({
         steps: [
           "Select Plugins. At 390 px, focus the tab and press Tab. The full plugin ID wraps inside the focused JSON block.",
         ],
+      },
+      nativeSlackSigningBinding: {
+        group: "Pages/Agent detail",
+        name: "Add a Slack signing credential Source with Configuration",
+        path: `${draft}&tab=configuration`,
+        slack: true,
+        actions: [
+          click("Edit Configuration"),
+          {
+            selector: "#configuration-json",
+            value: JSON.stringify(
+              {
+                agents: { defaults: { model: "codex/gpt-5" } },
+                channels: {
+                  slack: {
+                    enabled: true,
+                    mode: "http",
+                    botToken: "${SLACK_BOT_TOKEN}",
+                    signingSecret: "${SLACK_SIGNING_SECRET}",
+                  },
+                },
+              },
+              null,
+              2,
+            ),
+          },
+          {
+            selector: "#slack-binding-slack-signing-secret",
+            value: "cs_00000000-0000-4000-8000-000000000043",
+          },
+        ],
+        description:
+          "The draft JSON introduces SLACK_SIGNING_SECRET. Select a ready static Credential Source before saving the Configuration and its binding together.",
+        gap: "This preview simulates Source metadata and editor state. It does not prove persistence or Slack delivery.",
       },
       invalidConfiguration: {
         group: "Pages/Agent detail",
@@ -2178,7 +2248,7 @@ export function createAgentDetailScenarios({
         steps: [
           "Fold Deployment details and Tab to Refresh deployment. About five seconds after v7 appears, the quiet poll starts. The button stays enabled and focused.",
           "Press Enter while that poll is pending. The button becomes busy and keeps focus. When the refresh discovers v8 and replaces the panel, its Refresh deployment button keeps focus in the same position.",
-          "Wait for the v8 retry notice. Refresh deployment is enabled again and remains focused. Reset the story to repeat.",
+          "Wait for the v8 retry notice. Refresh deployment is enabled again and remains focused. Confirm the lower heading still reads v7 deployment record. Reset the story to repeat.",
           "Reset and repeat the refresh. While it is pending, press Shift+Tab to focus Deployment details. When the v8 retry notice appears, Enter folds the focused disclosure and Space reopens it.",
         ],
         gap: "Storybook simulates the version list and the failed deployment read. The Controller browser regression covers the real version discovery and read failure.",
@@ -2198,7 +2268,8 @@ export function createAgentDetailScenarios({
           "v7's deployment completes, but the Agent reread that would make it current fails. The notice says the deployment completed and that the current version could not be refreshed, rather than Deploying beside Completed. The deployment and the failure are simulated.",
         steps: [
           'On arrival the notice begins "Deploying version" and Selected for service reads v6.',
-          'Within about 5 s Latest visible deployment reads "v7 · Completed", the page says the current version and version history could not be refreshed, and the notice reads "Deployed version · read-only admitted snapshot. Its deployment completed, but the current version could not be refreshed."',
+          'Within about 5 s the notice reads "Deployed version · read-only admitted snapshot. Its deployment completed, but the current version could not be refreshed."',
+          'Open Deployment. Latest visible deployment reads "v7 · Completed" and the summary warns "Current version and history may be out of date." Deployment details says the current version and version history could not be refreshed.',
         ],
       },
       deploymentStatusReadRecovers: {
@@ -2388,6 +2459,7 @@ export function createAgentDetailScenarios({
         path: currentVersion,
         deployed: true,
         candidateDeploymentStatus: "failed",
+        candidateModelProbeCause: { kind: "PROBE_STATUS", detail: "rate_limit" },
         agentPermissionSummary: {
           update: false,
           deploy: false,
@@ -2397,8 +2469,9 @@ export function createAgentDetailScenarios({
           administer: false,
         },
         description:
-          "The viewer can inspect failed v7’s runtime status but cannot read log text. Recovery offers View v7 runtime status in Logs and says whom to ask about logs.",
+          "The viewer can inspect failed v7’s runtime status but cannot read log text or deploy. Recovery offers View v7 runtime status in Logs and says whom to ask about logs.",
         steps: [
+          "Check that the startup failure says who can deploy a new version after the fix.",
           "At 1440 and 390 wide, check that View v7 runtime status in Logs and the advice about checking logs are both visible.",
           "Press Tab to reach the action and Enter to open it. Viewing version changes from v6 to v7 and the Logs tab receives focus.",
           "Inspect the simulated runtime status. Log text, Follow and Download remain unavailable.",
@@ -2623,16 +2696,9 @@ export function createAgentDetailScenarios({
         name: "Deployment fails while watching",
         path: `${candidateVersion}&tab=deployment`,
         deployed: true,
-        candidateDeploymentStatus: "failed",
+        candidateDeploymentStatus: "running",
+        candidateFailsOnPoll: true,
         candidateModelProbeCause: { kind: "PROBE_STATUS", detail: "format" },
-        // Show the in-progress record on arrival, then let the next poll read the failed record.
-        rules: [
-          {
-            suffix: "/deployments/rev_00000000-0000-4000-8000-000000000007",
-            once: true,
-            data: { status: "running", progress: null, error: null, warnings: [] },
-          },
-        ],
         description:
           "Watch v7 change from running to failed. The recovery card then leads the page, as it does on a reload, and Deployment details fold under it. The deployment and failure are simulated.",
         steps: [
@@ -2803,6 +2869,24 @@ export function createAgentDetailScenarios({
           "Open v7 Logs and confirm v7 remains selected as the Logs tab opens. No deployment is submitted.",
         ],
         gap: "Policy, deployment and logs are simulated. This preview proves presentation and navigation, not native policy enforcement.",
+      },
+      deploymentFailedGatewayCredentialDelivery: {
+        group: "Pages/Agent detail",
+        name: "New version failed, Gateway credential delivery refused",
+        path: candidateVersion,
+        deployed: true,
+        candidateDeploymentStatus: "failed",
+        candidateFailure: {
+          code: "GATEWAY_CREDENTIAL_DELIVERY_REFUSED",
+          message:
+            "The selected Compute Driver refused Gateway credential delivery. Ask a platform operator to check the worker diagnostic, then correct the credential bindings and deploy again.",
+        },
+        description: "v7 failed because Compute refused Gateway credential delivery.",
+        steps: [
+          "Read the failure code and the operator's next step.",
+          "Open v7 Logs and confirm v7 remains selected; no deployment is submitted.",
+        ],
+        gap: "This simulated failure proves Console presentation and navigation, not credential delivery.",
       },
       deploymentFailedStoredInconsistent: {
         group: "Pages/Agent detail",
@@ -3163,8 +3247,9 @@ export function createAgentDetailScenarios({
           "At 1440 px, read the Gateway status. Phase and Ready share a row. Last termination has its own row, with the reason, exit code, and time visible before Age.",
           "At 390px, open this direct Logs route and check its selected tab is visible. Visit Configuration, then use Back and Forward; selected tabs remain visible without resetting expanded panels.",
           "Inspect Source, Previous instance, and Include debug in the controls card; toggle the two options and check their selected states.",
-          "Expand the runtime.startup_phase row to inspect its fields. Check the local date, time, and UTC offset in each timestamp. From 320px up, each timestamp stays on one line; below about 400px it takes a line of its own, with the level beside the origin under it. When the Logs card is narrower than 662px (at 1000px and below, and from 1101px to about 1280px, where the card sits beside the version list), the message moves under the time, level, and origin instead of shrinking.",
-          "Select Follow, confirm it changes to Following, then select Following to stop. At 390px, check that the controls remain usable, each log level stays on one line, and long messages wrap without horizontal scrolling.",
+          "Expand the runtime.startup_phase row. Drag across part of the message and check that the fields stay open. Click to close the row, then press Enter to reopen it.",
+          "Check the local date, time, and UTC offset in each timestamp. From 320px up, each timestamp stays on one line; below about 400px it takes a line of its own, with the level beside the origin under it. When the Logs card is narrower than 662px (at 1000px and below, and from 1101px to about 1280px, where the card sits beside the version list), the message moves under the time, level, and origin instead of shrinking.",
+          "Turn off Previous instance and scroll to the newest row. Select Follow and wait until the output fills the pane. Enter runtime.startup_phase in Filter, then clear Filter. Check that Following stays on and the next line appears at the bottom. Select Following to stop. At 390px, check that the controls remain usable, each log level stays on one line, and long messages wrap without horizontal scrolling.",
         ],
         gap: "Runtime records and refreshes are simulated UI evidence; source reads, filtering, and following require real backend verification.",
       },
@@ -4153,6 +4238,7 @@ export function createAgentDetailRepositoryScenarios(
   const repositoryCollaborator = {
     ...repositoryEditor,
     name: "Select repository collaborator from an empty set",
+    policyState: "repositoryPermissions",
     repositoryOptions: collaboratorRepositoryOptions,
     repositoryAccess: { defaultProfile: "git-full", repositories: [] },
     description:

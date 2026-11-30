@@ -165,6 +165,18 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 95 && completedCount > 95) {
     return "preNamespaceGitHubAppClients";
   }
+  if (count === 96 && completedCount > 96) {
+    return "preOAuthEndpointAuthority";
+  }
+  if (count === 97 && completedCount > 97) {
+    return "preSharedGitSourceRepositoryGrants";
+  }
+  if (count === 98 && completedCount > 98) {
+    return "preGatewayStartupCredentials";
+  }
+  if (count === 99 && completedCount > 99) {
+    return "preNativeGitHubPullRequestPublication";
+  }
   if (count === completedCount) {
     return "completed";
   }
@@ -280,6 +292,30 @@ function catalogAtMigrationCount(count, completedCount) {
 }
 
 /**
+ * @param {import("pg").PoolClient} client
+ * @param {number} installedCount
+ * @param {number} targetCount
+ */
+async function checkMigration0097(client, installedCount, targetCount) {
+  // 0095 introduced Client custody. Check before shutdown while the installed
+  // release can still remove confidential Clients. Apply rechecks in SQL.
+  if (installedCount >= 95 && installedCount < 97 && targetCount >= 97) {
+    const { rows } = await client.query(
+      "SELECT 1 FROM occ.oauth_clients WHERE kind = 'oauth2' AND token_service_instance_id IS NOT NULL LIMIT 1",
+    );
+    if (rows.length > 0) {
+      throw Object.assign(
+        new Error(
+          "Migration 0097 is blocked by confidential OAuth Clients. " +
+            "Ask the Client owner to remove these Clients on the installed release and complete private-material cleanup before retrying the upgrade.",
+        ),
+        { code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
+      );
+    }
+  }
+}
+
+/**
  * @param {Pick<import("pg").Pool, "connect">} pool
  * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined }} [options]
  */
@@ -303,7 +339,7 @@ export async function migrateWithHistory(
     }
     await client.query("SELECT pg_catalog.pg_advisory_lock($1, $2)", lock);
     locked = true;
-    const history = await preflight(client, manifest, classifyReceipts);
+    const { history, installedCount } = await preflight(client, manifest, classifyReceipts);
     // Check first-install intent while holding the migration lock. A separate --check
     // could observe empty history and then lose a race to another installer.
     if (expectEmpty && history !== "empty") {
@@ -341,6 +377,9 @@ export async function migrateWithHistory(
       }
       return history;
     }
+    if (checkOnly) {
+      await checkMigration0097(client, installedCount, migrations.length);
+    }
     // Migration 0086 cannot preserve an unfinished managed registration. Detect it
     // while the old controller can still reconcile it. Apply repeats the check,
     // and the migration constraint still guards changes after this read.
@@ -355,6 +394,21 @@ export async function migrateWithHistory(
               "Reconcile the registration with its original owner before retrying the upgrade.",
           ),
           { code: "MIGRATION_REGISTRATION_PENDING" },
+        );
+      }
+    }
+    // 0082 introduced device logins. Check before stopping writers, while cancellation
+    // is still available. The 0095 transaction guards logins started after this read.
+    if (checkOnly && installedCount >= 82 && installedCount < 95 && migrations.length >= 95) {
+      const { rows } = await client.query(
+        `SELECT 1 FROM occ.authentication_states
+         WHERE kind = 'device_authorization' AND phase NOT IN ('ready', 'cancelled')
+           AND expires_at > pg_catalog.now() LIMIT 1`,
+      );
+      if (rows.length > 0) {
+        throw Object.assign(
+          new Error("Cancel or let outstanding Codex device logins expire before cutover."),
+          { code: "MIGRATION_DEVICE_LOGIN_PENDING" },
         );
       }
     }
