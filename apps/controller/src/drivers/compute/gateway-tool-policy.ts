@@ -56,6 +56,7 @@ const GATEWAY_TOOL_BASELINE = {
       "status",
       "list",
       "get",
+      "plan",
       "add",
       "update",
       "remove",

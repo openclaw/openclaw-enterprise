@@ -60,7 +60,8 @@ export function registerOpenShellCredentialCases() {
           lane,
           endpoint: "https://custom-model.example.test/v1",
           pat: true,
-          error: /Custom OpenShell model endpoints require a focused gateway workflow file/u,
+          error:
+            /Custom OpenShell model endpoints require a focused upstream or refresh workflow file/u,
         },
         {
           lane,
@@ -73,9 +74,14 @@ export function registerOpenShellCredentialCases() {
     cases.push(
       { file: upstream, endpoint: "https://custom-model.example.test/v1" },
       {
+        file: "tests/integration/openshell-refresh-real.test.ts",
+        endpoint: "https://custom-model.example.test/v1",
+      },
+      {
         file: guided[0],
         endpoint: "https://custom-model.example.test/v1",
-        error: /Custom OpenShell model endpoints require a focused gateway workflow file/u,
+        error:
+          /Custom OpenShell model endpoints require a focused upstream or refresh workflow file/u,
       },
       {
         file: upstream,
@@ -92,8 +98,25 @@ export function registerOpenShellCredentialCases() {
         file,
         endpoint: "https://custom-model.example.test/v1",
         pat: true,
-        error: /Custom OpenShell model endpoints require a focused gateway workflow file/u,
+        error:
+          /Custom OpenShell model endpoints require a focused upstream or refresh workflow file/u,
       });
+    }
+    // These workflows register a built-in OpenAI Source. A custom host cannot
+    // receive its credential. The canonical URL is accepted with a trailing slash.
+    for (const file of [
+      "tests/integration/openshell-withdrawal-real.test.ts",
+      "tests/integration/openshell-gateway-tool-policy-real.test.ts",
+    ]) {
+      cases.push(
+        { file, endpoint: "https://api.openai.com/v1/" },
+        {
+          file,
+          endpoint: "https://custom-model.example.test/v1",
+          error:
+            /Custom OpenShell model endpoints require a focused upstream or refresh workflow file/u,
+        },
+      );
     }
     for (const file of [undefined, upstream]) {
       cases.push({
