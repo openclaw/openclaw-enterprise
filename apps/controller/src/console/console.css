@@ -4779,6 +4779,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .launch-intro,
 .launch-preset,
 #create-agent-form ~ .create-channels,
+#create-agent-form ~ .card,
 #create-agent-form ~ p[role="alert"],
 #create-agent-form ~ p[role="status"],
 #create-agent-form ~ .form-actions {
