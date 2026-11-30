@@ -304,6 +304,8 @@ async function requireInstallation(client, installationId) {
 
 // Resolve and quote table names before BEGIN. LOCK must precede the first
 // snapshot so a REPEATABLE READ migrator sees commits up to lock acquisition.
+// EXCLUSIVE conflicts with ROW SHARE (SELECT ... FOR UPDATE/SHARE) as well as
+// DML locks, while still allowing plain SELECT (ACCESS SHARE).
 /** @param {import("pg").PoolClient} client */
 async function maintenanceLockStatement(client) {
   const { rows } = await client.query(`
@@ -314,7 +316,7 @@ async function maintenanceLockStatement(client) {
   if (typeof tables !== "string" || !tables) {
     refuse("no tables found for a pending separate migration");
   }
-  return `LOCK TABLE ${tables} IN SHARE MODE NOWAIT`;
+  return `LOCK TABLE ${tables} IN EXCLUSIVE MODE NOWAIT`;
 }
 
 /** @param {import("pg").PoolClient} client @param {string} statement */
@@ -509,42 +511,55 @@ async function checkMigration0095(client, installedCount, targetCount) {
  * @param {number} targetCount
  */
 async function checkMigration0097(client, installedCount, targetCount) {
-  // 0095 changes OAuth custody. Once installed, check the same blockers in
-  // the same order as 0097 before writers stop. Apply rechecks in SQL.
-  if (installedCount >= 95 && installedCount < 97 && targetCount >= 97) {
-    /** @type {{ rows: { source: boolean, consent: boolean, confidential: boolean }[] }} */
-    const { rows } = await client.query(
-      `SELECT EXISTS (SELECT 1 FROM occ.credential_sources WHERE oauth_provenance = 'connection_template') AS source,
-              EXISTS (SELECT 1 FROM occ.authentication_states WHERE kind = 'oauth_connection') AS consent,
-              EXISTS (SELECT 1 FROM occ.oauth_clients WHERE kind = 'oauth2' AND token_service_instance_id IS NOT NULL) AS confidential`,
+  // 0082 creates occ.authentication_states, and 0095 preserves oauth_connection rows
+  // whose Source is not cascade-deleted by the credential_gateway cleanup. Once 0095 is
+  // installed, also check template-backed Sources and confidential Clients in the same
+  // order as 0097 before writers stop. Apply rechecks in SQL.
+  if (installedCount < 82 || installedCount >= 97 || targetCount < 97) {
+    return;
+  }
+  /** @type {{ rows: { source: boolean, consent: boolean, confidential: boolean }[] }} */
+  const { rows } = await client.query(
+    installedCount < 95
+      ? `SELECT false AS source,
+                EXISTS (
+                  SELECT 1 FROM occ.authentication_states a
+                  LEFT JOIN occ.credential_sources s
+                    ON (s.namespace_id, s.id) = (a.namespace_id, a.credential_source_id)
+                  WHERE a.kind = 'oauth_connection'
+                    AND s.owner_capability IS DISTINCT FROM 'credential_gateway'
+                ) AS consent,
+                false AS confidential`
+      : `SELECT EXISTS (SELECT 1 FROM occ.credential_sources WHERE oauth_provenance = 'connection_template') AS source,
+                EXISTS (SELECT 1 FROM occ.authentication_states WHERE kind = 'oauth_connection') AS consent,
+                EXISTS (SELECT 1 FROM occ.oauth_clients WHERE kind = 'oauth2' AND token_service_instance_id IS NOT NULL) AS confidential`,
+  );
+  if (!rows[0]) {
+    throw new Error("Could not check OAuth prerequisites for migration 0097.");
+  }
+  const { source, consent, confidential } = rows[0];
+  if (source || consent) {
+    const blockers = [
+      consent && "retained OAuth consent",
+      source && "template-backed OAuth Sources",
+    ]
+      .filter(Boolean)
+      .join(" and ");
+    throw Object.assign(
+      new Error(
+        `Migration 0097 is blocked by ${blockers}. Ask the credential owner to reconcile these records on the installed release before upgrading.`,
+      ),
+      { code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" },
     );
-    if (!rows[0]) {
-      throw new Error("Could not check OAuth prerequisites for migration 0097.");
-    }
-    const { source, consent, confidential } = rows[0];
-    if (source || consent) {
-      const blockers = [
-        consent && "retained OAuth consent",
-        source && "template-backed OAuth Sources",
-      ]
-        .filter(Boolean)
-        .join(" and ");
-      throw Object.assign(
-        new Error(
-          `Migration 0097 is blocked by ${blockers}. Ask the credential owner to reconcile these records on the installed release before upgrading.`,
-        ),
-        { code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" },
-      );
-    }
-    if (confidential) {
-      throw Object.assign(
-        new Error(
-          "Migration 0097 is blocked by confidential OAuth Clients. " +
-            "Ask the Client owner to remove these Clients on the installed release and complete private-material cleanup before retrying the upgrade.",
-        ),
-        { code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
-      );
-    }
+  }
+  if (confidential) {
+    throw Object.assign(
+      new Error(
+        "Migration 0097 is blocked by confidential OAuth Clients. " +
+          "Ask the Client owner to remove these Clients on the installed release and complete private-material cleanup before retrying the upgrade.",
+      ),
+      { code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
+    );
   }
 }
 
@@ -602,9 +617,6 @@ export async function migrateWithHistory(
       }
       return history;
     }
-    if (checkOnly) {
-      await checkMigration0097(client, installedCount, migrations.length);
-    }
     // Migration 0086 cannot preserve an unfinished managed registration. Detect it
     // while the old controller can still reconcile it. Apply repeats the check,
     // and the migration constraint still guards changes after this read.
@@ -622,10 +634,12 @@ export async function migrateWithHistory(
         );
       }
     }
-    // Check 0095 credential cutover preconditions before stopping writers, while the old
-    // controller can still settle or revoke affected records. The 0095 SQL transaction rechecks.
+    // Check 0095 credential cutover and 0097 OAuth endpoint authority preconditions before
+    // stopping writers, while the old controller can still settle or revoke affected records.
+    // The 0095 and 0097 SQL transactions recheck atomically on apply.
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
+      await checkMigration0097(client, installedCount, migrations.length);
     }
     if (!checkOnly) {
       if (history === "completed") {
