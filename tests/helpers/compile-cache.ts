@@ -1,4 +1,4 @@
-import { fileTemporaryDirectory } from "./temporary-directory.mjs";
+import { fileTemporaryDirectory } from "./temporary-directory.ts";
 
 // CI lanes set NODE_COMPILE_CACHE so each Node process reuses compiled and type-stripped
 // modules. A child started with an allowlisted environment drops it and recompiles every

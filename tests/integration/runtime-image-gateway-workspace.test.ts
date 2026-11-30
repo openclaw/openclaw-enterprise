@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { mkdir, open, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { createRequire, stripTypeScriptTypes } from "node:module";
@@ -17,7 +18,12 @@ import { codexGatewayModelConfiguration } from "../../apps/controller/src/driver
 import { OPENSHELL_CODEX_APP_SERVER_POLICY } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import type { WorkspaceNodeHotApplyReceipt } from "../fixtures/runtime-workspace-node-hot-apply.ts";
-import { runDocker, commandOutput, waitForDockerLog } from "../helpers/runtime-image-docker.ts";
+import {
+  runDocker,
+  runDockerCommand,
+  commandOutput,
+  waitForDockerLog,
+} from "../helpers/runtime-image-docker.ts";
 import { jsonLogEntries } from "../helpers/runtime-image-gateway-observations.ts";
 import {
   imageTestOptions,
@@ -45,6 +51,97 @@ function lastOutputRecord(stdout: string): Record<string, unknown> {
   assert.ok(line, "expected fixture output");
   return requiredRecord(JSON.parse(line));
 }
+
+function callWorkspaceFile(
+  containerName: string,
+  method: "agents.files.get" | "agents.files.set",
+  name: string,
+  content?: string,
+) {
+  return runDocker(
+    [
+      "exec",
+      containerName,
+      "node",
+      "/app/openclaw.mjs",
+      "gateway",
+      "call",
+      method,
+      "--expect-url",
+      "ws://127.0.0.1:8080",
+      "--params",
+      JSON.stringify({ agentId: "main", name, content }),
+      "--timeout",
+      String(30_000 * imageSmokeTimeoutMultiplier),
+      "--json",
+    ],
+    { encoding: "utf8", redact: ["openclaw-runtime-image-smoke-password"] },
+  );
+}
+
+async function workspaceFileOutcome(command: Promise<unknown>) {
+  try {
+    await command;
+    return "succeeded";
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error) || error.code !== 1) {
+      return "unexpected-command-failure";
+    }
+    // The Docker error message includes arguments and log tails. Only the
+    // complete JSON reply from gateway call can establish the refusal.
+    const result = asRecord(error);
+    if (result?.killed || result?.timedOut || result?.signal) {
+      return "unexpected-command-failure";
+    }
+    if (typeof result?.stdout === "string" && result.stderr === "") {
+      try {
+        const reply = asRecord(JSON.parse(result.stdout));
+        const reason = asRecord(reply?.error);
+        if (
+          reply?.ok === false &&
+          reason?.type === "gateway_request_error" &&
+          reason.code === "UNAVAILABLE" &&
+          typeof reason.message === "string" &&
+          /^(?:WorkspaceAccessUnavailableError: )?Workspace access is stopped or not ready(?:: code=WORKSPACE_ACCESS_UNAVAILABLE)?$/u.test(
+            reason.message,
+          )
+        ) {
+          return "workspace-unavailable";
+        }
+      } catch {
+        // Unparseable output still needs the diagnostic classification below.
+      }
+    }
+    // Keep the CLI's failure text private. All other outcomes fail the test.
+    if (/ECONNREFUSED|gateway closed/iu.test(error.message)) {
+      return "connection-error-reported";
+    }
+    if (/unauthorized|pairing required/iu.test(error.message)) {
+      return "authentication-error-reported";
+    }
+    if (/SQLITE_BUSY|database is locked/iu.test(error.message)) {
+      return "database-busy-reported";
+    }
+    return "unexpected-exit-1";
+  }
+}
+
+test("a failed CLI cannot establish workspace refusal by quoting its message", async () => {
+  const message = "Workspace access is stopped or not ready";
+  const error = { type: "gateway_request_error", code: "UNAVAILABLE", message };
+  for (const reply of [
+    { ok: false, error: { ...error, type: "gateway_transport_error" } },
+    { ok: false, error: { ...error, message: `Expected: ${message}` } },
+    { file: { content: message } },
+  ]) {
+    const command = runDockerCommand(
+      process.execPath,
+      ["-e", "console.log(process.argv[1]); process.exitCode = 1", JSON.stringify(reply)],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(await workspaceFileOutcome(command), "workspace-unavailable");
+  }
+});
 
 async function workspaceConfigWriteFixture(t: TestContext) {
   const state = await temporaryDirectory(t, "oce-workspace-node-config-");
@@ -145,8 +242,107 @@ describe(
 // and a write-scoped run's native command approval reaches the reviewer.
 
 // Each case starts its own Gateway container (random name, no network) and owns its
-// fixtures, so the three run at once, beside the lane's other files.
+// fixtures. Up to three cases run at once, beside the lane's other files.
 describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
+  test(
+    "runtime image Docker Gateway reads and saves workspace files without a workspace node",
+    imageTestOptions,
+    async (t) => {
+      const workspace = "/home/node/workspace";
+      const admitted = createAdmittedRuntimeImageConfiguration("codex");
+      const agents = requiredRecord(admitted.agents);
+      const { containerName } = await runGatewaySmoke(t, "codex", {
+        configuration: {
+          ...admitted,
+          agents: { ...agents, defaults: { ...requiredRecord(agents.defaults), workspace } },
+        },
+      });
+
+      const name = "AGENTS.md";
+      const path = `${workspace}/${name}`;
+      const initialContent = `Initial Docker workspace fixture ${randomUUID()}\n`;
+      await runDocker(["exec", "-i", containerName, "tee", path], {}, initialContent);
+
+      const { stdout } = await callWorkspaceFile(containerName, "agents.files.get", name);
+      const read = requiredRecord(JSON.parse(stdout));
+      assert.ok(
+        requiredRecord(read.file).content === initialContent,
+        "Gateway read did not return the seeded local bytes",
+      );
+
+      const savedContent = `Updated Docker workspace fixture ${randomUUID()}\n`;
+      await callWorkspaceFile(containerName, "agents.files.set", name, savedContent);
+      const { stdout: onDisk } = await runDocker(["exec", containerName, "cat", path]);
+      assert.ok(onDisk === savedContent, "Gateway save did not update the local file");
+    },
+  );
+
+  test(
+    "runtime image dedicated Codex Gateway refuses file access before node enrollment without private status",
+    imageTestOptions,
+    async (t) => {
+      // Before enrollment, a deployment without private status has neither the
+      // binding volume nor the pod-spec node ID that will arrive after pairing.
+      const workspace = "/home/node/workspace";
+      const admitted = createAdmittedRuntimeImageConfiguration("codex");
+      const agents = requiredRecord(admitted.agents);
+      const configuration = {
+        ...admitted,
+        agents: { ...agents, defaults: { ...requiredRecord(agents.defaults), workspace } },
+      };
+      const directory = await temporaryDirectory(t, "oce-runtime-image-before-node-");
+      const source = join(directory, "openclaw.json");
+      const target = "/etc/openclaw/openclaw.json";
+      await writeFile(source, JSON.stringify(configuration), { mode: 0o644 });
+      const { containerName } = await runGatewaySmoke(t, "codex", {
+        configurationPath: target,
+        entrypoint: KUBERNETES_GATEWAY_RUNTIME_ENTRYPOINT,
+        volumes: [`${source}:${target}:ro`],
+        extraEnvironment: [
+          `OPENCLAW_WORKSPACE_DIR=${workspace}`,
+          "NODE_DISABLE_COMPILE_CACHE=1",
+          "OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF=1",
+        ],
+      });
+      await runDocker([
+        "exec",
+        containerName,
+        "sh",
+        "-ec",
+        'test -z "${OPENCLAW_WORKSPACE_NODE_PATH+x}" && test -z "${OPENCLAW_WORKSPACE_NODE_ID+x}" && test -z "${OPENCLAW_RUNTIME_STATUS_PORT+x}" && test -n "$APP_SERVER_URL"',
+      ]);
+
+      const name = "AGENTS.md";
+      const path = `${workspace}/${name}`;
+      const initialContent = `Gateway-only workspace fixture ${randomUUID()}\n`;
+      const matchesSeed = () =>
+        runDocker(["exec", containerName, "cat", path]).then(
+          ({ stdout }) => stdout === initialContent,
+          () => false,
+        );
+      const seeded = await runDocker(
+        ["exec", "-i", containerName, "tee", path],
+        {},
+        initialContent,
+      ).then(matchesSeed, () => false);
+      assert.ok(seeded, "Could not verify the seeded Gateway workspace file");
+
+      // An existing local file would allow both operations if the Gateway fell
+      // back to disk. Collect both outcomes in order before checking the file.
+      const read = await workspaceFileOutcome(
+        callWorkspaceFile(containerName, "agents.files.get", name),
+      );
+      const save = await workspaceFileOutcome(
+        callWorkspaceFile(containerName, "agents.files.set", name, "unexpected local save\n"),
+      );
+      const diskMatchesSeed = await matchesSeed();
+      assert.ok(
+        read === "workspace-unavailable" && save === "workspace-unavailable" && diskMatchesSeed,
+        `Workspace access before enrollment (read=${read}, save=${save}, diskMatchesSeed=${diskMatchesSeed})`,
+      );
+    },
+  );
+
   test(
     "runtime image Gateway hot-loads its workspace node binding without restarting OpenClaw",
     imageTestOptions,
@@ -195,6 +391,8 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
         entrypoint: KUBERNETES_GATEWAY_RUNTIME_ENTRYPOINT,
         volumes: [`${configurationPath}:/etc/openclaw/openclaw.json:ro`],
         extraEnvironment: [
+          `OPENCLAW_WORKSPACE_DIR=${gatewayWorkspace}`,
+          "NODE_DISABLE_COMPILE_CACHE=1",
           "OPENCLAW_WORKSPACE_NODE_PATH=/home/node/workspace-node-binding/workspace-node.json",
           "OPENCLAW_AGENT_REVISION_ID=revision-workspace-node",
           "OPENCLAW_RUNTIME_STATUS_PORT=18791",
@@ -202,6 +400,29 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
           "OPENCLAW_POD_UID=pod-workspace-node",
         ],
       });
+      // Exercise the shipped launcher without starting a second server in this container.
+      // A cache-triggered process replacement would lose the workspace declaration.
+      await assert.rejects(
+        runDocker([
+          "exec",
+          containerName,
+          "env",
+          "-u",
+          "NODE_DISABLE_COMPILE_CACHE",
+          "NODE_COMPILE_CACHE=/tmp/workspace-launch-cache",
+          "node",
+          "/app/openclaw.mjs",
+          "gateway",
+          "--help",
+        ]),
+        (error: unknown) =>
+          error instanceof Error &&
+          "code" in error &&
+          error.code === 1 &&
+          error.message.includes(
+            "Start the workspace-node Gateway with NODE_DISABLE_COMPILE_CACHE=1",
+          ),
+      );
       const source = stripTypeScriptTypes(
         await readFile(
           new URL("../fixtures/runtime-workspace-node-hot-apply.ts", import.meta.url),
@@ -209,16 +430,7 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
         ),
       );
       const { stdout } = await runDocker(
-        [
-          "exec",
-          "-e",
-          `OCC_TEST_GATEWAY_WORKSPACE=${gatewayWorkspace}`,
-          containerName,
-          "node",
-          "--input-type=module",
-          "-e",
-          source,
-        ],
+        ["exec", containerName, "node", "--input-type=module", "-e", source],
         { timeout: 300_000 * imageSmokeTimeoutMultiplier },
       );
       const line = stdout.trim().split("\n").at(-1);
@@ -226,8 +438,10 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
       const result = JSON.parse(line) as WorkspaceNodeHotApplyReceipt;
       assert.equal(result.sameProcesses, true);
       assert.equal(result.fileTransferAfter.state, "active");
-      assert.equal(result.readBefore, "served by the Gateway host");
+      assert.equal(result.readBefore, "workspace unavailable");
+      assert.equal(result.writeBefore, "workspace unavailable");
       assert.equal(result.readAfter, "served by the workspace node");
+      assert.equal(result.writeAfter, "saved to the workspace node");
       const inspect = await runDocker([
         "inspect",
         containerName,
