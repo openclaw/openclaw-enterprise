@@ -213,33 +213,27 @@ sample was attempted. These checks establish sampled responses only.
 For tests with real model providers and browser interaction, use [QA Matrix Advisory](qa-advisory.md).
 A skipped job does not verify the installed Agent workflow.
 
-Use the `qa-openshell-k3d` pull request label to select the Kubernetes
-[OpenShell test](../openshell.md#guided-native-openclaw-redeployment).
-It starts a disposable installation with a Sandbox Driver, enables the same
-audit setting, and tests two revisions of a dedicated OpenClaw Agent. The
-test sends a message with `chat.send` and compares the ID in the audit event
-with the ID in chat history. It reads the original text through the audit API
-even if the model reports an error. Separate checks require the expected
-reply and a tool result from the assigned worker.
-After redeployment, the API must refuse to open the previous revision's message.
+Apply the `qa-openshell-k3d` label to run the Kubernetes
+[OpenShell test](../openshell.md#guided-native-openclaw-redeployment). It enables
+audit in a disposable installation with a Sandbox Driver and tests two dedicated OpenClaw revisions.
+It compares each `chat.send` message ID with chat history and opens the text,
+even after a model error. Separate checks require the expected reply and worker
+tool result. The API must reject messages from a replaced revision.
 
-For embedded OpenClaw and dedicated Codex, the smoke test sends two messages
-in one Gateway chat. A reader with `read_audit` can list the events. The
-message request must return HTTP 403. The test grants `read_audit_content` on
-the same Agent and opens both events. The second request uses a key that contains
-spaces and exceeds 256 characters. The audit event must use the hash of that
-key. Each event must return the correct message ID and text from chat history.
+For embedded OpenClaw and dedicated Codex, the test sends two messages in one
+Gateway chat. `read_audit` permits event listing but not message access (HTTP
+403). After the test grants `read_audit_content`, both events must return the
+correct ID and text. The second request uses a key with spaces and more than
+256 characters; the event must contain its hash.
 
 For Codex, the test checks that PostgreSQL records the event ID when the
 reader opens its message. The test then makes PostgreSQL refuse the next
 disclosure record. The message request must return HTTP 503.
 
-For each runtime, the installed test sends two requests to
-`POST /agents/{agentId}/chat` in one session. Both requests contain the
-same text. The JSON responses must identify different turns. Both turns
-must have the same session ID in the audit API. The test compares each
-message ID with the ID in chat history. An authorized reader must get
-the exact text through the audit API.
+For each runtime, two `POST /agents/{agentId}/chat` requests send the same text
+in one session. Their responses must identify different turns with the same
+session ID. Each audit event must match its history message ID and return the
+exact text to an authorized reader.
 
 When PostgreSQL rejects the [four records for a successful HTTP chat](../../reference/agent-http-chat.md#kubernetes-configuration-and-audit),
 the user must get a reply. Delivery must preserve each ID without another
@@ -255,12 +249,11 @@ arrives. After recovery, expect the original event ID once for that turn
 and no extra model request. The test counts requests in the OpenShell log
 for dedicated OpenClaw and the provider log otherwise.
 
-For Codex, the test makes OCC reject the Gateway audit credential during
-a third HTTP turn. The Gateway must hold the events after HTTP 401.
-The test restores access and runs the
-[retry command](../../guides/topics/audit-log.md#recover-delayed-runtime-events)
-for each held event. The API must then show the turn start, result,
-HTTP attempt and provider response without another model request.
+For Codex, OCC rejects the Gateway audit credential during a third HTTP turn.
+After HTTP 401, the Gateway holds the events. The test restores access and uses
+the [retry command](../../guides/topics/audit-log.md#recover-delayed-runtime-events).
+The API must show the turn start, result, HTTP attempt, and provider response
+without another model request.
 
 In both OpenClaw modes, two user inputs in one HTTP request must produce
 a completed turn without a message ID. Message lookup must return HTTP 404.

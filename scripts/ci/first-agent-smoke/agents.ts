@@ -430,13 +430,11 @@ export async function readyGateway(
 ): Promise<GatewayPod> {
   const revisionId = typeof revision === "string" ? revision : revision.id;
   const pods = await agentPods(stack, agentId);
-  // Same revision match as scripts/first-agent-model.ts: the gateway Pod
-  // mounts its revision's configuration ConfigMap.
-  const configMap = `gateway-${idHash(agentId)}-rev-${idHash(revisionId)}`;
+  // Match the revision's ConfigMap in a direct or projected Gateway volume.
   const gateways = pods.filter(
     (pod) =>
       pod.metadata.labels?.["openclaw.dev/workload-role"] === "gateway" &&
-      pod.spec?.volumes?.some((volume) => volume.configMap?.name === configMap) &&
+      mountsGatewayRevision(pod, agentId, revisionId) &&
       pod.status?.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
   );
   assert.equal(
@@ -478,7 +476,7 @@ export async function readyGateway(
           const snapshotCreated = await gatewayConfigMapCreatedAt(
             stack,
             namespace,
-            configMap,
+            `gateway-${idHash(agentId)}-rev-${idHash(revisionId)}`,
             agentId,
           );
           const beforeSnapshot = podInterval(revisionCreated, snapshotCreated);
@@ -2193,7 +2191,8 @@ export async function proveCodexAuditInterruptions(
     const before = await ownedPod();
     const previous = container(before);
     assert.ok(before?.metadata.uid && previous?.containerID);
-    assert.equal(typeof previous.restartCount, "number");
+    const previousRestarts = previous.restartCount;
+    assert.ok(typeof previousRestarts === "number");
     await kubectl(
       stack,
       [
@@ -2232,7 +2231,7 @@ export async function proveCodexAuditInterruptions(
             running?.containerID !== undefined &&
             running.containerID !== previous.containerID &&
             typeof running.restartCount === "number" &&
-            running.restartCount > previous.restartCount! &&
+            running.restartCount > previousRestarts &&
             pod.status?.conditions?.some(
               ({ type, status }) => type === "Ready" && status === "True",
             ),
