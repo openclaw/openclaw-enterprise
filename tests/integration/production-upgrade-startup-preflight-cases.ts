@@ -2394,6 +2394,9 @@ exec "$0.fixture" "$@"
   test("a completed migration preflight without a valid check result leaves writers running", async (t) => {
     for (const log of [
       '{"event":"migration.completed","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":"completed"}\n' +
+        '{"event":"migration.checked","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":" "}\n',
       '{"event":"migration.checked","history":null}\n',
       '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' +
         '{"event":"migration.checked","history":"completed"}\n',

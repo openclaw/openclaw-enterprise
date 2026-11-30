@@ -1628,10 +1628,8 @@ run_preflight_jobs() {
               "$evidence_dir/preflight-migration.log" >/dev/null 2>&1 ||
               message="the selected controller image did not report a successful guarded database migration check; no ${writer_qualifier}OCC writer was stopped. Inspect preflight-migration.log in $evidence_dir and select an image that supports --check-for-installation."
           elif [[ "$component" == migration ]]; then
-            jq -Rse '[split("\n")[] | fromjson? | objects] |
-              any(.[]; .event == "migration.checked" and (.history | type == "string")) and
-              all(.[]; .event != "migration.failed")' \
-              "$evidence_dir/preflight-$component.log" >/dev/null 2>&1 ||
+            migration_history_result migration.checked \
+              "$evidence_dir/preflight-migration.log" inline >/dev/null 2>&1 ||
               message="the migration preflight did not report a consistent migration.checked result; no additional OCC writer was stopped. Inspect preflight-migration.log in $evidence_dir."
           else
             grep -qx installation-startup-ready "$evidence_dir/preflight-$component.log" ||
@@ -2073,7 +2071,7 @@ rendered_helm_hooks() {
 migration_history_result() {
   # kubectl combines stdout with the migrator's stderr telemetry. Ignore only
   # the expected stock telemetry. A failure contradicts any successful result.
-  jq -Rser --arg event "$1" '
+  jq -Rser --arg event "$1" --arg mode "${3:-installed}" '
     def stock_telemetry:
       keys == ["event", "service", "severity", "time"] and
       .service == "occ-migration" and .severity == "INFO" and
@@ -2083,7 +2081,12 @@ migration_history_result() {
       objects | select(.event == "migration.failed" or
         (.event == $event and (stock_telemetry | not)))] |
     select(length == 1 and .[0].event == $event) | .[0].history |
-    select(type == "string" and . != "empty" and test("\\A[A-Za-z][A-Za-z0-9]{0,79}\\z"))
+    # Inline preflight can report empty or a legacy name. Separate upgrades
+    # require the installed history identifier recorded in the handoff.
+    select(type == "string") |
+    if $mode == "inline" then select(test("\\S"))
+    else select(. != "empty" and test("\\A[A-Za-z][A-Za-z0-9]{0,79}\\z"))
+    end
   ' "$2"
 }
 
