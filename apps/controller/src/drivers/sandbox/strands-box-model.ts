@@ -111,30 +111,33 @@ function requireResponsesRuntime(
   if (runtime?.kind !== "codex" || Object.keys(runtime.selections).length) {
     refuse();
   }
-  const data = pluginRuntimeConfigMapData(runtime);
-  const files = new Map([
+  const expectedContent = pluginRuntimeConfigMapData(runtime);
+  const remainingFiles = new Map([
     [PLUGIN_RUNTIME_MANIFEST, PLUGIN_RUNTIME_MANIFEST_ENVIRONMENT],
     [PLUGIN_RUNTIME_CODEX_CONFIG, PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT],
   ]);
-  if (requirements.files.length !== files.size) {
+  if (requirements.files.length !== remainingFiles.size) {
     refuse();
   }
   for (const file of requirements.files) {
     if (
-      files.get(file.name) !== file.environmentVariable ||
-      data[file.name] !== file.content ||
-      !files.delete(file.name)
+      remainingFiles.get(file.name) !== file.environmentVariable ||
+      expectedContent[file.name] !== file.content
     ) {
+      refuse();
+    }
+    // Each generated file must appear exactly once.
+    if (!remainingFiles.delete(file.name)) {
       refuse();
     }
   }
 }
 
-function preparedModelKey(requirements: SandboxHarnessContext["requirements"]) {
+function preparedModelKey({ environment, workspaceSetup }: SandboxHarnessContext["requirements"]) {
   // transportVerifier checks namespace, Agent and revision ownership. Require
   // the model key from that exact Secret and refuse a second projection of it.
-  const model = requirements.environment.find(({ name }) => name === OPENAI_RESPONSES.key);
-  const transport = requirements.environment.find(({ name }) => name === "APP_SERVER_TOKEN");
+  const model = environment.find(({ name }) => name === OPENAI_RESPONSES.key);
+  const transport = environment.find(({ name }) => name === "APP_SERVER_TOKEN");
   if (
     !model ||
     !("valueFrom" in model) ||
@@ -156,7 +159,7 @@ function preparedModelKey(requirements: SandboxHarnessContext["requirements"]) {
   const aliasesModelKey = (other: { name: string; key: string }) =>
     other.name === reference.name && other.key === reference.key;
 
-  for (const item of requirements.environment) {
+  for (const item of environment) {
     if (item === model) {
       continue;
     }
@@ -171,7 +174,7 @@ function preparedModelKey(requirements: SandboxHarnessContext["requirements"]) {
       refuse();
     }
   }
-  if (requirements.workspaceSetup && aliasesModelKey(requirements.workspaceSetup.secretKeyRef)) {
+  if (workspaceSetup && aliasesModelKey(workspaceSetup.secretKeyRef)) {
     refuse();
   }
   return { name: reference.name, key: reference.key };
