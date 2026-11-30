@@ -3357,29 +3357,54 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   await filter.fill("");
   assert.equal(await pane.evaluate((node) => node.scrollTop), 0);
 
-  // Following stays enabled while the reader is away from the tail.
-  await pane.focus();
+  // At 320 px the paused hint wraps. Changing the hint must leave the log in place.
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+
+  // Scrolling with the wheel leaves focus on Following, so End alone won't resume reads.
+  await pane.press("End");
+  await waitForCondition(() => pane.evaluate(atBottom), "the newest log line");
+  const following = page.getByRole("button", { name: "Following", exact: true });
+  await following.focus();
+  await pane.hover();
+  await page.mouse.wheel(0, -400);
+  await waitForCondition(async () => !(await pane.evaluate(atBottom)), "leaving the log tail");
+  const paneTop = () => pane.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+  const beforePauseTop = await paneTop();
   const readsBeforePause = await settledFetches(page, path);
   computeDriver.state.lines.push(line(55, "waiting while the reader scrolls"));
-  await page.clock.runFor(4_000);
+  await page.clock.runFor(2_000);
+  const pauseHint = "Paused. Scroll to the bottom or press End in the log.";
+  const pause = page.getByRole("status").filter({ hasText: pauseHint });
+  assert.equal(await pause.isVisible(), true, "the reader can see how to resume log updates");
+  assert.equal(await accessibleDescription(pane), pauseHint);
+  assert.equal(await paneTop(), beforePauseTop, "pausing leaves the log pane in place");
+  assert.equal(await following.evaluate((node) => node === document.activeElement), true);
+  await page.keyboard.press("End");
+  await page.clock.runFor(2_000);
   await waitForIdleFetches(page);
+  assert.equal(await pane.evaluate(atBottom), false, "End outside the log leaves it paused");
   assert.equal(await settledFetches(page, path), readsBeforePause);
-  const pause = page.getByRole("status").filter({ hasText: "Paused. Press End" });
-  assert.equal(await pause.isVisible(), true, "the reader can see why log updates paused");
-  assert.match(await accessibleDescription(pane), /Press End or scroll to the bottom/u);
+  await pane.focus();
   assert.equal(await pane.evaluate((node) => node === document.activeElement), true);
-  const paneTop = () => pane.evaluate((node) => node.getBoundingClientRect().top);
-  const pausedTop = await paneTop();
   await page.keyboard.press("End");
   await waitForCondition(() => pane.evaluate(atBottom), "End reaches the newest loaded line");
   await pause.waitFor({ state: "hidden" });
-  assert.equal(await paneTop(), pausedTop, "the hint leaves the log pane in place");
+  assert.equal(await paneTop(), beforePauseTop, "resuming leaves the log pane in place");
   await page.clock.runFor(2_000);
   await waitForSettledFetches(page, path, readsBeforePause + 1);
   await pane.getByText("waiting while the reader scrolls", { exact: true }).waitFor();
   assert.equal(await pause.isVisible(), false);
-  assert.doesNotMatch(await accessibleDescription(pane), /Paused\. Press End/u);
+  assert.equal((await accessibleDescription(pane)).includes(pauseHint), false);
+  // Let End finish scrolling before Filter changes the length of the log.
+  await waitForCondition(
+    () => pane.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop < 1),
+    "the last line has settled",
+  );
   await filter.fill("keep");
+  assert.equal(await pane.evaluate(overflows), true);
 
   // Reading earlier lines pauses automatic updates, but a manual Refresh is still active.
   await pane.press("Home");
@@ -3401,8 +3426,10 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
     await page.clock.runFor(2_000);
     assert.equal(await page.locator(".log-output-status").textContent(), "Reading output…");
     assert.equal(await pause.isVisible(), false);
-    assert.doesNotMatch(await accessibleDescription(pane), /Paused\. Press End/u);
-    await page.getByRole("button", { name: "Following", exact: true }).click();
+    assert.equal((await accessibleDescription(pane)).includes(pauseHint), false);
+    await following.click();
+    const hint = page.getByRole("status").filter({ hasText: "Updates pause when you scroll up." });
+    assert.equal(await hint.isVisible(), false, "stopping Follow hides the hint");
   } finally {
     refresh.release();
   }

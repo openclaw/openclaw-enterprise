@@ -539,23 +539,19 @@ export function renderAgentLogs(
     tabindex: "0",
     "aria-label": "Runtime log output",
   });
-  const followHint = element("span", {
-    className: "hint",
-    id: "runtime-log-follow-hint",
-    role: "status",
-    hidden: true,
-  });
-  // Keep the hint in place while following so a skipped poll doesn't move the line being read.
+  const pauseHint = "Paused. Scroll to the bottom or press End in the log.";
+  const followHint = element("span", { id: "runtime-log-follow-hint", role: "status" });
+  const followHintRow = element(
+    "span",
+    { className: "hint log-follow-hint", hidden: true },
+    followHint,
+    element("span", { "aria-hidden": "true" }, pauseHint),
+  );
   function showFollowPause(paused: boolean) {
     const enabled =
       following && !unavailable.get(followButton) && logStatus.textContent !== NO_POD_STATUS;
-    setText(
-      followHint,
-      paused && enabled
-        ? "Paused. Press End or scroll to the bottom."
-        : "Updates pause when you scroll up.",
-    );
-    setHidden(followHint, !enabled);
+    setText(followHint, paused && enabled ? pauseHint : "Updates pause when you scroll up.");
+    setHidden(followHintRow, !enabled);
     setDescription(pane, followHint.id, enabled && paused);
   }
   // The view is built before it is shown: size the time column once the pane is laid out.
@@ -1523,7 +1519,7 @@ export function renderAgentLogs(
           ),
           element("div", { className: "log-actions" }, followButton, refreshButton, downloadButton),
         ),
-        followHint,
+        followHintRow,
         previousHint,
         element(
           "div",
