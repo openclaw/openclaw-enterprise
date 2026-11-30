@@ -241,7 +241,7 @@ If both stopped, verify recorded Stops. Recheck Deployments and receipt. Block
 UID, generation or replica changes.
 
 Running Workers require named patch checks and refreshed inventory.
-Denials block. Inconclusive reviews warn. Inventory changes require recorded channel Stops. Preview Worker shutdown before stopping the API. Require zero-replica previews.
+Denials block. Inconclusive reviews warn. Inventory changes require recorded channel Stops. Preview Worker shutdown before API shutdown. Require zero-replica previews.
 
 PATCHes test UID, fresh resource version and replicas. Before Worker shutdown,
 `observe_stopped_writer` confirms zero replicas on the original API Deployment.
@@ -250,7 +250,7 @@ next generation and zero replicas. Recheck Deployments and receipt after drain.
 
 Separate mode verifies Secrets, records writer UIDs and generations, then exits 3.
 Match both generations before Helm. Keep writers stopped and Secrets unchanged.
-Require irreversible SQL approval. Recheck writers and Worker receipt before intent or submission.
+Managed apply requires irreversible SQL approval. Recheck writers and Worker receipt before intent or submission.
 [Pending apply](../guides/deploy/separate-database-upgrade.md) locks existing tables and rechecks
 Installation ownership transactionally. Unknown effects retain lock and kubeconfig.
 Clean up failed verification before retry. Resume requires verified completed history, confirmed Job
