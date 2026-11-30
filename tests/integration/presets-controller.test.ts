@@ -47,7 +47,6 @@ import {
   type ControllerOptions,
   type PlatformUnitOfWork,
 } from "../../packages/occ/src/index.ts";
-import { assertApiError } from "../helpers/api-error.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { presetVariableTemplate } from "../helpers/configuration-preset-template.ts";
@@ -130,7 +129,12 @@ async function createFixture(t: CleanupRegistrar, options: FixtureOptions = {}) 
   assert.ok(controller instanceof OpenClawController);
   const request: (...args: Parameters<ConsoleFixture["request"]>) => Promise<HttpResponse> =
     fixture.request;
-  return { ...fixture, controller, request, admin, audit, state };
+  const expectError = (
+    response: Pick<HttpResponse, "status" | "body">,
+    status: number,
+    operation: string,
+  ) => fixture.fixtureResponse(response, status, ErrorResponse, operation).error;
+  return { ...fixture, controller, request, expectError, admin, audit, state };
 }
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
@@ -258,7 +262,7 @@ async function patchTemplate(
 
 async function deletePreset(fixture: Fixture, namespaceId: string, presetId: string) {
   const response = await fixture.request("DELETE", presetPath(namespaceId, presetId));
-  assert.equal(response.status, 204, JSON.stringify(response.body));
+  assert.equal(response.status, 204, "delete Preset");
 }
 
 // Reads a Preset artifact shipped in deploy/presets.
@@ -541,13 +545,9 @@ describe("Presets", { concurrency: 2 }, () => {
       ["PATCH", presetPath(alpha.id, hidden.id), { name: "Shared name" }],
     ] as const) {
       const conflict = await fixture.request(method, path, { body });
-      assertApiError(conflict, 409, "RESOURCE_CONFLICT", method);
-      assert.equal(
-        fixture.fixtureResponse(conflict, conflict.status, ErrorResponse, "error response").error
-          .message,
-        PRESET_NAME_CONFLICT,
-        method,
-      );
+      const error = fixture.expectError(conflict, 409, method);
+      assert.equal(error.code, "RESOURCE_CONFLICT", method);
+      assert.equal(error.message, PRESET_NAME_CONFLICT, method);
     }
 
     const limited = await fixture.createAccountWithPolicy("preset-reader", (principal) => {
@@ -563,7 +563,7 @@ describe("Presets", { concurrency: 2 }, () => {
     // Listing needs Namespace read, like every Namespace-scoped list; an exact Preset grant alone
     // does not open the collection, so a refusal looks the same as for a missing Namespace.
     const unlisted = await fixture.request("GET", collection(alpha.id), { session });
-    assert.equal(unlisted.status, 403, JSON.stringify(unlisted.body));
+    fixture.expectError(unlisted, 403, "list Presets without Namespace read");
     grantRole(fixture.policy, limited.principal.id, {
       id: "alpha-namespace-reader",
       resource: undefined,
@@ -584,10 +584,10 @@ describe("Presets", { concurrency: 2 }, () => {
       ["GET", collection(beta.id)],
     ] as const) {
       const denied = await fixture.request(method, path, { session, body });
-      assert.equal(denied.status, 403, `${method} ${path}`);
+      fixture.expectError(denied, 403, `${method} ${path}`);
     }
     const wrongOwner = await fixture.request("GET", presetPath(beta.id, visible.id));
-    assert.equal(wrongOwner.status, 404);
+    fixture.expectError(wrongOwner, 404, "read Preset from another Namespace");
     // Writes addressed through the wrong Namespace are a scope miss, not a write conflict.
     for (const method of ["PATCH", "DELETE"]) {
       const misdirected = await fixture.request(
@@ -595,7 +595,7 @@ describe("Presets", { concurrency: 2 }, () => {
         presetPath(beta.id, visible.id),
         method === "PATCH" ? { body: { name: "Moved" } } : {},
       );
-      assertApiError(misdirected, 404, "NOT_FOUND", method);
+      assert.equal(fixture.expectError(misdirected, 404, method).code, "NOT_FOUND", method);
     }
 
     const renamed = await fixture.request("PATCH", presetPath(alpha.id, visible.id), {
@@ -605,7 +605,8 @@ describe("Presets", { concurrency: 2 }, () => {
     assert.equal(renamedPreset.name, "Renamed");
     assert.deepEqual(renamedPreset.template, {});
     await deletePreset(fixture, alpha.id, visible.id);
-    assert.equal((await fixture.request("GET", presetPath(alpha.id, visible.id))).status, 404);
+    const deleted = await fixture.request("GET", presetPath(alpha.id, visible.id));
+    fixture.expectError(deleted, 404, "read deleted Preset");
     // Match every generated ID to its own create event, even for the shared name.
     const created = [visible, hidden, other];
     assert.deepEqual(
@@ -686,10 +687,8 @@ describe("Presets", { concurrency: 2 }, () => {
     const rejected = await fixture.request("PATCH", presetPath(namespace.id, accepted.id), {
       body: { template: oversized },
     });
-    assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
     assert.match(
-      fixture.fixtureResponse(rejected, rejected.status, ErrorResponse, "error response").error
-        .message,
+      fixture.expectError(rejected, 400, "PATCH oversized Preset").message,
       /JSON exceeds maximum size of 1 MiB/,
     );
     assert.deepEqual((await readPreset(fixture, namespace.id, accepted.id)).template, template);
@@ -719,11 +718,7 @@ describe("Presets", { concurrency: 2 }, () => {
         session,
         body: { name: "Unauthorized", template: {} },
       });
-      assert.deepEqual(
-        fixture.fixtureResponse(small, 403, ErrorResponse, method).error,
-        denied,
-        method,
-      );
+      assert.deepEqual(fixture.expectError(small, 403, method), denied, method);
       const auditStart = fixture.audit.events.length;
       const address = fixture.app.server.address();
       assert.ok(address !== null && typeof address !== "string");
@@ -738,11 +733,7 @@ describe("Presets", { concurrency: 2 }, () => {
           '{"name":"Unread","template":{"variables":{"guidance":{"type":"string","default":"',
       });
       assert.ok(refused, `${method}: the controller waited for the unread body`);
-      assert.deepEqual(
-        fixture.fixtureResponse(refused, 403, ErrorResponse, method).error,
-        denied,
-        method,
-      );
+      assert.deepEqual(fixture.expectError(refused, 403, method), denied, method);
       // The refusal keeps its audit row, naming the exact grant the write itself checks.
       assertWriteAuthorizationDenial(
         fixture.audit.events.slice(auditStart),
@@ -794,11 +785,7 @@ describe("Presets", { concurrency: 2 }, () => {
         session,
         body: { name: "Withdrawn", template: {} },
       });
-      assert.deepEqual(
-        fixture.fixtureResponse(refused, 403, ErrorResponse, method).error,
-        denied,
-        method,
-      );
+      assert.deepEqual(fixture.expectError(refused, 403, method), denied, method);
       assert.equal(bindings.includes(binding), false, method);
       // The same caller can still read the whole Preset before we restore the write grant.
       assert.deepEqual(
@@ -892,7 +879,7 @@ describe("Presets", { concurrency: 2 }, () => {
     // Presets may be unfinished. The ordinary API rejects invalid launch fields
     // after Configuration creation; correcting the draft reuses that Configuration.
     const rejected = await postAgent(fixture, namespace.id, rendered, configuration);
-    assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
+    fixture.expectError(rejected, 400, "create Agent with invalid launch fields");
     assert.deepEqual((await fixture.request("GET", agentsPath(namespace.id))).data, []);
     const created = await postAgent(fixture, namespace.id, rendered, configuration, {
       executionMode: "embedded",
@@ -958,7 +945,7 @@ describe("Presets", { concurrency: 2 }, () => {
       const rejected = await fixture.request("POST", collection(alpha.id), {
         body: { name: "Rejected", template },
       });
-      assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
+      fixture.expectError(rejected, 400, "create unsafe Preset");
       assert.equal(JSON.stringify(rejected.body).includes(sentinel), false);
     }
     assert.deepEqual(await listPresets(fixture, alpha.id), []);
@@ -985,7 +972,7 @@ describe("Presets", { concurrency: 2 }, () => {
     const rejectedUpdate = await fixture.request("PATCH", presetPath(alpha.id, preset.id), {
       body: { template: nullRepositoryTemplate },
     });
-    assert.equal(rejectedUpdate.status, 400, JSON.stringify(rejectedUpdate.body));
+    fixture.expectError(rejectedUpdate, 400, "update malformed Preset");
     const unchanged = await readPreset(fixture, alpha.id, preset.id);
     assert.deepEqual(unchanged.template, preset.template);
     const rendered = renderPresetTemplate(preset.template, { secretId: secret.ref.id });
@@ -1011,11 +998,11 @@ describe("Presets", { concurrency: 2 }, () => {
         body: { kind: "agent", ...configuration },
       });
     const denied = await createConfiguration(rendered.configuration, { session });
-    assert.equal(denied.status, 403, JSON.stringify(denied.body));
+    fixture.expectError(denied, 403, "create Configuration without Secret access");
     // Substitution is not an authorization grant, including for an ID from another Namespace.
     const wrongScope = renderPresetTemplate(preset.template, { secretId: wrongSecret.ref.id });
     const invalid = await createConfiguration(wrongScope.configuration);
-    assert.equal(invalid.status, 404, JSON.stringify(invalid.body));
+    fixture.expectError(invalid, 404, "create Configuration with a foreign Secret");
     const admitted = await createConfiguration(rendered.configuration);
     assert.deepEqual(
       field(
@@ -1126,8 +1113,8 @@ describe("Presets", { concurrency: 2 }, () => {
       const rejected = await fixture.request("POST", collection(namespace.id), {
         body: { name: "Rejected", template },
       });
-      assertApiError(rejected, 400, "INVALID_REQUEST");
-      const { error } = fixture.fixtureResponse(rejected, 400, ErrorResponse, "reject Preset");
+      const error = fixture.expectError(rejected, 400, "reject Preset");
+      assert.equal(error.code, "INVALID_REQUEST");
       assert.equal(error.message, message);
       assert.deepEqual(error.details, details);
     }
@@ -1168,12 +1155,9 @@ describe("Presets", { concurrency: 2 }, () => {
       const rejected = await fixture.request("POST", collection(namespace.id), {
         body: { name: "Rejected", template },
       });
-      assertApiError(rejected, 400, "INVALID_REQUEST");
-      assert.equal(
-        fixture.fixtureResponse(rejected, rejected.status, ErrorResponse, "error response").error
-          .message,
-        message,
-      );
+      const error = fixture.expectError(rejected, 400, "reject Preset");
+      assert.equal(error.code, "INVALID_REQUEST");
+      assert.equal(error.message, message);
     }
     assert.deepEqual(await listPresets(fixture, namespace.id), []);
     // Tokens, valid literals and a null Backend still save.
@@ -1190,10 +1174,8 @@ describe("Presets", { concurrency: 2 }, () => {
     const replaced = await fixture.request("PATCH", presetPath(namespace.id, saved.id), {
       body: { template: { agent: { executionMode: "turbo" } } },
     });
-    assert.equal(replaced.status, 400, JSON.stringify(replaced.body));
     assert.equal(
-      fixture.fixtureResponse(replaced, replaced.status, ErrorResponse, "error response").error
-        .message,
+      fixture.expectError(replaced, 400, "update Preset").message,
       'Preset agent.executionMode: must be "embedded" or "dedicated".',
     );
   });
@@ -1240,7 +1222,7 @@ describe("Presets", { concurrency: 2 }, () => {
     assert.deepEqual(field(rendered, "agent", "harnessAuth"), { method: "codex_pat" });
     const configuration = await createAgentConfiguration(fixture, namespace.id, rendered);
     const rejected = await postAgent(fixture, namespace.id, rendered, configuration);
-    assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
+    fixture.expectError(rejected, 400, "create Agent without a credential");
     const secret = await fixture.createSecret(
       namespace.id,
       "Service account token",
@@ -1260,10 +1242,10 @@ describe("Presets", { concurrency: 2 }, () => {
     const emptyNamespace = await fixture.createNamespace("Preset-only namespace", { ready: true });
     const only = await createPreset(fixture, emptyNamespace.id, "Only resource");
     const blocked = await fixture.request("DELETE", `/namespaces/${emptyNamespace.id}`);
-    assert.equal(blocked.status, 409, JSON.stringify(blocked.body));
+    fixture.expectError(blocked, 409, "delete Namespace with a Preset");
     await deletePreset(fixture, emptyNamespace.id, only.id);
     const deleting = await fixture.request("DELETE", `/namespaces/${emptyNamespace.id}`);
-    assert.equal(deleting.status, 202, JSON.stringify(deleting.body));
+    assert.equal(deleting.status, 202, "delete empty Namespace");
 
     const namespace = await fixture.createNamespace("Managed preset bindings", { ready: true });
     const target = await createPreset(fixture, namespace.id, "Bound preset");
@@ -1406,15 +1388,13 @@ describe("Presets", { concurrency: 2 }, () => {
       presetPath(other.id, otherInstalled.data.id),
       { body: { template: boundTemplate } },
     );
-    assert.equal(crossNamespaceUpdate.status, 400, JSON.stringify(crossNamespaceUpdate.body));
+    fixture.expectError(crossNamespaceUpdate, 400, "update Preset with a foreign Secret");
     const otherConfiguration = await createAgentConfiguration(fixture, other.id, rendered);
     const rejected = await postAgent(fixture, other.id, rendered, otherConfiguration, {
       harnessAuth: { method: "api_key", source: secret.ref },
     });
-    assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
     assert.equal(
-      fixture.fixtureResponse(rejected, rejected.status, ErrorResponse, "error response").error
-        .message,
+      fixture.expectError(rejected, 400, "create Agent").message,
       "Secret references cannot cross Namespaces.",
     );
   });
@@ -1590,7 +1570,6 @@ describe("Presets", { concurrency: 2 }, () => {
     const created = [];
     for (const name of ["SWE existing service account", "SWE existing service account reuse"]) {
       const agent = await postAgent(fixture, namespace.id, rendered, configuration, { name });
-      assert.equal(agent.status, 201, JSON.stringify(agent.body));
       const createdAgent = fixture.fixtureResponse(agent, 201, AgentResponse, "create Agent").data;
       assert.equal(createdAgent.executionMode, "dedicated");
       assert.deepEqual(createdAgent.harnessAuth, {
@@ -1635,7 +1614,7 @@ describe("Presets", { concurrency: 2 }, () => {
         const response = await fixture.request(method, path, {
           body: { name: "Unsafe", template: candidate },
         });
-        assert.equal(response.status, 400, JSON.stringify(response.body));
+        fixture.expectError(response, 400, `${method} unsafe password Preset`);
         assert.equal(JSON.stringify(response.body).includes("sentinel-credential"), false);
       }
     }
@@ -1716,7 +1695,7 @@ describe("Presets", { concurrency: 2 }, () => {
     // defaults from creation do not block the deletion request.
     const leaving = await fixture.createNamespace("Leaving namespace", { ready: true });
     const leave = await fixture.request("DELETE", `/namespaces/${leaving.id}`);
-    assert.equal(leave.status, 202, JSON.stringify(leave.body));
+    assert.equal(leave.status, 202, "delete Namespace before startup");
     await Promise.all([
       fixture.controller.initializeDefaultPresets(principal.id),
       fixture.controller.initializeDefaultPresets(principal.id),
@@ -1742,7 +1721,7 @@ describe("Presets", { concurrency: 2 }, () => {
     const createDeniedDefaults = () =>
       fixture.request("POST", "/namespaces", { session, body: { name: "Denied defaults" } });
     const denied = await createDeniedDefaults();
-    assert.equal(denied.status, 403);
+    fixture.expectError(denied, 403, "create Namespace with denied defaults");
     const afterDenied = await fixture.request("GET", "/namespaces");
     assert.equal(
       fixture
@@ -1773,7 +1752,7 @@ describe("Presets", { concurrency: 2 }, () => {
       ],
     ] as const) {
       const early = await fixture.request(method, path, { body });
-      assertApiError(early, 409, "NAMESPACE_NOT_READY", method);
+      assert.equal(fixture.expectError(early, 409, method).code, "NAMESPACE_NOT_READY", method);
     }
     // The first principal can create Presets, but only the administrator may seed at startup.
     const fresh = await persistedNamespace(fixture, "Empty before administrator selection");
@@ -1906,11 +1885,11 @@ describe("Presets", { concurrency: 2 }, () => {
     const before = await listPresetDocuments(fixture, edited.id);
     const blockingSecret = await fixture.createSecret(edited.id, "blocking-secret", "value");
     const blocked = await fixture.request("DELETE", `/namespaces/${edited.id}`);
-    assertApiError(blocked, 409, "NAMESPACE_NOT_EMPTY");
+    const error = fixture.expectError(blocked, 409, "delete Namespace");
+    assert.equal(error.code, "NAMESPACE_NOT_EMPTY");
     // Only the edited default is named; unmodified defaults are deleted with the Namespace.
     assert.equal(
-      fixture.fixtureResponse(blocked, blocked.status, ErrorResponse, "error response").error
-        .message,
+      error.message,
       `The requested Namespace is not empty. It still contains: Presets (${first.id}), Secrets (${blockingSecret.id}).`,
     );
     const after = await listPresetDocuments(fixture, edited.id);
@@ -2284,7 +2263,7 @@ describe("Presets", { concurrency: 2 }, () => {
       await createPreset(fixture, seeded.id, preset.name, preset.template);
     }
     const deleted = await fixture.request("DELETE", `/namespaces/${seeded.id}`);
-    assert.equal(deleted.status, 202, JSON.stringify(deleted.body));
+    assert.equal(deleted.status, 202, "delete Namespace with shipped defaults");
     assert.deepEqual(
       await fixture.controller.transact((state) => state.presets.listPresets(seeded.id)),
       [],
@@ -2292,7 +2271,7 @@ describe("Presets", { concurrency: 2 }, () => {
     const stale = await fixture.createNamespace("Stale default", { ready: true });
     const staleCopy = await createPreset(fixture, stale.id, shipped[1].name, shipped[1].template);
     const staleDeleted = await fixture.request("DELETE", `/namespaces/${stale.id}`);
-    assert.equal(staleDeleted.status, 202, JSON.stringify(staleDeleted.body));
+    assert.equal(staleDeleted.status, 202, "delete Namespace with a stale default");
     assert.equal(
       auditFrom(fixture, "namespace-deletion").some(
         (event) => event.action === "openclaw.presets.delete" && event.resource.id === staleCopy.id,
@@ -2307,13 +2286,13 @@ describe("Presets", { concurrency: 2 }, () => {
     const editedCopy = await createPreset(fixture, edited.id, shipped[2].name, old);
     const renamedCopy = await createPreset(fixture, edited.id, "my-codex", shipped[3].template);
     const blocked = await fixture.request("DELETE", `/namespaces/${edited.id}`);
-    assertApiError(blocked, 409, "NAMESPACE_NOT_EMPTY");
+    const error = fixture.expectError(blocked, 409, "delete Namespace");
+    assert.equal(error.code, "NAMESPACE_NOT_EMPTY");
     // The message lists them in storage order.
     const listed = (await listPresets(fixture, edited.id)).map(({ id }) => id);
     assert.deepEqual([...listed].sort(), [editedCopy.id, renamedCopy.id].sort());
     assert.equal(
-      fixture.fixtureResponse(blocked, blocked.status, ErrorResponse, "error response").error
-        .message,
+      error.message,
       `The requested Namespace is not empty. It still contains: Presets (${listed.join(", ")}).`,
     );
   });
