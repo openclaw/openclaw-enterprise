@@ -15,15 +15,15 @@ author: freeqaz-openai
 
 ## Summary
 
-On a dedicated installation, let one Kubernetes tenant use the Box 0.3.1
-launcher. A saved Codex Agent can answer a turn without seeing its OpenAI key.
+On a dedicated installation, let one Kubernetes tenant use a pinned release of
+the Box launcher. A saved Codex Agent can answer a turn without seeing its OpenAI key.
 Every process in the Agent may use the approved route.
 
 ## Motivation
 
 The [current driver](../../docs/reference/drivers/strands-box.md) needs a
 [container receiver](https://github.com/strands-agents/box/pull/482) absent
-from that release. The released launcher starts its own child. To isolate it,
+from Box 0.3.1 and 0.3.3. The released launcher starts its own child. To isolate it,
 Box needs unmasked procfs, which Kubernetes Restricted admission denies.
 
 ## Proposal
@@ -140,8 +140,8 @@ above. Capture runtime evidence for each outcome.
 
 ## Delivery and verification
 
-Both implementation branches ran Box **0.3.1** against a controlled TLS
-provider. Live OpenAI inference, production upgrades and other node images
+Earlier builds of both implementation branches ran Box **0.3.1** against a
+controlled TLS provider. Qualify **0.3.3** separately before upgrading the pin. Live OpenAI inference, production upgrades and other node images
 remain unverified.
 
 - [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) (AC-1–3)
