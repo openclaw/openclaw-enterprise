@@ -111,6 +111,34 @@ export function strandsBoxEndpointEgress({ cidr, port }: { cidr: string; port: n
   return { to: [{ ipBlock: { cidr } }], ports: [{ protocol: "TCP", port }] };
 }
 
+export function strandsBoxGatewayEgress(routing: KubernetesGatewayRoutingOptions) {
+  return {
+    to: [
+      {
+        namespaceSelector: {
+          matchLabels: { "kubernetes.io/metadata.name": routing.envoyNamespace },
+        },
+        podSelector: {
+          matchLabels: {
+            "app.kubernetes.io/component": "proxy",
+            "app.kubernetes.io/managed-by": "envoy-gateway",
+            "app.kubernetes.io/name": "envoy",
+            "gateway.envoyproxy.io/owning-gateway-namespace": routing.gatewayNamespace,
+            "gateway.envoyproxy.io/owning-gateway-name": routing.gatewayName,
+          },
+        },
+      },
+    ],
+    ports: [{ protocol: "TCP", port: routing.envoyHttpsTargetPort ?? 10443 }],
+  };
+}
+
+export type StrandsBoxGateway = {
+  readonly host: string;
+  readonly port: number;
+  readonly egress: ReturnType<typeof strandsBoxGatewayEgress>;
+};
+
 /** Static routes depend on prepared inputs, including enrollment intent even after its Secret is retired. */
 export function strandsBoxStaticNetworkPolicy(
   context: SandboxHarnessContext,
@@ -154,32 +182,7 @@ export function strandsBoxStaticNetworkPolicy(
         ports: [{ protocol: "TCP", port: STRANDS_STATUS_PORT }],
       },
     ],
-    egress: [
-      ...(gateway
-        ? [
-            {
-              to: [
-                {
-                  namespaceSelector: {
-                    matchLabels: { "kubernetes.io/metadata.name": routing.envoyNamespace },
-                  },
-                  podSelector: {
-                    matchLabels: {
-                      "app.kubernetes.io/component": "proxy",
-                      "app.kubernetes.io/managed-by": "envoy-gateway",
-                      "app.kubernetes.io/name": "envoy",
-                      "gateway.envoyproxy.io/owning-gateway-namespace": routing.gatewayNamespace,
-                      "gateway.envoyproxy.io/owning-gateway-name": routing.gatewayName,
-                    },
-                  },
-                },
-              ],
-              ports: [{ protocol: "TCP", port: routing.envoyHttpsTargetPort ?? 10443 }],
-            },
-          ]
-        : []),
-      resolverEgress(dns),
-    ],
+    egress: [...(gateway ? [strandsBoxGatewayEgress(routing)] : []), resolverEgress(dns)],
   };
 }
 
@@ -191,7 +194,7 @@ export function strandsBoxResources(
   labels: Readonly<Record<string, string>>,
   hash: string,
   transportHash: string,
-  gateway: { readonly host: string; readonly port: number } | undefined,
+  gateway: StrandsBoxGateway | undefined,
   networkPolicy: ReturnType<typeof strandsBoxStaticNetworkPolicy>,
   endpointEgress: readonly ReturnType<typeof strandsBoxEndpointEgress>[],
 ): readonly KubernetesObject[] {

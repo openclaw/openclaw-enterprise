@@ -18,6 +18,7 @@ import {
   dismissOnBackdrop,
   jsonObjectDiagnostic,
   mayReturnFocus,
+  patchChildren,
   revealStatus,
   setHidden,
   setText,
@@ -936,6 +937,7 @@ export function createPluginFields({
     selected,
     managed,
     expanded,
+    retained,
     defaultReviewer,
     defaultReviewerLabel,
     hasDefaultReviewers,
@@ -946,6 +948,7 @@ export function createPluginFields({
     selected: EditableSelection | null | undefined;
     managed: ManagedTools | undefined;
     expanded: boolean;
+    retained: HTMLDetailsElement | undefined;
     defaultReviewer: HTMLLabelElement | null;
     defaultReviewerLabel: string | undefined;
     hasDefaultReviewers: boolean;
@@ -965,15 +968,42 @@ export function createPluginFields({
     } else {
       badgeText = "Inherits defaults";
     }
-    const actions = element(
-      "span",
-      { className: "plugin-tool-actions" },
+    // Keep the pressed text connected. The checkbox and policy fields need new
+    // handlers bound to the latest selection and permissions.
+    const summary = retained?.querySelector(":scope > summary") ?? element("summary");
+    const heading =
+      retained?.querySelector(".plugin-tool-heading") ??
+      element("span", { className: "plugin-tool-heading" });
+    const actions =
+      retained?.querySelector(".plugin-tool-actions") ??
+      element("span", { className: "plugin-tool-actions" });
+    if (retained) {
+      actions.querySelector("input")?.remove();
+      for (const hint of summary.querySelectorAll(".plugin-id, .plugin-tool-description")) {
+        hint.remove();
+      }
+    } else {
+      summary.append(heading, actions);
+    }
+    patchChildren(heading, [
+      element("strong", {}, tool.name),
+      badgeText === null ? null : element("span", { className: "badge" }, badgeText),
+    ]);
+    patchChildren(actions, [
       element(
         "span",
         { className: "button button--sm plugin-tool-policy-action" },
         savedPolicy === null ? "Details" : "Tool policy",
       ),
-    );
+    ]);
+    if (tool.name !== tool.id) {
+      actions.before(element("code", { className: "hint plugin-id" }, tool.id));
+    }
+    if (tool.description) {
+      actions.before(
+        element("span", { className: "hint plugin-tool-description" }, tool.description),
+      );
+    }
     const row = element(
       "fieldset",
       {
@@ -992,27 +1022,16 @@ export function createPluginFields({
         : null,
       tool.ownerId ? element("p", { className: "hint" }, `Provided by ${tool.ownerId}`) : null,
     );
-    const toolDetails = element(
-      "details",
-      { className: "plugin-tool-row", "data-tool": tool.id },
-      element(
-        "summary",
-        {},
-        element(
-          "span",
-          { className: "plugin-tool-heading" },
-          element("strong", {}, tool.name),
-          badgeText === null ? null : element("span", { className: "badge" }, badgeText),
-        ),
-        tool.name === tool.id ? null : element("code", { className: "hint plugin-id" }, tool.id),
-        tool.description
-          ? element("span", { className: "hint plugin-tool-description" }, tool.description)
-          : null,
-        actions,
-      ),
-      row,
-    );
+    const toolDetails =
+      retained ??
+      element("details", { className: "plugin-tool-row", "data-tool": tool.id }, summary);
+    toolDetails.toggleAttribute("data-tool-unavailable", tool.available === false);
+    if (retained) {
+      retained.querySelector(":scope > fieldset")?.remove();
+    }
+    toolDetails.append(row);
     toolDetails.open = expanded;
+    toolDetails.ontoggle = null;
     if (savedPolicy === null) {
       return toolDetails;
     }
@@ -1111,13 +1130,13 @@ export function createPluginFields({
     enabledOverride.addEventListener("click", (event) => event.stopPropagation());
     enabledOverride.addEventListener("change", () => writeTool("enabled", enabledOverride.checked));
     actions.append(enabledOverride);
-    toolDetails.addEventListener("toggle", () => {
+    toolDetails.ontoggle = () => {
       if (toolDetails.open) {
         toolApprovers?.refreshNames?.();
       } else {
         toolApprovers?.pauseNames?.();
       }
-    });
+    };
     if (toolDetails.open) {
       toolApprovers?.refreshNames?.();
     }
@@ -1138,7 +1157,7 @@ export function createPluginFields({
     );
   }
 
-  function render(focusRefusal = false) {
+  function render(focusRefusal = false, previousCatalog?: PluginFieldCatalog | null) {
     rememberExpandedTools();
     const active = document.activeElement;
     const hadDialogFocus = focusRefusal && dialog.open && dialog.contains(active);
@@ -1205,6 +1224,7 @@ export function createPluginFields({
     if (tabs[1].activeId && !Object.hasOwn(values ?? {}, tabs[1].activeId)) {
       clearDetails(tabs[1]);
     }
+    const samePlugin = renderedTab === tabState() && renderedPlugin === tabState().activeId;
     renderedTab = tabState();
     renderedPlugin = renderedTab.activeId;
     const open = renderedTab.expanded;
@@ -1262,9 +1282,12 @@ export function createPluginFields({
       const selected = values?.[entry.id];
       let defaultReviewer: HTMLLabelElement | null = null;
       let defaultReviewerLabel: string | undefined;
-      const details = element(
+      let details = element(
         "div",
-        { className: "plugin-card", "data-plugin": entry.id },
+        {
+          className: "plugin-card",
+          "data-plugin": entry.id,
+        },
         button(
           "Back to plugins",
           () => {
@@ -1710,15 +1733,17 @@ export function createPluginFields({
           ),
         );
       }
+      const matchesTool = (tool: Tool, query: string) =>
+        [tool.name, tool.description ?? "", tool.id].some((value) =>
+          value.toLowerCase().includes(query),
+        );
       const toolRows: [Tool, HTMLDetailsElement][] = [];
       const toolFilterStatus = element("div", { role: "status" });
       const filterTools = () => {
         const query = tabState().toolQuery.toLowerCase();
         let firstMatch: HTMLDetailsElement | undefined;
         for (const [tool, row] of toolRows) {
-          const matches = [tool.name, tool.description ?? "", tool.id].some((value) =>
-            value.toLowerCase().includes(query),
-          );
+          const matches = matchesTool(tool, query);
           setHidden(row, !matches);
           if (matches) {
             firstMatch ??= row;
@@ -1788,23 +1813,79 @@ export function createPluginFields({
         }
         details.append(element("div", { className: "form-field" }, filter, toolFilterStatus));
       }
+      // A sibling's lookup keeps this entry unchanged. Our own lookup can
+      // replace it, but the pressed tool must still be in the returned catalog.
+      const previousEntry = (previousCatalog?.knownEntries ?? previousCatalog?.entries)?.find(
+        (item) => item.id === entry.id,
+      );
+      const sameEntry = previousEntry === entry;
+      const finishedLoading =
+        previousEntry?.toolStatus === "loading" && entry.toolStatus === "loaded";
+      const card =
+        samePlugin &&
+        focusedToolDisclosure &&
+        focusedPlugin === entry.id &&
+        (sameEntry || finishedLoading) &&
+        !entry.toolError &&
+        entry.available !== false &&
+        !hasManagedTools &&
+        !disabled &&
+        !focusRefusal &&
+        !catalog?.access &&
+        !reloadRequired
+          ? detail.querySelector<HTMLDivElement>(":scope > .plugin-card")
+          : null;
+      const pressed =
+        card?.contains(active) && active?.matches(":active")
+          ? active.closest<HTMLDetailsElement>(
+              ".plugin-tool-row:not([hidden], [data-tool-unavailable])",
+            )
+          : null;
+      // Chromium cancels the click if the pressed summary leaves the document.
+      const pressedTool = pressed && focusedTool ? tools.get(focusedTool) : undefined;
+      const retained =
+        pressedTool &&
+        (sameEntry || entry.tools?.some((tool) => tool === pressedTool)) &&
+        pressedTool.available !== false &&
+        matchesTool(pressedTool, tabState().toolQuery.toLowerCase())
+          ? pressed
+          : null;
+      if (retained && card) {
+        for (const child of [...card.children]) {
+          if (child !== retained) {
+            child.remove();
+          }
+        }
+        card.prepend(...details.children);
+        card.style.minBlockSize = "";
+        details = card;
+      }
+      let insertBefore = retained;
       for (const tool of tools.values()) {
+        const keep = tool.id === focusedTool ? retained : null;
         const toolDetails = createPluginToolRow({
           entry,
           tool,
           selected: values === null ? null : selected,
           managed: managedTools,
           expanded: open.has(tool.id),
+          retained: keep ?? undefined,
           defaultReviewer,
           defaultReviewerLabel,
           hasDefaultReviewers,
           hasToolReviewers,
         });
         toolRows.push([tool, toolDetails]);
-        details.append(toolDetails);
+        if (keep) {
+          insertBefore = null;
+        } else {
+          details.insertBefore(toolDetails, insertBefore);
+        }
       }
       filterTools();
-      detail.replaceChildren(details);
+      if (!retained) {
+        detail.replaceChildren(details);
+      }
     } else if (configuredOnly && values === null) {
       detail.replaceChildren();
     } else {
@@ -1913,6 +1994,7 @@ export function createPluginFields({
       render();
     },
     setCatalog(value: PluginFieldCatalog, transition?: "refusal") {
+      const previousCatalog = catalog;
       const resumeSearch = !configuredOnly && !catalog?.canLoad && tabs[0].query.trim() !== "";
       const load =
         dialog.open &&
@@ -1924,7 +2006,7 @@ export function createPluginFields({
         showConfigured(false);
         loadOrWaitForCatalog();
       } else {
-        render(transition === "refusal");
+        render(transition === "refusal", previousCatalog);
       }
     },
   };

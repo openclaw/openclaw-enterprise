@@ -117,6 +117,9 @@ export const PluginsCatalogConflict = story("pluginsCatalogConflict");
 export const PluginsDetailsConflict = story("pluginsDetailsConflict");
 export const PluginsAgentDeleting = story("pluginsAgentDeleting");
 export const PluginApproversInherited = story("pluginApproversInherited");
+export const SavedToolPolicyWhileLoading = story("savedToolPolicyWhileLoading", {
+  openInNewTab: true,
+});
 export const PluginApproversOverrides = story("pluginApproversOverrides");
 export const PluginApproversLookup = story("pluginApproversLookup");
 export const PluginApproversDirectoryUnavailable501 = story(

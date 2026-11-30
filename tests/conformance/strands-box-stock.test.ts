@@ -8,6 +8,7 @@ import type {
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import {
   strandsBoxEndpointEgress,
+  strandsBoxGatewayEgress,
   strandsBoxResources,
   strandsBoxStaticNetworkPolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
@@ -72,7 +73,7 @@ function render(context: Context, routing: Routing, options = selection(context.
     {},
     "a".repeat(64),
     "b".repeat(64),
-    gateway,
+    { ...gateway, egress: strandsBoxGatewayEgress(routing) },
     staticPolicy,
     [strandsBoxEndpointEgress({ cidr: "192.0.2.7/32", port: 443 })],
   );
@@ -154,7 +155,7 @@ test("only the stock supervisor receives the API key and unmasked procfs", async
   );
 
   const receiver = render(context, routing, selection());
-  assert.deepEqual(receiver.workload.gateway, gateway);
+  assert.deepEqual(receiver.workload.gateway, { ...gateway, egress: receiver.network.egress![0] });
   assert.equal(receiver.pod.runtimeClassName, undefined);
   assert.ok(receiver.pod.containers.every((c) => !c.securityContext?.procMount));
   assert.match(receiver.data["box.toml"]!, /container-agent = true/u);

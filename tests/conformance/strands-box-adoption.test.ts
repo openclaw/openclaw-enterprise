@@ -8,6 +8,7 @@ import {
   type KubernetesObject,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
+import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
 import { gatewayRouting, routedRevision, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 
 type Resource = KubernetesObject & {
@@ -18,7 +19,10 @@ type Resource = KubernetesObject & {
   immutable?: boolean;
 };
 
-function harness() {
+type Context = Parameters<StrandsBoxSandboxDriver["provisionHarness"]>[0];
+type Routing = ConstructorParameters<typeof StrandsBoxSandboxDriver>[1]["routing"];
+
+function harness(prepared?: Context, routing: Routing = gatewayRouting) {
   const driver = new StrandsBoxSandboxDriver(
     {
       kubernetes: {
@@ -29,17 +33,20 @@ function harness() {
       policy: { network: { endpoints: [{ host: "127.0.0.2", ports: [31443] }] } },
     },
     {
-      id: "strands",
+      id: prepared?.revision.sandboxDriverId ?? "strands",
       authentication: { mode: "inCluster" },
       dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
-      routing: gatewayRouting,
+      routing,
     },
   );
-  const revision = routedRevision(
-    { id: "kubernetes", implementation: "kubernetes" },
-    { sandboxDriverId: driver.id },
-  );
-  const namespace = { ...tenant, name: "execution", status: "ready" } as const;
+  const revision =
+    prepared?.revision ??
+    routedRevision(
+      { id: "kubernetes", implementation: "kubernetes" },
+      { sandboxDriverId: driver.id },
+    );
+  const namespace =
+    prepared?.namespace ?? ({ ...tenant, name: "execution", status: "ready" } as const);
   const ref = driver.harnessResource({ namespace, revision });
   const resources = new Map<string, Resource>();
   const reads = new Map<string, number>();
@@ -132,12 +139,12 @@ function harness() {
     },
   };
   Object.setPrototypeOf(client, KubernetesObjectApi.prototype);
-  const context: Parameters<typeof driver.provisionHarness>[0] = {
+  const context: Context = {
     namespace,
     revision,
     kubernetes: client,
     signal: new AbortController().signal,
-    requirements: {
+    requirements: prepared?.requirements ?? {
       image: "fixture.invalid/box:synthetic",
       loginMode: "api_key",
       command: [...RUNTIME_WRAPPER_COMMAND, "process.exitCode = 0"],
@@ -309,6 +316,85 @@ test("Strands Box reuses matching ConfigMap created after preflight", async () =
   assert.deepEqual(await f.provision(), f.ref);
   assert.ok(!f.creates.includes(f.configMap));
   assert.ok(f.creates.includes(f.deployment));
+});
+
+test("Strands Box resumes a receiver from the previous Worker's immutable ConfigMap", async () => {
+  const routing: Routing = {
+    hostname: "agents.example.internal",
+    gatewayName: "oce-agent-gateways",
+    gatewayNamespace: "openclaw-system",
+    envoyNamespace: "envoy-gateway-system",
+  };
+  // Use Compute's actual split workspace launch and its revision-owned setup and transport Secrets.
+  const fixture = providerEndpointFixture({
+    servicePrincipalCredentials: { mode: "disabled" },
+    gatewayRouting: routing,
+  });
+  Object.assign(fixture.sandbox, { implementation: "strands-box" });
+  Object.assign(fixture.revision.compute, {
+    admission: fixture.driver.admitRevision(fixture.revision),
+  });
+  await fixture.prepare();
+  fixture.setGatewayServing();
+  fixture.setSetupAvailable(true);
+  fixture.observePods([fixture.pod("ready")]);
+  assert.equal((await fixture.prepare()).ready, true);
+  const prepared: Context = fixture.provisions[0]!;
+  const f = harness(prepared, routing);
+  for (const name of ["OPENCLAW_NODE_SETUP_CODE", "APP_SERVER_TOKEN"]) {
+    const entry = prepared.requirements.environment.find((item) => item.name === name);
+    assert.ok(entry && "valueFrom" in entry);
+    const secretName = entry.valueFrom.secretKeyRef.name;
+    const secret = await fixture.core.readNamespacedSecret({ name: secretName });
+    assert.ok(secret.metadata);
+    f.resources.set(`Secret/${secretName}`, { ...secret, metadata: secret.metadata });
+  }
+
+  // Interrupt preparation after the ConfigMap, before any Service or Deployment was created.
+  const interrupted = new Error("Worker interrupted");
+  f.effects.beforeCreate = (resource) => {
+    if (resource.kind === "Service") {
+      throw interrupted;
+    }
+  };
+  await assert.rejects(f.provision(), interrupted);
+  delete f.effects.beforeCreate;
+  const map = f.resources.get(f.configMap);
+  assert.ok(map?.immutable && map.data?.["workload.json"]);
+  assert.ok(!f.resources.has(f.deployment));
+
+  // Seed the exact previous wire layout independently of the current Gateway rule builder.
+  const manifest: Record<string, unknown> = JSON.parse(map.data["workload.json"]);
+  manifest.gateway = {
+    host: "agents.example.internal",
+    port: 443,
+    egress: {
+      to: [
+        {
+          namespaceSelector: {
+            matchLabels: { "kubernetes.io/metadata.name": "envoy-gateway-system" },
+          },
+          podSelector: {
+            matchLabels: {
+              "app.kubernetes.io/component": "proxy",
+              "app.kubernetes.io/managed-by": "envoy-gateway",
+              "app.kubernetes.io/name": "envoy",
+              "gateway.envoyproxy.io/owning-gateway-namespace": "openclaw-system",
+              "gateway.envoyproxy.io/owning-gateway-name": "oce-agent-gateways",
+            },
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 10443 }],
+    },
+  };
+  const previous = JSON.stringify(manifest);
+  f.resources.set(f.configMap, { ...map, data: { ...map.data, "workload.json": previous } });
+  const created = f.creates.length;
+  assert.deepEqual(await f.provision(), f.ref);
+  assert.ok(f.resources.has(f.deployment));
+  assert.ok(!f.creates.slice(created).includes(f.configMap));
+  assert.ok(f.resources.get(f.configMap)?.data?.["workload.json"] === previous);
 });
 
 test("Strands Box refuses a deleting ConfigMap with matching revision metadata", async () => {
