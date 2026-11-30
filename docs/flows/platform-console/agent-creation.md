@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-11-25
-last_updated_session: authoring-run/8e16452d-53c6-4819-8002-1f5cbb5601bc
+updated: 2026-11-26
+last_updated_session: authoring-run/d31dceff-ccfa-45ce-87c9-dd7496e7e787
 ---
 
 # Console Agent creation
@@ -75,11 +75,11 @@ a ready model CredentialSource reference for [credential-scoped Codex discovery]
 Console does not send a Secret or raw token for discovery. Pagination is upstream;
 filtering is local. Credential, provider, and Harness changes invalidate pending reads.
 
-Fields for model Namespace Secrets, people search, and Slack tokens use the shared
+Fields for model Namespace Secrets use the shared
 [Secret picker](agent-editing.md#4-render-draft-revision-or-channels). When a field first opens,
 `renderCreateAgent` reads `GET /namespaces/:namespaceId/permissions/secrets`: the readable
 Secrets the caller may not `operate`, reported only to a caller with Namespace read and Agent
-`create`. Agent create, Configuration create and the people search refuse such a Secret, so each
+`create`. Agent create and Configuration create refuse such a Secret, so each
 field lists it disabled with its reason and never stages it; the Preset's **Use existing Secret**
 list does the same, and **Use Preset** refuses it. A permission reread, a refused create or an
 inline Secret create reads the answer again. A failed read keeps the last answer, or marks
@@ -93,46 +93,47 @@ restore that choice or replace a newer one. Accepting a choice marks the draft a
 ### 2. Choose a model and starter Configuration
 
 `create.mts:updateModelConfiguration` preserves authored `plugins.allow` and
-`plugins.deny` while changing Codex runtime wiring. Missing and empty allowlists
-remain unrestricted. An explicit `plugins.entries.codex.enabled: false` survives
-a round trip. Dedicated Codex enables the plugin at startup if the draft passes
-admission. Returning to OpenClaw through the Harness selector or model JSON restores
-the original disabled entry when the projected entry is unchanged. Operator edits
-and deletions to the Dedicated projection of an originally disabled native Codex
-entry survive the switch. The form uses the existing server preflight and
-provisioning admission. A refusal leaves the editable
-Configuration unchanged. See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
+`plugins.deny` while changing Codex runtime wiring. Missing or empty allowlists
+remain unrestricted. An explicit `plugins.entries.codex.enabled` set to `false`
+survives a round trip. Dedicated Codex enables the plugin at startup after admission.
+Returning to OpenClaw through the Harness selector or model JSON restores the
+disabled entry if its Dedicated projection is unchanged. Operator edits and
+deletions persist. Server preflight and provisioning
+admission still apply. A refusal leaves the editable Configuration unchanged.
+See [runtime admission](../../reference/harness-execution.md#native-runtime-selection).
 
 `create.mts:MODEL_CHOICES` supplies unauthenticated static lists and manual entry.
-`renderAgentForm` toggles `manualModel`, invoking `updateModelConfiguration` and
-`updateControls`. Manual mode preserves `model.value` and clears the dropdown.
-`resetModelChoices` restores the current provider's list, including Configuration
-JSON changes, retaining only listed models; otherwise both inputs clear.
-Provider and authentication changes normally reset the model. `updateControls`
-sets the button label, visibility, and required input; the toggle moves focus.
-Returning preserves credentials and unrelated Configuration. Saved Configuration
-and pending requests lock the toggle.
+`renderAgentForm` toggles `manualModel`, calls `updateModelConfiguration` and
+`updateControls`, and moves focus. Manual mode preserves `model.value` and clears
+the dropdown. `resetModelChoices` restores the current provider's list after
+Configuration JSON changes too. It retains listed models and otherwise clears both
+inputs. Provider and authentication changes normally reset the model.
+`updateControls` sets the button label, visibility, and required input. Returning
+preserves credentials and unrelated Configuration. A saved Configuration or pending
+request locks the toggle.
 
-If Codex model, provider or Harness controls encounter malformed `plugins.allow`,
-the form keeps the JSON as typed and focuses **Configuration JSON**. Use an
-array of strings or remove the field. A refused model selection, provider change,
-or Harness change keeps the last applied model, provider, Harness, and execution
-mode. The authentication method can still change: the form clears the prior
-credential and shows the new method's fields without changing the model or JSON.
+When `setModelFieldValue` replaces edited Model ID or Configuration JSON, it
+clears that field’s Undo and Redo history, including unrelated edits. This
+applies to **Reset template**, plugin restoration and **Apply channel settings**.
+Canceled or unchanged resets preserve history. Undo can still cross between
+these editors. After a discard, focus other fields directly to undo their edits.
 
-Before merging a model selection, `canMergeModelCatalog` checks the provider list
-that the selection would update. If the list is malformed, the form keeps the
-draft JSON as typed, opens **Advanced settings**, and focuses **Configuration JSON**.
-The warning names the affected `models.providers.<provider>.models` field. The
-edit sends no write request. [Correct the list and retry](../../reference/console/create-and-deploy.md#create-an-agent)
-to apply the model.
+If Codex model, provider, or Harness controls encounter malformed `plugins.allow`,
+the form keeps the typed JSON and focuses **Configuration JSON**. Use an array of
+strings or remove the field. A refusal preserves the last applied model, provider,
+Harness, and execution mode. Authentication can still change, clearing the prior
+credential and showing the new method's fields without changing the model or JSON.
 
-Before a model change rewrites the JSON, `readModelConfiguration` rejects values
-that parse as infinity, including nested numbers such as `1e400`. Serialization
-would otherwise replace them with `null`. The form skips the rewrite, keeps the
-raw draft, and focuses **Configuration JSON** with an inline error. The same
-number check stops **Create Agent** before any writes. Replace the value with a
-number closer to zero and retry the action.
+`canMergeModelCatalog` checks the provider model list before merging a selection.
+If malformed, the form keeps the typed JSON, opens **Advanced settings**,
+focuses **Configuration JSON**, and names `models.providers.<provider>.models` in
+the warning. It sends no write request. [Correct the list and retry](../../reference/console/create-and-deploy.md#create-an-agent).
+
+Before a model rewrite, `readModelConfiguration` rejects infinite values, including
+nested numbers such as `1e400`, which serialization would replace with `null`.
+The form retains the raw draft and focuses **Configuration JSON** with an inline
+error. The check also stops **Create Agent** before writes. Replace the number with one
+closer to zero and retry.
 
 Submission still matches the primary Configuration model to `model.value` and
 uses the normal server validation.
@@ -192,7 +193,7 @@ binding receives Configuration create's `400`. Preflight writes nothing; Secret 
 and `operate` checks stay with the actual writes. `list.mts:channelBindingRefusal` shows
 the channel refusal, and the same one from
 provisioning, only under the Configuration JSON;
-the Slack drawer requires both token Secrets while Slack is enabled. It then posts
+the Slack drawer requires ready static app and bot Credential Sources while Slack is enabled. For additional native Slack references, `createSlackCredentialBindingFields` derives names from the unsaved Configuration and stages their Source bindings before validation. Console submits values and canonical bindings together. Directory and approver discovery use the selected bot `sourceId`; save and lookup check exact Source `operate`. It then posts
 `{kind: "agent", values, secretBindings}` to `.../configurations` and submits its ID,
 plugins, `initialWorkspaceFiles`, and `workspaceDefaultsId` to `.../agents`.
 Console checks the returned Secret name and Namespace, the Configuration values and bindings

@@ -130,12 +130,18 @@ try {
   if (error instanceof UnsupportedPostgresVersionError) {
     code = "MIGRATION_SERVER_UNSUPPORTED";
     operatorMessage = error.message;
+  } else if (error instanceof Error && "code" in error && error.code === "ECONNREFUSED") {
+    operatorMessage =
+      "A connection was refused. Check that PostgreSQL is listening at the configured address and port and that the migration process can reach it.";
   } else if (
     error instanceof Error &&
     "code" in error &&
-    (error.code === "MIGRATION_HISTORY_UNSUPPORTED" ||
+    (error.code === "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" ||
+      error.code === "MIGRATION_HISTORY_UNSUPPORTED" ||
       error.code === "MIGRATION_HISTORY_NOT_EMPTY" ||
       error.code === "MIGRATION_HISTORY_PENDING" ||
+      error.code === "MIGRATION_OAUTH_CONNECTIONS_PENDING" ||
+      error.code === "MIGRATION_DEVICE_LOGIN_PENDING" ||
       error.code === "MIGRATION_REGISTRATION_PENDING")
   ) {
     code = error.code;

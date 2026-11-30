@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: "2026-11-24"
-last_updated_session: "authoring-run/d640fdf3-e74c-4b97-a2b2-603febc1a78c"
+updated: "2026-11-30"
+last_updated_session: "authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460"
 ---
 
 # Production Startup Flow
@@ -166,35 +166,39 @@ Doctor reports Helm separately; write errors exit `1`.
 `scripts/migrate-production.ts:1`, `scripts/migration-history.mjs:migrateWithHistory`
 
 After source verification, [PostgreSQL below 17](../reference/settings/operations.md#postgresql-server-compatibility)
-fails with `MIGRATION_SERVER_UNSUPPORTED` before locking or catalog access.
-On SIGINT/SIGTERM a second connection terminates the uniquely named session.
-If cancellation fails, the migrator logs `migration.cancellation-failed` and
-awaits completion. Cleanup ignores repeated signals.
+fails before locking or catalog access (`MIGRATION_SERVER_UNSUPPORTED`).
+On SIGINT/SIGTERM another connection terminates the uniquely named session.
+If cancellation fails, the migrator logs `migration.cancellation-failed` and waits.
+Cleanup ignores repeated signals and releases the lock and client.
 
-Under the advisory lock, the migrator verifies [history](../reference/settings/operations.md#migration-history),
-roles, catalogs and grants against native or reviewed restore digests before
-DDL or bootstrap. On 0085, check and apply refuse unfinished managed TokenService
-registrations with `MIGRATION_REGISTRATION_PENDING`.
-The SQL constraint guards later changes. After option checks, completed apply
-skips Drizzle only when `transaction_read_only` is off. Drizzle handles pending migrations
-and read-only refusals. Cleanup releases the lock and client.
+The migrator takes an advisory lock and checks [history](../reference/settings/operations.md#migration-history),
+roles, catalogs and grants against native or reviewed restore digests before DDL or bootstrap.
+Unfinished managed TokenService registrations block check and apply on 0085
+(`MIGRATION_REGISTRATION_PENDING`, enforced in SQL).
+
+[Upgrade preflight](coordinated-production-upgrade.md) checks before shutdown.
+Unexpired, unfinished Codex device logins block [0095](../../migrations/0095_credential_cutover.sql)
+(`MIGRATION_DEVICE_LOGIN_PENDING`). On 0095–0096, `checkMigration0097` checks retained
+consent (even consumed or expired) and template-backed OAuth Sources
+(`MIGRATION_OAUTH_CONNECTIONS_PENDING`) before confidential Clients
+(`MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED`), matching [0097](../../migrations/0097_oauth_endpoint_authority.sql).
+Both migrations recheck.
+Apply skips Drizzle only for completed history with `transaction_read_only` off.
 
 `scripts/lib/bootstrap-configuration.ts:bootstrapConfiguration` requires an HTTPS
 Console origin before database access, including during `--verify-existing`.
 
 `scripts/bootstrap-installation.mjs` creates or verifies Installation,
-human/service administrators, IAM seed, audit evidence, and initial service key.
-Fresh bootstrap creates `default` via `OpenClawController.createNamespace`
-as the bootstrap Principal. Queued reconciliation commits with Installation/IAM
-state and audit. Existing Installations add no Namespace; this is not Kubernetes'
-`default`. The worker provisions Driver-owned infrastructure; operators provide
-tenant RoleBindings. Bootstrap registers the supplied credentials and emits only
-non-secret attempt IDs on stdout.
-Use [`--verify-existing`](../reference/settings/production.md#production-installation-bootstrap-environment)
-to check a populated candidate using the incumbent ID and a read-only database
-snapshot. The Helm initialization Job continues to use ordinary bootstrap.
-Invalid fresh credential inputs or inconsistent existing accounts/IAM identity
-fail the Job. Helm failure does not imply database-hook rollback.
+human/service administrators, IAM seed, audit evidence and initial service key.
+Only fresh bootstrap creates OCE's `default` Namespace via
+`OpenClawController.createNamespace` as the bootstrap Principal.
+Reconciliation queues atomically with Installation/IAM and audit. The worker
+provisions Driver infrastructure. Operators provide tenant RoleBindings.
+Fresh bootstrap validates and registers credentials, reporting non-secret attempt IDs.
+[`--verify-existing`](../reference/settings/production.md#production-installation-bootstrap-environment)
+checks a populated candidate with the incumbent ID and a read-only snapshot.
+Helm runs ordinary bootstrap. Inconsistent accounts or IAM fail the Job.
+Helm failure cannot prove database-hook rollback.
 
 ### 4. Start private API and worker Deployments
 
@@ -326,9 +330,8 @@ The shell initializes the missing annotation, patches with UID and
   mounts or authentication.
 - If the chart requires initialization, [confirm the recorded Job completed](../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
   before checking API and worker rollouts.
-- `pnpm db:migrate:production --check` reports the accepted database history
-  without applying migrations. `MIGRATION_HISTORY_UNSUPPORTED` needs the database
-  inspected; initialization never repairs its ledger.
+- `pnpm db:migrate:production --check` checks history without applying migrations.
+  On `MIGRATION_HISTORY_UNSUPPORTED`, inspect the database. Initialization never repairs the ledger.
 - The API emits `listening`; the worker emits `worker.started`, then `worker.health`.
   `listening` reports `startupMs` (since process start) and per-phase `phasesMs`.
 - For `KUBERNETES_VERSION_BELOW_MINIMUM`, upgrade Kubernetes to 1.35 or later.
@@ -370,6 +373,12 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
+
+- 2026-11-30 07:27: Trace OAuth preflight refusal. (authoring-run/08477ed1-bf6a-436c-9259-6ac40e33509d - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
+
+- 2026-11-25 06:34: Trace device login refusal. (authoring-run/0ad789eb-4f86-4c27-93c3-08f6e51106f7 - 738d973508be39f8c8f426d7e4688d209d094404)
 
 - 2026-11-24 21:59: Limit Service checks to egress. (authoring-run/d640fdf3-e74c-4b97-a2b2-603febc1a78c - cabc3559c04447fc30ae80675db688c23d673e48)
 

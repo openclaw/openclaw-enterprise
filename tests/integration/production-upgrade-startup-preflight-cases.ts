@@ -54,6 +54,9 @@ type StartupPreflightCases = {
   repository: string;
 };
 
+const privateStatusAdvisory =
+  /^Upgrade: .*network\.pluginStatusProxySourceCidrs.*docs\/guides\/operate\/network-isolation\.md#check-the-status-port\./m;
+
 function commandStderr(error: unknown): string {
   const stderr = asRecord(error)?.stderr;
   assert.ok(typeof stderr === "string");
@@ -640,7 +643,43 @@ exec "$0.fixture" "$@"
     };
     const unsupported =
       '{"event":"migration.failed","code":"MIGRATION_HISTORY_UNSUPPORTED","message":"private detail"}\n';
+    const login =
+      '{"event":"migration.failed","code":"MIGRATION_DEVICE_LOGIN_PENDING","message":"private detail"}\n';
+    const cleanup =
+      '{"event":"migration.failed","code":"MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED","message":"private detail"}\n';
+    const connections =
+      '{"event":"migration.failed","code":"MIGRATION_OAUTH_CONNECTIONS_PENDING","message":"private detail"}\n';
     for (const [scenario, guarded, refusal] of [
+      [
+        "retained OAuth connections",
+        { phase: "Failed", log: "diagnostic\n" + connections },
+        /MIGRATION_OAUTH_CONNECTIONS_PENDING.*No OCC writer was stopped.*credential owner.*installed release.*consent cleanup/,
+      ],
+      [
+        "conflicting OAuth receipts",
+        { phase: "Failed", log: connections + cleanup },
+        /failed the guarded database migration check/,
+      ],
+      [
+        "confidential OAuth Client",
+        { phase: "Failed", log: "diagnostic\n" + cleanup },
+        /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED.*No OCC writer was stopped.*Client owner.*installed release.*private-material cleanup/,
+      ],
+      [
+        "conflicting cleanup receipt",
+        { phase: "Failed", log: cleanup + ordinary.log },
+        /failed the guarded database migration check/,
+      ],
+      [
+        "pending device login",
+        { phase: "Failed", log: "diagnostic\n" + login },
+        /MIGRATION_DEVICE_LOGIN_PENDING.*No OCC writer was stopped.*Cancel .* or wait for them to expire/,
+      ],
+      [
+        "conflicting login receipt",
+        { phase: "Failed", log: login + ordinary.log },
+        /failed the guarded database migration check/,
+      ],
       [
         "unsupported option",
         { phase: "Failed", log: '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' },
@@ -673,30 +712,47 @@ exec "$0.fixture" "$@"
     ] as const) {
       await t.test(scenario, async (t) => {
         const { f, originalSecrets } = await separateMigrationFixture(t, fixture, helm, repository);
+        const blocksBothModes =
+          scenario === "pending device login" ||
+          scenario === "confidential OAuth Client" ||
+          scenario === "retained OAuth connections";
         await writeFile(
           join(f.directory, "state.json"),
           JSON.stringify({
             ...(await f.state()),
-            // The command fixture supplies an older image's outcomes. The real
-            // helper must require its guarded invocation and result before any stop.
-            preflightResults: { "--check": ordinary, "--check-for-installation": guarded },
+            // A confirmed migration refusal applies to both modes. An ordinary success
+            // must never substitute for a guarded check before writer shutdown.
+            preflightResults: {
+              "--check": blocksBothModes ? guarded : ordinary,
+              "--check-for-installation": guarded,
+            },
           }),
         );
-        if (scenario === "unsupported option") {
-          const { stdout } = await f.run(
+        if (scenario === "unsupported option" || blocksBothModes) {
+          const check = f.run(
             "--migration-check-only",
             "--candidate-installation",
             "",
             "--evidence-dir",
             join(f.directory, "standalone-migration-check"),
           );
-          assert.match(stdout, /Migration check passed/);
+          if (blocksBothModes) {
+            await assert.rejects(check, { code: 1, stderr: refusal });
+          } else {
+            assert.match((await check).stdout, /Migration check passed/);
+          }
         }
         await assert.rejects(f.run(), (error: unknown) => {
           assert.ok(error instanceof Error && "code" in error && "stderr" in error);
           assert.equal(error.code, 1);
           assert.match(String(error.stderr), refusal);
           assert.doesNotMatch(String(error.stderr), /private detail/);
+          if (scenario === "conflicting cleanup receipt") {
+            assert.doesNotMatch(String(error.stderr), /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED/);
+          }
+          if (scenario === "conflicting login receipt") {
+            assert.doesNotMatch(String(error.stderr), /MIGRATION_DEVICE_LOGIN_PENDING/);
+          }
           return true;
         });
         await assertStoppedBeforeWriters(f, [], originalSecrets);
@@ -2536,20 +2592,50 @@ exec "$0.fixture" "$@"
     assert.ok(deleted.includes(`networkpolicy.networking.k8s.io/${policyName}`));
   });
 
+  test("runtime preflight omits the private status notice when proxy sources are configured", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    const source = "192.0.2.99/32";
+    const f = await fixture(t, {
+      agent: true,
+      chart: {
+        installation: (installation) => {
+          installation.drivers.compute.configuration.network.pluginStatusProxySourceCidrs = [
+            source,
+          ];
+          return installation;
+        },
+      },
+    });
+    const { stdout, stderr } = await f.run("--preflight-only");
+    assert.match(stdout, /^Preflight passed; no OCC writer was stopped\./m);
+    assert.ok(!(stdout + stderr).includes(source));
+    assert.ok(!(stdout + stderr).includes("pluginStatusProxySourceCidrs"));
+  });
+
   test("preflight-only checks the candidate without preparing or deploying it", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
     }
     const f = await fixture(t, {
       agent: true,
-      chart: { installation: (installation) => installation },
+      chart: {
+        installation: (installation) => {
+          delete installation.drivers.compute.configuration.network.pluginStatusProxySourceCidrs;
+          return installation;
+        },
+      },
     });
     const state = await f.state();
     state.denyWorkerPatch = true;
     await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
     await assert.rejects(f.run("--resume", "--preflight-only"), /cannot be combined/);
     assert.equal(existsSync(f.evidence), false);
-    assert.match((await f.run("--preflight-only")).stdout, /Preflight passed/);
+    const { stdout, stderr } = await f.run("--preflight-only");
+    assert.match(stdout, /^Preflight passed; no OCC writer was stopped\./m);
+    assert.doesNotMatch(stdout, /pluginStatusProxySourceCidrs/);
+    assert.match(stderr, privateStatusAdvisory);
     assert.match(await f.readEvidence("preflight-worker.log"), /^installation-startup-ready$/m);
     // The API Pod checked the recorded Agent's draft with the selected image's deploy rules.
     assert.match(await f.readEvidence("preflight-api.log"), /^agent-drafts-accepted$/m);
@@ -3392,11 +3478,23 @@ exec "$0.fixture" "$@"
     }
     const f = await fixture(t, {
       agent: true,
-      chart: { installation: (installation) => installation },
+      chart: {
+        installation: (installation) => {
+          installation.drivers.compute.configuration.network.pluginStatusProxySourceCidrs = [];
+          return installation;
+        },
+      },
       olderDraftRules: true,
       configurationValues: { cfg_agt_test: { security: { preset: "corporate" } } },
     });
     const result = await f.run();
+    assert.match(result.stdout, /^Upgraded runtime image;/m);
+    assert.match(result.stderr, privateStatusAdvisory);
+    assert.equal(result.stderr.match(/pluginStatusProxySourceCidrs/g)?.length, 1);
+    assert.ok(
+      result.stderr.search(privateStatusAdvisory) <
+        result.stderr.indexOf("Upgrade: Checking and stopping OCC writers."),
+    );
     assert.match(
       result.stderr,
       /upgrade-production-images: the selected controller image cannot check Agent drafts before the upgrade; OCC checks each draft when the upgrade deploys it\./,
