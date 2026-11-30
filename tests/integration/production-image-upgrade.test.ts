@@ -329,7 +329,7 @@ test("production image upgrades preserve controller/runtime ownership and wait f
   const bin = join(directory, "bin");
   await mkdir(bin);
   // Use real JSON operations for the run's dispatch journal and receipts.
-  const dispatchJson = `if [[ "$*" == '-e .profiled == true' ]]; then
+  const dispatchJson = `if [[ "$*" == '-e .profiled == true' || "\${!#}" == */quiescence-*-deployment.json ]]; then
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 if [[ "\${!#}" == */before-helm-status.json || "\${!#}" == */after-helm-status.json || "$*" == *'repositoryWorkerRestart'* || "$*" == *'def identifier:'* || "$*" == '-e .spec.replicas == 1 '* || "$*" == '-e .spec.replicas == 0 '* || "$*" == *'.revisionId'* || "$*" == *'.harness.overrides'* || "$*" == *'revisionId: .activeRevisionId'* || "$*" == *'.evidenceDirectory.path'* || "$*" == *'.dispatchJournal'* || "$*" == *'.agentId, .state'* || "$*" == *'.baselineRevisionId'* || "$*" == *'.preconditions.uid'* || "$*" == *'propagationPolicy'* || "$*" == '-er .metadata.name' || "$*" == '-er .metadata.uid' || "$*" == *'.metadata.ownerReferences'* || "$*" == *'.status.initContainerStatuses'* || "\${!#}" == */preflight-cleanup-dependency.json || "$1" == '-cs' || "$1" == '-ser' || "$1" == '-cser' || "$1" == '-Rse' ]]; then
@@ -681,6 +681,7 @@ elif [[ "$1" == upgrade && "$*" != *--dry-run=* ]]; then
     if [[ "$1" == --values ]]; then cp "$2" "$LIVE_VALUES_FILE"; break; fi
     shift
   done
+  rm -f "$COMMAND_LOG.api-stopped" "$COMMAND_LOG.worker-stopped"
   printf '%s\\n' "$((revision + 1))" >"$revision_file"
   printf 'native Helm output\\n'
 elif [[ "$1" == template ]]; then
@@ -816,7 +817,13 @@ if (result !== undefined) {
     `printf 'kubectl %s\\n' "$*" >>"$COMMAND_LOG"
 case "$*" in
   *' patch deployment/'*' --dry-run=server --output jsonpath={.spec.replicas}') printf '0' ;;
-  *' patch deployment/'*) printf 'native patch output\\n' ;;
+  *' patch deployment/'*)
+    for arg in "$@"; do
+      case "$arg" in deployment/openclaw-enterprise-*) component=\${arg##*-} ;; esac
+    done
+    : >"$COMMAND_LOG.$component-stopped"
+    printf 'native patch output\\n'
+    ;;
   *' rollout status deployment/'*) printf 'native rollout output\\n' ;;
   *'exec gateway-test --container gateway -- env NODE_OPTIONS=--max-old-space-size=384 node /app/openclaw.mjs doctor --lint --json --severity-min error'*)
     if [[ "$DOCTOR_FAILURE" == "1" ]]; then
@@ -838,7 +845,10 @@ case "$*" in
     for arg in "$@"; do
       case "$arg" in deployment/openclaw-enterprise-*) component=\${arg##*-} ;; esac
     done
-    printf '{"metadata":{"uid":"fixture-%s","resourceVersion":"1","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"%s"}},"spec":{"replicas":1}}\\n' "$component" "$component"
+    replicas=1
+    [[ ! -f "$COMMAND_LOG.$component-stopped" ]] || replicas=0
+    printf '{"metadata":{"name":"openclaw-enterprise-%s","uid":"fixture-%s","resourceVersion":"1","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"%s"}},"spec":{"replicas":%s}}\\n' \\
+      "$component" "$component" "$component" "$replicas"
     ;;
   *'get pods'*) printf '%s\\n' '{"items":[]}' ;;
   *' get pod/'*) printf '%s\\n' '{"status":{"phase":"Succeeded"}}' ;;
@@ -950,6 +960,8 @@ esac
     "helm-upgrade\trelease\t9\n",
   );
   await writeFile(protectedFiles.values, valuesDocument, { mode: 0o600 });
+  await rm(commandLog + ".api-stopped");
+  await rm(commandLog + ".worker-stopped");
   await rm(commandLog);
 
   // A controller release changes only the Helm-owned image. It must not replace

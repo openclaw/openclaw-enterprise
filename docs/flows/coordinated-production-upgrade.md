@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: "2026-11-19"
-last_updated_session: "authoring-run/aed0a2bc-9691-4859-8bd6-1e7b3549c9b4"
+updated: "2026-11-30"
+last_updated_session: "authoring-run/370975a2-75db-4d08-9134-66bc2fda522e"
 ---
 
 # Production image upgrade flow
@@ -236,17 +236,18 @@ remain operator attestations.
 ### 3. Quiesce writers and run the candidate release
 
 `scripts/upgrade-production-images:quiescence_remaining` bounds shutdown.
-Validate both Deployments. Before channel Agent Stop, check running Worker patch permission
-and preview each running writer’s stop. Recheck running Worker permission and
-inventory before shutdown, including on resume. Refuse denial or drift. Warn on
-inconclusive permission checks. With both writers running, preview the Worker
-patch before stopping the API. Require zero replicas from `kubectl patch --dry-run=server`.
-Skip stopped writers. Sequential patches test UID, resource version and replicas.
-Conflicts can leave the API stopped. Restore access under exclusive maintenance.
-Verify both original Deployments have zero replicas and no Pods.
-Stop other writers/autoscalers. Keep nodes reachable.
-Separate mode rechecks Secret identities before stopping writers and again
-before recording their stopped UIDs and generations. It exits 3.
+Stop other writers and autoscalers. Keep nodes reachable.
+Validate both Deployments. Before channel Agent Stop, preview running writers.
+Check running Worker patch permission before Agent Stop and shutdown, including resume.
+Denials block. Inconclusive checks warn. Refresh Worker inventory.
+Preview Worker shutdown before stopping the API. Require zero replicas from
+`kubectl patch --dry-run=server`. Skip stopped writers.
+PATCH tests UID, resource version and replicas. Before Worker PATCH,
+`observe_stopped_writer` confirms zero desired replicas on the original API.
+Recheck both after Pod drain. Conflicts can leave the API stopped.
+Restore access under exclusive maintenance.
+Separate mode verifies Secret identities before shutdown and before recording
+stopped writer UIDs and generations. It exits 3.
 `apply_database_migration` requires approval for irreversible SQL.
 Its sibling journal records Job create and delete intent. Unknown effects retain
 the lock and kubeconfig snapshot. Cleanup observes prior deletes. Only a cleaned
@@ -366,6 +367,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 14:12: Verify API shutdown. (authoring-run/370975a2-75db-4d08-9134-66bc2fda522e - 2e1a18b95cfbcf04620faa2f595e70e9ca0c2395)
 
 - 2026-11-19 19:15: Trace the stopped writers check before Helm retry. (authoring-run/aed0a2bc-9691-4859-8bd6-1e7b3549c9b4 - d976da889bdeca6e9208821a5b4ea79a49033b0f)
 
