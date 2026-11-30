@@ -30,7 +30,7 @@ import {
 import {
   agentPods,
   cli,
-  deployAgent,
+  deployAgentRevision,
   gatewayChat,
   idHash,
   readyGateway,
@@ -579,10 +579,10 @@ export async function proveRetirement(
       { values: unselected },
     );
     const successor = await retirementWait("successor-deploy", () =>
-      deployAgent(stack, selected.agent),
+      deployAgentRevision(stack, selected.agent),
     );
-    const current = await revisionHarness(stack, selected.agent, successor);
-    const successorPolicy = `allow-public-github-read-${idHash(selected.agent.id)}-rev-${idHash(successor)}`;
+    const current = await revisionHarness(stack, selected.agent, successor.id);
+    const successorPolicy = `allow-public-github-read-${idHash(selected.agent.id)}-rev-${idHash(successor.id)}`;
     const { stdout: currentPolicy } = await kubectl(stack, [
       "-n",
       current.metadata.namespace,
@@ -606,7 +606,12 @@ export async function proveRetirement(
       "-c",
       "test ! -e /home/node/.openclaw/skills/public-github-read/SKILL.md",
     ]);
-    const successorGateway = await readyGateway(stack, selected.agent.id, successor);
+    const successorGateway = await readyGateway(
+      stack,
+      selected.agent.id,
+      successor,
+      "reader-successor",
+    );
     await kubectl(stack, [
       "exec",
       "-n",
@@ -685,7 +690,7 @@ req.on('error', error => { clearTimeout(timer); process.exit(error.message === '
       "selected=ok peer-withdrawal=confirmed held-socket=closed old-deployment-pod-policy=gone retired-reader-delta=0 retired-provider-delta=0 unselected-reader=0 unselected-provider=0 selected-control=ok controlled-model-provider";
     proofResults.push(proof);
     log(`public reader: ${proof}`);
-    return successor;
+    return successor.id;
   } finally {
     const cleanup = setTimeout(() => {
       held.child.kill("SIGKILL");
