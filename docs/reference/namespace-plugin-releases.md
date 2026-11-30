@@ -10,6 +10,9 @@ A published release retains `SKILL.md`, supporting files, and executable modes. 
 
 ## Release selection
 
+This workflow requires a published Namespace package. Direct URL entry and
+Agent-owned MCP instances are a [separate proposal](../../specs/rfcs/20261125-agent-owned-mcp.md).
+
 Use the OpenClaw Plugin Driver on a dedicated OpenClaw Agent with Kubernetes
 Compute. Select `occ-import:<digest>` in the Agent draft. OCC resolves the
 release in the Agent's Namespace. A new publication does not change a running
