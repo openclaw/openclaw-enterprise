@@ -332,7 +332,6 @@ function renderCard(section: HTMLElement, state: ChannelState, provider: Channel
   const action =
     status.label === "Not configured" ? `Configure ${provider.name}` : `Edit ${provider.name}`;
   // Offer credential setup before first use or while the channel is enabled.
-  // When the editor is unavailable, the card already explains why.
   const setupShown =
     canOpen &&
     state.executionMode !== "embedded" &&
