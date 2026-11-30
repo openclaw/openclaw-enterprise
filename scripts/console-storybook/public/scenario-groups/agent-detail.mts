@@ -520,10 +520,11 @@ export function createAgentDetailScenarios({
         description:
           "The draft has no upstream proxy. The editor labels its Gateway-channel-only scope and the next-deployment lifecycle.",
         steps: [
-          "Enter an HTTP or HTTPS endpoint and optionally select a proxy credential Secret.",
-          "Save the setting, then inspect the current version to confirm its snapshot did not change.",
+          "Edit Configuration with valid JSON, then enter an HTTP or HTTPS proxy endpoint and optionally select a credential Secret. Confirm Save Configuration waits.",
+          "Choose Cancel proxy edits. Confirm the proxy edit clears and your Configuration edit remains.",
+          "Save Configuration and confirm proxy controls wait while it saves. After it finishes, enter and save a proxy setting, then inspect the current version and confirm its snapshot did not change.",
         ],
-        gap: "Simulated UI proof; no proxy, Secret backend, or Gateway runs.",
+        gap: "Simulated UI proof. No proxy, Secret backend, or Gateway runs.",
       },
       networkProxySaved: {
         group: "Pages/Agent detail",

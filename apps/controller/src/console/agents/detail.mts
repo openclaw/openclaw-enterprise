@@ -270,7 +270,12 @@ interface DraftDetails {
   credentials: Credentials | null;
   channelSecretsNote: string;
   managedMode: { value: Text; action: HTMLButtonElement | null; control: HTMLElement | null };
-  networkProxy: { value: Text; credential: Text; control: HTMLElement };
+  networkProxy: {
+    value: Text;
+    credential: Text;
+    control: HTMLElement;
+    refreshConfigurationSave?: () => void;
+  };
   setAuthenticationPending(pending: boolean): void;
   setAuthenticationUnsaved(unsaved: boolean): void;
   setDraftEditorState(state: Partial<EditorState>): void;
@@ -3939,20 +3944,34 @@ export async function renderAgentDetail(
       ),
       proxyFeedback,
     );
+    const networkProxy: DraftDetails["networkProxy"] = {
+      value: proxyValue,
+      credential: proxyCredential,
+      control: proxyControl,
+    };
     function syncProxyEdit() {
+      const previousBlock = networkProxyNavigationBlock;
       const draft = proxyFields.draft();
       proxyDirty =
         proxyFields.input.value !== (agent.networkProxy?.url ?? "") ||
         draft.credentialSecretId !== agent.networkProxy?.credentialSecretId;
+      if (proxyDirty && proxyFeedback.dataset.tone === "success") {
+        proxyFeedback.textContent = "";
+        setStatusTone(proxyFeedback, null);
+      }
       if (proxyUnknown) {
         networkProxyNavigationBlock =
           "Reload the draft before changing or deploying the Network proxy.";
       } else if (networkProxySaving) {
         networkProxyNavigationBlock = "Wait for the Network proxy save to finish.";
       } else if (proxyDirty) {
-        networkProxyNavigationBlock = "Save or cancel Network proxy edits before leaving this tab.";
+        networkProxyNavigationBlock =
+          "In Gateway channel proxy, save your changes or choose “Cancel proxy edits” to discard them.";
       } else {
         networkProxyNavigationBlock = null;
+      }
+      if (networkProxyNavigationBlock !== previousBlock) {
+        networkProxy.refreshConfigurationSave?.();
       }
       updateNavigationControls();
       updateDeployControls();
@@ -4466,7 +4485,14 @@ export async function renderAgentDetail(
           networkProxySaving ||
           Boolean(credentials?.mutationPending());
       }
+      // A Configuration save or its recovery reload replaces the entire tab, including this editor.
+      const configurationBusy =
+        selectedTab === "configuration" &&
+        (draftEditorState.saving ||
+          draftEditorState.outcomeUnknown ||
+          draftEditorState.reloadRequired);
       const proxyUnavailable =
+        configurationBusy ||
         callerPermissions?.update !== true ||
         deployPending ||
         networkProxySaving ||
@@ -4479,7 +4505,11 @@ export async function renderAgentDetail(
       proxyClear.hidden = agent.networkProxy === undefined;
       proxyClear.disabled = proxyUnavailable;
       proxyReload.disabled = networkProxySaving;
-      if (callerPermissions?.update === true) {
+      if (configurationBusy && callerPermissions?.update === true) {
+        proxyPermission.textContent = draftEditorState.saving
+          ? "Wait for Configuration to finish saving."
+          : "Reload the Configuration draft before editing the Network proxy.";
+      } else if (callerPermissions?.update === true) {
         proxyPermission.textContent = "";
       } else if (callerPermissions?.update === false) {
         proxyPermission.textContent =
@@ -5297,7 +5327,7 @@ export async function renderAgentDetail(
       credentials,
       channelSecretsNote,
       managedMode,
-      networkProxy: { value: proxyValue, credential: proxyCredential, control: proxyControl },
+      networkProxy,
       setAuthenticationPending(pending) {
         authenticationPending = pending;
         updateDeployControls();
@@ -7761,6 +7791,19 @@ export async function renderAgentDetail(
       );
     }
 
+    const proxySaveReason = element("p", {
+      className: "hint",
+      id: "configuration-save-proxy-reason",
+      hidden: true,
+    });
+    let configurationReady = false;
+    function updateSaveAvailability() {
+      const reason = configurationReady ? networkProxyNavigationBlock : null;
+      setText(proxySaveReason, reason ?? "");
+      setHidden(proxySaveReason, !reason);
+      setUnavailable(save, !configurationReady || Boolean(reason), reason ? proxySaveReason : null);
+    }
+    data.networkProxy.refreshConfigurationSave = updateSaveAvailability;
     function updateState() {
       const dirty = editing && currentDirty();
       setDraftEditorState({
@@ -7770,13 +7813,14 @@ export async function renderAgentDetail(
         reloadRequired,
       });
       const missingBindings = missingEditedBindings();
-      save.disabled =
-        pending ||
-        outcomeUnknown ||
-        reloadRequired ||
-        !dirty ||
-        configurationReadOnly() ||
-        missingBindings.length > 0;
+      configurationReady =
+        dirty &&
+        !pending &&
+        !outcomeUnknown &&
+        !reloadRequired &&
+        !configurationReadOnly() &&
+        missingBindings.length === 0;
+      updateSaveAvailability();
       if (bindingFields) {
         bindingFields.disabled =
           pending || outcomeUnknown || reloadRequired || configurationReadOnly();
@@ -7800,7 +7844,7 @@ export async function renderAgentDetail(
         if (confirmed && (!callerPermissions?.configurationRead || configurationReadOnly())) {
           reviewNote = reviewReminder;
         }
-        if (!save.disabled && !feedbackLocked) {
+        if (configurationReady && !feedbackLocked) {
           reviewMessage = [shownSavedNotice, confirmed ? reviewNote : reviewReminder]
             .filter(Boolean)
             .join(" ");
@@ -7863,6 +7907,7 @@ export async function renderAgentDetail(
 
     async function saveConfiguration() {
       if (
+        networkProxyNavigationBlock ||
         pending ||
         outcomeUnknown ||
         configurationReadOnly() ||
@@ -8080,6 +8125,7 @@ export async function renderAgentDetail(
           ),
         ),
         bindingFieldsHost,
+        proxySaveReason,
         element(
           "div",
           { className: "form-actions" },

@@ -17,5 +17,10 @@ to inspect each refusal or pending state. Focus the proxy credential field to
 load available Secrets. Deploy must remain unavailable while
 proxy edits are unsaved or the save outcome is unknown.
 
+In **Gateway channel proxy empty**, edit valid Configuration JSON and enter a proxy
+endpoint. **Save Configuration** waits. Choose **Cancel proxy edits** and confirm the
+proxy draft clears while your Configuration edit remains. Save Configuration and confirm
+the proxy controls wait until the save or recovery finishes.
+
 These stories use simulated API responses. They do not prove persistence,
 Secret authorization, Kubernetes enforcement, or a real Gateway connection.
