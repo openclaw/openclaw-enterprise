@@ -102,6 +102,7 @@
     "fixtures/codex-catalog-peer.mts",
     "fixtures/egress-send-receipt-owner.mts",
     "fixtures/egress-custody-postgres-observer.ts",
+    "fixtures/egress-custody-repository-origin.ts",
     "conformance/standing-approval-history-cases.ts",
     "conformance/oauth-renewal-refusal-cases.ts",
     "integration/postgres-worker-agent-revision-dispatch-cases.ts",
