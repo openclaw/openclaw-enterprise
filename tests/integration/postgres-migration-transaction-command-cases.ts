@@ -17,10 +17,14 @@ export type MigrationCommandResult =
   | {
       ok: false;
       code:
+        | "MIGRATION_DATABASE_BUSY"
         | "MIGRATION_HISTORY_PENDING"
+        | "MIGRATION_DEVICE_LOGIN_PENDING"
+        | "MIGRATION_OAUTH_CONNECTIONS_PENDING"
         | "MIGRATION_HISTORY_UNSUPPORTED"
         | "MIGRATION_HISTORY_NOT_EMPTY"
         | "MIGRATION_REGISTRATION_PENDING"
+        | "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"
         | "MIGRATION_FAILED";
     };
 

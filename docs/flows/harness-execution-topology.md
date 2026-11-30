@@ -67,6 +67,7 @@ Docker, SSH and Kubernetes require native HTTP.
 The revision saves [Gateway managed mode](../reference/agent-native-admin.md#gateway-managed-mode),
 native configuration, Harness identity/version/mode, Compute selection, and Agent
 ServicePrincipal. Compute and Sandbox gate the [Harness topology](../reference/harness-execution.md).
+Gateway Source admission requires qualified dedicated delivery and freezes the TokenService instance.
 Custom images declare native-worker support. An associated `access_token` requires
 dedicated Codex and an opaque Secret snapshot. Compute resolves overrides before
 admission; OCC saves Harness settings, checks consent, and fingerprints the provider.
@@ -108,7 +109,7 @@ reads or execution updates. Refusal requires a new deployment. `runtimeAdmission
 separately reads saved launch facts for cleanup and public-reader withdrawal.
 
 For Secret-based authentication, Kubernetes prepares versioned Harness Secrets;
-dedicated Gateways receive no model keys. Staged Codex account delivery instead
+dedicated Gateways receive no keys through that Harness binding. Staged Codex account delivery instead
 passes the Proxy placeholder and nonsecret account metadata to its dedicated launch.
 Compute selects the native HTTPS provider for the probe and app-server. See the
 [Harness authentication flow](native-service-account-credential-delivery.md).
@@ -124,6 +125,7 @@ own the operator boundary.
 targets; its storage-role label enables discovery. Two-cluster Gateways retain
 their control-cluster target. Dedicated Gateway/Harness Pods, identities and Compute-owned PVCs remain separate. `deliverGatewaySecrets` validates canonical sources;
 `deliverHarnessAuth` creates selected model/transport projections.
+Worker callbacks recheck the claim, revision, owner, bindings and grants around Gateway Source resolution. Compute stages the credential, authorizes launch and cleans up after Pods stop. Canonical Secrets remain direct references. See [Gateway startup credentials](../reference/drivers/kubernetes-compute/gateway-credentials.md).
 Compute separates transport and Gateway passwords. It retains combined sources for older Pods and copies the password before switching templates. Concurrent creators accept only an identical password with matching ownership.
 [Namespace routing](../reference/drivers/kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation) defines DNS and exact NetworkPolicy/Service selectors. Compute waits for the candidate Harness peer before namespace-routed Gateway cutover. Harness selectors include version and network profile. Gateway selectors omit version.
 `deploy/helm/openclaw-execution/templates/routing.yaml` validates DNS and Envoy peer maps before rendering NetworkPolicies. It names invalid settings and accepts strings or native null.
@@ -338,16 +340,11 @@ removal.
 
 - 2026-11-26 04:59: Explain how Strands selects the revision listener. (authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
 
+- 2026-11-26 00:44: Trace Gateway Source admission, Worker resolution and Compute delivery in the accompanying implementation. (authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce - b120ae9c861223e56109dd28f477efa28866ad4d)
+
 - 2026-11-24 10:41: Describe placeholder-backed Codex account launch through the native HTTPS provider. (authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3 - 219356409a900924f407bb247b6bc064710a218a)
 
 - 2026-11-23 03:34: Correct dedicated preparation, readiness and stop ordering. (authoring-run/3c950f6a-7199-45dc-aa5d-a50930d02e77 - 627029a99cf9b5dc5f20bda8450cffd73900a538)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
-- 2026-11-18 22:35: Retain native scope policy (authoring-run/348cb0b0-dd7c-4486-a0b4-415cb90f72d1 - 3f273a16a)
-
-- 2026-11-18 20:10: Remove the recovery-generation boundary; later Gateway startup uses native eligibility (authoring-run/348cb0b0-dd7c-4486-a0b4-415cb90f72d1 - 11cef2cb9)
-
-- 2026-11-18 02:11: Explain when Codex probes inherit Sandbox proxy settings and why existing revisions keep their commands. (authoring-run/01a1ec63-e738-7993-99ac-ba1086f636a6 - db2845858eec2f026747f6618a285a76c59fc63f)
-
-- 2026-11-17 23:51: A turn cut by stop, replacement or deletion does not resume; the Gateway's restart recovery is scoped to its revision. (finding 3347)
 
 [Harness execution topology documentation history](harness-execution-topology/history.md) preserves the older dated entries.

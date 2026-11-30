@@ -305,6 +305,13 @@ button[aria-busy="true"] {
   outline: var(--focus-ring);
   outline-offset: var(--focus-offset);
 }
+:where(button:focus-visible) {
+  scroll-margin-block: var(--space-1);
+}
+/* Keep the focus ring in view when a pending version link is revealed at the viewport edge. */
+:where(.agent-current-version, .agent-deployment) > [data-refocus-key] {
+  scroll-margin: var(--space-2);
+}
 .focus-inset:focus-visible,
 .focus-inset:has(input:focus-visible),
 .agent-tabs button:focus-visible,
@@ -956,7 +963,8 @@ p {
   font-size: var(--text-sm);
   line-height: var(--text-sm--line-height);
 }
-.page-meta-id {
+.page-meta-id,
+.page-meta-id-controls {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -966,16 +974,16 @@ p {
   font-size: var(--text-xs);
 }
 /* The separator before the Namespace control; none when the control is hidden. */
-.page-meta-id::after {
+.page-meta-id-controls::after {
   content: "·" / "";
   margin-left: var(--space-1);
 }
-.page-meta:not(:has(> .namespace-selector:not([hidden]))) .page-meta-id::after {
+.page-meta:not(:has(> .namespace-selector:not([hidden]))) .page-meta-id-controls::after {
   content: none;
 }
 /* Below 1100 px the row can wrap, and a wrapped separator would trail the ID. */
 @media (max-width: 1100px) {
-  .page-meta-id::after {
+  .page-meta-id-controls::after {
     content: none;
   }
 }
@@ -993,6 +1001,22 @@ p {
 }
 .page-meta-copied:empty {
   display: none;
+}
+@media (width > 760px) {
+  /* Use the header's existing bottom space for one line of copy feedback.
+     Longer messages can grow without covering the next control. */
+  .page-header--agent {
+    margin-bottom: var(--space-1);
+  }
+  .page-meta-id {
+    display: contents;
+  }
+  .page-meta-id [role="status"] {
+    order: 1;
+    flex-basis: 100%;
+    min-height: var(--space-5);
+    overflow-wrap: anywhere;
+  }
 }
 @media (max-width: 1100px) {
   /* Give the title its own row before the sidebar and actions squeeze it. On phones,
@@ -1092,6 +1116,12 @@ p {
   opacity: 0.6;
 }
 @media (max-width: 760px) {
+  .page-meta-id {
+    min-height: 2lh;
+  }
+  .page-meta-id-controls {
+    display: contents;
+  }
   .page-meta .namespace-selector--compact {
     width: 100%;
     max-width: 100%;
@@ -2201,6 +2231,19 @@ select:not([multiple])[size="1"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The old details can be taller than the screen. Keep the loading
+   message in the visible part of that space while the reader scrolls. */
+.deployment-evidence-wait {
+  display: grid;
+  align-items: center;
+  text-align: center;
+}
+.deployment-evidence-wait > p {
+  position: sticky;
+  inset-block: var(--space-3);
+  margin: 0;
+  padding-block: var(--space-3);
+}
 /* An unavailable control that has a reason stays focusable so the reason is reachable (the
    Open Agent UI, finding 2714; dom.mts setUnavailable, finding 2878). It looks like
    button:disabled, but its label, fill and edge fade instead of the button, so its focus ring
@@ -2520,6 +2563,12 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
    the first box crossing the top of the view, so neither is an anchor and the record stays put. */
 .agent-deployment-panels > .hint,
 .agent-deployment-panels > .deployment-evidence {
+  overflow-anchor: none;
+}
+/* When the reader is using this deployment record, let it anchor the page
+   as the latest deployment above it changes. */
+.agent-version-layout:has(.version-evidence:is(:hover, :focus-within))
+  :is(.revision-selector, .agent-version-summary, .agent-tabs):not(:hover, :focus-within) {
   overflow-anchor: none;
 }
 .agent-deployment-panels > .deployment-evidence > button {
@@ -3025,6 +3074,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 /* Name links underline on hover and focus. Revision and deployment links keep their underline. */
 .agent-table td:first-child > a {
   color: var(--color-link);
+  scroll-margin: var(--space-2);
   font-size: var(--text-base);
   font-weight: var(--weight-semibold);
   text-decoration-color: transparent;
@@ -3130,8 +3180,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .credential-tabs [aria-current="page"],
 .agent-tabs [aria-selected="true"] {
-  border-bottom: 2px solid var(--accent);
-  color: var(--accent);
+  border-bottom: 2px solid currentColor;
+  color: var(--color-text);
   font-weight: var(--weight-semibold);
 }
 .agent-tabs button {
@@ -3349,15 +3399,18 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: min(72rem, calc(100% - 2 * var(--space-4)));
   height: min(52rem, calc(100% - 2 * var(--space-4)));
 }
-/* The longer message sizes the row so typing does not move the field or its actions. */
-#create-namespace-description {
+/* Size the row to the longer message so changing the hint does not move nearby content. */
+#create-namespace-description,
+.log-follow-hint {
   display: grid;
   overflow-wrap: anywhere;
 }
-#create-namespace-description > span {
+#create-namespace-description > span,
+.log-follow-hint > span {
   grid-area: 1 / 1;
 }
-#create-namespace-description > [aria-hidden="true"] {
+#create-namespace-description > [aria-hidden="true"],
+.log-follow-hint > [aria-hidden="true"] {
   visibility: hidden;
 }
 #create-namespace-conflict {
@@ -3554,6 +3607,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .credential-source-catalog .oauth-catalog-table thead th:last-child {
   width: 8rem;
 }
+.credential-source-catalog .oauth-catalog-table:has(.resource-row-actions) thead th:last-child {
+  width: 20rem;
+}
 .connection-template-catalog .oauth-catalog-table thead th:nth-last-child(2) {
   width: 6rem;
 }
@@ -3564,6 +3620,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: max-content;
   margin-inline-start: auto;
   align-items: center;
+}
+.credential-source-catalog .oauth-catalog-table .resource-row-actions {
+  width: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 @container oauth-catalog (max-width: 46rem) {
@@ -4280,6 +4341,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   }
 }
 .plugin-browser-status button {
+  align-self: flex-start;
   flex-shrink: 0;
 }
 .plugin-tabs,
@@ -4382,6 +4444,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   display: grid;
   gap: var(--space-1);
   flex: 1 1 12rem;
+}
+/* A hint below one selector should not push its neighbors down. */
+.plugin-controls:has(.hint) > .plugin-control {
   align-self: start;
 }
 .plugin-toggle {
@@ -4714,6 +4779,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .launch-intro,
 .launch-preset,
 #create-agent-form ~ .create-channels,
+#create-agent-form ~ .card,
 #create-agent-form ~ p[role="alert"],
 #create-agent-form ~ p[role="status"],
 #create-agent-form ~ .form-actions {
@@ -4729,10 +4795,31 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-top: 1px solid var(--color-border);
   background: var(--color-canvas);
 }
-/* Keyboard focus scrolls a control into view above that row, not under it. Two rows of buttons
-   fit on a phone. */
+/* Allow for two action rows or the measured bar plus room for the focus ring. */
 html:has(#create-agent-form) {
-  scroll-padding-bottom: calc(2 * var(--control-h) + 2 * var(--space-3) + var(--space-4));
+  --create-action-row-space: calc(var(--control-h) + 2 * var(--space-3));
+  --create-actions-space: calc(var(--create-action-row-space) + var(--control-h) + var(--space-4));
+  --create-actions-height: var(--create-action-row-space);
+  scroll-padding-bottom: max(
+    var(--create-actions-space),
+    calc(var(--create-actions-height) + var(--space-2))
+  );
+}
+/* Leave room for a wrapped syntax diagnostic above the sticky actions. */
+@media (max-height: 32rem) {
+  .launch-advanced #configuration-json {
+    height: max(5lh, calc(100dvh - var(--create-action-row-space) - 3lh));
+  }
+}
+@media (max-width: 520px) and (max-height: 36rem) {
+  .launch-advanced #configuration-json {
+    height: max(5lh, calc(100dvh - var(--create-actions-space) - 3lh));
+  }
+}
+/* Reserve two lines and the gap above the error, even when the sidebar narrows the form. */
+.launch-advanced #configuration-json {
+  --create-editor-actions-height: var(--create-action-row-space);
+  max-height: calc(100dvh - var(--create-editor-actions-height) - 2lh - var(--space-3));
 }
 .repository-customize .repository-option {
   margin-top: var(--space-4);

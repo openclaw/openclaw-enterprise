@@ -63,6 +63,7 @@
     "tests/integration/password-sign-in-admission.test.ts",
     "tests/integration/google-login-transport.test.ts",
     "tests/conformance/slack-channel-directory.test.ts",
+    "tests/integration/channel-driver-startup.test.ts",
     "tests/conformance/bounded-response-reads.test.ts",
     "tests/conformance/repository-credentials-github.test.ts",
     "tests/integration/repository-credentials-driver.test.ts",
@@ -79,9 +80,9 @@
     "tests/integration/protected-repository-metadata-read.test.ts",
     "tests/integration/repository-credentials-http.test.ts",
     "tests/integration/repository-original-lease.test.ts",
-    "tests/integration/public-github-read-http.test.mjs",
+    "tests/integration/public-github-read-http.test.ts",
     "tests/conformance/repository-credentials-fixture-ownership.test.ts",
-    "tests/integration/repository-credentials-projected-inputs.test.mjs",
+    "tests/integration/repository-credentials-projected-inputs.test.ts",
     "tests/integration/ci-image-pull.test.ts",
     "tests/integration/ci-download-pinned.test.ts",
     "tests/integration/ci-registry-transport.test.ts",
@@ -172,6 +173,9 @@
   },
   "files": [
     {
+      "path": "tests/integration/channel-driver-startup.test.ts"
+    },
+    {
       "path": "tests/conformance/strands-box-transport.test.ts",
       "expectedTests": [
         "Strands rejected half-open clients release listener capacity without Harness I/O",
@@ -186,7 +190,10 @@
         "Strands routing keeps explicit connection factories on the provider proxy",
         "a loopback readiness probe retains capacity when all session channels are busy",
         "a terminal frame flushes queued TCP output",
-        "the policy proxy delivers the complete response to a slow reader at EOF"
+        "the policy proxy delivers the complete response to a slow reader at EOF",
+        "stock control waits for its pin, connects once and stops the child on loss",
+        "a missing pin or a replacement Pod cannot activate stock control",
+        "stock bootstrap refuses missing or overridden placeholders without logging credentials"
       ]
     },
     {
@@ -688,7 +695,7 @@
       ]
     },
     {
-      "path": "tests/integration/public-github-read-http.test.mjs"
+      "path": "tests/integration/public-github-read-http.test.ts"
     },
     {
       "path": "tests/integration/repository-credentials-transport-bounds.test.ts"
@@ -756,7 +763,7 @@
       "path": "tests/integration/repository-credentials-sender-recovery.test.ts"
     },
     {
-      "path": "tests/integration/repository-credentials-projected-inputs.test.mjs"
+      "path": "tests/integration/repository-credentials-projected-inputs.test.ts"
     },
     {
       "path": "tests/integration/repository-credentials-restart.test.ts"

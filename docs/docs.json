@@ -447,6 +447,10 @@
                             "label": "Storage and Credentials"
                           },
                           {
+                            "page": "reference/drivers/kubernetes-compute/gateway-credentials",
+                            "label": "Gateway Credentials"
+                          },
+                          {
                             "page": "reference/drivers/kubernetes-compute/managed-native-configuration",
                             "label": "Managed Native Configuration"
                           },
@@ -862,6 +866,7 @@
             "hidden": [
               "guides/quickstart",
               "guides/deploy/production-installation-preparation",
+              "guides/deploy/production-upgrade-console",
               "guides/deploy/service-keys",
               "guides/deploy/oidc-upgrade",
               "guides/deploy/local-operations",
@@ -1208,24 +1213,33 @@
                     "label": "Configuration"
                   },
                   {
-                    "page": "release/containers",
-                    "label": "Containers"
+                    "page": "release/receipts",
+                    "label": "Release Receipts"
                   },
                   {
-                    "page": "release/chart-publication",
-                    "label": "Helm Chart"
-                  },
-                  {
-                    "page": "release/cli-publication",
-                    "label": "OCC CLI"
-                  },
-                  {
-                    "page": "release/staging-qualification",
-                    "label": "Staging Qualification"
-                  },
-                  {
-                    "page": "release/container-promotion",
-                    "label": "Docker Hub Promotion"
+                    "group": "Advanced",
+                    "pages": [
+                      {
+                        "page": "release/containers",
+                        "label": "Publish Images"
+                      },
+                      {
+                        "page": "release/chart-publication",
+                        "label": "Publish Helm Chart"
+                      },
+                      {
+                        "page": "release/cli-publication",
+                        "label": "Publish OCC CLI"
+                      },
+                      {
+                        "page": "release/staging-qualification",
+                        "label": "Standalone Release Checks"
+                      },
+                      {
+                        "page": "release/container-promotion",
+                        "label": "Copy to Docker Hub"
+                      }
+                    ]
                   }
                 ]
               },

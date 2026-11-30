@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { cp, mkdir, open, readFile, readdir, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { cp, mkdir, open, readFile, readdir, symlink, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
 import test from "node:test";
 
 import { renderMatrixMarkdown, type DriverMatrix } from "../../scripts/generate-compute-matrix.ts";
@@ -59,19 +59,19 @@ test("docs build renders every authored page and preserves repository ownership"
   }
   const index = await readFile(join(root, "dist/docs/index.html"), "utf8");
   assert.match(index, /href="\/guides\/deploy\/local-setup\//);
-  // Existing bookmarks and the rendered guide links must resolve to executable downloads.
   const quickstart = "snippets/openshell-quickstart";
-  const guides = [
-    ["deploy/local-setup", "configure-installation"],
-    ["integrations/codex-plugins", "inspect-linear-transcript"],
-  ] as const;
-  for (const [guide, script] of guides) {
-    const html = await readFile(join(root, "dist/docs/guides", guide, "index.html"), "utf8");
-    assert.ok(html.includes(`href="/${quickstart}/${script}.mjs"`));
-    if (guide === "deploy/local-setup") {
-      assert.ok(html.includes(`install -m 600 docs/${quickstart}/${script}.mts`));
-    }
-  }
+  const published = join(root, "dist/docs");
+  const localSetup = await readFile(
+    join(published, "guides/deploy/local-setup/index.html"),
+    "utf8",
+  );
+  assert.ok(localSetup.includes(`install -m 600 docs/${quickstart}/configure-installation.mts`));
+  const codexPlugins = await readFile(
+    join(published, "guides/integrations/codex-plugins/index.html"),
+    "utf8",
+  );
+  assert.ok(codexPlugins.includes(`href="/${quickstart}/inspect-linear-transcript.mjs"`));
+  // Preserve executable JavaScript downloads at their bookmarked URLs.
   for (const script of [
     "configure-installation",
     "inspect-linear-transcript",
@@ -84,7 +84,6 @@ test("docs build renders every authored page and preserves repository ownership"
     assert.equal(existsSync(download + ".mts"), false, "Do not publish a second typed download");
   }
   const quickstartAssets = "assets/openshell-quickstart";
-  const published = join(root, "dist/docs");
   for (const script of ["chat", "verify-github-installation"]) {
     const asset = join(published, quickstartAssets, script + ".mjs");
     execFileSync(process.execPath, ["--check", asset], { encoding: "utf8" });
@@ -97,9 +96,14 @@ test("docs build renders every authored page and preserves repository ownership"
   // Existing enrollment bookmarks must lead to the guide for Source-backed Git access.
   assert.ok(
     enrollment.includes(
-      'href="/guides/repository-credentials/#set-github-app-access-for-an-openshell-agent"',
+      'rel="canonical" href="/guides/repository-credentials/#set-github-app-access-for-an-openshell-agent"',
     ),
   );
+  const repositoryFlow = await readFile(
+    join(published, "flows/agent-repository-credentials/index.html"),
+    "utf8",
+  );
+  assert.ok(repositoryFlow.includes(`href="/${quickstartAssets}/verify-github-installation.mjs"`));
 
   // Run the shipped staging command from both trees. The published shell must copy
   // the historical download and use the same staged filename when sending a turn.
@@ -182,6 +186,125 @@ test("docs build renders every authored page and preserves repository ownership"
   assert.equal(asset.readUInt32BE(0), 0x89504e47, "Brand asset must remain a PNG");
 });
 
+test("docs build confines Snippet includes to the docs root", async (t) => {
+  const { directory: fixture } = await createDocsFixture(t, "enterprise-docs-snippets-", {
+    logo: true,
+  });
+  const page = join(fixture, "docs/README.md");
+  const includes = join(fixture, "docs/includes");
+  const outside = join(fixture, "docs-outside");
+  await mkdir(includes);
+  await mkdir(outside);
+  await writeFile(join(includes, "ordinary.txt"), "**Included Markdown**\n");
+  await symlink("ordinary.txt", join(includes, "inside-link.txt"), "file");
+  await writeFile(join(outside, "sentinel.txt"), "outside-snippet-sentinel\n");
+  await symlink(join(outside, "sentinel.txt"), join(includes, "escape.txt"), "file");
+  await writeFile(
+    join(includes, "literal.txt"),
+    ['import Example from "./example.mdx";', '<Snippet file="escape.txt" />', "```"].join("\n"),
+  );
+  await writeFile(
+    page,
+    [
+      "# Snippets",
+      '<Snippet src="includes/inside-link.txt" />',
+      '<Snippet file="includes/escape.txt" />',
+      '<Snippet file="includes/literal.txt" lang="text" />',
+      "",
+    ].join("\n\n"),
+  );
+  const build = buildDocs(fixture);
+  assert.ifError(build.error);
+  assert.equal(build.status, 0, build.stderr || build.stdout);
+  const html = await readFile(join(fixture, "dist/docs/index.html"), "utf8");
+  assert.match(html, /<strong>Included Markdown<\/strong>/);
+  assert.match(html, /import Example from &quot;\.\/example\.mdx&quot;;<\/span>/);
+  assert.match(html, /&lt;Snippet file=&quot;escape\.txt&quot; \/&gt;<\/span>/);
+  assert.ok(html.includes('data-line="3">```</span>'));
+  assert.doesNotMatch(html, /outside-snippet-sentinel/);
+
+  await writeFile(page, '# Snippets\n\n<Snippet file="includes/escape.txt" lang="text" />\n');
+  const escapedCode = buildDocs(fixture, "--check");
+  assert.ifError(escapedCode.error);
+  assert.equal(escapedCode.status, 1, escapedCode.stderr || escapedCode.stdout);
+  assert.match(
+    escapedCode.stderr,
+    /Code snippet outside the documentation root in .*README\.md: includes\/escape\.txt/,
+  );
+  assert.doesNotMatch(escapedCode.stderr + escapedCode.stdout, /outside-snippet-sentinel/);
+});
+
+test("docs build bounds code-fence selections to rendered lines", async (t) => {
+  const { directory: fixture } = await createDocsFixture(t, "enterprise-docs-code-lines-", {
+    logo: true,
+  });
+  await writeFile(
+    join(fixture, "docs/README.md"),
+    [
+      "# Code lines",
+      "",
+      "```text {4-3,1,3} focus=3-2",
+      "first",
+      "second",
+      "third",
+      "fourth",
+      "```",
+      "",
+      "```text highlight=2-1000000 focus=999999-1000000",
+      "plain",
+      "bounded",
+      "last",
+      "```",
+      "",
+    ].join("\n"),
+  );
+  const build = buildDocs(fixture);
+  assert.ifError(build.error);
+  assert.equal(build.status, 0, build.stderr || build.stdout);
+  const html = await readFile(join(fixture, "dist/docs/index.html"), "utf8");
+  assert.deepEqual(
+    [...html.matchAll(/<span class="(code-line[^"]*)" data-line="(\d+)">([^<]*)<\/span>/g)].map(
+      ([, classes, line, content]) => [classes, line, content],
+    ),
+    [
+      ["code-line is-highlighted is-dimmed", "1", "first"],
+      ["code-line", "2", "second"],
+      ["code-line is-highlighted", "3", "third"],
+      ["code-line is-highlighted is-dimmed", "4", "fourth"],
+      ["code-line", "1", "plain"],
+      ["code-line is-highlighted", "2", "bounded"],
+      ["code-line is-highlighted", "3", "last"],
+    ],
+  );
+});
+
+test("docs build ignores unsafe code-fence line numbers", async (t) => {
+  const { directory: fixture } = await createDocsFixture(t, "enterprise-docs-unsafe-lines-", {
+    logo: true,
+  });
+  const unsafe = "9007199254740992";
+  const nonFinite = "9".repeat(310);
+  await writeFile(
+    join(fixture, "docs/README.md"),
+    [
+      "# Code lines",
+      "",
+      "```text " + `highlight=${unsafe}-${unsafe},1-${unsafe},2 focus=1-${nonFinite},2.5`,
+      "first",
+      "second",
+      "```",
+      "",
+    ].join("\n"),
+  );
+  // buildDocs runs the real renderer in a subprocess with a 30-second timeout.
+  const build = buildDocs(fixture);
+  assert.ifError(build.error);
+  assert.equal(build.status, 0, build.stderr || build.stdout);
+  const html = await readFile(join(fixture, "dist/docs/index.html"), "utf8");
+  assert.match(html, /<span class="code-line" data-line="1">first<\/span>/);
+  assert.match(html, /<span class="code-line is-highlighted" data-line="2">second<\/span>/);
+});
+
 test("docs validation rejects broken links, anchors and navigation through the CLI", async (t) => {
   const { directory: fixture, config } = await createDocsFixture(t, "enterprise-docs-check-", {
     pages: ["README", "example"],
@@ -194,10 +317,33 @@ test("docs validation rejects broken links, anchors and navigation through the C
   const validate = () => buildDocs(fixture, "--check");
   await writeFile(
     join(fixture, "docs/README.md"),
-    "# Home\n\n[Example](example.md#local-heading)\n",
+    "# Home\n\n[Example](example.md#local-heading)\n\n" +
+      "[Short](/example?q=1#local-heading)\n\n[Full](/example/?q=2#local-heading)\n",
   );
-  let result = validate();
+  const redirect = { from: "/old/", to: "/example/#local-heading" };
+  const withRedirect = { ...config, redirects: [redirect] };
+  await writeDocsConfig(fixture, withRedirect);
+  let result = buildDocs(fixture);
   assert.equal(result.status, 0, result.stderr || result.stdout);
+  const home = await readFile(join(fixture, "dist/docs/index.html"), "utf8");
+  assert.ok(home.includes('href="/example/?q=1#local-heading"'));
+  assert.ok(home.includes('href="/example/?q=2#local-heading"'));
+
+  // Redirects require the exact published route and cannot replace a page.
+  for (const to of ["/example#local-heading", "/example/#missing"]) {
+    redirect.to = to;
+    await writeDocsConfig(fixture, withRedirect);
+    result = validate();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Missing redirect page or heading/);
+  }
+  redirect.from = "/example/";
+  redirect.to = "/";
+  await writeDocsConfig(fixture, withRedirect);
+  result = validate();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Invalid or duplicate redirect route/);
+  await writeDocsConfig(fixture, config);
 
   // Duplicate headings: the site ID counts from -2, its GitHub alias from -1.
   // Links outside docs/ resolve against GitHub's heading slugs and HTML anchors.
@@ -224,6 +370,7 @@ test("docs validation rejects broken links, anchors and navigation through the C
   for (const target of [
     "missing.md",
     "example.md#missing-heading",
+    "/example#nonexistent",
     "example.md#setup-3",
     "../CONTRIBUTING.md#pnpm-checks-2",
   ]) {
@@ -296,6 +443,178 @@ test("docs validation rejects broken links, anchors and navigation through the C
   result = validate();
   assert.notEqual(result.status, 0, "Build accepted a page outside navigation");
   assert.match(result.stderr + result.stdout, /Page missing from navigation: orphan\.md/);
+});
+
+test("docs reject unsafe and duplicate page routes before touching output", async (t) => {
+  const pages = ["README", "example"];
+  const { directory: fixture, config } = await createDocsFixture(t, "enterprise-docs-routes-", {
+    pages,
+    logo: true,
+  });
+  const docs = join(fixture, "docs");
+  await writeFile(join(docs, "README.md"), "# Home\n");
+  await writeFile(join(docs, "example.md"), "# Flat page\n");
+  const output = join(fixture, "dist/docs");
+  await mkdir(output, { recursive: true });
+  const parent = join(fixture, "dist/index.html");
+  const home = join(output, "index.html");
+  await writeFile(parent, "sibling");
+  await writeFile(home, "previous build");
+
+  const routeConfig = { ...config, redirects: [{ from: "/old/", to: "/" }] };
+  const previewParent = join(fixture, "dist/.docs-preview-ABC123");
+  await mkdir(previewParent);
+  async function assertRefused(owner: string, diagnostic: string, preview = false) {
+    const invocations = [["--check"], []];
+    if (preview) {
+      invocations.push(["--output", join(previewParent, "1")]);
+    }
+    for (const args of invocations) {
+      const result = buildDocs(fixture, ...args);
+      assert.equal(result.status, 1, owner);
+      assert.ok(result.stderr.includes(diagnostic), result.stderr);
+      assert.ok(result.stderr.includes(owner), result.stderr);
+      if (owner === "example/README.md") {
+        assert.ok(result.stderr.includes("example.md"), result.stderr);
+      }
+      assert.equal(await readFile(parent, "utf8"), "sibling");
+      assert.equal(await readFile(home, "utf8"), "previous build");
+      assert.deepEqual(await readdir(previewParent), []);
+    }
+  }
+
+  await mkdir(join(docs, "snippets/tutorial"), { recursive: true });
+  await writeFile(join(docs, "snippets/tutorial/index.html"), "copied example");
+  const fontName = "JetBrainsMono-Regular.ttf";
+  const fontOutput = "assets/fonts/" + fontName;
+  for (const [slug, diagnostic] of [
+    ["...md/README", "Invalid page route /../"],
+    ["chapter/...md/README", "Invalid page route /chapter/../"],
+    ["..md/README", "Invalid page route /./"],
+    ["chapter/.md/README", "Invalid page route /chapter//"],
+    ["example/README", "Duplicate page route /example/"],
+    ["example/index.html/README", "Output collision at /example/index.html"],
+    ["old/index.html/child/README", "Output collision at /old/index.html"],
+    ["manifest.json", "Output collision at /manifest.json:"],
+    ["manifest.json/child", "Output collision at /manifest.json:"],
+    [
+      "pagefind/pagefind.js",
+      "Output collision at /pagefind/: Pagefind generates the search bundle",
+    ],
+    ["assets/site.css", "Output collision at /assets/site.css:"],
+    [fontOutput, "Output collision at /" + fontOutput + ":"],
+    ["snippets/tutorial", "Output collision at /snippets/tutorial/index.html:"],
+  ] as const) {
+    const source = slug + ".md";
+    await mkdir(dirname(join(docs, source)), { recursive: true });
+    await writeFile(join(docs, source), "# Folder index\n");
+    pages.push(slug);
+    await writeDocsConfig(fixture, routeConfig);
+    await assertRefused(
+      source,
+      diagnostic,
+      slug === "manifest.json/child" || slug === "pagefind/pagefind.js",
+    );
+    pages.pop();
+    await writeFile(join(docs, source), "---\npublished: false\n---\n# Folder index\n");
+  }
+
+  await writeFile(join(docs, "assets/manual"), "manual download");
+  await mkdir(join(docs, "assets/examples/index.html"), { recursive: true });
+  const link = join(docs, "assets/linked");
+  await symlink(previewParent, link, "dir");
+  for (const [from, collision] of [
+    ["/assets/manual/intro/", "/assets/manual"],
+    ["/assets/examples/", "/assets/examples/index.html"],
+    ["/assets/linked/child/", "/assets/linked"],
+    ["/pagefind/", "/pagefind/"],
+    ["/pagefind/chunks/legacy/", "/pagefind/"],
+  ] as const) {
+    const withRedirect = {
+      ...routeConfig,
+      redirects: [...routeConfig.redirects, { from, to: "/" }],
+    };
+    await writeDocsConfig(fixture, withRedirect);
+    await assertRefused("redirect from " + from, "Output collision at " + collision + ":");
+  }
+  await unlink(link);
+
+  // The same route is available when the explorer (and hence its bundle) is absent.
+  pages.push("assets/scalar.js", "reference/api-explorer");
+  await mkdir(join(docs, "reference"), { recursive: true });
+  const explorer = join(docs, "reference/api-explorer.md");
+  await writeFile(explorer, "# Explorer\n");
+  await writeFile(join(docs, "assets/scalar.js.md"), "# Custom scalar page\n");
+  await writeDocsConfig(fixture, routeConfig);
+  await assertRefused("assets/scalar.js.md", "Output collision at /assets/scalar.js:");
+  pages.pop();
+  await writeFile(explorer, "---\npublished: false\n---\n# Explorer\n");
+
+  // Unclaimed directories stay usable, including beside the copied font.
+  const validDirectories = [
+    "example/index.htm",
+    "other/index.html",
+    "other/manifest.json",
+    "assets/fonts/guide",
+    "pagefind-guide",
+  ];
+  for (const directory of validDirectories) {
+    await mkdir(join(docs, directory), { recursive: true });
+    await writeFile(join(docs, directory, "README.md"), "# Nested page\n");
+    pages.push(directory + "/README");
+  }
+  const slug = "100% & #%2F";
+  const encoded = "100%25%20%26%20%23%252F";
+  const route = "/" + encoded + "/";
+  pages.push(slug);
+  await writeFile(join(docs, slug + ".md"), "# Literal filename\n\n[Again](#literal-filename)\n");
+  await writeFile(
+    join(docs, "README.md"),
+    `# Home\n\n[Relative](${encoded}.md#literal-filename) [Absolute](${route}#literal-filename)\n`,
+  );
+  routeConfig.redirects.push({ from: "/former/", to: route + "#literal-filename" });
+
+  // Unpublished indexes do not own routes or displace the flat page.
+  await writeDocsConfig(fixture, routeConfig);
+  const result = buildDocs(fixture);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.deepEqual(
+    await readFile(join(output, fontOutput)),
+    await readFile(join(root, "scripts/docs-site/fonts", fontName)),
+  );
+  assert.match(
+    await readFile(join(output, "assets/scalar.js/index.html"), "utf8"),
+    /id="custom-scalar-page"/,
+  );
+  assert.equal(
+    await readFile(join(output, "snippets/tutorial/index.html"), "utf8"),
+    "copied example",
+  );
+  const manifest: { source: string; route: string }[] = JSON.parse(
+    await readFile(join(output, "manifest.json"), "utf8"),
+  );
+  for (const directory of validDirectories) {
+    assert.match(await readFile(join(output, directory, "index.html"), "utf8"), /id="nested-page"/);
+  }
+  assert.equal(manifest.find((page) => page.source === slug + ".md")?.route, route);
+  const former = await readFile(join(output, "former", "index.html"), "utf8");
+  assert.ok(former.includes(`rel="canonical" href="${route}#literal-filename"`));
+  const literal = await readFile(join(output, slug, "index.html"), "utf8");
+  assert.ok(literal.includes(`href="${route}#literal-filename">Again</a>`));
+  assert.equal(
+    literal.match(/href="([^"]+)">View Markdown source<\/a>/)?.[1],
+    `https://github.com/openclaw/openclaw-enterprise/blob/main/docs/${encoded}.md`,
+  );
+  const homeHtml = await readFile(home, "utf8");
+  assert.ok(homeHtml.includes(`href="${route}">Literal filename</a>`));
+  for (const label of ["Relative", "Absolute"]) {
+    assert.ok(homeHtml.includes(`href="${route}#literal-filename">${label}</a>`));
+  }
+  assert.ok(!existsSync(join(output, "pagefind")));
+  const examples = manifest.filter((page) => page.route === "/example/");
+  assert.equal(examples.length, 1);
+  assert.equal(examples[0]?.source, "example.md");
+  assert.match(await readFile(join(output, "example/index.html"), "utf8"), /id="flat-page"/);
 });
 
 test("docs validation checks Markdown links in deploy example YAML comments", async (t) => {

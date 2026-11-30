@@ -24,6 +24,7 @@ import { createControllerAuth } from "./password-hasher.ts";
 import { backendSummariesFromDefinitions } from "../../apps/controller/src/composition/installation-config.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import {
   AgentResponse,
@@ -73,10 +74,18 @@ export const backendFixtures = Object.freeze([
   }),
 ]);
 
+// Slack's auth.test for the fixture's bot tokens; other Slack methods are unavailable here.
+async function slackAuthStandIn(url) {
+  return new URL(String(url)).pathname === "/api/auth.test"
+    ? Response.json({ ok: true, bot_id: "BFIXTURE", team_id: "TFIXTURE" })
+    : Response.json({ ok: false, error: "not_available_in_fixture" });
+}
+
 function computeDriver({
   repositoryCredentials = false,
   modelProvider,
   channelRuntime = false,
+  channelDrivers,
   routed = true,
   discoverHarnessModels = async () => [],
   agentProvisioning = false,
@@ -101,6 +110,7 @@ function computeDriver({
     sandboxDriver,
     credentialGatewayDriver,
     channelRuntime,
+    channelDrivers,
     routed,
   });
 
@@ -395,48 +405,51 @@ export async function createConsoleAppFixture(t, options = {}) {
     });
   /** @type {import("../../packages/occ/src/index.ts").PlatformStateStore} */
   const platformState = options.wrapState?.(basePlatformState) ?? basePlatformState;
-  const iamDriver = new NativeIAMDriver(
-    {
-      async loadNativeIAMState() {
-        // The real evaluator reads Roles and bindings committed by the real policy APIs.
-        if (options.provisionedPeople === undefined) {
-          return policy;
+  const iamState = {
+    async loadNativeIAMState() {
+      // The real evaluator reads Roles and bindings committed by the real policy APIs.
+      if (options.provisionedPeople === undefined && options.stateOwnedIAM !== true) {
+        return policy;
+      }
+      const readPolicy = async (view) => {
+        const namespaces = await view.namespaces.listNamespaces();
+        const roles = [];
+        const bindings = [];
+        const principals = [];
+        for (const namespace of namespaces) {
+          principals.push(...(await view.iamPolicy.listServicePrincipals(namespace.id)));
+          principals.push(
+            ...(await view.agents.listAgents(namespace.id)).map((agent) => ({
+              id: agent.servicePrincipalId,
+              namespaceId: agent.namespaceId,
+              agentId: agent.id,
+              kind: "service_principal",
+            })),
+          );
+          roles.push(...(await view.iamPolicy.listRoles(namespace.id)));
+          bindings.push(...(await view.iamPolicy.listAccessBindings(namespace.id)));
         }
-        const readPolicy = async (view) => {
-          const namespaces = await view.namespaces.listNamespaces();
-          const roles = [];
-          const bindings = [];
-          const principals = [];
-          for (const namespace of namespaces) {
-            principals.push(...(await view.iamPolicy.listServicePrincipals(namespace.id)));
-            principals.push(
-              ...(await view.agents.listAgents(namespace.id)).map((agent) => ({
-                id: agent.servicePrincipalId,
-                namespaceId: agent.namespaceId,
-                agentId: agent.id,
-                kind: "service_principal",
-              })),
-            );
-            roles.push(...(await view.iamPolicy.listRoles(namespace.id)));
-            bindings.push(...(await view.iamPolicy.listAccessBindings(namespace.id)));
-          }
-          return { roles, bindings, principals };
-        };
-        const unit = policyUnit.getStore();
-        const managed = await (unit ? readPolicy(unit) : platformState.read(readPolicy));
-        return {
-          ...policy,
-          identities: [
-            ...policy.identities,
-            ...managed.principals.filter(
-              (principal) => !policy.identities.some((identity) => identity.id === principal.id),
-            ),
-          ],
-          roles: [...policy.roles, ...managed.roles],
-          bindings: [...policy.bindings, ...managed.bindings],
-        };
-      },
+        return { roles, bindings, principals };
+      };
+      const unit = policyUnit.getStore();
+      const managed = await (unit ? readPolicy(unit) : platformState.read(readPolicy));
+      return {
+        ...policy,
+        identities: [
+          ...policy.identities,
+          ...managed.principals.filter(
+            (principal) => !policy.identities.some((identity) => identity.id === principal.id),
+          ),
+        ],
+        roles: [...policy.roles, ...managed.roles],
+        bindings: [...policy.bindings, ...managed.bindings],
+      };
     },
+  };
+  // Source admission delegates exact Agent grants through the selected IAM Driver. This
+  // opt-in makes NativeIAM own the same State instance OCC uses and read its managed policy.
+  const iamDriver = new NativeIAMDriver(
+    options.stateOwnedIAM === true ? Object.assign(platformState, iamState) : iamState,
     { id: "console-native-iam" },
   );
   /** @type {((native: NativeIAMDriver) => NonNullable<import("../../packages/occ/src/index.ts").ControllerOptions["authorize"]>) | undefined} */
@@ -460,6 +473,14 @@ export async function createConsoleAppFixture(t, options = {}) {
     configurationDriver = new FilesystemConfigurationDriver(root);
   }
   let controller;
+  // Composition gives Compute and OCC the same provider-to-Driver set. With a channel runtime,
+  // the default Slack Driver answers credential checks from a local stand-in for Slack's
+  // auth.test, never slack.com; deployment refuses an enabled channel without an OCC Driver.
+  const channelDrivers =
+    options.channelDrivers ??
+    (options.channelRuntime === true
+      ? [{ provider: "slack", driver: new SlackChannelDriver(slackAuthStandIn) }]
+      : undefined);
   const appOptions = {
     metrics: options.metrics,
     ...(options.logger === undefined ? {} : { logger: options.logger }),
@@ -483,6 +504,7 @@ export async function createConsoleAppFixture(t, options = {}) {
       computeDriver({
         repositoryCredentials: options.repositoryCredentials === true,
         channelRuntime: options.channelRuntime === true,
+        channelDrivers,
         routed: options.routed !== false,
         discoverHarnessModels: options.discoverHarnessModels,
         agentProvisioning: options.agentProvisioning,
@@ -501,6 +523,7 @@ export async function createConsoleAppFixture(t, options = {}) {
       ? {}
       : { observabilityUrl: options.observabilityUrl }),
     ...(options.consoleTheme === undefined ? {} : { consoleTheme: options.consoleTheme }),
+    ...(channelDrivers === undefined ? {} : { channelDrivers }),
     ...(options.nativeAdmin === undefined ? {} : { nativeAdmin: options.nativeAdmin }),
     ...(options.agentRuntimeLogs === undefined
       ? {}
@@ -553,6 +576,9 @@ export async function createConsoleAppFixture(t, options = {}) {
         ...(options.credentialSourceDelivery === undefined
           ? {}
           : { credentialSourceDelivery: options.credentialSourceDelivery }),
+        ...(options.gatewayStartupSourceDelivery === undefined
+          ? {}
+          : { gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery }),
       };
       controller =
         options.repositoryAdmission === undefined
