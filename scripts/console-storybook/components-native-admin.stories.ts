@@ -23,6 +23,10 @@ export const NativeBrowserChatOffReader = {
   ...story("nativeBrowserChatOffReader"),
   name: "Browser chat off, read-only caller",
 };
+export const NativeReturnUnreadableNamespace = {
+  ...story("nativeReturnUnreadableNamespace"),
+  name: "Native link without Namespace access",
+};
 export const NativeDenied = { ...story("nativeDenied"), name: "Denied and hidden" };
 export const NativeRefreshing = { ...story("nativeRefreshing"), name: "Refreshing access" };
 export const NativeAvailableAfterDeploy = {

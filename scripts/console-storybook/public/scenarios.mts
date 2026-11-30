@@ -1640,6 +1640,21 @@ const authoredScenarios = {
     description:
       "An operator who cannot edit the Configuration is told that browser chat is off and to ask someone who can edit the Configuration. No settings link is shown. API responses are simulated.",
   } satisfies LocalScenario,
+  nativeReturnUnreadableNamespace: {
+    group: "Components/Native admin",
+    name: "Native link without Namespace access",
+    path: `/console/#native-agent=${"c".repeat(32)}`,
+    deployed: true,
+    emptyNamespaces: true,
+    nativeAdmin: "available",
+    description:
+      "A caller who can open only this Agent's browser UI follows its native link. The Console offers Open Agent UI instead of a Namespace refusal. Nothing opens until the caller chooses it.",
+    steps: [
+      "Check that Open this Agent shows Open Agent UI and no Namespace selector or Agent page.",
+      "Use Open Agent UI. It opens the simulated fixture in a new tab.",
+    ],
+    gap: "The fixture simulates the link lookup and access answers. It does not prove IAM decisions or the real native host.",
+  } satisfies LocalScenario,
   nativeDenied: {
     group: "Components/Native admin",
     name: "Denied and hidden",

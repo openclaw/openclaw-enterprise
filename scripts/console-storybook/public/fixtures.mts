@@ -493,6 +493,9 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     if (path === "/installation" && method === "GET") {
       return response(installationFixture(installationScenario(scenario), createdAt));
     }
+    if (/^\/native-admin\/return\/[0-9a-f]{32}$/.test(path) && method === "GET") {
+      return response({ namespaceId, agentId: lifecycle.seedAgent().id });
+    }
     if (path === "/namespaces" && method === "POST") {
       if (
         body === null ||

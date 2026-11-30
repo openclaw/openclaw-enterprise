@@ -44,6 +44,7 @@ import {
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import { responseTo } from "./console-action-helpers.ts";
+import { restrict } from "../helpers/iam-grants.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { within } from "../helpers/wait-for.ts";
 import { WORKSPACE_FILES_UNAVAILABLE, SIGN_IN_UNAVAILABLE } from "../helpers/refusal-text.mjs";
@@ -3538,6 +3539,64 @@ test("login ignores untrusted returns and resolves an opaque Agent key only afte
   await page.goto(`${fixture.origin}/console/#native-agent=${key.toUpperCase()}`);
   await page.waitForURL(/\/console\/agents(?:\?|$)/);
   assert.equal(lookups, 2);
+});
+
+// A caller who may open only this Agent's browser UI signs in from its native link. Their
+// Namespace is unreadable, so the ordinary Agent page cannot render; the link must still lead to
+// the launch, without opening anything or widening what they can read.
+test("a native Agent link offers the launch when the Namespace is unreadable", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = namedResource(await fixture.createNamespace("Native only", { ready: true }));
+  const agent = namedResource(await fixture.createAgent(namespace.id, "Native only Agent"));
+  restrict(fixture.policy, "read", "namespace", { namespaceId: namespace.id });
+  const { page } = await newPage(t, fixture);
+  const key = "b".repeat(32);
+  const envelope = (data: unknown) => ({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ data, meta: { requestId: "browser-native-only" } }),
+  });
+  await page.route(`**/native-admin/return/${key}`, (route) =>
+    route.fulfill(envelope({ namespaceId: namespace.id, agentId: agent.id })),
+  );
+  const host = `${agent.id}.agents.example.test`;
+  const statusPath = `**/namespaces/${namespace.id}/agents/${agent.id}/native-admin`;
+  await page.route(statusPath, (route) =>
+    route.fulfill(
+      envelope({
+        status: "available",
+        mode: "admin",
+        host,
+        origin: `https://${host}`,
+        url: `https://${host}/`,
+      }),
+    ),
+  );
+  await page.goto(`${fixture.origin}/console/#native-agent=${key}`);
+  await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
+  await page.getByLabel("Password").fill(fixture.credentials.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("heading", { name: "Open this Agent" }).waitFor();
+  const launch = page.getByRole("link", { name: "Open Agent UI", exact: true });
+  await launch.waitFor();
+  assert.equal(await launch.getAttribute("href"), `https://${host}/`);
+  assert.equal(await page.getByText("Namespace unavailable").count(), 0);
+  // Opening the Agent stays a separate user action.
+  assert.equal(page.context().pages().length, 1);
+
+  // An Agent whose browser access the API refuses keeps the ordinary Namespace refusal.
+  await page.unroute(statusPath);
+  await page.route(statusPath, (route) =>
+    route.fulfill({
+      status: 403,
+      contentType: "application/json",
+      body: JSON.stringify({ error: { code: "FORBIDDEN" } }),
+    }),
+  );
+  await page.goto(`${fixture.origin}/console/#native-agent=${key}`);
+  await page.getByRole("heading", { name: "Namespace unavailable" }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "Open Agent UI" }).count(), 0);
 });
 
 test("a refused provider exchange discards its pending login destination", async (t) => {

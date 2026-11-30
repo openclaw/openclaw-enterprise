@@ -34,6 +34,7 @@ import {
   type AgentRecheckHandler,
 } from "./agents/detail.mjs";
 import { clearRuntimeDenials, forgetRuntimeDenials } from "./agents/logs.mjs";
+import { renderNativeReturnAccess } from "./agents/native-return.mjs";
 import {
   ASK_INSTALLATION_ADMINISTRATOR,
   askForGrant,
@@ -198,6 +199,9 @@ const oidcLabelStorageKey = "occ.console.oidcLabel";
 const loginIntentStorageKey = "occ.console.loginIntent";
 const loginIntentLifetimeMs = 10 * 60 * 1000;
 let pendingIntent: Intent | null = null;
+// The Agent a native link resolved for this account, so its page can offer the launch even when
+// the account cannot read the Namespace.
+let nativeReturn: { owner: string; agentId: string; namespaceId: string } | null = null;
 // A retained view revalidates each read it made. A paged read keeps its cursor, so it compares
 // data and meta, without the request ID that differs on every call.
 function readSignature(result: unknown, includeMeta = false) {
@@ -2525,6 +2529,10 @@ async function loadPage({
           tab: null,
         };
         pendingIntent = null;
+        nativeReturn =
+          owner && typeof resolved?.agentId === "string" && typeof resolved.namespaceId === "string"
+            ? { owner, agentId: resolved.agentId, namespaceId: resolved.namespaceId }
+            : null;
         replaceUrl(intentUrl(target) ?? "/console/agents");
       } catch (error) {
         if (!lifetime.isCurrent(active)) {
@@ -3092,7 +3100,26 @@ async function loadPage({
     }
     if (scopedNamespaceUnavailable) {
       clearRetainedViewsForNamespace(namespaceId);
-      if (namespaceId === null) {
+      const returnedView = shell.view;
+      if (
+        owner &&
+        namespaceId !== null &&
+        nativeReturn?.owner === owner &&
+        nativeReturn.agentId === current.agentId &&
+        nativeReturn.namespaceId === namespaceId
+      ) {
+        renderNativeReturnAccess(
+          {
+            request,
+            isCurrent: viewIsCurrent,
+            onExpired: () => showExpiredLogin(),
+            deniedReads: deniedReadsFor(owner),
+          },
+          `/namespaces/${encodeURIComponent(namespaceId)}/agents/${encodeURIComponent(nativeReturn.agentId)}`,
+          returnedView,
+          () => namespaceUnavailablePanel(returnedView),
+        );
+      } else if (namespaceId === null) {
         // With nothing to switch to, the header's Refresh is the one way to look again, so the
         // panel adds no second Refresh (finding 2371).
         namespaceAccessPanel(
