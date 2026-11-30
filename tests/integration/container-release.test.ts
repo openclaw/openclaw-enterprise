@@ -25,6 +25,7 @@ import {
   readChartVersion,
 } from "../../scripts/ci/prepare-release-chart.ts";
 import {
+  imagePublishWorkflow,
   selectPreparationSource,
   releaseWorkflow,
 } from "../../scripts/ci/container-release/admission.ts";
@@ -216,6 +217,33 @@ test("release preparation uses the reviewed image recipe, base and Helm files af
       }),
     /Expected the selected checkout/,
   );
+  // A standalone publisher keeps its tooling at head but builds the selected ancestor.
+  const publisher = {
+    ...env,
+    GITHUB_WORKFLOW_REF: `${repository}/${imagePublishWorkflow}@refs/heads/main`,
+    CI_RUN_ID: "456",
+    NODE_BASE_IMAGE: nodeBase("1.2.3"),
+  };
+  const context = selectPreparationSource(publisher, join(directory, "image-source"));
+  assert.equal(context.nodeBase, nodeBase("1.2.3"));
+  assert.equal(
+    await readFile(join(context.path, "deploy/runtime/Dockerfile"), "utf8"),
+    `ARG NODE_BASE_IMAGE=${context.nodeBase}\n`,
+  );
+  assert.equal(git("rev-parse", "HEAD"), head);
+  const unrelated = git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.test",
+    "commit-tree",
+    `${source}^{tree}`,
+    "-m",
+    "Unmerged source",
+  );
+  assert.throws(() => selectPreparationSource({ ...publisher, SOURCE_SHA: unrelated }), {
+    status: 1,
+  });
   const helm = process.env.OCC_HELM_BIN ?? "helm";
   if (spawnSync(helm, ["version", "--short"]).status !== 0) {
     t.skip("Helm is required to verify the selected chart bytes.");
@@ -677,6 +705,21 @@ const failedRun = { ...sourceRun, conclusion: "failure" };
 for (const scenario of [
   { name: "prints the stable SHA and CI run", calls: 6 },
   {
+    name: "accepts a reviewed ancestor with its own completed CI",
+    publisher: true,
+    initialTip: { status: "ahead" },
+    tip: { status: "ahead" },
+    calls: 6,
+  },
+  {
+    name: "rejects a source removed from main after CI lookup",
+    publisher: true,
+    initialTip: { status: "identical" },
+    tip: { status: "diverged" },
+    calls: 6,
+    error: "Source must remain in main history.\n",
+  },
+  {
     name: "identifies the current main tip before CI lookup",
     initialTip: movedTip,
     error: movedTipError,
@@ -771,13 +814,14 @@ for (const scenario of [
     const calls = join(directory, "calls");
     const jobs = scenario.jobs ?? [sourceJob];
     // The API stand-in can change either identity between the two reads.
+    const mainCheck = scenario.publisher ? `compare/${sourceSha}...main` : "git/ref/heads/main";
     const replies: [string, unknown][] = [
-      ["git/ref/heads/main", scenario.initialTip ?? mainRef],
+      [mainCheck, scenario.initialTip ?? mainRef],
       ["actions/workflows/ci.yml", sourceWorkflow],
       [runsPath, { total_count: 1, workflow_runs: [scenario.initialRun ?? sourceRun] }],
       [jobsPath, { total_count: jobs.length, jobs }],
       [runsPath, { total_count: 1, workflow_runs: [scenario.currentRun ?? sourceRun] }],
-      ["git/ref/heads/main", scenario.tip ?? mainRef],
+      [mainCheck, scenario.tip ?? mainRef],
     ];
     const cases = replies.map(
       ([path, response], index) =>
@@ -801,7 +845,13 @@ for (const scenario of [
     const entry = fileURLToPath(new URL("../../scripts/ci/container-source.ts", import.meta.url));
     const result = spawnSync(process.execPath, [entry, sourceSha], {
       encoding: "utf8",
-      env: { PATH: directory, CALLS: calls },
+      env: {
+        PATH: directory,
+        CALLS: calls,
+        GITHUB_WORKFLOW_REF: scenario.publisher
+          ? `${repository}/${imagePublishWorkflow}@refs/heads/main`
+          : "",
+      },
     });
     assert.equal(await readFile(calls, "utf8"), `${scenario.calls}\n`);
     assert.ifError(result.error);
@@ -1017,6 +1067,18 @@ test("offline download client projection binds image metadata to the selected pu
     "Select the runtime clients",
   );
   const selectedSource = git("rev-parse", "HEAD");
+  const publisherCommit = git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.test",
+    "commit-tree",
+    `${selectedSource}^{tree}`,
+    "-p",
+    selectedSource,
+    "-m",
+    "Later publisher",
+  );
   // A local edit must not change the selection from the authenticated publication.
   await writeFile(selectionPath, JSON.stringify(["/opt/tools/bin/unreviewed"]));
   const nodeBaseImage = `docker.io/library/node:24.22.1@sha256:${"a".repeat(64)}`;
@@ -1262,17 +1324,18 @@ import assert from "node:assert/strict";
 import { MessageChannel } from "node:worker_threads";
 const { FIXTURE_ARTIFACT, FIXTURE_ATTEMPT, FIXTURE_PUBLISH, FIXTURE_INTERRUPT, GH_TOKEN } = process.env;
 const repo = { id: 456, full_name: ${JSON.stringify(repository)}, private: false };
-const workflow = { id: 345, path: ${JSON.stringify(publishWorkflow)}, state: "active" };
+const workflow = { id: 345, path: process.env.FIXTURE_WORKFLOW_SHA ? ${JSON.stringify(imagePublishWorkflow)} : ${JSON.stringify(publishWorkflow)}, state: "active" };
 const run = {
   id: 123, run_attempt: Number(FIXTURE_ATTEMPT ?? "1"), workflow_id: workflow.id, path: workflow.path,
-  repository: repo, head_repository: repo, head_branch: "main", head_sha: "${selectedSource}",
+  repository: repo, head_repository: repo, head_branch: "main", head_sha: process.env.FIXTURE_WORKFLOW_SHA ?? "${selectedSource}",
   event: "workflow_dispatch", status: "completed", conclusion: "success",
 };
 const job = { head_sha: run.head_sha, status: "completed", conclusion: "success" };
 const prefix = "/repos/" + repo.full_name + "/actions";
 const responses = new Map([
   [prefix + "/runs/123", run],
-  [prefix + "/workflows/container-publish.yml", workflow],
+  [prefix + "/workflows/" + workflow.path.split("/").at(-1), workflow],
+  ["/repos/" + repo.full_name + "/compare/${selectedSource}...${publisherCommit}", { status: "ahead" }],
   [prefix + "/runs/123/attempts/1/jobs?per_page=100&page=1", { jobs: [
     { ...job, name: "Publish exact OCI digests to public GHCR", conclusion: FIXTURE_PUBLISH ?? job.conclusion },
     ...(process.env.FIXTURE_AMBIGUOUS_PUBLISH ? [{ ...job, name: "Publish exact OCI digests to public GHCR / Publish exact OCI digests to public GHCR" }] : []),
@@ -1312,6 +1375,19 @@ globalThis.fetch = async (url, options) => {
           },
           preload,
         );
+      const historicalReceipt = receipt.map((image) => ({
+        ...image,
+        workflowSha: publisherCommit,
+      }));
+      await writeFile(receiptPath, JSON.stringify(historicalReceipt));
+      const historicalArtifact = {
+        ...actions,
+        workflow_run: { ...actions.workflow_run, head_sha: publisherCommit },
+      };
+      const historical = select([historicalArtifact], { FIXTURE_WORKFLOW_SHA: publisherCommit });
+      assert.equal(historical.status, 0, historical.stderr);
+      assert.equal(JSON.parse(historical.stdout).workflowSha, publisherCommit);
+      await writeFile(receiptPath, JSON.stringify(receipt));
       const admitted = select([actions]);
       assert.deepEqual([admitted.status, admitted.stderr], [0, ""]);
       assert.deepEqual(JSON.parse(admitted.stdout), {

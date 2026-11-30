@@ -77,9 +77,9 @@ images to another registry.
 
 ### Publish images only
 
-To publish both images from the current tip of `main`, run
+To publish both images from a reviewed commit in `main` history, run
 [Publish OCE images](../../.github/workflows/publish-oce-images.yml).
-Set `REVIEWED_SHA` to the full 40-character commit. The workflow finds its successful push CI run.
+Set `REVIEWED_SHA` to the full 40-character commit SHA. The workflow uses the publishing tools from `main`, finds the successful push CI run for the selected SHA, and builds and tests images from that SHA on both native architectures.
 
 ```sh
 gh workflow run publish-oce-images.yml --repo openclaw/openclaw-enterprise \

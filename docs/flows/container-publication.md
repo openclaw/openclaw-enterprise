@@ -16,7 +16,7 @@ publisher to move the aliases after the chart and CLI publish.
 ## Entry Points
 
 - `.github/workflows/publish-oce-images.yml:jobs.validate` selects the successful
-  push CI for the reviewed `main` tip on a direct dispatch.
+  push CI for the selected commit in `main` history on a direct dispatch.
 - `.github/workflows/container-publish.yml:jobs.validate`: manual dispatch on
   `main` with its exact source SHA, successful main-push CI run ID, publish flag,
   optional mutable image tag, and opt-in chart flag.
@@ -55,18 +55,17 @@ graph TD
 
 ### 1. Admit the source and initialize preparation
 
-`scripts/ci/container-release/admission.ts:validate` checks the trusted workflow, exact
-main SHA, successful CI identity, approved Node base digest, and [optional image alias](../release/containers.md#prepare-and-publish).
-A blank alias selects `latest`. Invalid or reserved aliases stop preparation.
-No-push preparation accepts private and public source only when `PUBLISH` is
-exactly `"false"`. Publication and recovery require the public Enterprise
-repository and public packages. Publication checks the main-only environment
-branch policy. No-push preparation lacks package write permission and
-protected-environment credentials.
+`scripts/ci/container-release/admission.ts:validate` checks source ancestry, push CI,
+the approved Node base digest, and the [image alias](../release/containers.md#prepare-and-publish).
+Direct dispatch builds the selected commit with tools from `main`. Receipts record both commits.
+A blank alias selects `latest`. Invalid aliases stop preparation.
 
-`.github/workflows/container-publish.yml:jobs.prepare` calls the reusable
-`.github/workflows/container-check.yml:jobs.prepare` image/architecture matrix. Controller and runtime each build on native AMD64 and ARM64 Linux runners.
-See [shared CI settings](../release/configuration.md#build-settings) for native runner defaults and overrides.
+**Enterprise Containers** permits private source for no-push preparation.
+Publication and recovery require the public repository, public packages, and a main-only
+environment. Preparation has read-only access.
+
+The [native build matrix](../../.github/workflows/container-check.yml) builds the controller
+and runtime on AMD64 and ARM64 Linux. See [runner settings](../release/configuration.md#build-settings).
 
 ### Runtime source verification
 
@@ -303,6 +302,8 @@ owns package-write access and coordination.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-11-30 12:24: Trace standalone image preparation from an earlier main commit. (authoring-run/01a22e05-ea40-7e62-9a83-4c8f9d51c05e - eb35f28e88d7286c99f813110830189c4ed4b32f)
 
 - 2026-11-30 11:25: Trace the direct and reusable image publication workflow. (authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58 - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)
 

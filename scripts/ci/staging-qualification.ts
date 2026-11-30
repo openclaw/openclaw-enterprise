@@ -204,13 +204,16 @@ async function producer(
   git(root, ["merge-base", "--is-ancestor", env.GITHUB_WORKFLOW_SHA!, mainSha]);
   const profile = await releaseProfile(root, selection.SOURCE_SHA);
   const run = await github(`repos/${repository}/actions/runs/${selection.PUBLICATION_RUN_ID}`);
-  const { path, definition } = await readStandalonePublicationWorkflow(run);
-  validatePublicationRun(run, definition, selection, path);
+  const { path, definition, workflowSha } = await readStandalonePublicationWorkflow(
+    run,
+    selection.SOURCE_SHA,
+  );
+  validatePublicationRun(run, definition, selection, path, workflowSha);
   const jobs = await githubPages(
     `repos/${repository}/actions/runs/${selection.PUBLICATION_RUN_ID}/attempts/${selection.PUBLICATION_ATTEMPT}/jobs`,
     "jobs",
   );
-  requireImagePublicationJob(jobs, path, selection.SOURCE_SHA);
+  requireImagePublicationJob(jobs, path, workflowSha);
   const artifacts = await githubPages(
     `repos/${repository}/actions/runs/${selection.PUBLICATION_RUN_ID}/artifacts`,
     "artifacts",
@@ -227,7 +230,7 @@ async function producer(
     String(jsonField(jsonField(artifact, "workflow_run"), "id")),
     selection.PUBLICATION_RUN_ID,
   );
-  assert.equal(jsonField(jsonField(artifact, "workflow_run"), "head_sha"), selection.SOURCE_SHA);
+  assert.equal(jsonField(jsonField(artifact, "workflow_run"), "head_sha"), workflowSha);
   const id = jsonField(artifact, "id");
   assert.ok(
     typeof id === "number" && Number.isSafeInteger(id) && id > 0,
@@ -246,6 +249,7 @@ async function producer(
     selection,
     artifact: { digest, size_in_bytes: size },
     artifactId,
+    workflowSha,
     profile,
   };
 }
@@ -429,7 +433,11 @@ async function verifiedPublication(
   const sourceSha = selection.SOURCE_SHA;
   assert.ok(sourceSha);
   const receipt = await publicationReceipt(path, artifact);
-  validateReceipt(receipt, { ...selection, NODE_BASE_IMAGE: profile.nodeBaseImage });
+  validateReceipt(
+    receipt,
+    { ...selection, NODE_BASE_IMAGE: profile.nodeBaseImage },
+    publication.workflowSha,
+  );
   await receiptCi(sourceSha, receipt[0]);
   const selected: Record<string, string> = {};
   const seals: Record<string, PlatformSeal> = {};

@@ -726,6 +726,15 @@ assert.equal(remoteTagDigest(image, ${JSON.stringify(record.sourceTag)}, undefin
     }
     // A direct image-only dispatch has its own workflow identity. Its custom
     // alias must resolve to the same two native-tested source images.
+    git("update-ref", "HEAD", dispatchSha);
+    Object.assign(env, gitEnv, { GITHUB_SHA: dispatchSha, GITHUB_WORKFLOW_SHA: dispatchSha });
+    // Reusing the source commit's prepared receipts would misidentify this newer dispatch.
+    assert.throws(() => publish("candidate", "publish-oce-images.yml"), /workflowSha/);
+    for (const image of records) {
+      const seal = join(directory, `container-${image.image}-110-1`, "metadata.json");
+      const metadata = JSON.parse(await readFile(seal, "utf8"));
+      await writeFile(seal, JSON.stringify({ ...metadata, workflowSha: dispatchSha }));
+    }
     publish("candidate", "publish-oce-images.yml");
     for (const record of records) {
       await inspectTag(registry, record.repo, "candidate", record.currentDigest);

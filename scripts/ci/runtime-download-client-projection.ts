@@ -104,12 +104,25 @@ function downloadClients(metadata: unknown, architecture: string, selection: Map
   );
 }
 
-async function selectNativeArtifact(env: NodeJS.ProcessEnv, signal: AbortSignal) {
+async function selectNativeArtifact(
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+  expectedWorkflowSha: string,
+) {
   const { SOURCE_SHA, PUBLICATION_RUN_ID, PUBLICATION_ATTEMPT } = env;
   const runPath = `repos/${repository}/actions/runs/${PUBLICATION_RUN_ID}`;
   const run = await github(runPath, { signal });
-  const { path, definition } = await readStandalonePublicationWorkflow(run, { signal });
-  validatePublicationRun(run, definition, env, path);
+  const { path, definition, workflowSha } = await readStandalonePublicationWorkflow(
+    run,
+    SOURCE_SHA,
+    { signal },
+  );
+  validatePublicationRun(run, definition, env, path, workflowSha);
+  assert.equal(
+    workflowSha,
+    expectedWorkflowSha,
+    "Receipt must match the producer workflow commit.",
+  );
   const repo = field(run, "repository");
   assert.equal(field(repo, "private"), false, "Require a public Enterprise publication.");
   const repositoryId = field(repo, "id");
@@ -124,14 +137,14 @@ async function selectNativeArtifact(env: NodeJS.ProcessEnv, signal: AbortSignal)
     const [job] = matches;
     assert.ok(
       matches.length === 1 &&
-        field(job, "head_sha") === SOURCE_SHA &&
+        field(job, "head_sha") === workflowSha &&
         field(job, "status") === "completed" &&
         field(job, "conclusion") === "success",
       `Require a successful ${name} job for the original publication attempt.`,
     );
     return job;
   }
-  requireImagePublicationJob(jobs, path, SOURCE_SHA);
+  requireImagePublicationJob(jobs, path, workflowSha);
   const smoke = successfulJob("prepare / Smoke runtime (amd64)");
   const artifactName = `platform-runtime-amd64-${PUBLICATION_RUN_ID}-${PUBLICATION_ATTEMPT}`;
   const artifacts = await githubPages(
@@ -149,7 +162,7 @@ async function selectNativeArtifact(env: NodeJS.ProcessEnv, signal: AbortSignal)
       field(producer, "repository_id") === repositoryId &&
       field(producer, "head_repository_id") === repositoryId &&
       field(producer, "head_branch") === "main" &&
-      field(producer, "head_sha") === SOURCE_SHA,
+      field(producer, "head_sha") === workflowSha,
     "The native runtime artifact is unbound to the original publication run.",
   );
   // The artifact API scopes records to the run. The name and creation time
@@ -188,7 +201,12 @@ async function project(path: string, platform: Platform, signal: AbortSignal, na
       "Native selection requires an authenticated direct publication receipt and its original native preparation.",
     );
   }
-  validateReceipt(receipt, env);
+  const workflowSha = Array.isArray(receipt) ? field(receipt[0], "workflowSha") : undefined;
+  match(workflowSha, shaPattern, "Require the workflow commit in the authenticated receipt.");
+  if (!native && workflowSha !== SOURCE_SHA) {
+    await execute("git", ["merge-base", "--is-ancestor", SOURCE_SHA, workflowSha], { signal });
+  }
+  validateReceipt(receipt, env, workflowSha);
   const runtime = receipt[1];
   assert.equal(
     runtime.destination,
@@ -214,7 +232,7 @@ async function project(path: string, platform: Platform, signal: AbortSignal, na
   assert.ok(selected, "Require a seal for the selected platform.");
   const sourceImage = `${GHCR_RUNTIME_IMAGE}@${runtime.digest}`;
   const platformImage = `${GHCR_RUNTIME_IMAGE}@${selected.digest}`;
-  const artifact = native ? await selectNativeArtifact(env, signal) : undefined;
+  const artifact = native ? await selectNativeArtifact(env, signal, workflowSha) : undefined;
 
   const commandEnv = { ...env };
   delete commandEnv.GH_TOKEN;
@@ -304,7 +322,7 @@ async function project(path: string, platform: Platform, signal: AbortSignal, na
         archive: "platform.zip",
         ...artifact,
         sourceSha: SOURCE_SHA,
-        workflowSha: SOURCE_SHA,
+        workflowSha,
         runId: PUBLICATION_RUN_ID,
         attempt: PUBLICATION_ATTEMPT,
         ciRunId: runtime.ciRunId,

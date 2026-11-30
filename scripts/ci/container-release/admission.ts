@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { loadTestSuites } from "../test-suites.ts";
 import {
   integerPattern,
   shaPattern,
@@ -17,6 +15,10 @@ import {
 export { repository, releaseWorkflow };
 export const publishWorkflow = ".github/workflows/container-publish.yml";
 export const imagePublishWorkflow = ".github/workflows/publish-oce-images.yml";
+export function isStandaloneImagePublisher(env: NodeJS.ProcessEnv) {
+  return env.GITHUB_WORKFLOW_REF === `${repository}/${imagePublishWorkflow}@refs/heads/main`;
+}
+
 const releaseVersionPattern = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
 
 export function isReleaseVersion(version: string) {
@@ -305,7 +307,7 @@ export function selectPreparationSource(env: NodeJS.ProcessEnv, destination?: st
   const source = env.SOURCE_SHA;
   match(source, shaPattern);
   const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  if (isReleaseOce(env)) {
+  if (isReleaseOce(env) || isStandaloneImagePublisher(env)) {
     assert.equal(head, env.GITHUB_WORKFLOW_SHA);
     execFileSync("git", ["merge-base", "--is-ancestor", source, head]);
   } else {
@@ -322,30 +324,23 @@ export function selectPreparationSource(env: NodeJS.ProcessEnv, destination?: st
 
 export async function validate(env: NodeJS.ProcessEnv) {
   publicationAlias(env.IMAGE_TAG);
-  const workflow =
-    env.GITHUB_WORKFLOW_REF === `${repository}/${imagePublishWorkflow}@refs/heads/main`
-      ? imagePublishWorkflow
-      : publishWorkflow;
+  const workflow = isStandaloneImagePublisher(env) ? imagePublishWorkflow : publishWorkflow;
   await verifyMainSource(env, workflow);
-  assert.equal(
-    env.SOURCE_SHA,
-    env.GITHUB_WORKFLOW_SHA,
-    "Source must equal this trusted main revision.",
-  );
-  assert.equal(
-    execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-    env.SOURCE_SHA,
-  );
-  const suites = loadTestSuites("scripts/ci/test-suites.json");
-  const packaging = field(field(suites, "lanes"), "images-packaging");
-  const testedBase = field(field(field(packaging, "prepare"), "defaultEnv"), "NODE_BASE_IMAGE");
+  const source = env.SOURCE_SHA;
+  match(source, shaPattern);
+  if (workflow === publishWorkflow) {
+    assert.equal(source, env.GITHUB_WORKFLOW_SHA, "Source must equal this trusted main revision.");
+  }
+  selectPreparationSource(env);
   assert.match(
     env.NODE_BASE_IMAGE ?? "",
     /^docker\.io\/library\/node:24[.-][a-z0-9.-]+@sha256:[a-f0-9]{64}$/,
   );
-  assert.equal(env.NODE_BASE_IMAGE, testedBase, "Approve the same Node 24 digest used by CI.");
-  const runtimeRecipe = await readFile("deploy/runtime/Dockerfile", "utf8");
-  assert.equal(runtimeRecipe.match(/^ARG NODE_BASE_IMAGE=(.+)$/m)?.[1], testedBase);
+  assert.equal(
+    env.NODE_BASE_IMAGE,
+    readReleaseNodeBase(source),
+    "Approve the same Node 24 digest used by CI.",
+  );
   const attempt = await verifyCi(env);
   if (env.PUBLISH === "true") {
     await verifyEnvironment();
@@ -377,6 +372,7 @@ export async function verifyGhcr(image: unknown, digest: string, tag: string) {
 
 export async function readStandalonePublicationWorkflow(
   run: unknown,
+  sourceSha: string | undefined,
   options?: { signal: AbortSignal },
 ) {
   const path = field(run, "path");
@@ -388,5 +384,17 @@ export async function readStandalonePublicationWorkflow(
     `repos/${repository}/actions/workflows/${path.split("/").at(-1)}`,
     options,
   );
-  return { path, definition } as const;
+  const workflowSha = field(run, "head_sha");
+  match(sourceSha, shaPattern);
+  match(workflowSha, shaPattern);
+  if (path === imagePublishWorkflow && sourceSha !== workflowSha) {
+    const history = await github(
+      `repos/${repository}/compare/${sourceSha}...${workflowSha}`,
+      options,
+    );
+    assert.equal(field(history, "status"), "ahead", "Source must precede the publishing workflow.");
+  } else {
+    assert.equal(workflowSha, sourceSha);
+  }
+  return { path, definition, workflowSha } as const;
 }

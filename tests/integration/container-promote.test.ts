@@ -235,6 +235,7 @@ globalThis.fetch = async (url) => {
   const directOutput = join(directory, "image-publisher-output");
   const direct = validate("2", directOutput, {
     FIXTURE_WORKFLOW: ".github/workflows/publish-oce-images.yml",
+    FIXTURE_PUBLICATION_SHA: "d".repeat(40),
   });
   assert.equal(direct.status, 0, direct.stderr);
   assert.equal(await readFile(directOutput, "utf8"), "artifact_id=789\n");

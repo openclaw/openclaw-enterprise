@@ -641,6 +641,20 @@ globalThis.setTimeout = (resolve) => queueMicrotask(resolve);
   // The dedicated publisher can recover retained preparations under the same source and CI checks.
   run.path = ".github/workflows/publish-oce-images.yml";
   publishWorkflowRecord.path = run.path;
+  // Actions jobs and artifacts belong to the newer workflow. Only the sealed
+  // source and its push CI identify the commit that was built.
+  run.head_sha = workflowSha;
+  for (const job of jobs) {
+    job.head_sha = workflowSha;
+  }
+  for (const artifact of artifacts) {
+    artifact.workflow_run.head_sha = workflowSha;
+  }
+  await assert.rejects(runRecovery(), /workflowSha/);
+  for (const image of prepared) {
+    image.metadata.workflowSha = workflowSha;
+    await writeFile(join(image.path, "metadata.json"), JSON.stringify(image.metadata));
+  }
   // A cancelled producer recovers too, as does a successful preparation-only run (publish: false).
   for (const conclusion of ["cancelled", "success"]) {
     run.conclusion = conclusion;
