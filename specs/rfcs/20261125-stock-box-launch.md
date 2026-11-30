@@ -11,7 +11,7 @@ author: freeqaz-openai
 - **Last updated:** 2026-11-30
 - **RFC PR:** [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370)
 - **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373)
-- **Implementation plan:** [Strands Box #6505](https://github.com/openclaw/openclaw-enterprise/blob/e914420d1a9acec7a744c7033be108b2453944a4/specs/plans/20261118-strands-box.md)
+- **Implementation plan:** [Strands Box #6505](https://github.com/openclaw/openclaw-enterprise/pull/6505)
 
 ## Summary
 
