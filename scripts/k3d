@@ -203,7 +203,7 @@ if [ "$harness" = "openclaw" ]; then
   export OCC_TEST_OPENSHELL_HARNESS=openclaw
   export OCC_K3D_HARNESS=openclaw
   prepared_lane="openshell"
-  integration_file="tests/integration/sandbox-driver-openshell-k3d-real.test.mjs"
+  integration_file="tests/integration/openshell-gateway-tool-policy-real.test.ts"
 else
   prepared_lane="gateway-routing"
   integration_file="tests/integration/harness-topology-k3d-routing-real.test.mjs"
@@ -804,7 +804,7 @@ if [ "$action" = "demo" ]; then
     if ! node \
       --test --test-concurrency=1 \
       tests/integration/openshell-gateway-tool-policy-real.test.ts \
-      tests/integration/sandbox-driver-openshell-k3d-real.test.mjs; then
+      tests/integration/openshell-native-lifecycle.mjs; then
       rm -f "$demo_file"
       exit 1
     fi
@@ -822,7 +822,7 @@ if [ "$harness" = "openclaw" ]; then
   node \
     --test --test-concurrency=1 \
     tests/integration/openshell-gateway-tool-policy-real.test.ts \
-    tests/integration/sandbox-driver-openshell-k3d-real.test.mjs
+    tests/integration/openshell-native-lifecycle.mjs
   echo "Dedicated native OpenClaw with OpenShell integration passed."
 else
   info "Running the dedicated Codex gateway-routing integration case."
