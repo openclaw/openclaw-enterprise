@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { AssertionError } from "node:assert";
 import { ChildProcess, execFile, type ExecFileException } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { once } from "node:events";
@@ -43,7 +43,7 @@ import { readJsonLines } from "../helpers/json-lines-file.ts";
 import {
   assertAllowedCredentialRoute as assertAllowedCredentialRouteJs,
   createOpenShellKubernetesFixture as createOpenShellKubernetesFixtureJs,
-  failedRecoveryDiagnostic as failedRecoveryDiagnosticJs,
+  failedRecoveryDiagnostic,
   modelAtCapacityOutcome,
   retryModelAtCapacity as retryModelAtCapacityJs,
 } from "../helpers/openshell-kubernetes-real.mjs";
@@ -84,15 +84,6 @@ const assertAllowedCredentialRoute = assertAllowedCredentialRouteJs as (
   },
   options?: { timeoutMs?: number },
 ) => Promise<void>;
-const failedRecoveryDiagnostic = failedRecoveryDiagnosticJs as (
-  input: {
-    readWorker: () => unknown;
-    describe: (worker: unknown) => string | Promise<string>;
-    failure?: Error | undefined;
-    write: (text: string) => unknown;
-  },
-  options?: { timeoutMs?: number },
-) => Promise<string>;
 
 function expectExecFailure(
   value: unknown,
@@ -162,6 +153,40 @@ function recordingOptions() {
       log: (message: string) => logs.push(message),
     },
   };
+}
+
+type KubectlAttempt = string | ReturnType<typeof kubectlFailure>;
+
+async function assertKubectlRetry(
+  retry: typeof retryKubectlWrite<string>,
+  attempts: readonly KubectlAttempt[],
+  expected: KubectlAttempt,
+  delays: readonly number[],
+  applied?: RegExp,
+) {
+  const { sleeps, logs, options } = recordingOptions();
+  let calls = 0;
+  const result = retry(
+    async () => {
+      calls += 1;
+      const attempt = attempts[calls - 1];
+      assert.ok(attempt !== undefined, "unexpected kubectl attempt");
+      if (typeof attempt !== "string") {
+        throw attempt;
+      }
+      return attempt;
+    },
+    applied ? { ...options, applied } : options,
+  );
+  if (typeof expected === "string") {
+    assert.equal(await result, expected);
+  } else {
+    await assert.rejects(result, (error) => error === expected);
+  }
+  assert.equal(calls, attempts.length, "kubectl attempt count");
+  assert.deepEqual(sleeps, delays);
+  assert.equal(logs.length, delays.length, "kubectl retry log count");
+  return logs;
 }
 
 for (const { name, chunks, exitCode } of [
@@ -279,18 +304,12 @@ ${exitCode === undefined ? "setInterval(() => {}, 1000);" : `process.exit(${exit
 }
 
 test("a kubectl read retries a dropped exec stream and returns the next attempt's output", async () => {
-  const { sleeps, logs, options } = recordingOptions();
-  let calls = 0;
-  const output = await retryKubectlRead(async () => {
-    calls += 1;
-    if (calls === 1) {
-      throw kubectlFailure(execStreamDropped);
-    }
-    return '{"gateway":{}}';
-  }, options);
-  assert.equal(output, '{"gateway":{}}');
-  assert.equal(calls, 2);
-  assert.deepEqual(sleeps, [500]);
+  const logs = await assertKubectlRetry(
+    retryKubectlRead,
+    [kubectlFailure(execStreamDropped), '{"gateway":{}}'],
+    '{"gateway":{}}',
+    [500],
+  );
   assert.deepEqual(logs, [
     "Transient kubectl failure (error: EOF); retrying in 500 ms (attempt 2/4)",
   ]);
@@ -342,37 +361,17 @@ test("kubectl results and local failures are not transient", () => {
 });
 
 test("a kubectl read fails at once on a non-transient error", async () => {
-  const { sleeps, options } = recordingOptions();
   const notFound = kubectlFailure('Error from server (NotFound): pods "gateway-0" not found\n');
-  let calls = 0;
-  await assert.rejects(
-    retryKubectlRead(async () => {
-      calls += 1;
-      throw notFound;
-    }, options),
-    (error) => error === notFound,
-  );
-  assert.equal(calls, 1);
-  assert.deepEqual(sleeps, []);
+  await assertKubectlRetry(retryKubectlRead, [notFound], notFound, []);
 });
 
 test(
   "a kubectl read gives up after four attempts with the last error",
   { timeout: 5_000 },
   async () => {
-    const { sleeps, logs, options } = recordingOptions();
-    const failures: Array<ReturnType<typeof kubectlFailure>> = [];
-    await assert.rejects(
-      retryKubectlRead(async () => {
-        const failure = kubectlFailure(execStreamDropped);
-        failures.push(failure);
-        throw failure;
-      }, options),
-      (error) => error === failures.at(-1),
-    );
-    assert.equal(failures.length, 4);
-    assert.deepEqual(sleeps, [500, 1000, 2000]);
-    assert.equal(logs.length, 3);
+    const last = kubectlFailure(execStreamDropped);
+    const failures = Array.from({ length: 3 }, () => kubectlFailure(execStreamDropped));
+    await assertKubectlRetry(retryKubectlRead, [...failures, last], last, [500, 1000, 2000]);
   },
 );
 
@@ -742,22 +741,85 @@ function namespaceKubectl(reads: Record<string, string | Error>) {
   return { kubectl, calls };
 }
 
+function terminatingNamespace(condition?: { type: string; reason: string; message?: string }) {
+  return JSON.stringify({
+    spec: condition ? { finalizers: ["kubernetes"] } : {},
+    status: { phase: "Terminating", conditions: condition && [{ ...condition, status: "True" }] },
+  });
+}
+
+async function failedDelete(
+  kubectl: Parameters<typeof deleteNamespaceExplained>[0],
+  options?: Parameters<typeof deleteNamespaceExplained>[2],
+  command = "kubectl",
+) {
+  const error = await deleteNamespaceExplained(kubectl, "oce-held", options).then(
+    () => assert.fail("the delete resolved"),
+    expectError,
+  );
+  // Retain the original command and stderr even when the diagnostic fails.
+  const prefix = `Command failed: ${command}\nerror: timed out waiting for the condition on namespaces/oce-held\n`;
+  assert.equal(error.message.slice(0, prefix.length), prefix);
+  const report = error.message.slice(prefix.length);
+  assert.ok(report.startsWith("\nNamespace oce-held remains: "));
+  return report;
+}
+
+// The fallback aborts even a broken fixture. Only a witnessed start records a release.
+function deadlineAfter(started: () => boolean) {
+  const released: number[] = [];
+  const sleep: DiagnosticSleep = async (ms, value, { signal }) => {
+    const until = Date.now() + 5_000;
+    while (!started()) {
+      if (Date.now() >= until) {
+        return value;
+      }
+      await delay(10, value, { signal });
+    }
+    released.push(ms);
+    return value;
+  };
+  return { sleep, released };
+}
+
+function stalledKubectl(directory: string) {
+  const started = join(directory, "started");
+  const timer = deadlineAfter(() => existsSync(started) && readFileSync(started).length > 0);
+  return {
+    ...timer,
+    script: `process.getBuiltinModule("node:fs").appendFileSync(${JSON.stringify(started)}, process.pid + "\\n");
+setTimeout(() => {}, 30_000);`,
+    async assertExited() {
+      const log = await readFile(started, "utf8");
+      assert.match(log, /^[1-9]\d*\n$/, "expected exactly one kubectl PID");
+      const pid = Number(log);
+      assert.ok(Number.isSafeInteger(pid) && pid <= 0x7fffffff);
+      await waitUntil(
+        `kubectl PID ${pid} to exit`,
+        () => {
+          try {
+            process.kill(pid, 0); // Existence probe only.
+            return false;
+          } catch (error) {
+            assert.ok(error instanceof Error && "code" in error);
+            assert.equal(error.code, "ESRCH");
+            return true;
+          }
+        },
+        { timeoutMs: 3_000, intervalMs: 20 },
+      );
+      assert.equal(await readFile(started, "utf8"), log, "a second kubectl started");
+    },
+  };
+}
+
 test("a Namespace delete that times out says what still holds the Namespace", async () => {
   const { kubectl, calls } = namespaceKubectl({
-    "get namespace": JSON.stringify({
-      spec: { finalizers: ["kubernetes"] },
-      status: {
-        phase: "Terminating",
-        conditions: [
-          {
-            type: "NamespaceFinalizersRemaining",
-            status: "True",
-            reason: "SomeFinalizersRemain",
-            message:
-              "Some content in the namespace has finalizers remaining: openshell.io/sandbox in 1 resource instances",
-          },
-        ],
-      },
+    "get namespace": terminatingNamespace({
+      type: "NamespaceFinalizersRemaining",
+      reason: "SomeFinalizersRemain",
+      message:
+        "Some content in the namespace has finalizers remaining: openshell.io/sandbox in 1 resource instances",
     }),
     "api-resources --namespaced=true":
       "pods\nevents\nevents.events.k8s.io\nsandboxes.agents.x-k8s.io\n",
@@ -766,17 +828,8 @@ test("a Namespace delete that times out says what still holds the Namespace", as
       'Sandbox/agent-1 finalizers=["openshell.io/sandbox"] deleting=2026-10-19T09:26:00Z\n' +
       "Pod/agent-1-0 finalizers= deleting=\n",
   });
-  const error = await deleteNamespaceExplained(kubectl, "oce-held").then(
-    () => assert.fail("the delete resolved"),
-    expectError,
-  );
-  // The delete's own failure comes first, unchanged; what remains follows it.
-  assert.match(
-    error.message,
-    /^Command failed: kubectl\nerror: timed out waiting for the condition/,
-  );
   assert.equal(
-    error.message.slice(error.message.indexOf("\nNamespace oce-held remains: ")),
+    await failedDelete(kubectl),
     [
       "\nNamespace oce-held remains: phase Terminating, finalizers [kubernetes]",
       "condition NamespaceFinalizersRemaining=True SomeFinalizersRemain: Some content in the namespace has finalizers remaining: openshell.io/sandbox in 1 resource instances",
@@ -809,48 +862,35 @@ test("a timed-out Namespace delete still fails when the Namespace is gone or the
       'Error from server (NotFound): namespaces "oce-held" not found\n',
     ),
   });
-  await assert.rejects(deleteNamespaceExplained(gone.kubectl, "oce-held"), (error) => {
-    assert.ok(error instanceof Error);
-    assert.match(error.message, /\nNamespace oce-held remains: none \(the Namespace is gone\)$/);
-    return true;
-  });
+  assert.match(
+    await failedDelete(gone.kubectl),
+    /\nNamespace oce-held remains: none \(the Namespace is gone\)$/,
+  );
 
   const partial = namespaceKubectl({
-    "get namespace": JSON.stringify({ spec: {}, status: { phase: "Terminating" } }),
+    "get namespace": terminatingNamespace(),
     "api-resources --namespaced=true": "pods\nwidgets.example.com\n",
     "get pods,widgets.example.com": Object.assign(
       kubectlFailure("error: the server is currently unable to handle the request\n"),
       { stdout: "Pod/left finalizers= deleting=\n" },
     ),
   });
-  await assert.rejects(deleteNamespaceExplained(partial.kubectl, "oce-held"), (error) => {
-    assert.ok(error instanceof Error);
-    assert.match(error.message, /remains: phase Terminating, finalizers \[\]\n/);
-    assert.match(
-      error.message,
-      /\n {2}listing objects failed: error: the server is currently unable/,
-    );
-    assert.match(error.message, /\n {2}Pod\/left$/);
-    assert.doesNotMatch(error.message, /no objects left/);
-    return true;
-  });
+  const partialReport = await failedDelete(partial.kubectl);
+  assert.match(partialReport, /remains: phase Terminating, finalizers \[\]\n/);
+  assert.match(
+    partialReport,
+    /\n {2}listing objects failed: error: the server is currently unable/,
+  );
+  assert.match(partialReport, /\n {2}Pod\/left$/);
+  assert.doesNotMatch(partialReport, /no objects left/);
 
   // One unavailable aggregated API fails discovery, but kubectl still prints the other kinds
   // (a classic NamespaceDeletionDiscoveryFailure): the listing goes on with them.
   const discovery = namespaceKubectl({
-    "get namespace": JSON.stringify({
-      spec: { finalizers: ["kubernetes"] },
-      status: {
-        phase: "Terminating",
-        conditions: [
-          {
-            type: "NamespaceDeletionDiscoveryFailure",
-            status: "True",
-            reason: "DiscoveryFailed",
-            message: "Discovery failed for some groups: metrics.k8s.io/v1beta1",
-          },
-        ],
-      },
+    "get namespace": terminatingNamespace({
+      type: "NamespaceDeletionDiscoveryFailure",
+      reason: "DiscoveryFailed",
+      message: "Discovery failed for some groups: metrics.k8s.io/v1beta1",
     }),
     "api-resources --namespaced=true": Object.assign(
       kubectlFailure(
@@ -860,28 +900,20 @@ test("a timed-out Namespace delete still fails when the Namespace is gone or the
     ),
     "get pods": "",
   });
-  await assert.rejects(deleteNamespaceExplained(discovery.kubectl, "oce-held"), (error) => {
-    assert.ok(error instanceof Error);
-    assert.match(error.message, /\n {2}condition NamespaceDeletionDiscoveryFailure=True /);
-    assert.match(
-      error.message,
-      /\n {2}listing kinds failed: error: unable to retrieve the complete list/,
-    );
-    assert.doesNotMatch(error.message, /no objects left/);
-    return true;
-  });
+  const discoveryReport = await failedDelete(discovery.kubectl);
+  assert.match(discoveryReport, /\n {2}condition NamespaceDeletionDiscoveryFailure=True /);
+  assert.match(
+    discoveryReport,
+    /\n {2}listing kinds failed: error: unable to retrieve the complete list/,
+  );
+  assert.doesNotMatch(discoveryReport, /no objects left/);
   assert.equal(discovery.calls.at(-1)?.[1], "pods");
 
   const unreadable = namespaceKubectl({ "get namespace": kubectlFailure("error: EOF\n") });
-  await assert.rejects(deleteNamespaceExplained(unreadable.kubectl, "oce-held"), (error) => {
-    assert.ok(error instanceof Error);
-    assert.match(error.message, /^Command failed: kubectl\nerror: timed out waiting/);
-    assert.match(
-      error.message,
-      /remains: listing what remains failed: Command failed: kubectl\nerror: EOF/,
-    );
-    return true;
-  });
+  assert.match(
+    await failedDelete(unreadable.kubectl),
+    /remains: listing what remains failed: Command failed: kubectl\nerror: EOF/,
+  );
 });
 
 // Finding 2027/2028: the listing has its own bound (40 s by default, so the 120 s delete and the
@@ -889,19 +921,10 @@ test("a timed-out Namespace delete still fails when the Namespace is gone or the
 // phase, finalizers and conditions are what explain a stuck delete.
 test("a Namespace listing past its deadline keeps the conditions it read", async () => {
   const held = {
-    "get namespace": JSON.stringify({
-      spec: { finalizers: ["kubernetes"] },
-      status: {
-        phase: "Terminating",
-        conditions: [
-          {
-            type: "NamespaceFinalizersRemaining",
-            status: "True",
-            reason: "SomeFinalizersRemain",
-            message: "Some content in the namespace has finalizers remaining",
-          },
-        ],
-      },
+    "get namespace": terminatingNamespace({
+      type: "NamespaceFinalizersRemaining",
+      reason: "SomeFinalizersRemain",
+      message: "Some content in the namespace has finalizers remaining",
     }),
     "api-resources --namespaced=true": "pods\n",
   };
@@ -910,55 +933,31 @@ test("a Namespace listing past its deadline keeps the conditions it read", async
     "condition NamespaceFinalizersRemaining=True SomeFinalizersRemain: Some content in the namespace has finalizers remaining",
     "listing what remains timed out",
   ].join("\n  ");
-  const remains = (error: unknown) => {
-    assert.ok(error instanceof Error);
-    return error.message.slice(error.message.indexOf("\nNamespace oce-held"));
-  };
   // The object listing never answers, as a get through a hung aggregated API.
   function stalledAt(stall: string) {
     const reads = namespaceKubectl(held);
-    const stalled = Promise.withResolvers<void>();
+    let started = false;
     const kubectl = (...args: string[]) => {
       if (`${args[0]} ${args[1]}` === stall) {
-        stalled.resolve();
+        started = true;
         return new Promise<string>(() => {});
       }
       return reads.kubectl(...args);
     };
-    return { kubectl, stalled: stalled.promise };
+    return { kubectl, started: () => started };
   }
 
   // The deadline's timer is held until released, so the default bound is read, not waited for.
   const listing = stalledAt("get pods");
-  const sleeps: number[] = [];
-  let release: (() => void) | undefined;
-  const sleep: DiagnosticSleep = (ms, value, { signal }) => {
-    sleeps.push(ms);
-    return new Promise((resolve, reject: (reason?: unknown) => void) => {
-      release = () => resolve(value);
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    });
-  };
-  const failure = deleteNamespaceExplained(listing.kubectl, "oce-held", { sleep }).then(
-    () => assert.fail("the delete resolved"),
-    expectError,
-  );
-  await listing.stalled;
-  assert.deepEqual(sleeps, [40_000]);
-  assert.ok(release);
-  release();
-  assert.equal(remains(await failure), expected);
+  const timer = deadlineAfter(listing.started);
+  assert.equal(await failedDelete(listing.kubectl, { sleep: timer.sleep }), expected);
+  assert.deepEqual(timer.released, [40_000], "the default timer observed the stalled listing");
 
   // The same with the real timer and a short bound; a Namespace read that stalls keeps nothing.
-  const late = stalledAt("get pods");
-  await assert.rejects(
-    deleteNamespaceExplained(late.kubectl, "oce-held", { listTimeoutMs: 20 }),
-    (error) => remains(error) === expected,
-  );
-  const unread = stalledAt("get namespace");
-  await assert.rejects(
-    deleteNamespaceExplained(unread.kubectl, "oce-held", { listTimeoutMs: 20 }),
-    (error) => remains(error) === "\nNamespace oce-held remains: listing what remains timed out",
+  assert.equal(await failedDelete(stalledAt("get pods").kubectl, { listTimeoutMs: 20 }), expected);
+  assert.equal(
+    await failedDelete(stalledAt("get namespace").kubectl, { listTimeoutMs: 20 }),
+    "\nNamespace oce-held remains: listing what remains timed out",
   );
 });
 
@@ -968,14 +967,10 @@ test("a Namespace listing past its deadline keeps the conditions it read", async
 // stalled read is a real child process the deadline kills.
 test("a Namespace listing stopped at its deadline reports the timeout alone", async (t) => {
   const directory = await temporaryDirectory(t, "occ-fake-kubectl-");
-  const namespaceJson = JSON.stringify({
-    spec: { finalizers: ["kubernetes"] },
-    status: {
-      phase: "Terminating",
-      conditions: [
-        { type: "NamespaceContentRemaining", status: "True", reason: "SomeResourcesRemain" },
-      ],
-    },
+  const stall = stalledKubectl(directory);
+  const namespaceJson = terminatingNamespace({
+    type: "NamespaceContentRemaining",
+    reason: "SomeResourcesRemain",
   });
   await writeCommand(
     directory,
@@ -990,49 +985,32 @@ if (command === "delete namespace") {
   process.stdout.write(${JSON.stringify(namespaceJson)});
 } else if (command === "api-resources --namespaced=true") {
   process.stdout.write("pods\\n");
+} else if (command === "get pods") {
+  ${stall.script}
 } else {
-  // The object listing stalls, as a get through a hung aggregated API does.
-  setTimeout(() => {}, 30_000);
+  throw new Error("Unexpected fixture command");
 }
 `,
     { interpreter: process.execPath },
   );
   prependPath(t, directory);
-  const client = createKubernetesClient({
+  const { kubectl } = createKubernetesClient({
     selection: { kubeconfigPath: join(directory, "kubeconfig"), kubernetesContext: "fake" },
   });
-  const listing = Promise.withResolvers<void>();
-  const kubectl = async (...args: string[]) => {
-    if (args[0] === "get" && args[1] === "pods") {
-      listing.resolve();
-    }
-    const output = await client.kubectl(...args);
-    assert.ok(typeof output === "string");
-    return output;
-  };
-  // The deadline's timer is held until the stalled listing has started.
-  let release: (() => void) | undefined;
-  const sleep: DiagnosticSleep = (ms, value, { signal }) =>
-    new Promise((resolve, reject: (reason?: unknown) => void) => {
-      release = () => resolve(value);
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    });
-  const failure = deleteNamespaceExplained(kubectl, "oce-held", { sleep }).then(
-    () => assert.fail("the delete resolved"),
-    expectError,
-  );
-  await listing.promise;
-  assert.ok(release);
-  release();
-  const error = await failure;
   assert.equal(
-    error.message.slice(error.message.indexOf("\nNamespace oce-held")),
+    await failedDelete(
+      kubectl,
+      { sleep: stall.sleep },
+      `kubectl --kubeconfig ${join(directory, "kubeconfig")} --context fake delete namespace oce-held --ignore-not-found=true --wait=true --timeout=120s`,
+    ),
     [
       "\nNamespace oce-held remains: phase Terminating, finalizers [kubernetes]",
       "condition NamespaceContentRemaining=True SomeResourcesRemain: ",
       "listing what remains timed out",
     ].join("\n  "),
   );
+  assert.deepEqual(stall.released, [40_000], "the listing child started before its deadline");
+  await stall.assertExited();
 });
 
 // Finding 2027: the listing is bounded in size too, since it joins a test failure message: at most
@@ -1041,7 +1019,7 @@ test("a Namespace listing caps its objects and a failed read's error", async () 
   const objects = Array.from({ length: 45 }, (_, index) => `Pod/p-${index} finalizers= deleting=`);
   const reason = `error: ${"y".repeat(400)}`;
   const { kubectl } = namespaceKubectl({
-    "get namespace": JSON.stringify({ spec: {}, status: { phase: "Terminating" } }),
+    "get namespace": terminatingNamespace(),
     "api-resources --namespaced=true": Object.assign(
       kubectlFailure("error: discovery failed for one group\nsecond line of detail\n"),
       { stdout: "pods\n" },
@@ -1050,20 +1028,16 @@ test("a Namespace listing caps its objects and a failed read's error", async () 
       stdout: `${objects.join("\n")}\n`,
     }),
   });
-  await assert.rejects(deleteNamespaceExplained(kubectl, "oce-held"), (error) => {
-    assert.ok(error instanceof Error);
-    assert.equal(
-      error.message.slice(error.message.indexOf("\nNamespace oce-held")),
-      [
-        "\nNamespace oce-held remains: phase Terminating, finalizers []",
-        "listing kinds failed: error: discovery failed for one group",
-        `listing objects failed: ${reason.slice(0, 300)}`,
-        ...Array.from({ length: 40 }, (_, index) => `Pod/p-${index}`),
-        "and 5 more objects",
-      ].join("\n  "),
-    );
-    return true;
-  });
+  assert.equal(
+    await failedDelete(kubectl),
+    [
+      "\nNamespace oce-held remains: phase Terminating, finalizers []",
+      "listing kinds failed: error: discovery failed for one group",
+      `listing objects failed: ${reason.slice(0, 300)}`,
+      ...Array.from({ length: 40 }, (_, index) => `Pod/p-${index}`),
+      "and 5 more objects",
+    ].join("\n  "),
+  );
 });
 
 test("an allowed credential route failure captures a safe tail before cleanup", async () => {
@@ -1232,6 +1206,16 @@ test("a failed outage recovery says why without replacing its failure", async ()
       write,
     }),
     "\nRecovery diagnostic unavailable: TypeError",
+  );
+  assert.equal(
+    await failedRecoveryDiagnostic({
+      readWorker: () => undefined,
+      describe: () => {
+        throw Object.assign(new Error("description failed"), { name: "untrusted diagnostic text" });
+      },
+      write,
+    }),
+    "\nRecovery diagnostic unavailable: Error",
   );
   const stalledWorker: unknown[] = [];
   await failedRecoveryDiagnostic(
@@ -2145,58 +2129,36 @@ test(
     // A fake kubectl that records its pid and then stalls for 30 s, like a read on a stalled API
     // server (finding 1557). No cluster is involved.
     const directory = await temporaryDirectory(t, "occ-fake-kubectl-");
-    const started = join(directory, "started");
-    await writeCommand(directory, "kubectl", `echo "$$" >> '${started}'\nexec sleep 30\n`);
+    const stall = stalledKubectl(directory);
+    await writeCommand(directory, "kubectl", stall.script, { interpreter: process.execPath });
     prependPath(t, directory);
     const { kubectl } = createKubernetesClient({
       selection: { kubeconfigPath: join(directory, "kubeconfig"), kubernetesContext: "fake" },
     });
 
     const begun = Date.now();
-    const observation: {
-      work?: Promise<{ first: unknown; second: unknown; aborted: boolean; passed: boolean }>;
-    } = {};
-    const result: unknown = await withinDiagnosticDeadline(
-      (signal: AbortSignal) =>
-        (observation.work = (async () => {
-          const first: unknown = await kubectl("get", "pods").catch((error: unknown) => error);
-          // A read the diagnostic starts after its deadline is refused without running kubectl.
-          const second: unknown = await kubectl("get", "pods").catch((error: unknown) => error);
-          return { first, second, aborted: signal.aborted, passed: diagnosticDeadlinePassed() };
-        })()),
-      { timeoutMs: 500, timedOut: "\nDiagnostic timed out" },
-    );
-    assert.equal(result, "\nDiagnostic timed out");
-    assert.ok(observation.work);
-    const { first, second, aborted, passed } = await observation.work;
-    assert.ok(first instanceof Error);
-    assert.ok(second instanceof Error);
-    // The stalled kubectl was killed at the deadline instead of running its 30 s.
-    assert.equal(first.name, "AbortError");
-    assert.equal(second.name, "AbortError");
-    assert.ok(aborted && passed);
-    assert.ok(Date.now() - begun < 10_000);
-    const pids = (await readFile(started, "utf8").catch(() => ""))
-      .trim()
-      .split("\n")
-      .filter(Boolean);
-    assert.ok(pids.length <= 1, `kubectl ran ${pids.length} times`);
-    // The read rejects once the kill is sent; the process is gone soon after, not in 30 s.
-    const running = (pid: string) => {
-      try {
-        process.kill(Number(pid), 0);
-        return true;
-      } catch (error) {
-        assert.ok(error instanceof Error && "code" in error);
-        assert.equal(error.code, "ESRCH");
-        return false;
-      }
+    const readBoth = async (signal: AbortSignal) => {
+      await assert.rejects(
+        kubectl("get", "pods"),
+        (error) => error instanceof Error && error.name === "AbortError",
+      );
+      assert.ok(signal.aborted && diagnosticDeadlinePassed());
+      assert.ok(signal.reason instanceof Error && signal.reason.name === "AbortError");
+      // A late read throws the original abort reason before spawning another kubectl.
+      await assert.rejects(kubectl("get", "pods"), (error) => error === signal.reason);
     };
-    // Within 10 s of the diagnostic's start.
-    await waitUntil("the stalled kubectl to exit", () => !pids.some(running), {
-      timeoutMs: begun + 10_000 - Date.now(),
-      intervalMs: 20,
+    let reads: Promise<void> | undefined;
+    const result = await withinDiagnosticDeadline((signal) => (reads = readBoth(signal)), {
+      timeoutMs: 500,
+      sleep: stall.sleep,
+      timedOut: "\nDiagnostic timed out",
     });
+    assert.equal(result, "\nDiagnostic timed out");
+    assert.ok(reads);
+    await reads;
+    assert.deepEqual(stall.released, [500], "the first read started before its deadline");
+    await stall.assertExited();
+    assert.ok(Date.now() - begun < 10_000);
     // Outside a diagnostic nothing has passed a deadline.
     assert.equal(diagnosticDeadlinePassed(), false);
   },
@@ -2221,95 +2183,63 @@ test("a nested failure diagnostic stops at the outer deadline", { timeout: 5_000
 });
 
 test("a dropped kubectl create counts AlreadyExists on its retry as done", async () => {
-  const { sleeps, logs, options } = recordingOptions();
-  let calls = 0;
-  const output = await retryKubectlWrite(async () => {
-    calls += 1;
-    // The dropped request was applied; the retry finds its Secret.
-    throw kubectlFailure(calls === 1 ? createRequestDropped : secretExists);
-  }, options);
-  assert.equal(output, "");
-  assert.equal(calls, 2);
-  assert.deepEqual(sleeps, [500]);
-  assert.equal(logs.length, 1);
+  // The dropped request was applied; the retry finds its Secret.
+  await assertKubectlRetry(
+    retryKubectlWrite,
+    [kubectlFailure(createRequestDropped), kubectlFailure(secretExists)],
+    "",
+    [500],
+  );
 });
 
 test("a dropped Namespace delete counts the terminating Conflict on its retry as done", async () => {
   const terminating =
     'Error from server (Conflict): Operation cannot be fulfilled on namespaces "oce-1": The system is ensuring all content is removed from this namespace.  Upon completion, this namespace will automatically be purged by the system.\n';
-  let calls = 0;
-  const output = await retryKubectlWrite(
-    async () => {
-      calls += 1;
-      throw kubectlFailure(calls === 1 ? "Unable to connect to the server: EOF\n" : terminating);
-    },
-    { ...recordingOptions().options, applied: namespaceAlreadyTerminating },
+  const logs = await assertKubectlRetry(
+    retryKubectlWrite,
+    [kubectlFailure("Unable to connect to the server: EOF\n"), kubectlFailure(terminating)],
+    "",
+    [500],
+    namespaceAlreadyTerminating,
   );
-  assert.equal(output, "");
-  assert.equal(calls, 2);
+  assert.deepEqual(logs, [
+    "Transient kubectl failure (Unable to connect to the server: EOF); retrying in 500 ms (attempt 2/4)",
+  ]);
   // Without a dropped attempt, the Conflict is the delete's real answer.
   const failure = kubectlFailure(terminating);
-  await assert.rejects(
-    retryKubectlWrite(
-      async () => {
-        throw failure;
-      },
-      { ...recordingOptions().options, applied: namespaceAlreadyTerminating },
-    ),
-    (error) => error === failure,
-  );
+  await assertKubectlRetry(retryKubectlWrite, [failure], failure, [], namespaceAlreadyTerminating);
 });
 
 test("a dropped kubectl write still throws any other result of its retry", async () => {
-  const { sleeps, options } = recordingOptions();
   const forbidden = kubectlFailure("Error from server (Forbidden): secrets is forbidden\n");
-  let calls = 0;
-  await assert.rejects(
-    retryKubectlWrite(async () => {
-      calls += 1;
-      throw calls === 1 ? kubectlFailure(createRequestDropped) : forbidden;
-    }, options),
-    (error) => error === forbidden,
+  await assertKubectlRetry(
+    retryKubectlWrite,
+    [kubectlFailure(createRequestDropped), forbidden],
+    forbidden,
+    [500],
   );
-  assert.equal(calls, 2);
-  assert.deepEqual(sleeps, [500]);
 });
 
 test("a kubectl write retries a dropped connection and returns the next attempt's output", async () => {
-  const { sleeps, options } = recordingOptions();
-  let calls = 0;
-  const output = await retryKubectlWrite(async () => {
-    calls += 1;
-    if (calls === 1) {
-      throw kubectlFailure("Unable to connect to the server: EOF\n");
-    }
-    return 'namespace "oce-1" deleted\n';
-  }, options);
-  assert.equal(output, 'namespace "oce-1" deleted\n');
-  assert.equal(calls, 2);
-  assert.deepEqual(sleeps, [500]);
+  const deleted = 'namespace "oce-1" deleted\n';
+  await assertKubectlRetry(
+    retryKubectlWrite,
+    [kubectlFailure("Unable to connect to the server: EOF\n"), deleted],
+    deleted,
+    [500],
+  );
 });
 
-test("a kubectl write fails at once on AlreadyExists or another result", async () => {
+test("a kubectl write fails at once on AlreadyExists or another result", async (t) => {
   // With no dropped attempt before it, AlreadyExists is the create's real answer.
-  for (const stderr of [
+  for (const [index, stderr] of [
     secretExists,
     'Error from server (NotFound): namespaces "oce-1" not found\n',
     "Error from server (Forbidden): secrets is forbidden\n",
-  ]) {
-    const { sleeps, options } = recordingOptions();
+  ].entries()) {
     const failure = kubectlFailure(stderr);
-    let calls = 0;
-    await assert.rejects(
-      retryKubectlWrite(async () => {
-        calls += 1;
-        throw failure;
-      }, options),
-      (error) => error === failure,
-      stderr,
-    );
-    assert.equal(calls, 1, stderr);
-    assert.deepEqual(sleeps, [], stderr);
+    t.diagnostic(`immediate kubectl write failure case ${index + 1}`);
+    await assertKubectlRetry(retryKubectlWrite, [failure], failure, []);
   }
 });
 
@@ -2317,18 +2247,9 @@ test(
   "a kubectl write gives up after four dropped attempts with the last error",
   { timeout: 5_000 },
   async () => {
-    const { sleeps, options } = recordingOptions();
-    const failures: Array<ReturnType<typeof kubectlFailure>> = [];
-    await assert.rejects(
-      retryKubectlWrite(async () => {
-        const failure = kubectlFailure(createRequestDropped);
-        failures.push(failure);
-        throw failure;
-      }, options),
-      (error) => error === failures.at(-1),
-    );
-    assert.equal(failures.length, 4);
-    assert.deepEqual(sleeps, [500, 1000, 2000]);
+    const last = kubectlFailure(createRequestDropped);
+    const failures = Array.from({ length: 3 }, () => kubectlFailure(createRequestDropped));
+    await assertKubectlRetry(retryKubectlWrite, [...failures, last], last, [500, 1000, 2000]);
   },
 );
 
