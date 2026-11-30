@@ -39,7 +39,12 @@ Box records denied destinations in its network policy audit.
 
 ## Experimental OpenAI API key isolation
 
-By default, Codex receives the model API key. To keep that key in the trusted
+For a released Box binary, use the separate
+[stock Box preview](https://github.com/openclaw/openclaw-enterprise/pull/7373).
+The preview described here requires the container receiver from
+[Strands Box #482](https://github.com/strands-agents/box/pull/482).
+
+By default, Codex receives the model API key. To mount the key only in the
 supervisor container, build the controller and [companion image](../../flows/strands-box-companion.md)
 from the same revision. Set the following fields in the Sandbox Driver configuration.
 
@@ -53,7 +58,8 @@ policy:
 ```
 
 Use a dedicated Codex Harness with a workspace node and ordinary API-key
-authentication. Set [`drivers.compute.configuration.runtime.modelProvider`](kubernetes-compute/model-provider.md)
+authentication. The revision must use `unprotected` admission. Set
+[`drivers.compute.configuration.runtime.modelProvider`](kubernetes-compute/model-provider.md)
 to protocol `openai-responses` and base URL `https://api.openai.com/v1` before
 deploying the revision. Disable managed plugins and standalone web search.
 Other endpoints, authentication modes and custom launch inputs are unsupported.
@@ -70,9 +76,15 @@ so an ordinary Worker can give Codex the key for those revisions. For an
 upgrade, use a separate preview installation, a fresh Agent and a new key.
 Revoke any key previously exposed to the workload.
 
-**Every process in the Sandbox can use everything the key permits on the Responses
-endpoint.** Box checks the temporary bearer and substitutes the key only on
-HTTPS POST to the canonical path `/v1/responses`. The caller controls the
+**Containers in the Pod share a network namespace.** The workspace node can
+reach the Box proxy on loopback. Box can open an upstream connection before it
+rejects a missing or incorrect bearer. Do not rely on network isolation between
+sibling containers.
+
+**Any process with the current placeholder and access to the proxy can use
+everything the key permits on the Responses endpoint.** Box checks the
+temporary bearer and substitutes the key only on HTTPS POST to the canonical
+path `/v1/responses`. The caller controls the
 query, body and other headers, including applicable organization and project
 headers. It can select models, spend quota and ask the provider to use tools
 or send data to remote MCP servers. Trust the provider and its responses.
