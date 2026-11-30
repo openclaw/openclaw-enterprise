@@ -20,7 +20,7 @@ try {
     stdio: ["ignore", "pipe", "ignore"],
     timeout: 5000,
   });
-  if (version.trim() !== "strands-box 0.3.1") throw new Error();
+  if (version.trim() !== "strands-box 0.3.3") throw new Error();
   const config = prepareStockConfig();
   control = await connectStockControl();
   // Only Box run receives the real value. Its env:// route substitutes the

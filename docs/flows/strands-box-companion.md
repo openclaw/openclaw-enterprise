@@ -12,9 +12,29 @@ Build the provider layer from [its Dockerfile](../../deploy/runtime/strands-box/
 ## Stock launcher
 
 The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
-uses released Box 0.3.1 on ARM64. Only the trusted Box container receives the
-provider key. The workspace node connects to the Gateway. The Agent has no
-Gateway tunnel. Its model traffic goes directly through Box to OpenAI.
+uses the unmodified Box v0.3.3 release for Linux ARM64. Kubernetes supplies the
+provider key to the trusted launcher, which passes it to Box. The Agent and its
+children run inside Box in the same container. They must be unable to read the
+key from either process. The workspace node connects to the Gateway. The Agent
+has no Gateway tunnel. Its model traffic goes through Box to OpenAI.
+
+Use the release distribution `box-v0.3.3-linux-arm64.tar.gz` from the
+[Box v0.3.3 release](https://github.com/strands-agents/box/releases/tag/v0.3.3).
+Verify the archive and each extracted file against these SHA-256 digests before building.
+
+| Artifact                         | SHA-256                                                            |
+| -------------------------------- | ------------------------------------------------------------------ |
+| `box-v0.3.3-linux-arm64.tar.gz`  | `a36fd2509929d4732ca0f8f91676b8b342517e9fe8c54e018dd6af0d2c437bd0` |
+| `box` (supply as `strands-box`)  | `1f8093dc66e89c1c5dbb972429ae57c2b2a219d5a62c3cb721fe136d23a8d6c6` |
+| `strands-box-contain-trampoline` | `f9fdcb0f0388ce19d2fccba2fa142004c684afc5e2bdae998baf84eaa3f7a7be` |
+| `strands-box-sock-alias`         | `a5c41441fb5d79e7c84e0b1e71bb6c7fe4b70ead6e4ec1574c20d37e14904fe6` |
+
+The existing `oce-strands-box-v0.3.1` AppArmor and seccomp profile names identify
+the unchanged policy. Keep those profiles and the RuntimeClass guard intact.
+Before using v0.3.3, verify that the profiles are enforced, the procfs masks
+are restored and launch requires a matching listener certificate receipt. Test the
+Agent and a child process as described below.
+Artifact verification alone does not qualify an installation.
 
 **Use an isolated cluster.** The `oce-strands-box` RuntimeClass requires a
 Pod Security exemption. An exemption skips every Pod Security check for that
@@ -37,7 +57,11 @@ policy must remain in force for the full lifetime of the exemption.
    against the generated Deployment. The lab uses the
    `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path access inside Box
    and in a child process with a Restricted container on the same node.
-   Repeat qualification after node or runtime upgrades.
+   Use a disposable test value. Confirm the launcher received it and passed
+   it to Box. Check that neither the Agent nor its child can recover that
+   value from either process, even after the launcher deletes its JavaScript
+   environment entry. Verify that a request through Box still succeeds.
+   Repeat qualification after Box, node or runtime upgrades.
 4. Stop the Agent and confirm its Pods are gone before teardown. Remove the
    exemption before removing the guard. Deleting the policy or binding first
    removes protection even with `failurePolicy: Fail`.

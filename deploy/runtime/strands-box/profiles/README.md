@@ -1,4 +1,7 @@
-# Stock Box 0.3.1 node profiles and lab checks
+# Stock Box node profiles and lab checks
+
+The profile names retain the version for which they were first reviewed.
+Repeat these checks for the Box release you plan to deploy.
 
 Experimental scope is Ubuntu ARM64 with AppArmor ABI 4, Linux 6.8.0-147-generic,
 K3s 1.35.10 and containerd 2.2.10-k3s1 using runc. Use an isolated node for

@@ -12,7 +12,7 @@ import {
 } from "../compute/plugin-runtime.ts";
 import { savedModelProvider } from "../compute/model-provider.ts";
 
-// Reviewed whole-workload route. Box 0.3.1 formats env:// phantom
+// Reviewed whole-workload route. Box 0.3.3 formats env:// phantom
 // credentials as Authorization: Bearer <key> unless configured otherwise.
 export const OPENAI_RESPONSES = {
   host: "api.openai.com",
