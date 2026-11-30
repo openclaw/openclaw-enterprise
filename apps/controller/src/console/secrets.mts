@@ -203,10 +203,17 @@ export function renderSecrets(
   search.addEventListener("input", renderList);
   context.holdWhileWriting({
     writing: () => Boolean(modal?.pending),
-    held: () =>
-      modal?.feedback.replaceChildren(
-        statusBlock("info", null, "Wait for the current request to finish before leaving."),
-      ),
+    held: () => {
+      const message = statusBlock(
+        "info",
+        null,
+        "Wait for the current request to finish before leaving.",
+      );
+      modal?.feedback.replaceChildren(message);
+      if (modal?.layout === "editor") {
+        message.scrollIntoView({ block: "nearest" });
+      }
+    },
     released: closeModal,
   });
 
@@ -289,10 +296,10 @@ export function renderSecrets(
     current.dialog.remove();
   }
 
-  function openModal(title: string, { detail = false } = {}) {
+  function openModal(title: string, layout: "plain" | "detail" | "editor" = "plain") {
     closeModal();
     const dialog = element("dialog", {
-      className: `dialog dialog--framed secret-dialog${detail ? " dialog--anchored-footer secret-detail-dialog" : ""}`,
+      className: "dialog dialog--framed secret-dialog",
       "aria-labelledby": "secret-dialog-title",
     });
     const heading = element("h2", { id: "secret-dialog-title", tabindex: "-1" }, title);
@@ -308,8 +315,6 @@ export function renderSecrets(
     }
     const close = button("Close", dismiss);
     const actions = element("div", { className: "dialog-actions" }, close);
-    const current = { dialog, body, heading, feedback: notice, close, actions, pending: false };
-    modal = current;
     const header = element(
       "header",
       { className: "dialog-header" },
@@ -317,10 +322,27 @@ export function renderSecrets(
       heading,
     );
     const content = element("div", { className: "dialog-body" }, body, notice);
-    if (detail) {
-      content.classList.add("dialog-content");
+    const current = {
+      layout,
+      dialog,
+      content,
+      body,
+      heading,
+      feedback: notice,
+      close,
+      actions,
+      pending: false,
+    };
+    modal = current;
+    if (layout === "detail") {
+      dialog.classList.add("secret-detail-dialog");
     }
-    dialog.append(header, content, actions);
+    if (layout !== "plain") {
+      dialog.classList.add("dialog--anchored-footer");
+      dialog.append(element("div", { className: "dialog-content" }, header, content), actions);
+    } else {
+      dialog.append(header, content, actions);
+    }
     dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
       dismiss();
@@ -379,7 +401,7 @@ export function renderSecrets(
   }
 
   async function openDetail(item: SecretSummary) {
-    const current = openModal(item.name, { detail: true });
+    const current = openModal(item.name, "detail");
     const version = ++readVersion;
     current.body.append(statusBlock("info", null, "Reading Secret metadata and consumers…"));
     try {
@@ -431,22 +453,17 @@ export function renderSecrets(
 
   function renderDetail(current: SecretModal, detail: SecretDetail) {
     const consumers = detail.consumers;
-    current.body.replaceChildren(
-      element("p", { className: "resource-id" }, detail.id),
-      element(
-        "p",
-        { className: "muted" },
-        "The value is hidden and cannot be retrieved. The name cannot be changed.",
-      ),
-      element("h3", {}, "Consumers"),
-    );
     const groups = [
       ["Agents", consumers.agents],
       ["Configurations", consumers.configurations],
       ["CredentialSources", consumers.credentialSources],
       ["Pending provisioning requests", consumers.provisioningRequests],
     ] as const;
-    const count = groups.reduce((total, [, ids]) => total + ids.length, 0);
+    const referenced =
+      groups.some(([, ids]) => ids.length > 0) || consumers.unreadable > 0 || consumers.truncated;
+    const { actions, summary } = detailSummary(detail, referenced);
+    current.content.before(actions);
+    current.body.replaceChildren(summary, element("h3", {}, "Consumers"));
     for (const [label, ids] of groups) {
       if (!ids.length) {
         continue;
@@ -515,13 +532,15 @@ export function renderSecrets(
         ),
       );
     }
-    const referenced = count > 0 || consumers.unreadable > 0 || consumers.truncated;
-    const references = element(
-      "p",
-      referenced ? { id: "secret-delete-blocked" } : {},
-      referenced ? "This Secret is referenced." : "No current consumers were found.",
-    );
-    current.body.append(references);
+    if (!referenced) {
+      current.body.append(element("p", {}, "No current consumers were found."));
+    }
+  }
+
+  function detailSummary(detail: SecretDetail, referenced: boolean) {
+    const references = referenced
+      ? element("p", { id: "secret-delete-blocked" }, "This Secret is referenced.")
+      : null;
     // The read's advisory answer disables what the API would refuse, with the reason, instead of
     // refusing a replacement after the value is typed (finding D761). Gating only: the API still
     // authorizes each write, and an unknown answer keeps the action.
@@ -533,29 +552,38 @@ export function renderSecrets(
     const deleteDeniedNote = deleteDenied
       ? element("p", { className: "muted", id: "secret-delete-denied" }, SECRET_DELETE_DENIED)
       : null;
-    current.body.append(...[replaceDeniedNote, deleteDeniedNote].filter((note) => note !== null));
     // An unavailable action with its reason in the dialog stays in the Tab order, described by
     // that reason (findings 2899, 2925). Replace value in a Namespace that is not ready has no
     // reason here, so it stays natively disabled.
-    const replace = button("Replace value", () => editValue(detail));
+    const replace = button("Replace value", () => editValue(detail), { tone: "primary" });
     setUnavailable(replace, !ready || replaceDenied, replaceDeniedNote);
     const remove = button("Delete Secret", () => confirmDelete(detail), { tone: "danger" });
-    const deleteReasons = [referenced ? references : null, deleteDeniedNote].filter(
-      (note) => note !== null,
-    );
+    const deleteReasons = [references, deleteDeniedNote].filter((note) => note !== null);
     // Both reasons describe Delete Secret when both apply; the first decides that it is reachable.
     if (deleteReasons.length > 1) {
       remove.setAttribute("aria-describedby", deleteReasons.map((note) => note.id).join(" "));
     }
     setUnavailable(remove, referenced || deleteDenied, deleteReasons[0]);
-    current.actions.append(
-      element("div", { className: "dialog-secondary-actions" }, replace, remove),
+    const actions = element("div", { className: "secret-detail-actions" }, replace, remove);
+    const summary = element(
+      "div",
+      { className: "secret-detail-summary" },
+      replaceDeniedNote,
+      references,
+      deleteDeniedNote,
+      element("p", { className: "resource-id" }, detail.id),
+      element(
+        "p",
+        { className: "muted" },
+        "The value is hidden and cannot be retrieved. The name cannot be changed.",
+      ),
     );
+    return { actions, summary };
   }
 
   function editValue(secret: SecretSummary | null = null) {
     const replacing = secret !== null;
-    const current = openModal(replacing ? "Replace Secret value" : "Create Secret");
+    const current = openModal(replacing ? "Replace Secret value" : "Create Secret", "editor");
     const name = element("input", {
       id: "secret-name",
       required: true,
@@ -591,16 +619,23 @@ export function renderSecrets(
       className: "secret-value-field",
     });
     value.before(reveal);
+    const identity = replacing
+      ? element(
+          "p",
+          {},
+          `Secret: ${secret.name}`,
+          element("br"),
+          element("span", { className: "resource-id" }, secret.id),
+        )
+      : field({
+          label: "Secret name",
+          control: name,
+          help: "Unique within this Namespace. Names cannot be changed.",
+        });
     const form = element(
       "form",
       { id: "secret-value-form", novalidate: "" },
-      replacing
-        ? element("p", {}, `Secret: ${secret.name} · ${secret.id}`)
-        : field({
-            label: "Secret name",
-            control: name,
-            help: "Unique within this Namespace. Names cannot be changed.",
-          }),
+      identity,
       valueField,
       statusBlock(
         "info",
@@ -620,7 +655,9 @@ export function renderSecrets(
     current.body.append(form);
     current.actions.append(submit);
     (replacing ? value : name).focus();
-    if (replacing && value instanceof HTMLTextAreaElement) {
+    if (replacing) {
+      // Show the target alongside the field when both fit. The focused field takes priority.
+      identity.scrollIntoView({ block: "nearest" });
       scrollValueIntoView();
     }
     let canSubmit = true;
@@ -642,6 +679,7 @@ export function renderSecrets(
       reveal.disabled = true;
       submit.textContent = "Saving…";
       current.feedback.replaceChildren();
+      current.content.append(current.feedback);
       try {
         await context.request(replacing ? exactPath(secret.id) : path, {
           method: replacing ? "PATCH" : "POST",
@@ -665,15 +703,18 @@ export function renderSecrets(
               : "The Secret is available to authorized Agent credential pickers in this Namespace.",
           ),
         );
+        current.heading.scrollIntoView({ block: "nearest" });
         try {
           await refreshList();
+          // Navigation may have shown a wait notice during the write or the refresh.
+          current.feedback.replaceChildren();
         } catch (cause) {
           if (isOpen(current)) {
             showError(
               current,
               requestFailure(cause),
               "The save succeeded, but the list could not be refreshed. Close and select Refresh to read the saved state.",
-            );
+            )?.scrollIntoView({ block: "nearest" });
           }
         }
       } catch (cause) {
@@ -722,6 +763,11 @@ export function renderSecrets(
           description =
             "This Secret or Namespace is no longer available. Close and Refresh the list.";
         }
+        // Put the explanation near the field to correct before announcing the error.
+        const fieldToCorrect = nameConflict ? name : value;
+        if (canSubmit) {
+          fieldToCorrect.after(current.feedback);
+        }
         const refusal = showError(current, error, description, unknown ? "warning" : "danger");
         // A dialog that cannot submit again keeps its name, value and submit in the Tab order,
         // described by the alert that says why (finding 2935); focus moves to Close.
@@ -730,7 +776,11 @@ export function renderSecrets(
         }
         submit.textContent = replacing ? "Replace value" : "Create Secret";
         if (canSubmit) {
-          (nameConflict ? name : value).focus();
+          fieldToCorrect.focus();
+          refusal?.scrollIntoView({ block: "nearest" });
+          fieldToCorrect.scrollIntoView({ block: "nearest" });
+        } else {
+          refusal?.scrollIntoView({ block: "nearest" });
         }
       } finally {
         current.pending = false;

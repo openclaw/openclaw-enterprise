@@ -122,6 +122,7 @@ async function expectSecretFocusInView(control: Locator, stop: string) {
     };
   });
   assert.equal(focused, true, `${stop} has visible keyboard focus`);
+  assert.ok(await fullyInView(control), `${stop} is not clipped by a scrolling panel`);
   assert.equal(outlined, true, `${stop} draws a focus outline`);
   assert.ok(
     clearance >= -0.5,
@@ -815,6 +816,10 @@ test("console Secret creation, replacement, Agent consumers and cleanup use real
   const name = creation.getByLabel("Secret name", { exact: true });
   const value = creation.getByLabel("Value", { exact: true });
   assert.equal(await hasFocus(name), true);
+  const createSubmit = creation.getByRole("button", { name: "Create Secret", exact: true });
+  const createClose = creation.getByRole("button", { name: "Close" });
+  assert.ok(await fullyInView(createClose), "Close is visible as soon as Create opens");
+  assert.ok(await fullyInView(createSubmit), "Create Secret is visible before typing");
   await page.keyboard.press("Tab");
   await expectSecretFocusInView(
     creation.getByRole("button", { name: "Show value" }),
@@ -824,7 +829,7 @@ test("console Secret creation, replacement, Agent consumers and cleanup use real
   await page.keyboard.press("Tab");
   await expectSecretFocusInView(value, "Create Value after Tab");
   await page.keyboard.press("Tab");
-  await expectSecretFocusInView(creation.getByRole("button", { name: "Close" }), "Create Close");
+  await expectSecretFocusInView(createClose, "Create Close");
   await page.keyboard.press("Shift+Tab");
   await expectSecretFocusInView(value, "Create Value after Shift+Tab");
 
@@ -832,7 +837,13 @@ test("console Secret creation, replacement, Agent consumers and cleanup use real
   const original = "  synthetic-console-credential\nsecond line π  ";
   await name.fill("Shared model");
   await value.fill(original);
-  await creation.getByRole("button", { name: "Create Secret", exact: true }).click();
+  assert.ok(await fullyInView(createClose), "Close stays visible while editing");
+  assert.ok(await fullyInView(createSubmit), "Create Secret stays visible while editing");
+  await page.keyboard.press("Tab");
+  await expectSecretFocusInView(createClose, "Create Close after entry");
+  await page.keyboard.press("Tab");
+  await expectSecretFocusInView(createSubmit, "Create submit");
+  await page.keyboard.press("Enter");
   await dialog(page, "Secret created").getByRole("button", { name: "Close" }).click();
   const listed = await fixture.request("GET", secretPath(namespace));
   assert.equal(listed.status, 200);
@@ -859,12 +870,13 @@ test("console Secret creation, replacement, Agent consumers and cleanup use real
     await Promise.all(node.getAnimations().map((animation) => animation.finished));
   });
   await expectSecretFocusInView(replacementValue, "Replace Value on opening");
+  const replaceClose = replacement.getByRole("button", { name: "Close" });
+  const replaceSubmit = replacement.getByRole("button", { name: "Replace value", exact: true });
+  assert.ok(await fullyInView(replaceClose), "Close is visible as soon as Replace opens");
+  assert.ok(await fullyInView(replaceSubmit), "Replace value is visible before typing");
   await page.setViewportSize({ width: 640, height: 360 });
   await page.keyboard.press("Tab");
-  await expectSecretFocusInView(
-    replacement.getByRole("button", { name: "Close" }),
-    "Replace Close",
-  );
+  await expectSecretFocusInView(replaceClose, "Replace Close");
   await page.keyboard.press("Shift+Tab");
   await expectSecretFocusInView(replacementValue, "Replace Value after Shift+Tab");
   await page.keyboard.press("Shift+Tab");
@@ -873,7 +885,17 @@ test("console Secret creation, replacement, Agent consumers and cleanup use real
     "Replace Show value",
   );
   await replacementValue.fill("synthetic-console-replacement");
-  await replacement.getByRole("button", { name: "Replace value", exact: true }).click();
+  assert.ok(
+    await fullyInView(replacement.getByText("Secret: Shared model")),
+    "the target stays in view",
+  );
+  assert.ok(await fullyInView(replaceClose), "Close stays visible while editing");
+  assert.ok(await fullyInView(replaceSubmit), "Replace value stays visible while editing");
+  await page.keyboard.press("Tab");
+  await expectSecretFocusInView(replaceClose, "Replace Close after entry");
+  await page.keyboard.press("Tab");
+  await expectSecretFocusInView(replaceSubmit, "Replace submit");
+  await page.keyboard.press("Enter");
   await dialog(page, "Secret value replaced").getByRole("button", { name: "Close" }).click();
   assert.equal(storage.valueFor(secret), "synthetic-console-replacement");
 
@@ -926,7 +948,7 @@ test("console Secret creation, replacement, Agent consumers and cleanup use real
   const { data: opened }: SecretDetailResponse = await detailResponse.json();
   assert.equal(opened.callerPermissions?.delete, true);
   const detail = dialog(page, "Shared model");
-  // Consumers name the Agent, its ID beside it (finding D761).
+  // Consumers show the Agent name and full ID (finding D761).
   const consumer = detail.getByRole("link", { name: agent.name, exact: true });
   await consumer.waitFor();
   await detail.getByText(agent.id, { exact: true }).waitFor();
@@ -934,20 +956,31 @@ test("console Secret creation, replacement, Agent consumers and cleanup use real
   const libraryViewport = page.viewportSize();
   assert.ok(libraryViewport);
   await page.setViewportSize({ width: 1000, height: 360 });
+  await nextFrames(page);
+  const replaceAction = detail.getByRole("button", { name: "Replace value", exact: true });
+  const deleteAction = detail.getByRole("button", { name: "Delete Secret", exact: true });
+  const secretHeading = detail.getByRole("heading", { name: secret.name, exact: true });
+  assert.ok(await fullyInView(secretHeading), "the Secret name is visible before scrolling");
+  assert.ok(await fullyInView(replaceAction), "Replace value is visible before scrolling");
+  assert.equal(await fullyInView(consumer), false, "the consumer requires scrolling");
+  for (const action of [replaceAction, deleteAction]) {
+    await page.keyboard.press("Tab");
+    assert.ok(await hasFocus(action), "Secret actions precede the consumer links");
+    assert.ok(await fullyInView(action));
+  }
   await page.keyboard.press("Tab");
   await nextFrames(page);
   assert.ok(await hasFocus(consumer));
   assert.ok(await fullyInView(consumer));
-  const secretHeading = detail.getByRole("heading", { name: secret.name, exact: true });
   assert.ok(await fullyInView(secretHeading), "the focused consumer still has its Secret name");
+  assert.ok(
+    await fullyInView(replaceAction),
+    "Replace value stays visible after scrolling to a consumer",
+  );
   await page.setViewportSize(libraryViewport);
   await nextFrames(page);
   // A keyboard reader reaches the blocked Delete Secret and hears why (finding 2925).
-  await expectReachableReason(
-    page,
-    detail.getByRole("button", { name: "Delete Secret", exact: true }),
-    SECRET_REFERENCED,
-  );
+  await expectReachableReason(page, deleteAction, SECRET_REFERENCED);
   assert.doesNotMatch(await detail.innerText(), /remove .*references|remove them/i);
   const openConsumer = async () => {
     await consumer.press("Enter");
@@ -1056,6 +1089,8 @@ test("unknown console Secret writes erase entered material and never replay muta
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, secretsUrl(namespace));
+  const initialViewport = page.viewportSize();
+  await page.setViewportSize({ width: 1000, height: 360 });
   let interrupt: SecretWriteMethod | null = "POST";
   await page.route(`${fixture.origin}${secretPath(namespace)}**`, async (route) => {
     if (route.request().method() !== interrupt) {
@@ -1072,6 +1107,11 @@ test("unknown console Secret writes erase entered material and never replay muta
   await create.getByLabel("Value", { exact: true }).fill("synthetic-interrupted-value");
   await create.getByRole("button", { name: "Create Secret", exact: true }).click();
   await create.getByText(/Outcome unknown/).waitFor();
+  assert.ok(
+    await fullyInView(create.getByText(/Outcome unknown/)),
+    "the uncertain create explains recovery without scrolling",
+  );
+  assert.equal(await hasFocus(create.getByRole("button", { name: "Close" })), true);
   assert.equal(await create.getByLabel("Value", { exact: true }).inputValue(), "");
   assert.equal(
     await create.getByRole("button", { name: "Create Secret", exact: true }).isDisabled(),
@@ -1092,6 +1132,11 @@ test("unknown console Secret writes erase entered material and never replay muta
   await replace.getByLabel("Value", { exact: true }).fill("synthetic-interrupted-replacement");
   await replace.getByRole("button", { name: "Replace value", exact: true }).click();
   await replace.getByText(/Outcome unknown/).waitFor();
+  assert.ok(
+    await fullyInView(replace.getByText(/Outcome unknown/)),
+    "the uncertain replace explains recovery without scrolling",
+  );
+  assert.equal(await hasFocus(replace.getByRole("button", { name: "Close" })), true);
   assert.equal(await replace.getByLabel("Value", { exact: true }).inputValue(), "");
   assert.equal(
     await replace.getByRole("button", { name: "Replace value", exact: true }).isDisabled(),
@@ -1107,6 +1152,9 @@ test("unknown console Secret writes erase entered material and never replay muta
     1,
   );
   await replace.getByRole("button", { name: "Close" }).click();
+  if (initialViewport) {
+    await page.setViewportSize(initialViewport);
+  }
   const uncertainRow = page.locator(".secret-row").filter({ hasText: "Uncertain Secret" });
   assert.equal(await uncertainRow.count(), 1);
   await page.getByRole("button", { name: "Uncertain Secret", exact: true }).click();
@@ -1207,46 +1255,53 @@ test("console Secret writes honor read-only access, revocation and a new Agent r
   );
 
   await t.test("Secret Close keeps its touch point while metadata loads", async (t) => {
-    const { page: phone } = await newPage(t, fixture, {
-      browser,
-      context: { viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true },
-    });
-    await login(phone, fixture, secretsUrl(namespace));
-    const requests = apiRequests(phone, fixture.origin);
-    await phone.route("**/*", (route) =>
-      route.request().method() === "GET" ? route.fallback() : route.abort(),
-    );
-    const url = `${fixture.origin}${secretPath(namespace)}/${secret.id}`;
-    const heldDetail = await holdRequests(t, phone, url, {
-      method: "GET",
-      afterServer: true,
-      once: true,
-    });
-    const opener = phone.getByRole("button", { name: secret.name, exact: true });
-    await opener.tap();
-    const inspector = dialog(phone, secret.name);
-    const close = inspector.getByRole("button", { name: "Close", exact: true });
-    const heading = inspector.getByRole("heading", { name: secret.name, exact: true });
-    await inspector.getByText("Reading Secret metadata and consumers…", { exact: true }).waitFor();
-    assert.equal((await heldDetail.requested)?.status(), 200);
-    assert.equal(await hasFocus(heading), true);
+    for (const { viewport, isMobile } of [
+      { viewport: { width: 390, height: 700 }, isMobile: true },
+      { viewport: { width: 1000, height: 220 }, isMobile: false },
+    ]) {
+      const { page: touchPage } = await newPage(t, fixture, {
+        browser,
+        context: { viewport, isMobile, hasTouch: true },
+      });
+      await login(touchPage, fixture, secretsUrl(namespace));
+      const requests = apiRequests(touchPage, fixture.origin);
+      await touchPage.route("**/*", (route) =>
+        route.request().method() === "GET" ? route.fallback() : route.abort(),
+      );
+      const url = `${fixture.origin}${secretPath(namespace)}/${secret.id}`;
+      const heldDetail = await holdRequests(t, touchPage, url, {
+        method: "GET",
+        afterServer: true,
+        once: true,
+      });
+      const opener = touchPage.getByRole("button", { name: secret.name, exact: true });
+      await opener.tap();
+      const inspector = dialog(touchPage, secret.name);
+      const close = inspector.getByRole("button", { name: "Close", exact: true });
+      const heading = inspector.getByRole("heading", { name: secret.name, exact: true });
+      await inspector
+        .getByText("Reading Secret metadata and consumers…", { exact: true })
+        .waitFor();
+      assert.equal((await heldDetail.requested)?.status(), 200);
+      assert.equal(await hasFocus(heading), true);
 
-    const tapClose = await prepareDismissTap(inspector, close, "Close");
+      const tapClose = await prepareDismissTap(inspector, close, "Close");
 
-    const response = responseTo(phone, "GET", url);
-    heldDetail.release();
-    assert.equal((await response).status(), 200);
-    await inspector.getByText("No current consumers were found.", { exact: true }).waitFor();
-    await nextFrames(phone);
-    assert.equal(await hasFocus(heading), true, "reading metadata preserves keyboard focus");
-    // Fail before a touch could activate the Delete Secret control at these coordinates.
-    await tapClose();
-    await inspector.waitFor({ state: "detached" });
-    assert.equal(await hasFocus(opener), true, "Close returns focus to the Secret row");
-    assert.ok(
-      requests.every((request) => request.method === "GET"),
-      "inspection is read-only",
-    );
+      const response = responseTo(touchPage, "GET", url);
+      heldDetail.release();
+      assert.equal((await response).status(), 200);
+      await inspector.getByText("No current consumers were found.", { exact: true }).waitFor();
+      await nextFrames(touchPage);
+      assert.equal(await hasFocus(heading), true, "reading metadata preserves keyboard focus");
+      // Fail before a touch could activate the Delete Secret control at these coordinates.
+      await tapClose();
+      await inspector.waitFor({ state: "detached" });
+      assert.equal(await hasFocus(opener), true, "Close returns focus to the Secret row");
+      assert.ok(
+        requests.every((request) => request.method === "GET"),
+        "inspection is read-only",
+      );
+    }
   });
 
   const [member] = fixture.provisionedAccounts;
@@ -1334,12 +1389,15 @@ test("console Secret writes honor read-only access, revocation and a new Agent r
   });
   const missingText = await missingRow.innerText();
   const missingOutput = `${missingText}\n${await missingRow.ariaSnapshot()}\n${await missingRow.innerHTML()}`;
-  for (const name of ["Replace value", "Delete Secret"]) {
-    assert.equal(await raceDetail.getByRole("button", { name, exact: true }).isDisabled(), true);
-  }
   const desktop = page.viewportSize();
   assert.ok(desktop);
   await page.setViewportSize({ width: 320, height: 150 });
+  for (const name of ["Replace value", "Delete Secret"]) {
+    const action = raceDetail.getByRole("button", { name, exact: true });
+    assert.equal(await action.isDisabled(), true);
+    await page.keyboard.press("Tab");
+    assert.equal(await hasFocus(action), true, `${name} remains reachable with its reason`);
+  }
   await page.keyboard.press("Tab");
   assert.equal(await hasFocus(readableLink), true);
   assert.equal(await fullyInView(readableLink), true, "the focused consumer link must be visible");
@@ -1358,7 +1416,7 @@ test("console Secret writes honor read-only access, revocation and a new Agent r
   const privateDetail = dialog(page, privateSecret.name);
   await privateDetail.getByText(/1 additional consumer/).waitFor();
   assert.equal(await privateDetail.getByText(privateAgent.id, { exact: true }).count(), 0);
-  // A consumer the member may read shows by name, its ID beside it (finding D761).
+  // A consumer the member may read shows its name and full ID (finding D761).
   await privateDetail.getByRole("link", { name: sharedAgent.name, exact: true }).waitFor();
   await privateDetail.getByText(sharedAgent.id, { exact: true }).waitFor();
   // Both reasons describe Delete Secret: the references and the missing grant (finding 2925).
@@ -1643,6 +1701,7 @@ test("a Secret name conflict allows correction, but a Namespace that stops being
   const path = secretPath(namespace);
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, secretsUrl(namespace));
+  await page.setViewportSize({ width: 1000, height: 360 });
 
   await page.getByRole("button", { name: "Create Secret", exact: true }).click();
   const create = dialog(page, "Create Secret");
@@ -1664,6 +1723,8 @@ test("a Secret name conflict allows correction, but a Namespace that stops being
   assert.equal(await create.getByText(/name may already be in use/).count(), 0);
   assert.equal(await createValue.inputValue(), "");
   assert.equal(await hasFocus(createName), true, "the duplicate name can be corrected here");
+  assert.ok(await fullyInView(createName), "the field to correct is in view");
+  assert.ok(await fullyInView(create.getByRole("alert")), "the conflict is visible with the field");
   await createName.fill("Another Secret");
   await createValue.fill("synthetic-correction");
 
@@ -1836,7 +1897,11 @@ test("pending Secret creation blocks navigation and replay, then session loss cl
   await create.getByText(/Wait for the current request/).waitFor();
   assert.equal(pathRequests(requests, "POST", secretPath(namespace)).length, 1);
   held.release();
-  await dialog(page, "Secret created").getByRole("button", { name: "Close" }).click();
+  const created = dialog(page, "Secret created");
+  const close = created.getByRole("button", { name: "Close" });
+  await close.click({ trial: true });
+  assert.equal(await created.getByText(/Wait for the current request/).count(), 0);
+  await close.click();
   await page.getByRole("button", { name: "Create Secret", exact: true }).click();
   const value = dialog(page, "Create Secret").getByLabel("Value", { exact: true });
   await value.fill("synthetic-unsaved-material");

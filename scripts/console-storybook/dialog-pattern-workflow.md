@@ -49,18 +49,26 @@ simulated data.
    edge with rounded top corners. Stop, Delete and Create Secret are only as tall
    as their content. The drawer header keeps Close beside its title.
    At short desktop and phone heights, open **Pages / Credentials / Secrets / Create** and
-   **Replace value** and use Tab and Shift+Tab to check that the focused control
-   and its outline are fully visible.
+   **Replace value**. At 1000 × 360, check that Close and the submit button stay
+   visible while the heading and fields scroll. Use Tab and Shift+Tab to check
+   that the focused control and its outline are fully visible. Check that
+   feedback requiring action remains accessible.
    In **Pages / Credentials / Dismiss while loading**, follow the steps for
    Close and Cancel at desktop and phone widths. Keep the pointer over the
    focused button and check that it stays under the pointer as the dialog loads.
-   For the Secret inspector, open this preview in its own tab at 320 px wide,
-   where the actions wrap. Zoom in and repeat the check.
+   For the Secret inspector, open this preview in its own tab at 320 px wide.
+   Zoom in and repeat the check.
    In **Pages / Credentials / Secrets / Consumers and restricted references**,
-   shorten the window to 1000 × 360. Tab to the first Agent and check that
-   its focus outline and the Secret name are visible together. Scroll down
-   to the reason Delete is unavailable. Keep the name and Close in view.
-   Repeat at phone width. Press Escape to close the inspector.
+   shorten the window to 1000 × 360. Check that the Secret name and actions stay
+   visible as you scroll the details. **Replace value** is prominent and
+   **Delete Secret** is separate, with less emphasis when unavailable. The Secret
+   ID has its own line. Scroll through explanations, consumer links and their IDs,
+   and restricted references. Keep **Close** at the bottom left. Follow keyboard
+   focus from the name through the actions and readable links to Close. Check
+   that refusals and unavailable reasons remain accessible when scrolling.
+   At 1000 × 220, check that the header, actions, and details scroll together
+   above Close and that Close stays in place. Activate Close and verify focus
+   returns to the opener, then reopen and repeat with Escape. Repeat at phone width.
 6. Turn on reduced motion (browser developer tools, Rendering, "Emulate CSS media
    feature prefers-reduced-motion: reduce") and reopen a dialog: it appears
    without the fade or slide.
