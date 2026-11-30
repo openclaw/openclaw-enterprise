@@ -63,7 +63,7 @@ Correct the JSON and retry.
 Test Undo and Redo after changing the model, confirming **Reset template**,
 restoring the plugin and applying channel settings. Check that discarded edits
 stay gone and the Agent name survives. Canceling a reset or confirming one
-that changes nothing should preserve Undo.
+that changes nothing should preserve Undo and Redo history.
 
 ## Return to an offscreen Configuration selection
 
