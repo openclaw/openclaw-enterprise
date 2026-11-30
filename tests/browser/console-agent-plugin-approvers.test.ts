@@ -3414,7 +3414,7 @@ test("Create Agent keeps the search Source out of plugin approver lookups", asyn
   assert.deepEqual(lookups, []);
 });
 
-test("Agent plugin approver selectors save inheritance and workspace-qualified users", async (t) => {
+async function savedSlackDirectoryAgent(t: TestContext, options: { harnessAuth?: null } = {}) {
   const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
     t,
     "Slack directory picker",
@@ -3441,6 +3441,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
       {
         // Channels need a dedicated Agent workload, which Agent save checks.
         executionMode: "dedicated",
+        ...options,
         secretBindings: {
           SLACK_APP_TOKEN: { source: appSource.ref, delivery: { type: "env" } },
           SLACK_BOT_TOKEN: { source: botSource.ref, delivery: { type: "env" } },
@@ -3456,6 +3457,97 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   });
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
+  return { fixture, namespace, agent, pluginId, toolId, botSource, page, requests };
+}
+
+test("A saved plugin keeps an unfinished approver search when its catalog loads", async (t) => {
+  const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
+    await savedSlackDirectoryAgent(t, { harnessAuth: null });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const catalogUrl = `${fixture.origin}${path}/plugins`;
+  const directoryUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
+  // Only the directory is simulated. Hold the real catalog after the controller has answered.
+  await page.route(directoryUrl, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        data: {
+          workspaceId: "TTEST123",
+          workspaceName: "Test workspace",
+          candidates: [{ id: "UTEST123", name: "alex", displayName: "Alex" }],
+          complete: true,
+        },
+        meta: { requestId: "req_test_slack_directory" },
+      },
+    }),
+  );
+  const held = await holdRequests(t, page, catalogUrl, {
+    method: "POST",
+    once: true,
+    afterServer: true,
+  });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const response = await held.requested;
+  assert.equal(response?.status(), 200, "the server returned a successful catalog");
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  const load = dialog.getByText("Load plugins", { exact: true });
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  const item = pluginRow(dialog, pluginId);
+  await item.click();
+  const card = pluginCard(dialog, pluginId);
+  const mode = card.getByRole("combobox", { name: / plugin approvers mode$/u });
+  const people = card.locator('input[role="combobox"][aria-label$=" plugin approvers people"]');
+  const result = card.getByRole("option", { name: /Alex.*@alex/u });
+  const draft = { [pluginId]: { enabled: true, tools: { [toolId]: { enabled: true } } } };
+
+  async function lookup(query: string | undefined, action: () => Promise<void>) {
+    const answer = await discoveryResponse(page, directoryUrl, action);
+    assert.deepEqual(lookupBody(answer.request().postDataJSON()), {
+      provider: "slack",
+      kind: "users",
+      sourceId: botSource.id,
+      agentId: agent.id,
+      ...(query ? { query } : {}),
+    });
+    await result.waitFor();
+  }
+
+  // Searching for a first approver has not changed the saved plugin selection.
+  async function expectSearch(query: string) {
+    await settlePageRequests(page);
+    assert.equal(await item.getAttribute("aria-current"), "true");
+    assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), draft);
+    assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+    assert.equal(await mode.inputValue(), "chosen");
+    assert.equal(await people.isVisible(), true);
+    assert.equal(await people.evaluate((node) => node === node.ownerDocument.activeElement), true);
+    assert.equal(await people.inputValue(), query);
+    assert.equal(await people.getAttribute("aria-expanded"), "true");
+    assert.equal(await result.isVisible(), true);
+    assert.equal(await result.getAttribute("aria-selected"), "false");
+  }
+
+  assert.equal(await mode.inputValue(), "inherit");
+  await mode.selectOption("chosen");
+  await lookup(undefined, () => people.click());
+  await lookup("Ale", () => page.keyboard.insertText("Ale"));
+  await expectSearch("Ale");
+
+  // Configured hides the load button, but it only becomes enabled once the page handles the reply.
+  assert.equal(await load.isEnabled(), false);
+  await discoveryResponse(page, catalogUrl, async () => held.release());
+  await waitForEnabled(load);
+  await nextFrames(page);
+  await expectSearch("Ale");
+  await lookup("Alex", () => page.keyboard.press("x"));
+  await expectSearch("Alex");
+  assert.equal(pathRequests(requests, "POST", `${path}/plugins`).length, 1);
+});
+
+test("Agent plugin approver selectors save inheritance and workspace-qualified users", async (t) => {
+  const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
+    await savedSlackDirectoryAgent(t);
   const directoryBodies: ReturnType<typeof lookupBody>[] = [];
   let directoryAvailable = true;
   let directoryDenied = false;
