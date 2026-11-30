@@ -49,12 +49,18 @@ policy must remain in force for the full lifetime of the exemption.
    The seccomp generator requires the OCI Linux specification from an ordinary
    Restricted container using the reviewed containerd defaults.
 2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.mjs)
-   for the tenant name, exact image and ReplicaSet controller ServiceAccount.
-   Verify policy status before installing the class and its exemption.
-   Only trusted operators may change policy, bindings, the class or node profiles.
-   Keep workload templates, configuration, Secrets and exec or attach access
-   exclusive to trusted operators and OCE. Exclude untrusted mutating webhooks.
-   The Pod creator check identifies the controller, not the Deployment author.
+   for the target Kubernetes namespace name, exact image, and ReplicaSet
+   controller ServiceAccount. Pass the Kubernetes `request.namespace` value
+   (the OCE-managed `oce-<15-hex>` name or a pre-created Restricted Kubernetes
+   namespace registered via `existingNamespace`), not the OCE Namespace display
+   name. Match that name and apply the required Compute settings in the
+   [Stock launcher preview](../reference/drivers/strands-box.md#stock-launcher-preview)
+   configuration. Verify policy status before installing the class and its
+   exemption. Only trusted operators may change policy, bindings, the class or
+   node profiles. Keep workload templates, configuration, Secrets and exec or
+   attach access exclusive to trusted operators and OCE. Exclude untrusted
+   mutating webhooks. The Pod creator check identifies the controller, not the
+   Deployment author.
 3. Check [admission](../../deploy/runtime/strands-box/admission/check.mjs)
    against the generated Deployment. The lab uses the
    `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path access inside Box
