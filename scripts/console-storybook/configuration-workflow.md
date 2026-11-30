@@ -125,18 +125,19 @@ Press Enter. The list should return with **Search plugins** focused. Open anothe
 plugin and move focus to **Done** while its tools load. Check that focus stays
 on **Done**.
 
-At 1440 and 390 px, open **Pages → Agent detail → Saved Tool Policy While
+At 1440 and 390 px, open a plugin with a saved tool override on the signed-in Agent. Tab to
+**Tool policy** while the tool shows its ID. When its name appears, Enter
+should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
+Focus should stay there.
+
+At both widths, open **Pages → Agent detail → Saved Tool Policy While
 Loading**. The preview is titled **Tool policy while saved tools load**.
 For each check, choose **Reset story** or reload the standalone preview.
 Click **Calendar** and start on `app_calendar/create_event` during
 **Loading tools…**. Close without saving.
 
-- From **Filter tools**, Tab to the summary. When **Create event** appears,
-  Enter should open its policy.
-- Repeat, returning to **Filter tools** with Shift+Tab before the name arrives.
-  Focus should stay there.
-- Tab through the summary to the checkbox. Once the name appears, Space
-  should change only this override.
+- From **Filter tools**, Tab through the summary to the checkbox. Once the
+  name appears, Space should change only this override.
 - Hold the primary mouse button on the summary, away from the switch.
   Release without moving after the names load. Only **Create event** should open.
 - Repeat, releasing over **Delete event** after the names load. Both stay closed.
