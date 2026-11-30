@@ -22,9 +22,25 @@ interactive login, and WebSocket credential delivery. All five milestones below 
 
 ## Credential and execution boundary
 
-Experiment with one trusted native Box parent that directly starts its trampoline and contained
-child in the same Agent Pod container. The current split Pod launches the receiver independently.
-This RFC builds on the Installation credential ownership amendment.
+Use released Box 0.3.3. Its trusted parent starts the trampoline and child in the same
+container. Box checks the network operation and, separately, permission to attach the credential.
+Box sends the request directly to the provider. OCE owns authorization and credential lifecycle.
+
+- [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370) and
+  [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) cover the dedicated model key.
+  Users can chat. Only trusted OCE components and operators may change workloads or use exec.
+  Stop the Agent, confirm retirement and prevent redeployment with that key. Revoking the key at the provider
+  affects every consumer. If the key changes, deploy a new revision with the replacement.
+  Git stays disabled. This pilot needs no migration.
+- [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641) proposes managed per-Agent
+  Credential Source grants for [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382).
+  TokenService holds the material. The Box driver verifies the binding at activation in
+  `activateStagedHarness`. The migration needs separate approval.
+- This plan adds Git. Verify both grants for the same execution before releasing the child.
+  A short delay in ending Git access need not block the Box upgrade. Before piloting Git,
+  measure and document the maximum delay and how to end access. Keep withdrawal pending
+  until every serving copy enforces it. To qualify protected withdrawal, prove that a fresh push
+  fails while the token still works at GitHub.
 
 | Decision                                                                          | Contract                                                                                                         |
 | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -76,6 +92,9 @@ it must demonstrate.
    - Only then push and create a draft from that running Agent revision. Read back both effects at GitHub.
      Refuse another eligible repository, unauthorized refs, and out-of-scope PR actions. Preserve
      OpenShell Git behavior and coverage.
+   - Renew the repository-scoped token through TokenService and push again from the same
+     running revision. Verify the ref at GitHub. Keep the token and its encoded Git credential
+     out of Agent arguments, configuration, model inputs, responses and logs.
 4. **Rotate and withdraw access (AC-2, AC-4, AC-5).** Exercise a failed delivery, a stale serving copy, a rejected
    withdrawal, expiry, and a lost reply against the
    [delivery and recovery rules](../rfcs/20261118-strands-box/strands-box-held-launch.md#ownership-and-release).
@@ -83,7 +102,8 @@ it must demonstrate.
    push. For withdrawal, exercise a push whose final authorization check precedes withdrawal and whose
    send starts after acknowledgment. Read back the ref at GitHub to establish whether it took effect.
    Reconcile any unknown effect without replay. After confirmed withdrawal, attempt a fresh push of a
-   different commit. For expiry, let the separate grant expire, then attempt a fresh push of a different
+   different commit while an independent check confirms that GitHub still accepts the token.
+   For expiry, let the separate grant expire, then attempt a fresh push of a different
    commit. In each journey, require an authorization denial, verify the GitHub ref is unchanged from
    its last readback, and require the next model turn to succeed in the same conversation on the
    same Agent revision. Use independent provider readback to prove that Git withdrawal did not
@@ -97,10 +117,13 @@ it must demonstrate.
 
 ## Delivery baseline
 
-Start the native experiment at Box commit `956764b58f2c5ccb12bb7048fd1ced3d8ca1b5d4`.
-[Box #311](https://github.com/strands-agents/box/pull/311) provides a reverse HTTPS backend without
-CONNECT proxy support. Qualify TLS, addressing, identity, and request handling for the selected
-route.
+Use [Box 0.3.3](https://github.com/strands-agents/box/releases/tag/v0.3.3)
+at `b4e3d3999d0df8d3b916dfc081868c451b7bbfe9`.
+[Box #735](https://github.com/strands-agents/box/pull/735) renews expiring `credsd` tokens
+when a request needs them. A static key from the environment stays fixed for that run.
+Background refresh in
+[Box #751](https://github.com/strands-agents/box/pull/751) came after this release.
+Qualify TLS, addressing, identity and request handling for each route.
 
 The
 [historical Pod readiness gate](../rfcs/20261118-strands-box/strands-box-held-launch.md#problem-and-decision)

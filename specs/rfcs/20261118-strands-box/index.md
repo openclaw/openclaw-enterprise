@@ -34,9 +34,15 @@ with different rights.
 
 [RFC #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370) and its
 [model-only preview #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) cover
-a dedicated model key with unmodified Box. [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382)
-covers a managed Credential Source. This proposal asks what it takes to add Git to the same
-execution, verify both grants before the child starts, and withdraw Git while inference continues.
+a dedicated model key with released Box 0.3.3. Chat users cannot change workloads or use exec.
+Only trusted OCE components and operators have those privileges. To cut off one Agent, stop it
+and confirm retirement. Prevent redeployment with that key. Provider revocation affects everyone using the key. Deploy a new revision
+if you replace the key.
+
+[#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641) proposes managed per-Agent
+Credential Source grants for [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382).
+This RFC proposes adding Git to the same execution. Verify both grants before the child starts and let the
+operator withdraw Git while inference continues.
 
 In a standalone Linux sandbox, stock Box ran Git. In one Pod layout it could not mount a private
 `/proc`. Masking one file under `/proc` reproduced that failure on the same host. The
@@ -134,7 +140,8 @@ flowchart TB
    Activation requires authenticated serving status, readiness, transport and routing checks.
 3. For each request, Box Policy must permit the operation. OpenClaw Enterprise must authorize
    this execution's credential use for the source, destination, port, method and path. Only then
-   may the parent replace the placeholder over verified TLS to a trusted provider.
+   may the parent replace the placeholder and send the request directly to the provider over
+   verified TLS. OCE does not relay the request.
 4. CredentialProxy confirms withdrawal only when every applicable copy reports and enforces
    the exact new version. Rejected withdrawal remains incomplete. A push past its final check
    can still start after confirmation. Reconcile unknown GitHub effects by reading
@@ -227,9 +234,10 @@ for containment and both Agent grants for authorized requests.
 - **AC-5** ([Journey](#goal-journey)). On clean ARM64 Helm with reviewed images and authorized
   providers, use one saved Agent revision admitted for both model and Git. Refuse an unsupported
   Driver pair before provisioning. Obtain a real reply, push to the assigned repository and open a
-  draft. Read back both at GitHub. Test confirmed withdrawal and expiry separately with fresh grants. Require
-  a fresh push of a different commit to fail authorization. Verify an unchanged ref and another
-  reply in the same conversation.
+  draft. Read back both at GitHub. Verify a push after token renewal on that revision. Test
+  confirmed withdrawal and expiry separately with fresh grants. In the withdrawal case, check
+  that GitHub still accepts the token. In each case require a fresh push of a different commit
+  to fail authorization. Verify an unchanged ref and another reply in the same conversation.
 
 ## Delivery and verification
 
