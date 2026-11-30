@@ -1,23 +1,33 @@
 # Review the Agent detail layout
 
-Test desktop first, then 390 px. Simulations cannot verify persistence or runtime behavior.
+Simulations cannot verify persistence or runtime behavior.
 
-Open **Pages / Agent detail / First version** at desktop width. Focus the selected tab,
-then press End and Left to focus the tab before last. Narrow the window to
-920 px, then 390 px. Confirm the label and focus ring stay clear of both faded
-edges and the selected panel stays open.
+Start **Agent detail / First version** on desktop. Focus the selected tab. Press End, then Left.
+Narrow the same window to 920, then 390 px. Neither fade obscures the penultimate label
+or focus ring. The panel stays open.
 
-Open **Pages / Agent detail / Plugin selections, viewer cannot update the Agent**
-and **Plugins in admitted version**. Select **Plugins** in each story. At
-390 px and 920 px, check that the entire long plugin ID and the indented JSON fit
-inside the card without horizontal scrolling. Focus **Plugins** and press Tab to
-reach the JSON. At desktop width, check that the long ID fits on one line.
+Create `theme.json` from each [pale and dark fixture](../../tests/browser/console.test.ts).
+Run `OCC_CONSOLE_THEME_DIR=path/to/theme npm run storybook:build`.
+In the iframe URL, replace `frame.html` with `frame-themed.html`.
 
-At 1280 × 1000, open **Pages / Agent detail / Edit Configuration** and make a valid
-edit. Scroll until **Save Configuration** is near the middle of the window and
-**Danger zone** is out of view below it. Save and check that **Edit Configuration**
-has focus in view and **Danger zone** stays below the window. The signed-in test
-in `tests/browser/console-agent-saves.test.ts` delays a real Configuration save.
+Test desktop clicks, then keyboard at 390 px.
+
+- **Agent detail / Layout** — Configuration → Plugins (Right Arrow, Enter).
+- **Credentials / Connection Templates** — Credentials → Connection templates (Tab, Enter).
+
+Check focus before Enter and with Shift+Tab. Only the selection has a solid
+2 px bottom border matching its text color.
+
+Select **Plugins** in **Pages / Agent detail / Plugin selections, viewer cannot
+update the Agent** and **Plugins in admitted version**. At 390 and 920 px,
+the full plugin ID and indented JSON fit the card without horizontal scrolling.
+Tab from **Plugins** to JSON. On desktop, the ID fits one line.
+
+At 1280 × 1000 in **Pages / Agent detail / Edit Configuration**, make a valid edit.
+Scroll **Save Configuration** near mid-screen, with **Danger zone** below the
+viewport. Save. **Edit Configuration** receives focus onscreen. **Danger zone**
+stays below the viewport. See the delayed signed-in save in
+`tests/browser/console-agent-saves.test.ts`.
 
 Reopen **Edit Configuration**. In **Configuration JSON**, select a few characters
 with Shift+Left. Switch browser tabs and return. After the access check, press
