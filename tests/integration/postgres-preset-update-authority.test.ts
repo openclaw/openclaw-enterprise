@@ -36,30 +36,76 @@ function resource<T>(response: { status: number; body: unknown }, status: number
   return body.data;
 }
 
-function waitForNamespaceLock(
+async function lockNamespace(client: PoolClient, namespaceId: string) {
+  await client.query("BEGIN");
+  const { rows } = await client.query<{ pid: number }>(
+    "SELECT pg_backend_pid() AS pid FROM occ.namespaces WHERE id = $1 FOR UPDATE NOWAIT",
+    [namespaceId],
+  );
+  assert.ok(rows[0]);
+  return rows[0].pid;
+}
+
+function waitForBlockedWriter(
   pool: Pool,
   blockerPid: number,
   description: string,
-): Promise<number> {
+  lock: "namespace" | "session" = "namespace",
+) {
   return waitFor(
     description,
     async () => {
-      const { rows } = await pool.query<{ pid: number }>(
-        `SELECT pid FROM pg_stat_activity
+      const { rows } = await pool.query<{ pid: number; application_name: string }>(
+        `SELECT pid, application_name FROM pg_stat_activity
          WHERE datname = current_database() AND wait_event_type = 'Lock'
            AND $1::int = ANY(pg_blocking_pids(pid))
-           AND query LIKE '%FROM occ.namespaces%FOR UPDATE%'`,
-        [blockerPid],
+           AND ($2::boolean OR query LIKE '%FROM occ.namespaces%FOR UPDATE%')`,
+        [blockerPid, lock === "session"],
       );
-      assert.ok(rows.length <= 1, `Ambiguous Namespace lock wait for ${description}`);
-      return rows[0]?.pid;
+      assert.ok(rows.length <= 1, `Ambiguous lock wait for ${description}`);
+      return rows[0];
+    },
+    5_000,
+  );
+}
+
+// Watch for early rejection while ordering writers. Each caller still awaits the original request.
+function startRequest<T>(request: Promise<T>) {
+  void request.catch(() => {});
+  return request;
+}
+
+async function assertRefusedBeforeRowLock(
+  guard: PoolClient,
+  writerPid: number,
+  removal: Promise<unknown>,
+) {
+  let done = false;
+  void removal
+    .finally(() => {
+      done = true;
+    })
+    .catch(() => {});
+  await waitFor(
+    "refusal while the Preset row remains locked",
+    async () => {
+      const result = await guard.query(
+        "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS attempted",
+        [writerPid],
+      );
+      assert.equal(
+        result.rows[0]?.attempted,
+        false,
+        "revoked DELETE reached the protected Preset row",
+      );
+      return done ? true : undefined;
     },
     5_000,
   );
 }
 
 test(
-  "Preset PATCH refuses an exact grant withdrawn while waiting for its Namespace lock",
+  "Preset PATCH and DELETE recheck authority after waiting for the Namespace lock",
   { ...requiresPostgres, timeout: 60_000 },
   async (t) => {
     const apps: { close(): Promise<void> }[] = [];
@@ -120,23 +166,30 @@ test(
     const targetPath = `${namespacePath}/presets/${target.id}`;
     const bindingPath = `${namespacePath}/iam/access-bindings`;
 
+    async function createRole(action: "update" | "delete") {
+      return resource<{ id: string }>(
+        await request("POST", `${namespacePath}/iam/roles`, {
+          permissions: [{ action, resourceKind: "preset" }],
+        }),
+        201,
+      ).id;
+    }
+    async function grant(preset: Preset, roleId: string) {
+      return resource<{ id: string }>(
+        await request("POST", bindingPath, {
+          subjectKind: "identity",
+          subjectId: memberPrincipal,
+          roleId,
+          resourceKind: "preset",
+          resourceId: preset.id,
+        }),
+        201,
+      ).id;
+    }
+
     // The member starts with Installation read. Give it only the target Preset's update grant.
-    const role = resource<{ id: string }>(
-      await request("POST", `${namespacePath}/iam/roles`, {
-        permissions: [{ action: "update", resourceKind: "preset" }],
-      }),
-      201,
-    );
-    const binding = resource<{ id: string }>(
-      await request("POST", bindingPath, {
-        subjectKind: "identity",
-        subjectId: memberPrincipal,
-        roleId: role.id,
-        resourceKind: "preset",
-        resourceId: target.id,
-      }),
-      201,
-    );
+    const updateRole = await createRole("update");
+    const bindingId = await grant(target, updateRole);
 
     // Observe all three exact rows in one snapshot independent of the API transactions.
     async function readPresets(): Promise<StoredPreset[]> {
@@ -173,24 +226,18 @@ test(
     let update: ReturnType<typeof request> | undefined;
     let discardBlocker = true;
     try {
-      await blocker.query("BEGIN");
-      const { rows } = await blocker.query<{ pid: number }>(
-        "SELECT pg_backend_pid() AS pid FROM occ.namespaces WHERE id = $1 FOR UPDATE NOWAIT",
-        [namespaceId],
+      const lockOwner = await lockNamespace(blocker, namespaceId);
+      withdrawal = startRequest(request("DELETE", `${bindingPath}/${bindingId}`));
+      const revoker = await waitForBlockedWriter(pool, lockOwner, "AccessBinding DELETE");
+      update = startRequest(
+        request(
+          "PATCH",
+          targetPath,
+          { name: "Revoked update", template: { agent: { name: "Revoked draft" } } },
+          memberHeaders,
+        ),
       );
-      const lockOwner = rows[0];
-      assert.ok(lockOwner);
-      withdrawal = request("DELETE", `${bindingPath}/${binding.id}`);
-      void withdrawal.catch(() => {});
-      const withdrawalPid = await waitForNamespaceLock(pool, lockOwner.pid, "AccessBinding DELETE");
-      update = request(
-        "PATCH",
-        targetPath,
-        { name: "Revoked update", template: { agent: { name: "Revoked draft" } } },
-        memberHeaders,
-      );
-      void update.catch(() => {});
-      await waitForNamespaceLock(pool, withdrawalPid, "Preset PATCH behind AccessBinding DELETE");
+      await waitForBlockedWriter(pool, revoker.pid, "Preset PATCH behind AccessBinding DELETE");
     } finally {
       try {
         await blocker.query("ROLLBACK");
@@ -204,7 +251,7 @@ test(
     const raced = await update;
     const remainingBinding = await pool.query(
       "SELECT id FROM occ.iam_access_bindings WHERE namespace_id = $1 AND id = $2",
-      [namespaceId, binding.id],
+      [namespaceId, bindingId],
     );
     const afterRace = await readPresets();
     assert.equal(deleted.status, 204, JSON.stringify(deleted.body));
@@ -221,7 +268,7 @@ test(
       "the withdrawn grant must be rechecked before any Preset changes",
     );
 
-    async function checkDeletes() {
+    await t.test("DELETE with a repeatable-read connection default", async (deletes) => {
       // Use the same Installation and a separate member connection default. Keep the
       // administrator's revocations on the original app and its own session.
       assert.ok(databaseUrl);
@@ -240,23 +287,13 @@ test(
       const memberApp = await fixture.composeApp(defaultInstallSettings, { databaseUrl: url.href });
       apps.push(memberApp);
       const headers = await signedInHeaders(memberApp, consoleOrigin, member);
-      const deleteRole = resource<{ id: string }>(
-        await request("POST", `${namespacePath}/iam/roles`, {
-          permissions: [{ action: "delete", resourceKind: "preset" }],
-        }),
-        201,
-      );
-      const grant = async (preset: Preset, roleId = deleteRole.id) =>
-        resource<{ id: string }>(
-          await request("POST", bindingPath, {
-            subjectKind: "identity",
-            subjectId: memberPrincipal,
-            roleId,
-            resourceKind: "preset",
-            resourceId: preset.id,
-          }),
-          201,
-        ).id;
+      const deletePreset = async (preset: Preset) =>
+        memberApp.inject({
+          method: "DELETE",
+          url: `${namespacePath}/presets/${preset.id}`,
+          headers,
+        });
+      const deleteRole = await createRole("delete");
       const snapshot = () =>
         state.read(async (view) => ({
           presets: await view.presets.listPresets(namespaceId),
@@ -265,7 +302,7 @@ test(
           foreignBindings: await view.iamPolicy.listAccessBindings(otherNamespaceId),
         }));
 
-      async function race(
+      async function raceDelete(
         preset: Preset,
         bindingId: string,
         order: "revoke" | "delete" | "unrelated",
@@ -285,12 +322,6 @@ test(
         }
         const gate = await pool.connect();
         let guard: PoolClient | undefined;
-        const deletePreset = async () =>
-          memberApp.inject({
-            method: "DELETE",
-            url: `${namespacePath}/presets/${preset.id}`,
-            headers,
-          });
         let removal: ReturnType<typeof deletePreset> | undefined;
         let revoke: ReturnType<typeof request> | undefined;
         let signOut: ReturnType<typeof request> | undefined;
@@ -307,76 +338,35 @@ test(
             );
             assert.equal(locked.rowCount, 1);
           }
-          await gate.query("BEGIN");
-          const lock = await gate.query<{ pid: number }>(
-            "SELECT pg_backend_pid() AS pid FROM occ.namespaces WHERE id = $1 FOR UPDATE NOWAIT",
-            [namespaceId],
-          );
-          assert.ok(lock.rows[0]);
-          let predecessor = lock.rows[0].pid;
+          let predecessor = await lockNamespace(gate, namespaceId);
           for (const writer of order === "delete" ? ["delete", "revoke"] : ["revoke", "delete"]) {
             if (writer === "delete") {
-              removal = deletePreset();
-              void removal.catch(() => {});
+              removal = startRequest(deletePreset(preset));
             } else {
-              revoke = request("DELETE", `${bindingPath}/${bindingId}`);
-              void revoke.catch(() => {});
+              revoke = startRequest(request("DELETE", `${bindingPath}/${bindingId}`));
             }
-            predecessor = await waitForNamespaceLock(pool, predecessor, writer);
+            const blocked = await waitForBlockedWriter(pool, predecessor, writer);
             if (writer === "delete") {
-              const backend = await pool.query(
-                "SELECT application_name FROM pg_stat_activity WHERE pid = $1",
-                [predecessor],
-              );
-              assert.equal(backend.rows[0]?.application_name, applicationName);
+              assert.equal(blocked.application_name, applicationName);
             }
+            predecessor = blocked.pid;
           }
           assert.ok(removal);
           assert.ok(revoke);
           if (order === "unrelated") {
             // On a second Controller, sign-out of the assigning session must wait
             // for the admitted DELETE, even while it is waiting for the Namespace.
-            signOut = request("POST", "/api/auth/sign-out", undefined, headers);
-            void signOut.catch(() => {});
-            await waitFor(
+            signOut = startRequest(request("POST", "/api/auth/sign-out", undefined, headers));
+            await waitForBlockedWriter(
+              pool,
+              predecessor,
               "sign-out blocked by the Preset writer",
-              async () => {
-                const result = await pool.query(
-                  `SELECT pid FROM pg_stat_activity WHERE datname = current_database()
-                 AND wait_event_type = 'Lock' AND $1::int = ANY(pg_blocking_pids(pid))`,
-                  [predecessor],
-                );
-                assert.ok(result.rows.length <= 1);
-                return result.rows[0];
-              },
-              5_000,
+              "session",
             );
           }
           await gate.query("ROLLBACK");
           if (guard) {
-            const rowLock = guard;
-            let done = false;
-            void removal
-              .finally(() => {
-                done = true;
-              })
-              .catch(() => {});
-            await waitFor(
-              "refusal while the Preset row remains locked",
-              async () => {
-                const result = await rowLock.query(
-                  "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS attempted",
-                  [predecessor],
-                );
-                assert.equal(
-                  result.rows[0]?.attempted,
-                  false,
-                  "revoked DELETE reached the protected Preset row",
-                );
-                return done ? true : undefined;
-              },
-              5_000,
-            );
+            await assertRefusedBeforeRowLock(guard, predecessor, removal);
           }
           const response = await removal;
           const withdrawal = await revoke;
@@ -396,7 +386,7 @@ test(
           }
           if (signOut) {
             assert.equal((await signOut).status, 200);
-            const stale = await memberApp.inject({ method: "DELETE", url: targetPath, headers });
+            const stale = await deletePreset(target);
             assert.equal(stale.statusCode, 401, stale.body);
           }
         } finally {
@@ -444,15 +434,23 @@ test(
       }
 
       // Withdrawal of delete must leave an independent update binding on the target.
-      const retained = await grant(target, role.id);
-      const siblingGrant = await grant(sibling);
-      await race(target, await grant(target), "revoke");
-      const first = await createPreset(namespaceId, "Writer first");
-      await race(first, await grant(first), "delete");
-      const healthy = await createPreset(namespaceId, "Grant retained");
-      await grant(healthy);
-      await race(healthy, siblingGrant, "unrelated");
-    }
-    await checkDeletes();
+      const retained = await grant(target, updateRole);
+      const siblingGrant = await grant(sibling, deleteRole);
+      await deletes.test(
+        "revocation first refuses DELETE before it touches the Preset",
+        async () => {
+          await raceDelete(target, await grant(target, deleteRole), "revoke");
+        },
+      );
+      await deletes.test("DELETE first removes its exact grant before revocation", async () => {
+        const first = await createPreset(namespaceId, "Writer first");
+        await raceDelete(first, await grant(first, deleteRole), "delete");
+      });
+      await deletes.test("unrelated revocation permits DELETE while sign-out waits", async () => {
+        const healthy = await createPreset(namespaceId, "Grant retained");
+        await grant(healthy, deleteRole);
+        await raceDelete(healthy, siblingGrant, "unrelated");
+      });
+    });
   },
 );
