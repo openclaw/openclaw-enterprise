@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 
 import type { createQaAgent, createQaInstallation } from "./qa-installation.mjs";
-import { grantQaSecret, registerQaSecret } from "./qa-secrets.ts";
+import { registerQaSecret } from "./qa-secrets.ts";
 import { waitFor } from "./qa-wait.ts";
 
 export async function verifyQaTeamsRejection(
@@ -23,9 +23,11 @@ export async function verifyQaTeamsRejection(
   // leave the current revision serving, even though the operator saved the new draft.
   const password = randomBytes(24).toString("hex");
   registerQaSecret(password);
-  const name = `${agent.name}-invalid-teams-password`;
-  const secret = await fixture.api("POST", `${base}/secrets`, { name, value: password });
-  await grantQaSecret(fixture, agent, secret.id, name);
+  const source = await fixture.api("POST", `${base}/credential-sources`, {
+    name: `${agent.name}-invalid-teams-password`,
+    type: "static",
+    secret: password,
+  });
   await fixture.api("PATCH", configurationPath, {
     values: {
       ...configuration.values,
@@ -42,7 +44,7 @@ export async function verifyQaTeamsRejection(
     },
     secretBindings: {
       ...configuration.secretBindings,
-      MSTEAMS_APP_PASSWORD: { source: secret.ref, delivery: { type: "env" } },
+      MSTEAMS_APP_PASSWORD: { source: source.ref, delivery: { type: "env" } },
     },
   });
   // The Helm update can finish before Envoy serves the reserved OCC listener.

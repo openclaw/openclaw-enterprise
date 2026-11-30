@@ -505,7 +505,8 @@ test(
                 selection.cells.some(
                   (cell) =>
                     cell.installation === installation &&
-                    cell.scenarios.includes("gateway-startup-credentials"),
+                    (cell.scenarios.includes("gateway-startup-credentials") ||
+                      cell.scenarios.includes("teams")),
                 )
               ) {
                 // The Sandbox-none launcher does not select TokenService. Qualify
