@@ -1,6 +1,6 @@
 ---
 created: 2026-11-27
-updated: "2026-11-27 10:41"
+updated: "2026-11-30 09:05"
 last_updated_session: "authoring-run/b502b841-6891-4eca-b62b-853a9d1f4b9c"
 ---
 
@@ -43,7 +43,22 @@ discovered rootless socket. The state directory is
 On Linux the selection exports `DOCKER_SOCK` (the socket k3d mounts into
 its tools node) and `CONTAINER_HOST` (the variable the Podman CLI honors;
 it ignores `DOCKER_HOST`) beside `DOCKER_HOST`, so k3d and the Podman CLI
-use one socket and one image store. macOS exports stay unchanged.
+use one socket and one image store. A named Podman connection overrides
+`CONTAINER_HOST`, so the selection also clears an inherited
+`CONTAINER_CONNECTION`; otherwise the CLI and the preflight probe would
+follow the named connection to another service. macOS exports stay
+unchanged.
+
+The selection exports `OCC_K3D_CONTAINER_ENDPOINT`, the identity of the
+chosen service. `scripts/ci/prepare.ts:baseState` records it in the state
+journal; `scripts/k3d:validate_prepared_environment` rejects reuse and
+`scripts/k3d:verify_prepared_endpoint` rejects cleanup when the journal was
+created against a different endpoint. The system and user Podman sockets
+share one state directory name, and `OCC_K3D_STATE_DIR` removes the
+engine-specific name entirely, so the recorded endpoint is the check that
+keeps a journal bound to the service that created it. A journal that
+predates endpoint recording stays cleanable; only a recorded mismatch is
+refused.
 
 ### 2. Run the Linux Podman preflight
 
@@ -82,4 +97,5 @@ and teardown for both routes are documented in
 
 ## Changelog
 
+- 2026-11-30 09:05: Record socket pinning and state endpoint binding. (authoring-run/c3f1a2d4-5e67-48b0-9a41-2c7d8e5f6a90 - f832fc7a23)
 - 2026-11-27 10:41: Trace the local launcher's engine selection, preflight and socket exports. (authoring-run/b502b841-6891-4eca-b62b-853a9d1f4b9c - 8b893b445)
