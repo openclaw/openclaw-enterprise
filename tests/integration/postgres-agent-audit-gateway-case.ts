@@ -670,6 +670,18 @@ export async function checkGatewayAudit(
     }
     // A replay must not create a second attempt.
     assert.equal(await post(workerEvents[4], replacement.token), 204);
+    // Turn events pass nonstandard IDs to the disk sink for hashing. Model events
+    // must pass the same original IDs so the sink can link them to that turn.
+    workerChannel.publish({
+      ...workerTurn,
+      sessionId: "session with spaces",
+      runId: "turn with spaces",
+      modelCallId: firstCall,
+      stage: "started",
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(workerEvents[7]?.sessionId, "session with spaces");
+    assert.equal(workerEvents[7]?.turnId, "turn with spaces");
   } finally {
     close();
   }

@@ -41,7 +41,12 @@ export function subscribeDedicatedCalls(emit) {
     }
     const { sessionId, runId, provider, model, modelCallId, stage, occurredAtMs } = event;
     if (
-      ![sessionId, runId, provider, model, modelCallId].every(exactReference) ||
+      // The sink hashes nonstandard session and run IDs just as it does for turns.
+      typeof sessionId !== "string" ||
+      !sessionId ||
+      typeof runId !== "string" ||
+      !runId ||
+      ![provider, model, modelCallId].every(exactReference) ||
       provider === "codex" ||
       !Number.isSafeInteger(occurredAtMs) ||
       occurredAtMs < 0 ||
@@ -88,7 +93,7 @@ export function subscribeDedicatedCalls(emit) {
     } else {
       return;
     }
-    // The Gateway sends the worker reply before the disk queue writes this event.
+    // Defer the disk write until the Gateway has returned from this callback.
     const eventId = stableId(fields.action, sessionId, runId, identity);
     setImmediate(() => {
       if (!closed) {
