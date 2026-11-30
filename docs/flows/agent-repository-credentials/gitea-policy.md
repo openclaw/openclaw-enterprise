@@ -71,7 +71,7 @@ stock deployment path does not reach this probe.
 ## Debugging and Verification
 
 Run `node --test tests/conformance/gitea-repository-policy.test.ts` for registry,
-scope, and grant checks. See the [repository test guide](../../testing/repository-credentials.md)
+scope, and grant checks. The [Agent API test](../../../tests/integration/repository-credentials-admission.test.mjs) verifies authorized discovery, save, and deployment refusal. See the [repository test guide](../../testing/repository-credentials.md)
 for the real Gitea fixture. A passing provider probe does not establish
 protected clone, fetch, push, or withdrawal.
 
