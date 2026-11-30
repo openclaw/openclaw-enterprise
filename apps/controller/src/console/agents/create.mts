@@ -1528,7 +1528,7 @@ function renderAgentForm(
     pendingPrimaryModel = undefined;
     pendingModelSelections = undefined;
     nativeCodexEntry = undefined;
-    configuration.value = currentTemplate();
+    setModelFieldValue(configuration, currentTemplate());
     configurationError.clear();
     feedback.textContent = "";
     renderChannelEditor();
@@ -1939,7 +1939,7 @@ function renderAgentForm(
     if (typeof ref === "string" && selectedHarness) {
       if (selectedHarness === "openclaw" && nativeCodexEntry) {
         if (restoreNativeCodexEntry(objectFields(objectFields(values?.plugins).entries))) {
-          configuration.value = JSON.stringify(values, null, 2);
+          setModelFieldValue(configuration, JSON.stringify(values, null, 2));
         }
       }
       harness.value = selectedHarness;
@@ -2616,16 +2616,23 @@ function renderAgentForm(
       event.preventDefault();
     }
   });
+  // Record the edit before the Configuration JSON input handler can replace its own text.
+  form.addEventListener(
+    "input",
+    (event) => {
+      if (event.isTrusted && event instanceof InputEvent) {
+        if (isModelField(event.target)) {
+          controlsWithEdits.add(event.target);
+          modelHistory ??= "edited";
+        } else {
+          modelHistory = undefined;
+        }
+      }
+    },
+    { capture: true },
+  );
   form.addEventListener("input", (event) => {
     const control = event.target;
-    if (event.isTrusted && event instanceof InputEvent) {
-      if (isModelField(control)) {
-        controlsWithEdits.add(control);
-        modelHistory ??= "edited";
-      } else {
-        modelHistory = undefined;
-      }
-    }
     edited = true;
     if (
       control instanceof HTMLInputElement ||
@@ -2956,7 +2963,7 @@ function renderAgentForm(
         }
         context.drafts.forget("channels");
         edited = true;
-        configuration.value = JSON.stringify(updatedValues, null, 2);
+        setModelFieldValue(configuration, JSON.stringify(updatedValues, null, 2));
         if (options.secretBindings !== undefined) {
           updateConfigurationBindings(options.secretBindings);
           stagedChannelSecrets = [...stagedChannelSecrets, ...(options.changedSecrets ?? [])];

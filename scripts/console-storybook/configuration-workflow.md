@@ -74,6 +74,32 @@ and select `gpt-6-sol`, then `gpt-6-luna`. Check the JSON primary model and conf
 that whole plugin entries remain. Repeat at 1440 px and 390 px. Do not create an
 Agent. Capture the error and successful retry; this is simulated UI evidence only.
 
+In the same story, check Undo and Redo at both widths. Keep the Agent name
+and a listed model. Focus Configuration JSON before using either shortcut. Leave
+the Agent unsaved.
+
+1. Select **Reset template** and confirm. In **Configuration JSON**, delete the
+   final `}`. Select **Reset template** again and cancel. Return to the editor
+   and press Undo. The brace returns. Confirm another reset without changing
+   the text. Return to the editor and press Redo. The brace disappears again.
+2. Confirm **Reset template** with the brace missing. Return to the editor.
+   After Undo and again after Redo, check that the template and Agent name are
+   unchanged. Type a space at the end. Undo removes it and Redo puts it back.
+3. Set **Harness** to **OpenClaw**. In **Configuration JSON**, set
+   `plugins.entries.codex` to `{"enabled":false}`, adding the parent objects if
+   absent. Copy the `agents` and `models` sections. Switch **Harness** to
+   **Codex**. Check that the Codex plugin now includes `config.appServer`.
+4. In a separate text editor, take a copy of the Codex JSON and replace only
+   `agents` and `models` with the OpenClaw sections. Select all in
+   **Configuration JSON** and paste the whole document once. The Harness
+   returns to OpenClaw and the Codex entry returns to `{"enabled":false}`.
+   After Undo and again after Redo, check that the JSON and Agent name stay
+   unchanged and focus stays in the editor.
+5. Type a space at the end of the JSON. Open **Configure Slack**, clear
+   **Enable Slack**, set **Direct-message policy** to **Disabled** and choose
+   **Apply channel settings**. Return to the JSON. Undo and Redo should leave
+   the applied settings and the Agent name intact.
+
 ## Return to an offscreen Configuration selection
 
 Open **Pages → Agent detail → Edit Configuration** in its own preview tab.
