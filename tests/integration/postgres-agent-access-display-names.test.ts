@@ -63,6 +63,8 @@ test(
     const { app, controller, iamDriver, auth, state } = await createApi(t, "roster-names", 0, {
       origin,
       nativeAdminEnabled: false,
+      // The guarded name lookup must complete while holding the pool's only connection.
+      poolOptions: { max: 1, connectionTimeoutMillis: 2_000 },
     });
     const apiPort = await listen(app);
     t.after(() => app.close());

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: 2026-11-21
-last_updated_session: authoring-run/6d459aff-2bf8-4fc9-93a2-dbee9d95af08
+updated: 2026-11-30
+last_updated_session: authoring-run/20c26c8a-3fa0-4114-a97a-47954a3fa649
 ---
 
 # Console Agent sharing and removal
@@ -78,10 +78,11 @@ If it lists a human Principal, the panel requests the optional names for the
 exact Agent. The route in `apps/controller/src/index.ts` uses the existing human
 account read guard, then checks read access to that Namespace and Agent.
 `packages/occ/src/state/human-authentication.ts:readAgentAccountNames` holds the
-current actor session and policy during the read. It joins the enrolled account
-and exact bindings by Principal ID and reads only the stored name. The Console
-replaces labels by ID, without reopening rows or delaying writes. If the name
-is absent or the read fails, the Principal ID remains the label.
+current actor session and policy during the read. The Namespace and Agent reads
+use that same PostgreSQL transaction. The name query joins enrolled accounts to
+exact bindings by Principal ID. The Console replaces labels by ID without
+reopening rows or delaying writes. If the name is absent or the read fails, the
+Principal ID remains the label.
 
 ### 2. Serialize Role and binding writes
 
@@ -143,6 +144,8 @@ The panel retains discovery grants and explains other possible access sources.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 12:04: Keep the Agent display-name lookup on one PostgreSQL connection. (authoring-run/20c26c8a-3fa0-4114-a97a-47954a3fa649 - 7516c54d332e44e1134a68c8ca44d44b646b5019)
 
 - 2026-11-21 15:09: Trace the guarded projection of display names for direct Agent bindings. (authoring-run/6d459aff-2bf8-4fc9-93a2-dbee9d95af08 - e3f69552f091c4622fe473e41f65da3ab234d463)
 

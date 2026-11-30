@@ -1363,7 +1363,7 @@ export class PostgresHumanAuthentication {
     agentId: string,
     actor: HumanAuthenticationActor,
   ): Promise<readonly { principalId: string; displayName: string }[]> {
-    return this.state.transactReadCommitted(async (unit) => {
+    const readNames = async (unit: PlatformUnitOfWork) => {
       await this.guardActor(unit, actor, []);
       await this.guardAuthority(unit, actor);
       // Account creation and external enrollment can store the email as a missing name.
@@ -1389,7 +1389,9 @@ export class PostgresHumanAuthentication {
         principalId: principal_id as string,
         displayName: display_name as string,
       }));
-    });
+    };
+    // The guarded authorization callback reads the exact Namespace and Agent.
+    return this.state.transactReadCommitted(readNames, { joinNestedReads: true });
   }
 
   async attachExternal(
