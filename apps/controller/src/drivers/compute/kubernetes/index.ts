@@ -3365,6 +3365,23 @@ function requireNativeWorkerSandbox(
   }
 }
 
+function mountConfigMap(
+  volumes: V1Volume[],
+  volumeMounts: V1VolumeMount[],
+  input: {
+    readonly name: string;
+    readonly configMapName: string;
+    readonly keys: readonly string[];
+    readonly mountPath: string;
+    readonly optional?: boolean;
+  },
+): void {
+  const { name, configMapName, keys, mountPath, optional = false } = input;
+  const items = keys.map((key) => ({ key, path: key }));
+  volumes.push({ name, configMap: { name: configMapName, items, optional } });
+  volumeMounts.push({ name, mountPath, readOnly: true });
+}
+
 function deploymentPluginMaterial(
   input: Pick<DeploymentInput, "role" | "embedded" | "pluginRuntime" | "pluginWarnings"> & {
     readonly hasRuntime: boolean;
@@ -3436,13 +3453,16 @@ function deploymentPluginMaterial(
     if (needsPluginRuntime) {
       needsPluginStatus = hasEnabledPlugins && !providerPreparesPlugins;
       const name = PLUGIN_RUNTIME_VOLUME;
-      const items = [
-        PLUGIN_RUNTIME_MANIFEST,
-        ...(publicGithubRead === undefined ? [] : [PUBLIC_GITHUB_READ_SKILL]),
-        ...(codex && !gateway ? [PLUGIN_RUNTIME_CODEX_CONFIG] : []),
-      ].map((key) => ({ key, path: key }));
-      volumes.push({ name, configMap: { name: pluginRuntime.name, items, optional: false } });
-      volumeMounts.push({ name, mountPath: PLUGIN_RUNTIME_DIRECTORY, readOnly: true });
+      mountConfigMap(volumes, volumeMounts, {
+        name,
+        keys: [
+          PLUGIN_RUNTIME_MANIFEST,
+          ...(publicGithubRead === undefined ? [] : [PUBLIC_GITHUB_READ_SKILL]),
+          ...(codex && !gateway ? [PLUGIN_RUNTIME_CODEX_CONFIG] : []),
+        ],
+        configMapName: pluginRuntime.name,
+        mountPath: PLUGIN_RUNTIME_DIRECTORY,
+      });
       if (publicGithubRead !== undefined) {
         // Both processes read the skill without using the durable workspace.
         const { skillPath: mountPath } = publicGithubRead;
@@ -18239,21 +18259,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           "SandboxDriver TLS trust belongs only to its dedicated Agent Gateway.",
         );
       }
-      volumes.push({
+      mountConfigMap(volumes, volumeMounts, {
         name: HARNESS_TRUST_VOLUME,
-        configMap: {
-          name: this.harnessTrustName(
-            required(ownership.agentId, "Harness trust Agent ID"),
-            configuration.revisionId,
-          ),
-          items: [{ key: HARNESS_TRUST_FILE, path: HARNESS_TRUST_FILE }],
-          optional: false,
-        },
-      });
-      volumeMounts.push({
-        name: HARNESS_TRUST_VOLUME,
+        configMapName: this.harnessTrustName(
+          required(ownership.agentId, "Harness trust Agent ID"),
+          configuration.revisionId,
+        ),
+        keys: [HARNESS_TRUST_FILE],
         mountPath: HARNESS_TRUST_DIRECTORY,
-        readOnly: true,
       });
       variables.push({
         name: "NODE_EXTRA_CA_CERTS",
@@ -18272,25 +18285,16 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         ]
       : [];
     if (configuration !== undefined) {
-      volumes.push({
+      mountConfigMap(volumes, volumeMounts, {
         name: CONFIGURATION_VOLUME,
-        configMap: {
-          name: configuration.name,
-          items: [
-            { key: CONFIGURATION_DOCUMENT, path: CONFIGURATION_DOCUMENT },
-            ...(this.options.executionCluster?.caBundle === undefined
-              ? []
-              : [{ key: "execution-ca.pem", path: "execution-ca.pem" }]),
-          ],
-          optional: false,
-        },
-      });
-      volumeMounts.push({
-        name: CONFIGURATION_VOLUME,
+        configMapName: configuration.name,
+        keys: [
+          CONFIGURATION_DOCUMENT,
+          ...(this.options.executionCluster?.caBundle === undefined ? [] : ["execution-ca.pem"]),
+        ],
         mountPath: writableConfiguration
           ? MANAGED_CONFIGURATION_DIRECTORY
           : CONFIGURATION_DIRECTORY,
-        readOnly: true,
       });
       variables.push({
         name: "OPENCLAW_CONFIG_PATH",
@@ -18312,18 +18316,12 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         });
       }
       if (configuration.workspaceNodeBinding !== undefined) {
-        volumes.push({
+        mountConfigMap(volumes, volumeMounts, {
           name: WORKSPACE_NODE_BINDING_VOLUME,
-          configMap: {
-            name: configuration.workspaceNodeBinding,
-            items: [{ key: WORKSPACE_NODE_BINDING_FILE, path: WORKSPACE_NODE_BINDING_FILE }],
-            optional: true,
-          },
-        });
-        volumeMounts.push({
-          name: WORKSPACE_NODE_BINDING_VOLUME,
+          configMapName: configuration.workspaceNodeBinding,
+          keys: [WORKSPACE_NODE_BINDING_FILE],
           mountPath: WORKSPACE_NODE_BINDING_DIRECTORY,
-          readOnly: true,
+          optional: true,
         });
         variables.push({
           name: "OPENCLAW_WORKSPACE_NODE_PATH",
