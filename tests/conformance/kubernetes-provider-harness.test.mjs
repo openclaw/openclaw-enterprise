@@ -16,8 +16,13 @@ import {
   HARNESS_EGRESS_ENROLLMENT_HELPER,
   HARNESS_EGRESS_ENROLLMENT_PATH,
 } from "../../apps/controller/src/drivers/compute/harness-egress-enrollment.ts";
-import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import {
+  KubernetesComputeDriver,
+  kubernetesNamespaceName,
+} from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { AGENT_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import test from "node:test";
 import {
   checkProviderEndpointRequirements,
@@ -40,7 +45,16 @@ import {
   TransientDependencyError,
 } from "../../packages/occ/src/index.ts";
 import { providerEndpointFixture } from "../fixtures/kubernetes-provider-endpoint.mjs";
-import { tenant, authContext, digest } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
+import {
+  tenant,
+  authContext,
+  digest,
+  gatewayRouting,
+  routedGatewayConfiguration,
+  routedRevision,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
 const providerUrl = "ws://tenant--sandbox.openshell.localhost:8080/";
@@ -69,16 +83,109 @@ async function preparedEndpoint(fixture = providerEndpointFixture(), context) {
   return fixture;
 }
 
-test("the Box provisioner receives the launcher for a mounted private hook directory", async () => {
+test("Box keeps existing receiver revisions and refuses the other credential boundary", async (t) => {
+  const installation = createInstallationDriverConfiguration();
+  const compute = installation.drivers.compute.configuration;
+  compute.gatewayRouting = gatewayRouting;
+  delete compute.network.gatewayClients;
+  compute.network.gatewayTrustedProxyCidrs = routedGatewayConfiguration().trustedProxies;
+  compute.network.providerHarness = { mode: "namespace", port: 18790 };
+  const load = (stock, id = "strands-box-sandbox") => {
+    const configuration = {
+      kubernetes: {
+        seccompProfile: "oce-strands-box-v0.3.1.json",
+        nodeSelector: { "kubernetes.io/arch": "arm64" },
+        controlPlanePeer: { namespace: "control-plane", podLabels: { app: "worker" } },
+        ...(stock && { stockLauncher: { namespace: kubernetesNamespaceName(tenant.id) } }),
+      },
+      policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
+    };
+    return loadInstallationFile(t, {
+      ...installation,
+      drivers: { ...installation.drivers, sandbox: { id, configuration } },
+    });
+  };
+  const receiver = await load(false);
+  const stock = await load(true);
+  // Existing revisions must still resolve to the same Deployment without opting in.
+  const saved = routedRevision(receiver.computeDriver, { sandboxDriverId: "strands-box-sandbox" });
+  const namespace = { ...tenant, name: kubernetesNamespaceName(tenant.id) };
+  assert.equal(
+    receiver.sandboxDriver.harnessResource({ revision: saved, namespace }).resourceName,
+    "strands-d467e45c411fb6002cc7027f5595ca6d",
+  );
+  await assert.rejects(load(false, stock.sandboxDriver.id), (error) =>
+    error.details?.some(
+      ({ path, code }) => path === "/drivers/sandbox/id" && code === "INVALID_VALUE",
+    ),
+  );
+  for (const [api, worker] of [
+    [receiver, stock],
+    [stock, receiver],
+  ]) {
+    assert.equal(api.installation.drivers.sandbox.id, api.sandboxDriver.id);
+    const revision = routedRevision(api.computeDriver, { sandboxDriverId: api.sandboxDriver.id });
+    await assert.rejects(worker.computeDriver.prepareRevision(revision), {
+      message: "AgentRevision is pinned to another SandboxDriver.",
+    });
+  }
+});
+
+test("the Box provisioner receives the private hook launcher and requires namespace proof during workspace setup", async () => {
   const fixture = providerEndpointFixture();
-  fixture.sandbox.implementation = "strands-box";
+  const options = {
+    kubernetes: {
+      seccompProfile: "strands.json",
+      nodeSelector: { "kubernetes.io/arch": "arm64" },
+      controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
+    },
+    policy: { network: { endpoints: [] } },
+  };
+  const box = new StrandsBoxSandboxDriver(options, {
+    id: fixture.sandbox.id,
+    authentication: { mode: "inCluster" },
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    routing: fixture.driver.options.gatewayRouting,
+  });
+  fixture.sandbox.implementation = box.implementation;
+  fixture.sandbox.harnessHome = box.harnessHome;
+  fixture.sandbox.validateWorkspaceSetup = box.validateWorkspaceSetup.bind(box);
   fixture.revision.compute.admission = fixture.driver.admitRevision(fixture.revision);
-  await preparedEndpoint(fixture);
-  const command = fixture.provisions.at(-1).requirements.command;
+  await preparedEndpoint(fixture, {
+    ...authContext(fixture.revision),
+    workspaceSetup: {
+      id: "box-workspace-setup",
+      namespaceId: fixture.revision.namespaceId,
+      agentId: fixture.revision.agentId,
+      files: { "USER.md": "Initial Box workspace file" },
+      completed: false,
+    },
+  });
+  const context = fixture.provisions.at(-1);
+  const { command, labels } = context.requirements;
   const evaluation = command.lastIndexOf("-e");
   assert.ok(evaluation >= 0);
   const launcher = containerProgram({ args: command.slice(evaluation + 1) });
   assert.match(launcher, /Native hook storage must be private/u);
+  // The Box renderer consumes the setup requirement emitted by Compute.
+  const workload = strandsBoxResources(
+    context,
+    options,
+    "box-fixture",
+    labels,
+    "workload-hash",
+    digest("test-transport", 64),
+    { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    undefined,
+    [],
+  ).find(({ kind }) => kind === "Deployment");
+  const initializer = workload.spec.template.spec.initContainers.find(
+    ({ name }) => name === "initialize-workspace",
+  );
+  assert.deepEqual(
+    initializer.env.filter(({ name }) => name === "OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF"),
+    [{ name: "OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF", value: "1" }],
+  );
 });
 
 for (const implementation of ["openshell", "strands-box"]) {
