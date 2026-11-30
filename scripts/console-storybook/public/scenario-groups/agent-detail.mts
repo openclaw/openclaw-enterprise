@@ -2576,7 +2576,7 @@ export function createAgentDetailScenarios({
         description:
           "Model authentication failed when v7 started. The draft still uses the same credential.",
         steps: [
-          "In Prepare this version, check that the first step has a check. The second has an open ring and reports the authentication failure on the last deployment.",
+          "In Prepare this version, check that the first step has a check. The second has an open ring and reports the authentication failure on a previous deployment.",
           "Beside Deploy new version, check that the status asks you to check the credential and replace it if needed. Deploy stays enabled because a Secret value can change in place.",
         ],
         gap: "This story simulates a failed deployment. It does not call a model provider.",

@@ -141,16 +141,16 @@ const credentialFixGrants = ({ secretBacked, gap, deploy }: CredentialFixAccess,
   return `${fix} ${deploying} ${ASK} for whichever of these grants your access does not include.`;
 };
 const VERSION_AUTH_FAILURE = "Model authentication failed when this version started.";
-export const LAST_DEPLOYMENT_AUTH_FAILURE =
-  "Model authentication failed when the last deployment started";
+export const PREVIOUS_DEPLOYMENT_AUTH_FAILURE =
+  "Model authentication failed during a previous deployment";
 export const MODEL_CREDENTIAL_REJECTED_DEPLOY_DENIED = `${VERSION_AUTH_FAILURE} Check the authentication source in Credentials. ${AGENT_DEPLOY_DENIED}`;
 export const modelCredentialRejectedAsk = (access: CredentialFixAccess) =>
   `${VERSION_AUTH_FAILURE} ${credentialFixGrants(access, "deploy a new version")}`;
 export const modelCredentialRejectedReadOnly = (access: CredentialFixAccess) =>
-  `${LAST_DEPLOYMENT_AUTH_FAILURE}. ${credentialFixGrants(access, "deploy again")}`;
+  `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. ${credentialFixGrants(access, "deploy again")}`;
 // The Agent no longer binds the credential the failed version was deployed with, so the recorded
-// failure asks for nothing more, of any reader: the next deployment uses the new one (D752).
-export const MODEL_CREDENTIAL_REJECTED_REPLACED = `${VERSION_AUTH_FAILURE} The next deployment will use the Agent's new credential.`;
+// failure asks for nothing more, of any reader: the draft's authentication settings have changed (D752).
+export const MODEL_CREDENTIAL_REJECTED_REPLACED = `${VERSION_AUTH_FAILURE} The draft's authentication settings have since changed.`;
 
 // A Secret field with nothing to choose for a caller who can neither create nor read a Secret.
 export const NO_SECRETS_CREATE_DENIED = `No Secrets you can read in this Namespace. ${SECRET_CREATE_DENIED} Using an existing Secret requires Secret read and operate on it.`;

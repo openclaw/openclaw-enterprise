@@ -112,7 +112,7 @@ export function candidateDeploymentError(
     return {
       code: "RUNTIME_AUTHENTICATION_FAILED",
       message:
-        "Model authentication failed during startup. Check that the runtime can read this version's credential and use the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.",
+        "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.",
     };
   }
   if (scenario.candidateModelProbeCause) {

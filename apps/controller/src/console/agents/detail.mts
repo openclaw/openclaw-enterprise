@@ -77,7 +77,7 @@ import {
   deployAcceptedVersionUnreadable,
   deployUnreadableSecretsReason,
   FORMER_CURRENT_VERSION_UNREADABLE,
-  LAST_DEPLOYMENT_AUTH_FAILURE,
+  PREVIOUS_DEPLOYMENT_AUTH_FAILURE,
   MODEL_CREDENTIAL_REJECTED_REPLACED,
   modelCredentialRejectedReadOnly,
   NEW_VERSIONS_READ,
@@ -4583,7 +4583,7 @@ export async function renderAgentDetail(
         } else if (runtimeAuth) {
           // An operator checks this credential on the runtime host.
           deployMessage = credentialRejected()
-            ? `${LAST_DEPLOYMENT_AUTH_FAILURE}. Ask an operator to check that the credential is available on the runtime host and can use the selected model before deploying again.`
+            ? `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. Ask an operator to check that the credential is available on the runtime host and can use the selected model before deploying again.`
             : "Configured on the runtime host; OpenClaw Enterprise does not check it. Gateway readiness does not confirm model access.";
         } else {
           const gate =
@@ -4593,7 +4593,7 @@ export async function renderAgentDetail(
           // Channel edit access does not grant access to change the Agent's authentication source.
           const rejected = rejectedAccess
             ? modelCredentialRejectedReadOnly(rejectedAccess)
-            : `${LAST_DEPLOYMENT_AUTH_FAILURE}. Check the model credential. If needed, update or replace it in Credentials before deploying again.`;
+            : `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. Check the model credential. If needed, update or replace it in Credentials before deploying again.`;
           const status = !credentialRejected()
             ? gate
             : gate === "Ready to deploy."
@@ -4800,7 +4800,7 @@ export async function renderAgentDetail(
         !agent.harnessAuth
           ? "No harness authentication selected"
           : rejected
-            ? LAST_DEPLOYMENT_AUTH_FAILURE
+            ? PREVIOUS_DEPLOYMENT_AUTH_FAILURE
             : authenticationReady
               ? `Saved · ${harnessAuthDescription(agent.harnessAuth)}`
               : authenticationSaveState === "saving" || credentials?.isSaving()

@@ -153,7 +153,7 @@ export const VERSION_READ_DENIED =
   "Your access does not include this version, so its configuration and deployment outcome are hidden. Ask an Installation administrator for AgentRevision read on it.";
 // The API reports the startup failure before the Console tailors recovery to the caller's grants.
 export const MODEL_CREDENTIAL_REJECTED_RECORDED =
-  "Model authentication failed during startup. Check that the runtime can read this version's credential and use the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.";
+  "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.";
 // The API has no route to Slack (SlackRouteNotConfiguredError, apps/controller/src/drivers/channel/
 // slack.ts). A member reads who to ask, not Helm keys; the guide lists them (findings D750, D753).
 export const SLACK_ROUTE_NOT_CONFIGURED =

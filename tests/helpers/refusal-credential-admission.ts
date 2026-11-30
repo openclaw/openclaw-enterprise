@@ -80,10 +80,10 @@ const credentialFixGrants = (
 export const modelCredentialRejectedAsk = (access: CredentialRejectionAccess): string =>
   `Model authentication failed when this version started. ${credentialFixGrants(access, "deploy a new version")}`;
 export const modelCredentialRejectedReadOnly = (access: CredentialRejectionAccess): string =>
-  `Model authentication failed when the last deployment started. ${credentialFixGrants(access, "deploy again")}`;
+  `Model authentication failed during a previous deployment. ${credentialFixGrants(access, "deploy again")}`;
 // The recorded failure once the Agent binds another credential than the failed version (D752).
 export const MODEL_CREDENTIAL_REJECTED_REPLACED =
-  "Model authentication failed when this version started. The next deployment will use the Agent's new credential.";
+  "Model authentication failed when this version started. The draft's authentication settings have since changed.";
 export const SERVICE_ACCOUNT_NO_BACKEND_BINDING =
   "ChatGPT service-account authentication needs the Agent's Backend set to the Installation's ChatGPT Backend and an account credential issued there. Set the Agent's backendId, or bind a service account with an issued credential.";
 export const SERVICE_ACCOUNT_BACKEND_MISMATCH =

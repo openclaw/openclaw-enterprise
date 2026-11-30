@@ -3543,7 +3543,7 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
   // Keep the credentials step open without blocking deployment (UX spec 3.7).
   await page
     .getByText(
-      "Model authentication failed when the last deployment started. Check the model credential. If needed, update or replace it in Credentials before deploying again.",
+      "Model authentication failed during a previous deployment. Check the model credential. If needed, update or replace it in Credentials before deploying again.",
       { exact: true },
     )
     .waitFor();
@@ -3557,7 +3557,7 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
   assert.equal(await credentialStep.getAttribute("data-state"), "pending");
   assert.equal(
     await credentialStep.locator(".checklist-detail").textContent(),
-    "Model authentication failed when the last deployment started",
+    "Model authentication failed during a previous deployment",
   );
 
   // Creating a Secret from the picker stages it without reopening the listbox over Save.

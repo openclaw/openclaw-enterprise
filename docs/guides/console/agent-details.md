@@ -139,8 +139,8 @@ Select **Open draft** to open the current saved settings. If you can read the Co
 select **Draft credentials** or **Draft repositories** in the snapshot to open that tab.
 Edit and save Configuration, plugin selections, channel settings, or credentials.
 **Prepare this version**, above the tabs, checks off saved settings and
-credentials and holds **Deploy new version** with its status. If the last deployment failed to
-authenticate and the draft still uses its authentication source, the credentials step stays open.
+credentials and holds **Deploy new version** with its status. If the latest visible deployment
+failed to authenticate and the draft still uses its authentication source, the credentials step stays open.
 **Deploy new version** submits those saved settings for a new version; it does
 not redeploy a version you were viewing. It
 checks freshness and required model and channel credentials; missing prerequisites
