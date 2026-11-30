@@ -166,6 +166,19 @@ Deleting a tenant preserves its discovered, operator-owned Kubernetes namespace
 and external resources, removing only OCC-owned infrastructure. Driver-owned
 Kubernetes namespaces are deleted normally.
 
+A Namespace recorded as never having run participants (`participants_ran` false)
+skips participant cleanup. Participants run only after the Compute ensure
+completes, so they never ran when that ensure never finished: nothing was
+provisioned outside the OCC-owned backing namespace, which is deleted wholesale.
+This lets an operator delete a Namespace whose tenant RoleBindings were never
+created. An adopted `existingNamespace` keeps full participant cleanup, and so
+does a Namespace whose participants ran (its Compute ensure completed) even if it
+never reached `ready`. Unknown history keeps full cleanup: migration 0101 marks
+every Namespace created before it as having run participants, so a pre-upgrade
+Namespace stuck in `deleting` recovers by granting the tenant RoleBindings and
+repeating `DELETE`, which then completes participant cleanup
+([retry behavior](#failure-semantics-and-limitations)).
+
 A Namespace containing any Agent, Configuration, Preset, service account, Secret,
 or [credential source](credential-sources.md) cannot be deleted and returns
 `409 NAMESPACE_NOT_EMPTY`. The error message lists the kinds that remain and
@@ -230,7 +243,10 @@ workload is ready.
   audit event. Another caller receives `403` while the current actor still
   has delete permission. If that actor loses permission, another permitted
   caller can take over by repeating `DELETE`. The audit records the
-  `takeover`.
+  `takeover`. The worker's `worker.completed` line for `namespace.delete` and
+  the lifecycle audit include a bounded `reason` when the failure supplies
+  one, such as a refused Sandbox cleanup. A `KUBERNETES_TENANT_ACCESS_DENIED`
+  hint identifies missing tenant access.
 
   Retrying does not reset the deadline. At or after the deadline, the worker
   can still confirm completion. If it reports teardown pending, the work
@@ -260,6 +276,7 @@ workload is ready.
 
 ## Changelog
 
+- 2026-11-30 12:00: A Namespace whose participants never ran deletes without participant cleanup; failed delete passes report a bounded reason. (fix-4929)
 - 2026-11-04 12:00: With a configured `ownerRole`, the creator of a Namespace owns it; creating a Namespace writes the configured Group bindings that name it. (claude/session_01HzmRt1DGB79VEnEWHt7PRy)
 - 2026-10-18 21:10: The console names a Namespace's status where Agent creation starts and disables creation only where the API refuses new Agents. (ux-a5)
 - 2026-10-06 18:55: The worker log names why a Namespace failed; the API still does not. (fix-d521)

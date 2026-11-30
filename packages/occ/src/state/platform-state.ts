@@ -30,7 +30,11 @@ import type {
   CredentialSourceRepository,
 } from "../ports/credential-sources.ts";
 import type { InstallationRepository } from "../ports/installations.ts";
-import type { PersistedNamespace, NamespaceRepository } from "../ports/namespaces.ts";
+import {
+  publicNamespaceShape,
+  type NamespaceRepository,
+  type PersistedNamespace,
+} from "../ports/namespaces.ts";
 import type { PlatformOperation } from "../ports/platform-operations.ts";
 import type { PlatformStateStore } from "../ports/platform-state-store.ts";
 import type { OAuthTokenCustody, OAuthCredentialRepository } from "../ports/oauth-credentials.ts";
@@ -1616,19 +1620,32 @@ function repositories(
     holdIAMConfiguration: async () => undefined,
   };
 
+  // The public read projection omits persistence-only facts the stored row carries, matching the
+  // column list of the PostgreSQL public reads.
+  function publicNamespace(namespace: Readonly<PersistedNamespace>) {
+    return publicNamespaceShape(namespace);
+  }
+
   const namespaces: NamespaceRepository = {
     findNamespace: async (namespaceId) => {
       const namespace = snapshot.namespaces.get(namespaceId);
       return namespace !== undefined && namespace.deletedAt === undefined
-        ? immutableCopy(namespace)
+        ? publicNamespace(namespace)
         : undefined;
     },
     listNamespaces: async () =>
       Object.freeze(
         Array.from(snapshot.namespaces.values())
           .filter((namespace) => namespace.deletedAt === undefined)
-          .map((namespace) => immutableCopy(namespace)),
+          .map((namespace) => publicNamespace(namespace)),
       ),
+    findNamespaceRecord: async (namespaceId) => {
+      const namespace = snapshot.namespaces.get(namespaceId);
+      return namespace !== undefined && namespace.deletedAt === undefined
+        ? // Mirror the column default: a row that never recorded participant effects reads false.
+          immutableCopy({ participantsRan: false, ...namespace })
+        : undefined;
+    },
     createNamespace: async (namespace) => {
       assertInitialized(snapshot);
       const key = namespace.id;
@@ -1674,7 +1691,8 @@ function repositories(
       ) {
         return undefined;
       }
-      return immutableCopy(namespace);
+      // Mirror the column default so the one-shot delete decision sees the same record shape.
+      return immutableCopy({ participantsRan: false, ...namespace });
     },
     hasAgents: async (namespaceId) =>
       namespaceResourceExists(snapshot.agents.values(), namespaceId),
@@ -1717,9 +1735,20 @@ function repositories(
       if (!allowed) {
         throw new ScopeViolationError("The Namespace lifecycle transition is invalid.");
       }
-      const saved = immutableCopy({ ...namespace, status: next });
+      const saved = immutableCopy({
+        ...namespace,
+        status: next,
+      });
       snapshot.namespaces.set(key, saved);
       return saved;
+    },
+    noteParticipantsRan: async (namespaceId) => {
+      const namespace = snapshot.namespaces.get(namespaceId);
+      if (namespace === undefined || namespace.deletedAt !== undefined) {
+        return;
+      }
+      // Idempotent: recording the fact never clears it.
+      snapshot.namespaces.set(namespaceId, immutableCopy({ ...namespace, participantsRan: true }));
     },
     markNamespaceDeleted: async (namespaceId, deletedAt) => {
       const key = namespaceId;

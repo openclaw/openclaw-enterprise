@@ -52,7 +52,7 @@ export const platformReadMethods = deepFreeze({
     "hasOutstandingCredentialWithdrawalWork",
   ],
   installations: ["findInstallation", "getInstallation"],
-  namespaces: ["findNamespace", "listNamespaces"],
+  namespaces: ["findNamespace", "listNamespaces", "findNamespaceRecord"],
   configurations: ["findConfiguration"],
   presets: ["findPreset", "listPresets", "listPresetSummaries"],
   connectionTemplates: [

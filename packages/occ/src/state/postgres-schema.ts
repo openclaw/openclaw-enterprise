@@ -118,6 +118,7 @@ export const namespaces = occSchema.table(
     status: text("status").notNull().default("provisioning"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    participantsRan: boolean("participants_ran").notNull().default(false),
   },
   (table) => [
     uniqueIndex("namespaces_existing_namespace_unique")

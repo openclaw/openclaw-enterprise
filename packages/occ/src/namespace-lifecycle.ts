@@ -12,6 +12,7 @@ import { immutableCopy } from "@openclaw-enterprise/utils";
 import { validNamespaceLifecycleHooks } from "./driver-contract.ts";
 import { InstalledDriver } from "./installed-driver.ts";
 import { DriverSelectionError } from "./errors.ts";
+import { publicNamespaceShape, type PersistedNamespace } from "./ports/namespaces.ts";
 
 /** Composition binds a capability adapter to its exact selected registration. */
 export interface NamespaceLifecycleBinding {
@@ -70,8 +71,54 @@ export function selectedNamespaceLifecycle(
 
 export interface NamespaceLifecycleEvidence {
   readonly registrationId: string;
+  /** Which lifecycle role produced this evidence: Compute or a participant. */
+  readonly actor: "compute" | "participant";
   readonly phase: "ensure" | "delete";
   readonly outcome: "complete" | "pending" | "retryable" | "permanent";
+  /** Why OCC skipped participant cleanup on this deletion pass, when it did. */
+  readonly cleanupSkip?: "compute-unclaimed" | "never-ready";
+}
+
+/**
+ * The audit detail naming why OCC skipped participant cleanup, if a pass recorded a skip.
+ * The one-shot and worker entry points publish this fragment so both paths agree on its field.
+ */
+export function participantCleanupSkippedDetail(evidence: readonly NamespaceLifecycleEvidence[]): {
+  readonly participantCleanupSkipped?: NamespaceLifecycleEvidence["cleanupSkip"];
+} {
+  const cleanupSkip = evidence.find((item) => item.cleanupSkip !== undefined)?.cleanupSkip;
+  return cleanupSkip === undefined ? {} : { participantCleanupSkipped: cleanupSkip };
+}
+
+/** Extra state an entry point derives from the persisted Namespace record. */
+export interface NamespaceLifecycleOptions {
+  readonly skipParticipantCleanup?: boolean;
+}
+
+export interface NamespaceCleanupPlan {
+  /** The public Namespace shape; persistence-only fields never reach a Driver. */
+  readonly namespace: Readonly<Namespace>;
+  readonly skipParticipantCleanup: boolean;
+}
+
+/**
+ * Decide participant cleanup for one deletion pass and project the public Namespace shape.
+ *
+ * Participants run only after Compute completes its ensure, so they may hold effects outside
+ * the backing namespace. OCC skips participant cleanup only for a Namespace it owns whose
+ * Compute ensure never completed: nothing was provisioned, and Compute deletes the backing
+ * namespace wholesale. An adopted `existingNamespace` keeps full participant cleanup because
+ * only the participants remove their partial resources there, and a Namespace whose
+ * participants ran keeps the cleanup-before-teardown ordering even if it never reached ready.
+ */
+export function namespaceCleanupPlan(record: Readonly<PersistedNamespace>): NamespaceCleanupPlan {
+  return Object.freeze({
+    namespace: publicNamespaceShape(record),
+    // Only a recorded `false` skips: unknown history keeps participant cleanup, the
+    // fail-closed choice the 0101 backfill makes for rows that predate the column.
+    skipParticipantCleanup:
+      record.participantsRan === false && record.existingNamespace === undefined,
+  });
 }
 
 type Result = NamespaceEnsureResult | NamespaceDeleteResult;
@@ -84,6 +131,7 @@ export async function reconcileNamespaceLifecycle(
   target: "ready" | "deleted",
   signal: AbortSignal,
   record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
+  options?: NamespaceLifecycleOptions,
 ): Promise<Result> {
   const context = Object.freeze({ namespace: immutableCopy(namespace), signal });
   const completeKey = target === "ready" ? "namespaceReady" : "namespaceDeleted";
@@ -93,7 +141,12 @@ export async function reconcileNamespaceLifecycle(
       [completeKey]: false,
       ...(failure === undefined ? {} : { failure }),
     }) as Result;
-  const observe = async (id: string, operation: () => Promise<Result>): Promise<Result> => {
+  const observe = async (
+    id: string,
+    actor: NamespaceLifecycleEvidence["actor"],
+    operation: () => Promise<Result>,
+    cleanupSkip?: NamespaceLifecycleEvidence["cleanupSkip"],
+  ): Promise<Result> => {
     signal.throwIfAborted();
     let result: Result;
     try {
@@ -122,17 +175,17 @@ export async function reconcileNamespaceLifecycle(
         namespaceId: namespace.id,
         [completeKey]: candidate[completeKey],
         ...(candidate.failure === undefined ? {} : { failure: candidate.failure }),
-        ...(target === "ready" && typeof candidate.reason === "string"
-          ? { reason: candidate.reason }
-          : {}),
+        ...(typeof candidate.reason === "string" ? { reason: candidate.reason } : {}),
       } as Result;
     }
     await record({
       registrationId: id,
+      actor,
       phase: target === "ready" ? "ensure" : "delete",
       outcome:
         result.failure ??
         ((result as unknown as Record<string, unknown>)[completeKey] ? "complete" : "pending"),
+      ...(cleanupSkip === undefined ? {} : { cleanupSkip }),
     });
     signal.throwIfAborted();
     return result;
@@ -141,12 +194,14 @@ export async function reconcileNamespaceLifecycle(
     result.failure === undefined &&
     (result as unknown as Record<string, unknown>)[completeKey] === true;
   if (target === "ready") {
-    const prepared = await observe(compute.id, () => compute.ensureNamespace(context.namespace));
+    const prepared = await observe(compute.id, "compute", () =>
+      compute.ensureNamespace(context.namespace),
+    );
     if (!complete(prepared)) {
       return prepared;
     }
     for (const participant of participants) {
-      const result = await observe(participant.id, () =>
+      const result = await observe(participant.id, "participant", () =>
         participant.hooks.ensureNamespace(context),
       );
       if (!complete(result)) {
@@ -177,8 +232,19 @@ export async function reconcileNamespaceLifecycle(
     if (!eligibility.deletionAllowed || eligibility.failure !== undefined) {
       return incomplete(eligibility.failure);
     }
-    if (eligibility.skipParticipantCleanup === true) {
-      return observe(compute.id, () => compute.deleteNamespace(context.namespace));
+    const cleanupSkip =
+      eligibility.skipParticipantCleanup === true
+        ? "compute-unclaimed"
+        : options?.skipParticipantCleanup === true
+          ? "never-ready"
+          : undefined;
+    if (cleanupSkip !== undefined) {
+      return observe(
+        compute.id,
+        "compute",
+        () => compute.deleteNamespace(context.namespace),
+        cleanupSkip,
+      );
     }
   }
   for (const participant of [...participants].reverse()) {
@@ -186,10 +252,12 @@ export async function reconcileNamespaceLifecycle(
     if (cleanup === undefined) {
       continue;
     }
-    const result = await observe(participant.id, () => cleanup.call(participant.hooks, context));
+    const result = await observe(participant.id, "participant", () =>
+      cleanup.call(participant.hooks, context),
+    );
     if (!complete(result)) {
       return result;
     }
   }
-  return observe(compute.id, () => compute.deleteNamespace(context.namespace));
+  return observe(compute.id, "compute", () => compute.deleteNamespace(context.namespace));
 }
