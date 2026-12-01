@@ -29,10 +29,10 @@ import {
   computeWorkWaiting,
   currentComputeAbortSignal,
 } from "../../apps/controller/src/drivers/compute/operation-context.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   repositoryRestartInventory,
   repositoryRestartState,
@@ -2499,6 +2499,7 @@ revisionTest(
       async ensureNamespace() {
         startedParticipant();
         await participantMayFinish;
+        effects.push("ensure");
       },
       async cleanup() {
         effects.push("sandbox");
@@ -2512,6 +2513,12 @@ revisionTest(
     try {
       // This delete arrives after Compute's ensure completed but before the participant settles.
       await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
+      // A second worker cannot claim teardown until the worker holding the setup claim finishes.
+      const competingQueue = new fixture.PostgresWorkQueue(fixture.observerPool, {
+        workKind: "namespace",
+      });
+      assert.equal(await competingQueue.claim(), undefined);
+      assert.deepEqual(effects, []);
     } finally {
       releaseParticipant();
     }
@@ -2522,7 +2529,7 @@ revisionTest(
     );
     // The stamp written before the participant ran must still force participant cleanup.
     await fixture.work(deleteNamespaceWork(namespace), "succeeded");
-    assert.deepEqual(effects, ["sandbox", "compute"]);
+    assert.deepEqual(effects, ["ensure", "sandbox", "compute"]);
     assert.equal(
       await fixture.state.read((view) => view.namespaces.findNamespace(namespace.id)),
       undefined,

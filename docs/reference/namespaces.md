@@ -166,15 +166,15 @@ Deleting a tenant preserves its discovered, operator-owned Kubernetes namespace
 and external resources, removing only OCC-owned infrastructure. Driver-owned
 Kubernetes namespaces are deleted normally.
 
-A Namespace recorded as never having run participants (`participants_ran` false)
+An OCC-owned Namespace recorded as never having run participants (`participants_ran` false)
 skips participant cleanup. Participants run only after the Compute ensure
 completes, so they never ran when that ensure never finished: nothing was
 provisioned outside the OCC-owned backing namespace, which is deleted wholesale.
 This lets an operator delete a Namespace whose tenant RoleBindings were never
 created. An adopted `existingNamespace` keeps full participant cleanup, and so
 does a Namespace whose participants ran (its Compute ensure completed) even if it
-never reached `ready`. Unknown history keeps full cleanup: migration 0101 marks
-every Namespace created before it as having run participants, so a pre-upgrade
+never reached `ready`. Unknown history keeps full cleanup. Migration 0104 marks
+existing Namespaces as having run participants, so a pre-upgrade
 Namespace stuck in `deleting` recovers by granting the tenant RoleBindings and
 repeating `DELETE`, which then completes participant cleanup
 ([retry behavior](#failure-semantics-and-limitations)).

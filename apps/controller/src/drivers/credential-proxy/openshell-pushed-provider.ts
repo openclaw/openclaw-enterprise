@@ -33,6 +33,7 @@ import {
 import { statusCode } from "../sandbox/openshell-gateway-errors.ts";
 import {
   openShellCredentialProviderName,
+  openShellHostedPluginMethodLimits,
   openShellNetworksOverlappingCredentialPath,
   openShellProjectedCredentialProviderName,
   type OpenShellCredentialRoute,
@@ -571,6 +572,7 @@ export function openShellPushedPolicyMatches(
             ...(route.protocol === "mcp" ? { mcp: route.mcp } : {}),
             enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
             rules: route.rules,
+            ...openShellHostedPluginMethodLimits(route),
             credential_binding: { provider: route.provider },
             provider_credentialed: true,
           },

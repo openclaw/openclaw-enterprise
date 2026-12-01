@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, mkdirSync } from "node:fs";
+import { lstatSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer, connect } from "node:net";
 import { spawn } from "node:child_process";
 import {
@@ -16,12 +16,33 @@ import {
 
 const manifest = JSON.parse(readFileSync(process.argv[2], "utf8"));
 if (manifest.stockTransport !== undefined) {
+  const expectedPhantoms = new Set(["OPENAI_API_KEY"]);
+  if (Array.isArray(manifest.stockStaged?.sources)) {
+    for (const source of manifest.stockStaged.sources) {
+      if (source?.presentation === "github_repository") {
+        if (Array.isArray(source.credsd) && source.credsd.includes("github_git")) {
+          expectedPhantoms.add("OCE_GITHUB_GIT_AUTH");
+        }
+        if (Array.isArray(source.credsd) && source.credsd.includes("github_api")) {
+          expectedPhantoms.add(source.environment);
+        }
+      } else if (typeof source?.environment === "string") {
+        expectedPhantoms.add(source.environment);
+      }
+    }
+  }
+  const phantomsValid = [...expectedPhantoms].every(
+    (name) =>
+      /^strands_box_[0-9a-f]{64}$/u.test(process.env[name] ?? "") &&
+      !Object.hasOwn(manifest.environment, name),
+  );
   if (
     manifest.stockTransport !== true ||
-    !/^strands_box_[0-9a-f]{64}$/u.test(process.env.OPENAI_API_KEY ?? "") ||
+    !phantomsValid ||
     Object.hasOwn(process.env, "OCE_STRANDS_OPENAI_KEY") ||
+    Object.hasOwn(process.env, "CREDSD_SOCKET") ||
     Object.hasOwn(manifest.environment, "OCE_STRANDS_OPENAI_KEY") ||
-    Object.hasOwn(manifest.environment, "OPENAI_API_KEY") ||
+    Object.hasOwn(manifest.environment, "CREDSD_SOCKET") ||
     Object.keys(manifest.secretEnvironment ?? {}).length
   ) {
     throw new Error("Invalid Strands Box credential environment");
@@ -29,6 +50,41 @@ if (manifest.stockTransport !== undefined) {
   const { requireStockProfile, requireStockMasks } = await import("./stock-guard.mjs");
   requireStockProfile();
   requireStockMasks();
+  if (
+    manifest.stockStaged !== undefined &&
+    [
+      "/run/strands-material",
+      "/run/strands-release",
+      "/run/strands-refresh",
+      "/run/strands-stock",
+    ].some((path) => lstatSync(path, { throwIfNoEntry: false }))
+  ) {
+    throw new Error("Exposed stock Strands Box launch files");
+  }
+  if (expectedPhantoms.has("OCE_GITHUB_GIT_AUTH")) {
+    const gitConfigPath = manifest.environment.GIT_CONFIG_GLOBAL;
+    if (gitConfigPath !== "/home/node/tmp/gitconfig") {
+      throw new Error("Invalid Strands Box Git configuration path");
+    }
+    mkdirSync("/home/node/tmp", { recursive: true, mode: 0o700 });
+    const basicAuth = Buffer.from(`x-access-token:${process.env.OCE_GITHUB_GIT_AUTH}`).toString(
+      "base64",
+    );
+    writeFileSync(
+      gitConfigPath,
+      [
+        "[credential]",
+        "\thelper =",
+        "[http]",
+        "\tsslVerify = true",
+        "\tfollowRedirects = false",
+        '[http "https://github.com/"]',
+        `\textraHeader = Authorization: Basic ${basicAuth}`,
+        "",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+  }
 }
 const boxProxy = new URL(process.env.HTTPS_PROXY);
 if (boxProxy.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(boxProxy.hostname)) {

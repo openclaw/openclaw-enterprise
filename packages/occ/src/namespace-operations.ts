@@ -608,6 +608,9 @@ export function createNamespaceOperations({
         if (current.status !== "deleting") {
           return publicNamespaceShape(current);
         }
+        if (deleted) {
+          await state.pluginReleases.purgeNamespace(current.id);
+        }
         const updated = deleted
           ? await state.namespaces.markNamespaceDeleted(current.id, timestamp())
           : current;
@@ -631,6 +634,9 @@ export function createNamespaceOperations({
             ...removedPolicyDetails(removedPolicy),
           },
         );
+        if (updated?.deletedAt !== undefined) {
+          return Object.freeze({ ...publicNamespaceShape(updated), deletedAt: updated.deletedAt });
+        }
         return updated === undefined ? undefined : publicNamespaceShape(updated);
       });
     }

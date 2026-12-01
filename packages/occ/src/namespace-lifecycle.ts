@@ -115,7 +115,7 @@ export function namespaceCleanupPlan(record: Readonly<PersistedNamespace>): Name
   return Object.freeze({
     namespace: publicNamespaceShape(record),
     // Only a recorded `false` skips: unknown history keeps participant cleanup, the
-    // fail-closed choice the 0101 backfill makes for rows that predate the column.
+    // fail-closed choice the backfill makes for rows that predate the column.
     skipParticipantCleanup:
       record.participantsRan === false && record.existingNamespace === undefined,
   });

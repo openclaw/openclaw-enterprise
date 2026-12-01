@@ -464,6 +464,7 @@ async function strandsDeletion(t: TestContext) {
   };
   const resources = [
     ["v1", "Namespace", "namespaces"],
+    ["v1", "Pod", "pods"],
     ["v1", "Service", "services"],
     ["v1", "ConfigMap", "configmaps"],
     ["apps/v1", "Deployment", "deployments"],

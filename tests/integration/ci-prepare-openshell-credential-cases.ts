@@ -60,8 +60,7 @@ export function registerOpenShellCredentialCases() {
           lane,
           endpoint: "https://custom-model.example.test/v1",
           pat: true,
-          error:
-            /Custom OpenShell model endpoints require a focused upstream or refresh workflow file/u,
+          error: /Custom OpenShell model endpoints require a focused upstream workflow file/u,
         },
         {
           lane,
@@ -74,14 +73,9 @@ export function registerOpenShellCredentialCases() {
     cases.push(
       { file: upstream, endpoint: "https://custom-model.example.test/v1" },
       {
-        file: "tests/integration/openshell-refresh-real.test.ts",
-        endpoint: "https://custom-model.example.test/v1",
-      },
-      {
         file: guided[0],
         endpoint: "https://custom-model.example.test/v1",
-        error:
-          /Custom OpenShell model endpoints require a focused upstream or refresh workflow file/u,
+        error: /Custom OpenShell model endpoints require a focused upstream workflow file/u,
       },
       {
         file: upstream,
@@ -89,19 +83,12 @@ export function registerOpenShellCredentialCases() {
         error: /Custom native providers require a focused first-Agent file/u,
       },
     );
-    for (const file of [
-      "tests/integration/namespace-driver-openshell-k3d-real.test.ts",
-      "tests/integration/openshell-credentials-real.test.ts",
-      "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs",
-    ]) {
-      cases.push({
-        file,
-        endpoint: "https://custom-model.example.test/v1",
-        pat: true,
-        error:
-          /Custom OpenShell model endpoints require a focused upstream or refresh workflow file/u,
-      });
-    }
+    cases.push({
+      file: "tests/integration/namespace-driver-openshell-k3d-real.test.ts",
+      endpoint: "https://custom-model.example.test/v1",
+      pat: true,
+      error: /Custom OpenShell model endpoints require a focused upstream workflow file/u,
+    });
     // These workflows register a built-in OpenAI Source. A custom host cannot
     // receive its credential. The canonical URL is accepted with a trailing slash.
     for (const file of [
@@ -113,8 +100,7 @@ export function registerOpenShellCredentialCases() {
         {
           file,
           endpoint: "https://custom-model.example.test/v1",
-          error:
-            /Custom OpenShell model endpoints require a focused upstream or refresh workflow file/u,
+          error: /Custom OpenShell model endpoints require a focused upstream workflow file/u,
         },
       );
     }
@@ -166,7 +152,7 @@ export function registerOpenShellCredentialCases() {
 
   test("OpenShell preparation requires the selected owner's credential before side effects", async (t) => {
     const root = await fixture(t);
-    const owner = "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs";
+    const owner = "tests/integration/openshell-gateway-tool-policy-real.test.ts";
     const other = "tests/integration/local-first-agent-openshell-real.test.mjs";
     const scratch = "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts";
     const admitted = /OCC_TEST_KUBERNETES_GATEWAY_IMAGE must be an immutable/;
@@ -194,14 +180,11 @@ export function registerOpenShellCredentialCases() {
       ["codex", keyOnly, admitted, selectedScratch],
       ["codex", patOnly, missingKey, selectedScratch],
     );
-    // Each split owner must retain the credential admission gate before any resource is created.
-    for (const file of ["tests/integration/openshell-credentials-real.test.ts", scratch]) {
-      cases.push(
-        ["codex", keyOnly, missingPat, { file }],
-        ["codex", patOnly, missingKey, { file, endpoint: true }],
-        ["codex", keyOnly, admitted, { file, endpoint: true }],
-      );
-    }
+    cases.push(
+      ["codex", keyOnly, missingPat, { file: scratch }],
+      ["codex", patOnly, missingKey, { file: scratch, endpoint: true }],
+      ["codex", keyOnly, admitted, { file: scratch, endpoint: true }],
+    );
     // Namespace declares OpenClaw itself; both preparers must honor that declaration
     // even when an inherited selector asks for Codex. No PAT is needed by its child.
     for (const prepareLane of [false, true]) {
@@ -223,7 +206,6 @@ export function registerOpenShellCredentialCases() {
       "tests/integration/local-first-agent-openshell-real.test.mjs",
       "tests/integration/local-first-agent-openshell-k3d-real.test.mjs",
       "tests/integration/dev-up-openshell-k3d-real.test.mjs",
-      "tests/integration/openshell-refresh-real.test.ts",
       "tests/integration/openshell-withdrawal-real.test.ts",
       "tests/integration/openshell-gateway-tool-policy-real.test.ts",
     ]) {

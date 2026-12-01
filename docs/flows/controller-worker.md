@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-11-30
-last_updated_session: authoring-run/1addf51b-6904-4124-bfe7-9e103a974c29
+updated: 2026-12-01
+last_updated_session: authoring-run/b537699b-7b53-4ee5-8730-d322298004fc
 ---
 
 # Controller Worker Flow
@@ -229,11 +229,11 @@ Health updates do not delay renewal. Health failure does not prove lease loss.
 
 [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
 and [Docker](docker-compose-development.md) own infrastructure and Sandbox dispatch.
-Compute checks Namespace deletion eligibility before hooks and retains unclaimed
-external namespaces without invoking them. A Namespace whose Compute ensure never
-completed also skips participant hooks (`packages/occ/src/namespace-lifecycle.ts:namespaceCleanupPlan`
-decides); its backing namespace is deleted wholesale, and evidence labels the
-skip `compute-unclaimed` or `never-ready`. On retry, [Strands cleanup](../../apps/controller/src/drivers/sandbox/strands-box.ts)
+An active setup claim blocks another worker from claiming the same Namespace's
+teardown. Compute checks deletion eligibility before participant cleanup. It
+preserves unclaimed external namespaces and records `compute-unclaimed`. When
+Compute setup never completed for an OCC-owned Namespace, it skips participant
+cleanup, records `never-ready`, and deletes the backing namespace. On retry, [Strands cleanup](../../apps/controller/src/drivers/sandbox/strands-box.ts)
 completes after 403/404 only when the same Kubernetes client confirms the exact
 backing Namespace's core-v1 `NotFound` (404). Later participants, including Compute,
 still run.
@@ -428,6 +428,7 @@ a failed retry keeps the active runtime) or whose predecessor stop yielded
 
 ## Changelog
 
+- 2026-12-01 08:55: Record claim ordering for Namespace setup and deletion. (authoring-run/b537699b-7b53-4ee5-8730-d322298004fc - b883c37c810f3ba5451e937add04da7a6864d441)
 - 2026-11-30 12:00: Skip participant cleanup for Namespaces whose participants never ran; bound delete-pass reasons. (fix-4929)
 - 2026-11-22 23:55: Remove unrelated retry edge. (authoring-run/1addf51b-6904-4124-bfe7-9e103a974c29 - 003f7f0740756b4d685b5d737f6203a626dcd16a)
 - 2026-11-22 10:47: Trace repository cleanup settlement and metrics. (authoring-run/18e09cc2-273a-4950-b512-3648f405ac27 - f31e3395fff2f025a36a31e8b7bcca31d5d45938)

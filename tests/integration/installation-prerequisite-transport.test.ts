@@ -657,7 +657,7 @@ test(
       const marker = join(directory, "proxy-delay");
       await mkdir(bin);
       // Widen the bind-to-listen gap for the first read, then start genuine
-      // kubectl. In the second run drop the connection after receiving the GET.
+      // kubectl. Compare exit before listen with a disconnect after receiving the GET.
       await writeFile(
         join(bin, "kubectl"),
         `#!/usr/bin/env python3
@@ -667,7 +667,11 @@ if "--unix-socket" in sys.argv and not os.path.exists(marker):
     address = sys.argv[sys.argv.index("--unix-socket") + 1]
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(address)
-        if os.environ["TEST_DROP"] == "yes":
+        if os.environ["TEST_PROXY"] == "exit":
+            with open(marker, "w") as log:
+                log.write("bound")
+            sys.exit(1)
+        if os.environ["TEST_PROXY"] == "drop":
             listener.listen()
             with listener.accept()[0] as peer, peer.makefile("rb") as received:
                 with open(marker, "wb") as log:
@@ -685,13 +689,20 @@ os.execv(os.environ["TEST_KUBECTL"], sys.argv)
         TEST_KUBECTL: kubectl.stdout.trim(),
         TEST_MARKER: marker,
       };
-      const ready = await observations(verifiedConfig, null, { ...env, TEST_DROP: "no" });
+      const ready = await observations(verifiedConfig, null, { ...env, TEST_PROXY: "delay" });
       assert.equal(ready.get("kubernetes-api")?.status, "passed");
       assert.equal(httpsRequests.filter(({ path }) => path === apiPath).length, 1);
       await rm(marker);
-      const dropped = await observations(verifiedConfig, null, { ...env, TEST_DROP: "yes" });
+      const exited = await observations(verifiedConfig, 2, { ...env, TEST_PROXY: "exit" });
+      assert.equal(await readFile(marker, "utf8"), "bound");
+      assert.equal(exited.get("kubernetes-api")?.status, "unknown");
+      assert.match(exited.get("kubernetes-api")?.summary ?? "", /local kubectl proxy.*No GET/u);
+      assert.equal(httpsRequests.length + httpRequests.length, 0);
+      await rm(marker);
+      const dropped = await observations(verifiedConfig, null, { ...env, TEST_PROXY: "drop" });
       assert.equal((await readFile(marker, "utf8")).trim(), `GET ${apiPath} HTTP/1.1`);
       assert.equal(dropped.get("kubernetes-api")?.status, "unknown");
+      assert.match(dropped.get("kubernetes-api")?.summary ?? "", /read failed/u);
       assert.equal(httpsRequests.filter(({ path }) => path === apiPath).length, 0);
     });
     await t.test("a late kuberc policy cannot be bypassed to run an exec plugin", async () => {
