@@ -110,12 +110,6 @@ withdrawals. While a withdrawal is pending, maintenance queues another
 attempt if none is outstanding. Maintenance does not recheck grants on revoked
 Sources.
 
-A running Agent whose Harness source is withdrawn still reads `active`. After native revocation is confirmed, its model credential no longer resolves in the Sandbox. The Codex Harness treats this as a
-connection failure and keeps retrying, so a turn gets no answer and ends only
-when its caller disconnects. No error on the turn names the withdrawal: read
-the withdrawal state as described above. To resume managed model execution,
-stop the Agent and deploy a new revision with an authorized model Source.
-
 Withdrawals of different sources on one version share one worker attempt, but
 each is authorized by its own `requestedBy`. A requester who lost
 `agent:operate` leaves only their withdrawal `pending` with
@@ -126,6 +120,24 @@ still hold a reference that blocks deletion. Remove those references before
 requesting [Source deletion](../credential-sources.md#delete-a-source).
 
 Stock OpenShell addresses detach by Sandbox name. A replacement with the same name can race that operation; see [current OpenShell limits](../credential-sources.md#implementation-status). Withdrawal also cannot interrupt a send that already passed its final authorization check.
+
+## Chat after model Source withdrawal
+
+The Agent can still show `active` and **Selected for service**. If HTTP chat
+was available, OCC refuses new `POST /agents/:agentId/chat` requests with
+`503 DEPENDENCY_UNAVAILABLE` as soon as it records that version's model Source
+withdrawal.
+The Console's **Open chat** and **Open Agent UI** use a separate Gateway
+connection. After native revocation, Codex can keep retrying the model
+connection without naming the withdrawal.
+
+Other failures also return `503`. In the selected version's **Configuration
+snapshot**, find the Source ID under **Harness authentication**. With
+`agent:read`, check
+`occ --namespace NAMESPACE_ID agent credential-withdrawal get AGENT_ID SOURCE_ID`.
+If the withdrawal is `pending` or `revoked`, complete
+[Stop](../agents/deployment.md#stop-and-resume), check that the draft uses an
+authorized model Source, then select **Deploy new version**.
 
 ## Related
 
