@@ -244,15 +244,24 @@ function openReviewGuard(directory) {
       ON CONFLICT (revision_id,review_hash) DO UPDATE SET blocked=1,
         revocation=CASE WHEN review_guard.blocked=0 AND ? IS NOT NULL THEN ? ELSE review_guard.revocation END
     `);
-    const pending = db.prepare(`
+    const pendingFrom = (inclusive) =>
+      db.prepare(`
       SELECT revision_id,review_hash,revocation FROM review_guard
-        WHERE blocked=1 AND sent=0 AND revocation IS NOT NULL AND endpoint=?
+        WHERE blocked=1 AND sent=0 AND revocation IS NOT NULL AND endpoint=$endpoint
+          AND revision_id ${inclusive ? ">=" : ">"} $after
+          AND revision_id NOT IN (SELECT value FROM json_each($blocked))
       UNION ALL
       SELECT g.revision_id, g.review_hash, g.revocation FROM review_guard_revisions AS r
         CROSS JOIN review_guard AS g ON g.revision_id=r.revision_id
         WHERE r.disabled=1 AND g.blocked=0 AND g.sent=0 AND g.revocation IS NOT NULL
-          AND g.endpoint=? LIMIT 16
+          AND g.endpoint=$endpoint AND r.revision_id ${inclusive ? ">=" : ">"} $after
+          AND r.revision_id NOT IN (SELECT value FROM json_each($blocked))
+      ORDER BY revision_id,review_hash LIMIT 1
     `);
+    const startup = pendingFrom(true);
+    const pending = pendingFrom(false);
+    let firstBatch = true;
+    let lastRevision = "";
     const sent = db.prepare("UPDATE review_guard SET sent=1 WHERE revision_id=? AND review_hash=?");
     return {
       register(revisionId) {
@@ -260,6 +269,7 @@ function openReviewGuard(directory) {
         if (!registered.get(revisionId)) {
           throw new Error("Review guard registration failed.");
         }
+        lastRevision = revisionId;
       },
       refreshDisabled() {
         // A writer may have placed only the filesystem marker when this
@@ -293,16 +303,29 @@ function openReviewGuard(directory) {
         }
       },
       transfer(endpoint, enqueue) {
-        const rows = pending.all(endpoint, endpoint);
-        let blocked = false;
-        for (const item of rows) {
+        // Try each revision before returning to the same backlog. A full
+        // revision gets one refusal per batch, even immediately after restart.
+        // Start with the current revision after a restart. Carry the cursor
+        // across polls so more than 16 revisions can make progress.
+        const blocked = [];
+        for (let i = 0; i < 16; ++i) {
+          const params = { endpoint, after: lastRevision, blocked: JSON.stringify(blocked) };
+          const statement = firstBatch ? startup : pending;
+          firstBatch = false;
+          const item =
+            statement.get(params) ??
+            (lastRevision ? pending.get({ ...params, after: "" }) : undefined);
+          if (!item) {
+            return { blocked: blocked.length > 0, remaining: blocked.length > 0 };
+          }
+          lastRevision = item.revision_id;
           if (enqueue(JSON.parse(item.revocation))) {
             sent.run(item.revision_id, item.review_hash);
           } else {
-            blocked = true;
+            blocked.push(item.revision_id);
           }
         }
-        return { blocked, remaining: blocked || rows.length === 16 };
+        return { blocked: blocked.length > 0, remaining: true };
       },
       close: () => db.close(),
     };

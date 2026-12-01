@@ -9,6 +9,7 @@ import type pg from "pg";
 
 import { privateBootstrapDirectory } from "../helpers/bootstrap-installation.mjs";
 import { withPool } from "../helpers/postgres-database.mjs";
+import { checkGuardFairness } from "./postgres-agent-audit-guard-fairness-case.ts";
 import { checkAuditIdentifiers } from "./postgres-agent-audit-identifiers-case.ts";
 import { checkReviewDelivery } from "./postgres-agent-audit-review-delivery-case.ts";
 
@@ -1004,5 +1005,6 @@ export async function checkToolAudit(
   assert.deepEqual(listed.map(({ id }) => id).sort(), permittedIds.sort());
   await checkReviewDelivery(t, input);
   await checkAuditIdentifiers(t, input);
+  await checkGuardFairness(t, input);
   return argument.id;
 }

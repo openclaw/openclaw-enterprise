@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-01 15:40"
-last_updated_session: "authoring-run/12405175-ccc7-45b6-9c1b-ecbe47d28582"
+updated: "2026-12-01 15:48"
+last_updated_session: "authoring-run/e21079c6-71b3-45b9-9320-73f9fd14701a"
 ---
 
 # Audit ledger flow
@@ -273,17 +273,15 @@ and `deploy/runtime/managed-runtime-audit/tool-content.mjs:createToolContentLink
 
 Covered tools require saved admission. Replay cannot release a tool.
 Other observations use the queue. Revision, session, turn and `toolCallId`
-identify a call. Each attempt has an `attemptId`. Each review has an
-`approvalId`. Codex Guardian needs a target item ID. Its `reviewTrigger`
+identify a call. Attempts use `attemptId`. Reviews use `approvalId`. Codex Guardian needs a target item ID. Its `reviewTrigger`
 is `unavailable`.
 
 The Gateway saves hashed attempt IDs and refuses repeats after restart.
 It ignores plugin-tagged starts. Only private decisions identify human reviewers.
 
-SQLite retains pending decisions and signed updates. The Gateway filters
-IDs before storage. Before it sends a reason link, it saves a signed
-revocation in a separate file. A failed write blocks the affected review.
-A conflict or overflow also prevents a unique match.
+The Gateway filters IDs before SQLite saves pending decisions and updates.
+Each reason link needs a saved revocation. A batch skips blocked revisions
+to deliver other revocations. Write failures, conflicts and overflow block links.
 OCC checks links before listing and opening them in
 `packages/occ/src/state/postgres-agent-audit.ts:SELECT_LINKED_AUDIT_MESSAGE`.
 It checks the message before disclosure.
@@ -344,6 +342,8 @@ response establishes only the facts that the receipt owner observed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 15:48: Trace revocation delivery across revisions. (authoring-run/e21079c6-71b3-45b9-9320-73f9fd14701a - 4e2d14d0eff947c1bc3d5035e56306b21e24a632)
 
 - 2026-12-01 15:40: Trace review storage recovery. (authoring-run/12405175-ccc7-45b6-9c1b-ecbe47d28582 - 0e12ed14b7f8309db9f86f54de3b8d03e8f93629)
 

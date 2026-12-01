@@ -142,7 +142,8 @@ If review storage fails, a decision can be missing. The Gateway blocks
 the affected reason link across restarts. It sends a saved event to close
 an existing link. Until OCC receives that event, the old link can still
 open. If the queue is full, the Gateway tries again when space is available,
-at startup and every 15 seconds. No new review is necessary.
+at startup and every 15 seconds. If one revision cannot queue a closure,
+the Gateway tries the other revisions. No new review is necessary.
 
 If the guard cannot record the affected review, the Gateway disables
 reason links for that revision. Keep the `review-disabled-*` marker.
@@ -160,8 +161,8 @@ pending link closures in `review_guard`. Keep related rows in
 A stopped revision can run again. Keep its rows.
 If you cannot verify retirement, contact the operator.
 Do not delete the databases or volume. Deletion removes the record of
-blocked links. Restart the Gateway and verify a new attempt and a review link. SQLite can reuse pages even if the
-file size does not change.
+blocked links. Restart the Gateway and verify a new attempt and a review
+link. SQLite can reuse pages even if the file size does not change.
 
 ## Network decisions and external sends
 
