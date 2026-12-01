@@ -30,6 +30,12 @@ authenticate a Dedicated Codex or Dedicated OpenClaw Agent against a custom HTTP
 OpenAI-compatible endpoint whose base URL ends in `/v1`. The Template must be
 Installation-wide or belong to the Agent's Namespace.
 
+The endpoint host must be a DNS hostname. A Template can list a private IPv4
+address, but OpenShell cannot compile a credential rule for an IP literal, so
+deployment returns `409`. The [native transport limits](../credential-sources.md#implementation-status)
+apply to Template-backed Sources too: a matching plaintext request can receive
+the key until native substitution enforces HTTPS.
+
 At deployment admission, OCC checks the Template's current version against the
 resolved `{ baseUrl, protocol }`, derives the single exact `POST` inference
 request (`/v1/responses` or `/v1/chat/completions`), pins `{ id, version }` on the
