@@ -8,7 +8,7 @@ author: kevinlin-openai
 
 - **ID:** RFC-0039
 - **Created:** 2026-11-06
-- **Last updated:** 2026-11-12
+- **Last updated:** 2026-12-01
 - **RFC PR:** [#4974](https://github.com/openclaw/openclaw-enterprise/pull/4974)
 - **Related:** [Platform audit](../0013-platform-audit/index.md), [production observability](../0012-production-observability.md), [platform design](../../../docs/design.md#implementation-status).
 
@@ -74,6 +74,41 @@ Each fact has one authoritative record. Link existing repository and egress
 receipts rather than creating a competing account of their effects. Correlation
 identifies related observations; it does not confer authority. Only an enforcer
 can assert its policy result.
+
+#### A reviewer is known, but the tool call is unknown
+
+The Gateway can sometimes verify who decided an approval and which turn
+requested it, yet cannot verify the tool call. For example, two tools may
+share a worker's turn credential. A call ID in a request cannot tell the
+Gateway which tool requested approval.
+
+The Installation operator chooses `controlPlaneAudit.approvalReporting`.
+
+| Setting | When the enforcement owner can verify the call | When it can verify only the turn and the human decision |
+| --- | --- | --- |
+| `call-only` (default) | Record the call decision. | Omit the decision. |
+| `include-turn` | Record the same call decision once. | Record `openclaw.runtime.turn_approval.resolved`. |
+
+A turn record identifies the session, turn, approval, approval kind and
+authenticated reviewer. It contains the winning decision, its original
+time and a stable event ID. It has no tool, message, attempt or content
+link. It tells the reader who resolved that approval during the turn.
+It gives no authority over other calls and says nothing about execution.
+Omit it if the reviewer, turn or winning settlement is uncertain. Public
+progress and caller-supplied IDs cannot fill in missing evidence.
+
+Compute passes the operator's choice to the managed producer when it
+registers the revision. Reject unknown settings. Apply the choice before
+queueing and check it against the original registration on receipt and
+replay. Record policy changes. A change takes effect on new revisions.
+Restart, credential renewal and queue replay retain the original choice.
+A retry keeps the event ID and occurrence time. Execution, admission and
+access checks are the same in both modes.
+
+Upgrade receivers and readers before enabling `include-turn`. Keep them
+compatible with queued and historical records when switching back. Verify
+both modes with the same approval, duplicate delivery, a changed caller ID
+and a reader without access.
 
 ### 3. Reuse State and PostgreSQL
 
