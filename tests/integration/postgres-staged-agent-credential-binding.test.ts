@@ -2746,7 +2746,7 @@ test(
         revision.id,
         "an in-place revoked model withdrawal outside Box must preserve chat",
       );
-      const sequence =["policy-reduced", "policy-loaded", "provider-detached", "revoked-observed"];
+      const sequence = ["policy-reduced", "policy-loaded", "provider-detached", "revoked-observed"];
       let previous = -1;
       for (const action of sequence) {
         const index = nativeTransport.actions.indexOf(action, previous + 1);
