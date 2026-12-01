@@ -4859,7 +4859,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     if (
       this.stagedRepositoryComposition(sandboxDriverId) &&
-      (hasInspectedWorkspaceImages(this.options.images) ||
+      (this.sandboxDriver?.implementation === "strands-box" ||
+        hasInspectedWorkspaceImages(this.options.images) ||
         (this.selectedHarness instanceof ManagedOpenShellHarnessRuntime &&
           hasInspectedOpenClawImage(this.options.images.gateway)))
     ) {
@@ -4887,7 +4888,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (this.stagedRepositoryComposition(sandboxDriverId)) {
       if (
         harness.mode === "dedicated" &&
-        ((harness.id === "codex" && hasInspectedWorkspaceImages(this.options.images)) ||
+        ((harness.id === "codex" &&
+          (this.sandboxDriver?.implementation === "strands-box" ||
+            hasInspectedWorkspaceImages(this.options.images))) ||
           (harness.id === "openclaw" &&
             this.selectedHarness instanceof ManagedOpenShellHarnessRuntime &&
             hasInspectedOpenClawImage(this.options.images.gateway)))
@@ -14500,8 +14503,15 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [];
       const publicationAllowed = grants.some(({ repository }) => {
         const publication = githubPullRequestCreationRequest(repository);
-        return injection?.allowedRequests.some((request) =>
-          isDeepStrictEqual(request, publication),
+        const agentPublication = {
+          subject: "agent" as const,
+          host: publication.host,
+          ports: publication.ports,
+          requestPolicy: publication.requestPolicy,
+        };
+        return injection?.allowedRequests.some(
+          (request) =>
+            isDeepStrictEqual(request, publication) || isDeepStrictEqual(request, agentPublication),
         );
       });
       nativeConfiguration = repositoryRestSkillConfiguration(
@@ -16047,7 +16057,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       revision.harness.id === "openclaw"
         ? mode === "service" && admitsInspectedOpenClawWorkspace({ gateway, agent }, revision, url)
         : admitsInspectedWorkspace({ gateway, agent }, revision, url);
-    if (stagedRepository && !inspectedWorkspace) {
+    const strandsBoxStaged =
+      stagedRepository && this.sandboxDriver?.implementation === "strands-box";
+    if (stagedRepository && !strandsBoxStaged && !inspectedWorkspace) {
       throw new ConfigurationFailure(
         "Staged repository credentials require a qualified inspected Workspace route and image.",
       );

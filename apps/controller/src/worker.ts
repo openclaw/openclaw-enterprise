@@ -1,10 +1,12 @@
 import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
 import {
+  admitStrandsBoxRepositoryCredentials,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
 } from "./composition/strands-box-credential-admission.ts";
 import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
+import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { NamespaceLifecycleEvidence } from "@openclaw-enterprise/occ";
@@ -3845,40 +3847,47 @@ export class ControllerWorker {
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
   ): Promise<void> {
-    // Box cannot detach its static model key. A withdrawal remains pending
-    // until Compute confirms shutdown of the exact Pod and its projection.
+    // Box cannot detach staged credentials individually. Withdrawals remain pending
+    // until Compute confirms shutdown of the exact Pod and its projections.
     const deployment = revision.credentialDeployment;
     if (deployment?.driver.implementation === "strands-box") {
-      const binding = deployment.bindings[0];
       if (
         revision.executionAdmission.version !== 8 ||
-        deployment.bindings.length !== 1 ||
-        binding?.consumer.kind !== "model" ||
-        binding.sourceRef.namespaceId !== revision.namespaceId
+        deployment.bindings.length === 0 ||
+        deployment.bindings.some(
+          (binding) => binding.sourceRef.namespaceId !== revision.namespaceId,
+        )
       ) {
         throw new Error("Unexpected credential scope for a retired Box execution.");
       }
-      const sourceId = binding.sourceRef.id;
+      const sourceIds = [...new Set(deployment.bindings.map((binding) => binding.sourceRef.id))];
       await this.state.transactWithQueue(async (unit, queue) => {
         await this.lockClaimScope(unit, claim);
         requireClaimRenewal(await queue.heartbeat(claim));
         const at = new Date().toISOString();
         const code = "WITHDRAWAL_REVISION_RETIRED";
-        const recorded = await unit.credentialSources.recordCredentialWithdrawalAttempt(
-          revision.namespaceId,
-          revision.id,
-          sourceId,
-          { reason: code, at },
-        );
-        if (recorded === undefined) {
+        const revokedSourceIds: string[] = [];
+        for (const sourceId of sourceIds) {
+          const recorded = await unit.credentialSources.recordCredentialWithdrawalAttempt(
+            revision.namespaceId,
+            revision.id,
+            sourceId,
+            { reason: code, at },
+          );
+          if (recorded === undefined) {
+            continue;
+          }
+          await unit.credentialSources.markCredentialWithdrawalRevoked(
+            revision.namespaceId,
+            revision.id,
+            sourceId,
+            at,
+          );
+          revokedSourceIds.push(sourceId);
+        }
+        if (revokedSourceIds.length === 0) {
           return;
         }
-        await unit.credentialSources.markCredentialWithdrawalRevoked(
-          revision.namespaceId,
-          revision.id,
-          sourceId,
-          at,
-        );
         // Attribute retirement to the actor whose lifecycle operation stopped
         // this execution, even if someone else requested withdrawal.
         await this.appendCredentialWithdrawalAudit(
@@ -3888,7 +3897,7 @@ export class ControllerWorker {
             actorId: claim.actorId,
             outcome: "success",
             code,
-            credentialSourceIds: [sourceId],
+            credentialSourceIds: revokedSourceIds,
           },
         );
       }, this.queueOptions);
@@ -6743,15 +6752,24 @@ export class ControllerWorker {
         throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
       }
       await owner.assertCurrentGitHubAppSourceScope(source);
-      const matches = admitOpenShellRepositoryCredentials(
-        this.tokenServiceDrivers?.repositoryRegistry,
-        {
-          namespaceId: revision.namespaceId,
-          source,
-          bindings: repository.bindings,
-          grants,
-          ceiling: this.tokenServiceDrivers?.installation.repositoryNetworkPolicyCeiling ?? [],
-        },
+      const repositoryInput = {
+        namespaceId: revision.namespaceId,
+        source,
+        bindings: repository.bindings,
+        grants,
+        ceiling: this.tokenServiceDrivers?.installation.repositoryNetworkPolicyCeiling ?? [],
+        sandbox: this.sandbox,
+      };
+      const matches = (
+        this.sandbox instanceof StrandsBoxSandboxDriver
+          ? admitStrandsBoxRepositoryCredentials(
+              this.tokenServiceDrivers?.repositoryRegistry,
+              repositoryInput,
+            )
+          : admitOpenShellRepositoryCredentials(
+              this.tokenServiceDrivers?.repositoryRegistry,
+              repositoryInput,
+            )
       )?.credentialRequests;
       const injections = policy.injectionPolicies.filter(
         ({ bindingRef }) => bindingRef === repositoryBinding.bindingRef,

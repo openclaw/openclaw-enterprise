@@ -232,7 +232,7 @@ export async function installTokenServiceDriver(
       ) {
         throw new DependencyUnavailableError("The selected delivery pair or TokenService changed.");
       }
-      return owner.currentStaticVersion({ sourceRef, tokenServiceInstanceId: instanceId }, signal);
+      return owner.currentSourceVersion({ sourceRef, tokenServiceInstanceId: instanceId }, signal);
     });
   }
   if (delivery instanceof OpenShellCredentialProxyDriver) {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { join } from "node:path";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import test from "node:test";
@@ -16,6 +17,7 @@ import {
   strandsBoxStaticNetworkPolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
 import { validateConfiguration } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
 import { preparedHarness, selection, stagedStockFixture } from "../fixtures/strands-box.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
@@ -519,4 +521,471 @@ test("receiver seccomp generator script accepts ARM64 and AMD64 RuntimeDefault b
     encoding: "utf8",
   });
   assert.notEqual(rejected.status, 0);
+});
+
+test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, gitconfig, and refresh Secret", async () => {
+  const { staged, stagedOptions, route, deployment, sourceId, configurationId } =
+    await stagedStockFixture();
+  const repoSourceId = "src-github-app-1";
+  const staticApiSourceId = "src-static-api-1";
+  const oauthApiSourceId = "src-oauth-api-1";
+  const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
+  const multiOptions = {
+    ...stagedOptions,
+    kubernetes: {
+      ...stagedOptions.kubernetes,
+      stockLauncher: {
+        ...stagedOptions.kubernetes.stockLauncher!,
+        agentGrants: [
+          {
+            ...grant,
+            allowRepositoryAccess: true,
+            allowManagedApiSources: true,
+          },
+        ],
+      },
+    },
+    policy: {
+      ...stagedOptions.policy,
+      network: {
+        endpoints: [
+          { host: "api.openai.com", ports: [443] },
+          { host: "github.com", ports: [443] },
+          { host: "api.github.com", ports: [443] },
+          { host: "api.vendor.example", ports: [443] },
+          { host: "oauth.vendor.example", ports: [443] },
+        ],
+      },
+    },
+  };
+  assert.deepEqual(validateConfiguration(multiOptions), []);
+
+  const gitInfo = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "GET" as const,
+      path: "/acme/app.git/info/refs",
+    },
+  };
+  const gitUpload = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "POST" as const,
+      path: "/acme/app.git/git-upload-pack",
+    },
+  };
+  const gitReceive = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "POST" as const,
+      path: "/acme/app.git/git-receive-pack",
+    },
+  };
+  const ghPrCreate = {
+    subject: "agent" as const,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "POST" as const,
+      path: "/repos/acme/app/pulls",
+    },
+  };
+  const ghPublicMeta = {
+    subject: "agent" as const,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/repos/acme/app" },
+  };
+  const vendorRoot = {
+    subject: "agent" as const,
+    host: "api.vendor.example",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/items" },
+  };
+  const vendorChild = {
+    subject: "agent" as const,
+    host: "api.vendor.example",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST" as const, path: "/v1/items/create" },
+  };
+  const oauthSubtree = {
+    subject: "agent" as const,
+    host: "oauth.vendor.example",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "PATCH" as const, path: "/v2/records/**" },
+  };
+
+  const namespaceId = staged.revision.namespaceId;
+  const multiDeployment = {
+    ...deployment,
+    bindings: [
+      deployment.bindings[0]!,
+      {
+        bindingRef: "repository",
+        sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
+        consumer: { kind: "repository" as const },
+        projection: {
+          environment: "GITHUB_TOKEN",
+          presentation: "github_repository" as const,
+        },
+      },
+      {
+        bindingRef: "plugin:vendor:api-key",
+        sourceRef: { kind: "credential_source" as const, namespaceId, id: staticApiSourceId },
+        consumer: {
+          kind: "plugin" as const,
+          pluginId: "vendor",
+          requirement: "api-key",
+          connection: "default",
+        },
+        projection: {
+          environment: "VENDOR_API_KEY",
+          presentation: "bearer" as const,
+        },
+      },
+      {
+        bindingRef: "plugin:oauth-vendor:oauth",
+        sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthApiSourceId },
+        consumer: {
+          kind: "plugin" as const,
+          pluginId: "oauth-vendor",
+          requirement: "oauth",
+          connection: "default",
+        },
+        projection: {
+          environment: "OAUTH_VENDOR_TOKEN",
+          presentation: "bearer" as const,
+        },
+      },
+    ],
+    injectionPolicies: [
+      deployment.injectionPolicies[0]!,
+      { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload, gitReceive, ghPrCreate] },
+      { bindingRef: "plugin:vendor:api-key", allowedRequests: [vendorRoot, vendorChild] },
+      { bindingRef: "plugin:oauth-vendor:oauth", allowedRequests: [oauthSubtree] },
+    ],
+    networkAccessPolicy: {
+      allowed: [
+        { ...route, subject: "agent" as const },
+        gitInfo,
+        gitUpload,
+        gitReceive,
+        ghPrCreate,
+        ghPublicMeta,
+        vendorRoot,
+        vendorChild,
+        oauthSubtree,
+      ],
+    },
+  };
+
+  assert.equal(staged.revision.harnessAuth?.method, "credential_source");
+  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const multiContext: Context = {
+    ...staged,
+    revision: {
+      ...staged.revision,
+      credentialDeployment: multiDeployment,
+      credentialSources: [
+        { sourceId, sourceType: "static", tokenServiceInstanceId },
+        { sourceId: repoSourceId, sourceType: "github-app-installation", tokenServiceInstanceId },
+        { sourceId: staticApiSourceId, sourceType: "static", tokenServiceInstanceId },
+        { sourceId: oauthApiSourceId, sourceType: "oauth2-refresh-token", tokenServiceInstanceId },
+      ],
+    },
+    requirements: {
+      ...staged.requirements,
+      environment: [
+        ...staged.requirements.environment,
+        { name: "GITHUB_TOKEN", value: "should-be-stripped" },
+        { name: "VENDOR_API_KEY", value: "should-be-stripped" },
+        { name: "OAUTH_VENDOR_TOKEN", value: "should-be-stripped" },
+      ],
+    },
+  };
+
+  const { pod, workload, data } = render(multiContext, multiOptions);
+  const toml = data["box.toml"]!;
+  const policy = data["policy.dw"]!;
+
+  assert.ok(toml.includes("[egress.model]"));
+  assert.ok(toml.includes("[egress.github_git]"));
+  assert.ok(toml.includes('secret.ref = "credsd://github_git"'));
+  assert.ok(toml.includes('secret.env = "OCE_GITHUB_GIT_AUTH"'));
+  assert.ok(toml.includes('secret.placement = "basic_auth"'));
+  assert.ok(toml.includes("[egress.github_api]"));
+  assert.ok(toml.includes('secret.ref = "credsd://github_api"'));
+  assert.ok(toml.includes('secret.env = "GITHUB_TOKEN"'));
+  assert.ok(toml.includes("[egress.api_0]"));
+  // Prefix-overlapping destinations within one binding collapse to the covering prefix.
+  assert.ok(toml.includes('destinations = ["api.vendor.example:443/v1/items"]'));
+  assert.ok(toml.includes('secret.ref = "env://VENDOR_API_KEY"'));
+  assert.ok(toml.includes("[egress.api_1]"));
+  assert.ok(toml.includes('destinations = ["oauth.vendor.example:443/v2/records"]'));
+  assert.ok(toml.includes('secret.ref = "credsd://api_1"'));
+  assert.ok(toml.includes('secret.env = "OAUTH_VENDOR_TOKEN"'));
+  assert.ok(toml.includes('"/usr/bin/git"'));
+  assert.ok(toml.includes('"/usr/local/bin/gh"'));
+  assert.ok(toml.includes('"/usr/bin/curl"'));
+  assert.ok(toml.includes('"/opt/oce/strands-box/git-credential-box.mjs"'));
+  assert.doesNotMatch(toml, /strands-material|strands-release|strands-refresh/u);
+
+  // Policy includes exact routes, public GET /repos/acme/app, and /** subtree predicate.
+  assert.ok(
+    policy.includes(
+      'context.input.method == "POST" && context.input.path == "/repos/acme/app/pulls"',
+    ),
+  );
+  assert.ok(
+    policy.includes('context.input.method == "GET" && context.input.path == "/repos/acme/app"'),
+  );
+  assert.ok(
+    policy.includes('context.input.method == "POST" && context.input.path == "/v1/items/create"'),
+  );
+  assert.ok(
+    policy.includes(
+      '(context.input.path == "/v2/records" || context.input.path like "/v2/records/*")',
+    ),
+  );
+
+  // Gitconfig is projected via inputs ConfigMap and GIT_CONFIG_GLOBAL points to it.
+  const gitconfigKey = Object.keys(data).find((key) =>
+    data[key]?.includes("git-credential-box.mjs"),
+  );
+  assert.ok(gitconfigKey);
+  assert.equal(workload.environment.GIT_CONFIG_GLOBAL, "/run/strands-files/gitconfig");
+  assert.equal(workload.environment.GITHUB_TOKEN, undefined);
+  assert.equal(workload.environment.VENDOR_API_KEY, undefined);
+  assert.equal(workload.environment.OAUTH_VENDOR_TOKEN, undefined);
+  assert.deepEqual(workload.secretEnvironment, {});
+  assert.deepEqual(workload.stockStaged, {
+    sourceId,
+    configurationId,
+    sources: [
+      {
+        sourceId,
+        bindingRef: "model",
+        environment: "OPENAI_API_KEY",
+        presentation: "bearer",
+        rotating: false,
+      },
+      {
+        sourceId: repoSourceId,
+        bindingRef: "repository",
+        environment: "GITHUB_TOKEN",
+        presentation: "github_repository",
+        rotating: true,
+        credsd: ["github_git", "github_api"],
+      },
+      {
+        sourceId: staticApiSourceId,
+        bindingRef: "plugin:vendor:api-key",
+        environment: "VENDOR_API_KEY",
+        presentation: "bearer",
+        rotating: false,
+      },
+      {
+        sourceId: oauthApiSourceId,
+        bindingRef: "plugin:oauth-vendor:oauth",
+        environment: "OAUTH_VENDOR_TOKEN",
+        presentation: "bearer",
+        rotating: true,
+        credsd: ["api_1"],
+      },
+    ],
+  });
+
+  // stock-refresh volume exists and is mounted RO ONLY on box-workload.
+  const refreshVolume = pod.volumes!.find((v) => v.name === "stock-refresh")!;
+  assert.equal(refreshVolume.secret?.secretName, "box-refresh");
+  assert.equal(refreshVolume.secret?.optional, true);
+  assert.equal(refreshVolume.secret?.defaultMode, 0o440);
+  const refreshMounts = [...pod.containers, ...pod.initContainers!].flatMap((c) =>
+    (c.volumeMounts ?? [])
+      .filter((m) => m.name === "stock-refresh")
+      .map((m) => [c.name, m.mountPath, m.readOnly, m.subPath]),
+  );
+  assert.deepEqual(refreshMounts, [["box-workload", "/run/strands-refresh", true, undefined]]);
+});
+
+test("stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json", async (t) => {
+  const dir = await temporaryDirectory(t, "strands-credsd-");
+  const socketPath = join(dir, "credsd.sock");
+  const refreshPath = join(dir, "tokens.json");
+  let nowMs = Date.parse("2026-12-01T00:00:00.000Z");
+  const server = await startStockCredsd({
+    socketPath,
+    refreshPath,
+    now: () => nowMs,
+    credentials: [
+      {
+        credential: "github_git",
+        sourceId: "src-gh",
+        format: "github_basic",
+        initial: {
+          version: "v1",
+          value: "ghs_initialtoken1234567890",
+          expiresAt: "2026-12-01T01:00:00.000Z",
+        },
+      },
+      {
+        credential: "github_api",
+        sourceId: "src-gh",
+        format: "bearer",
+        initial: {
+          version: "v1",
+          value: "ghs_initialtoken1234567890",
+          expiresAt: "2026-12-01T01:00:00.000Z",
+        },
+      },
+    ],
+  });
+
+  const rpc = (payload: Record<string, unknown>) =>
+    new Promise<Record<string, unknown>>((resolve, reject) => {
+      const client = createConnection(socketPath);
+      let buf = "";
+      client.setEncoding("utf8");
+      client.on("error", reject);
+      client.on("data", (chunk) => {
+        buf += chunk;
+        const idx = buf.indexOf("\n");
+        if (idx !== -1) {
+          client.end();
+          resolve(JSON.parse(buf.slice(0, idx)));
+        }
+      });
+      client.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, ...payload })}\n`);
+    });
+
+  try {
+    assert.deepEqual((await rpc({ method: "system/health" })).result, { protocol: 1 });
+    assert.deepEqual((await rpc({ method: "credential/list" })).result, {
+      credentials: [
+        { credential: "github_git", kind: "access_token" },
+        { credential: "github_api", kind: "access_token" },
+      ],
+    });
+    assert.deepEqual(
+      (await rpc({ method: "credential/get", params: { credential: "github_git" } })).result,
+      {
+        material: {
+          type: "access_token",
+          token: "x-access-token:ghs_initialtoken1234567890",
+          token_type: "Bearer",
+        },
+        expires_at: "2026-12-01T01:00:00.000Z",
+      },
+    );
+    assert.deepEqual(
+      (await rpc({ method: "credential/get", params: { credential: "github_api" } })).result,
+      {
+        material: {
+          type: "access_token",
+          token: "ghs_initialtoken1234567890",
+          token_type: "Bearer",
+        },
+        expires_at: "2026-12-01T01:00:00.000Z",
+      },
+    );
+
+    // Renewed token written to tokens.json is immediately picked up.
+    await writeFile(
+      refreshPath,
+      JSON.stringify({
+        tokens: {
+          "src-gh": {
+            version: "v2",
+            value: "ghs_renewedtoken0987654321",
+            expiresAt: "2026-12-01T02:00:00.000Z",
+          },
+        },
+      }),
+    );
+    assert.deepEqual(
+      (await rpc({ method: "credential/get", params: { credential: "github_git" } })).result,
+      {
+        material: {
+          type: "access_token",
+          token: "x-access-token:ghs_renewedtoken0987654321",
+          token_type: "Bearer",
+        },
+        expires_at: "2026-12-01T02:00:00.000Z",
+      },
+    );
+
+    // Unknown credential returns CREDENTIAL_NOT_FOUND.
+    const missing = await rpc({ method: "credential/get", params: { credential: "nope" } });
+    assert.equal(
+      (missing.error as { data?: { code?: string } }).data?.code,
+      "CREDENTIAL_NOT_FOUND",
+    );
+
+    // Expired credential returns REAUTH_REQUIRED.
+    nowMs = Date.parse("2026-12-01T02:00:01.000Z");
+    const expired = await rpc({ method: "credential/get", params: { credential: "github_api" } });
+    assert.equal((expired.error as { data?: { code?: string } }).data?.code, "REAUTH_REQUIRED");
+  } finally {
+    server.close();
+  }
+});
+
+test("git-credential-box helper returns phantom only for https://github.com on get", () => {
+  const helper = join(process.cwd(), "deploy/runtime/strands-box/git-credential-box.mjs");
+  const env = { ...process.env, OCE_GITHUB_GIT_AUTH: "strands_box_0123456789abcdef" };
+  const ok = spawnSync(process.execPath, [helper, "get"], {
+    input: "protocol=https\nhost=github.com\n\n",
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(ok.status, 0);
+  assert.equal(
+    ok.stdout,
+    "protocol=https\nhost=github.com\nusername=x-access-token\npassword=strands_box_0123456789abcdef\n\n",
+  );
+
+  const wrongHost = spawnSync(process.execPath, [helper, "get"], {
+    input: "protocol=https\nhost=evil.example\n\n",
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(wrongHost.status, 0);
+  assert.equal(wrongHost.stdout, "");
+
+  const store = spawnSync(process.execPath, [helper, "store"], {
+    input: "protocol=https\nhost=github.com\n\n",
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(store.status, 0);
+  assert.equal(store.stdout, "");
+});
+
+test("admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload", () => {
+  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/render.mjs");
+  const run = spawnSync(
+    process.execPath,
+    [
+      script,
+      "oce-tenant",
+      `registry.example/strands-box@sha256:${"a".repeat(64)}`,
+      "system:serviceaccount:oce-system:occ-worker",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const rendered = run.stdout;
+  assert.ok(rendered.includes("stock-refresh"));
+  assert.ok(rendered.includes("/run/strands-refresh"));
+  assert.ok(rendered.includes("tokens.json"));
 });

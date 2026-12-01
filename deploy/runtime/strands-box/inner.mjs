@@ -16,12 +16,33 @@ import {
 
 const manifest = JSON.parse(readFileSync(process.argv[2], "utf8"));
 if (manifest.stockTransport !== undefined) {
+  const expectedPhantoms = new Set(["OPENAI_API_KEY"]);
+  if (Array.isArray(manifest.stockStaged?.sources)) {
+    for (const source of manifest.stockStaged.sources) {
+      if (source?.presentation === "github_repository") {
+        if (Array.isArray(source.credsd) && source.credsd.includes("github_git")) {
+          expectedPhantoms.add("OCE_GITHUB_GIT_AUTH");
+        }
+        if (Array.isArray(source.credsd) && source.credsd.includes("github_api")) {
+          expectedPhantoms.add(source.environment);
+        }
+      } else if (typeof source?.environment === "string") {
+        expectedPhantoms.add(source.environment);
+      }
+    }
+  }
+  const phantomsValid = [...expectedPhantoms].every(
+    (name) =>
+      /^strands_box_[0-9a-f]{64}$/u.test(process.env[name] ?? "") &&
+      !Object.hasOwn(manifest.environment, name),
+  );
   if (
     manifest.stockTransport !== true ||
-    !/^strands_box_[0-9a-f]{64}$/u.test(process.env.OPENAI_API_KEY ?? "") ||
+    !phantomsValid ||
     Object.hasOwn(process.env, "OCE_STRANDS_OPENAI_KEY") ||
+    Object.hasOwn(process.env, "CREDSD_SOCKET") ||
     Object.hasOwn(manifest.environment, "OCE_STRANDS_OPENAI_KEY") ||
-    Object.hasOwn(manifest.environment, "OPENAI_API_KEY") ||
+    Object.hasOwn(manifest.environment, "CREDSD_SOCKET") ||
     Object.keys(manifest.secretEnvironment ?? {}).length
   ) {
     throw new Error("Invalid Strands Box credential environment");
@@ -31,9 +52,12 @@ if (manifest.stockTransport !== undefined) {
   requireStockMasks();
   if (
     manifest.stockStaged !== undefined &&
-    ["/run/strands-material", "/run/strands-release", "/run/strands-stock"].some((path) =>
-      lstatSync(path, { throwIfNoEntry: false }),
-    )
+    [
+      "/run/strands-material",
+      "/run/strands-release",
+      "/run/strands-refresh",
+      "/run/strands-stock",
+    ].some((path) => lstatSync(path, { throwIfNoEntry: false }))
   ) {
     throw new Error("Exposed stock Strands Box launch files");
   }

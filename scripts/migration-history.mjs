@@ -180,6 +180,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 100 && completedCount > 100) {
     return "preAgentDeploymentSubjects";
   }
+  if (count === 101 && completedCount > 101) {
+    return "preStrandsBoxAgentGitHubPr";
+  }
   if (count === completedCount) {
     return "completed";
   }

@@ -692,7 +692,43 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     }
   }
 
-  /** Confirm an immutable projection without returning credential material to its observer. */
+  /** Confirm a projected Source version without returning credential material to its observer. */
+  async currentSourceVersion(
+    source: TokenServiceSourceInstance,
+    signal: AbortSignal,
+  ): Promise<string> {
+    signal.throwIfAborted();
+    const ref = this.ownedRef(source);
+    const found = this.ownedSource(
+      await this.state.read(({ credentialSources }) =>
+        credentialSources.findCredentialSource(ref.namespaceId, ref.id),
+      ),
+    );
+    if (found?.state !== "ready") {
+      throw new ResourceStateConflictError("The credential source is unavailable.");
+    }
+    if (found.type === "oauth2-refresh-token") {
+      const version = await this.oauth?.currentVersion(this.oauthAccount(ref), signal);
+      if (!version) {
+        throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+      }
+      return version;
+    }
+    if (found.type === "github-app-installation") {
+      await this.assertCurrentGitHubAppSourceScope(found);
+      return withComputeAbortSignal(signal, () =>
+        this.store.withValue(
+          this.storageRef(ref),
+          async (value) => decodeGitHubAppSourceCredential(value).version,
+        ),
+      );
+    }
+    return withComputeAbortSignal(signal, () =>
+      this.store.withValue(this.storageRef(ref), async (value) => decodeCredential(value).version),
+    );
+  }
+
+  /** Confirm an immutable static projection without returning credential material to its observer. */
   async currentStaticVersion(
     source: TokenServiceSourceInstance,
     signal: AbortSignal,

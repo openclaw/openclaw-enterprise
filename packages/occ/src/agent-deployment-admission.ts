@@ -454,6 +454,27 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
     },
   ): NonNullable<AgentRevision["credentialDeployment"]> {
+    const wholeAgent = stagedModel?.agentGrant !== undefined;
+    const normalizeMatch = (match: DeploymentRequestMatch): DeploymentRequestMatch =>
+      wholeAgent
+        ? {
+            subject: "agent",
+            host: match.host,
+            ports: match.ports,
+            ...(match.requestPolicy ? { requestPolicy: match.requestPolicy } : {}),
+          }
+        : match;
+    const dedupeMatches = (
+      matches: readonly DeploymentRequestMatch[],
+    ): DeploymentRequestMatch[] => {
+      const unique: DeploymentRequestMatch[] = [];
+      for (const item of matches) {
+        if (!unique.some((existing) => isDeepStrictEqual(existing, item))) {
+          unique.push(item);
+        }
+      }
+      return unique;
+    };
     const network: DeploymentRequestMatch[] = additions.map(({ binary, host, ports }) => ({
       binary,
       host,
@@ -461,12 +482,16 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     }));
     const bindings: DeploymentCredentialBinding[] = [];
     const injections: CredentialInjectionPolicy[] = [];
+    const agentCeiling: DeploymentRequestMatch[] = [];
     if (stagedModel !== undefined) {
       const { binding, injectionPolicy, automaticNetwork } = admitModelCredentialBinding(
         stagedModel,
         additions,
       );
       network.push(...automaticNetwork);
+      if (stagedModel.agentGrant) {
+        agentCeiling.push(stagedModel.agentGrant);
+      }
       bindings.push(binding);
       injections.push(injectionPolicy);
     }
@@ -481,13 +506,17 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           Object.values(accounts).flatMap(({ networkRequirementIds }) => networkRequirementIds),
         ),
       );
-      network.push(
-        ...description.networkRequirements
+      const pluginPublic = dedupeMatches(
+        description.networkRequirements
           .filter(
             ({ id, toolId }) => !credentialRequirements.has(id) && roles.get(toolId) === "harness",
           )
-          .map(({ match }) => match),
+          .map(({ match }) => normalizeMatch(match)),
       );
+      network.push(...pluginPublic);
+      if (wholeAgent) {
+        agentCeiling.push(...pluginPublic);
+      }
       for (const [requirement, accounts] of Object.entries(description.credentials)) {
         for (const [connection, account] of Object.entries(accounts)) {
           if (environments.has(account.projection.environment)) {
@@ -496,12 +525,15 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
             );
           }
           environments.add(account.projection.environment);
-          const allowedRequests = pluginCredentialRequests(
-            description,
-            account,
-            templates.get(account.sourceRef.id),
+          const allowedRequests = dedupeMatches(
+            pluginCredentialRequests(description, account, templates.get(account.sourceRef.id)).map(
+              normalizeMatch,
+            ),
           );
           network.push(...allowedRequests);
+          if (wholeAgent) {
+            agentCeiling.push(...allowedRequests);
+          }
           const bindingRef = JSON.stringify(["plugin", pluginId, requirement, connection]);
           bindings.push({
             bindingRef,
@@ -526,16 +558,24 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
       });
       injections.push({ bindingRef: "repository", allowedRequests: repository.credentialRequests });
-      network.push(
-        ...repository.publicNetworkRequests.filter((request) =>
-          sandboxNetworkGrantsWithinCeiling([request], dependencies.sandboxNetworkPolicyCeiling),
-        ),
-      );
+      if (wholeAgent) {
+        network.push(...repository.publicNetworkRequests);
+        agentCeiling.push(...repository.credentialRequests, ...repository.publicNetworkRequests);
+      } else {
+        network.push(
+          ...repository.publicNetworkRequests.filter((request) =>
+            sandboxNetworkGrantsWithinCeiling([request], dependencies.sandboxNetworkPolicyCeiling),
+          ),
+        );
+      }
     }
+    const allowedNetwork = wholeAgent
+      ? dedupeMatches(repository ? [...network, ...repository.credentialRequests] : network)
+      : repository
+        ? [...network, ...repository.credentialRequests]
+        : network;
     const policy: DeploymentPolicy = {
-      networkAccessPolicy: {
-        allowed: repository ? [...network, ...repository.credentialRequests] : network,
-      },
+      networkAccessPolicy: { allowed: allowedNetwork },
       bindings,
       injectionPolicies: injections,
     };
@@ -543,10 +583,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     try {
       supported =
         sandboxNetworkGrantsWithinCeiling(
-          network,
-          stagedModel?.agentGrant
-            ? [stagedModel.agentGrant]
-            : dependencies.sandboxNetworkPolicyCeiling,
+          wholeAgent ? allowedNetwork : network,
+          wholeAgent ? agentCeiling : dependencies.sandboxNetworkPolicyCeiling,
         ) &&
         dependencies.supportsCredentialDeployment?.({
           sandbox: delivery.sandbox,

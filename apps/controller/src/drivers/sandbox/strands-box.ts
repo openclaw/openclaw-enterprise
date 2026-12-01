@@ -22,8 +22,8 @@ import type { KubernetesAuthentication } from "../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../compute/workspace-setup-runtime.ts";
 import { withComputeAbortSignal } from "../compute/operation-context.ts";
 import {
+  compileStockPolicy,
   stockModelDelivery,
-  STOCK_RESPONSES_POLICY,
   validateStockRevision,
   validStockConfiguration,
 } from "./strands-box-model.ts";
@@ -54,6 +54,7 @@ import type {
   CredentialProjection,
   ErrorDetail,
   OpenClawConfigurationDocument,
+  RepositoryNetworkPolicy,
   RevisionHarnessDescriptor,
   SandboxDriver,
   SandboxHarnessContext,
@@ -91,6 +92,8 @@ export interface StrandsBoxOptions {
         readonly profile: "openai-responses";
         readonly agentId: string;
         readonly sourceId: string;
+        readonly allowRepositoryAccess?: boolean;
+        readonly allowManagedApiSources?: boolean;
       }[];
     };
     readonly nodeSelector: Readonly<Record<string, string>>;
@@ -134,6 +137,8 @@ export const configurationSchema = Object.freeze({
                   profile: { type: "string", enum: ["openai-responses"] },
                   agentId: { type: "string", minLength: 1 },
                   sourceId: { type: "string", minLength: 1 },
+                  allowRepositoryAccess: { type: "boolean" },
+                  allowManagedApiSources: { type: "boolean" },
                 },
               },
             },
@@ -483,7 +488,10 @@ function owned(resource: KubernetesObject, namespaceId: string, driverId: string
   if (
     resource.metadata?.name !== expected &&
     !(resource.kind === "Service" && resource.metadata?.name === `${expected}-status`) &&
-    !(resource.kind === "Secret" && resource.metadata?.name === `${expected}-material`) &&
+    !(
+      resource.kind === "Secret" &&
+      [`${expected}-material`, `${expected}-refresh`].includes(resource.metadata?.name ?? "")
+    ) &&
     !(
       resource.kind === "ConfigMap" &&
       [`${expected}-listener`, `${expected}-release`].includes(resource.metadata?.name ?? "")
@@ -521,14 +529,27 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   private observer: Promise<KubernetesObjectApi> | undefined;
   readonly networkPolicy?: NonNullable<SandboxDriver["networkPolicy"]>;
   readonly admitNetworkPolicy?: NonNullable<SandboxDriver["admitNetworkPolicy"]>;
+  readonly admitRepositoryNetworkPolicy?: NonNullable<
+    SandboxDriver["admitRepositoryNetworkPolicy"]
+  >;
   readonly observeNetworkPolicy?: NonNullable<SandboxDriver["observeNetworkPolicy"]>;
 
   get agentResponsesGrant() {
     const launcher = this.options.kubernetes.stockLauncher;
     const grant = launcher?.agentGrants?.[0];
     return (
-      grant && { namespace: launcher.namespace, agentId: grant.agentId, sourceId: grant.sourceId }
+      grant && {
+        namespace: launcher.namespace,
+        agentId: grant.agentId,
+        sourceId: grant.sourceId,
+        allowRepositoryAccess: grant.allowRepositoryAccess === true,
+        allowManagedApiSources: grant.allowManagedApiSources === true,
+      }
     );
+  }
+
+  get configuredNetworkEndpoints() {
+    return this.options.policy.network.endpoints;
   }
 
   constructor(
@@ -565,6 +586,25 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           additions,
         });
       };
+      if (this.agentResponsesGrant.allowRepositoryAccess) {
+        this.admitRepositoryNetworkPolicy = (
+          policy: RepositoryNetworkPolicy,
+          network: SandboxPolicySnapshot,
+        ) => {
+          if (
+            !Array.isArray(policy.grants) ||
+            !isDeepStrictEqual(
+              network,
+              this.admitNetworkPolicy!(network.additions, network.version),
+            )
+          ) {
+            throw new Error(
+              "Staged Box requires its admitted empty network baseline for repository grants.",
+            );
+          }
+          return network.defaults;
+        };
+      }
       this.observeNetworkPolicy = (context, snapshot) =>
         this.stagedNetworkPolicy(context, snapshot);
     }
@@ -852,7 +892,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const grant = this.agentResponsesGrant;
     const { revision, namespace } = context;
     this.harnessResource(context);
-    const staged = validateStockRevision(revision);
+    const staged = validateStockRevision(revision, this.options);
     if (
       !grant ||
       grant.namespace !== namespace.name ||
@@ -929,7 +969,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       metadata: { name: ref.resourceName, namespace: ref.namespaceName },
     });
     const data = asRecord(asRecord(config)?.data);
-    const policy = STOCK_RESPONSES_POLICY;
+    const policy = compileStockPolicy(context.revision.credentialDeployment!);
     if (
       !config ||
       config.metadata?.deletionTimestamp ||
@@ -957,12 +997,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       }
       throw error;
     });
-    const status = launcherStatus(
-      report,
-      this.agentResponsesGrant!.sourceId,
-      policy,
-      data["box.toml"],
-    );
+    const expectedSources = [
+      ...new Set(context.revision.credentialDeployment!.bindings.map((b) => b.sourceRef.id)),
+    ];
+    const status = launcherStatus(report, expectedSources, policy, data["box.toml"]);
     return {
       client: api(context),
       configuration: current,
@@ -1073,16 +1111,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     projections: readonly CredentialProjection[],
   ): Promise<void> {
     this.requireStaged(context);
-    const binding = context.revision.credentialDeployment!.bindings[0]!;
-    if (
-      !isDeepStrictEqual(projections, [
-        {
-          bindingRef: binding.bindingRef,
-          environment: binding.projection.environment,
-          placeholder: { kind: "runtime" },
-        },
-      ])
-    ) {
+    const expected = context.revision.credentialDeployment!.bindings.map((binding) => ({
+      bindingRef: binding.bindingRef,
+      environment: binding.projection.environment,
+      placeholder: { kind: "runtime" as const },
+    }));
+    if (!isDeepStrictEqual(projections, expected)) {
       throw new Error("Box requires its own credential placeholder.");
     }
     await this.preparedRelease(context);
@@ -1772,7 +1806,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       ["v1", "Service"],
       ...(exact ? [["v1", "Service", "-status"] as const] : []),
       ["networking.k8s.io/v1", "NetworkPolicy"],
-      ...(staged || !exact ? [["v1", "Secret", "-material"] as const] : []),
+      ...(staged || !exact
+        ? ([
+            ["v1", "Secret", "-material"],
+            ["v1", "Secret", "-refresh"],
+          ] as const)
+        : []),
       ["v1", "Secret"],
       ...(staged ? [["v1", "ConfigMap", "-release"] as const] : []),
       ["v1", "ConfigMap"],
@@ -1804,7 +1843,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       for (const candidate of resources) {
         if (
           !exact &&
-          suffix === "-material" &&
+          (suffix === "-material" || suffix === "-refresh") &&
           !/^strands-[a-f0-9]{32}$/u.test(candidate.metadata?.name ?? "")
         ) {
           continue;

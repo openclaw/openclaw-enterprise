@@ -1,3 +1,8 @@
+import type {
+  CredentialSourceSnapshot,
+  DeploymentPolicy,
+  DeploymentRequestMatch,
+} from "@openclaw-enterprise/contracts";
 import type { StrandsBoxOptions } from "./strands-box.ts";
 
 // Reviewed whole-workload route. Box 0.3.3 formats env:// phantom
@@ -11,6 +16,28 @@ export const OPENAI_RESPONSES = {
   launcherKey: "OCE_STRANDS_OPENAI_KEY",
 } as const;
 
+export const GITHUB_GIT_ENV = "OCE_GITHUB_GIT_AUTH";
+
+export interface StockStagedSourceDescriptor {
+  readonly sourceId: string;
+  readonly bindingRef: string;
+  readonly environment: string;
+  readonly presentation: string;
+  readonly rotating: boolean;
+  readonly credsd?: readonly string[];
+}
+
+export type StockHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
+
+export const STOCK_HTTP_METHODS: ReadonlySet<string> = new Set<StockHttpMethod>([
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+]);
+
 function endpointPermit(index: number, host: string, port: number, requestScope: string): string {
   const endpoint = `context.input.host == ${JSON.stringify(host)} && context.input.port == ${port}`;
   return `// Installation-approved destination, including its HTTP authorization.
@@ -22,6 +49,25 @@ permit (principal, action == Box::Action::"http:request", resource)
 when { ${endpoint}${requestScope} };`;
 }
 
+function cedarPathPredicate(path: string): string {
+  if (!path.endsWith("/**")) {
+    return `context.input.path == ${JSON.stringify(path)}`;
+  }
+  const base = path.slice(0, -3);
+  if (base === "") {
+    return 'context.input.path like "/*"';
+  }
+  return `(context.input.path == ${JSON.stringify(base)} || context.input.path like ${JSON.stringify(`${base}/*`)})`;
+}
+
+function boxDestinationPattern(host: string, port: number, path: string): string {
+  if (!path.endsWith("/**")) {
+    return `${host}:${port}${path}`;
+  }
+  const base = path.slice(0, -3);
+  return base === "" ? `${host}:${port}` : `${host}:${port}${base}`;
+}
+
 /** Keep request predicates and Box's prefix destinations derived from the same operations.
  * The caller must first authorize the entire subject and credential. This only renders transport. */
 export function interceptedEndpoint(
@@ -29,19 +75,24 @@ export function interceptedEndpoint(
   host: string,
   port: number,
   requests: readonly [
-    { method: "GET" | "POST"; path: string },
-    ...{ method: "GET" | "POST"; path: string }[],
+    { method: StockHttpMethod; path: string },
+    ...{ method: StockHttpMethod; path: string }[],
   ],
 ) {
-  const exact = requests.map(
+  const predicates = requests.map(
     ({ method, path }) =>
-      `context.input.method == ${JSON.stringify(method)} && context.input.path == ${JSON.stringify(path)}`,
+      `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path)}`,
   );
   const alternatives =
-    exact.length === 1 ? exact[0] : `(${exact.map((match) => `(${match})`).join(" || ")})`;
+    predicates.length === 1
+      ? predicates[0]
+      : `(${predicates.map((match) => `(${match})`).join(" || ")})`;
+  const destinations = [
+    ...new Set(requests.map(({ path }) => boxDestinationPattern(host, port, path))),
+  ];
   return {
     policy: endpointPermit(index, host, port, ` && context.input.intercepted && ${alternatives}`),
-    destinations: JSON.stringify(requests.map(({ path }) => `${host}:${port}${path}`)),
+    destinations: JSON.stringify(destinations),
   };
 }
 
@@ -61,6 +112,254 @@ secret.ref = ${JSON.stringify(`env://${key}`)}
 secret.inject = "phantom"
 `,
   };
+}
+
+function renderEnvEgress(
+  section: string,
+  destinations: readonly string[],
+  environment: string,
+  presentation: string,
+): string {
+  const lines = [
+    "",
+    `[egress.${section}]`,
+    `destinations = ${JSON.stringify(destinations)}`,
+    `secret.ref = ${JSON.stringify(`env://${environment}`)}`,
+  ];
+  if (presentation === "x-api-key") {
+    lines.push('secret.header = "x-api-key"', 'secret.prefix = ""');
+  }
+  lines.push('secret.inject = "phantom"', "");
+  return lines.join("\n");
+}
+
+function renderCredsdEgress(
+  section: string,
+  destinations: readonly string[],
+  credential: string,
+  environment: string,
+  placement?: "basic_auth",
+): string {
+  const lines = [
+    "",
+    `[egress.${section}]`,
+    `destinations = ${JSON.stringify(destinations)}`,
+    `secret.ref = ${JSON.stringify(`credsd://${credential}`)}`,
+    'secret.type = "token"',
+    `secret.env = ${JSON.stringify(environment)}`,
+  ];
+  if (placement) {
+    lines.push(`secret.placement = ${JSON.stringify(placement)}`);
+  }
+  lines.push('secret.inject = "phantom"', "");
+  return lines.join("\n");
+}
+
+function pathPrefixCovers(prefix: string, candidate: string): boolean {
+  if (prefix === "" || prefix === "/") {
+    return true;
+  }
+  const normalizedPrefix = prefix.endsWith("/") ? prefix.slice(0, -1) : prefix;
+  const normalizedCandidate =
+    candidate.length > 1 && candidate.endsWith("/") ? candidate.slice(0, -1) : candidate;
+  return (
+    normalizedCandidate === normalizedPrefix ||
+    normalizedCandidate.startsWith(`${normalizedPrefix}/`)
+  );
+}
+
+function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] {
+  const entries: { authority: string; path: string; destination: string }[] = [];
+  const seen = new Set<string>();
+  for (const match of matches) {
+    const port = match.ports[0]?.from;
+    const req = match.requestPolicy;
+    if (port === undefined || req?.type !== "http") {
+      continue;
+    }
+    const destination = boxDestinationPattern(match.host, port, req.path);
+    if (seen.has(destination)) {
+      continue;
+    }
+    seen.add(destination);
+    const authority = `${match.host}:${port}`;
+    const path = destination.slice(authority.length);
+    entries.push({ authority, path, destination });
+  }
+  // Box refuses overlapping destination prefixes even within one [egress.*] entry.
+  // Collapse narrower paths covered by a broader prefix on the same host:port;
+  // Cedar policy.dw still enforces every exact method and path predicate.
+  return entries
+    .filter(
+      (entry, index) =>
+        !entries.some(
+          (other, otherIndex) =>
+            otherIndex !== index &&
+            other.authority === entry.authority &&
+            pathPrefixCovers(other.path, entry.path),
+        ),
+    )
+    .map(({ destination }) => destination);
+}
+
+/** Compile all admitted whole-Agent routes into Cedar permits, Box egress blocks, and descriptors. */
+export function compileStockRoutes(
+  policy: DeploymentPolicy,
+  credentialSources?: readonly CredentialSourceSnapshot[],
+): {
+  readonly routes: readonly { readonly policy: string; readonly egress: string }[];
+  readonly descriptors: readonly StockStagedSourceDescriptor[];
+  readonly expectedPhantomEnvs: readonly string[];
+} {
+  const sourceTypes = new Map(
+    (credentialSources ?? []).map(({ sourceId, sourceType }) => [sourceId, sourceType]),
+  );
+  // Group all admitted network requests by host:port preserving first-seen order.
+  const endpointGroups = new Map<
+    string,
+    { host: string; port: number; requests: { method: StockHttpMethod; path: string }[] }
+  >();
+  for (const match of policy.networkAccessPolicy.allowed) {
+    const port = match.ports[0]?.from;
+    const req = match.requestPolicy;
+    if (port === undefined || req?.type !== "http" || !STOCK_HTTP_METHODS.has(req.method)) {
+      throw new Error("Unsupported Strands Box HTTP route.");
+    }
+    const key = `${match.host}:${port}`;
+    let group = endpointGroups.get(key);
+    if (!group) {
+      group = { host: match.host, port, requests: [] };
+      endpointGroups.set(key, group);
+    }
+    const method = req.method as StockHttpMethod;
+    if (!group.requests.some((r) => r.method === method && r.path === req.path)) {
+      group.requests.push({ method, path: req.path });
+    }
+  }
+  const policies: string[] = [];
+  let endpointIndex = 0;
+  for (const group of endpointGroups.values()) {
+    const [first, ...rest] = group.requests;
+    if (!first) {
+      continue;
+    }
+    policies.push(
+      interceptedEndpoint(endpointIndex++, group.host, group.port, [first, ...rest]).policy,
+    );
+  }
+
+  const injections = new Map(
+    policy.injectionPolicies.map((entry) => [entry.bindingRef, entry.allowedRequests]),
+  );
+  const egressBlocks: string[] = [];
+  const descriptors: StockStagedSourceDescriptor[] = [];
+  const expectedPhantomEnvs: string[] = [];
+  let pluginIndex = 0;
+
+  for (const binding of policy.bindings) {
+    const allowed = injections.get(binding.bindingRef) ?? [];
+    const sourceType = sourceTypes.get(binding.sourceRef.id);
+    if (binding.consumer.kind === "model") {
+      const destinations = httpDestinations(allowed);
+      egressBlocks.push(
+        renderEnvEgress(
+          "model",
+          destinations,
+          binding.projection.environment,
+          binding.projection.presentation,
+        ),
+      );
+      descriptors.push({
+        sourceId: binding.sourceRef.id,
+        bindingRef: binding.bindingRef,
+        environment: binding.projection.environment,
+        presentation: binding.projection.presentation,
+        rotating: false,
+      });
+      expectedPhantomEnvs.push(binding.projection.environment);
+    } else if (binding.consumer.kind === "repository") {
+      const gitRequests = allowed.filter((m) => m.host === "github.com");
+      const apiRequests = allowed.filter((m) => m.host === "api.github.com");
+      const credsd: string[] = [];
+      if (gitRequests.length > 0) {
+        egressBlocks.push(
+          renderCredsdEgress(
+            "github_git",
+            httpDestinations(gitRequests),
+            "github_git",
+            GITHUB_GIT_ENV,
+            "basic_auth",
+          ),
+        );
+        credsd.push("github_git");
+        expectedPhantomEnvs.push(GITHUB_GIT_ENV);
+      }
+      if (apiRequests.length > 0) {
+        egressBlocks.push(
+          renderCredsdEgress(
+            "github_api",
+            httpDestinations(apiRequests),
+            "github_api",
+            binding.projection.environment,
+          ),
+        );
+        credsd.push("github_api");
+        expectedPhantomEnvs.push(binding.projection.environment);
+      }
+      descriptors.push({
+        sourceId: binding.sourceRef.id,
+        bindingRef: binding.bindingRef,
+        environment: binding.projection.environment,
+        presentation: binding.projection.presentation,
+        rotating: true,
+        credsd,
+      });
+    } else if (binding.consumer.kind === "plugin") {
+      const name = `api_${pluginIndex++}`;
+      const destinations = httpDestinations(allowed);
+      const rotating = sourceType === "oauth2-refresh-token";
+      if (rotating) {
+        egressBlocks.push(
+          renderCredsdEgress(name, destinations, name, binding.projection.environment),
+        );
+      } else {
+        egressBlocks.push(
+          renderEnvEgress(
+            name,
+            destinations,
+            binding.projection.environment,
+            binding.projection.presentation,
+          ),
+        );
+      }
+      descriptors.push({
+        sourceId: binding.sourceRef.id,
+        bindingRef: binding.bindingRef,
+        environment: binding.projection.environment,
+        presentation: binding.projection.presentation,
+        rotating,
+        ...(rotating ? { credsd: [name] } : {}),
+      });
+      expectedPhantomEnvs.push(binding.projection.environment);
+    }
+  }
+
+  const routes = policies.map((item, idx) => ({
+    policy: item,
+    egress: idx === 0 ? egressBlocks.join("") : "",
+  }));
+  return { routes, descriptors, expectedPhantomEnvs };
+}
+
+export function compileStockPolicy(
+  policy: DeploymentPolicy,
+  workspace = "/home/node/workspace",
+): string {
+  const { routes } = compileStockRoutes(policy);
+  return workspacePolicy(
+    routes.map((route) => route.policy),
+    workspace,
+  );
 }
 
 export function receiverEndpointPermits(network: StrandsBoxOptions["policy"]["network"]): string[] {

@@ -11,10 +11,59 @@ function digest(value) {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
 }
 
-function requireTarget(target) {
+function envName(value) {
+  return typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/u.test(value);
+}
+
+function validExpiry(value) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 64 &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
+function normalizeTargetSources(target) {
   if (!id(target?.sourceId) || !id(target?.configurationId)) {
     throw new Error("Invalid stock Strands Box target");
   }
+  if (target.sources === undefined) {
+    return [
+      {
+        sourceId: target.sourceId,
+        bindingRef: "model",
+        environment: "OPENAI_API_KEY",
+        presentation: "bearer",
+        rotating: false,
+      },
+    ];
+  }
+  if (!Array.isArray(target.sources) || target.sources.length === 0) {
+    throw new Error("Invalid stock Strands Box target sources");
+  }
+  const normalized = [];
+  for (const entry of target.sources) {
+    if (
+      !entry ||
+      !id(entry.sourceId) ||
+      typeof entry.bindingRef !== "string" ||
+      !entry.bindingRef.length ||
+      !envName(entry.environment) ||
+      typeof entry.presentation !== "string" ||
+      !entry.presentation.length ||
+      typeof entry.rotating !== "boolean" ||
+      (entry.credsd !== undefined &&
+        (!Array.isArray(entry.credsd) || entry.credsd.some((c) => !id(c))))
+    ) {
+      throw new Error("Invalid stock Strands Box source descriptor");
+    }
+    normalized.push(entry);
+  }
+  if (!normalized.some((entry) => entry.sourceId === target.sourceId)) {
+    throw new Error("Invalid stock Strands Box model source");
+  }
+  return normalized;
 }
 
 export function requireModelKey(key) {
@@ -29,7 +78,7 @@ async function projection(control, path, signal) {
   while (!control.destroyed && !signal?.aborted && performance.now() < deadline) {
     try {
       const bytes = readFileSync(path);
-      if (bytes.length > 16384) throw new Error();
+      if (bytes.length > 65536) throw new Error();
       return JSON.parse(bytes.toString());
     } catch (error) {
       // In particular, do not propagate a parser message containing secret bytes.
@@ -40,9 +89,9 @@ async function projection(control, path, signal) {
   throw new Error("Stock Strands Box staging interrupted");
 }
 
-// Only the trusted launcher reads material. Retain the same value through
-// release. No subsequent Secret update may change which version Box receives.
-export async function holdStockKey(
+// Only the trusted launcher reads material. Retain all initial values through
+// release. Static values stay fixed; rotating values seed stock-credsd.
+export async function holdStockCredentials(
   control,
   target,
   podUid,
@@ -52,8 +101,17 @@ export async function holdStockKey(
   releasePath = "/run/strands-release/release",
   signal,
 ) {
-  requireTarget(target);
-  const { sourceId, configurationId } = target;
+  const sources = normalizeTargetSources(target);
+  const { configurationId } = target;
+  const expectedBySource = new Map();
+  for (const entry of sources) {
+    if (!expectedBySource.has(entry.sourceId)) {
+      expectedBySource.set(entry.sourceId, entry.rotating);
+    } else if (expectedBySource.get(entry.sourceId) !== entry.rotating) {
+      throw new Error("Inconsistent stock Strands Box rotation descriptor");
+    }
+  }
+  const expectedSourceIds = [...expectedBySource.keys()];
   const interrupt = () => control.destroy();
   // Before release no bytes may travel from the listener to the workload.
   control.on("data", interrupt);
@@ -62,20 +120,47 @@ export async function holdStockKey(
   try {
     const material = await projection(control, materialPath, signal);
     const sandboxId = material?.sandboxId;
-    const delivery = material?.deliveries?.[0];
-    const version = delivery?.version;
-    const value = requireModelKey(delivery?.value);
-    const owner = { sandboxId, configurationId, podUid };
+    const rawDeliveries = material?.deliveries;
     if (
       !id(sandboxId) ||
       !id(podUid) ||
-      !id(version) ||
-      !isDeepStrictEqual(material, { ...owner, deliveries: [{ sourceId, version, value }] })
+      !Array.isArray(rawDeliveries) ||
+      rawDeliveries.length !== expectedSourceIds.length
     ) {
       throw new Error("Invalid stock Strands Box delivery");
     }
+    const owner = { sandboxId, configurationId, podUid };
+    const validatedDeliveries = [];
+    const versions = {};
+    const resolvedBySource = new Map();
+    for (let i = 0; i < expectedSourceIds.length; i += 1) {
+      const sourceId = expectedSourceIds[i];
+      const rotating = expectedBySource.get(sourceId);
+      const delivery = rawDeliveries[i];
+      const version = delivery?.version;
+      const value = requireModelKey(delivery?.value);
+      if (
+        delivery?.sourceId !== sourceId ||
+        !id(version) ||
+        (rotating ? !validExpiry(delivery?.expiresAt) : delivery?.expiresAt !== undefined)
+      ) {
+        throw new Error("Invalid stock Strands Box delivery");
+      }
+      const entry = {
+        sourceId,
+        version,
+        value,
+        ...(rotating ? { expiresAt: delivery.expiresAt } : {}),
+      };
+      validatedDeliveries.push(entry);
+      versions[sourceId] = version;
+      resolvedBySource.set(sourceId, entry);
+    }
+    if (!isDeepStrictEqual(material, { ...owner, deliveries: validatedDeliveries })) {
+      throw new Error("Invalid stock Strands Box delivery");
+    }
     const receipt = {
-      versions: { [sourceId]: version },
+      versions,
       challenge: randomBytes(32).toString("hex"),
       configHash: createHash("sha256").update(config).digest("hex"),
       policyHash: createHash("sha256").update(policy).digest("hex"),
@@ -87,7 +172,29 @@ export async function holdStockKey(
     }
     control.pause();
     control.write('"released"\n');
-    return value;
+
+    const env = {};
+    const rotating = [];
+    for (const descriptor of sources) {
+      const resolved = resolvedBySource.get(descriptor.sourceId);
+      if (!descriptor.rotating) {
+        env[descriptor.environment] = resolved.value;
+      } else {
+        for (const credential of descriptor.credsd ?? []) {
+          rotating.push({
+            credential,
+            sourceId: descriptor.sourceId,
+            format: credential === "github_git" ? "github_basic" : "bearer",
+            initial: {
+              version: resolved.version,
+              value: resolved.value,
+              expiresAt: resolved.expiresAt,
+            },
+          });
+        }
+      }
+    }
+    return { env, rotating };
   } finally {
     control.off("data", interrupt);
     control.off("error", interrupt);
@@ -95,10 +202,34 @@ export async function holdStockKey(
   }
 }
 
+export async function holdStockKey(
+  control,
+  target,
+  podUid,
+  config,
+  policy,
+  materialPath = "/run/strands-material/material.json",
+  releasePath = "/run/strands-release/release",
+  signal,
+) {
+  const { env } = await holdStockCredentials(
+    control,
+    target,
+    podUid,
+    config,
+    policy,
+    materialPath,
+    releasePath,
+    signal,
+  );
+  return env.OPENAI_API_KEY;
+}
+
 // Exactly two launcher records precede the contained process's frames. Once
 // released, workload bytes cannot modify the receipt or assert another version.
 export function stockStage(target) {
-  requireTarget(target);
+  const sources = normalizeTargetSources(target);
+  const expectedSourceIds = [...new Set(sources.map((entry) => entry.sourceId))];
   let staged;
   return {
     get held() {
@@ -110,10 +241,21 @@ export function stockStage(target) {
         if (message !== "released") throw new Error("Invalid stock Strands Box release record");
         staged = { ...staged, released: true };
       } else {
-        const { challenge, configHash, policyHash, versions } = message;
-        const version = versions?.[target.sourceId];
+        const { challenge, configHash, policyHash, versions } = message ?? {};
+        const validatedVersions = {};
+        const validVersions =
+          versions &&
+          typeof versions === "object" &&
+          !Array.isArray(versions) &&
+          Object.keys(versions).length === expectedSourceIds.length &&
+          expectedSourceIds.every((sourceId) => {
+            const version = Object.hasOwn(versions, sourceId) ? versions[sourceId] : undefined;
+            if (!id(version)) return false;
+            validatedVersions[sourceId] = version;
+            return true;
+          });
         if (
-          !id(version) ||
+          !validVersions ||
           !digest(challenge) ||
           !digest(configHash) ||
           !digest(policyHash) ||
@@ -121,7 +263,7 @@ export function stockStage(target) {
             challenge,
             configHash,
             policyHash,
-            versions: { [target.sourceId]: version },
+            versions: validatedVersions,
           })
         ) {
           throw new Error("Invalid stock Strands Box staging record");

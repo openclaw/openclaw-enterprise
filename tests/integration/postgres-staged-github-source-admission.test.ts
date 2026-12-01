@@ -21,7 +21,14 @@ import {
 } from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
-import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import {
+  KubernetesComputeDriver,
+  kubernetesNamespaceName,
+} from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import {
+  CodexPluginDriver,
+  OCCPluginDriver,
+} from "../../apps/controller/src/drivers/plugin/index.ts";
 import { inspectedWorkspaceBuild } from "../../apps/controller/src/drivers/sandbox/inspected-workspace-release.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
@@ -35,11 +42,13 @@ import {
   type AgentRevision,
   type ComputeRevisionContext,
   type CredentialSource,
+  type PluginDriver,
 } from "../../packages/contracts/src/index.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { repositoryRemovalWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
+import { selection as boxSelection } from "../fixtures/strands-box.ts";
 import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
 import {
   createGitHubProtocol,
@@ -2946,6 +2955,490 @@ test(
         ({ consumer }) => consumer.kind === "repository",
       )?.sourceRef.id,
       cleanSourceId,
+    );
+  },
+);
+
+test(
+  "Strands Box whole-Agent deployment admits GitHub Git + PR publication and managed Connection Template API Sources",
+  {
+    skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture.",
+  },
+  async (t) => {
+    const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
+      t,
+      {
+        label: "strands-box-github-pr-and-apis",
+        authSecret: "strands-box-github-pr-and-apis-secret",
+        requestAudit: true,
+        controllerOptions: {
+          ...installationControllerOptions(undefined),
+          iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
+        },
+        appOptions: {
+          provisionAuthAccount: (
+            ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
+          ) => provision(...args),
+        },
+      },
+    );
+    const provision = createPostgresAuthAccountProvisioner({
+      state,
+      installationId: controller.installation.id,
+    });
+    await controller.applyIAMConfiguration();
+    const createdNamespace = await inject("POST", "/namespaces", {
+      name: `Strands Box PR ${randomUUID()}`,
+    });
+    assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
+    const namespaceId: string = createdNamespace.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const base = `/namespaces/${namespaceId}`;
+    const { core, driver } = useInstallationSecretDriver(controller);
+    const store = driver.privateSecrets;
+    assert.ok(store);
+
+    const permissions = {
+      metadata: "read",
+      contents: "write",
+      issues: "read",
+      pull_requests: "write",
+    };
+    const registryPath = join(
+      await temporaryDirectory(t, "occ-box-git-registry-"),
+      "registry.json",
+    );
+    const backend = {
+      id: "box-github-backend",
+      type: "github" as const,
+      configuration: { registryPath },
+      drivers: { repo: "box-github-repo-policy" },
+    };
+    await writeFile(
+      registryPath,
+      JSON.stringify({
+        version: 1,
+        backendId: backend.id,
+        providerInstanceId: "box-github-provider",
+        appId: fixtureAppId,
+        githubInstallationId: fixtureInstallationId,
+        maximumDurationSeconds: 600,
+        repositories: [
+          {
+            repository: fixtureRepository.split("/")[1]!.toUpperCase(),
+            repositoryRef: "app",
+            namespaces: [
+              {
+                namespaceId,
+                profiles: ["github-repository"],
+                nativeGit: "v1",
+                permissions,
+              },
+            ],
+          },
+        ],
+      }),
+      { mode: 0o644 },
+    );
+
+    const clock = createControlledClock();
+    const tls = await createTlsMaterial(t);
+    const github = createGitHubProtocol({
+      clock,
+      expectedRepositoryIds: [fixtureRepositoryId],
+      additionalPermissions: [permissions],
+    });
+    const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
+    const k8sNamespace = kubernetesNamespaceName(namespaceId);
+    const workspace = core.addNamespace(namespaceId);
+    const namespaceObject = core.namespaces.get(workspace);
+    assert.ok(namespaceObject);
+    Object.assign(namespaceObject, { apiVersion: "v1", kind: "Namespace" });
+
+    const codexApiPluginId = "codex-plugin:gmail-api@1.0.0";
+    class TestCodexApiPluginDriver extends CodexPluginDriver {
+      readonly credentials: NonNullable<PluginDriver["credentials"]> = {
+        selectedBindings: ({ pluginId, selection }) => {
+          if (pluginId !== codexApiPluginId || !selection.enabled) {
+            return {};
+          }
+          const sourceId = asRecord(asRecord(selection.driverPolicy)?.credentials)?.account;
+          return typeof sourceId === "string" ? { account: { default: sourceId } } : {};
+        },
+        choices: () => [],
+        async validate() {},
+      };
+      override validatePolicies() {}
+      async describeDeployment(
+        input: Parameters<NonNullable<PluginDriver["describeDeployment"]>>[0],
+      ) {
+        const ref = input.connections.account?.default;
+        assert.ok(ref);
+        return {
+          tools: [
+            {
+              kind: "installation" as const,
+              id: "gmail-api",
+              role: "harness" as const,
+              installation: {
+                kind: "image-skill" as const,
+                path: "/usr/local/lib/oce/plugins/gmail-api",
+                sha256: "a".repeat(64),
+              },
+              selectedTools: [],
+            },
+          ],
+          workloadRequirements: [],
+          credentials: {
+            account: {
+              default: {
+                sourceRef: ref,
+                projection: { environment: "GMAIL_API_TOKEN", presentation: "bearer" as const },
+                toolIds: ["gmail-api"],
+                networkRequirementIds: ["gmail-api-net"],
+              },
+            },
+          },
+          networkRequirements: [
+            {
+              id: "gmail-api-net",
+              toolId: "gmail-api",
+              purpose: "invocation" as const,
+              match: {
+                binary: "/usr/bin/curl",
+                host: "gmail.googleapis.com",
+                ports: [{ from: 443, to: 443 }],
+                requestPolicy: {
+                  type: "http" as const,
+                  method: "GET" as const,
+                  path: "/gmail/v1/users/**",
+                },
+              },
+            },
+          ],
+        };
+      }
+    }
+    const codexApiPluginDriver = new TestCodexApiPluginDriver();
+
+    // Seed TokenService store identity if reusing fixture DB.
+    const existingStoreIdentity = (
+      await pool.query<{ store_identity: string }>(
+        "SELECT store_identity FROM occ.token_service_instances WHERE driver_id=$1",
+        ["occ"],
+      )
+    ).rows[0]?.store_identity;
+    if (existingStoreIdentity !== undefined) {
+      await store.create(
+        {
+          installationId: controller.installation.id,
+          id: `token-service-store-identity:${driver.id}`,
+        },
+        existingStoreIdentity,
+      );
+    }
+
+    const baseInstallation = buildSandboxInstallation();
+    Reflect.deleteProperty(baseInstallation.drivers, "credential_gateway");
+    const computeConfig = baseInstallation.drivers.compute.configuration;
+    computeConfig.images = {
+      ...computeConfig.images,
+      gateway: fixtureRelease.gateway,
+      agent: fixtureRelease.agent,
+    };
+    Reflect.deleteProperty(computeConfig.network, "gatewayClients");
+    Object.assign(computeConfig.network, { pluginStatusProxySourceCidrs: ["127.0.0.1/32"] });
+    Object.assign(computeConfig, {
+      gatewayRouting: {
+        hostname: "agents.example.test",
+        gatewayName: "gateways",
+        gatewayNamespace: "occ-system",
+        envoyNamespace: "envoy",
+      },
+    });
+    const boxOptions = boxSelection(k8sNamespace, "amd64");
+    const makeBoxRuntime = async (agentGrant: {
+      profile: "openai-responses";
+      agentId: string;
+      sourceId: string;
+      allowRepositoryAccess?: boolean;
+      allowManagedApiSources?: boolean;
+    }) => {
+      const installation = {
+        ...baseInstallation,
+        backend: [backend],
+        repository: { id: backend.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
+        sandboxNetworkPolicyCeiling: [],
+        repositoryNetworkPolicyCeiling: [
+          { repository: fixtureRepository, access: "write" as const },
+        ],
+        runtime: { nativeWorkerSupport: "custom-image" as const },
+        drivers: {
+          ...baseInstallation.drivers,
+          compute: {
+            ...baseInstallation.drivers.compute,
+            id: controller.selectedDriver("compute").id,
+          },
+          token_service: { id: "occ", configuration: {} },
+          sandbox: {
+            id: "strands-box-sandbox",
+            configuration: {
+              ...boxOptions,
+              kubernetes: {
+                ...boxOptions.kubernetes,
+                stockLauncher: {
+                  namespace: k8sNamespace,
+                  agentGrants: [agentGrant],
+                },
+              },
+              policy: {
+                ...boxOptions.policy,
+                network: {
+                  endpoints: [
+                    { host: "api.openai.com", ports: [443] },
+                    { host: "github.com", ports: [443] },
+                    { host: "api.github.com", ports: [443] },
+                    { host: "gmail.googleapis.com", ports: [443] },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      };
+      const runtime = await loadInstallationFile(t, installation);
+      assert.ok(runtime?.repositoryRegistry && runtime.repositoryAdmission);
+      assert.ok(
+        Reflect.set(
+          runtime.computeDriver,
+          "apiClients",
+          Promise.resolve({
+            core,
+            apps: {
+              async listNamespacedDeployment() {
+                return { items: [] };
+              },
+            },
+            version: {
+              async getCode() {
+                return { gitVersion: "v1.35.0" };
+              },
+            },
+          }),
+        ),
+      );
+      const delivery = credentialSourceDeliveryBinding(runtime);
+      assert.ok(delivery);
+      const boxed = OpenClawController.forInstallation(
+        controller.installation,
+        {
+          state,
+          ...installationControllerOptions(runtime.installation, runtime.repositoryRegistry),
+          credentialSourceDelivery: delivery,
+          namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+          backends: runtime.installation.backend,
+        },
+        runtime.repositoryAdmission,
+      );
+      for (const capability of ["iam", "configuration", "secret"] as const) {
+        const selected = controller.selectedDriver(capability);
+        boxed.registerDriver(selected);
+        boxed.selectDriver(capability, selected.id);
+      }
+      boxed.registerDriver(runtime.computeDriver);
+      boxed.selectDriver("compute", runtime.computeDriver.id);
+      installSelectedSandboxDrivers(boxed, runtime);
+      boxed.installPluginDrivers([new OCCPluginDriver(), codexApiPluginDriver]);
+      const owner = await installTokenServiceDriver(
+        boxed,
+        { ...runtime, secretDriver: driver },
+        state,
+        { githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock } },
+      );
+      assert.ok(owner);
+      const app = createApp(boxed);
+      return {
+        runtime,
+        boxed,
+        owner,
+        request: (
+          method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
+          url: string,
+          body?: unknown,
+        ) => inject(method, url, body, app),
+      };
+    };
+
+    // Bootstrap with a placeholder grant first so we can enroll Sources & save the Agent.
+    const bootstrap = await makeBoxRuntime({
+      profile: "openai-responses",
+      agentId: randomUUID(),
+      sourceId: randomUUID(),
+      allowRepositoryAccess: true,
+      allowManagedApiSources: true,
+    });
+    const appKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const client = await bootstrap.request("POST", "/credential-clients", {
+      kind: "github-app",
+      displayName: "Strands Box GitHub App",
+      appId: fixtureAppId,
+      privateKey: appKey,
+    });
+    assert.equal(client.statusCode, 201, client.body);
+    const clientId: string = client.json().data.id;
+
+    const modelSourceRes = await bootstrap.request("POST", `${base}/credential-sources`, {
+      name: "Box OpenAI Model",
+      type: "static",
+      config: { provider_preset: "openai" },
+      secret: `sk-box-openai-${randomUUID()}`,
+    });
+    assert.equal(modelSourceRes.statusCode, 201, modelSourceRes.body);
+    const modelSourceId: string = modelSourceRes.json().data.id;
+
+    const templateRes = await bootstrap.request("POST", "/connection-templates", {
+      namespaceId,
+      displayName: "Box Gmail API",
+      mode: "static_bearer",
+      destinations: [
+        { method: "GET", host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/**" },
+      ],
+    });
+    assert.equal(templateRes.statusCode, 201, templateRes.body);
+    const templateId: string = templateRes.json().data.id;
+
+    const apiSourceRes = await bootstrap.request("POST", `${base}/credential-sources`, {
+      name: "Box Gmail Source",
+      type: "static",
+      connectionTemplateId: templateId,
+      secret: `tok-box-gmail-${randomUUID()}`,
+    });
+    assert.equal(apiSourceRes.statusCode, 201, apiSourceRes.body);
+    const apiSourceId: string = apiSourceRes.json().data.id;
+
+    const configRes = await bootstrap.request("POST", `${base}/configurations`, {
+      kind: "agent",
+      values: createHarnessConfiguration("codex", "gpt-4.1"),
+    });
+    assert.equal(configRes.statusCode, 201, configRes.body);
+
+    const agentRes = await bootstrap.request("POST", `${base}/agents`, {
+      name: `Strands Box PR Agent ${randomUUID()}`,
+      configurationId: configRes.json().data.id,
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSourceId },
+      credentialSources: [{ sourceId: modelSourceId }],
+      repositoryAccess: {
+        githubAppClientId: clientId,
+        defaultProfile: "github-repository",
+        repositories: [{ repositoryRef: "app", access: "write" }],
+      },
+      plugins: {
+        [codexApiPluginId]: {
+          enabled: true,
+          driverPolicy: {
+            credentials: { account: apiSourceId },
+          },
+        },
+      },
+    });
+    assert.equal(agentRes.statusCode, 201, agentRes.body);
+    const agentId: string = agentRes.json().data.id;
+
+    // Now compose with the real Agent + model Source grant enabling repository + managed API Sources.
+    const active = await makeBoxRuntime({
+      profile: "openai-responses",
+      agentId,
+      sourceId: modelSourceId,
+      allowRepositoryAccess: true,
+      allowManagedApiSources: true,
+    });
+    const deployed = await active.request("POST", `${base}/agents/${agentId}/deploy`, {});
+    assert.equal(deployed.statusCode, 202, deployed.body);
+    const revisionId: string = deployed.json().data.id;
+
+    const revision = await active.boxed.transact((unit) =>
+      unit.revisions.findRevision(namespaceId, agentId, revisionId),
+    );
+    assert.ok(revision);
+    assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
+    const deployment = revision.credentialDeployment;
+    assert.ok(deployment);
+    assert.deepEqual(deployment.bindings.map(({ consumer }) => consumer.kind).sort(), [
+      "model",
+      "plugin",
+      "repository",
+    ]);
+    // Every single network & injection match uses whole-Agent subject without binary mixing.
+    assert.ok(
+      deployment.networkAccessPolicy.allowed.every(
+        (m) => m.subject === "agent" && m.binary === undefined,
+      ),
+    );
+    assert.ok(
+      deployment.networkAccessPolicy.allowed.some(
+        (m) =>
+          m.host === "api.github.com" &&
+          m.requestPolicy?.type === "http" &&
+          m.requestPolicy.method === "POST" &&
+          m.requestPolicy.path === `/repos/${fixtureRepository}/pulls`,
+      ),
+    );
+    assert.ok(
+      deployment.networkAccessPolicy.allowed.some(
+        (m) =>
+          m.host === "api.github.com" &&
+          m.requestPolicy?.type === "http" &&
+          m.requestPolicy.method === "GET" &&
+          m.requestPolicy.path === `/repos/${fixtureRepository}`,
+      ),
+    );
+    assert.ok(
+      deployment.networkAccessPolicy.allowed.some(
+        (m) =>
+          m.host === "gmail.googleapis.com" &&
+          m.requestPolicy?.type === "http" &&
+          m.requestPolicy.method === "GET" &&
+          m.requestPolicy.path === "/gmail/v1/users/**",
+      ),
+    );
+
+    // Stored revision passes Compute execution admission validation cleanly.
+    active.runtime.computeDriver.validateExecutionAdmission!(revision, "stored");
+
+    // TokenService currentSourceVersion works for both static and github-app-installation Sources.
+    const repoBinding = deployment.bindings.find(({ consumer }) => consumer.kind === "repository")!;
+    assert.equal(revision.harnessAuth?.method, "credential_source");
+    const instanceId = revision.harnessAuth.tokenServiceInstanceId!;
+    const modelVersion = await active.owner.currentSourceVersion(
+      { sourceRef: deployment.bindings[0]!.sourceRef, tokenServiceInstanceId: instanceId },
+      t.signal,
+    );
+    const repoVersion = await active.owner.currentSourceVersion(
+      { sourceRef: repoBinding.sourceRef, tokenServiceInstanceId: instanceId },
+      t.signal,
+    );
+    assert.ok(typeof modelVersion === "string" && modelVersion.length > 0);
+    assert.ok(typeof repoVersion === "string" && repoVersion.length > 0);
+
+    // Dedicated Codex enables the github-repository-rest skill for subject:"agent" PR publication.
+    const projected = Reflect.get(active.runtime.computeDriver, "projectGatewayRevision").call(
+      active.runtime.computeDriver,
+      revision,
+      undefined,
+    ) as {
+      nativeConfiguration: {
+        skills?: {
+          load?: { extraDirs?: readonly string[] };
+          entries?: Record<string, { enabled?: boolean }>;
+        };
+      };
+    };
+    assert.ok(projected.nativeConfiguration.skills?.load?.extraDirs?.length);
+    assert.equal(projected.nativeConfiguration.skills?.entries?.github?.enabled, false);
+    assert.notEqual(
+      projected.nativeConfiguration.skills?.entries?.["github-repository-rest"]?.enabled,
+      false,
     );
   },
 );

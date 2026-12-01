@@ -17,6 +17,8 @@ import { nodeProgramArguments } from "../compute/node-program.ts";
 import { resolverEgress } from "../kubernetes/network-policy.ts";
 import { boxConfigFiles } from "./strands-box-config.ts";
 import {
+  compileStockRoutes,
+  GITHUB_GIT_ENV,
   OPENAI_RESPONSES,
   STOCK_BOX_PROFILE,
   receiverEndpointPermits,
@@ -280,12 +282,24 @@ export function strandsBoxResources(
   }
   const stock = stockModelDelivery(context, options);
   const staged = stock?.staged;
+  const stagedSources = staged?.sources;
+  const hasRepository = stagedSources?.some((s) => s.presentation === "github_repository") ?? false;
+  const hasPlugin =
+    stagedSources?.some(
+      (s) => s.bindingRef !== "model" && s.presentation !== "github_repository",
+    ) ?? false;
+  const hasRotating = stagedSources?.some((s) => s.rotating) ?? false;
   const material = `${name}-material`;
+  const refresh = `${name}-refresh`;
   if (
     staged &&
     (r.workspaceSetup?.secretKeyRef.name === material ||
+      r.workspaceSetup?.secretKeyRef.name === refresh ||
       r.environment.some(
-        (entry) => "valueFrom" in entry && entry.valueFrom.secretKeyRef.name === material,
+        (entry) =>
+          "valueFrom" in entry &&
+          (entry.valueFrom.secretKeyRef.name === material ||
+            entry.valueFrom.secretKeyRef.name === refresh),
       ))
   ) {
     refuse();
@@ -367,8 +381,28 @@ export function strandsBoxResources(
       { name: "stock-material", mountPath: "/run/strands-material", readOnly: true },
       { name: "stock-release", mountPath: "/run/strands-release", readOnly: true },
     );
+    if (hasRotating) {
+      volumes.push({
+        name: "stock-refresh",
+        secret: {
+          secretName: refresh,
+          optional: true,
+          items: [{ key: "tokens.json", path: "tokens.json" }],
+          defaultMode: 0o440,
+        },
+      });
+      mounts.push({ name: "stock-refresh", mountPath: "/run/strands-refresh", readOnly: true });
+    }
     data.transportRef = JSON.stringify(transport.valueFrom.secretKeyRef);
   }
+  const boxManagedEnvs = new Set<string>([
+    OPENAI_RESPONSES.key,
+    ...(stagedSources?.flatMap((source) =>
+      source.presentation === "github_repository"
+        ? [source.environment, GITHUB_GIT_ENV]
+        : [source.environment],
+    ) ?? []),
+  ]);
   const seen = new Set<string>();
   for (const [index, entry] of r.environment.entries()) {
     if (
@@ -379,7 +413,7 @@ export function strandsBoxResources(
       refuse();
     }
     seen.add(entry.name);
-    if (stock && entry.name === OPENAI_RESPONSES.key) {
+    if (stock && boxManagedEnvs.has(entry.name)) {
       // Box supplies the child environment entry through its credential proxy.
       continue;
     }
@@ -508,6 +542,34 @@ export function strandsBoxResources(
     mounts.push({ name: "workload-identity", mountPath: identity.token.mountPath, readOnly: true });
     read.push(identity.token.mountPath);
   }
+  if (hasRepository) {
+    if (seen.has("GIT_CONFIG_GLOBAL")) {
+      refuse();
+    }
+    data["file-gitconfig"] = [
+      "[credential]",
+      "\thelper =",
+      '[credential "https://github.com"]',
+      "\tusername = x-access-token",
+      "\thelper = /opt/oce/strands-box/git-credential-box.mjs",
+      "[http]",
+      "\tsslVerify = true",
+      "\tfollowRedirects = false",
+      "",
+    ].join("\n");
+    environment.GIT_CONFIG_GLOBAL = "/run/strands-files/gitconfig";
+    mounts.push({
+      name: "inputs",
+      mountPath: "/run/strands-files/gitconfig",
+      subPath: "file-gitconfig",
+      readOnly: true,
+    });
+    read.push("/run/strands-files/gitconfig");
+    seen.add("GIT_CONFIG_GLOBAL");
+  }
+  if (hasRepository || hasPlugin) {
+    read.push("/usr/local/lib/oce", "/usr/share/git-core");
+  }
   const workspace = environment.OPENCLAW_WORKSPACE_DIR ?? "/home/node/workspace";
   if (!r.workspaceMounts.some((mount) => mount.mountPath === workspace && !mount.readOnly)) {
     refuse();
@@ -529,6 +591,24 @@ export function strandsBoxResources(
     privateDirectories: PRIVATE,
   };
   data["workload.json"] = JSON.stringify(manifest);
+  const stockRoutes =
+    stagedSources && context.revision.credentialDeployment
+      ? compileStockRoutes(
+          context.revision.credentialDeployment,
+          context.revision.credentialSources,
+        ).routes
+      : [responsesRoute()];
+  const extraExec =
+    hasRepository || hasPlugin
+      ? [
+          "/usr/bin/git",
+          "/usr/lib/git-core",
+          "/usr/local/bin/gh",
+          "/usr/bin/curl",
+          ...(hasRepository ? ["/opt/oce/strands-box/git-credential-box.mjs"] : []),
+          ...(hasPlugin ? ["/usr/local/lib/oce/plugins"] : []),
+        ]
+      : [];
   // File subPath projections avoid the atomic symlink generation directory that
   // the Box config protection masks. Secret references remain private files.
   Object.assign(
@@ -553,9 +633,10 @@ export function strandsBoxResources(
         ...libraryPaths.map((path) => `/${path}`),
         "/app/node_modules",
         "/opt/oce/runtime",
+        ...extraExec,
       ],
       network: stock
-        ? { routes: [responsesRoute()] }
+        ? { routes: stockRoutes }
         : { receiver: receiverEndpointPermits(options.policy.network) },
     }),
   );
