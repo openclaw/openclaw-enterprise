@@ -332,6 +332,8 @@ function lookupReasonCode(reason: string, entry: Entry): OpenShellOnlineGitReaso
   switch (reason) {
     case "execution_mismatch":
       return undefined;
+    case "request_not_allowed":
+      return "request_not_allowed";
     case "route_blocked":
       return entry.blocked === "withdrawn" || entry.blocked === "repository_expired"
         ? "access_withdrawn"
@@ -2348,7 +2350,7 @@ export class OpenShellGitRuntime {
         break;
       }
       if (entry.preview.native) {
-        reason = "route_pending";
+        reason = "request_not_allowed";
         break;
       }
       const acknowledgedStartup = entry.preview.startupId;
