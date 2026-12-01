@@ -4,7 +4,7 @@ searchable: false
 
 # Set up repository access for a team
 
-**Deprecated.** For new installations, use [OpenShell Git push](openshell-git-push.md) for a sandboxed Agent or [repository access](../repository-credentials.md) for the Kubernetes worker Token Service.
+**Deprecated legacy setup.** This procedure configures a separate Kubernetes worker Token Service and runs without an OpenShell Sandbox. It does not register a GitHub App Credential Client or deliver a Source through OpenShell Credential Proxy. For a new OpenShell Agent, follow [OpenShell Git push](openshell-git-push.md). For the separate prepared sender, start with [repository access](../repository-credentials.md#use-the-prepared-repository-sender).
 
 Connect one team repository to an organization-owned GitHub App, then ask a
 dedicated Codex Agent to push a branch and open a draft PR. Start with an

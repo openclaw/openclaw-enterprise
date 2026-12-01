@@ -1910,6 +1910,37 @@ export const createAgentProvisioningScenarios = {
     ],
     gap: "Simulated Console proof. No GitHub mint, PostgreSQL, IAM, or OpenShell runtime is exercised.",
   },
+  createGitHubMultiRepositoryClient: {
+    ...gitClientPreview,
+    name: "Multiple repositories under one GitHub App",
+    oauthCatalog: "github-app-namespaces",
+    repositoryOptions: [
+      {
+        repositoryRef: "application",
+        displayName: "example/application",
+        allowedProfiles: ["github-repository"],
+        githubAccess: { repository: "example/application", access: "read" },
+      },
+      {
+        repositoryRef: "tooling",
+        displayName: "example/tooling",
+        allowedProfiles: ["github-repository"],
+        githubAccess: { repository: "example/tooling", access: "write" },
+      },
+    ],
+    actions: [
+      ...gitClientPreview.actions,
+      { selector: 'input[data-repository-ref="tooling"]', click: true },
+    ],
+    description:
+      "An Installation administrator selects one GitHub App Client and sets separate Git levels for two approved repositories on one Agent draft.",
+    steps: [
+      "Check that both repositories are selected and that application is Read-only while tooling is Read/write.",
+      "Select Engineering repository App as the GitHub App Client. Change tooling to Read-only and back; application stays Read-only.",
+      "Save Agent draft. Inspect repositoryAccess for one Client ID and both repository references with their own access levels.",
+    ],
+    gap: "Simulated Console proof. No GitHub mint, PostgreSQL, IAM, or OpenShell runtime is exercised.",
+  },
   createGitHubClientNoClients: {
     ...gitClientPreview,
     name: "GitHub repository access without a registered App",

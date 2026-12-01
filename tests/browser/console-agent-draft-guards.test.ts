@@ -1414,7 +1414,7 @@ test("Console requires a registered GitHub App Client for per-repository Agent a
   );
 });
 
-test("Console saves, reopens, and edits GitHub repository access through Agent-scoped options", async (t) => {
+test("Console saves, edits, and removes two GitHub repositories under one App Client", async (t) => {
   // Register through the real Client route and TokenService signing-key verifier; no live credentials are used.
   const clock = createControlledClock();
   const tls = await createTlsMaterial(t);
@@ -1427,7 +1427,7 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
     appId: fixtureAppId,
     issuer: { apiOrigin, ca: tls.cert, clock },
   });
-  const { fixture, namespaceId, tooling } = setup;
+  const { fixture, namespaceId, app, tooling } = setup;
   const otherNamespace = await fixture.createNamespace("Other repository Apps", { ready: true });
   const privateKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   async function registerClient(displayName: string, ownerNamespaceId?: string) {
@@ -1447,6 +1447,7 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
   const sharedClientId = await registerClient("Shared repository App");
   const otherClientId = await registerClient("Other repository App", otherNamespace.id);
   const { page, agents } = await openRepositoryCreate(t, setup);
+  await repositoryCheckbox(page, app.repository).check();
   await repositoryCheckbox(page, tooling.repository).check();
   const clientSelect = page.getByLabel("GitHub App Client");
   async function checkScopedClientOptions() {
@@ -1458,7 +1459,7 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
   }
   await checkScopedClientOptions();
   await clientSelect.selectOption(clientId);
-  await page.getByLabel(`GitHub access for ${tooling.repository}`).selectOption("read");
+  await page.getByLabel(`GitHub access for ${tooling.repository}`).selectOption("write");
   const created = responseTo(page, "POST", `${fixture.origin}${agents}`);
   await page.getByRole("button", { name: "Save Agent draft" }).click();
   const response = await created;
@@ -1466,7 +1467,8 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
   const agent = (await response.json()).data;
   assert.equal(agent.repositoryAccess.githubAppClientId, clientId);
   assert.deepEqual(agent.repositoryAccess.repositories, [
-    { repositoryRef: "tooling", access: "read" },
+    { repositoryRef: "application", access: "read" },
+    { repositoryRef: "tooling", access: "write" },
   ]);
   // Reopening uses Agent-scoped options; omitting GitHub metadata here made the saved grant uneditable.
   const optionsPath = `${fixture.origin}${agents}/${agent.id}/repository-options`;
@@ -1476,28 +1478,46 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
   assert.equal(exactOptions.status(), 200);
   const optionData = (await exactOptions.json()).data;
   assert.ok(
-    optionData.some(
-      (entry: { repositoryRef: string; githubAccess?: unknown }) =>
-        entry.repositoryRef === "tooling" && entry.githubAccess,
+    ["application", "tooling"].every((repositoryRef) =>
+      optionData.some(
+        (entry: { repositoryRef: string; githubAccess?: unknown }) =>
+          entry.repositoryRef === repositoryRef && entry.githubAccess,
+      ),
     ),
   );
   await checkScopedClientOptions();
   assert.equal(await clientSelect.inputValue(), clientId);
+  assert.equal(await page.getByLabel(`GitHub access for ${app.repository}`).inputValue(), "read");
   const access = page.getByLabel(`GitHub access for ${tooling.repository}`);
-  assert.equal(await access.inputValue(), "read");
-  await access.selectOption("write");
+  assert.equal(await access.inputValue(), "write");
+  await access.selectOption("read");
   const saved = responseTo(page, "PATCH", `${fixture.origin}${agents}/${agent.id}`);
   await page.getByRole("button", { name: "Save repository access" }).click();
   const update = await saved;
   assert.equal(update.status(), 200, await update.text());
   const savedAccess = (await update.json()).data.repositoryAccess;
   assert.equal(savedAccess.githubAppClientId, clientId);
-  assert.deepEqual(savedAccess.repositories, [{ repositoryRef: "tooling", access: "write" }]);
+  assert.deepEqual(savedAccess.repositories, [
+    { repositoryRef: "application", access: "read" },
+    { repositoryRef: "tooling", access: "read" },
+  ]);
   await page.reload();
+  assert.equal(await page.getByLabel(`GitHub access for ${app.repository}`).inputValue(), "read");
   assert.equal(
     await page.getByLabel(`GitHub access for ${tooling.repository}`).inputValue(),
-    "write",
+    "read",
   );
+  await page.getByRole("button", { name: `Remove ${app.repository}`, exact: true }).click();
+  const removal = responseTo(page, "PATCH", `${fixture.origin}${agents}/${agent.id}`);
+  await page.getByRole("button", { name: "Save repository access" }).click();
+  const removed = await removal;
+  assert.equal(removed.status(), 200, await removed.text());
+  assert.deepEqual((await removed.json()).data.repositoryAccess.repositories, [
+    { repositoryRef: "tooling", access: "read" },
+  ]);
+  await page.reload();
+  await page.getByLabel(`GitHub access for ${tooling.repository}`).waitFor();
+  assert.equal(await page.getByLabel(`GitHub access for ${app.repository}`).count(), 0);
 });
 
 test("Create Agent saves a Source-backed draft when eligible GitHub repositories stay unchecked", async (t) => {
