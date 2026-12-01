@@ -150,7 +150,7 @@
     "tests/conformance/workspace-files-configuration.test.ts": 1600,
     "tests/conformance/workspace-files.test.ts": 1200,
     "tests/conformance/workspace-node-supervisor.test.ts": 13100,
-    "tests/docs/docs-length.test.mjs": 1600,
+    "tests/docs/docs-length.test.ts": 1600,
     "tests/docs/docs-server.test.ts": 200,
     "tests/docs/docs-site.test.ts": 6600,
     "tests/docs/generated-api-reference.test.ts": 2600,
