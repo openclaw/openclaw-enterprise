@@ -99,10 +99,10 @@ preparation:
 - `channels.msteams.appId` and `tenantId` must be literal GUIDs, not `${VAR}`
   references, because the Driver uses them as written.
 
-SharePoint and
-OneDrive attachment downloads, outgoing channel files, SSO, federated
-credentials and Teams approval workflows are not qualified;
-[Teams verification](../../testing/teams.md) lists the live checks.
+Channel file downloads from the Team's SharePoint site are qualified with a
+site-scoped `Sites.Selected` read grant. OneDrive chat attachments, outgoing
+channel files, SSO, federated credentials and Teams approval workflows are not
+qualified; [Teams verification](../../testing/teams.md) lists the live checks.
 
 The directory adapter lists
 standard channels and the selected Team's roster; private/shared channel

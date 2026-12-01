@@ -111,9 +111,7 @@ not additional restrictions enforced by the editor.
 
 Leave the destination empty when channel/group document sending is unnecessary.
 Text messaging and personal-chat file consent do not require it; channel/group
-images can use the native inline path when no site is configured. Incoming
-attachment downloads use message references and have separate permissions and
-network requirements.
+images can use the native inline path when no site is configured.
 
 ## Prepare attachment downloads
 
@@ -125,10 +123,10 @@ Set `channels.msteams.graphMediaFallback` to `true` to recover media through
 Graph when the callback does not provide a downloadable attachment.
 [Microsoft Graph documents the scope for Teams-hosted images](https://learn.microsoft.com/en-us/graph/api/chatmessagehostedcontent-get?view=graph-rest-1.0).
 
-For a file reference in SharePoint or OneDrive, the bot also needs application
-read access to the referenced file. Microsoft lists `Files.Read.All` for the
-[app-only download endpoint](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0).
-That permission grants read access to files across the tenant.
+Channel files live in the Team's SharePoint site. Grant the app
+`Sites.Selected`, and have a SharePoint or Global Administrator add a
+[`read` site permission](https://learn.microsoft.com/en-us/graph/api/site-post-permissions?view=graph-rest-1.0)
+for that site. `Files.Read.All` also works but reads every file in the tenant.
 
 For a controlled trial, review the actual attachment and redirect hostnames
 without recording signed URLs. Set the required hosts in the Installation's

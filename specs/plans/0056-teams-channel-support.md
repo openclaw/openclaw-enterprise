@@ -85,9 +85,7 @@ Storybook states need rebuilt screenshots and a short video.
   publicly trusted certificate, or an explicit reviewer decision that accepts
   the Dev Tunnel evidence below.
 - Cross-tenant tokens.
-- SharePoint and OneDrive document downloads. Microsoft refused the file content
-  (`403 accessDenied`) and the `Sites.Selected` assignment for the available
-  admin session.
+- OneDrive file downloads from personal and group chats.
 - Native qualification on AMD64 at the final head. All runs so far used arm64.
 - Full upstream CI, including Linux First Agent Smoke.
 
@@ -216,6 +214,15 @@ sent signed callbacks through a temporary Dev Tunnel to the `channels` listener.
 - Storybook was rebuilt at this commit, including the shared Slack and Teams
   directory field and the Teams `403` and `501` lookup states.
 
+**2026-12-01, SharePoint channel file at `41b2a576e796d84722cdaa6762b6d80ae68461db`.**
+The runtime inputs and images matched `5d79eef19`. The app had `Sites.Selected`
+with `read` on the one disposable Team site, and `fileHosts` named the verified
+SharePoint host. Graph answered the shared-file download with a `302` to one
+redirect host and then `200`. The original 25-byte file, the Graph download and
+the Gateway copy had the same SHA-256, and the bot replied in the thread with
+the file's line. After the grant, consent and test app were removed, Graph
+returned `403`.
+
 ## Change record
 
 - 2026-10-06: Created from the verified source baseline.
@@ -225,3 +232,4 @@ sent signed callbacks through a temporary Dev Tunnel to the `channels` listener.
 - 2026-12-01: Reorganized into current design, open holds and a dated verification record.
 - 2026-12-01: Updated the design for the shared directory field, provider transport, callback route kind, Teams settings rules and Helm listener validation.
 - 2026-12-01: Recorded the live Teams, directory, Helm channel-egress and Storybook evidence at `5d79eef19`.
+- 2026-12-01: Recorded the SharePoint channel file download and narrowed the file hold to OneDrive chat files.

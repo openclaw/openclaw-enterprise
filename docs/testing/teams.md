@@ -119,7 +119,8 @@ Microsoft request for successful delivery.
    Team without consent, both lookups report missing consent.
 10. Send a supported Teams file. Its bytes reach the Agent through the approved
     storage and redirect hosts, and an unapproved host is refused. Check an
-    inline image, a SharePoint file and a OneDrive file.
+    inline image, a channel file with a `Sites.Selected` read grant on the Team's
+    site, and a OneDrive file from a personal or group chat.
 11. For outgoing documents, grant a disposable SharePoint site, save its ID and
     deploy. Send a document into a permitted channel and check its bytes,
     destination folder and organization-scoped sharing. A missing destination
