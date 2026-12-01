@@ -1157,11 +1157,27 @@ export function renderAgentLogs(
     );
   }
 
+  const filterMinHeight = "--log-filter-min-height";
+
+  function hasActiveFilters() {
+    return hiddenLevels.size > 0 || filterInput.value.trim() !== "";
+  }
+
+  function retainPaneHeight() {
+    pane.style.setProperty(filterMinHeight, `${pane.getBoundingClientRect().height}px`);
+  }
+
   // Client-side only: filters narrow the rows already loaded, never the server read.
   function applyFilters() {
     // Check before changing row visibility, while the scroll position still reflects where the reader was.
     const keepAtBottom =
       following && rows > 0 && pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
+    // Keep Filter in place when hiding rows shortens the document below it.
+    if (rows > 0 && hasActiveFilters()) {
+      retainPaneHeight();
+    } else {
+      pane.style.removeProperty(filterMinHeight);
+    }
     for (const row of pane.children as HTMLCollectionOf<HTMLElement>) {
       row.hidden = !rowVisible(row);
     }
@@ -1175,7 +1191,7 @@ export function renderAgentLogs(
   // appends lines with no filter active does not re-announce it.
   function updateFilterStatus() {
     let text = "Filters search only the lines loaded in this view, not the whole container log.";
-    if (hiddenLevels.size > 0 || filterInput.value.trim() !== "") {
+    if (hasActiveFilters()) {
       // Gap and withheld notices have no level and are not counted.
       const lines = pane.querySelectorAll(":scope > [data-level]").length;
       const shown = pane.querySelectorAll(":scope > [data-level]:not([hidden])").length;
@@ -1193,6 +1209,10 @@ export function renderAgentLogs(
       return;
     }
     const atBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
+    // Following can grow a filtered pane until later lines evict visible rows.
+    if (rows + records.length > MAX_ROWS && hasActiveFilters()) {
+      retainPaneHeight();
+    }
     for (const row of records) {
       row.hidden = !rowVisible(row);
       pane.append(row);
@@ -1392,10 +1412,8 @@ export function renderAgentLogs(
       showLogError(null);
       logsAllowed = true;
       if (restart) {
-        pane.replaceChildren();
-        rows = 0;
+        clearShownLines();
         shownSelection = selection;
-        updateFilterStatus();
       }
       cursor = page.cursor;
       appendRecords(page.rows);

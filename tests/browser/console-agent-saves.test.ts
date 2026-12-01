@@ -2469,6 +2469,18 @@ test("Edit current Configuration opens the editor of a kept draft it returns to"
         }),
       }),
   );
+  // A serving Agent with browser chat turned off offers a context link to the draft.
+  await page.route(
+    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/native-admin`,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        json: {
+          data: { status: "unsupported", reason: "not-enabled" },
+          meta: { requestId: "req_test_edit_kept_chat" },
+        },
+      }),
+  );
   await page.clock.install({ time: new Date("2026-10-20T12:00:00Z") });
   await login(
     page,
@@ -2480,25 +2492,85 @@ test("Edit current Configuration opens the editor of a kept draft it returns to"
   await start.click();
   await page.waitForURL(/revision=draft/);
   await draftEditorInView(page);
-  // The kept draft is the same node when it comes back.
-  await page.locator(".agent-version-detail").evaluate((node) => {
-    node.dataset.kept = "";
-  });
-  // The editor can be in view before the draft's other reads land (its Secret's name, say); a
-  // draft left with one still pending is rebuilt on return, not kept.
-  await waitForIdleFetches(page);
-  await page.goBack();
-  await page.waitForURL((next) => next.searchParams.get("revision") === revision.id);
-  await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
-  await page.evaluate(() => {
-    const active = globalThis.document.activeElement;
-    if (active instanceof HTMLElement) {
-      active.blur();
+  const editor = page.getByLabel("Configuration JSON", { exact: true });
+  const original = await editor.elementHandle();
+  const requests = apiRequests(page, fixture.origin);
+  const hasFocus = (control: Locator) =>
+    control.evaluate((node) => node === document.activeElement);
+  async function reopenDraft(via: "button" | "picker" | "header" | "link") {
+    // A draft left with a read still pending is rebuilt on return.
+    await waitForIdleFetches(page);
+    await page.goBack();
+    await page.waitForURL((next) => next.searchParams.get("revision") === revision.id);
+    await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
+    await page.evaluate(() => {
+      const active = globalThis.document.activeElement;
+      if (active instanceof HTMLElement) {
+        active.blur();
+      }
+    });
+    if (via === "button") {
+      await start.scrollIntoViewIfNeeded();
+      await start.click();
+      await page.waitForURL(/revision=draft/);
+      await draftEditorInView(page);
+    } else {
+      if (via === "link") {
+        await page.getByRole("link", { name: "Open draft", exact: true }).press("Enter");
+      } else if (via === "header") {
+        await page.getByRole("button", { name: "Open draft", exact: true }).press("Enter");
+      } else {
+        await page.getByRole("combobox", { name: "Viewing version", exact: true }).press("Home");
+      }
+      await page.waitForURL(/revision=draft/);
+      await editor.waitFor();
+      if (via === "link") {
+        const tab = page.getByRole("tab", { name: "Configuration", exact: true });
+        assert.ok(await hasFocus(tab));
+      } else {
+        await page.waitForFunction(() => document.activeElement?.tagName === "H1");
+      }
+      for (let i = 0; i < 20 && !(await hasFocus(editor)); i++) {
+        await page.keyboard.press("Tab");
+      }
+      assert.ok(await hasFocus(editor));
     }
-  });
-  await start.scrollIntoViewIfNeeded();
-  await start.click();
-  await page.waitForURL(/revision=draft/);
-  await draftEditorInView(page);
-  assert.equal(await page.locator(".agent-version-detail[data-kept]").count(), 1);
+    assert.ok(await editor.evaluate((node, previous) => node === previous, original));
+  }
+  await reopenDraft("button");
+
+  // Returning to this same textarea must leave an insertion point at the active end.
+  const draft = '{ "note": "first draft here" }';
+  const left = draft.indexOf("draft");
+  const right = left + "draft".length;
+  for (const via of ["button", "picker", "header", "link"] as const) {
+    for (const [direction, caret, expected] of [
+      ["backward", left, "first Xdraft here"],
+      ["forward", right, "first draftX here"],
+    ] as const) {
+      await t.test(via + " with a " + direction + " selection", async () => {
+        await editor.fill(draft);
+        const selection = await editor.evaluate(
+          (node: HTMLTextAreaElement, { left, right, direction }) => {
+            node.setSelectionRange(left, right, direction);
+            return [node.selectionStart, node.selectionEnd, node.selectionDirection];
+          },
+          { left, right, direction },
+        );
+        assert.deepEqual(selection, [left, right, direction]);
+        await reopenDraft(via);
+        const range = await editor.evaluate((node: HTMLTextAreaElement) => [
+          node.selectionStart,
+          node.selectionEnd,
+        ]);
+        await page.keyboard.type("X");
+        assert.deepEqual(
+          { range, text: await editor.inputValue() },
+          { range: [caret, caret], text: draft.replace("first draft here", expected) },
+        );
+      });
+    }
+  }
+  await original.dispose();
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
