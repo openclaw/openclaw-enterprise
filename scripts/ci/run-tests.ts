@@ -681,18 +681,12 @@ async function runLane(
               ({ code, status }) => code === "expected-test-not-passed" && status === "failed",
             )
           ) {
-            if (failure.kind === "native-first-agent-proof") {
+            process.stderr.write(
+              `::notice title=Native first-Agent proof failure::The registered native redeployment case reported a failure at proof stage ${failure.failureStage}.\n`,
+            );
+            if (failure.modelPhase) {
               process.stderr.write(
-                `::notice title=Native first-Agent proof failure::The registered native redeployment case reported a failure at proof stage ${failure.failureStage}.\n`,
-              );
-              if (failure.modelPhase) {
-                process.stderr.write(
-                  `::notice title=Native first-Agent model-outcome phase::The registered native redeployment case reported a model-outcome failure during its ${failure.modelPhase} proof.\n`,
-                );
-              }
-            } else {
-              process.stderr.write(
-                `::notice title=OpenShell credential replacement failure::The registered credential replacement case reported a failure at stage ${failure.stage}.\n`,
+                `::notice title=Native first-Agent model-outcome phase::The registered native redeployment case reported a model-outcome failure during its ${failure.modelPhase} proof.\n`,
               );
             }
           }

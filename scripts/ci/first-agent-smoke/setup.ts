@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { configureModelProviderDNS } from "../../../tests/helpers/runtime-model-provider.mjs";
+import { configureModelProviderDNS } from "../../../tests/helpers/runtime-model-provider.ts";
 import {
   minute,
   modelAddress,
@@ -19,6 +19,8 @@ import {
 } from "./process.ts";
 
 type Api = (method: string, path: string, body?: unknown) => Promise<unknown>;
+
+export class MalformedSuccessfulApiReplyError extends Error {}
 
 export function createApi(origin: string, key: string): Api {
   return async (method, path, body) => {
@@ -53,11 +55,17 @@ export function createApi(origin: string, key: string): Api {
     try {
       envelope = JSON.parse(text);
     } catch {
-      throw new Error(`${method} ${path}: HTTP ${response.status} without JSON`);
+      const message = `${method} ${path}: HTTP ${response.status} without JSON`;
+      throw response.ok ? new MalformedSuccessfulApiReplyError(message) : new Error(message);
     }
     if (!response.ok) {
       throw new Error(
         `${method} ${path}: HTTP ${response.status} ${JSON.stringify(wireField(envelope, "error"))}`,
+      );
+    }
+    if (envelope === null) {
+      throw new MalformedSuccessfulApiReplyError(
+        `${method} ${path}: HTTP ${response.status} without a response envelope`,
       );
     }
     return wireField(envelope, "data");
@@ -202,7 +210,14 @@ export interface Pod {
   };
   status?: {
     phase?: string;
-    conditions?: { type: string; status: string }[];
+    conditions?: { type: string; status: string; lastTransitionTime?: unknown }[];
+    containerStatuses?: {
+      name: string;
+      ready?: boolean;
+      restartCount?: number;
+      state?: { running?: { startedAt?: unknown }; waiting?: unknown; terminated?: unknown };
+      lastState?: { terminated?: unknown };
+    }[];
   };
 }
 
