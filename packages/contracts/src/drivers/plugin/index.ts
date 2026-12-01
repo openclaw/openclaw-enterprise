@@ -3,6 +3,7 @@ import type { PluginDeploymentContract } from "./deployment.ts";
 import type {
   Agent,
   AgentPluginCredentialSlot,
+  ConnectionEndpoint,
   ConnectionTemplateVersion,
   StoredCredentialSource,
   Namespace,
@@ -35,6 +36,11 @@ export interface PluginDriver extends Driver {
   readonly harnessId: "openclaw" | "codex";
   readonly policyCapabilities: PluginPolicyCapabilities;
   readonly describeDeployment?: PluginDeploymentContract["describeDeployment"];
+  /** Exact native requests that need the dedicated Harness account for an enabled selection.
+   * OCC binds them to the admitted account origin and executable under the Installation ceiling. */
+  hostedAccountRequests?(
+    plugins: PluginDesiredState,
+  ): readonly (ConnectionEndpoint & { readonly method: "GET" | "POST" })[];
   /**
    * Matches only source metadata authorized by OCC. Template versions are keyed by Source ID;
    * OCC checks the original consent issuer and MCP resource before passing the current approved

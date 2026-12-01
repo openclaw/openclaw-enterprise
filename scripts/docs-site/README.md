@@ -70,7 +70,7 @@ from published pages to it fail validation. A GitHub source link can cite the
 record. List every other Markdown page exactly once, visible or hidden. The local
 [navigation schema](./navigation.schema.json) describes the accepted format.
 
-`word-count.mjs` checks every tracked or nonignored Markdown file returned by
+`word-count.ts` checks every tracked or nonignored Markdown file returned by
 Git, including root documentation, specs, generated reference, and new author
 drafts. It reports pages above the 1,500-word review threshold and fails pages
 above the 2,500-word hard limit. The approved single-page API reference exception

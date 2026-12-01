@@ -201,8 +201,9 @@ Use a kubeconfig with an explicit `https://` server URL, server verification
 and a configured credential.
 The tool resolves the selected context into a private temporary copy before
 its first Kubernetes request. Each read uses a short-lived kubectl proxy on a
-private Unix socket. The command sends a GET for the selected API path and
-reports redirects as unknown without following them. For EKS, the tool also
+private Unix socket. Only `ENOENT` or `ECONNREFUSED` while connecting to that
+socket can trigger a retry. The command never replays a GET and reports
+redirects as unknown without following them. For EKS, the tool also
 verifies the copy's endpoint, TLS name and CA against the intended
 cluster. The copy includes any configured CA and file-backed client certificate
 and key. Without a configured CA, ordinary HTTPS uses system trust.
@@ -245,6 +246,12 @@ writing its result. After a forced termination or cleanup error, check `TMPDIR`
 for that run's child directory. It can contain a credential-bearing
 `kubeconfig.json`. Once the process has stopped, remove that exact directory
 and keep its contents private during removal.
+
+If the report says it could not connect to the local kubectl proxy, check that
+`kubectl` can start and create a Unix socket under the selected `TMPDIR`.
+That read sent no GET and tells you nothing about cluster reachability.
+A timeout after connecting to the proxy does not establish whether the API
+received the GET.
 
 Each result is `passed`, `failed`, or `unknown`, with a next action for failed or
 unknown checks. Exit status is `0` when all requested checks passed, `1` when any
