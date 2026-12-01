@@ -2248,6 +2248,47 @@ test(
     const authorizedWriteRotate = await inject("POST", renewalPath, undefined, writeRenewalAPI);
     assert.equal(authorizedWriteRotate.statusCode, 200, authorizedWriteRotate.body);
 
+    // Saved access narrowed without a withdrawal (as a save did before the renewal recheck):
+    // today renewal is refused and nothing is queued, so recovery is manual. Whether this state
+    // should queue the withdrawal automatically is an open design question.
+    const writePeerAgent = await state.read((view) =>
+      view.agents.findAgent(namespaceId, writePeerId),
+    );
+    assert.ok(writePeerAgent);
+    const narrowedWithoutSave = await state.transact((unit) =>
+      unit.agents.updateConfiguration(
+        namespaceId,
+        writePeerId,
+        writePeerAgent.configurationId,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        selected("read"),
+      ),
+    );
+    assert.deepEqual(narrowedWithoutSave?.repositoryAccess, selected("read"));
+    const attemptsBeforeUnqueuedRefusal = deliveryAttempts;
+    const logsBeforeUnqueuedRefusal = observedLogs.length;
+    const refusedWithoutWithdrawal = await inject("POST", renewalPath, undefined, writeRenewalAPI);
+    assert.equal(refusedWithoutWithdrawal.statusCode, 503, refusedWithoutWithdrawal.body);
+    assert.equal(deliveryAttempts, attemptsBeforeUnqueuedRefusal);
+    assert.ok(
+      observedLogs
+        .slice(logsBeforeUnqueuedRefusal)
+        .some(
+          (entry) =>
+            entry.event === "git-source.delivery-recipient-warning" &&
+            entry.code === "CREDENTIAL_DELIVERY_REFUSED" &&
+            entry.namespaceId === namespaceId &&
+            entry.agentId === writePeerId &&
+            entry.revisionId === writePeerRevision.id &&
+            entry.reason === "repository_access_revoked",
+        ),
+    );
+    assert.equal(await work(repositoryRemovalWorkKey(writePeerRevision.id)), undefined);
+
     const writePeerPath = `${base}/agents/${writePeerId}`;
     const downgraded = await request("PATCH", writePeerPath, {
       configurationId: config.json().data.id,

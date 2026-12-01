@@ -79,10 +79,10 @@ may finish.
 Remove the Agent's Source-backed repository selection using its **Repositories**
 settings. Saving a downgrade from Read/write to Read-only, or a different GitHub
 App Client, on a running Agent also withdraws its Git access; restoring the
-earlier setting does not bring it back. Stop and redeploy the Agent to restore
-Git. Check that the deployment's Git delivery is withdrawn and that a fresh
-Git read fails. Send a model request through the same Agent to verify that its
-independent model credential continues to work. See the [Git withdrawal flow](../flows/agent-repository-credentials.md#2-freeze-a-deployable-revision).
+earlier setting does not bring it back. Check that the deployment's Git
+delivery is withdrawn and that a fresh Git read fails. Send a model request
+through the same Agent to verify that its independent model credential
+continues to work. Stop and redeploy the Agent to restore Git. See the [Git withdrawal flow](../flows/agent-repository-credentials.md#2-freeze-a-deployable-revision).
 
 Prepared Git uses a separate standing or finite session procedure.
 [Prepared native Git access](../reference/repository-credentials/prepared-native-git.md#what-a-request-authorizes)
