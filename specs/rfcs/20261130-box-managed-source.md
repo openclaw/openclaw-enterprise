@@ -8,7 +8,7 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261130-box-managed-source
 - **Created:** 2026-11-30
-- **Last updated:** 2026-11-30
+- **Last updated:** 2026-12-01
 - **RFC PR:** [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
 - **Implementation plan:** [Strands Box protected execution](../plans/20261118-strands-box.md)
 - **Related:** [Credential Design 1.0](20261124-credential-design-1-0/index.md) · [Stock launcher](20261125-stock-box-launch.md) · [Implementation #7382](https://github.com/openclaw/openclaw-enterprise/pull/7382)
@@ -17,23 +17,22 @@ author: freeqaz-openai
 
 ## Summary
 
-Bind one managed static OpenAI `CredentialSource` under `occ` `TokenService` to one Strands Box Agent revision. Before releasing the Harness, paired Box drivers verify the Pod received the current Source version, approved policy, and fresh challenge. Operators withdraw that binding, block new HTTP chats immediately, and confirm retirement via `Stop` without revoking the provider key or affecting peers.
+Bind one required OpenAI `CredentialSource` to an Agent revision. To end access, **withdraw,
+request Stop, then verify revocation**. Withdrawal blocks new OCE HTTP chats. Running processes
+can still use Box until the Pod stops. Other authorized consumers must retain access.
 
 ## Motivation
 
-The [dedicated-key pilot](20261125-stock-box-launch.md) (`#7373`) mounts a revision Secret with no OCE grant to withdraw. Stock Strands Box also enforces policy across the entire contained Agent and cannot identify which child executable sent a request, so executable-scoped (`binary`) rules cannot authorize whole-Agent Box access.
+The [dedicated-key pilot](20261125-stock-box-launch.md) has no grant to withdraw. Stock Box
+cannot identify the calling child, so an executable grant cannot authorize the whole Agent.
 
 <a id="scope"></a>
 
 ## Goals
 
-Separate **who may use a Source** (IAM and Installation `agentGrants`) from **which requests may carry it** (Box policy and injection rules). Keep `#7373` and OpenShell `binary` rules unchanged.
-
-| Scope                            | Config & admission                                                 | Custody & withdrawal                                                             |
-| -------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| Dedicated-key (`#7373`)          | `stockLauncher` only; `api_key` (`unprotected`)                    | Revision Secret; no OCE grant; no migration                                      |
-| Managed Source (`#7641`/`#7382`) | `stockLauncher.agentGrants`; `credential_source` (v8 `standalone`) | `occ` `TokenService`; `503` chat gate, Stop-confirmed revocation, `409` rotation |
-| Model + Git (`#6505`)            | Separate [RFC](20261118-strands-box/index.md) and plan             | Adds GitHub App repository grants and live Git withdrawal                        |
+- Let IAM and the Installation decide who may use a Source. Let Box enforce one HTTPS route.
+- Keep the pilot (`#7373`, `api_key`, `unprotected`, no migration) and OpenShell's executable rules unchanged.
+- Leave repository grants to the [combined model and Git RFC](20261118-strands-box/index.md) (`#6505`).
 
 <a id="design"></a>
 
@@ -41,7 +40,8 @@ Separate **who may use a Source** (IAM and Installation `agentGrants`) from **wh
 
 ### Grant and admission
 
-The first profile accepts one **required** static OpenAI `CredentialSource` on stock Box `v0.3.3`; configure `strands-box-sandbox` identically on API and Worker:
+Configure `strands-box-sandbox` identically on API and Worker for Box `v0.3.3`. This excerpt
+names one Agent in its OCE-managed Kubernetes tenant namespace.
 
 ```yaml
 kubernetes:
@@ -53,87 +53,130 @@ kubernetes:
         profile: openai-responses
 ```
 
-- **Tenant namespace.** Set `namespace` to the exact Kubernetes tenant namespace name (`oce-<hash>` for an OCE-managed Namespace, or the pre-existing Kubernetes namespace name where supported)—never the OCE display name or control-plane peer namespace.
-- **Whole-Agent subject (`subject: "agent"`).** `openai-responses` permits only intercepted HTTPS `POST api.openai.com:443/v1/responses` with the execution's Bearer placeholder. Box injects the key inside the outer container; every process in the contained Agent can use that route without reading the key. The workload chooses model, tools, and body; apply provider spending limits and separate Agents when rights differ.
-- **Admission checks.** Before saving a v8 `standalone` revision, OCC/API verifies:
-  1. Deployer and Agent service principal hold `credential_source:operate` on `source-a`.
-  2. The single `agentGrants` entry matches the Kubernetes tenant namespace, `agent-a`, `source-a`, and `openai-responses`.
-  3. [The saved Agent](../../docs/reference/credential-sources.md#bind-a-source-to-an-agent) selects `source-a` (ready `static`, `provider_preset: "openai"`, no Connection Template) in `credentialSources` and `harnessAuth` (`method: "credential_source"`).
-  4. Dedicated Codex uses the default Responses endpoint without plugins, Git bindings, network proxy, standalone search, or extra Sources.
-  5. Paired `StrandsBoxSandboxDriver` and `StrandsBoxCredentialProxyDriver` share one registration ID and accept `subject: "agent"`.
+OCC/API requires all six checks for v8 `standalone` admission.
 
-OCC/API rejects mismatches, mixed `subject: "agent"` and `binary` rules, and dedicated-key fallback before provisioning. [Pilot isolation prerequisites](20261125-stock-box-launch.md) still apply (isolated cluster, `oce-strands-box` RuntimeClass exemption with `ValidatingAdmissionPolicy` and deny binding, enforced AppArmor/seccomp profiles, restricted workload/Secret/exec access). Git, other profiles, and live rotation remain out of scope.
+- The entry matches the derived namespace, Agent, Source and profile.
+- The deployer and Agent service principal each hold `credential_source:operate` on that Source.
+- The [saved Agent](../../docs/reference/credential-sources.md#bind-a-source-to-an-agent) selects it in both `credentialSources` and `harnessAuth` (`method: "credential_source"`).
+- The Source is ready, `static`, with `provider_preset: "openai"` and no Connection Template.
+- Dedicated Codex uses the default Responses endpoint without plugins, Git, network proxy, standalone search or extra Sources.
+- The registered Driver pair supports `subject: "agent"`.
+
+Reject mismatches and mixed `agent` and `binary` rules. Never fall back to the dedicated key.
+
+Box replaces this execution's Bearer placeholder only on intercepted HTTPS
+`POST api.openai.com:443/v1/responses`. Every contained process may use that route.
+The key must stay unreadable to the Agent and its children. The workload chooses the model,
+tools and request body. Set provider spending limits and separate Agents when rights differ.
+
+Keep the [pilot safeguards](20261125-stock-box-launch.md). Isolate the cluster. Protect the
+`oce-strands-box` RuntimeClass exemption with `ValidatingAdmissionPolicy` and a deny binding.
+Enforce AppArmor and seccomp. Restrict access to workloads, Secrets and exec.
 
 ### Activation
 
-Follow [staged startup](20261124-credential-design-1-0/installation-credential-ownership.md#amendment-start-a-fresh-harness-at-activation); paired Box drivers verify this private binding before release:
+[Staged startup](20261124-credential-design-1-0/installation-credential-ownership.md#amendment-start-a-fresh-harness-at-activation)
+must bind the Pod UID, `sandboxId`, `revisionId`, `configurationId`, Source ID and version,
+policy and configuration hashes, and a fresh challenge to one release.
 
-```text
-Pod UID + Agent revision (sandboxId, revisionId) + configurationId + Source ID/version + policyHash + configHash + fresh challenge
-```
+1. **Pin the recipient.** Sandbox checks Deployment ownership and pins the listener's TLS certificate to the Pod UID. Worker checks Source authority and the grant.
+2. **Deliver the key.** Credential Proxy resolves the Source through `occ` TokenService. It writes an immutable, Pod-owned `-material` Secret for the outer launcher alone.
+3. **Check the delivery.** The idle launcher reads the key once and reports the admitted `policy.dw` and `box.toml` hashes, version, challenge and `released: false`. Credential Proxy checks the delivery against the current Source. Sandbox verifies the pinned report.
+4. **Authorize release.** Worker rechecks both principals and the grant. Compute requires both Drivers ready for the same target. Sandbox may create the immutable, Pod-owned `-release` ConfigMap only if that authorization and binding still hold.
+5. **Start once.** The launcher verifies the release, consumes the challenge once and starts Box with the retained key. Compute opens chat after it authenticates the serving Harness and confirms workspace-node enrollment.
 
-```mermaid
-flowchart LR
-    Idle["Idle Pod"] -. pin peer & write material .-> Prepared["Policy & key measured"]
-    Prepared -. reauthorize & verify binding .-> Running["Box v0.3.3 running"]
-    Running -. verify readiness .-> Chat["Chat available"]
-```
-
-| Stage                    | Owner & invariant                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provisionStagedHarness` | **Sandbox** pins the listener TLS certificate to the Pod UID and checks Pod-to-Deployment ownership. **Worker** checks Source authority and `agentGrants`, then calls **Credential Proxy** (`configureDeployment`) with a source-bound **TokenService** resolver to write the immutable Pod-owned `-material` Secret (outer launcher only).                                                                                                                                                                                                  |
-| `prepareStagedHarness`   | **Trusted launcher** reads `-material` once into memory, hashes `policy.dw` and `box.toml`, generates a fresh challenge, and reports `{ versions, challenge, configHash, policyHash, released: false }` over the pinned listener with Box idle. **Credential Proxy** (`getDeploymentStatus`) checks `-material` against that report and **TokenService**'s current version (`CREDENTIAL_SOURCE_VERSION_CHANGED` on drift). **Sandbox** (`observeNetworkPolicy`, `prepareStagedHarness`) verifies the certificate and measured binding above. |
-| Pre-activation gate      | **Worker** reauthorizes both principals on the Source and rechecks `agentGrants`. **Compute** confirms **Sandbox** and **Credential Proxy** are `ready` for the same `configurationId` and target.                                                                                                                                                                                                                                                                                                                                           |
-| `activateStagedHarness`  | **Sandbox** rechecks peer, binding, and current version, then writes the immutable Pod-owned `-release` ConfigMap. **Trusted launcher** verifies that release, consumes the challenge once, and starts stock Box `v0.3.3` with its retained key snapshot.                                                                                                                                                                                                                                                                                    |
-| Publish chat             | **Compute** confirms authenticated Harness serving status and workspace-node enrollment before publishing chat.                                                                                                                                                                                                                                                                                                                                                                                                                              |
-
-After a lost reply, **Compute** adopts only the authenticated original Pod and release. A replacement Pod or restarted launcher cannot reuse the release or fetch a fresh key, though its launcher may mount an existing `-material` Secret until `Stop` retires the Pod; track uncertain copies until retirement. Maintenance reauthorizes the published revision and refreshes DNS only, never activating a held launcher.
+If the reply is lost, Compute may adopt only the original authenticated Pod and release.
+A replacement Pod or restarted launcher cannot reuse the release or fetch a fresh key.
+It may mount existing material. Track uncertain copies until Stop confirms retirement.
+Maintenance rechecks authority and refreshes DNS without releasing an idle launcher.
 
 ### Withdrawal, Stop, and rotation
 
-Stock Box loads a startup key snapshot; live model detachment and rotation require `Stop`.
+1. **[Withdraw](../../docs/reference/credential-sources/withdrawal.md) the binding.** OCC/API records `pending` and blocks starts (`CREDENTIAL_WITHDRAWN`) and new HTTP chats for that revision, even with Worker offline.
+2. **Request [Stop](../../docs/reference/agents/deployment.md) separately.** Worker rechecks the caller's authority for each action. Credential Proxy cannot detach the key in place (`CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT`).
+3. **Verify revocation.** Check the stopped revision's `revoked` record (`WITHDRAWAL_REVISION_RETIRED`) and audit event. After Worker clears `activeRevisionId`, the status endpoint returns `404`.
 
-1. **Withdraw (`agent:operate`).** Operator [withdraws](../../docs/reference/credential-sources/withdrawal.md) the model Source. **OCC/API** immediately records `pending`, blocking new starts (`CREDENTIAL_WITHDRAWN`) and returning `503` on new `POST /agents/{agentId}/chat` calls even with **Worker** offline. Already-running turns and processes can still use Box's in-memory snapshot until `Stop` ends the Pod. **Worker** rechecks requester `agent:operate`; **Credential Proxy** refuses in-place detachment (`CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT`), keeping withdrawal `pending` across retries and restarts.
-2. **Stop (`agent:operate`).** Operator requests [Stop](../../docs/reference/agents/deployment.md). **Worker** rechecks Stop authority and runs `Compute.stopRevision`. **Compute** stops the Gateway and routes, **Sandbox** deletes and fences the Pod (removing `-material` and `-release`), and **Credential Proxy** confirms `-material` is absent (`removeDeployment`). A missing tenant namespace or `404` alone never confirms retirement.
-3. **Confirm revocation.** **Worker** records `revoked` (`WITHDRAWAL_REVISION_RETIRED`) and emits the audit event only after all three confirmations succeed, before clearing `activeRevisionId`. If **Worker** restarts after teardown before recording revocation, a retried `Stop` reconciles the stopped revision from Compute's history, confirms retirement, records `revoked`, and emits the audit event. After `activeRevisionId` clears, status returns `404`; check the stopped revision's revocation record and audit event.
+Compute stops the Gateway and routes. Sandbox fences and deletes the Pod, `-material` and
+`-release`. Credential Proxy confirms the Secret is gone. Worker needs all three confirmations
+before recording revocation, emitting the event and clearing the pointer. A missing namespace
+or `404` alone cannot confirm retirement.
 
-Peers keep their bindings. Withdrawal scopes to the **Agent revision**, not the saved draft or Source: redeploying while `agentGrants`, `credentialSources`, and `harnessAuth` still name that Source grants it again if both principals remain authorized. Leave the Agent stopped or update those selections before redeploying.
+Retry a failed Stop. Until revocation is recorded, withdrawal stays pending across restarts.
+Worker can confirm retirement of the original revision from Compute's history.
 
-**Key rotation (`409` guard).** **TokenService** rejects `PATCH` secret replacement with `409` (keeping the stored version) while the approved Agent runs, has an `activeRevisionId`, or retains Box workload ConfigMaps referencing that Source in the tenant namespace. To rotate, `Stop` the Agent, confirm retirement, update the Source, then deploy a new revision under the same registration. Provider revocation cuts off all holders immediately.
+The saved draft and Source survive. Matching selections and permissions grant access again
+on redeploy. Change them or keep the Agent stopped. To rotate, confirm retirement, update
+the Source and redeploy under the same registration. Provider revocation can affect all holders.
 
 ## Interface changes
 
 ### APIs
 
-- `POST /agents/{agentId}/chat` returns `503` while the active Box revision's model binding is `pending` withdrawal.
-- `PATCH /namespaces/{namespaceId}/credential-sources/{credentialSourceId}` with `secret` returns `409` while the approved Agent is active or retained workload inputs reference that Source.
-- Other profiles are unchanged.
+- `POST /agents/{agentId}/chat` must return `503` for new calls while this required Box binding's withdrawal is pending. This proposal leaves other profiles unchanged.
+- `PATCH /namespaces/{namespaceId}/credential-sources/{credentialSourceId}` with `secret` must preserve the version and return `409` if the approved Agent runs, has an `activeRevisionId`, or retained Box workload ConfigMaps reference the Source.
 
 ### IAM
 
-Reuse [`credential_source:operate`](../../docs/reference/credential-sources.md#bind-a-source-to-an-agent) for both principals on the Source, and `agent:operate` for withdrawal and `Stop`. The contained Agent needs no Secret access.
+Reuse [`credential_source:operate`](../../docs/reference/credential-sources.md#bind-a-source-to-an-agent) for both principals and `agent:operate` for withdrawal and Stop. The contained Agent needs no Secret access.
 
 ### Database entities
 
-Extend PostgreSQL `NetworkAccessPolicy` and `CredentialInjectionPolicy` validators to accept `{ subject: "agent", ... }` and reject mixed `subject: "agent"` and `binary` entries. Preserve executable-only repository grants and canonical history through `0100`. Confirm the next migration slot and obtain separate approval.
+Extend PostgreSQL's `NetworkAccessPolicy` and `CredentialInjectionPolicy` validators to accept
+`subject: "agent"` and reject mixed subjects. Preserve executable-only repository grants and
+history through `0100`. Confirm the next migration slot and obtain separate approval.
 
 ### Driver contracts
 
-Set `kubernetes.stockLauncher.agentGrants` under `strands-box-sandbox` identically on API and Worker; omit `agentGrants` for `#7373` or `stockLauncher` for the default receiver. Paired `StrandsBoxSandboxDriver` and `StrandsBoxCredentialProxyDriver` share one registration ID, enforce `subject: "agent"`, require Installation route approval, and reject unsupported pairs, conflicting grants, and dedicated-key fallback. Keep the original API, Worker, registration pair, and grant until `Stop` retires every managed revision.
+`StrandsBoxSandboxDriver` and `StrandsBoxCredentialProxyDriver` must share a registration ID
+and enforce the Installation grant. Reject conflicting grants and unsupported pairs.
+Omit `agentGrants` for the pilot or `stockLauncher` for the default receiver.
+Keep the original API, Worker, pair and grant until Stop retires every managed revision.
 
 ## Simplifications
 
-Reuse staged activation (`provisionStagedHarness`, `prepareStagedHarness`, `activateStagedHarness`). Add no shared release API, inference relay, or new permission.
+Check the binding inside `activateStagedHarness`. No shared release API, inference relay or new permission is needed.
 
 ## Acceptance Criteria
 
-On isolated ARM64 Helm with PostgreSQL and stock Box `v0.3.3`, verify through a saved Agent:
+Use saved Agents on isolated ARM64 Helm with PostgreSQL and stock Box `v0.3.3`.
 
-- **AC-1 · Use.** Complete an authenticated turn and confirm child key isolation. Reject a saved Source differing from `agentGrants` even if authorized. Deny missing permissions, wrong Agent, wrong tenant namespace, wrong route, or wrong method.
-- **AC-2 · Startup.** Reject replacement Pods, stale policy/config hashes, stale Source version (`CREDENTIAL_SOURCE_VERSION_CHANGED`), and challenge reuse. Recover a lost activation reply without starting a second Harness. Confirm maintenance never activates a held launcher.
-- **AC-3 · Withdrawal and rotation.** Verify `PATCH` rotation returns `409` while Agent A is active. Withdraw A's Source: new `POST /agents/{agentId}/chat` calls return `503` with Worker offline, peer B chats normally, and failed `Stop` stays `pending` across restarts. Retry `Stop`, confirm Pod and `-material` retirement, and read back A's `revoked` record and audit event. Separately, interrupt Worker after teardown before recording revocation; verify `Stop`/restart reconciles the revision and Source (even after `activeRevisionId` clears), records `revoked`, and emits the audit event. Rotate the retired Source (`200`), then deploy a new revision for A with an approved Source; only the new binding works and the old revision stays revoked. Test provider revocation separately.
-- **AC-4 · Upgrade.** Upgrade from `0100` (migrator, API, and Workers before writing any `subject: "agent"` revision). Reject invalid or mixed subjects, preserve executable-only grants, and verify API and Worker read both forms.
+**AC-1 · Use**
+
+- Complete an authenticated turn. Verify the effective procfs masks. Check that children cannot read the key.
+- Reject a saved Source that differs from the grant even when both principals may use both Sources.
+- Deny missing permissions, wrong Agent, tenant, route or method.
+
+**AC-2 · Startup**
+
+- Between the final status check and release, revoke authority or replace the Pod, policy or configuration. Each change must prevent release.
+- Reject a substituted key at the same version, a stale version (`CREDENTIAL_SOURCE_VERSION_CHANGED`) and a reused challenge.
+- Recover a lost reply with one Harness. Maintenance must leave a held launcher idle.
+
+**AC-3 · Withdrawal and rotation**
+
+A's grant cannot admit B. Give B its own Installation, grant and Source with the same test key.
+This checks two separately authorized consumers of one key. Sharing one Source remains unproven
+until a second binding is supported.
+
+- With Worker offline, withdraw A. New HTTP chats on A return `503`. B must chat before withdrawal, while A is pending and after A stops.
+- Fail Stop and restart Worker. Verify `pending`. Retry Stop and confirm retirement.
+- Interrupt Worker after teardown, before recording revocation. Retry Stop. Separately interrupt it after recording, before clearing the pointer. In both cases verify the original record and audit event after the pointer clears.
+- Rotation must fail with `409` while A runs and succeed with `200` after retirement. Reauthorize and redeploy A. Only A's new binding works. Test provider revocation separately.
+
+**AC-4 · Upgrade**
+
+Upgrade the migrator, API and all Workers from `0100` before writing any `subject: "agent"`
+revision. Both readers must accept both forms, reject invalid or mixed subjects and preserve
+executable-only grants.
 
 ## Delivery and verification
 
-Require human review before landing `#7382`. Before enabling grants, confirm lifecycle ownership, qualify `#7373` on Box `v0.3.3` (including node profiles), upgrade migrator and readers, and pass AC-1–4. Drain managed revisions under their original pair before reverting readers or switching registrations. Report controlled and live results separately. Combined Git stays in the linked plan.
+These guarantees are proposed. In `#7382`, Credential Proxy checks TokenService before Sandbox
+derives the target again. Prove the same authorization, target and key hold through release.
+The draft blocks new HTTP chats for any Harness whose model Source has a withdrawal record,
+even outside Box or after revocation.
+Narrow that check and verify a non-Box Harness retains its existing behavior.
+
+Installed proof is pending. Require human review of `#7382`. Before enabling grants, confirm
+lifecycle ownership, qualify `#7373` and its node profiles, and pass AC-1–4. Report controlled
+and live results separately. Drain revisions under the original pair before rollback or switching registrations.
