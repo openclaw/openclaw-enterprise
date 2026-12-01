@@ -18,12 +18,43 @@ RUN --mount=type=secret,id=corepack-env,required=false \
     set -eu; \
     if [ -f /run/secrets/build-ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build-ca; fi; \
     COREPACK_ENV_FILE=/run/secrets/corepack-env corepack pnpm --version
+# --no-optional: better-auth declares drizzle-kit as an optional peer, and pnpm
+# resolves it from the root devDependencies, so a --prod install still ships
+# drizzle-kit with three esbuild Go binaries. The controller never loads them,
+# and image vulnerability scans block their Go standard library CVEs. A future
+# dependency that needs an optional dependency at image runtime is not covered
+# by the route-schema precompilation below: it must declare the package as a
+# regular dependency or revisit this flag.
 RUN --mount=type=secret,id=npmrc,target=/root/.npmrc,required=false \
     --mount=type=secret,id=build-ca,required=false \
     set -eu; \
     if [ -f /run/secrets/build-ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build-ca; fi; \
     COREPACK_ENABLE_NETWORK=0 \
-    corepack pnpm install --frozen-lockfile --prod --ignore-scripts
+    corepack pnpm install --frozen-lockfile --prod --no-optional --ignore-scripts
+
+# Fail the build rather than ship the optional tree the flag above keeps out:
+# drizzle-kit with its helpers, and esbuild with the @esbuild platform
+# packages. Generic utilities that other packages can legitimately depend on
+# stay out of this list on purpose.
+RUN set -eu; \
+    leaked="$(find node_modules/.pnpm -mindepth 1 -maxdepth 1 \
+      \( -name 'drizzle-kit@*' -o -name 'tsx@*' -o -name '@drizzle-team+*' \
+      -o -name 'esbuild@*' -o -name '@esbuild+*' -o -name '@esbuild-kit+*' \) -print)"; \
+    if [ -n "$leaked" ]; then \
+      echo "unexpected optional dependencies in the production image:" >&2; \
+      printf '%s\n' "$leaked" >&2; \
+      exit 1; \
+    fi
+
+# --no-optional also unlinks better-auth's and drizzle-orm's optional peers
+# (drizzle-orm, pg), which the drizzle adapter and the node-postgres driver
+# import. Those specifiers still resolve only through pnpm's hidden hoisted
+# store, so prove the deep imports load in the installed production tree,
+# where no other build step touches them.
+RUN cd /app/apps/controller \
+    && node --input-type=module -e 'await import("better-auth/adapters/drizzle")' \
+    && cd /app/packages/occ \
+    && node --input-type=module -e 'await import("drizzle-orm/node-postgres")'
 
 # The stamp needs only Node, so it starts from the runtime base image the runtime stage already
 # uses. On the dependencies stage, every build that changed runtime source had to unpack the

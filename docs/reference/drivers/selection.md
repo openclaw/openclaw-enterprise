@@ -327,7 +327,7 @@ checkout, readable only by its owner. Local dependency installation can select
 it through `NPM_CONFIG_USERCONFIG`; image builds accept it as the ephemeral
 BuildKit secret `id=npmrc`, not as a build argument or copied source file.
 
-The controller image mounts npmrc only for `pnpm install --frozen-lockfile --prod --ignore-scripts`.
+The controller image mounts npmrc only for `pnpm install --frozen-lockfile --prod --no-optional --ignore-scripts`.
 `.dockerignore` excludes npmrc files. Keep registry tokens out of source, image
 layers, lockfiles, Helm values, startup YAML, logs, and runtime Pods.
 
