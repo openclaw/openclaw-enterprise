@@ -207,7 +207,7 @@ export function strandsBoxStaticNetworkPolicySpec(
   };
 }
 
-export function strandsBoxStaticNetworkPolicy(
+export function strandsBoxResourceInputs(
   context: SandboxHarnessContext,
   options: StrandsBoxOptions,
   labels: Readonly<Record<string, string>>,
@@ -217,7 +217,8 @@ export function strandsBoxStaticNetworkPolicy(
   const gateway = context.requirements.environment.some(
     ({ name }) => name === "OPENCLAW_NODE_SETUP_CODE",
   );
-  return strandsBoxStaticNetworkPolicySpec(
+  const stock = stockModelDelivery(context, options);
+  const networkPolicy = strandsBoxStaticNetworkPolicySpec(
     context,
     options,
     labels,
@@ -226,6 +227,7 @@ export function strandsBoxStaticNetworkPolicy(
     harnessPort(context),
     gateway,
   );
+  return { stock, networkPolicy };
 }
 
 /** Prepared revision inputs drive projections; Box config contains no Secret values. */
@@ -237,7 +239,7 @@ export function strandsBoxResources(
   hash: string,
   transportHash: string,
   gateway: StrandsBoxGateway | undefined,
-  networkPolicy: ReturnType<typeof strandsBoxStaticNetworkPolicy>,
+  { stock, networkPolicy }: ReturnType<typeof strandsBoxResourceInputs>,
   endpointEgress: readonly ReturnType<typeof strandsBoxEndpointEgress>[],
 ): readonly KubernetesObject[] {
   const r = context.requirements;
@@ -297,7 +299,6 @@ export function strandsBoxResources(
   ) {
     refuse();
   }
-  const stock = stockModelDelivery(context, options);
   const staged = stock?.staged;
   const stagedSources = staged?.sources;
   const hasRepository = stagedSources?.some((s) => s.presentation === "github_repository") ?? false;

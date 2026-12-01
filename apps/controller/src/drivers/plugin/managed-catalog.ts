@@ -460,64 +460,40 @@ export function managedMcpCredentialBindings(
   return bindings;
 }
 
-export function managedMcpInstallForSourceConfig(
-  config: Readonly<Record<string, string>>,
-): ManagedMcpInstall | undefined {
-  if (config.protocol !== "mcp") {
-    return undefined;
-  }
-  return managedMcpInstalls.find(
-    ({ credentialEnvironment, endpoint }) =>
-      config.host === endpoint.host &&
-      Number(config.port ?? 443) === endpoint.port &&
-      config.path === endpoint.path &&
-      config.env_var === credentialEnvironment,
-  );
-}
-
 export function managedMcpSlotAcceptsSource(
   install: ManagedMcpInstall,
   source: CredentialSource,
   template?: ConnectionTemplateVersion,
 ): boolean {
-  if (source.ownerCapability === "token_service") {
-    if (
-      source.state !== "ready" ||
-      !source.connectionTemplateId ||
-      template?.templateId !== source.connectionTemplateId
-    ) {
-      return false;
-    }
-    const endpoint = install.endpoint;
-    const destinationMatches = ({ host, port, path }: ConnectionEndpoint) =>
-      host === endpoint.host && port === endpoint.port && pathCovered(endpoint.path, path);
-    if (source.type === "static") {
-      return (
-        template.mode === "static_bearer" &&
-        template.destinations.some(
-          (destination) => destination.method === "POST" && destinationMatches(destination),
-        )
-      );
-    }
-    const slot = install.credentials[install.slotId]!;
+  if (
+    source.ownerCapability !== "token_service" ||
+    source.state !== "ready" ||
+    !source.connectionTemplateId ||
+    template?.templateId !== source.connectionTemplateId
+  ) {
+    return false;
+  }
+  const endpoint = install.endpoint;
+  const destinationMatches = ({ host, port, path }: ConnectionEndpoint) =>
+    host === endpoint.host && port === endpoint.port && pathCovered(endpoint.path, path);
+  if (source.type === "static") {
     return (
-      source.consent.kind === "connection_template" &&
-      source.consent.revocationRequestedBy === undefined &&
-      source.consent.revokedAt === undefined &&
-      template.mode === "mcp_discovery" &&
-      template.issuer === slot.issuer &&
-      template.mcp?.serverUrl === install.url &&
-      template.mcp.resource === slot.mcp.resource &&
-      template.destinations.some(destinationMatches)
+      template.mode === "static_bearer" &&
+      template.destinations.some(
+        (destination) => destination.method === "POST" && destinationMatches(destination),
+      )
     );
   }
+  const slot = install.credentials[install.slotId]!;
   return (
-    source.ownerCapability === "credential_gateway" &&
-    source.state === "ready" &&
-    source.egress === undefined &&
-    source.type === "bearer-token" &&
-    source.secrets.token?.namespaceId === source.namespaceId &&
-    managedMcpInstallForSourceConfig(source.config) === install
+    source.consent.kind === "connection_template" &&
+    source.consent.revocationRequestedBy === undefined &&
+    source.consent.revokedAt === undefined &&
+    template.mode === "mcp_discovery" &&
+    template.issuer === slot.issuer &&
+    template.mcp?.serverUrl === install.url &&
+    template.mcp.resource === slot.mcp.resource &&
+    template.destinations.some(destinationMatches)
   );
 }
 
@@ -531,7 +507,7 @@ function acceptsManagedSource(
     return requirement === install.slotId && managedMcpSlotAcceptsSource(install, source, template);
   }
   const slot = install.credentials[requirement];
-  return !!slot && cliCredentialPolicy(install)?.accepts(install, slot, source, template) === true;
+  return !!slot && cliCredentialPolicy(install)?.accepts(slot, source, template) === true;
 }
 
 export function managedPluginCredentials(
@@ -620,13 +596,6 @@ export function managedPluginCredentials(
               !acceptsManagedSource(install, slot, source, templates?.get(source.id))
             ) {
               throw unavailable();
-            }
-            const conflict =
-              install.kind === "cli"
-                ? cliCredentialPolicy(install)?.conflict(source, sources)
-                : undefined;
-            if (conflict) {
-              throw new ConfigurationHarnessError(conflict);
             }
             continue;
           }

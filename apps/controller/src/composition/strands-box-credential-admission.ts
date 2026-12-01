@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   isCanonicalRepositoryGrantList,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
+  type AgentRevision,
   type DeploymentRequestMatch,
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
@@ -14,6 +15,7 @@ import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
 import {
   STOCK_RESPONSES_MATCH,
   supportsStockPolicy,
+  validateStockRevision,
 } from "../drivers/sandbox/strands-box-model.ts";
 import { resolveStagedRepositoryEligibility } from "./openshell-credential-admission.ts";
 
@@ -121,38 +123,68 @@ export function admitStrandsBoxRepositoryCredentials(
   }
 }
 
+type GrantInput = Parameters<NonNullable<ControllerOptions["agentModelGrant"]>>[0];
+
 /** The installation grant is additional to deployer and Agent Source authorization. */
-export const strandsBoxAgentModelGrant: NonNullable<ControllerOptions["agentModelGrant"]> = ({
+export function strandsBoxAgentModelGrant({
   agent,
   sandbox,
   source,
   harness,
-}) => {
+}: Omit<GrantInput, "agent"> & { agent: GrantInput["agent"] | Readonly<AgentRevision> }):
+  | typeof STOCK_RESPONSES_MATCH
+  | undefined {
   const grant =
     sandbox instanceof StrandsBoxSandboxDriver ? sandbox.agentResponsesGrant : undefined;
   if (!grant) {
     return undefined;
   }
-  const hasRepository = !hasEmptyRepositorySelection(agent.repositoryAccess);
-  const validRepositorySelection =
-    !hasRepository ||
-    (grant.allowRepositoryAccess &&
-      typeof agent.repositoryAccess?.githubAppClientId === "string" &&
-      agent.repositoryAccess.githubAppClientId.length > 0 &&
-      agent.repositoryAccess.repositories.length > 0);
-  const hasPlugins = Object.keys(agent.plugins ?? {}).length !== 0;
-  const validPlugins = !hasPlugins || grant.allowManagedApiSources;
-  const extraSourcesAllowed = grant.allowRepositoryAccess || grant.allowManagedApiSources;
+  const matchesRevision = (revision: Readonly<AgentRevision>): boolean => {
+    if (grant.agentId !== revision.agentId) {
+      return false;
+    }
+    try {
+      return (
+        validateStockRevision(revision, {
+          endpoints: sandbox instanceof StrandsBoxSandboxDriver ? sandbox.configuredNetworkEndpoints : [],
+          allowRepositoryAccess: grant.allowRepositoryAccess,
+          allowManagedApiSources: grant.allowManagedApiSources,
+        }).sourceId === grant.sourceId
+      );
+    } catch {
+      return false;
+    }
+  };
+  // Admission checks the draft. Reconciliation checks the immutable consumers
+  // that were actually admitted, even after the next draft has been saved.
+  const matches =
+    "agentId" in agent
+      ? matchesRevision(agent)
+      : (() => {
+          const hasRepository = !hasEmptyRepositorySelection(agent.repositoryAccess);
+          const validRepositorySelection =
+            !hasRepository ||
+            (grant.allowRepositoryAccess &&
+              typeof agent.repositoryAccess?.githubAppClientId === "string" &&
+              agent.repositoryAccess.githubAppClientId.length > 0 &&
+              agent.repositoryAccess.repositories.length > 0);
+          const hasPlugins = Object.keys(agent.plugins ?? {}).length !== 0;
+          const validPlugins = !hasPlugins || grant.allowManagedApiSources;
+          const extraSourcesAllowed = grant.allowRepositoryAccess || grant.allowManagedApiSources;
+          return (
+            grant.agentId === agent.id &&
+            agent.harnessAuth?.method === "credential_source" &&
+            agent.harnessAuth.sourceId === grant.sourceId &&
+            validRepositorySelection &&
+            validPlugins &&
+            agent.networkProxy === undefined &&
+            (extraSourcesAllowed ||
+              !agent.credentialSources?.some(({ sourceId }) => sourceId !== grant.sourceId))
+          );
+        })();
   if (
+    !matches ||
     grant.namespace !== kubernetesNamespaceName(agent.namespaceId) ||
-    grant.agentId !== agent.id ||
-    agent.harnessAuth?.method !== "credential_source" ||
-    agent.harnessAuth.sourceId !== grant.sourceId ||
-    !validRepositorySelection ||
-    !validPlugins ||
-    agent.networkProxy !== undefined ||
-    (!extraSourcesAllowed &&
-      agent.credentialSources?.some(({ sourceId }) => sourceId !== grant.sourceId)) ||
     source?.id !== grant.sourceId ||
     source.namespaceId !== agent.namespaceId ||
     source.state !== "ready" ||
@@ -167,7 +199,7 @@ export const strandsBoxAgentModelGrant: NonNullable<ControllerOptions["agentMode
     );
   }
   return STOCK_RESPONSES_MATCH;
-};
+}
 
 export const supportsStrandsBoxCredentialDeployment: NonNullable<
   ControllerOptions["supportsCredentialDeployment"]

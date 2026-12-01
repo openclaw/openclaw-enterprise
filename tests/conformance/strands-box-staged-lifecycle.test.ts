@@ -254,11 +254,63 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       context.signal,
     );
   await assert.rejects(notify(), requiresRetirement);
+  await t.test(
+    "a retained copy must identify its Source before an update can proceed",
+    async (t) => {
+      const key = "ConfigMap/" + name;
+      const config = resources.get(key) as V1ConfigMap;
+      t.after(() => {
+        resources.set(key, config);
+      });
+      const retained = JSON.parse(config.data!["workload.json"]!);
+      const setManifest = (manifest: unknown) => {
+        const copy: V1ConfigMap = {
+          ...config,
+          data: { ...config.data, "workload.json": JSON.stringify(manifest) },
+        };
+        resources.set(key, copy);
+      };
+      const withSource = (id: unknown) => ({
+        ...retained,
+        stockStaged: { ...retained.stockStaged, sourceId: id },
+      });
+      setManifest(withSource("cs_22222222-2222-4222-8222-222222222222"));
+      await notify();
+      for (const manifest of [
+        null,
+        {},
+        { stockStaged: {} },
+        withSource(1),
+        withSource(" "),
+        withSource(sourceId + " "),
+        withSource("broken"),
+      ]) {
+        setManifest(manifest);
+        await assert.rejects(notify(), invalidDelivery);
+      }
+      resources.delete(key);
+      assert.ok(resources.has(key + "-listener"));
+      await assert.rejects(notify(), invalidDelivery);
+    },
+  );
   await assert.rejects(
     proxy.removeDeployment(context, { targetRef, bindingRefs: ["model"] }),
     requiresRetirement,
   );
   await assert.rejects(driver.prepareStagedHarness(context, []), /placeholder/);
+  assert.deepEqual(credentialProjections, [
+    { bindingRef: "model", environment: "OPENAI_API_KEY", placeholder: { kind: "runtime" } },
+  ]);
+  await assert.rejects(
+    driver.prepareStagedHarness(context, [
+      { ...credentialProjections[0]!, placeholder: { kind: "proxy", value: "other" } },
+    ]),
+    /placeholder/,
+  );
+  await assert.rejects(
+    driver.prepareStagedHarness(context, [...credentialProjections, ...credentialProjections]),
+    /placeholder/,
+  );
   await driver.prepareStagedHarness(context, credentialProjections);
   const releaseKey = "ConfigMap/" + name + "-release";
   assert.equal(resources.has(releaseKey), false);
@@ -349,8 +401,8 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
 test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-place via refresh Secret", async (t) => {
   const { staged, stagedOptions, route, sourceId, configurationId, deployment } =
     await stagedStockFixture();
-  const repoSourceId = randomUUID();
-  const oauthSourceId = randomUUID();
+  const repoSourceId = "cs_" + randomUUID();
+  const oauthSourceId = "cs_" + randomUUID();
   const namespaceId = staged.revision.namespaceId;
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
   const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;

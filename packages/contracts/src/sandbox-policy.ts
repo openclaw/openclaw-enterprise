@@ -1,6 +1,6 @@
 import { types } from "node:util";
 import { immutableCopy } from "@openclaw-enterprise/utils";
-import type { SandboxDriver } from "./drivers/sandbox/index.ts";
+import type { SandboxDriver, SandboxNetworkPolicyScope } from "./drivers/sandbox/index.ts";
 import {
   admitRepositoryNetworkPolicy,
   RepositoryNetworkPolicyAdmissionError,
@@ -130,6 +130,7 @@ export function admitSandboxRepositoryNetworkPolicy(
   value: unknown,
   ceiling: unknown,
   driver: Pick<SandboxDriver, "id" | "implementation" | "admitRepositoryNetworkPolicy"> | undefined,
+  scope?: SandboxNetworkPolicyScope,
 ): SandboxPolicySnapshot {
   const network = immutableCopy(snapshot);
   if (Object.hasOwn(network, "repositoryNetworkPolicy")) {
@@ -157,6 +158,7 @@ export function admitSandboxRepositoryNetworkPolicy(
       const result: SandboxPolicySnapshot["defaults"] = Reflect.apply(admit, driver, [
         policy,
         network,
+        scope,
       ]);
       if (types.isPromise(result)) {
         // Observe rejected native Promises across realms without reading the Driver's then method.

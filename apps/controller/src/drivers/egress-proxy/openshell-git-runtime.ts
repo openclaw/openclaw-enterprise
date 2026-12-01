@@ -332,6 +332,8 @@ function lookupReasonCode(reason: string, entry: Entry): OpenShellOnlineGitReaso
   switch (reason) {
     case "execution_mismatch":
       return undefined;
+    case "request_not_allowed":
+      return "request_not_allowed";
     case "route_blocked":
       return entry.blocked === "withdrawn" || entry.blocked === "repository_expired"
         ? "access_withdrawn"
@@ -2348,7 +2350,7 @@ export class OpenShellGitRuntime {
         break;
       }
       if (entry.preview.native) {
-        reason = "route_pending";
+        reason = "request_not_allowed";
         break;
       }
       const acknowledgedStartup = entry.preview.startupId;
@@ -2539,7 +2541,7 @@ export class OpenShellGitRuntime {
     const [{ createOpenShellOnlineGitAuthority }, { bindOpenShellEgressAuthority }] =
       await Promise.all([
         import("./openshell-online-git-authority.ts"),
-        import("./openshell-authority.ts"),
+        import("../sandbox/openshell-middleware/openshell-authority.ts"),
       ]);
     const config = this.configuration.authority;
     const [certificate, privateKey, publicKey] = await Promise.all([
@@ -2558,7 +2560,7 @@ export class OpenShellGitRuntime {
       },
       ...{
         previewDenial: (
-          q: import("./openshell-online-authority.ts").OpenShellOnlineHttpRequest,
+          q: import("../sandbox/openshell-middleware/openshell-online-authority.ts").OpenShellOnlineHttpRequest,
         ) => {
           for (const { entry } of this.states.values()) {
             if (

@@ -449,7 +449,7 @@ export function createAgentCredentialAccess({
       } else {
         const proxy = sourceDrivers.credentialSourceOwner(source);
         if (!offersProtectedType(source.type)) {
-          throw new CredentialSourceTypeNotOfferedError("proxy");
+          throw new CredentialSourceTypeNotOfferedError();
         }
         snapshots.push({ sourceId, credentialProxyId: proxy.id, sourceType: source.type });
       }

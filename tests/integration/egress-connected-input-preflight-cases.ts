@@ -13,7 +13,7 @@ import {
   startSyntheticEgressProvider,
   syntheticResponsesEvents,
   type SyntheticEvent,
-} from "../fixtures/synthetic-egress-provider.mjs";
+} from "../fixtures/synthetic-egress-provider.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";

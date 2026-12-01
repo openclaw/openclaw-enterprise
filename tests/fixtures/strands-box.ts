@@ -41,7 +41,7 @@ export function selection(namespace?: string, arch = "arm64"): StrandsBoxOptions
 export async function stagedStockFixture() {
   const context = await preparedHarness();
   const { agentId, namespaceId, configurationId } = context.revision;
-  const sourceId = "model-source";
+  const sourceId = "cs_11111111-1111-4111-8111-111111111111";
   const driverId = "strands-test";
   const grant = { agentId, sourceId, profile: "openai-responses" } as const;
   const options = selection();

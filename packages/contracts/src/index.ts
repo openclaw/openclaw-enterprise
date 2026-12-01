@@ -88,7 +88,6 @@ export type {
   PreparedTokenIssuer,
   OAuthConnectionAccessToken,
   OAuthConnectionGrant,
-  OAuthRefreshTokenIssuer,
   OAuthConnectionClient,
   OAuthConnectionRegistration,
   OAuthConnectionStatus,
@@ -99,12 +98,6 @@ export type {
   TokenResolveOptions,
   TokenService,
 } from "./prepared-token.ts";
-export {
-  preparedGitHubType,
-  preparedGitHubProviderRef,
-  preparedGitHubSourceFromRoute,
-  githubMetadataGrant,
-} from "./prepared-github-egress.ts";
 export type {
   GitHubMetadataGrant,
   PreparedGitHubEgressSource,
@@ -1763,6 +1756,7 @@ export type {
 export type {
   HarnessExecutionModeSupport,
   SandboxDriver,
+  SandboxNetworkPolicyScope,
   ProtectedRepositoryNetworkPolicyContext,
   SandboxRepositoryAccess,
   KubernetesNamespacedResource,

@@ -5,22 +5,26 @@ import {
   type V1Pod,
   type V1Secret,
 } from "@kubernetes/client-node";
-import type {
-  CredentialDeploymentConfiguration,
-  CredentialDeploymentContext,
-  CredentialDeploymentReadiness,
-  CredentialDeploymentRef,
-  CredentialProxyDriver,
-  CredentialSourceReference,
-  CredentialUpdateNotification,
-  Namespace,
-  ResolvedCredential,
+import {
+  CredentialSourceId,
+  type CredentialDeploymentConfiguration,
+  type CredentialDeploymentContext,
+  type CredentialDeploymentReadiness,
+  type CredentialDeploymentRef,
+  type CredentialProjection,
+  type CredentialProxyDriver,
+  type CredentialSourceReference,
+  type CredentialUpdateNotification,
+  type DeploymentCredentialBinding,
+  type Namespace,
+  type ResolvedCredential,
 } from "@openclaw-enterprise/contracts";
 import {
   CredentialWithdrawalRefusedError,
   DependencyUnavailableError,
 } from "@openclaw-enterprise/occ";
 import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
+import { Check } from "typebox/value";
 import { withComputeAbortSignal } from "../compute/operation-context.ts";
 import type { StrandsBoxSandboxDriver } from "../sandbox/strands-box.ts";
 
@@ -274,6 +278,16 @@ export async function observedMaterialVersion(
   return versions && modelSourceId ? versions[modelSourceId] : undefined;
 }
 
+export function stockCredentialProjection(
+  binding: DeploymentCredentialBinding,
+): CredentialProjection {
+  return {
+    bindingRef: binding.bindingRef,
+    environment: binding.projection.environment,
+    placeholder: { kind: "runtime" },
+  };
+}
+
 interface ManifestStagedSource {
   readonly sourceId: string;
   readonly rotating: boolean;
@@ -282,21 +296,26 @@ interface ManifestStagedSource {
 function stagedSourcesFromManifest(raw: string): readonly ManifestStagedSource[] {
   const staged = asRecord(asRecord(JSON.parse(raw))?.stockStaged);
   if (!staged) {
-    return [];
+    refuse();
   }
   if (Array.isArray(staged.sources)) {
+    if (staged.sources.length === 0) {
+      refuse();
+    }
     return staged.sources.flatMap((entry) => {
       const record = asRecord(entry);
-      if (typeof record?.sourceId !== "string" || !record.sourceId) {
+      const sourceId = record?.sourceId;
+      if (!Check(CredentialSourceId, sourceId)) {
         refuse();
       }
-      return [{ sourceId: record.sourceId, rotating: record.rotating === true }];
+      return [{ sourceId, rotating: record?.rotating === true }];
     });
   }
-  if (typeof staged.sourceId === "string" && staged.sourceId) {
-    return [{ sourceId: staged.sourceId, rotating: false }];
+  const sourceId = staged.sourceId;
+  if (!Check(CredentialSourceId, sourceId)) {
+    refuse();
   }
-  return [];
+  return [{ sourceId, rotating: false }];
 }
 
 type RenewalAuthorizer = (
@@ -430,11 +449,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       }
     }
     return {
-      credentialProjections: policy.bindings.map((binding) => ({
-        bindingRef: binding.bindingRef,
-        environment: binding.projection.environment,
-        placeholder: { kind: "runtime" as const },
-      })),
+      credentialProjections: policy.bindings.map((binding) => stockCredentialProjection(binding)),
     };
   }
 

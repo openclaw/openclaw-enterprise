@@ -390,7 +390,7 @@ export interface ValidatedStockStaged {
 
 export function validateStockRevision(
   revision: Revision,
-  options?: Pick<StrandsBoxOptions, "kubernetes" | "policy">,
+  options?: Pick<StrandsBoxOptions, "kubernetes" | "policy"> | StockPolicyCapabilities,
 ): ValidatedStockStaged {
   const {
     harnessAuth: auth,
@@ -398,10 +398,15 @@ export function validateStockRevision(
     sandboxDriverId,
     credentialDeployment: policy,
   } = revision;
-  const grant = options?.kubernetes.stockLauncher?.agentGrants?.[0];
-  const allowRepositoryAccess = grant?.allowRepositoryAccess === true;
-  const allowManagedApiSources = grant?.allowManagedApiSources === true;
-  const endpoints = options?.policy.network.endpoints ?? [
+  const fromDriver = options !== undefined && "kubernetes" in options;
+  const grant = fromDriver ? options.kubernetes.stockLauncher?.agentGrants?.[0] : undefined;
+  const allowRepositoryAccess = fromDriver
+    ? grant?.allowRepositoryAccess === true
+    : options?.allowRepositoryAccess === true;
+  const allowManagedApiSources = fromDriver
+    ? grant?.allowManagedApiSources === true
+    : options?.allowManagedApiSources === true;
+  const endpoints = (fromDriver ? options.policy.network.endpoints : options?.endpoints) ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
   ];
   const hasRepository = revision.repositoryCredentials !== undefined;

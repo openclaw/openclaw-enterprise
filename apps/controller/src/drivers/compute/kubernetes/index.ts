@@ -1,10 +1,5 @@
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
-import {
-  admitsInspectedOpenClawWorkspace,
-  admitsInspectedWorkspace,
-  hasInspectedOpenClawImage,
-  hasInspectedWorkspaceImages,
-} from "../../sandbox/inspected-workspace-release.ts";
+import { admitsRepositoryWorkspace } from "../../sandbox/repository-workspace.ts";
 import { enabledChannelEntries } from "@openclaw-enterprise/occ";
 import { resolveChannelRouting } from "../../channel/routing.ts";
 import {
@@ -1232,6 +1227,20 @@ function computeTransportVerifier(
   );
 }
 
+function retainedBoxDeployment(
+  revision: Readonly<AgentRevision>,
+  sandboxId: string,
+): CredentialDeploymentConfiguration {
+  return {
+    configurationId: revision.configurationId,
+    targetRef: {
+      namespaceId: revision.namespaceId,
+      agentId: revision.agentId,
+      revisionId: revision.id,
+      sandboxId,
+    },
+  };
+}
 function stagedCodexStaticAuth(
   harness: RevisionHarnessDescriptor,
   auth: HarnessAuthSnapshot,
@@ -4857,13 +4866,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     ) {
       return;
     }
-    if (
-      this.stagedRepositoryComposition(sandboxDriverId) &&
-      (this.sandboxDriver?.implementation === "strands-box" ||
-        hasInspectedWorkspaceImages(this.options.images) ||
-        (this.selectedHarness instanceof ManagedOpenShellHarnessRuntime &&
-          hasInspectedOpenClawImage(this.options.images.gateway)))
-    ) {
+    if (this.stagedRepositoryComposition(sandboxDriverId)) {
       return;
     }
     if (this.sandboxDriver !== undefined) {
@@ -4888,17 +4891,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (this.stagedRepositoryComposition(sandboxDriverId)) {
       if (
         harness.mode === "dedicated" &&
-        ((harness.id === "codex" &&
-          (this.sandboxDriver?.implementation === "strands-box" ||
-            hasInspectedWorkspaceImages(this.options.images))) ||
+        (harness.id === "codex" ||
           (harness.id === "openclaw" &&
-            this.selectedHarness instanceof ManagedOpenShellHarnessRuntime &&
-            hasInspectedOpenClawImage(this.options.images.gateway)))
+            this.selectedHarness instanceof ManagedOpenShellHarnessRuntime))
       ) {
         return;
       }
       throw new ConfigurationFailure(
-        "Staged repository credentials require a qualified dedicated Harness image.",
+        "Staged repository credentials require a supported dedicated Harness.",
       );
     }
     if (!(
@@ -6688,11 +6688,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (
       this.sandboxDriver?.implementation !== "openshell" ||
       !this.appliesWorkspaceNodeAtRuntime() ||
-      !admitsInspectedWorkspace(
-        this.options.images,
-        placement,
-        this.getGatewayEndpoint(placement) + "/node",
-      )
+      !admitsRepositoryWorkspace(placement, this.getGatewayEndpoint(placement) + "/node")
     ) {
       return false;
     }
@@ -7216,15 +7212,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       if (!sandboxId) {
         throw new DependencyUnavailableError("The retained Box target is missing.");
       }
-      const expected = {
-        configurationId: revision.configurationId,
-        targetRef: {
-          namespaceId: revision.namespaceId,
-          agentId: revision.agentId,
-          revisionId: revision.id,
-          sandboxId,
-        },
-      };
+      const expected = retainedBoxDeployment(revision, sandboxId);
       const retained = {
         ...(await this.sandboxNamespaceContext(
           this.sandboxNamespaceForRevision(revision, namespace),
@@ -8602,15 +8590,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (sandbox.implementation === "strands-box") {
       const status = await this.credentialDeploymentProxyDriver!.getDeploymentStatus(
         { namespace: sandboxContext.namespace, revision, signal: sandboxContext.signal },
-        {
-          configurationId: revision.configurationId,
-          targetRef: {
-            namespaceId: revision.namespaceId,
-            agentId: revision.agentId,
-            revisionId: revision.id,
-            sandboxId: target,
-          },
-        },
+        retainedBoxDeployment(revision, target),
       );
       if (status.state === "failed") {
         throw new CredentialDeploymentFailedError(status.code);
@@ -13403,8 +13383,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.sandboxDriver?.implementation !== "strands-box" &&
       input.revision?.sandboxPolicy?.repositoryNetworkPolicy !== undefined &&
       (!input.native ||
-        admitsInspectedOpenClawWorkspace(
-          this.options.images,
+        admitsRepositoryWorkspace(
           input.revision,
           required(this.getGatewayEndpoint(input.revision), "Workspace Gateway route") + "/node",
         ))
@@ -16057,14 +16036,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       this.selectedHarness instanceof ManagedOpenShellHarnessRuntime ? "service" : "legacy";
     const strandsBoxStaged =
       stagedRepository && this.sandboxDriver?.implementation === "strands-box";
-    const inspectedWorkspace = strandsBoxStaged
-      ? false
-      : revision.harness.id === "openclaw"
-        ? mode === "service" && admitsInspectedOpenClawWorkspace({ gateway, agent }, revision, url)
-        : admitsInspectedWorkspace({ gateway, agent }, revision, url);
+    const inspectedWorkspace =
+      !strandsBoxStaged &&
+      (revision.harness.id !== "openclaw" || mode === "service") &&
+      admitsRepositoryWorkspace(revision, url);
     if (stagedRepository && !strandsBoxStaged && !inspectedWorkspace) {
       throw new ConfigurationFailure(
-        "Staged repository credentials require a qualified inspected Workspace route and image.",
+        "Staged repository credentials require a valid managed Workspace route.",
       );
     }
     return {

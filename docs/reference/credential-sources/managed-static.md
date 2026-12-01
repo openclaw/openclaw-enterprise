@@ -27,9 +27,7 @@ enforces HTTPS.
 
 The native Proxy has a temporary transport exception for manually enrolled and
 ServiceAccount-issued Codex PATs. It can inject the PAT into a matching plaintext
-HTTP request on port 443. When the Agent has no saved network rule, first deploy admits only the preset
-requests that the Installation ceiling permits for one stock Codex executable.
-All seven must be authorized. The PAT binding permits these seven method and path combinations:
+HTTP request on port 443. Deployment requires the Installation ceiling to permit the following seven model and account requests on one stock Codex executable. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-requests-with-a-managed-pat) under the same transport exception.
 
 | Host              | Method | Path                                           |
 | ----------------- | ------ | ---------------------------------------------- |
@@ -40,6 +38,8 @@ All seven must be authorized. The PAT binding permits these seven method and pat
 | `chatgpt.com`     | GET    | `/backend-api/wham/config/bundle`              |
 | `chatgpt.com`     | GET    | `/backend-api/wham/settings/user`              |
 | `chatgpt.com`     | GET    | `/backend-api/wham/usage`                      |
+
+OpenShell also matches `HEAD` on the fixed `GET` routes above. Hosted plugin reads explicitly deny `HEAD`.
 
 Remove the exception once OpenShell enforces HTTPS during substitution and a
 native test verifies that a matching plaintext request cannot receive the PAT.

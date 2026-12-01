@@ -29,9 +29,7 @@ import {
   ChannelDirectoryError,
   ConfigurationGenerationConflictError,
   ConfigurationHarnessError,
-  CredentialGatewayNotConfiguredError,
   CredentialProxyAdmissionError,
-  CredentialSourceRegistrationConfigError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
   DedicatedOpenClawSandboxError,
@@ -92,7 +90,6 @@ import {
   dedicatedOpenClawSandboxRefusal,
 } from "../helpers/refusal-text.mjs";
 import {
-  CREDENTIAL_GATEWAY_NOT_CONFIGURED,
   SERVICE_ACCOUNT_BACKEND_MISMATCH,
   SERVICE_ACCOUNT_NO_BACKEND_BINDING,
 } from "../helpers/refusal-credential-admission.ts";
@@ -237,15 +234,6 @@ const cases = [
     { status: 409, code: "NAMESPACE_NOT_EMPTY", message: "The requested Namespace is not empty." },
   ],
   [
-    "an Installation without a Credential Gateway",
-    new CredentialGatewayNotConfiguredError(),
-    {
-      status: 409,
-      code: "CREDENTIAL_GATEWAY_NOT_CONFIGURED",
-      message: CREDENTIAL_GATEWAY_NOT_CONFIGURED,
-    },
-  ],
-  [
     "a source delete blocked only by withdrawal work names the wait and Agent deletion",
     new CredentialWithdrawalInProgressError(),
     {
@@ -372,20 +360,6 @@ const cases = [
       code: "RESOURCE_CONFLICT",
       message:
         "Saved config.base_url was removed. If supported, register a replacement for the same URL. Its config.authorized_base_url must permit the destination selected by the Agent revision. Rebind and redeploy Agents, then delete the old source once unused.",
-    },
-  ],
-  [
-    "a config value refused at Gateway registration names its field",
-    new CredentialSourceRegistrationConfigError(
-      "token_url",
-      "The oauth2-client-credentials token_url host must not be a Kubernetes Pod name or a name in the OpenShell gateway's namespace.",
-    ),
-    {
-      status: 400,
-      code: "INVALID_REQUEST",
-      message:
-        "The oauth2-client-credentials token_url host must not be a Kubernetes Pod name or a name in the OpenShell gateway's namespace.",
-      details: [{ path: "/config/token_url", code: "INVALID_VALUE" }],
     },
   ],
   [
@@ -1285,6 +1259,8 @@ const NOT_PROVISIONING_REFUSALS = [
   "NATIVE_ADMIN_RETURN_RATE_LIMITED",
   "REPOSITORY_OPTIONS_UNAVAILABLE",
   "UNKNOWN_OUTCOME",
+  // Retained in the API error-code vocabulary; no current route raises it.
+  "CREDENTIAL_GATEWAY_NOT_CONFIGURED",
 ];
 
 test("every API error code that may answer 503 is classified for Create Agent's and Deploy's pre-admission refusals", () => {
