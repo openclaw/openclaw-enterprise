@@ -3401,7 +3401,11 @@ test(
     // pre-change broad Source: renewal is refused and nothing is minted, revoked or rewritten,
     // so the Agent keeps its last token until that token expires.
     const boundSourceId = `cs_${randomUUID()}`;
-    const boundToken = await preChangeIssuer.mintInstallationToken(preChangeScope, appKey, t.signal);
+    const boundToken = await preChangeIssuer.mintInstallationToken(
+      preChangeScope,
+      appKey,
+      t.signal,
+    );
     await state.transact(({ credentialSources }) =>
       credentialSources.createCredentialSource({
         id: boundSourceId,
@@ -3418,7 +3422,13 @@ test(
     );
     const boundStorage = {
       installationId: controller.installation.id,
-      id: JSON.stringify(["token_service", instanceId, "credential_source", namespaceId, boundSourceId]),
+      id: JSON.stringify([
+        "token_service",
+        instanceId,
+        "credential_source",
+        namespaceId,
+        boundSourceId,
+      ]),
     };
     const boundReceipt = {
       credential: boundToken.credential,
@@ -3428,7 +3438,7 @@ test(
     };
     await store.create(boundStorage, JSON.stringify(boundReceipt));
     // A revision admitted before the upgrade: the deployed revision, rebound to that Source.
-    const boundRevisionId = randomUUID();
+    const boundRevisionId = `rev_${randomUUID()}`;
     const boundRevision = await state.transact((unit) =>
       unit.revisions.createRevision({
         ...JSON.parse(
@@ -3442,7 +3452,12 @@ test(
     assert.equal(
       (
         await state.transact((unit) =>
-          unit.agents.compareAndSetActiveRevision(namespaceId, agentId, undefined, boundRevision.id),
+          unit.agents.compareAndSetActiveRevision(
+            namespaceId,
+            agentId,
+            undefined,
+            boundRevision.id,
+          ),
         )
       )?.activeRevisionId,
       boundRevision.id,
