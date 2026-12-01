@@ -298,8 +298,10 @@ export async function installTokenServiceDriver(
       const activeBindings = deployment.bindings.filter(
         ({ sourceRef: bound }) => !withdrawn.has(bound.id),
       );
+      if (!isNativeStagedRepositoryRevision(revision)) {
+        refuseDelivery("revision_or_source_invalid");
+      }
       if (
-        !isNativeStagedRepositoryRevision(revision) ||
         !activeBindings.some(
           ({ sourceRef: bound, consumer }) =>
             consumer.kind === "repository" && bound.id === sourceRef.id,
