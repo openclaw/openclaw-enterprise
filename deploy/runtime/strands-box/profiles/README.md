@@ -23,7 +23,7 @@ jq '{maskedPaths,readonlyPaths}' linux.json >defaults.json
 
 The generator rejects changes to the observed path sets, reviewed RuntimeDefault
 syscall policies, and expected architecture entries for each baseline. It also
-permits `mount` remount flags `0x1026` (`4134`, `MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV`)
+permits `mount` remount flags `0x1026` (`4134`, `MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV`)
 needed by `LeafBox` `shell:spawn` for admitted tools (`git`, `gh`, `curl`). Review
 the generated file and the AppArmor policy before installing them. Install the
 JSON at the root of the kubelet seccomp directory. Load

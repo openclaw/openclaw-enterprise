@@ -6,6 +6,7 @@ import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/
 import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { installationRoles } from "../helpers/postgres-sign-in-installation.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
 import {
@@ -19,6 +20,7 @@ import type {
   DeploymentRequestPolicy,
 } from "../../packages/contracts/src/index.ts";
 import { OpenClawController, type UpdateAgentInput } from "../../packages/occ/src/index.ts";
+import { unconfiguredGateway } from "../helpers/openshell-gateway-client.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
@@ -419,7 +421,7 @@ test(
     );
 
     // Use the selected production Compute, Sandbox, Credential Proxy and policy qualifier.
-    // Only the Kubernetes SDK transport for Namespace and deployment lookup is controlled.
+    // Control the Kubernetes SDK and OpenShell Gateway transports.
     const modelGrant = {
       id: "model-egress",
       binary: "/app/bin/model-client",
@@ -471,7 +473,27 @@ test(
     const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
     baseline.name = "baseline";
     baseline.endpoints[0]!.host = "baseline.example.test";
-    const runtime = await loadInstallationFile(t, installation);
+    // Retirement converts any Gateway error to 503. Record every RPC so a failure in a
+    // different operation cannot satisfy the test, even if the caller catches its error.
+    const gatewayCalls: { method: string | symbol; workspace?: string }[] = [];
+    const gatewayClient = new Proxy(unconfiguredGateway, {
+      get(target, method) {
+        if (method === "close" || !Object.hasOwn(target, method)) {
+          return Reflect.get(target, method);
+        }
+        return async (workspace: unknown) => {
+          gatewayCalls.push(
+            method === "getWorkspace" && typeof workspace === "string"
+              ? { method, workspace }
+              : { method },
+          );
+          throw new Error("OpenShell Gateway unavailable");
+        };
+      },
+    });
+    const runtime = await loadInstallationFile(t, installation, {
+      createOpenShellBackend: (definition) => createOpenShellBackend(definition, { gatewayClient }),
+    });
     assert.ok(runtime);
     assert.ok(
       Reflect.set(
@@ -786,6 +808,7 @@ test(
     assert.equal(selectedOAuth.statusCode, 200, selectedOAuth.body);
     const deleteOAuth = await inject("DELETE", savedOAuthPath, undefined, app);
     assert.equal(deleteOAuth.statusCode, 409, deleteOAuth.body);
+    assert.deepEqual(gatewayCalls, []);
     const retainedOAuth = await inject("GET", savedOAuthPath, undefined, app);
     assert.equal(retainedOAuth.statusCode, 200, retainedOAuth.body);
     assert.equal(retainedOAuth.json().data.state, "ready");
@@ -796,12 +819,21 @@ test(
     );
     const clearedOAuth = await memberPatch({ configurationId, plugins: {} });
     assert.equal(clearedOAuth.statusCode, 200, clearedOAuth.body);
+    assert.deepEqual(gatewayCalls, []);
     const unboundOAuth = await inject("DELETE", savedOAuthPath, undefined, app);
     assert.equal(unboundOAuth.statusCode, 503, unboundOAuth.body);
+    assert.equal(unboundOAuth.json().error.code, "DEPENDENCY_UNAVAILABLE");
+    const expectedRetirement = [{ method: "getWorkspace", workspace: namespaceName }];
+    assert.deepEqual(gatewayCalls, expectedRetirement);
     const pendingOAuth = await inject("GET", savedOAuthPath, undefined, app);
     assert.equal(pendingOAuth.statusCode, 200, pendingOAuth.body);
     assert.equal(pendingOAuth.json().data.state, "deleting");
     assert.equal(pendingOAuth.json().data.consent.revocationRequestedBy, principal.id);
+    assert.equal(pendingOAuth.json().data.consent.revokedAt, undefined);
+    assert.deepEqual(
+      await state.read((view) => view.oauthCredentials.findTokenCustody(namespaceId, savedOAuthId)),
+      custody,
+    );
     // With no revision and only the model attached, the saved Slack slot alone protects its bearer.
     const slackBearerTemplate = await inject("POST", "/connection-templates", {
       namespaceId,
@@ -1083,6 +1115,7 @@ test(
       app,
     );
     assert.equal(prematureWithdrawal.statusCode, 409, prematureWithdrawal.body);
+    assert.deepEqual(gatewayCalls, expectedRetirement);
     assert.match(prematureWithdrawal.json().error.message, /no active revision to withdraw/i);
     assert.equal(
       await state.read((view) =>
@@ -1482,6 +1515,7 @@ test(
     assert.ok(googleCustody);
     const referencedGoogle = await inject("DELETE", googleSourcePath, undefined, app);
     assert.equal(referencedGoogle.statusCode, 409, referencedGoogle.body);
+    assert.deepEqual(gatewayCalls, expectedRetirement);
     const retainedGoogle = await inject("GET", googleSourcePath);
     assert.equal(retainedGoogle.statusCode, 200, retainedGoogle.body);
     assert.equal(retainedGoogle.json().data.state, "ready");

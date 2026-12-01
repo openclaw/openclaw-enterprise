@@ -299,25 +299,39 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   verifies all static deliveries in `materialProof`, omits `expires_at` for
   static entries so Box 0.3.3 binds them as `BoundSecret::Fixed` without a
   `-refresh` Secret, and hot-reloads rotating OAuth direct Sources via `-refresh`.
-- **Node seccomp profile:** Regenerate the node seccomp profile with
-  [`seccomp.py`](../../../deploy/runtime/strands-box/profiles/seccomp.py) or
-  [`generate-strands-box-seccomp.ts`](../../../scripts/generate-strands-box-seccomp.ts)
-  so `mount` permits flags `0x1026` (`4134`, `MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV`)
-  required by `LeafBox` `shell:spawn` when running admitted tools (`git`, `gh`, `curl`).
+- **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
+  to regenerate the profile from the node's RuntimeDefault with `seccomp.py`.
+  The stock launcher needs the private PID namespace as well as the `0x1026`
+  remount for admitted tools such as `git`, `gh` and `curl`. The receiver's
+  profile generator omits the PID namespace rule.
 
 #### Rotation and retirement limits
 
-- Box reads refreshed GitHub App and OAuth tokens from the Pod's credential
-  service while the Agent runs. On a conflicting Secret write the Driver reads
-  the latest Secret and resolves the token again. Each material or refresh file
-  can hold up to 64 KiB of UTF-8 JSON. An oversized renewal leaves the previous
-  file in place. Static model and API keys stay fixed until retirement. Updating
-  a referenced static Source returns `409`.
-- Withdrawing any Source blocks further token delivery to that revision, including
-  refreshes for its other Sources. Only withdrawal of the model Source gates new
-  chat requests. Withdrawal cannot undo a provider exchange or a write already
-  in flight. The running Pod can use a cached token until it expires, or a static
-  key until retirement. To end access, stop the Agent and confirm retirement
-  (`revoked`). Keep the original API, Worker and grant until cleanup finishes. Removing the pair disables its checks for
-  retained copies. When changing registrations, plan to use a new Agent because
-  deployment and Stop revisit earlier revisions.
+- **Live rotation.** Box reads refreshed GitHub App and OAuth tokens from the
+  Pod's credential service without restarting the Pod. On a conflicting Secret
+  write, the Driver reads the latest Secret and resolves the token again. Each
+  material or refresh file can hold up to 64 KiB of UTF-8 JSON. An oversized
+  renewal leaves the previous file in place. Updating a static model or API
+  Source returns `409` while an active or retained revision references it. To
+  rotate a static key, retire the revision, update the Source and deploy a new
+  revision under the same registration.
+- **Withdrawal.** OCC refuses new HTTP chats when you withdraw the model Source.
+  Withdrawing only a GitHub App or direct API Source leaves the model eligible
+  for chat. After any Source withdrawal, the next refresh check refuses delivery
+  to that revision, including refreshes for its other Sources, even while the
+  Worker is offline. Git refresh also checks the Agent's running state, configured
+  grant, repository access and `credential_source:operate` on each bound Source.
+  Withdrawal cannot undo a provider exchange or prevent a write that already
+  passed its last check. TokenService can mint and store a new Git token before
+  delivery fails, so rotation can return `503` after issuance.
+- **Stop.** A running Pod retains its startup copies of static model and API
+  keys. It can use cached tokens until they expire or the provider revokes
+  access. A cached Git token can authorize a new push. Stop blocks new OCE
+  HTTP chats. Confirm the Pod and its credential copies are gone. OCE records
+  a completed withdrawal as `revoked`. For an earlier cutoff, revoke the
+  credential at the provider. This affects everyone who shares it. See
+  [Source withdrawal](../credential-sources/withdrawal.md) for recovery.
+  Keep the original API, Worker and grant until cleanup finishes.
+  Removing the pair disables its checks for retained copies. When changing
+  registrations, plan to use a new Agent because deployment and Stop revisit
+  earlier revisions.
