@@ -1417,10 +1417,24 @@ describe("Agent channels", { concurrency: 3 }, () => {
 });
 
 for (const [name, access] of [
-  ["explicit", { groupPolicy: "allowlist", groupAllowFrom: [teamsMemberId], teams: {} }],
-  ["inherited from personal access", { allowFrom: [teamsMemberId] }],
+  [
+    "explicit sender-only access without a Team map",
+    { groupPolicy: "allowlist", groupAllowFrom: [teamsMemberId], teams: {} },
+  ],
+  ["inherited sender-only access without a Team map", { allowFrom: [teamsMemberId] }],
+  // Channels inherit `*` while personal messages stay disabled. Saving the editor's personal
+  // list would drop `*` and change who reaches the channels or the bot.
+  [
+    "a wildcard personal list without Open personal messages",
+    {
+      dmPolicy: "disabled",
+      allowFrom: ["*"],
+      groupPolicy: "allowlist",
+      teams: { [teamsNativeId]: { channels: { [teamsNativeId]: { requireMention: true } } } },
+    },
+  ],
 ] as const) {
-  test(`Teams editor preserves ${name} native sender-only access without a Team map`, async (t) => {
+  test(`Teams editor preserves native ${name}`, async (t) => {
     const { fixture, namespace } = await createSlackSourceConsoleFixture(
       t,
       "Native Teams sender access",
@@ -1446,8 +1460,8 @@ for (const [name, access] of [
     const requests = apiRequests(page, fixture.origin);
     await openDraft(page, fixture, agent, "Native Teams Agent");
 
-    // Native sender allowlists work without channel IDs. The limited editor cannot
-    // represent that policy and must not offer a save that disables group access.
+    // The limited editor cannot represent these native policies, so it must not offer a
+    // save that would change who reaches the channels or the bot.
     const edit = page.getByRole("button", { name: "Edit Microsoft Teams", exact: true });
     await edit.waitFor();
     assert.equal(await edit.isDisabled(), true);

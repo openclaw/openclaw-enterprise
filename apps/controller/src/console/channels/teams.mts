@@ -148,6 +148,8 @@ function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
     (config.groupPolicy === undefined || ["allowlist", "disabled"].includes(config.groupPolicy)) &&
     (config.dmPolicy === undefined || DM_POLICIES.includes(config.dmPolicy)) &&
     (config.allowFrom === undefined || arrayOfStrings(config.allowFrom)) &&
+    // The editor writes `*` to the personal list only for Open personal messages.
+    (config.dmPolicy === "open" || !config.allowFrom?.includes("*")) &&
     (config.groupAllowFrom === undefined || arrayOfStrings(config.groupAllowFrom)) &&
     (config.teams === undefined || isRecord(config.teams)) &&
     entries.length <= 1 &&
