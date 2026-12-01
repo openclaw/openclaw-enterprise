@@ -435,8 +435,6 @@ test(
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
-    Reflect.deleteProperty(installation.drivers, "credential_gateway");
-    Reflect.deleteProperty(installation.backend[0]!.drivers, "credential_gateway");
     Object.assign(installation.drivers, { token_service: { id: owner.id, configuration: {} } });
     installation.drivers.compute.id = controller.selectedDriver("compute").id;
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");

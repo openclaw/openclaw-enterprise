@@ -290,7 +290,6 @@
     "integration/production-kubernetes-gateway-contract-cases.ts",
     "integration/production-kubernetes-native-access-cases.ts",
     "integration/production-kubernetes-secret-cases.ts",
-    "helpers/compute-credential-catalog.ts",
     "helpers/kubernetes-openshell-network-policy.ts",
     "helpers/provisioning-repository-status.ts",
     "helpers/provisioning-source-status.ts",
