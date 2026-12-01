@@ -3564,6 +3564,14 @@ test(
               connectionTemplate: { id: installationTemplate.id, version: 1 },
             },
           ]);
+          assert.deepEqual(completionsRevision?.credentialDeployment?.bindings, [
+            {
+              bindingRef: "model",
+              sourceRef: { kind: "credential_source", namespaceId, id: sharedSource.id },
+              consumer: { kind: "model", providerId: "openai" },
+              projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+            },
+          ]);
           assert.deepEqual(completionsRevision?.credentialDeployment?.injectionPolicies, [
             {
               bindingRef: "model",
