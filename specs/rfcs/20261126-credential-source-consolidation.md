@@ -124,7 +124,22 @@ Use Source IAM and existing target permissions. Remove the public Secret IAM cat
 
 - **Channel:** Change `ChannelCredentialReader` from a Secret Driver callback to transient TokenService Source use. Recheck target, Source, and owner around provider I/O, outside the write transaction.
 - **Compute:** Use Gateway startup delivery for admitted embedded credentials. Keep the credential input expected by the embedded runtime. For the upstream proxy, pin the Source ID and TokenService instance in the revision. Worker supplies `authorize(signal): Promise<void>` and `resolve(signal): Promise<{ value: string; version: string }>` in Compute's revision context. Compute authorizes before reuse and resolves only for Envoy. Remove `secretEnvironment` after its callers have replacements.
-- **Secret:** Keep the existing top-level storage operations and remove `SecretDriver.privateSecrets`. The Driver uses the stable Installation and owner identity to address material and verifies exact ownership before use or deletion. It replaces an exact value atomically for OAuth rotation. After an interrupted create, cleanup uses the same address and requires proof of ownership. Keep existing Source and Client material at its current address. Any selected backend, including Vault when integrated, uses this contract. Use the original Driver to discard old public material before removing the legacy records.
+
+### Secret Driver custody
+
+Keep the top-level storage operations and remove `SecretDriver.privateSecrets`.
+TokenService derives the storage address from the Installation, its owning
+instance, and the exact Source or Client. The address includes the resource's
+Namespace when it has one. Preserve existing addresses. The Driver verifies
+ownership before use or deletion. It replaces an exact value atomically for
+OAuth rotation. Cleanup after an interrupted create uses the same address
+and requires proof of ownership.
+
+Kubernetes stores custody in the configured Installation credential storage
+namespace, including for Namespace-scoped Sources and Clients. Gateway and
+Harness use only the admitted delivery path. Any selected backend, including
+Vault when integrated, implements the same contract. Use the original Driver
+to discard old public material before removing the legacy records.
 
 ## Delivery order
 
