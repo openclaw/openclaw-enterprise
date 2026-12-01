@@ -100,7 +100,7 @@ For OCC custody, Proxy creates or reuses one Provider per projection. New copies
 
 For [OpenShell custody](../reference/credential-sources/managed-static.md#preview-openshell-custody), `apps/controller/src/drivers/token-service/openshell.ts:resolveNativeProvider` verifies Source, Workspace, and Provider identity. Proxy attaches that Provider. `apps/controller/src/drivers/sandbox/openshell.ts:prepareStagedHarness` maps its Source-specific supervisor placeholder to the binding's environment and removes the internal variable before starting the Harness.
 
-Admission freezes the [three OAuth requests](../reference/credential-sources.md#codex-account-model-requests) or [seven PAT requests](../reference/credential-sources/managed-static.md#codex-pat) for one stock executable within the Installation ceiling. Both receive placeholders. Worker also projects trusted account metadata for OAuth.
+Admission freezes the [three OAuth requests](../reference/credential-sources.md#codex-account-model-requests) or [seven base PAT requests](../reference/credential-sources/managed-static.md#codex-pat) for one stock executable within the Installation ceiling. For a managed PAT with enabled hosted plugins, [plugin admission](agent-plugins.md#2-admit-an-immutable-plugin-deployment) adds its exact requests. Both receive placeholders. Worker also projects trusted account metadata for OAuth.
 
 Sandbox compiles HTTP and managed MCP bindings. MCP checks exact RPCs and selected tools at the approved endpoint. Sandbox refuses overlapping credential-free routes and unsupported broad Plugin grants. For Git, Proxy compares the complete effective policy, allowing name-only rules for approved attached Providers. During staged activation, OpenShell derives the policy request ID from the Agent revision and observed Sandbox resource version. A new version requires a new ID. Compute waits for Sandbox policy and Proxy readiness. See [MCP exceptions](../reference/drivers/credential-proxy.md).
 
@@ -196,6 +196,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 ## Changelog
 
 - 2026-11-30 23:35: Admit `static_bearer` Connection Template Sources for Dedicated Codex and Dedicated OpenClaw model authentication, pinning the approved Template version and narrowing to the exact inference request within the Installation ceiling. (authoring-run/2ae7ef4c-6245-41d1-846c-78ff86110d42 - bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db)
+
+- 2026-11-30 16:10: Link selected hosted plugin requests to their deployment flow. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - a65a873c4208b6a452b9f58d51b219e920dc4bd7)
 
 - 2026-11-30 11:27: Trace OpenShell policy retries after the Sandbox resource version changes. (authoring-run/57fc1a58-2a28-4131-a3b3-2374db4f4acf - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)
 

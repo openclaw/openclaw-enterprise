@@ -16,7 +16,7 @@ export async function probeNativeThread(
   const fs = await import("node:fs");
   const { createServer } = await import("node:http");
   const { createConnection } = await import("node:net");
-  const providerPath = "/tmp/synthetic-egress-provider.mjs";
+  const providerPath = "/tmp/synthetic-egress-provider.ts";
   const { syntheticResponsesEvents, encodeSyntheticEvents }: Record<string, unknown> = await import(
     providerPath
   );

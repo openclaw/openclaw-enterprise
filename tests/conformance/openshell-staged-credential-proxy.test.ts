@@ -19,7 +19,10 @@ import { openShellRepositoryCredentialRequests } from "../../apps/controller/src
 import { isNativeStagedRepositoryRevision } from "../../packages/contracts/src/credential-deployment.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
-import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
+import {
+  CodexPluginDriver,
+  OCCPluginDriver,
+} from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { openShellProjectedCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
 import {
@@ -27,6 +30,7 @@ import {
   OpenShellAdmissionLimitError,
 } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { OpenShellGatewayFailure } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-errors.ts";
+import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell-staged-credential-policy.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell.ts";
 import type {
@@ -1844,7 +1848,7 @@ test("staged OpenShell Proxy attaches and detaches an authoritative Provider wit
   assert.equal(f.state.deletes.length, 0);
 });
 
-test("OpenShell custody delivers a Codex PAT from its authoritative Source Provider", async (t) => {
+async function verifyNativePatPolicy(t: TestContext, hostedPlugin: boolean) {
   const f = await fixture(t);
   const proxy = f.createProxy("openshell/token-service");
   const preset = resolveModelCredentialPreset({
@@ -1864,7 +1868,12 @@ test("OpenShell custody delivers a Codex PAT from its authoritative Source Provi
     host,
     ports: [{ from: 443, to: 443 }],
   }));
-  const requests = preset.destinations.map(({ host, method, path }) => ({
+  const hosted = hostedPlugin
+    ? new CodexPluginDriver().hostedAccountRequests({
+        "linear@openai-curated-remote": { enabled: true },
+      })
+    : [];
+  const requests = [...preset.destinations, ...hosted].map(({ host, method, path }) => ({
     binary,
     host,
     ports: [{ from: 443, to: 443 }],
@@ -1919,38 +1928,52 @@ test("OpenShell custody delivers a Codex PAT from its authoritative Source Provi
 
   // Readiness requires OpenShell's loaded exact-route policy and serving receipt for the Source.
   const evidence = f.observeServing();
-  const networks = record(evidence.policy.network_policies);
-  Reflect.deleteProperty(networks, "model");
-  for (const [
-    index,
-    {
-      host,
-      requestPolicy: { method, path },
-    },
-  ] of requests.entries()) {
-    const ruleName = `model_${index}`;
-    networks[ruleName] = {
-      name: ruleName,
-      binaries: [{ path: binary }],
-      endpoints: [
-        {
-          host,
-          path,
-          ports: [443],
-          protocol: "rest",
-          enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-          rules: [{ allow: { method, path } }],
-          credential_binding: { provider: name },
-          provider_credentialed: true,
-        },
-      ],
-    };
+  const { admitted } = stagedCredentialPolicies(
+    { version: 1, network_policies: {} },
+    context.revision,
+    { driverId: proxy.id, implementation: "openshell", version: 1, additions: [], defaults: {} },
+    undefined,
+    true,
+  );
+  Object.assign(evidence.policy, structuredClone(admitted));
+  const endpoints = Object.values(record(evidence.policy.network_policies)).flatMap((rule) =>
+    (record(rule).endpoints as Wire[]).map((endpoint) => {
+      endpoint.provider_credentialed = true;
+      return endpoint;
+    }),
+  );
+  if (!hostedPlugin) {
+    // A running model-only Sandbox retains the policy loaded by the previous controller.
+    // Its fixed account and model GET endpoints have no explicit HEAD denial.
+    for (const endpoint of endpoints) {
+      delete endpoint.deny_rules;
+    }
+    // Withdrawal compares the current policy with a rendering of the retained revision.
+    assert.deepEqual(admitted, sourcePolicyFrom(evidence.policy));
   }
   f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
   record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
   assert.deepEqual(await proxy.getDeploymentStatus(context, configuration), { state: "ready" });
+  if (hostedPlugin) {
+    const read = endpoints.find(({ path }) => path === "/backend-api/ps/plugins/search");
+    assert.ok(read);
+    assert.deepEqual(read.deny_rules, [{ method: "HEAD", path: read.path }]);
+    // Refuse a hosted read that would also inject the PAT on HEAD.
+    delete read.deny_rules;
+    f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
+    record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
+    assert.notEqual((await proxy.getDeploymentStatus(context, configuration)).state, "ready");
+  }
   record(f.state.policyStatus!.revision).status = "POLICY_STATUS_PENDING";
   assert.deepEqual(await proxy.getDeploymentStatus(context, configuration), { state: "pending" });
+}
+
+test("OpenShell custody accepts the retained model-only Codex PAT policy", async (t) => {
+  await verifyNativePatPolicy(t, false);
+});
+
+test("OpenShell custody requires exact GET methods for selected hosted Codex plugin reads", async (t) => {
+  await verifyNativePatPolicy(t, true);
 });
 
 test("OpenShell Source notification leaves an absent delivery Provider absent", async (t) => {

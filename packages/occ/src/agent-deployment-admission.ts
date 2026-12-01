@@ -21,6 +21,7 @@ import {
   isSourceProviderPresetId,
   modelProviderRequestApproved,
   sandboxNetworkGrantsWithinCeiling,
+  validRequestPath,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type Agent,
   type AgentRevision,
@@ -171,6 +172,7 @@ interface PreparedModelCredentialDeployment {
   readonly source: Readonly<CredentialSource>;
   readonly authority: ModelCredentialAuthority;
   readonly preset: ModelCredentialPreset;
+  readonly hostedAccountRequests?: ReturnType<NonNullable<PluginDriver["hostedAccountRequests"]>>;
   readonly owner: InstalledDriver;
   readonly proxy: CredentialProxyDriver;
   readonly sandbox: SandboxDriver;
@@ -376,7 +378,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   }
 
   function admitModelCredentialBinding(
-    { source, authority, preset }: PreparedModelCredentialDeployment,
+    { source, authority, preset, hostedAccountRequests = [] }: PreparedModelCredentialDeployment,
     networkGrants: readonly DeploymentRequestMatch[],
   ) {
     const fixedCodexModel =
@@ -431,6 +433,25 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       throw new ResourceStateConflictError(
         "The fixed Codex model requests must use the same approved executable.",
       );
+    }
+    for (const { host, port, method, path } of hostedAccountRequests) {
+      const accountRoute = requests.find(
+        (request) => request.host === host && request.ports[0]?.from === port,
+      );
+      if (
+        !accountRoute ||
+        !validRequestPath(path, false) ||
+        (method !== "GET" && method !== "POST")
+      ) {
+        throw new ResourceStateConflictError(
+          "The Plugin needs an exact request on an admitted Harness account origin.",
+        );
+      }
+      const request = { ...accountRoute, requestPolicy: { type: "http", method, path } } as const;
+      if (!sandboxNetworkGrantsWithinCeiling([request], networkGrants)) {
+        automaticNetwork.push(request);
+      }
+      requests.push(request);
     }
     const binding: DeploymentCredentialBinding = {
       bindingRef: "model",
@@ -1460,12 +1481,22 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const delivery =
         stagedModel ??
         (admittedSources.descriptions.size > 0 ? prepareCredentialDelivery(sandbox) : undefined);
+      const dedicatedCodex = revisionHarness.id === "codex" && revisionHarness.mode === "dedicated";
+      const hasEnabledPlugin = Object.values(pluginState?.plugins ?? {}).some(
+        ({ enabled }) => enabled,
+      );
+      const hostedAccountRequests =
+        fixedPat && dedicatedCodex && hasEnabledPlugin && pluginState
+          ? driver?.hostedAccountRequests?.(pluginState.plugins)
+          : undefined;
       const credentialDeployment =
         delivery === undefined
           ? undefined
           : admitCredentialPolicy(
               delivery,
-              stagedModel,
+              stagedModel && hostedAccountRequests
+                ? { ...stagedModel, hostedAccountRequests }
+                : stagedModel,
               admittedSources.descriptions,
               admittedSources.templates,
               policy?.additions ?? [],
@@ -1547,6 +1578,18 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       if (protectedSandbox) {
         assertSelectedRepositoryGrants(repositoryGrants, admittedRepository?.resolution);
       }
+      const policyScope = {
+        repositoryCredentials: repositoryCredentials !== undefined,
+        ...(dedicatedCodex &&
+          !protectedExecution &&
+          (fixedPat || !hasEnabledPlugin) && {
+            pluginArtifactConsumer: hostedAccountRequests?.length
+              ? (credentialDeployment?.injectionPolicies.find(
+                  ({ bindingRef }) => bindingRef === "model",
+                )?.allowedRequests[0]?.binary ?? null)
+              : null,
+          }),
+      };
       const sandboxSnapshot = await dependencies.sandboxPolicy.admitDeploymentSnapshot(
         policy,
         principalId,
@@ -1554,7 +1597,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         revisionHarness,
         sandbox,
         executionAdmission,
-        repositoryCredentials !== undefined,
+        policyScope,
         credentialDeployment !== undefined,
       );
       const { sandboxPolicy, ownerUnchanged } = admitDeploymentRepositoryPolicy(
@@ -1566,6 +1609,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         () =>
           admittedRepository?.stagedPolicy?.authority ??
           dependencies.repositoryPolicy.repositoryGrantAuthority(namespace.id),
+        "deploy",
+        policyScope,
       );
       const gatewayProxyAdmission = await admitNetworkProxy(
         compute,
