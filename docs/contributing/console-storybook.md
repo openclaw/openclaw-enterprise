@@ -111,7 +111,7 @@ loading.
 
 In **Pages → Agent detail → Direct Agent grant roster**, expand **Morgan Chen**
 to see the full Principal ID and compare **Research chat** and **Research
-support**. Each row shows its scope, exact Agent permissions, and their meaning.
+support**. Each row shows its exact Agent permissions and their meaning.
 Open **Role and binding IDs** to inspect both IDs. Open the **Actions** menu
 to check the removal confirmation. Expand **Avery Patel**
 to compare the administration binding. Expand the separate read-only Principal to see

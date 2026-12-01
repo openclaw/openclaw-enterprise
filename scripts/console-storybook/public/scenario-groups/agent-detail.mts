@@ -835,7 +835,7 @@ export function createAgentDetailScenarios({
           "Inspect direct grants by account display name when available. This is not a directory or an effective-access report.",
         steps: [
           "Compare Morgan Chen's chat grant to Avery Patel's administration grant.",
-          "Open Morgan Chen's row to compare Research chat and Research support. The scope and permission codes are visible for each binding.",
+          "Open Morgan Chen's row to compare Research chat and Research support. The permission codes are visible for each binding.",
           "Open Role and binding IDs for Research chat, then open its Actions menu. Select Remove binding and cancel the confirmation.",
           "Expand Avery Patel and the separate read-only Principal. Compare the exact permissions for their Roles.",
           "The read-only Principal uses the full ID because no account name is available. The Service Principal is listed separately.",

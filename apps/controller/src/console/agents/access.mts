@@ -566,13 +566,7 @@ export function renderAgentAccess(
     return element(
       "li",
       { className: "agent-access-grant" },
-      element(
-        "div",
-        {},
-        element("strong", { id: descriptionId }, title),
-        element("p", { className: "hint" }, "Scope: This Agent"),
-        details,
-      ),
+      element("div", {}, element("strong", { id: descriptionId }, title), details),
       element(
         "div",
         {},

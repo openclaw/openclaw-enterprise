@@ -2114,10 +2114,9 @@ test("Access groups exact Agent grants and removes only the selected binding", a
   await administration.getByText("Administer Agent", { exact: true }).waitFor();
   await researchChat.getByText("Chat access · Stop Agent", { exact: true }).waitFor();
   assert.equal(await bindingRows.getByText("View Agent in OCC", { exact: true }).count(), 0);
-  // Exact permissions and the target scope are readable before opening the IDs disclosure.
+  // Exact permissions are readable before opening the IDs disclosure.
   await administration.getByText("agent:administer", { exact: true }).waitFor();
   await researchChat.getByText("agent:operate", { exact: true }).waitFor();
-  await researchChat.getByText("Scope: This Agent", { exact: true }).waitFor();
   await administration.getByText("Role and binding IDs", { exact: true }).click();
   await researchChat.getByText("Role and binding IDs", { exact: true }).click();
   await administration.getByText(admin.roleId, { exact: true }).waitFor();

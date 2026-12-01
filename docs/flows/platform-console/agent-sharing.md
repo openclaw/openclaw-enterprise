@@ -72,7 +72,7 @@ The panel filters the binding list to the current Namespace and exact Agent.
 It groups bindings by subject kind and ID and reads Role permissions from the
 already loaded list. A human Principal row can show a direct browser grant;
 it does not make an admission decision. Expand a row to inspect the full
-Principal ID, Role names, exact Agent permissions, and binding scope. If a Role
+Principal ID, Role names, and exact Agent permissions. If a Role
 is unavailable, the row still provides the Role and binding IDs.
 
 If it lists a human Principal, the panel requests the optional names for the

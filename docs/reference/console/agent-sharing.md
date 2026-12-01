@@ -53,9 +53,8 @@ remains in the Agent header when available to the signed-in user. These labels
 are not an effective-access report and do not confirm that the Agent UI is
 available.
 
-Each binding shows its Role name, the exact Agent permissions, and the scope
-**This Agent**. For a
-human Principal, a Role with both `agent:read` and `agent:operate` shows
+Each binding shows its Role name and exact Agent permissions. For a human
+Principal, a Role with both `agent:read` and `agent:operate` shows
 **View Agent in OCC**, **Chat access**, and **Stop Agent**. The **View Agent in
 OCC** label requires explicit Agent read. Listing the Agent also requires
 Namespace read access. **Role and binding IDs** shows the IDs.
