@@ -1,6 +1,8 @@
 import {
   ADMISSION_LIMIT_DETAILS,
   POD_LABELS_NOT_PERMITTED_DETAILS,
+  POLICY_MIDDLEWARE_VALIDATION_DETAILS_PREFIX,
+  POLICY_SAFETY_DETAILS_PREFIX,
   OpenShellAdmissionLimitError,
   OpenShellDeletionUnconfirmedError,
   OpenShellGatewayFailure,
@@ -779,12 +781,40 @@ class OpenShellGatewayRequestFailure extends DependencyUnavailableError {
   }
 }
 
+function policyRejectionCategory(
+  method: OpenShellMethod | "ExecSandbox",
+  grpcStatus: number | undefined,
+  details: unknown,
+): "POLICY_SAFETY" | "POLICY_MIDDLEWARE_VALIDATION" | undefined {
+  if (
+    (method !== "CreateSandbox" && method !== "UpdateConfig") ||
+    grpcStatus !== 3 ||
+    typeof details !== "string"
+  ) {
+    return undefined;
+  }
+  // Pinned supplier 246bac67400487c03595f7d883dd2b5256f4baf0:
+  // grpc/validation.rs and middleware.rs wrap policy errors with these exact
+  // prefixes. Do not normalize text or match embedded prefixes: other validation stays unknown.
+  if (details.startsWith(POLICY_SAFETY_DETAILS_PREFIX)) {
+    return "POLICY_SAFETY";
+  }
+  if (details.startsWith(POLICY_MIDDLEWARE_VALIDATION_DETAILS_PREFIX)) {
+    return "POLICY_MIDDLEWARE_VALIDATION";
+  }
+  return undefined;
+}
+
 function createSandboxValidationCategory(
   method: OpenShellMethod | "ExecSandbox",
   grpcStatus: number,
   error: unknown,
 ): NonNullable<DependencyUnavailableError["requestDiagnostic"]>["validationCategory"] {
   const details = asRecord(error)?.details;
+  const policyCategory = policyRejectionCategory(method, grpcStatus, details);
+  if (policyCategory !== undefined) {
+    return policyCategory;
+  }
   if (method !== "CreateSandbox" || typeof details !== "string") {
     return "UNKNOWN";
   }
@@ -822,18 +852,6 @@ function createSandboxValidationCategory(
       return "CLASS_ADMISSION_LABELS";
     }
     return "UNKNOWN";
-  }
-  // Pinned supplier 246bac67400487c03595f7d883dd2b5256f4baf0:
-  // grpc/validation.rs and middleware.rs wrap CreateSandbox policy errors with these exact
-  // prefixes. Do not normalize text or match embedded prefixes: other validation stays unknown.
-  if (grpcStatus !== 3) {
-    return "UNKNOWN";
-  }
-  if (details.startsWith("policy contains unsafe content: ")) {
-    return "POLICY_SAFETY";
-  }
-  if (details.startsWith("policy middleware validation failed: ")) {
-    return "POLICY_MIDDLEWARE_VALIDATION";
   }
   return "UNKNOWN";
 }
@@ -3164,6 +3182,23 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
                   new SandboxRevisionUnsupportedError(
                     "SANDBOX_POD_LABELS_NOT_PERMITTED",
                     `OpenShell refused the Harness Pod labels ${details.slice(POD_LABELS_NOT_PERMITTED_DETAILS.length)}; add them to the gateway's Kubernetes driver allowed_pod_labels.`,
+                  ),
+                );
+              } else if (policyRejectionCategory(method, code, details) !== undefined) {
+                const validationCategory = policyRejectionCategory(method, code, details)!;
+                // The gateway permanently rejected this sandbox policy (unsafe content or invalid
+                // middleware configuration), so retrying the same payload cannot succeed. Keep the
+                // message and diagnostic closed (method, gRPC status, fixed category) so supplier
+                // text or reflected request values are never exposed.
+                reject(
+                  new SandboxRevisionUnsupportedError(
+                    "SANDBOX_POLICY_REJECTED",
+                    `OpenShell ${method} rejected the sandbox policy with gRPC status ${code} (${validationCategory}).`,
+                    {
+                      method,
+                      grpcStatus: code!,
+                      validationCategory,
+                    },
                   ),
                 );
               } else if (

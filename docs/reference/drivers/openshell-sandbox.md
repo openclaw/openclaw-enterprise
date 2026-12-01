@@ -101,7 +101,8 @@ The credential provider already configures TLS inspection for `api.openai.com`.
 An uninspected rule for that host conflicts.
 
 Use unique network policy names and nonempty executable paths. `workspace-node-enrollment` is reserved. Options include `enforcement: enforce|audit`
-and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection;
+and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection
+(`tls: terminate` is accepted for compatibility and compiled by omitting `tls`);
 `tls: skip` bypasses inspection. The pinned gateway rejects explicit `terminate`
 and `passthrough`. An endpoint `protocol` is `tcp`, `rest`, `websocket`, `graphql` or
 `sql` in any case (OCE sends it lowercase), or omitted. `tcp` takes neither
@@ -368,9 +369,10 @@ status and validation category, and omit provider text and request values.
 
 ### CreateSandbox admission failures
 
-For `CreateSandbox`, `worker.completed` reports `grpcStatus` and
+For `CreateSandbox` and `UpdateConfig`, `worker.completed` reports `grpcStatus` and
 `validationCategory` without resource names or supplier text.
 
+- **3, `POLICY_SAFETY` / `POLICY_MIDDLEWARE_VALIDATION`**: Permanent policy refusal (`SANDBOX_POLICY_REJECTED` on `CreateSandbox`, `SANDBOX_POLICY_PROVIDER_FAILED` on live policy apply); the controller does not retry. Fix the Installation sandbox policy or Agent network grants before redeploying or reapplying.
 - **9, `CALLER_DRIVER_CONFIG_DISABLED`** — Legacy mounts require `allow_driver_config`.
 - **9, `PVC_ADMISSION_LABELS`**: Check admission labels on the namespaced PersistentVolumeClaim.
 - **9, `CLASS_ADMISSION_LABELS`**: Check RuntimeClass or PriorityClass admission labels. For either refusal, use an approved resource or obtain owner approval before relabeling.

@@ -49,6 +49,7 @@ import {
   OpenClawController,
   RepositoryGitSenderUnqualifiedError,
   SandboxNetworkPolicyConflictError,
+  SandboxRevisionUnsupportedError,
 } from "../../packages/occ/src/index.ts";
 import {
   createAuthenticatedControllerRequest,
@@ -2101,6 +2102,27 @@ test("the policy worker fails a Driver's named policy refusal at once", async ()
   assert.deepEqual(outcomes, ["fail SANDBOX_POLICY_UNSUPPORTED"]);
   assert.equal(policy.application.state, "failed");
   assert.equal(policy.application.reason, "SANDBOX_POLICY_UNSUPPORTED");
+});
+
+test("the policy worker fails a gateway policy rejection permanently without retrying", async () => {
+  const { applied, outcome, outcomes, policy } = await policyWorkerPass({
+    apply: () =>
+      new SandboxRevisionUnsupportedError(
+        "SANDBOX_POLICY_REJECTED",
+        "OpenShell UpdateConfig rejected the sandbox policy with gRPC status 3 (POLICY_SAFETY).",
+        {
+          method: "UpdateConfig",
+          grpcStatus: 3,
+          validationCategory: "POLICY_SAFETY",
+        },
+      ),
+    observe: () => ({ resourceVersion: "1", policyVersion: "1", state: "applied", matches: false }),
+  });
+  assert.equal(applied, 1);
+  assert.equal(outcome, "permanent");
+  assert.deepEqual(outcomes, ["fail SANDBOX_POLICY_PROVIDER_FAILED"]);
+  assert.equal(policy.application.state, "failed");
+  assert.equal(policy.application.reason, "SANDBOX_POLICY_PROVIDER_FAILED");
 });
 
 test("the policy worker does not dispatch a write at a known stale provider version", async () => {

@@ -1358,12 +1358,22 @@ export class SandboxRevisionUnsupportedError extends Error {
     | "SANDBOX_RECREATION_REQUIRED"
     | "SANDBOX_WORKLOAD_IMMUTABLE"
     | "SANDBOX_POD_LABELS_NOT_PERMITTED"
+    | "SANDBOX_POLICY_REJECTED"
     | "SANDBOX_REPOSITORY_RECIPIENT_UNVERIFIED";
+  /** Fixed Driver-owned request diagnostics; never copy supplier text or request values here. */
+  readonly requestDiagnostic?: NonNullable<DependencyUnavailableError["requestDiagnostic"]>;
 
-  constructor(code: SandboxRevisionUnsupportedError["code"], message: string) {
+  constructor(
+    code: SandboxRevisionUnsupportedError["code"],
+    message: string,
+    requestDiagnostic?: NonNullable<DependencyUnavailableError["requestDiagnostic"]>,
+  ) {
     super(message);
     this.name = "SandboxRevisionUnsupportedError";
     this.code = code;
+    if (requestDiagnostic !== undefined) {
+      this.requestDiagnostic = Object.freeze({ ...requestDiagnostic });
+    }
   }
 }
 

@@ -16,6 +16,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import {
   SandboxNetworkPolicyConflictError,
+  SandboxRevisionUnsupportedError,
   WorkClaimLostError,
   type ClaimedWork,
   type PlatformUnitOfWork,
@@ -269,6 +270,10 @@ export async function reconcileSandboxPolicy(
       // The Driver refused the policy before applying it (finding 2144); a retry cannot help.
       if (error instanceof SandboxNetworkPolicyConflictError) {
         await fail("SANDBOX_POLICY_UNSUPPORTED");
+        return "permanent";
+      }
+      if (error instanceof SandboxRevisionUnsupportedError) {
+        await fail("SANDBOX_POLICY_PROVIDER_FAILED");
         return "permanent";
       }
       // A refused write may have landed, or the provider may have moved past the pinned
