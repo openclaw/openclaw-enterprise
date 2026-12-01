@@ -556,9 +556,6 @@ export async function createConsoleAppFixture(t, options = {}) {
         ...(options.prepareStagedRepositorySource === undefined
           ? {}
           : { prepareStagedRepositorySource: options.prepareStagedRepositorySource }),
-        ...(options.resolveStagedRepositoryBinding === undefined
-          ? {}
-          : { resolveStagedRepositoryBinding: options.resolveStagedRepositoryBinding }),
         ...(options.repositoryNetworkPolicyCeiling === undefined
           ? {}
           : { repositoryNetworkPolicyCeiling: options.repositoryNetworkPolicyCeiling }),
