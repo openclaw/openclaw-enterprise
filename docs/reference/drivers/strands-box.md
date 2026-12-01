@@ -279,15 +279,17 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 
 - **Repository access (`allowRepositoryAccess: true`):** Attach a ready GitHub
   App Source and canonical repository grants within `repositoryNetworkPolicyCeiling`.
-  Add `github.com:443` to `policy.network.endpoints`. To enable pull request
-  creation (`POST /repos/{owner}/{repo}/pulls`) and repository metadata reads
-  (`GET /repos/{owner}/{repo}`), also add `api.github.com:443` and opt in via
-  `githubApiPublication` on the Agent's repository configuration. Without
+  Add `github.com:443` to `policy.network.endpoints`. Pull request creation
+  (`POST /repos/{owner}/{repo}/pulls`) and repository metadata reads
+  (`GET /repos/{owner}/{repo}`) are derived automatically when the Agent has
+  repository `Write` access, verified GitHub App Source pull-request
+  permissions, Namespace repository policy coverage across the Source, and
+  `api.github.com:443` in `policy.network.endpoints`. Without
   `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
 - **Node seccomp profile:** Regenerate the node seccomp profile with
   [`seccomp.py`](../../../deploy/runtime/strands-box/profiles/seccomp.py) or
   [`generate-strands-box-seccomp.ts`](../../../scripts/generate-strands-box-seccomp.ts)
-  so `mount` permits flags `0x1026` (`4134`, `MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV`)
+  so `mount` permits flags `0x1026` (`4134`, `MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV`)
   required by `LeafBox` `shell:spawn` when running admitted tools (`git`, `gh`, `curl`).
 
 #### Rotation and retirement limits
