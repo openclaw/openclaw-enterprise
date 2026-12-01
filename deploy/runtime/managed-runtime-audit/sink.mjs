@@ -16,6 +16,7 @@ const scopeCapacity = 256;
 const totalCapacity = 2 * scopeCapacity;
 const retryMs = 15_000;
 const maxEventBytes = 4096;
+const maxUnboundReviewsPerCall = 8;
 
 function encode(event) {
   const sessionId = event.sessionId && runtimeAuditReference(event.sessionId);
@@ -208,6 +209,14 @@ function openReviewLinks(directory) {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS pending_review_endpoint ON review_outbox(endpoint);
       CREATE INDEX IF NOT EXISTS pending_review_identity ON review_outbox(revision_id, review_hash);
+      CREATE TABLE IF NOT EXISTS unbound_reviews (
+        revision_id TEXT NOT NULL,
+        review_hash BLOB NOT NULL,
+        call_hash BLOB NOT NULL,
+        approval_id TEXT NOT NULL,
+        PRIMARY KEY (revision_id, review_hash)
+      ) STRICT, WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS pending_review_call ON unbound_reviews(revision_id, call_hash);
     `);
     const get = db.prepare(
       "SELECT metadata FROM review_links WHERE revision_id=? AND review_hash=?",
@@ -233,6 +242,16 @@ function openReviewLinks(directory) {
       ORDER BY rowid LIMIT 1
     `);
     const remove = db.prepare("DELETE FROM review_outbox WHERE rowid=?");
+    const unbound = db.prepare(
+      "SELECT approval_id FROM unbound_reviews WHERE revision_id=? AND call_hash=?",
+    );
+    const storeUnbound = db.prepare(`
+      INSERT INTO unbound_reviews (revision_id, review_hash, call_hash, approval_id)
+      VALUES (?, ?, ?, ?)
+    `);
+    const forgetUnbound = db.prepare(
+      "DELETE FROM unbound_reviews WHERE revision_id=? AND review_hash=?",
+    );
     function transaction(work) {
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -247,7 +266,11 @@ function openReviewLinks(directory) {
       }
     }
     return {
-      update(revisionId, key, fold, eventsFor, signed) {
+      pendingReviewIds(revisionId, callKey) {
+        const callHash = createHash("sha256").update(callKey).digest();
+        return unbound.all(revisionId, callHash).map((row) => row.approval_id);
+      },
+      update(revisionId, key, fold, eventsFor, signed, trusted) {
         const hash = createHash("sha256").update(key).digest();
         // A verified decision and its pending link must survive or fail
         // together. Candidate metadata alone never enters the outbox.
@@ -256,6 +279,21 @@ function openReviewLinks(directory) {
           const state = saved ? JSON.parse(saved) : {};
           if (fold(state) === false) {
             return false;
+          }
+          // Only a trusted verdict can name a pending review. A transcript
+          // cannot create an approval ID for a later tool start to publish.
+          if (state.toolName) {
+            forgetUnbound.run(revisionId, hash);
+          } else if (trusted) {
+            const callHash = createHash("sha256").update(trusted.callKey).digest();
+            const rows = unbound.all(revisionId, callHash);
+            if (!rows.some((row) => row.approval_id === trusted.approvalId)) {
+              if (rows.length >= maxUnboundReviewsPerCall) {
+                state.ambiguous = true;
+              } else {
+                storeUnbound.run(revisionId, hash, callHash, trusted.approvalId);
+              }
+            }
           }
           const seen = new Set(state.stagedIds);
           let added = false;
@@ -636,13 +674,35 @@ export function createAuditDelivery(destination, ca, token, directory) {
   checkPending();
   return {
     source,
-    updateReview(key, fold, eventsFor) {
+    pendingReviewIds(callKey) {
+      if (closed) {
+        return [];
+      }
+      try {
+        if (!reviewLinks && !existsSync(join(directory ?? queueDirectory, "review-links.sqlite"))) {
+          return [];
+        }
+        reviewLinks ??= openReviewLinks(directory);
+        return reviewLinks.pendingReviewIds(revisionId, callKey);
+      } catch {
+        warnReviewStorage();
+        return [];
+      }
+    },
+    updateReview(key, fold, eventsFor, trusted) {
       if (closed) {
         return;
       }
       try {
         reviewLinks ??= openReviewLinks(directory);
-        const added = reviewLinks.update(revisionId, key, fold, eventsFor, signedObservation);
+        const added = reviewLinks.update(
+          revisionId,
+          key,
+          fold,
+          eventsFor,
+          signedObservation,
+          trusted,
+        );
         if (added || pendingReviews) {
           pendingReviews = true;
           transferReviews();

@@ -3,12 +3,13 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as yieldToIO, setTimeout as delay } from "node:timers/promises";
 import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
 import type pg from "pg";
 
 import { privateBootstrapDirectory } from "../helpers/bootstrap-installation.mjs";
 import { withPool } from "../helpers/postgres-database.mjs";
+import { checkReviewDelivery } from "./postgres-agent-audit-review-delivery-case.ts";
 
 const runtime = new URL("../../deploy/runtime/managed-runtime-audit/", import.meta.url);
 const prefix = "openclaw.runtime.";
@@ -257,6 +258,10 @@ export async function checkToolAudit(
   for (let i = 0; i < 4096; ++i) {
     const attempt = { ...retry, attemptId: randomUUID() };
     assert.equal((await oc.beforeToolCall(attempt, cancelled))?.block, true);
+    // Avoid starving the live TLS sender during thousands of disk writes.
+    if ((i + 1) % 256 === 0) {
+      await yieldToIO();
+    }
   }
   assert.equal(
     (await oc.beforeToolCall(retry, scope))?.block,
@@ -699,6 +704,14 @@ export async function checkToolAudit(
   const checkScope = { sessionId: randomUUID(), runId: randomUUID() };
   const credentials = [
     "Bearer example-credential",
+    "passphrase: fixture-value",
+    "pwd: fixture-value",
+    "pin: fixture-value",
+    "Denied: pIn: fixture-value",
+    "ＰＷＤ： fixture-value",
+    "－－ｐａｓｓｗｏｒｄ fixture-value",
+    "pass phrase = fixture-value",
+    "either label: fixture-value",
     "Denied: export AWS_SECRET_ACCESS_KEY=fixture-value",
     "Denied: --password fixture-value",
     "Denied: --token fixture-value",
@@ -719,6 +732,15 @@ export async function checkToolAudit(
     "unsafe",
     ...credentials.map((_, i) => `sensitive_${i}`),
     "oppositeBeforeStart",
+    "oppositeUnboundRestart",
+    "startOnly",
+    "identicalUnboundRestart",
+    "sevenNamesConflict",
+    "sevenNamesOne",
+    "eightNamesConflict",
+    "eightNamesOnly",
+    "eightNamesRebound",
+    "reviewOverflow",
     "oppositeSameProcess",
     "oppositeOnRestart",
     "identicalSameProcess",
@@ -739,21 +761,26 @@ export async function checkToolAudit(
       codexWriter = await makeProducer("codex", codexWriter.directory);
       codex = codexWriter(false);
     };
-    const verdict = (status = "denied") =>
+    const verdict = (status = "denied", reviewId = approvalId) =>
       receive({
         ...checkScope,
         ts: Date.now(),
         data: {
           actionType: "command",
           targetItemId: toolCallId,
-          reviewId: approvalId,
+          reviewId,
           phase: "completed",
           method: "item/autoApprovalReview/completed",
           status,
         },
       });
     const id = randomUUID();
-    const saved = (messageId: string, status: string, rationale = "restricted test reason") =>
+    const saved = (
+      messageId: string,
+      status: string,
+      rationale = "restricted test reason",
+      toolName = "bash",
+    ) =>
       codex.observeTranscript({
         target: { sessionId: checkScope.sessionId },
         messageId,
@@ -761,12 +788,67 @@ export async function checkToolAudit(
           role: "toolResult",
           __openclaw: { runId: checkScope.runId },
           toolCallId,
-          toolName: "bash",
+          toolName,
           details: {
             approvalReviews: [{ id: approvalId, label: "Guardian", status, rationale }],
           },
         },
       });
+    if (kind === "reviewOverflow") {
+      // The ninth distinct verdict has no pending lookup slot. It must
+      // never unlock a reason, even if a later replay supplies its identity.
+      for (let n = 0; n < 8; ++n) {
+        verdict("denied", randomUUID());
+      }
+      verdict();
+      saved(id, "denied");
+      await restart();
+      start();
+      verdict();
+      saved(id, "denied");
+      continue;
+    }
+    if (kind === "startOnly") {
+      // Neither the decision nor the saved message will arrive twice.
+      // A real tool start must bind the two after the Gateway restarts.
+      verdict("denied");
+      saved(id, "denied");
+      await restart();
+      start();
+      continue;
+    }
+    if (kind === "oppositeUnboundRestart" || kind === "identicalUnboundRestart") {
+      // There is no trusted tool name yet. The first verdict must survive
+      // a restart. A contradictory outcome cannot identify a safe reason.
+      verdict(kind === "oppositeUnboundRestart" ? "approved" : "denied");
+      await restart();
+      verdict("denied");
+      start();
+      saved(id, "denied");
+      continue;
+    }
+    if (kind.startsWith("sevenNames") || kind.startsWith("eightNames")) {
+      // Up to eight unverified names can be retained for one review. The
+      // ninth leaves an ambiguity which must also survive a Gateway restart.
+      const count = kind.startsWith("sevenNames") ? 7 : 8;
+      for (let n = 0; n < count; ++n) {
+        saved(randomUUID(), "denied", "A pending result", `other_tool_${n}`);
+      }
+      saved(id, "denied");
+      if (kind !== "eightNamesOnly") {
+        await restart();
+      }
+      start();
+      verdict("denied");
+      // Even a legitimate name and a subsequent single result cannot make
+      // an overflowing review trustworthy. Only another review is independent.
+      if (kind.endsWith("Conflict")) {
+        saved(randomUUID(), "denied");
+      } else {
+        saved(id, "denied");
+      }
+      continue;
+    }
     if (kind === "oppositeBeforeStart") {
       // Both decisions arrive before the trusted tool name. A later start
       // cannot pick either of them as the only authoritative decision.
@@ -843,7 +925,7 @@ export async function checkToolAudit(
   }
   const surviving = seen.filter(({ details }) => details.toolCallId === "ambiguity_replay");
   assert.equal(surviving.length, 1, "the exact replay creates one usable link");
-  for (const kind of ["after", "same", "restart", "unsafe"]) {
+  for (const kind of ["after", "same", "restart", "unsafe", "sevenNamesConflict"]) {
     const affected = seen.filter(({ details }) => details.toolCallId === `ambiguity_${kind}`);
     assert.deepEqual(affected.map(({ details }) => details.reviewStatus).sort(), [
       "conflict",
@@ -858,6 +940,11 @@ export async function checkToolAudit(
           "ambiguity_wrong",
           "ambiguity_pending",
           "ambiguity_oppositeBeforeStart",
+          "ambiguity_oppositeUnboundRestart",
+          "ambiguity_eightNamesConflict",
+          "ambiguity_eightNamesOnly",
+          "ambiguity_eightNamesRebound",
+          "ambiguity_reviewOverflow",
         ].includes(String(details.toolCallId)) ||
         String(details.toolCallId).startsWith("ambiguity_sensitive_"),
     ),
@@ -882,6 +969,10 @@ export async function checkToolAudit(
       .filter(({ details }) => details.toolCallId === `ambiguity_${kind}`)
       .map(({ details }) => details.decision)
       .sort();
+    if (kind === "reviewOverflow") {
+      assert.deepEqual(decisions, Array(9).fill("deny"));
+      continue;
+    }
     assert.deepEqual(
       decisions,
       kind.startsWith("opposite") ? ["allow-once", "deny"] : ["deny"],
@@ -895,7 +986,14 @@ export async function checkToolAudit(
       "sessionId" in entry.details &&
       entry.details.sessionId === checkScope.sessionId,
   );
-  const permitted = ["identicalSameProcess", "identicalOnRestart", "replay"];
+  const permitted = [
+    "identicalSameProcess",
+    "identicalOnRestart",
+    "identicalUnboundRestart",
+    "sevenNamesOne",
+    "startOnly",
+    "replay",
+  ];
   const permittedIds = seen
     .filter(({ details }) =>
       permitted.includes(String(details.toolCallId).replace(/^ambiguity_/u, "")),
@@ -903,5 +1001,6 @@ export async function checkToolAudit(
     .map(({ id }) => id);
   assert.equal(permittedIds.length, permitted.length);
   assert.deepEqual(listed.map(({ id }) => id).sort(), permittedIds.sort());
+  await checkReviewDelivery(t, input);
   return argument.id;
 }

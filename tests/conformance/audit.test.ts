@@ -260,10 +260,43 @@ test("tool content withholds structured data and credential labels but keeps ord
     "Denied: accessTokenValue: fixture-value",
     "Denied: accessToken%3Afixture-value",
     "Denied: clieＮtＳecret： fixture-value",
-    "Rejected: client\u0053ecret: fixture-value",
+    "Rejected: client\\u0053ecret: fixture-value",
     'Rejected: ["opaqueFieldName", "fixture-value"]',
   ]) {
     assert.ok(permittedRuntimeToolText(value) === undefined);
+  }
+});
+
+test("tool content withholds all labeled values, including in a denial explanation", () => {
+  for (const value of [
+    "passphrase: fixture-value",
+    "pwd: fixture-value",
+    "pin: fixture-value",
+    "Denied: pwd: fixture-value",
+    "Denied: Denied: fixture-value",
+    "Denied: customer defined label = fixture-value",
+    "Denied: 認証情報： fixture-value",
+    "Denied: “PaSsPhRaSe” : fixture-value",
+    "Denied: ｐｗｄ＝fixture-value",
+    "Denied: ＰＩＮ： fixture-value",
+    "Denied: pin∶ fixture-value",
+    "Denied: pin꞉ fixture-value",
+    "Denied: 'unrecognized' = fixture-value",
+    "Denied: Ｂｅａｒｅｒ fixture-value",
+    "Denied: ｓｋ－abcdefghij",
+    "Denied: －－－－－ＢＥＧＩＮ ＰＲＩＶＡＴＥ ＫＥＹ－－－－－",
+    "Ｄｅｎｉｅｄ： fixture-value",
+    "label: fixture-value",
+  ]) {
+    assert.ok(permittedRuntimeToolText(value) === undefined);
+  }
+  for (const value of [
+    "Denied: reading the file requires approval.",
+    "The user requested an operation that requires a pin or passphrase.",
+    "Run pwd in the workspace.",
+    "A workspace named Ｆｉｌｅｓ was requested.",
+  ]) {
+    assert.equal(permittedRuntimeToolText(value), value);
   }
 });
 
@@ -272,6 +305,7 @@ test("tool content withholds credential flags and retains safe flag explanations
   assert.equal(permittedRuntimeToolText(safe), safe);
   for (const flag of [
     "--password fixture-value",
+    "－－ｐａｓｓｗｏｒｄ fixture-value",
     "--token fixture-value",
     "--client-secret 'fixture-value'",
     "-password fixture-value",

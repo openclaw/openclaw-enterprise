@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-01 15:25"
-last_updated_session: "authoring-run/b3bcf31d-62f8-4a90-869c-2f8a7eebeee8"
+updated: "2026-12-01 15:32"
+last_updated_session: "authoring-run/8d4b8ea1-8039-4ed7-be5f-7459ef4cf0ab"
 ---
 
 # Audit ledger flow
@@ -245,7 +245,7 @@ The plugin warns of queue failure or overflow. Agent deletion removes the queue.
 `apps/controller/src/http/agent-audit.ts:getAgentAuditEventMessage` and
 `apps/controller/src/gateway/audit-message-client.ts:readAgentAuditMessage`
 
-The plugin sets `messageLink` and includes `messageId` only for a confirmed input.
+Only a confirmed input has a `messageId` and a usable `messageLink`.
 It matches OpenClaw HTTP inputs by the `openai-http` channel and `<turn ID>:user` key.
 `runtimeAuditReference` can hash turn IDs. Links need original session and message IDs.
 
@@ -277,14 +277,12 @@ The plugin matches a call by revision, session, turn and `toolCallId`. Each
 attempt has an `attemptId`. Each review has an `approvalId`. A Codex Guardian
 review needs a target item ID. Its `reviewTrigger` is `unavailable`.
 
-The Gateway saves native attempt IDs as hashes on the Agent volume.
-It refuses a repeated ID after restart. It ignores plugin-tagged starts.
-Only a private decision can identify a human reviewer.
+The Gateway saves hashed native attempt IDs and refuses repeats after restart.
+It ignores plugin-tagged starts. Only private decisions identify human reviewers.
 
-For a reason, the Gateway matches one result to one automatic decision.
-It saves the decision ID and signed updates in SQLite. The Gateway retries
-pending updates on restart and after delivery. A second message or decision
-conflict invalidates the link. OCC checks each link before listing or opening it in
+SQLite retains decisions before the tool name arrives. It also retains signed
+updates for retry. A conflicting decision, message or name overflow prevents
+a unique match. OCC checks reason links before listing and opening them in
 `packages/occ/src/state/postgres-agent-audit.ts:SELECT_LINKED_AUDIT_MESSAGE`.
 It checks the message again before disclosure.
 See [tool audit](../guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
@@ -344,6 +342,8 @@ response establishes only the facts that the receipt owner observed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 15:32: Trace pending decisions and ambiguous tool names. (authoring-run/8d4b8ea1-8039-4ed7-be5f-7459ef4cf0ab - 314b6fb966509c606f7df427a78724337d96e191)
 
 - 2026-12-01 15:25: Trace automatic decision replay and conflict delivery. (authoring-run/b3bcf31d-62f8-4a90-869c-2f8a7eebeee8 - c1f816784a330f91a5c4bd952d6903d5816bdfcd)
 

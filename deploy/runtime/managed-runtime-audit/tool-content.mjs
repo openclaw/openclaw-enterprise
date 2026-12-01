@@ -65,10 +65,9 @@ export function createToolContentLinks(sink, normalizeToolName) {
   // The sink hashes the review key before persistence. Until the runtime
   // supplies a verified tool name, keep transcript addresses separate by
   // name hash. An orphan cannot supply the identity for an approval.
-  function observeReview(identity, approvalId, approval, candidate) {
+  function observeReview(identity, approvalId, approval, candidate, bindPending = false) {
     const { sessionId, turnId, toolCallId, toolName } = identity;
     const key = reviewKey(identity, approvalId);
-    let bound = false;
     sink.updateReview(
       key,
       (state) => {
@@ -76,31 +75,42 @@ export function createToolContentLinks(sink, normalizeToolName) {
           return false;
         }
         if (candidate && !state.toolName) {
+          if (state.ambiguous) {
+            return false;
+          }
           const hash = createHash("sha256").update(toolName).digest("hex");
           const names = (state.pending ??= {});
           if (!names[hash] && Object.keys(names).length >= maxUnconfirmedNames) {
-            return false;
+            // A dropped address could be the only evidence that a later
+            // address conflicts. Never issue a link after this overflow.
+            state.ambiguous = true;
+            delete state.pending;
+            return;
           }
           addCandidate((names[hash] ??= {}), candidate);
           return;
         }
-        if (approval) {
-          if (!state.toolName && !toolName) {
+        if (approval || bindPending) {
+          if (bindPending && (!state.verdicts?.length || state.toolName)) {
             return false;
           }
-          if (!state.toolName) {
+          if (!state.toolName && toolName) {
             state.toolName = toolName;
             const hash = createHash("sha256").update(toolName).digest("hex");
             const claim = state.pending?.[hash];
             if (claim) {
               state.first = claim.first;
-              state.ambiguous = claim.ambiguous;
+              state.ambiguous ||= claim.ambiguous;
             }
             delete state.pending;
+            if (identity.messageId) {
+              for (const verdict of state.verdicts ?? []) {
+                verdict.messageId = identity.messageId;
+              }
+            }
           }
-          bound = true;
           const verdicts = (state.verdicts ??= []);
-          if (!verdicts.some(({ decision }) => decision === approval.decision)) {
+          if (approval && !verdicts.some(({ decision }) => decision === approval.decision)) {
             verdicts.push({
               decision: approval.decision,
               reviewTrigger: approval.reviewTrigger,
@@ -111,6 +121,11 @@ export function createToolContentLinks(sink, normalizeToolName) {
           }
           if (verdicts.length > 1) {
             state.ambiguous = true;
+          }
+          // A verified decision is durable even before its tool name is
+          // known. The sink indexes that decision for a later tool start.
+          if (!state.toolName) {
+            return;
           }
         }
         if (candidate) {
@@ -164,12 +179,20 @@ export function createToolContentLinks(sink, normalizeToolName) {
         }
         return events;
       },
+      approval && !toolName
+        ? { callKey: JSON.stringify([sessionId, turnId, toolCallId]), approvalId }
+        : undefined,
     );
-    return bound;
   }
 
   function acceptReview(identity, approval) {
-    return observeReview(identity, approval.approvalId, approval);
+    observeReview(identity, approval.approvalId, approval);
+  }
+
+  function bindPendingReviews(identity, callKey) {
+    for (const approvalId of sink.pendingReviewIds(callKey)) {
+      observeReview(identity, approvalId, undefined, undefined, true);
+    }
   }
 
   function observeTranscript({ target, messageId, message, runId, sessionId: reportedSession }) {
@@ -259,5 +282,5 @@ export function createToolContentLinks(sink, normalizeToolName) {
     }
   }
 
-  return { observeTranscript, acceptReview };
+  return { observeTranscript, acceptReview, bindPendingReviews };
 }

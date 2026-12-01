@@ -98,8 +98,18 @@ automatic decision for that tool call and review ID. An identical decision
 can arrive twice. OCE counts it once, even after a Gateway restart.
 If two messages claim the same review or two decisions disagree, OCE hides
 the link when it receives the conflict. An old link then stops working.
-OCE withholds structured data, environment assignments and most command
-flags. This can hide harmless text such as `ls -l`. The filter cannot
+While the Gateway waits for the tool name, it can track eight candidate
+names for a review. If it sees a ninth name, it withholds the reason even
+after restart. Another review has its own limit.
+
+A decision can also arrive before the tool name. The Gateway saves up to
+eight pending review IDs per tool call. After restart, a tool start can
+recover those decisions. For an extra review, the Gateway can record a
+repeated decision after the tool starts. It withholds that review's reason.
+
+OCE withholds structured data, labeled values and most command flags.
+It permits a leading `Denied: ` status. This can hide harmless text
+such as `ls -l` or a time. The filter cannot
 identify every secret in ordinary text. Limit access to review reasons.
 Shared credentials cannot identify a human reviewer. If OpenClaw
 supplies a private decision, OCE uses it to identify the reviewer.
@@ -131,7 +141,8 @@ If a file reaches its limit, stop all writers to this Agent's volume.
 Back up each database with SQLite. Remove attempt or review state only
 for revisions that can never run again. First confirm that their workloads
 are gone and their credentials are revoked. Keep a revision's review state
-if `review_outbox` still has rows for it. Do not clear pending records.
+if `review_outbox` still has rows for it. Include `unbound_reviews` when
+you clean up retired reviews. Do not clear pending records.
 A stopped revision can run again. Keep its rows.
 If you cannot verify retirement, keep the rows and contact the operator.
 Do not delete the databases or the volume. Restart the Gateway and verify

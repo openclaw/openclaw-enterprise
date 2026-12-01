@@ -116,7 +116,10 @@ export function createToolAudit(
 ) {
   const calls = new Map();
   const pendingApprovals = new Map();
-  const { observeTranscript, acceptReview } = createToolContentLinks(sink, normalizedToolName);
+  const { observeTranscript, acceptReview, bindPendingReviews } = createToolContentLinks(
+    sink,
+    normalizedToolName,
+  );
 
   function scopeFor(sessionId, runId, toolCallId) {
     const resolved = sessionId ?? sessionFor(runId);
@@ -219,12 +222,13 @@ export function createToolAudit(
     if (call.requestQueued) {
       sink.emit(request);
     }
-    for (const stage of pendingApprovals.get(key)?.values() ?? []) {
-      for (const approval of stage.values()) {
-        approve(call, approval);
-      }
+    for (const approval of pendingApprovals.get(key)?.values() ?? []) {
+      approve(call, approval);
     }
     pendingApprovals.delete(key);
+    if (sink.source === "codex") {
+      bindPendingReviews(call.identity, key);
+    }
     return call;
   }
 
@@ -275,29 +279,19 @@ export function createToolAudit(
       approve(call, approval);
       return;
     }
-    // Guardian can replay a verdict after restart or cache eviction without
-    // repeating the tool start. Only a previous verified verdict can supply
-    // the missing name. A transcript alone never establishes this binding.
-    if (
-      reviewerType === "auto" &&
-      decision &&
-      toolName === undefined &&
+    // A Guardian decision can arrive before its tool start, or after the
+    // Gateway restarts. Keep it on disk so a future start can bind its name.
+    if (reviewerType === "auto" && decision && toolName === undefined) {
       acceptReview(
         { sessionId: scope.sessionId, turnId: scope.runId, toolCallId: scope.toolCallId },
         approval,
-      )
-    ) {
+      );
       return;
     }
     const pending = pendingApprovals.get(key) ?? new Map();
     const stage = approvalStageKey(approvalId, decision, reviewerType);
-    // Preserve each distinct automatic verdict even when they both arrive
-    // before the call. The number of possible decisions is bounded above.
-    const decisions = pending.get(stage) ?? new Map();
-    const slot = reviewerType === "auto" ? decision : undefined;
-    if (!decisions.has(slot) && (pending.has(stage) || pending.size < maxPendingApprovals)) {
-      decisions.set(slot, approval);
-      pending.set(stage, decisions);
+    if (pending.size < maxPendingApprovals && !pending.has(stage)) {
+      pending.set(stage, approval);
       remember(pendingApprovals, key, pending);
     }
   }

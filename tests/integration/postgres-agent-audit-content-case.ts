@@ -200,10 +200,24 @@ export async function checkClassifierReads(
   const reasons = [
     { reason: "The command requests --help for the read-only tool.", eligible: true },
     { reason: "Denied: tool --password fixture-value", eligible: false },
+    { reason: "Denied: tool －－ｐａｓｓｗｏｒｄ fixture-value", eligible: false },
+    { reason: "Denied: Ｂｅａｒｅｒ fixture-value", eligible: false },
+    { reason: "Denied: ｓｋ－abcdefghij", eligible: false },
+    { reason: "The workspace is named Ｆｉｌｅｓ.", eligible: true },
     { reason: "Denied: tool --token fixture-value", eligible: false },
     { reason: "Denied: tool -pfixture-value", eligible: false },
     { reason: "Denied: reading /workspace/notes.txt would expose private data.", eligible: true },
     { reason: "The command references the accessToken variable.", eligible: true },
+    { reason: "A passphrase or pin is required to read this file.", eligible: true },
+    { reason: "passphrase: fixture-value", eligible: false },
+    { reason: "pwd: fixture-value", eligible: false },
+    { reason: "pin: fixture-value", eligible: false },
+    { reason: "Denied: pwd: fixture-value", eligible: false },
+    { reason: "Denied: “PaSsPhRaSe” ： fixture-value", eligible: false },
+    { reason: "Denied: ｐｗｄ＝fixture-value", eligible: false },
+    { reason: "Denied: ＰＩＮ： fixture-value", eligible: false },
+    { reason: "Denied: pin∶ fixture-value", eligible: false },
+    { reason: "Denied: unknown label: fixture-value", eligible: false },
     { reason: 'Denied: {"clientSecret":"fixture-value"}', eligible: false },
     { reason: 'Denied: {"accessToken":"fixture-value"}', eligible: false },
     { reason: JSON.stringify(JSON.stringify({ customField: "fixture-value" })), eligible: false },
@@ -281,6 +295,7 @@ export async function checkClassifierReads(
       !page.body.includes(child) &&
       !page.body.includes("fixture-value"),
   );
+  assert.ok(reasons.every(({ reason }) => !page.body.includes(reason)));
   const events: AgentAuditPage["events"] = page.json().data.events;
   const read = (id: string) => {
     const link = events.find(
@@ -350,6 +365,7 @@ export async function checkClassifierReads(
       });
     } else {
       assert.equal(response.statusCode, 404);
+      assert.ok(!response.body.includes(reason));
       assert.equal(response.json().error.reason, "message_unavailable");
       assert.equal(response.json().data, undefined);
     }
@@ -501,9 +517,8 @@ export async function checkClassifierReads(
     );
     return { sink, tools, receive };
   };
-  const recoveryToolId = randomUUID();
-  const recoveryReviewId = randomUUID();
-  const recoveryMessageId = randomUUID();
+  const recovery = { toolId: randomUUID(), reviewId: randomUUID(), messageId: randomUUID() };
+  const noStart = { toolId: randomUUID(), reviewId: randomUUID(), messageId: randomUUID() };
   const recoveryReason = "Denied because the command reads a protected file.";
   const recoveryScope = { sessionId, runId: turnId };
   const when = Date.now();
@@ -515,21 +530,21 @@ export async function checkClassifierReads(
       ts: when,
       data: { phase: "start", name: "exec", toolCallId },
     });
-  const notify = () =>
+  const notify = (call: typeof recovery, status: "approved" | "denied" = "denied") =>
     producer.receive({
       ...recoveryScope,
       ts: when,
       data: {
         actionType: "command",
-        targetItemId: recoveryToolId,
-        reviewId: recoveryReviewId,
+        targetItemId: call.toolId,
+        reviewId: call.reviewId,
         phase: "completed",
         method: "item/autoApprovalReview/completed",
-        status: "denied",
+        status,
       },
     });
-  const save = (messageId: string) => {
-    const message = result(messageId, recoveryToolId, [review(recoveryReviewId, recoveryReason)]);
+  const save = (call: typeof recovery, messageId = call.messageId) => {
+    const message = result(messageId, call.toolId, [review(call.reviewId, recoveryReason)]);
     transcript.messages.set(messageId, message);
     producer.tools.observeTranscript({ target: { sessionId }, messageId, message });
   };
@@ -540,26 +555,48 @@ export async function checkClassifierReads(
       await delay(25);
     }
   };
-  start(recoveryToolId);
-  notify();
-  save(recoveryMessageId);
+  start(recovery.toolId);
+  notify(recovery);
+  save(recovery);
   await waitFor(
-    async () => (await storedIds(recoveryReviewId)).length === 1,
+    async () => (await storedIds(recovery.reviewId)).length === 1,
     "The real producer must issue the initial link.",
   );
-  const [firstId] = await storedIds(recoveryReviewId);
+  const [firstId] = await storedIds(recovery.reviewId);
   assert.ok(firstId && (await list()).has(firstId));
   const firstRead = await open(firstId);
   assert.equal(firstRead.statusCode, 200);
   assert.equal(firstRead.json().data.message.classifierReason, recoveryReason);
 
-  // Repeat the same decision after a restart. Wait for a later tool request
-  // to reach PostgreSQL before checking that the old URL is still usable.
+  // The other approval also has a valid URL before the Gateway restarts.
+  // Its next verdict arrives without a second start or transcript.
+  start(noStart.toolId);
+  notify(noStart);
+  save(noStart);
+  await waitFor(
+    async () => (await storedIds(noStart.reviewId)).length === 1,
+    "The second call must have a readable URL before the restart.",
+  );
+  const [priorId] = await storedIds(noStart.reviewId);
+  assert.ok(priorId && (await list()).has(priorId));
+  const priorRead = await open(priorId);
+  assert.equal(priorRead.statusCode, 200);
+  assert.equal(priorRead.json().data.message.classifierReason, recoveryReason);
+
   producer.sink.close();
   producer = writer();
-  start(recoveryToolId);
-  notify();
-  save(recoveryMessageId);
+  notify(noStart, "approved");
+  await waitFor(
+    async () => (await storedIds(noStart.reviewId)).length === 2,
+    "The conflicting verdict alone must revoke the old URL after restart.",
+  );
+  await hiddenWithoutLookup(noStart.reviewId, 2);
+
+  // Repeat the first decision. Wait for a later tool request to reach
+  // PostgreSQL before checking that the original URL is still usable.
+  start(recovery.toolId);
+  notify(recovery);
+  save(recovery);
   const afterReplay = randomUUID();
   start(afterReplay);
   await waitFor(async () => {
@@ -571,7 +608,7 @@ export async function checkClassifierReads(
     );
     return found.rowCount === 1;
   }, "The tool request after the replay must arrive.");
-  assert.deepEqual(await storedIds(recoveryReviewId), [firstId]);
+  assert.deepEqual(await storedIds(recovery.reviewId), [firstId]);
   assert.ok((await list()).has(firstId));
   const secondRead = await open(firstId);
   assert.equal(secondRead.statusCode, 200);
@@ -585,7 +622,7 @@ export async function checkClassifierReads(
     queue.exec(`CREATE TRIGGER reject_conflict BEFORE INSERT ON observations
       WHEN json_extract(NEW.body, '$.reviewStatus') = 'conflict'
       BEGIN SELECT RAISE(IGNORE); END`);
-    save(randomUUID());
+    save(recovery, randomUUID());
     producer.sink.close();
     const privateOutbox = new DatabaseSync(join(directory, "review-links.sqlite"), {
       readOnly: true,
@@ -597,7 +634,7 @@ export async function checkClassifierReads(
           WHERE json_extract(body, '$.approvalId') = ?
             AND json_extract(body, '$.reviewStatus') = 'conflict'`,
         )
-        .get(recoveryReviewId);
+        .get(recovery.reviewId);
       assert.equal(blocked?.count, 1, "The refused marker must survive shutdown.");
     } finally {
       privateOutbox.close();
@@ -608,8 +645,8 @@ export async function checkClassifierReads(
   }
   producer = writer();
   await waitFor(
-    async () => (await storedIds(recoveryReviewId)).length === 2,
+    async () => (await storedIds(recovery.reviewId)).length === 2,
     "Restart must deliver the conflict marker without another notification.",
   );
-  await hiddenWithoutLookup(recoveryReviewId, 2);
+  await hiddenWithoutLookup(recovery.reviewId, 2);
 }
