@@ -8,7 +8,11 @@ import { admitOpenShellRepositoryCredentials } from "./composition/openshell-cre
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { NamespaceLifecycleEvidence } from "@openclaw-enterprise/occ";
-import { reduceCredentialPolicy, supportsScopedRepositoryHistory } from "@openclaw-enterprise/occ";
+import {
+  driverRegistrationMatchesRef,
+  reduceCredentialPolicy,
+  supportsScopedRepositoryHistory,
+} from "@openclaw-enterprise/occ";
 import {
   pluginRuntimeHarnessRequirement,
   credentialSourceMatchesSnapshot,
@@ -1675,7 +1679,7 @@ export class ControllerWorker {
       state: this.state,
       compute: this.compute,
       ...this.revisionHarnessCredentialDependencies,
-      credentialDeliveryRef: this.credentialDeliveryRegistration?.ref,
+      credentialDeliveryRegistration: this.credentialDeliveryRegistration,
     });
     this.resolveRevisionSecretContext = async (revision, operation) => {
       // A refused native deployment must not resolve material. Withdrawal still has to work
@@ -2252,7 +2256,7 @@ export class ControllerWorker {
       if (!this.revisionPluginDriverAvailable(revision)) {
         throw new Error("PLUGIN_DRIVER_MISMATCH");
       }
-      validateExecutionAdmission(this.compute, revision, this.credentialDeliveryRegistration?.ref);
+      validateExecutionAdmission(this.compute, revision, this.credentialDeliveryRegistration);
       await validateRepositoryNetworkPolicy(this.compute, revision);
       this.validateNativeRepositorySandbox(revision);
     }
@@ -2379,7 +2383,7 @@ export class ControllerWorker {
     if (!isNativeStagedRepositoryRevision(revision)) {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_RUNTIME_UNSUPPORTED");
     }
-    validateExecutionAdmission(this.compute, revision, this.credentialDeliveryRegistration?.ref);
+    validateExecutionAdmission(this.compute, revision, this.credentialDeliveryRegistration);
     this.repositoryCredentials.validate(revision);
     const backend = await this.resolveRevisionBackend(revision);
     if (backend !== undefined) {
@@ -2398,7 +2402,7 @@ export class ControllerWorker {
     if (!this.revisionPluginDriverAvailable(revision)) {
       throw new Error("PLUGIN_DRIVER_MISMATCH");
     }
-    validateExecutionAdmission(this.compute, revision, this.credentialDeliveryRegistration?.ref);
+    validateExecutionAdmission(this.compute, revision, this.credentialDeliveryRegistration);
     await validateRepositoryNetworkPolicy(this.compute, revision);
     this.validateNativeRepositorySandbox(revision);
     const timing = this.deployTimings.beginPreparation(claim.idempotencyKey);
@@ -2964,7 +2968,7 @@ export class ControllerWorker {
           };
         }
         try {
-          validateExecutionAdmission(compute, revision, this.credentialDeliveryRegistration?.ref);
+          validateExecutionAdmission(compute, revision, this.credentialDeliveryRegistration);
         } catch {
           return { withdrawal: "retire-runtime" };
         }
@@ -2986,7 +2990,7 @@ export class ControllerWorker {
           };
         }
         try {
-          validateExecutionAdmission(compute, revision, this.credentialDeliveryRegistration?.ref);
+          validateExecutionAdmission(compute, revision, this.credentialDeliveryRegistration);
         } catch (error) {
           if (!(error instanceof ComputeConfigurationFailure)) {
             throw error;
@@ -6617,7 +6621,7 @@ export class ControllerWorker {
       claim.agentId !== revision.agentId ||
       claim.revisionId !== revision.id ||
       policy.proxyDriverId !== this.credentialDeploymentProxy?.id ||
-      !isDeepStrictEqual(policy.driver, this.credentialDeliveryRegistration?.ref) ||
+      !driverRegistrationMatchesRef(this.credentialDeliveryRegistration, policy.driver) ||
       revision.sandboxDriverId !== this.sandbox?.id ||
       !this.provisioningController
     ) {

@@ -47,7 +47,12 @@ import {
   createDedicatedDeployEnrollmentFixture,
   createDedicatedDeployKubernetesFixture,
 } from "./kubernetes-dedicated-deploy-fixture.ts";
-import { openShellWorkspaceHarnessConfiguration } from "../integration/sandbox-driver-installation-fixture.ts";
+import {
+  buildSandboxInstallation,
+  openShellWorkspaceHarnessConfiguration,
+} from "../integration/sandbox-driver-installation-fixture.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { validateExecutionAdmission } from "../../apps/controller/src/worker/revision-inputs.ts";
 import { completeSandboxRevision } from "../integration/sandbox-driver-revision-fixture.ts";
 import {
   ActivationPendingError,
@@ -2894,6 +2899,297 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
   assert.equal(status.activeVersion, 0);
   assert.deepEqual(status.policy.network_policies, baseline.network_policies);
   assert.equal(await compute["credentialDeploymentTarget"](revision, targetNamespace), undefined);
+});
+
+test("updating OpenShell policy.networkPolicies preserves staged Agent Stop, Redeploy, and Delete while driver ID or backend endpoint changes fail closed", async (t) => {
+  const kubernetesNamespace = kubernetesNamespaceName(namespace.id);
+  const f = await fixture(t, kubernetesNamespace);
+
+  const installationConfig = ({
+    driverId = "openshell-sandbox",
+    endpoint = "https://openshell-a.example.test:8080",
+    extraPolicy = false,
+  }: {
+    readonly driverId?: string;
+    readonly endpoint?: string;
+    readonly extraPolicy?: boolean;
+  } = {}) => {
+    const config = buildSandboxInstallation();
+    Object.assign(config.drivers, { token_service: { id: "occ", configuration: {} } });
+    config.drivers.sandbox.id = driverId;
+    config.drivers.sandbox.configuration.integrationMode = "service";
+    config.drivers.sandbox.configuration.kubernetes.sandboxDataMount.mountPath =
+      "/sandbox/oce/workspace";
+    if (extraPolicy) {
+      config.drivers.sandbox.configuration.policy.networkPolicies = [
+        ...config.drivers.sandbox.configuration.policy.networkPolicies,
+        {
+          name: "docs-egress",
+          endpoints: [{ host: "docs.example.test", ports: [443] }],
+          binaries: [{ path: "/usr/bin/curl" }],
+        },
+      ];
+      Object.assign(config.drivers.sandbox.configuration.kubernetes, {
+        agentResources: {
+          requests: { cpu: "250m", memory: "512Mi" },
+          limits: { cpu: "1", memory: "1Gi" },
+        },
+      });
+    }
+    return {
+      ...config,
+      backend: [
+        {
+          ...config.backend[0]!,
+          drivers: { sandbox: driverId },
+          configuration: {
+            endpoint,
+            auth: { mode: "bearerTokenFile" as const, path: "/etc/openclaw/openshell/token" },
+          },
+        },
+      ],
+    };
+  };
+
+  const loadRuntime = async (options?: Parameters<typeof installationConfig>[0]) => {
+    const config = installationConfig(options);
+    const runtime = (await loadInstallationFile(t, config, {
+      createOpenShellBackend: (definition) => ({
+        ...f.backend,
+        id: definition.id,
+        drivers: definition.drivers,
+      }),
+    }))!;
+    return {
+      runtime,
+      compute: runtime.computeDriver as KubernetesComputeDriver,
+      owner: runtime.credentialDeliveryRegistration!,
+      sandbox: runtime.credentialDeliveryRegistration!.require(
+        "sandbox",
+      ) as ManagedOpenShellSandbox,
+      proxy: runtime.credentialDeliveryRegistration!.require(
+        "credential_proxy_delivery",
+      ) as OpenShellCredentialProxyDriver,
+    };
+  };
+
+  const initial = await loadRuntime();
+  const baseline = {
+    version: 1,
+    network_policies: {
+      baseline: {
+        name: "baseline",
+        binaries: [{ path: "/usr/bin/curl" }],
+        endpoints: [{ host: "example.com", ports: [443] }],
+      },
+    },
+  };
+  const tokenServiceInstanceId = "tokens";
+  const buildStagedRevision = (
+    id: string,
+    revisionNumber: number,
+    driverRef: NonNullable<typeof f.context.revision.credentialDeployment>["driver"],
+    compute: KubernetesComputeDriver,
+  ) => {
+    const rev = {
+      ...f.context.revision,
+      id,
+      revision: revisionNumber,
+      compute: { id: compute.id, implementation: compute.implementation },
+      sandboxDriverId: initial.sandbox.id,
+      harness: {
+        ...f.context.revision.harness,
+        configuration: {
+          modelProvider: {
+            protocol: "openai-responses",
+            baseUrl: "https://api.openai.com/v1",
+            supportsStandaloneWebSearch: false,
+          },
+        },
+      },
+      harnessAuth: {
+        method: "credential_source" as const,
+        sourceId: binding.sourceRef.id,
+        sourceType: "static" as const,
+        tokenServiceInstanceId,
+      },
+      credentialSources: [
+        { sourceId: binding.sourceRef.id, sourceType: "static" as const, tokenServiceInstanceId },
+      ],
+      sandboxPolicy: {
+        driverId: initial.sandbox.id,
+        implementation: initial.sandbox.implementation,
+        version: 1 as const,
+        defaults: baseline.network_policies,
+        additions: [],
+      },
+      credentialDeployment: {
+        ...f.context.revision.credentialDeployment,
+        proxyDriverId: initial.proxy.id,
+        driver: driverRef,
+        networkAccessPolicy: { allowed: [request] },
+        bindings: [binding],
+        injectionPolicies: [injection],
+      },
+    };
+    Object.assign(rev.compute, { admission: compute.admitRevision(rev) });
+    return rev;
+  };
+
+  const revision1 = buildStagedRevision("rev-1", 1, initial.owner.ref, initial.compute);
+  const targetNamespace = { name: kubernetesNamespace, plane: "control" } as const;
+  const target = f.sandbox;
+  target.metadata.name = initial.sandbox.harnessResource({
+    ...f.context,
+    revision: revision1,
+  }).resourceName;
+
+  const k8s = createDedicatedDeployKubernetesFixture(
+    {
+      namespace: kubernetesNamespace,
+      gatewayName: `gateway-${digest(revision1.agentId)}`,
+      state: createDedicatedDeployEnrollmentFixture().state,
+      revision: revision1,
+      sandboxDriver: initial.sandbox,
+      clock: undefined,
+    },
+    (save) =>
+      save({
+        ...initial.compute["gatewayNamespaceManifest"]({ namespaceId: namespace.id }),
+        status: { phase: "Active" },
+      }),
+  );
+  k8s.clients.core.listNamespacedPod = async () => ({ items: [] });
+
+  const stageRevision = async (
+    rev: typeof revision1,
+    compute: KubernetesComputeDriver,
+    proxy: OpenShellCredentialProxyDriver,
+  ) => {
+    assert.ok(Reflect.set(compute, "apiClients", Promise.resolve(k8s.clients)));
+    target.metadata.labels["openclaw.dev/revision"] = rev.id;
+    target.metadata.annotations["openclaw.dev/revision-id"] = rev.id;
+    target.spec.policy = structuredClone(baseline);
+    target.spec.providers = [];
+    target.status.phase = "SANDBOX_PHASE_READY";
+    f.state.policyStatus = {
+      revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
+      active_version: 1,
+    };
+    await proxy.configureDeployment(
+      { ...f.context, revision: rev },
+      {
+        ...configuration,
+        targetRef: {
+          namespaceId: rev.namespaceId,
+          agentId: rev.agentId,
+          revisionId: rev.id,
+          sandboxId: target.metadata.id,
+        },
+        bindings: [f.suppliedBinding],
+        injectionPolicies: rev.credentialDeployment.injectionPolicies,
+      },
+    );
+    target.spec.policy = structuredClone(baseline);
+    await compute["credentialDeploymentTarget"](rev, targetNamespace, target.metadata.id);
+  };
+
+  // Deploy staged Agent revision 1 under the initial Installation config.
+  await stageRevision(revision1, initial.compute, initial.proxy);
+
+  // Edit drivers.sandbox.configuration.policy.networkPolicies (and agentResources) and reload.
+  const updated = await loadRuntime({ extraPolicy: true });
+  assert.deepEqual(updated.owner.ref, initial.owner.ref);
+  assert.ok(Reflect.set(updated.compute, "apiClients", Promise.resolve(k8s.clients)));
+  assert.doesNotThrow(() => validateExecutionAdmission(updated.compute, revision1, updated.owner));
+
+  // 1. Stop of the previously deployed revision succeeds cleanly after policy.networkPolicies edit.
+  await updated.compute.stopRevision(revision1);
+  assert.equal(
+    (
+      await f.client.getSandbox(
+        { workspace: kubernetesNamespace, name: target.metadata.name },
+        t.signal,
+      )
+    )?.phase,
+    "SANDBOX_PHASE_STOPPED",
+  );
+  assert.equal(
+    await updated.compute["credentialDeploymentTarget"](revision1, targetNamespace),
+    undefined,
+  );
+
+  // 2. Redeploy (stopping predecessor revision 1 and staging revision 2) succeeds cleanly.
+  await stageRevision(revision1, updated.compute, updated.proxy);
+  const revision2 = buildStagedRevision("rev-2", 2, updated.owner.ref, updated.compute);
+  assert.doesNotThrow(() => validateExecutionAdmission(updated.compute, revision2, updated.owner));
+  await updated.compute.stopRevision(revision1);
+  await stageRevision(revision2, updated.compute, updated.proxy);
+
+  // 3. Delete (retiring both revisions) succeeds cleanly after policy.networkPolicies edit.
+  await updated.compute.retireRevision(revision1);
+  await updated.compute.retireRevision(revision2);
+  assert.equal(
+    await updated.compute["credentialDeploymentTarget"](revision2, targetNamespace),
+    undefined,
+  );
+
+  // 4. Pre-upgrade revisions pinned to the legacy full-config hash also Stop and Delete cleanly
+  // on the same backend and Sandbox configuration.
+  const legacyRef = new InstalledDriver(
+    {
+      id: initial.owner.ref.id,
+      implementation: initial.owner.ref.implementation,
+      configuration: {
+        sandbox: initial.runtime.installation.drivers.sandbox!.configuration,
+        backend: initial.runtime.installation.backend[0],
+      },
+    },
+    { capabilities: { sandbox: initial.sandbox, credential_proxy_delivery: initial.proxy } },
+  ).ref;
+  const legacyRevision = buildStagedRevision("rev-legacy", 1, legacyRef, initial.compute);
+  assert.doesNotThrow(() =>
+    validateExecutionAdmission(initial.compute, legacyRevision, initial.owner),
+  );
+  await stageRevision(legacyRevision, initial.compute, initial.proxy);
+  await initial.compute.stopRevision(legacyRevision);
+  await initial.compute.retireRevision(legacyRevision);
+
+  // 5. Genuine backend endpoint change MUST fail closed on admission, Stop, and Delete.
+  await stageRevision(revision1, updated.compute, updated.proxy);
+  const changedEndpoint = await loadRuntime({
+    endpoint: "https://openshell-b.example.test:8080",
+  });
+  assert.notDeepEqual(changedEndpoint.owner.ref, initial.owner.ref);
+  assert.ok(Reflect.set(changedEndpoint.compute, "apiClients", Promise.resolve(k8s.clients)));
+  assert.throws(
+    () => validateExecutionAdmission(changedEndpoint.compute, revision1, changedEndpoint.owner),
+    DependencyUnavailableError,
+  );
+  await assert.rejects(
+    changedEndpoint.compute.stopRevision(revision1),
+    /pinned to another staged Driver registration/,
+  );
+  await assert.rejects(
+    changedEndpoint.compute.retireRevision(revision1),
+    /pinned to another staged Driver registration/,
+  );
+
+  // 6. Genuine Sandbox driver ID change MUST fail closed on admission, Stop, and Delete.
+  const changedDriver = await loadRuntime({ driverId: "openshell-other" });
+  assert.ok(Reflect.set(changedDriver.compute, "apiClients", Promise.resolve(k8s.clients)));
+  assert.throws(
+    () => validateExecutionAdmission(changedDriver.compute, revision1, changedDriver.owner),
+    DependencyUnavailableError,
+  );
+  await assert.rejects(
+    changedDriver.compute.stopRevision(revision1),
+    /pinned to another SandboxDriver/,
+  );
+  await assert.rejects(
+    changedDriver.compute.retireRevision(revision1),
+    /pinned to another SandboxDriver/,
+  );
 });
 
 test("staged OpenShell Proxy retains a shared copy until the last Sandbox unbinds", async (t) => {

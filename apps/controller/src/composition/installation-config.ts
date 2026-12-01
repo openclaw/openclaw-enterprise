@@ -156,6 +156,43 @@ import { loadInstallationPresets, type ShadowedDefaultPreset } from "./installat
 
 export { loadOperationalLoggingConfiguration } from "./startup-file.ts";
 
+/**
+ * Transport, placement, and security-boundary identity of the bundled OpenShell Sandbox
+ * configuration. Operational defaults (network policies, filesystem/process defaults,
+ * Agent resources, readiness waits, startupDelayMs, logLevel, etc.) are excluded so
+ * routine Installation config edits do not invalidate existing revisions' registrations.
+ */
+function openShellSandboxRegistrationIdentity(
+  configuration: OpenShellSandboxDriverOptions,
+): Readonly<Record<string, unknown>> {
+  const integrationMode = configuration.integrationMode ?? "legacy";
+  return {
+    integrationMode,
+    sandboxNamePrefix:
+      configuration.sandboxNamePrefix ?? (integrationMode === "service" ? "oc" : "sb"),
+    ...(configuration.gateway?.managedPluginMiddleware === undefined
+      ? {}
+      : { managedPluginMiddleware: configuration.gateway.managedPluginMiddleware }),
+    ...(configuration.egress === undefined ? {} : { egress: configuration.egress }),
+  };
+}
+
+/**
+ * Transport and identity settings of the bundled OpenShell Backend.
+ * Pure RPC timeout tuning (`requestTimeoutMs`) is excluded.
+ */
+function openShellBackendRegistrationIdentity(
+  backend: OpenShellBackendDefinition,
+): Readonly<Record<string, unknown>> {
+  const { requestTimeoutMs: _timeout, ...configuration } = backend.configuration;
+  return {
+    id: backend.id,
+    type: backend.type,
+    drivers: backend.drivers,
+    configuration,
+  };
+}
+
 export interface StartupConfigurationSnapshot {
   readonly configuration?: ConfigurationRecord;
   readonly configurationPath?: string;
@@ -1768,20 +1805,35 @@ async function composeInstallationConfiguration(
       tokenServiceSelection === undefined
         ? undefined
         : createCredentialDeliveryProxy(capabilities.sandbox, tokenServiceSelection.implementation);
+    const openShellSandboxIdentity = openShellSandboxRegistrationIdentity(
+      sandbox.configuration as unknown as OpenShellSandboxDriverOptions,
+    );
+    const openShellBackendIdentity = openShellBackendRegistrationIdentity(openShellBackend!);
     const owner = new InstalledDriver(
       {
         ...sandbox,
         retiredStaticProviderRefs: [openAiStaticProviderRef],
         repositoryOnly: repositoryTransport !== undefined && egressAuthority === undefined,
         configuration: {
-          sandbox: sandbox.configuration,
-          backend: openShellBackend,
+          sandbox: openShellSandboxIdentity,
+          backend: openShellBackendIdentity,
           proxy: drivers.credential_proxy,
           ...(repositoryTransport && {
             repositoryAuthorityIdentity: repositoryRuntime!.authorityIdentity,
           }),
           namespaceBinding,
         },
+        compatibleConfigurations: [
+          {
+            sandbox: sandbox.configuration,
+            backend: openShellBackend,
+            proxy: drivers.credential_proxy,
+            ...(repositoryTransport && {
+              repositoryAuthorityIdentity: repositoryRuntime!.authorityIdentity,
+            }),
+            namespaceBinding,
+          },
+        ],
       },
       {
         capabilities: {
@@ -1822,7 +1874,13 @@ async function composeInstallationConfiguration(
       {
         id: sandboxDriver.id,
         implementation: sandboxDriver.implementation,
-        configuration: { sandbox: sandbox!.configuration, backend: openShellBackend },
+        configuration: {
+          sandbox: openShellSandboxRegistrationIdentity(
+            sandbox!.configuration as unknown as OpenShellSandboxDriverOptions,
+          ),
+          backend: openShellBackendRegistrationIdentity(openShellBackend!),
+        },
+        compatibleConfigurations: [{ sandbox: sandbox!.configuration, backend: openShellBackend }],
       },
       { capabilities: { sandbox: sandboxDriver, credential_proxy_delivery: deliveryProxy } },
     );

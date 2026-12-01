@@ -63,7 +63,7 @@ import {
   replacementCompatibility,
   type ReplacementRuntime,
 } from "./replacement-runtime.ts";
-import type { InstalledDriver } from "@openclaw-enterprise/occ";
+import { driverRegistrationMatchesRef, type InstalledDriver } from "@openclaw-enterprise/occ";
 import { requireConfiguration, ConfigurationValidationError } from "@openclaw-enterprise/contracts";
 import { rewrittenIpv4Hostname } from "../../../auth/configuration.ts";
 import { nativeOpenAiModelSelections } from "../../native-openai-catalog.ts";
@@ -6621,9 +6621,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
       const proxy = this.credentialDeploymentProxyDriver;
       if (
         (source !== "stored" && source !== this.credentialDeliveryRegistration) ||
-        !isDeepStrictEqual(
+        !driverRegistrationMatchesRef(
+          this.credentialDeliveryRegistration,
           revision.credentialDeployment?.driver,
-          this.credentialDeliveryRegistration?.ref,
         ) ||
         revision.executionAdmission.version !== 8 ||
         this.options.runtime === undefined ||
@@ -11652,11 +11652,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     if (
       revision.executionAdmission.mode === "standalone" &&
-      (!this.credentialDeliveryRegistration ||
-        !isDeepStrictEqual(
-          revision.credentialDeployment?.driver,
-          this.credentialDeliveryRegistration.ref,
-        ))
+      !driverRegistrationMatchesRef(
+        this.credentialDeliveryRegistration,
+        revision.credentialDeployment?.driver,
+      )
     ) {
       throw new ConfigurationFailure(
         "AgentRevision is pinned to another staged Driver registration.",

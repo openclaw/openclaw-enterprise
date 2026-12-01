@@ -22,7 +22,9 @@ import type {
 import {
   ConfigurationHarnessError,
   DriverSelectionError,
+  InstalledDriver,
   OpenClawController,
+  driverRegistrationMatchesRef,
 } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { reservedPortArgs } from "../helpers/available-port.ts";
@@ -197,6 +199,182 @@ export function registerSandboxDriverStartupWiringCases() {
     assert.equal(
       controller.selectedDriver("credential_proxy_delivery"),
       owner.require("credential_proxy_delivery"),
+    );
+  });
+
+  test("editing OpenShell policy and resource defaults preserves staged registration identity while backend and placement changes invalidate it", async (t) => {
+    const standalone = (
+      backendConfiguration: OpenShellBackendConfiguration = {
+        endpoint: "https://openshell-a.example.test:8080",
+        auth: { mode: "bearerTokenFile", path: "/etc/openclaw/openshell/token" },
+      },
+    ) => {
+      const configuration = sandboxInstallation();
+      Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
+      return {
+        ...configuration,
+        backend: [{ ...configuration.backend[0]!, configuration: backendConfiguration }],
+      };
+    };
+
+    const initialConfig = standalone();
+    const initial = (await loadInstallationFile(t, initialConfig))!;
+    const initialOwner = initial.credentialDeliveryRegistration!;
+
+    // Routine operational edits to policy defaults, Agent resources, startup tuning, and RPC
+    // timeout must keep the staged registration identity stable.
+    const operational = standalone({
+      endpoint: "https://openshell-a.example.test:8080",
+      auth: { mode: "bearerTokenFile", path: "/etc/openclaw/openshell/token" },
+      requestTimeoutMs: 15_000,
+    });
+    const operationalSandbox = operational.drivers.sandbox
+      .configuration as Mutable<OpenShellSandboxDriverOptions>;
+    operationalSandbox.policy = {
+      ...operationalSandbox.policy,
+      filesystem: { includeWorkdir: true, readOnly: ["/etc"] },
+      networkPolicies: [
+        ...operationalSandbox.policy.networkPolicies,
+        {
+          name: "docs-egress",
+          endpoints: [{ host: "docs.example.test", ports: [443] }],
+          binaries: [{ path: "/usr/bin/curl" }],
+        },
+      ],
+    };
+    operationalSandbox.kubernetes = {
+      ...operationalSandbox.kubernetes,
+      agentResources: {
+        requests: { cpu: "250m", memory: "512Mi" },
+        limits: { cpu: "1", memory: "1Gi" },
+      },
+      agentResourceOverrides: [
+        {
+          namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+          agentId: "agt_00000000-0000-4000-8000-000000000001",
+          requests: { cpu: "500m" },
+          limits: { cpu: "2" },
+        },
+      ],
+    };
+    operationalSandbox.startupDelayMs = 1500;
+    operationalSandbox.logLevel = "debug";
+    const updated = (await loadInstallationFile(t, operational))!;
+    assert.deepEqual(updated.credentialDeliveryRegistration!.ref, initialOwner.ref);
+    assert.equal(
+      driverRegistrationMatchesRef(updated.credentialDeliveryRegistration, initialOwner.ref),
+      true,
+    );
+
+    // Mixed legacy Credential Proxy + TokenService installations also keep their shared owner
+    // identity stable across policy.networkPolicies edits.
+    const mixedBase = createCredentialProxyInstallationConfiguration();
+    Object.assign(mixedBase.drivers, { token_service: { id: "occ", configuration: {} } });
+    const mixedInitial = (await loadInstallationFile(t, mixedBase))!;
+    const mixedUpdatedConfig = structuredClone(mixedBase);
+    const mixedSandbox = mixedUpdatedConfig.drivers.sandbox
+      .configuration as Mutable<OpenShellSandboxDriverOptions>;
+    mixedSandbox.policy = {
+      ...mixedSandbox.policy,
+      networkPolicies: [
+        ...mixedSandbox.policy.networkPolicies,
+        {
+          name: "extra-egress",
+          endpoints: [{ host: "extra.example.test", ports: [443] }],
+          binaries: [{ path: "/usr/bin/curl" }],
+        },
+      ],
+    };
+    const mixedUpdated = (await loadInstallationFile(t, mixedUpdatedConfig))!;
+    assert.deepEqual(
+      mixedUpdated.credentialDeliveryRegistration!.ref,
+      mixedInitial.credentialDeliveryRegistration!.ref,
+    );
+
+    // Pre-normalization legacy full-config hashes remain recognized on upgrade for the exact
+    // same Installation config, while failing closed once the backend endpoint changes.
+    const legacyRef = new InstalledDriver(
+      {
+        id: initialOwner.ref.id,
+        implementation: initialOwner.ref.implementation,
+        configuration: {
+          sandbox: initial.installation.drivers.sandbox!.configuration,
+          backend: initial.installation.backend[0],
+        },
+      },
+      {
+        capabilities: {
+          sandbox: initialOwner.require("sandbox"),
+          credential_proxy_delivery: initialOwner.require("credential_proxy_delivery"),
+        },
+      },
+    ).ref;
+    assert.notEqual(legacyRef.configurationId, initialOwner.ref.configurationId);
+    assert.equal(driverRegistrationMatchesRef(initialOwner, legacyRef), true);
+
+    // Genuine transport, placement, and security-boundary changes must invalidate the registration.
+    const changedEndpointConfig = standalone({
+      endpoint: "https://openshell-b.example.test:8080",
+      auth: { mode: "bearerTokenFile", path: "/etc/openclaw/openshell/token" },
+    });
+    const changedEndpoint = (await loadInstallationFile(t, changedEndpointConfig))!;
+    assert.notDeepEqual(changedEndpoint.credentialDeliveryRegistration!.ref, initialOwner.ref);
+    assert.equal(
+      driverRegistrationMatchesRef(changedEndpoint.credentialDeliveryRegistration, legacyRef),
+      false,
+    );
+
+    const changedAuthConfig = standalone({
+      endpoint: "https://openshell-a.example.test:8080",
+      auth: { mode: "bearerTokenFile", path: "/etc/openclaw/openshell/other-token" },
+    });
+    const changedAuth = (await loadInstallationFile(t, changedAuthConfig))!;
+    assert.notDeepEqual(changedAuth.credentialDeliveryRegistration!.ref, initialOwner.ref);
+
+    const changedBackendIdConfig = standalone();
+    changedBackendIdConfig.backend[0]!.id = "openshell-secondary";
+    const changedBackendId = (await loadInstallationFile(t, changedBackendIdConfig))!;
+    assert.notDeepEqual(changedBackendId.credentialDeliveryRegistration!.ref, initialOwner.ref);
+
+    const changedDriverIdConfig = standalone();
+    changedDriverIdConfig.drivers.sandbox.id = "openshell-other";
+    changedDriverIdConfig.backend[0]!.drivers.sandbox = "openshell-other";
+    const changedDriverId = (await loadInstallationFile(t, changedDriverIdConfig))!;
+    assert.notDeepEqual(changedDriverId.credentialDeliveryRegistration!.ref, initialOwner.ref);
+
+    const changedPrefixConfig = standalone();
+    (
+      changedPrefixConfig.drivers.sandbox.configuration as Mutable<OpenShellSandboxDriverOptions>
+    ).sandboxNamePrefix = "s2";
+    const changedPrefix = (await loadInstallationFile(t, changedPrefixConfig))!;
+    assert.notDeepEqual(changedPrefix.credentialDeliveryRegistration!.ref, initialOwner.ref);
+
+    const changedMiddlewareConfig = standalone();
+    const middlewareSandbox = changedMiddlewareConfig.drivers.sandbox
+      .configuration as Mutable<OpenShellSandboxDriverOptions>;
+    middlewareSandbox.gateway = {
+      ...middlewareSandbox.gateway,
+      managedPluginMiddleware: "https://guard.example.test",
+    };
+    const changedMiddleware = (await loadInstallationFile(t, changedMiddlewareConfig))!;
+    assert.notDeepEqual(changedMiddleware.credentialDeliveryRegistration!.ref, initialOwner.ref);
+
+    const changedIntegrationModeConfig = standalone();
+    const serviceSandbox = changedIntegrationModeConfig.drivers.sandbox
+      .configuration as Mutable<OpenShellSandboxDriverOptions>;
+    serviceSandbox.integrationMode = "service";
+    serviceSandbox.kubernetes = {
+      ...serviceSandbox.kubernetes,
+      sandboxDataMount: {
+        subPath: "workspace",
+        mountPath: "/sandbox/oce/workspace",
+        readOnly: false,
+      },
+    };
+    const changedIntegrationMode = (await loadInstallationFile(t, changedIntegrationModeConfig))!;
+    assert.notDeepEqual(
+      changedIntegrationMode.credentialDeliveryRegistration!.ref,
+      initialOwner.ref,
     );
   });
 
