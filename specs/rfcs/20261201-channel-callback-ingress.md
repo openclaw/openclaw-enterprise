@@ -9,6 +9,7 @@ author: miguelbranco80
 - **ID:** RFC-20261201-channel-callback-ingress
 - **Created:** 2026-12-01
 - **Last updated:** 2026-12-01
+- **RFC PR:** [#7806](https://github.com/openclaw/openclaw-enterprise/pull/7806)
 - **Related:** [Teams issue #6821](https://github.com/openclaw/openclaw-enterprise/issues/6821),
   [Teams implementation PR #7771](https://github.com/openclaw/openclaw-enterprise/pull/7771),
   [RFC-20261118-channel-egress](20261118-channel-egress.md),
