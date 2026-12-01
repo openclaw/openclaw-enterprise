@@ -21,6 +21,12 @@
       "OCC_TEST_PRODUCTION_POSTGRES_IMAGE": "docker.io/library/postgres:18.6@sha256:86c951e05bf56c93d95d397747fb8820ac76cc3bedb78f43abd83eedbe3666ae"
     }
   },
+  "fileConcurrency": 2,
+  "parallelFiles": [
+    "tests/integration/production-separate-migration-k3d.test.ts",
+    "tests/integration/installation-receipt-k3d-real.test.ts",
+    "tests/integration/worker-termination-observer.test.ts"
+  ],
   "files": [
     {
       "path": "tests/integration/production-separate-migration-k3d.test.ts",
@@ -47,5 +53,8 @@
         "production installation receipts survive interruption before and after Job capture"
       ]
     }
-  ]
+  ],
+  "serialFiles": {
+    "tests/integration/production-observability-k3d.test.ts": "Collector DaemonSet tails /var/log/pods across all namespaces on the k3d node and checks occ-worker OTLP records without namespace scoping, so it must run exclusively on the cluster."
+  }
 }

@@ -5,6 +5,7 @@ import { driverOperation } from "./driver-operation.ts";
 import { PROTECTED_SOURCE_TIMEOUT_MS } from "./credential-source-drivers.ts";
 import { deploymentSandboxPolicy } from "./sandbox-policy.ts";
 import type {
+  ChannelCredentialReader,
   ChannelDriver,
   ComputeDriver,
   Configuration,
@@ -22,9 +23,12 @@ import {
   requireDedicatedGatewaySources,
   storedSecretBindings,
 } from "./configuration-operations.ts";
+import { enabledChannelEntries } from "./channel-secret-bindings.ts";
+import { configurationSettingMessage, keyedSettingPath } from "./environment-references.ts";
 import {
   AuthorizationDeniedError,
   ChannelCredentialError,
+  ConfigurationHarnessError,
   DependencyUnavailableError,
   RepositoryPolicyDeploymentConflict,
   ResourceConflictError,
@@ -42,8 +46,9 @@ type DeploymentConfigurationMetadata = Readonly<
 export interface PreparedDeploymentChannels {
   readonly configuration: Readonly<Configuration>;
   readonly configurationDriver: ConfigurationDriver;
-  readonly channel: ChannelDriver | undefined;
-  readonly channelValidator: ChannelDriver["validateCredentials"];
+  /** Every installed Channel Driver, in composition order, and the validator each exposed. */
+  readonly channels: readonly ChannelDriver[];
+  readonly channelValidators: readonly ChannelDriver["validateCredentials"][];
 }
 
 type CheckChannelPolicy = () => Promise<() => void>;
@@ -70,8 +75,15 @@ interface DeploymentChannelUse {
 interface DeploymentChannelDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "hasContext" | "transact">;
   readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
-  readonly drivers: Pick<DriverRegistry, "hasSelection" | "selection">;
-  readonly selectedChannel: () => ChannelDriver;
+  readonly drivers: Pick<
+    DriverRegistry,
+    | "selection"
+    | "hasChannelDrivers"
+    | "installedChannelDrivers"
+    | "installedChannelProviders"
+    | "ownsChannelDriverSet"
+    | "channelDriver"
+  >;
   readonly selectedCompute: () => ComputeDriver | undefined;
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
   readonly gatewayStartupSourceDelivery:
@@ -357,13 +369,15 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     configuration: Pick<Configuration, "values" | "secretBindings">,
     use: DeploymentChannelUse | (() => Promise<void>),
   ): Promise<void> {
-    const driver =
+    const drivers =
       typeof use === "function"
-        ? (dependencies.drivers.selection("channel")?.driver as ChannelDriver | undefined)
-        : use.prepared.channel;
-    const channelValidator =
-      typeof use === "function" ? driver?.validateCredentials : use.prepared.channelValidator;
-    if (driver === undefined || channelValidator === undefined) {
+        ? dependencies.drivers.installedChannelDrivers()
+        : use.prepared.channels;
+    const validators =
+      typeof use === "function"
+        ? drivers.map((driver) => driver.validateCredentials)
+        : use.prepared.channelValidators;
+    if (validators.every((validator) => validator === undefined)) {
       return;
     }
     if (dependencies.transactions.hasContext()) {
@@ -379,63 +393,67 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
               authorizeDeploymentChannelUse(state, principalId, use),
             );
     const bindings = storedSecretBindings(configuration.secretBindings);
-    await Reflect.apply(channelValidator, driver, [
-      configuration.values,
-      async (binding, path, validate) => {
-        const source = bindings[binding]?.source;
-        if (source?.kind !== "credential_source") {
-          throw new ChannelCredentialError("binding_required", path);
-        }
-        if (source.namespaceId !== namespaceId) {
-          throw new ScopeViolationError("Credential references cannot cross Namespaces.");
-        }
-        // Capture the provider's original async context before entering the controller unit.
-        // It starts under authorization locks, but its response is awaited after they release.
-        const captureProvider = (value: string) => {
-          const send = AsyncLocalStorage.bind(async (): Promise<ChannelOutcome> => {
-            try {
-              await validate(value);
-              return undefined;
-            } catch (error) {
-              return {
-                error:
-                  error instanceof ChannelCredentialError
-                    ? error
-                    : new ChannelCredentialError("unavailable", path),
-              };
-            }
-          });
-          return (assertPolicy?: () => void): ChannelValidation => {
-            if (typeof use !== "function") {
-              assertPreparedDeploymentDrivers(use.prepared);
-            }
-            try {
-              assertPolicy?.();
-            } catch {
-              throw new ChannelPolicyRefused();
-            }
-            return { completed: send() };
-          };
+    const withSecret: ChannelCredentialReader = async (binding, path, validate) => {
+      const source = bindings[binding]?.source;
+      if (source?.kind !== "credential_source") {
+        throw new ChannelCredentialError("binding_required", path);
+      }
+      if (source.namespaceId !== namespaceId) {
+        throw new ScopeViolationError("Credential references cannot cross Namespaces.");
+      }
+      // Capture the provider's original async context before entering the controller unit.
+      // It starts under authorization locks, but its response is awaited after they release.
+      const captureProvider = (value: string) => {
+        const send = AsyncLocalStorage.bind(async (): Promise<ChannelOutcome> => {
+          try {
+            await validate(value);
+            return undefined;
+          } catch (error) {
+            return {
+              error:
+                error instanceof ChannelCredentialError
+                  ? error
+                  : new ChannelCredentialError("unavailable", path),
+            };
+          }
+        });
+        return (assertPolicy?: () => void): ChannelValidation => {
+          if (typeof use !== "function") {
+            assertPreparedDeploymentDrivers(use.prepared);
+          }
+          try {
+            assertPolicy?.();
+          } catch {
+            throw new ChannelPolicyRefused();
+          }
+          return { completed: send() };
         };
+      };
 
-        await validateSourceCredential(
-          source,
-          binding,
-          path,
-          captureProvider,
-          authorizeUse,
-          principalId,
-          use,
-        );
-      },
-    ]);
+      await validateSourceCredential(
+        source,
+        binding,
+        path,
+        captureProvider,
+        authorizeUse,
+        principalId,
+        use,
+      );
+    };
+    // Each Driver checks only its own provider section, so every installed validator runs.
+    for (const [index, driver] of drivers.entries()) {
+      const validator = validators[index];
+      if (validator !== undefined) {
+        await Reflect.apply(validator, driver, [configuration.values, withSecret]);
+      }
+    }
   }
 
   async function prepareOrdinaryDeploymentChannels(
     principalId: string,
     input: DeployAgentInput,
   ): Promise<PreparedDeploymentChannels | undefined> {
-    if (dependencies.drivers.selection("channel")?.driver === undefined) {
+    if (!dependencies.drivers.hasChannelDrivers()) {
       return undefined;
     }
     await dependencies.authority.authorize(principalId, "deploy", {
@@ -487,14 +505,12 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
       configuration.secretBindings ?? {},
     );
     await configurationDriver.validate(configuration);
-    const channel = dependencies.drivers.hasSelection("channel")
-      ? dependencies.selectedChannel()
-      : undefined;
+    const channels = dependencies.drivers.installedChannelDrivers();
     return {
       configuration,
       configurationDriver,
-      channel,
-      channelValidator: channel?.validateCredentials,
+      channels,
+      channelValidators: channels.map((driver) => driver.validateCredentials),
     };
   }
   async function validatePreparedChannels(
@@ -512,13 +528,16 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
 
   function assertPreparedDeploymentDrivers(prepared: PreparedDeploymentChannels): void {
     const configuration = dependencies.drivers.selection("configuration");
-    const channel = dependencies.drivers.selection("channel");
+    const channels = dependencies.drivers.installedChannelDrivers();
     if (
       configuration?.driver !== prepared.configurationDriver ||
       !unchangedDriver(configuration) ||
-      channel?.driver !== prepared.channel ||
-      (channel !== undefined && !unchangedDriver(channel)) ||
-      prepared.channel?.validateCredentials !== prepared.channelValidator
+      channels.length !== prepared.channels.length ||
+      channels.some(
+        (driver, index) =>
+          driver !== prepared.channels[index] ||
+          driver.validateCredentials !== prepared.channelValidators[index],
+      )
     ) {
       throw new ResourceStateConflictError(
         "The selected Drivers changed after guarded validation.",
@@ -526,7 +545,33 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     }
   }
 
+  // Every Compute: an enabled channel needs an installed Channel Driver, or OCC can neither check
+  // its credentials nor own its egress. Kubernetes Compute also refuses it at Configuration save.
+  // Only a controller that owns the Installation's Channel Driver set applies this: the API, for
+  // deployment and provisioning requests. The provisioning worker has no Channel Drivers, since
+  // it cannot reach provider egress, and admits only work the API already checked.
+  function assertEnabledChannelsInstalled(values: OpenClawConfigurationDocument): void {
+    if (!dependencies.drivers.ownsChannelDriverSet()) {
+      return;
+    }
+    const installed = dependencies.drivers.installedChannelProviders();
+    for (const provider of enabledChannelEntries(values)) {
+      if (dependencies.drivers.channelDriver(provider) === undefined) {
+        // The same message as Kubernetes Compute's save-time rule.
+        throw new ConfigurationHarnessError(
+          configurationSettingMessage(
+            keyedSettingPath("channels", provider),
+            installed.length === 0
+              ? "is not a supported channel: install its Channel Driver, or set its enabled to false"
+              : `is not a supported channel: use ${installed.join(" or ")}, or set its enabled to false`,
+          ),
+        );
+      }
+    }
+  }
+
   return {
+    assertEnabledChannelsInstalled,
     validateChannelCredentials,
     prepareOrdinaryDeploymentChannels,
     validatePreparedChannels,

@@ -24,7 +24,7 @@ import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { normalizeOpenShellModelId } from "../../scripts/ci/openshell-model-inputs.ts";
 import { createEnvoyWorkspaceGatewayPlan } from "./envoy-workspace-gateway.mjs";
-import { createHarnessConfiguration, nativeAdminGatewayAuth } from "./harness-configuration.mjs";
+import { createHarnessConfiguration, nativeAdminGatewayAuth } from "./harness-configuration.ts";
 import { loadInstallationFile } from "./installation-file.ts";
 import { fixtureOAuthIssuer } from "./oauth-issuer.ts";
 import {

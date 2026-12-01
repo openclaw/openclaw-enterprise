@@ -36,7 +36,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
@@ -722,8 +722,7 @@ export function registerConfigurationChannelCredentialCases(
     await writePastOcc(configurationDriver, configurationId, oldPolicy);
     assert.equal((await context.request("GET", item)).status, 200);
     const channel = new SlackChannelDriver(async () => assert.fail("Unexpected Slack request"));
-    context.controller.registerDriver(channel);
-    context.controller.selectDriver("channel", channel.id);
+    context.controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
     assertRefused(await context.request("POST", `${agentPath}/deploy`), oldPolicyRefusal);
     const revisions = await context.request("GET", `${agentPath}/revisions`);
     assert.equal(revisions.status, 200, JSON.stringify(revisions.body));

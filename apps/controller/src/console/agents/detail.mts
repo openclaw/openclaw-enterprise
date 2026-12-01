@@ -77,6 +77,7 @@ import {
   deployAcceptedVersionUnreadable,
   deployUnreadableSecretsReason,
   FORMER_CURRENT_VERSION_UNREADABLE,
+  PREVIOUS_DEPLOYMENT_AUTH_FAILURE,
   MODEL_CREDENTIAL_REJECTED_REPLACED,
   modelCredentialRejectedReadOnly,
   NEW_VERSIONS_READ,
@@ -269,7 +270,12 @@ interface DraftDetails {
   credentials: Credentials | null;
   channelSecretsNote: string;
   managedMode: { value: Text; action: HTMLButtonElement | null; control: HTMLElement | null };
-  networkProxy: { value: Text; credential: Text; control: HTMLElement };
+  networkProxy: {
+    value: Text;
+    credential: Text;
+    control: HTMLElement;
+    refreshConfigurationSave?: () => void;
+  };
   setAuthenticationPending(pending: boolean): void;
   setAuthenticationUnsaved(unsaved: boolean): void;
   setDraftEditorState(state: Partial<EditorState>): void;
@@ -3303,9 +3309,8 @@ export async function renderAgentDetail(
       JSON.stringify(latestRevisionDetail.harnessAuth) !== JSON.stringify(currentAgent.harnessAuth)
     );
   }
-  // A recorded rejected model credential in this caller's words, as the recovery banner says it
-  // (finding D752): the API's step needs Agent update. Once the Agent binds another credential the
-  // record no longer asks for anything, so it is not an alert.
+  // Match the recovery banner to this caller's permissions (finding D752). Once the Agent
+  // binds another credential, the recorded authentication failure is no longer an alert.
   function recordedFailureText(error: { code: string }, revisionId: string) {
     if (error.code !== "RUNTIME_AUTHENTICATION_FAILED") {
       return undefined;
@@ -3444,8 +3449,14 @@ export async function renderAgentDetail(
           const summarySelector = ":scope > details > summary";
           const summaryFocused =
             focused !== null && focused === activityPanel.querySelector(summarySelector);
+          const openHeight = activityPanel.querySelector(":scope > details[open]")
+            ? activityPanel.offsetHeight
+            : 0;
           activityPanel.replaceWith(panel);
           activityPanel = panel;
+          if (openHeight) {
+            nextActivity?.showLoadingDetails(openHeight);
+          }
           // The panel's direct button refreshes whichever deployment is now shown.
           if (refreshFocused) {
             panel
@@ -3933,20 +3944,34 @@ export async function renderAgentDetail(
       ),
       proxyFeedback,
     );
+    const networkProxy: DraftDetails["networkProxy"] = {
+      value: proxyValue,
+      credential: proxyCredential,
+      control: proxyControl,
+    };
     function syncProxyEdit() {
+      const previousBlock = networkProxyNavigationBlock;
       const draft = proxyFields.draft();
       proxyDirty =
         proxyFields.input.value !== (agent.networkProxy?.url ?? "") ||
         draft.credentialSecretId !== agent.networkProxy?.credentialSecretId;
+      if (proxyDirty && proxyFeedback.dataset.tone === "success") {
+        proxyFeedback.textContent = "";
+        setStatusTone(proxyFeedback, null);
+      }
       if (proxyUnknown) {
         networkProxyNavigationBlock =
           "Reload the draft before changing or deploying the Network proxy.";
       } else if (networkProxySaving) {
         networkProxyNavigationBlock = "Wait for the Network proxy save to finish.";
       } else if (proxyDirty) {
-        networkProxyNavigationBlock = "Save or cancel Network proxy edits before leaving this tab.";
+        networkProxyNavigationBlock =
+          "In Gateway channel proxy, save your changes or choose “Cancel proxy edits” to discard them.";
       } else {
         networkProxyNavigationBlock = null;
+      }
+      if (networkProxyNavigationBlock !== previousBlock) {
+        networkProxy.refreshConfigurationSave?.();
       }
       updateNavigationControls();
       updateDeployControls();
@@ -4460,7 +4485,14 @@ export async function renderAgentDetail(
           networkProxySaving ||
           Boolean(credentials?.mutationPending());
       }
+      // A Configuration save or its recovery reload replaces the entire tab, including this editor.
+      const configurationBusy =
+        selectedTab === "configuration" &&
+        (draftEditorState.saving ||
+          draftEditorState.outcomeUnknown ||
+          draftEditorState.reloadRequired);
       const proxyUnavailable =
+        configurationBusy ||
         callerPermissions?.update !== true ||
         deployPending ||
         networkProxySaving ||
@@ -4473,7 +4505,11 @@ export async function renderAgentDetail(
       proxyClear.hidden = agent.networkProxy === undefined;
       proxyClear.disabled = proxyUnavailable;
       proxyReload.disabled = networkProxySaving;
-      if (callerPermissions?.update === true) {
+      if (configurationBusy && callerPermissions?.update === true) {
+        proxyPermission.textContent = draftEditorState.saving
+          ? "Wait for Configuration to finish saving."
+          : "Reload the Configuration draft before editing the Network proxy.";
+      } else if (callerPermissions?.update === true) {
         proxyPermission.textContent = "";
       } else if (callerPermissions?.update === false) {
         proxyPermission.textContent =
@@ -4581,19 +4617,19 @@ export async function renderAgentDetail(
           deployMessage =
             "Select a harness authentication source in Credentials before deployment.";
         } else if (runtimeAuth) {
-          // A rejected operator-managed credential is fixed on the runtime host, not by Deploy.
+          // An operator checks this credential on the runtime host.
           deployMessage = credentialRejected()
-            ? "The last deployment's model credential was rejected; ask an operator to replace it on the runtime host before deploying again."
+            ? `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. Ask an operator to check that the credential is available on the runtime host and can use the selected model before deploying again.`
             : "Configured on the runtime host; OpenClaw Enterprise does not check it. Gateway readiness does not confirm model access.";
         } else {
           const gate =
             credentials?.deployGateMessage() ?? "Credential readiness could not be confirmed.";
-          // Secret values can be updated in place, so a rejected credential warns instead of
-          // blocking. It never reads "Ready to deploy.": deploying again does not fix it.
+          // Secret values can change in place. Warn about the failed authentication without
+          // blocking deployment or saying the draft is ready.
           // Channel edit access does not grant access to change the Agent's authentication source.
           const rejected = rejectedAccess
             ? modelCredentialRejectedReadOnly(rejectedAccess)
-            : "The last deployment's model credential was rejected; update or replace it in Credentials before deploying again.";
+            : `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. Check the model credential. If needed, update or replace it in Credentials before deploying again.`;
           const status = !credentialRejected()
             ? gate
             : gate === "Ready to deploy."
@@ -4649,7 +4685,7 @@ export async function renderAgentDetail(
       }
       updateChecklist();
     }
-    // The last deployment's model credential was rejected and the draft still uses it.
+    // The draft still uses the authentication source from the failed deployment.
     function credentialRejected() {
       return (
         latestDeploymentRecord?.error?.code === "RUNTIME_AUTHENTICATION_FAILED" &&
@@ -4660,7 +4696,7 @@ export async function renderAgentDetail(
       );
     }
     // The next step's checklist (UX spec 3.7): each step is done or still open, with one muted
-    // detail line. A credential the last deployment had rejected keeps its step open.
+    // detail line. The authentication step stays open if the draft uses the same source.
     const checklistSteps = [
       "Edit and save Configuration, plugins, or Channels",
       "Check authentication and credentials",
@@ -4800,7 +4836,7 @@ export async function renderAgentDetail(
         !agent.harnessAuth
           ? "No harness authentication selected"
           : rejected
-            ? "The last deployment's model credential was rejected"
+            ? PREVIOUS_DEPLOYMENT_AUTH_FAILURE
             : authenticationReady
               ? `Saved · ${harnessAuthDescription(agent.harnessAuth)}`
               : authenticationSaveState === "saving" || credentials?.isSaving()
@@ -5291,7 +5327,7 @@ export async function renderAgentDetail(
       credentials,
       channelSecretsNote,
       managedMode,
-      networkProxy: { value: proxyValue, credential: proxyCredential, control: proxyControl },
+      networkProxy,
       setAuthenticationPending(pending) {
         authenticationPending = pending;
         updateDeployControls();
@@ -7755,6 +7791,21 @@ export async function renderAgentDetail(
       );
     }
 
+    const proxySaveReason = element("p", {
+      className: "hint",
+      id: "configuration-save-proxy-reason",
+      hidden: true,
+    });
+    let configurationReady = false;
+    function updateSaveAvailability() {
+      const reason = configurationReady ? networkProxyNavigationBlock : null;
+      setText(proxySaveReason, reason ?? "");
+      setHidden(proxySaveReason, !reason);
+      // Only a proxy hold stays focusable. Pending saves must keep their native busy state.
+      setUnavailable(save, Boolean(reason), proxySaveReason);
+      save.disabled = !configurationReady;
+    }
+    data.networkProxy.refreshConfigurationSave = updateSaveAvailability;
     function updateState() {
       const dirty = editing && currentDirty();
       setDraftEditorState({
@@ -7764,13 +7815,14 @@ export async function renderAgentDetail(
         reloadRequired,
       });
       const missingBindings = missingEditedBindings();
-      save.disabled =
-        pending ||
-        outcomeUnknown ||
-        reloadRequired ||
-        !dirty ||
-        configurationReadOnly() ||
-        missingBindings.length > 0;
+      configurationReady =
+        dirty &&
+        !pending &&
+        !outcomeUnknown &&
+        !reloadRequired &&
+        !configurationReadOnly() &&
+        missingBindings.length === 0;
+      updateSaveAvailability();
       if (bindingFields) {
         bindingFields.disabled =
           pending || outcomeUnknown || reloadRequired || configurationReadOnly();
@@ -7794,7 +7846,7 @@ export async function renderAgentDetail(
         if (confirmed && (!callerPermissions?.configurationRead || configurationReadOnly())) {
           reviewNote = reviewReminder;
         }
-        if (!save.disabled && !feedbackLocked) {
+        if (configurationReady && !feedbackLocked) {
           reviewMessage = [shownSavedNotice, confirmed ? reviewNote : reviewReminder]
             .filter(Boolean)
             .join(" ");
@@ -7857,6 +7909,7 @@ export async function renderAgentDetail(
 
     async function saveConfiguration() {
       if (
+        networkProxyNavigationBlock ||
         pending ||
         outcomeUnknown ||
         configurationReadOnly() ||
@@ -8074,6 +8127,7 @@ export async function renderAgentDetail(
           ),
         ),
         bindingFieldsHost,
+        proxySaveReason,
         element(
           "div",
           { className: "form-actions" },

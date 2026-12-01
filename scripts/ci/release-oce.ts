@@ -53,7 +53,15 @@ export function validateProducer(run: unknown, jobs: unknown[], env: NodeJS.Proc
     required.set("Record qualified release", ["success"]);
   }
   for (const [name, conclusions] of required) {
-    const matches = jobs.filter((job) => field(job, "name") === name);
+    const matches = jobs.filter((job) => {
+      const jobName = field(job, "name");
+      // Image-only runs before the shared publisher ran this step in the caller.
+      return (
+        jobName === name ||
+        (name === "Publish images only (Full Integration skipped)" &&
+          jobName === `${name} / Publish images`)
+      );
+    });
     assert.equal(matches.length, 1, `Missing or ambiguous original job: ${name}.`);
     assert.equal(field(matches[0], "head_sha"), workflowSha);
     assert.equal(field(matches[0], "status"), "completed");
