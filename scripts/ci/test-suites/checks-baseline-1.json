@@ -66,6 +66,8 @@
     "tests/integration/profile-public-github-read.test.ts",
     "tests/integration/profile-preflight-chart-parity.test.ts",
     "tests/conformance/runtime-logs-content.test.ts",
+    "tests/conformance/log-redaction-redos-budget.test.ts",
+    "tests/conformance/github-acl-property-fuzz.test.ts",
     "tests/conformance/runtime-logs-container-wire.test.ts",
     "tests/conformance/node-enrollment-client.test.ts",
     "tests/integration/startup-ipv6-loopback.test.ts",
@@ -350,6 +352,12 @@
     },
     {
       "path": "tests/conformance/runtime-logs-content.test.ts"
+    },
+    {
+      "path": "tests/conformance/log-redaction-redos-budget.test.ts"
+    },
+    {
+      "path": "tests/conformance/github-acl-property-fuzz.test.ts"
     },
     {
       "path": "tests/conformance/runtime-logs-container-wire.test.ts"
