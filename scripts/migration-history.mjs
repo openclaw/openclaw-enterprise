@@ -178,9 +178,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preNativeGitHubPullRequestPublication";
   }
   if (count === 100 && completedCount > 100) {
-    return "preInstallationNetworkPolicyCeiling";
+    return "preAgentDeploymentSubjects";
   }
   if (count === 101 && completedCount > 101) {
+    return "preInstallationNetworkPolicyCeiling";
+  }
+  if (count === 102 && completedCount > 102) {
     return "preDynamicInstallationNetworkPolicyCeiling";
   }
   if (count === completedCount) {

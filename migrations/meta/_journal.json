@@ -706,14 +706,21 @@
       "idx": 101,
       "version": "7",
       "when": 1787000000101,
-      "tag": "0101_installation_network_policy_ceiling",
+      "tag": "0101_agent_deployment_subjects",
       "breakpoints": true
     },
     {
       "idx": 102,
       "version": "7",
       "when": 1787000000102,
-      "tag": "0102_dynamic_installation_network_policy_ceiling",
+      "tag": "0102_installation_network_policy_ceiling",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1787000000103,
+      "tag": "0103_dynamic_installation_network_policy_ceiling",
       "breakpoints": true
     }
   ]

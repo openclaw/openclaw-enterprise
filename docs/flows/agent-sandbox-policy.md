@@ -101,9 +101,11 @@ omitting records with Unicode control characters.
 
 `packages/occ/src/agent-deployment-admission.ts` reads the persisted ceiling
 inside deployment admission, while the shared ceiling lock is held.
-`admitCredentialPolicy` checks additions, automatic model routes and Plugin
-requests against those rules. Model admission uses saved grants or exact preset
-requests for one approved executable. Generated repository requests keep their
+`admitCredentialPolicy` checks executable-scoped additions, automatic model routes
+and Plugin requests against those rules. Model admission uses saved grants or
+exact preset requests for one approved executable. The [managed Strands Box Source](../reference/drivers/strands-box.md#use-a-managed-openai-source)
+uses separate exact Agent/Source authority for whole-Agent requests; executable
+rules cannot authorize that subject. Generated repository requests keep their
 separate repository ceiling and Namespace authority checks; the complete policy
 still requires Driver qualification. Revisions store separate network and injection
 policies. See [Source status](../reference/credential-sources.md#implementation-status).
