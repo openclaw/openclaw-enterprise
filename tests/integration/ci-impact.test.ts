@@ -3680,6 +3680,10 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
     "blacksmith-8vcpu-ubuntu-2404",
   );
   assert.equal(
+    present(table.find((row) => row.lane === "postgres-platform")).runner,
+    "blacksmith-8vcpu-ubuntu-2404",
+  );
+  assert.equal(
     present(table.find((row) => row.lane === "images-packaging")).runner,
     "blacksmith-8vcpu-ubuntu-2404",
   );

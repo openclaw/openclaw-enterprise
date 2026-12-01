@@ -145,6 +145,7 @@
     "integration/postgres-agent-provisioning-fixture.ts",
     "integration/postgres-agent-provisioning-refusal-cases.ts",
     "integration/postgres-agent-provisioning-transport-fixture.ts",
+    "integration/postgres-external-protected-git-support.ts",
     "integration/postgres-repository-broker-receipt-fencing-cases.ts",
     "integration/postgres-repository-broker-receipt-shutdown-cases.ts",
     "integration/runtime-image-seccomp-case.ts",

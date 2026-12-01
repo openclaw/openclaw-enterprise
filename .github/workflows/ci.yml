@@ -138,13 +138,13 @@ jobs:
       # them; it waits out the 110 s probe cap at 500m on any runner and sets
       # part 3's length (it was a job of its own, Image Model Probes).
       # Runner labels expose their named CPU capacity. k3d keeps Blacksmith's
-      # kernel for NetworkPolicy checks. Checks and Conformance 1 and Images
-      # and Packaging use 8 CPUs alongside Checks and Conformance 2 and the
-      # runtime image startup lanes (which retain 8 CPUs / 30.4 GiB for their
-      # measured 15-20 GiB peaks). Browser lanes use 8 CPUs with their existing
-      # eight-file concurrency. The k3d and Logging Collector lanes use 4 CPUs
-      # to avoid 2-CPU runner starvation. The test runner caps files to
-      # available CPUs.
+      # kernel for NetworkPolicy checks. Checks and Conformance 1, PostgreSQL
+      # Platform, and Images and Packaging use 8 CPUs alongside Checks and
+      # Conformance 2, PostgreSQL Application, and the runtime image startup
+      # lanes (which retain 8 CPUs / 30.4 GiB for their measured 15-20 GiB
+      # peaks). Browser lanes use 8 CPUs with their existing eight-file
+      # concurrency. The k3d and Logging Collector lanes use 4 CPUs to avoid
+      # 2-CPU runner starvation. The test runner caps files to available CPUs.
       - id: matrix
         name: Build lane matrix
         env:
@@ -159,7 +159,7 @@ jobs:
               {"lane": "postgres", "title": "PostgreSQL Migrations", "profile": "postgres", "timeout": 25, "runner": "blacksmith-4vcpu-ubuntu-2404"},
               {"lane": "postgres-application", "title": "PostgreSQL Application", "profile": "postgres", "timeout": 25, "runner": "blacksmith-8vcpu-ubuntu-2404"},
               {"lane": "postgres-auth", "title": "PostgreSQL Authentication", "profile": "postgres", "timeout": 25, "runner": "blacksmith-4vcpu-ubuntu-2404"},
-              {"lane": "postgres-platform", "title": "PostgreSQL Platform", "profile": "postgres", "timeout": 25, "runner": "blacksmith-4vcpu-ubuntu-2404"},
+              {"lane": "postgres-platform", "title": "PostgreSQL Platform", "profile": "postgres", "timeout": 25, "runner": "blacksmith-8vcpu-ubuntu-2404"},
               {"lane": "images-packaging", "title": "Images and Packaging", "profile": "full", "timeout": 45, "runner": "blacksmith-8vcpu-ubuntu-2404"},
               {"lane": "images-runtime-startup", "title": "Image Runtime Startup", "profile": "full", "timeout": 30, "runner": "blacksmith-8vcpu-ubuntu-2404"},
               {"lane": "images-runtime-startup-2", "title": "Image Runtime Startup 2", "profile": "docker-only", "timeout": 30, "runner": "blacksmith-8vcpu-ubuntu-2404"},
