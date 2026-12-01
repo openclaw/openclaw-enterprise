@@ -100,7 +100,10 @@ export async function commitAckProxy(databaseUrl, options = {}) {
           // Parse names a prepared statement without inspecting its Bind values.
           const sqlOffset = frame.indexOf(0, 5) + 1;
           const sql = frame.toString("utf8", sqlOffset, frame.indexOf(0, sqlOffset));
-          sawTransactionStatement ||= sql === transactionStatement;
+          // Moving a statement between helpers can change only its indentation.
+          // Keep every token, line break and within-line space in the fault selector.
+          sawTransactionStatement ||=
+            sql.replace(/\n[ \t]+/gu, "\n") === transactionStatement.replace(/\n[ \t]+/gu, "\n");
         }
         if (!startup && egressDispatch && frame[0] === 80) {
           // Parse. Match only the OCC authorization update, never a reservation or
