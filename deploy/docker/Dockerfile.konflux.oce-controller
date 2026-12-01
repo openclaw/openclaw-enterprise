@@ -39,6 +39,10 @@ COPY . .
 
 # Upstream dependencies stage: production dependencies of the workspace
 # packages the controller loads, resolved from their manifests alone.
+# --no-optional: better-auth declares drizzle-kit as an optional peer, and pnpm
+# resolves it from the root devDependencies, so a --prod install still ships
+# drizzle-kit with three esbuild Go binaries (go1.20.7, go1.23.12, go1.26.5).
+# The controller never loads them, and Conforma blocks their Go CVEs.
 FROM oce-source AS dependencies
 ENV PATH=/opt/pnpm/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /app
@@ -55,7 +59,7 @@ cp --parents \
     packages/utils/package.json \
     /app/
 cd /app
-pnpm install --frozen-lockfile --prod --ignore-scripts --store-dir=/tmp/pnpm-store
+pnpm install --frozen-lockfile --prod --no-optional --ignore-scripts --store-dir=/tmp/pnpm-store
 rm -rf /tmp/pnpm-store
 EOF
 
