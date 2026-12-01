@@ -825,7 +825,7 @@ test("asset reader shadow uses the CI manifest and includes the standalone Story
     "tests/integration/console-theme.test.ts",
     "tests/browser/console-shell.test.ts",
     "tests/browser/console-agents.test.ts",
-    "tests/integration/production-image-startup.test.mjs",
+    "tests/integration/production-image-startup.test.ts",
   ]) {
     initial[path] = "";
   }
@@ -3198,8 +3198,8 @@ test("main test advisory reports only a verified single modification and leaves 
     ],
     [editTest(path), {}, narrow],
     [
-      ...registeredEdit("postgres-external-session-provider", "mjs"),
-      ["postgres-application", "postgres-auth"],
+      ...registeredEdit("postgres-external-session-provider", "ts"),
+      ["checks-baseline-2", "postgres-application", "postgres-auth"],
     ],
     [...registeredEdit("postgres-worker-agent-revision-health", "mjs"), ["postgres-application"]],
     [...registeredEdit("production-kubernetes-packaging", "mjs"), ["images-packaging"]],
@@ -3677,6 +3677,10 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
   const table = laneTable();
   assert.equal(
     present(table.find((row) => row.lane === "checks-baseline-1")).runner,
+    "blacksmith-4vcpu-ubuntu-2404",
+  );
+  assert.equal(
+    present(table.find((row) => row.lane === "postgres-platform")).runner,
     "blacksmith-8vcpu-ubuntu-2404",
   );
   assert.equal(

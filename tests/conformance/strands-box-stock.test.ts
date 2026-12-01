@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   V1ConfigMap,
   V1Deployment,
@@ -162,6 +166,152 @@ test("only the stock supervisor receives the API key and unmasked procfs", async
   assert.match(receiver.workload.secretEnvironment.OPENAI_API_KEY, /^\/run\/strands-secrets\//u);
 });
 
+function standaloneGitPolicy() {
+  const grants = [
+    { repository: "example/read", access: "read" },
+    { repository: "example/write", access: "write" },
+  ];
+  const policy = {
+    driverId: "sandbox-provider",
+    implementation: "strands-box",
+    version: 1,
+    defaults: {},
+    additions: [],
+    repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants)!,
+  };
+  return { grants, policy };
+}
+
+test("standalone stock Git renders only admitted repositories and refuses executable grants", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "box-render-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { grants, policy } = standaloneGitPolicy();
+  const layout = {
+    name: "git-agent",
+    command: ["/opt/agent/entrypoint"],
+    workspace: "/workspace",
+    read: ["/workspace"],
+    write: ["/workspace"],
+    exec: ["/opt/agent/entrypoint", "/usr/bin/git"],
+  };
+  const files = ["policy", "ceiling", "layout"].map((name) => join(directory, name));
+  async function renderFiles(input: unknown, ceiling: unknown, launch: unknown = layout) {
+    await Promise.all(
+      [input, ceiling, launch].map((value, i) => writeFile(files[i]!, JSON.stringify(value))),
+    );
+    return spawnSync(process.execPath, ["scripts/render-strands-box-git.ts", ...files], {
+      encoding: "utf8",
+      env: { ...process.env, OPENAI_API_KEY: "unused-fixture-value" },
+      timeout: 15000,
+    });
+  }
+  const delegation = (ceiling: unknown) => ({
+    subject: "agent",
+    repositoryNetworkPolicyCeiling: ceiling,
+  });
+  const accepted = await renderFiles(policy, delegation(grants));
+  assert.equal(accepted.status, 0, accepted.stderr);
+  const config = JSON.parse(accepted.stdout);
+  const cedar: string = config["policy.dw"];
+  assert.deepEqual(
+    [
+      ...cedar.matchAll(
+        /context\.input\.method == "(GET|POST)" && context\.input\.path == "(\/[^"]+)"/gu,
+      ),
+    ].map(([, method, path]) => [method, path]),
+    [
+      ["GET", "/example/read.git/info/refs"],
+      ["POST", "/example/read.git/git-upload-pack"],
+      ["GET", "/example/write.git/info/refs"],
+      ["POST", "/example/write.git/git-upload-pack"],
+      ["POST", "/example/write.git/git-receive-pack"],
+    ],
+  );
+  assert.match(
+    cedar,
+    /context\.input\.host == "github\.com" && context\.input\.port == 443 && context\.input\.intercepted/u,
+  );
+  const toml: string = config["box.toml"];
+  assert.ok(toml.includes("[experimental-features]\nsecret-sources = true"));
+  assert.ok(toml.includes("[egress.git]"));
+  assert.ok(
+    toml.includes(
+      'secret.ref = "credsd://github"\nsecret.type = "token"\nsecret.env = "GITHUB_TOKEN"\nsecret.placement = "basic_auth"\nsecret.inject = "phantom"',
+    ),
+  );
+  // Repository authority alone must never add a model endpoint or model secret.
+  assert.doesNotMatch(
+    accepted.stdout,
+    /openai|responses|egress\.model|env:\/\/|unused-fixture-value/iu,
+  );
+  assert.doesNotMatch(toml, /api\.github\.com|read\.git\/git-receive-pack/u);
+  for (const [input, ceiling] of [
+    [policy, grants],
+    [policy, { ...delegation(grants), subject: "binary" }],
+    [policy, { ...delegation(grants), binary: "/usr/bin/git" }],
+    [policy, delegation(grants.slice(0, 1))],
+    [policy, delegation(grants.map((g) => ({ ...g, access: "read" })))],
+    [
+      {
+        ...policy,
+        additions: [
+          {
+            id: "one",
+            binary: "/usr/bin/git",
+            host: "github.com",
+            ports: [{ from: 443, to: 443 }],
+          },
+        ],
+      },
+      delegation(grants),
+    ],
+    [
+      {
+        ...policy,
+        repositoryNetworkPolicy: { ...policy.repositoryNetworkPolicy, identity: "stale" },
+      },
+      delegation(grants),
+    ],
+  ]) {
+    const rejected = await renderFiles(input, ceiling);
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.equal(rejected.stdout, "");
+    assert.match(rejected.stderr, /Cannot render stock Box Git files/u);
+  }
+  for (const change of [
+    { state: "/workspace/private" },
+    { policyFile: "/workspace/rules" },
+    { workspace: "/run/strands-box" },
+    { read: ["/run"] },
+    { read: ["/var/run/strands-box"] },
+    { read: ["/proc/self/root/etc/strands-box"] },
+    { write: ["/"] },
+    { write: ["/other"] },
+    { exec: ["/etc/strands-box/entry"] },
+    { command: ["/usr/bin/git", "sensitive-argument"] },
+  ]) {
+    const rejected = await renderFiles(policy, delegation(grants), { ...layout, ...change });
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.equal(rejected.stdout, "");
+  }
+  for (const change of [
+    { repositoryNetworkPolicy: admitRepositoryNetworkPolicy([], []) },
+    { defaults: { extra: true } },
+    { version: 2 },
+    { subject: "binary" },
+    {
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(
+        [{ ...grants[0], apiLimits: { issues: "write" } }],
+        grants,
+      )!,
+    },
+  ]) {
+    const rejected = await renderFiles({ ...policy, ...change }, delegation(grants));
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.equal(rejected.stdout, "");
+  }
+});
+
 test("stock configuration rejects overlapping destinations and foreign profiles", () => {
   const options = selection("oce-tenant");
   assert.deepEqual(validateConfiguration(options), []);
@@ -195,6 +345,17 @@ test("stock rendering refuses credential aliases, extra authorities and another 
   const withRequirements = (overrides: Partial<Context["requirements"]>) =>
     render({ ...context, requirements: { ...context.requirements, ...overrides } }, routing);
   const withoutKey = environment.filter((item) => item !== model);
+
+  // The installed stock launcher still refuses the exact policy the standalone CLI accepts.
+  const original = context.revision;
+  try {
+    Object.assign(context, {
+      revision: { ...original, sandboxPolicy: standaloneGitPolicy().policy },
+    });
+    assert.throws(() => withRequirements({}), unsupported);
+  } finally {
+    Object.assign(context, { revision: original });
+  }
   for (const replacement of [
     withoutKey,
     [...withoutKey, { name: model.name, value: "literal" }],
