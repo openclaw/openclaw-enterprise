@@ -3174,7 +3174,6 @@ test(
       url: string,
       body?: unknown,
     ) => inject(method, url, body, app);
-    selectFixtureRelease(t);
 
     const appKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     const client = await request("POST", "/credential-clients", {
@@ -3397,5 +3396,85 @@ test(
     );
     assert.equal(revocationsAfterDelete.length, revocationsBeforeDelete + 1);
     assert.equal(revocationsAfterDelete.at(-1)?.tokenIndex, github.issuesOfTokens[0]!.index);
+
+    // Today's designed upgrade break for a running Agent whose active revision is bound to a
+    // pre-change broad Source: renewal is refused and nothing is minted, revoked or rewritten,
+    // so the Agent keeps its last token until that token expires.
+    const boundSourceId = `cs_${randomUUID()}`;
+    const boundToken = await preChangeIssuer.mintInstallationToken(preChangeScope, appKey, t.signal);
+    await state.transact(({ credentialSources }) =>
+      credentialSources.createCredentialSource({
+        id: boundSourceId,
+        namespaceId,
+        name: "Pre-change broad GitHub Source bound to a running Agent",
+        type: "github-app-installation",
+        clientId,
+        ownerCapability: "token_service",
+        tokenServiceInstanceId: instanceId,
+        state: "ready",
+        scope: preChangeScope,
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    const boundStorage = {
+      installationId: controller.installation.id,
+      id: JSON.stringify(["token_service", instanceId, "credential_source", namespaceId, boundSourceId]),
+    };
+    const boundReceipt = {
+      credential: boundToken.credential,
+      version: `prechange-bound-v1-${randomUUID()}`,
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      providerExpiresAt: boundToken.providerExpiresAt,
+    };
+    await store.create(boundStorage, JSON.stringify(boundReceipt));
+    // A revision admitted before the upgrade: the deployed revision, rebound to that Source.
+    const boundRevisionId = randomUUID();
+    const boundRevision = await state.transact((unit) =>
+      unit.revisions.createRevision({
+        ...JSON.parse(
+          JSON.stringify(revisions[0])
+            .replaceAll(revisions[0]!.id, boundRevisionId)
+            .replaceAll(replacementSourceId, boundSourceId),
+        ),
+        revision: revisions[0]!.revision + 1,
+      }),
+    );
+    assert.equal(
+      (
+        await state.transact((unit) =>
+          unit.agents.compareAndSetActiveRevision(namespaceId, agentId, undefined, boundRevision.id),
+        )
+      )?.activeRevisionId,
+      boundRevision.id,
+    );
+    const boundInstance = {
+      sourceRef: { kind: "credential_source" as const, namespaceId, id: boundSourceId },
+      tokenServiceInstanceId: instanceId,
+    };
+    const mintsBeforeBound = github.issuesOfTokens.length;
+    const revocationsBeforeBound = github.trace.filter(
+      ({ method, target }) => method === "DELETE" && target === "/installation/token",
+    ).length;
+    // The scheduled maintenance loop logs GIT_SOURCE_RENEWAL_FAILED whenever this reports failed.
+    assert.equal((await owner.maintainGitSources(100)).failed, true);
+    await assert.rejects(
+      () => owner.forceRefresh(boundInstance, t.signal),
+      /The GitHub App Source scope is no longer approved\./,
+    );
+    await assert.rejects(
+      () => owner.resolveCredential(boundInstance, t.signal),
+      /The GitHub App Source scope is no longer approved\./,
+    );
+    assert.equal(github.issuesOfTokens.length, mintsBeforeBound);
+    assert.equal(
+      github.trace.filter(
+        ({ method, target }) => method === "DELETE" && target === "/installation/token",
+      ).length,
+      revocationsBeforeBound,
+    );
+    assert.deepEqual(
+      await store.withValue(boundStorage, async (value) => JSON.parse(value)),
+      boundReceipt,
+    );
   },
 );
