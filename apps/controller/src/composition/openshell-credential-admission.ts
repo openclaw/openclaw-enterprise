@@ -7,6 +7,7 @@ import type {
 import {
   repositoryNetworkLimitForSelection,
   type ControllerOptions,
+  type ResolveStagedRepositoryBinding,
 } from "@openclaw-enterprise/occ";
 
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
@@ -18,6 +19,7 @@ import {
 import {
   githubPullRequestCreationRequest,
   matchesConfiguredGitHubRepository,
+  resolveGitHubAdmittedRepository,
   resolveSelectedRepositoryScope,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
@@ -85,7 +87,15 @@ function selectedSourceRepositories(
         matchesConfiguredGitHubRepository(configured, verified),
       ),
     )
-    .map(({ repository }) => ({ repository, access }));
+    .map(({ repository }) => ({ repository: repository.toLowerCase(), access }));
+}
+
+/** Resolve an admitted binding's verified repository through the owning GitHub registry boundary. */
+export function resolveOpenShellRepositoryBinding(
+  registry: GitHubRepositoryRegistry | undefined,
+  { namespaceId, binding, source }: Parameters<ResolveStagedRepositoryBinding>[0],
+): string | undefined {
+  return resolveGitHubAdmittedRepository(registry, namespaceId, binding, source);
 }
 
 /** Qualify Installation limits using only GitHub identities in this authorized Source. */
@@ -154,7 +164,10 @@ export function prepareOpenShellRepositorySource(
           bindings,
           ceiling,
         });
-        if (verified.length !== requested.length) {
+        if (
+          source.scope.repositories.length !== requested.length ||
+          verified.length !== requested.length
+        ) {
           return undefined;
         }
         const grants = requested.flatMap(({ repository, limit, access }) => {
@@ -163,7 +176,7 @@ export function prepareOpenShellRepositorySource(
               matchesConfiguredGitHubRepository(repository, entry) &&
               matchesConfiguredGitHubRepository(limit, entry),
           );
-          return match ? [{ repository: match.repository, access }] : [];
+          return match ? [{ repository: match.repository.toLowerCase(), access }] : [];
         });
         return grants.length === requested.length ? grants : undefined;
       },
@@ -190,7 +203,8 @@ export function resolveStagedRepositoryEligibility(
     !grants.every((grant) =>
       selected.some(
         ({ repository, access }) =>
-          repository === grant.repository && (access === "write" || grant.access === "read"),
+          repository === grant.repository.toLowerCase() &&
+          (access === "write" || grant.access === "read"),
       ),
     )
   ) {
