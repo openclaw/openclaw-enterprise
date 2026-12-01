@@ -45,7 +45,7 @@ import {
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 
 type ControllerOptions = NonNullable<ConstructorParameters<typeof OpenClawController>[1]>;
 type FixturePlatformState = NonNullable<ControllerOptions["state"]>;
@@ -70,7 +70,7 @@ interface InjectedFixtureOptions extends Partial<
     | "auditSink"
     | "configurationDriver"
     | "secretDriver"
-    | "channelDriver"
+    | "channelDrivers"
     | "managedMcpDiscoveryTransport"
     | "logger"
   >
@@ -223,9 +223,8 @@ export async function createInjectedControllerFixture(
                   : { gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery }),
                 ...(options.backends === undefined ? {} : { backends: options.backends }),
               });
-              if (options.channelDriver) {
-                controller.registerDriver(options.channelDriver);
-                controller.selectDriver("channel", options.channelDriver.id);
+              if (options.channelDrivers) {
+                controller.installChannelDrivers(options.channelDrivers);
               }
               if (options.backends?.length) {
                 // Association alone must never provision an upstream account or credential.

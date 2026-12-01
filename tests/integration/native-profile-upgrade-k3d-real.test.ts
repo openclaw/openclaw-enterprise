@@ -1,6 +1,6 @@
 import test from "node:test";
 
-import { runNativeProfileUpgradeScenario } from "../helpers/native-profile-upgrade.mjs";
+import { runNativeProfileUpgradeScenario } from "../helpers/native-profile-upgrade.ts";
 import { requiresNativeAdminRouting } from "../helpers/harness-topology-k3d-real.mjs";
 
 test(

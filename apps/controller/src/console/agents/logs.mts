@@ -10,6 +10,8 @@ import {
   button,
   element,
   replaceChildrenIfChanged,
+  setDescription,
+  setHidden,
   setText,
   setUnavailable,
   statusBlock,
@@ -384,7 +386,7 @@ export function renderAgentLogs(
   async function showRunningVersion(noPod: boolean) {
     const ticket = ++runningVersionReads;
     const answer = noPod ? await runningVersion().catch(() => null) : null;
-    if (!current() || ticket !== runningVersionReads) {
+    if ((noPod && !current()) || ticket !== runningVersionReads) {
       return;
     }
     const label = answer?.label ?? null;
@@ -401,6 +403,10 @@ export function renderAgentLogs(
           ]
         : []),
     );
+  }
+  function clearRunningVersion() {
+    // The overview can invalidate a hint while its Logs tab is parked.
+    void showRunningVersion(false);
   }
   // The latest deployment's failure, from the Agent page's recovery card. That card sits above
   // the tabs, about 700 px above this view at phone width, so a redeploy from elsewhere that
@@ -537,6 +543,21 @@ export function renderAgentLogs(
     tabindex: "0",
     "aria-label": "Runtime log output",
   });
+  const pauseHint = "Paused. Scroll to the bottom or press End in the log.";
+  const followHint = element("span", { id: "runtime-log-follow-hint", role: "status" });
+  const followHintRow = element(
+    "span",
+    { className: "hint log-follow-hint", hidden: true },
+    followHint,
+    element("span", { "aria-hidden": "true" }, pauseHint),
+  );
+  function showFollowPause(paused: boolean) {
+    const enabled =
+      following && !unavailable.get(followButton) && logStatus.textContent !== NO_POD_STATUS;
+    setText(followHint, paused && enabled ? pauseHint : "Updates pause when you scroll up.");
+    setHidden(followHintRow, !enabled);
+    setDescription(pane, followHint.id, enabled && paused);
+  }
   // The view is built before it is shown: size the time column once the pane is laid out.
   const timeColumn = new ResizeObserver(() => {
     if (fitLogTimeColumn(pane)) {
@@ -579,6 +600,9 @@ export function renderAgentLogs(
       if (pane.isConnected) {
         paneScrollTop = pane.scrollTop;
         paneAtBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
+        if (paneAtBottom) {
+          showFollowPause(false);
+        }
       }
     },
     { passive: true },
@@ -696,6 +720,9 @@ export function renderAgentLogs(
   // that says so (finding 2929).
   function describeDeniedControls() {
     const noPod = !logsDenied && logStatus.textContent === NO_POD_STATUS;
+    if (unavailable.get(followButton) || noPod) {
+      showFollowPause(false);
+    }
     for (const [control, off] of unavailable) {
       setUnavailable(
         control,
@@ -896,7 +923,7 @@ export function renderAgentLogs(
     statusDenied = true;
     description = unobservedDescription();
     strip.replaceChildren();
-    void showRunningVersion(false);
+    clearRunningVersion();
     renderPickers();
     if (first && !logsDenied) {
       firstLogRead = readLogs({ restart: true });
@@ -1088,6 +1115,8 @@ export function renderAgentLogs(
         );
         if (error.status === 403) {
           offerLogsWithoutStatus();
+        } else {
+          clearRunningVersion();
         }
         // Authorization and support failures do not change on their own.
         if (error.status === 403 || error.status === 404 || error.status === 501) {
@@ -1265,6 +1294,7 @@ export function renderAgentLogs(
 
   function setFollow(next: boolean) {
     following = next && !logsDenied && !previous.checked;
+    showFollowPause(false);
     followButton.setAttribute("aria-pressed", String(following));
     followButton.textContent = following ? "Following" : "Follow";
     clearTimeout(followTimer);
@@ -1281,6 +1311,10 @@ export function renderAgentLogs(
       }
       // Pause while hidden or while the reader scrolled up; resume on the next tick.
       const scrolledUp = pane.scrollTop + pane.clientHeight < pane.scrollHeight - 24;
+      // The preference stays on while the reader looks at earlier lines.
+      if (!document.hidden && !reading) {
+        showFollowPause(scrolledUp);
+      }
       if (document.hidden || scrolledUp) {
         scheduleFollow(FOLLOW_POLL_MS);
         return;
@@ -1312,6 +1346,7 @@ export function renderAgentLogs(
       }
       return;
     }
+    showFollowPause(false);
     reading = true;
     const query = logQuery(source, pod);
     const selection = query.toString();
@@ -1490,6 +1525,7 @@ export function renderAgentLogs(
           ),
           element("div", { className: "log-actions" }, followButton, refreshButton, downloadButton),
         ),
+        followHintRow,
         previousHint,
         element(
           "div",
@@ -1589,5 +1625,5 @@ export function renderAgentLogs(
     .then(() => firstLogRead)
     .catch(() => {})
     .finally(showFirstView);
-  return { section, firstView, showDeploymentFailure, showServingChange };
+  return { section, firstView, showDeploymentFailure, showServingChange, clearRunningVersion };
 }

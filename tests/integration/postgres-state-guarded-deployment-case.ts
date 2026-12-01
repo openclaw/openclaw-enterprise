@@ -30,7 +30,7 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
     import("../../packages/occ/src/index.ts"),
     import("../../packages/iam/src/index.ts"),
     import("../helpers/configuration-driver.ts"),
-    import("../helpers/secret-driver.mjs"),
+    import("../helpers/secret-driver.ts"),
     import("../helpers/development.ts"),
     import("../../apps/controller/src/drivers/channel/slack.ts"),
     import("../../apps/controller/src/drivers/token-service/occ.ts"),
@@ -84,8 +84,8 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
       compute,
       configurationDriver,
       secretDriver,
-      channel,
     ]);
+    controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
     const instanceId = await controller.activateTokenServiceInstance(ownerId, storeIdentity);
     const owner = new OCCTokenServiceDriver(
       ownerId,

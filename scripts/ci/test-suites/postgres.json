@@ -7,6 +7,12 @@
       "tests/integration/postgres-migration-version.test.ts"
     ]
   },
+  "fileConcurrency": 2,
+  "parallelFiles": [
+    "tests/integration/postgres-migration-compatibility.test.mjs",
+    "tests/integration/ci-prepare-postgres-real.test.ts",
+    "tests/integration/postgres-migration-version.test.ts"
+  ],
   "files": [
     {
       "path": "tests/integration/ci-prepare-postgres-real.test.ts",
