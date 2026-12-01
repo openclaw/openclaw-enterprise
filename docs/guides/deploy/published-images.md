@@ -263,7 +263,7 @@ Keep the resolved image references with your deployment record so a later move
 of the selected alias does not change which images were selected for this installation.
 
 OpenShell's default Enterprise sandbox policy lets the Agent read and execute
-packaged native tools under `/opt/devtools`. If you set an explicit filesystem
+packaged native tools under `/usr/local/lib/oce/devtools`. If you set an explicit filesystem
 policy, follow the [OpenShell Driver configuration](../../reference/drivers/openshell-sandbox.md#configuration).
 Verify each required tool through the deployed Agent with the exact image
 digest and policy. Exercise a real allowed download and a connection the

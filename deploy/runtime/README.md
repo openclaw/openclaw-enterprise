@@ -288,17 +288,20 @@ require verification of that exact pair through the
 
 Edit [the download client list](additional-download-clients.json) in the source
 you plan to build. The default `[]` adds no tools. Select only the paths you
-need for Linux amd64 and arm64. For example, `["/opt/devtools/bin/go"]` adds Go.
+need for Linux amd64 and arm64. For example, `["/usr/local/lib/oce/devtools/bin/go"]` adds Go.
 
-| Inventory path             | Installed tools                                                                  |
-| -------------------------- | -------------------------------------------------------------------------------- |
-| `/opt/devtools/bin/rustup` | Rustup 1.29.1                                                                    |
-| `/opt/devtools/bin/cargo`  | Cargo, `rustc`, `rustdoc`, and the Rust standard library at 1.95.0 with a linker |
-| `/opt/devtools/bin/go`     | Go 1.27.3, its standard library, and `gofmt`                                     |
-| `/opt/devtools/bin/bun`    | Bun 1.4.4                                                                        |
+| Inventory path                           | Installed tools                                                                  |
+| ---------------------------------------- | -------------------------------------------------------------------------------- |
+| `/usr/local/lib/oce/devtools/bin/rustup` | Rustup 1.29.1                                                                    |
+| `/usr/local/lib/oce/devtools/bin/cargo`  | Cargo, `rustc`, `rustdoc`, and the Rust standard library at 1.95.0 with a linker |
+| `/usr/local/lib/oce/devtools/bin/go`     | Go 1.27.3, its standard library, and `gofmt`                                     |
+| `/usr/local/lib/oce/devtools/bin/bun`    | Bun 1.4.4                                                                        |
 
 The image exposes these tools on `PATH` with root-owned links in
-`/usr/local/bin`. Cargo uses the packaged Rust toolchain. Rustup manages its own
+`/usr/local/bin`. The native worker can read and execute the toolchains under
+`/usr`. The image also links `/opt/devtools` to the installed directory. Use the
+canonical paths in the table for the download client list and binary policies.
+Cargo uses the packaged Rust toolchain. Rustup manages its own
 toolchains. Rebuild the image and verify both architectures before using it.
 
 ## Verify both native architectures

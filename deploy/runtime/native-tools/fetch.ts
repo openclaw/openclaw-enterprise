@@ -45,14 +45,14 @@ function download(url: string, filename: string, digest: string) {
   });
 }
 
-if (selection.has("/opt/devtools/bin/rustup")) {
+if (selection.has("/usr/local/lib/oce/devtools/bin/rustup")) {
   download(
     `https://static.rust-lang.org/rustup/archive/1.29.1/${platform.rustTarget}/rustup-init`,
     "rustup",
     platform.rustup,
   );
 }
-if (selection.has("/opt/devtools/bin/cargo")) {
+if (selection.has("/usr/local/lib/oce/devtools/bin/cargo")) {
   for (const component of ["rustc", "rust-std", "cargo"] as const) {
     download(
       `https://static.rust-lang.org/dist/2026-04-16/${component}-1.95.0-${platform.rustTarget}.tar.xz`,
@@ -61,10 +61,10 @@ if (selection.has("/opt/devtools/bin/cargo")) {
     );
   }
 }
-if (selection.has("/opt/devtools/bin/go")) {
+if (selection.has("/usr/local/lib/oce/devtools/bin/go")) {
   download(`https://go.dev/dl/go1.27.3.linux-${platform.goArch}.tar.gz`, "go.tar.gz", platform.go);
 }
-if (selection.has("/opt/devtools/bin/bun")) {
+if (selection.has("/usr/local/lib/oce/devtools/bin/bun")) {
   const name = `bun-linux-${platform.bunArch}`;
   download(`https://registry.npmjs.org/@oven/${name}/-/${name}-1.4.4.tgz`, "bun.tgz", platform.bun);
 }

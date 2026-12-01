@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-const bin = "/opt/devtools/bin";
+const bin = "/usr/local/lib/oce/devtools/bin";
 assert.equal(process.getuid?.(), 1000, "the runtime must use its default Agent user");
 
 function assertAgentCannotReplace(path: string) {
@@ -79,6 +79,7 @@ function assertInstalledCommand(name: string) {
   const launcher = run("sh", "-c", 'command -v "$1"', "sh", name);
   const installed = join(bin, name);
   assert.equal(realpathSync(launcher), installed, `${name} must resolve to the inventoried file`);
+  assert.equal(realpathSync(join("/opt/devtools/bin", name)), installed);
   assertAgentCannotReplace(launcher);
   if (launcher !== installed) {
     assertAgentCannotReplace(installed);
@@ -121,6 +122,15 @@ const probes = {
 };
 
 try {
+  // The confined worker can read immutable packages under /usr. Exercise the
+  // inherited launchers as well as their resolved package, even without add-ons.
+  for (const name of ["yarn", "yarnpkg"]) {
+    const launcher = join("/usr/local/bin", name);
+    const target = realpathSync(launcher);
+    assert.ok(target.startsWith("/usr/"), `${name} must resolve inside the worker's tool tree`);
+    assertAgentCannotReplace(target);
+    assert.equal(run(name, "--version"), process.env.YARN_VERSION);
+  }
   for (const [name, exercise] of Object.entries(probes)) {
     const installed = join(bin, name);
     if (Object.hasOwn(identities, installed)) {

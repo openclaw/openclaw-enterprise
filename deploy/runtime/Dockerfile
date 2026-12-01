@@ -426,9 +426,14 @@ WORKDIR /app
 
 RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
 
+# Keep immutable toolchains under the worker's read-only /usr tree. The base
+# image exposes Yarn through /usr/local/bin links into its versioned /opt tree.
+RUN install -d -m 0755 /usr/local/lib/oce \
+    && mv "/opt/yarn-v${YARN_VERSION}" /usr/local/lib/oce/ \
+    && ln -s "/usr/local/lib/oce/yarn-v${YARN_VERSION}" "/opt/yarn-v${YARN_VERSION}"
 COPY --from=native-tools /out/ /
 RUN --mount=type=bind,from=curl-packages,source=/out,target=/tmp/curl-packages \
-    if [ -x /opt/devtools/bin/cargo ]; then set -- gcc libc6-dev; else set --; fi \
+    if [ -x /usr/local/lib/oce/devtools/bin/cargo ]; then set -- gcc libc6-dev; else set --; fi \
     && apt-get update --error-on=any \
     && candidate="$(apt-cache policy curl | sed -n 's/^  Candidate: //p')" \
     && expected="$(cat /tmp/curl-packages/debian-version)" \
