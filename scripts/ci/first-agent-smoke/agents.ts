@@ -882,7 +882,7 @@ export async function assertAgentToolAudit(
     runtimeSource: "openclaw" | "codex";
     toolName: string;
     previousIds: ReadonlySet<string>;
-    expected: "admitted-success" | "admission-refused";
+    expected: "admitted-success" | "admitted-failure" | "admission-refused";
     requireArgumentLink?: boolean;
   },
 ) {
@@ -969,7 +969,7 @@ export async function assertAgentToolAudit(
             event.details.toolCallId === toolCallId &&
             event.details.toolName === toolName &&
             event.details.attemptId === admitted.details.attemptId &&
-            event.details.outcome === "succeeded",
+            event.details.outcome === (expected === "admitted-failure" ? "failed" : "succeeded"),
         );
       });
       return {
@@ -1062,7 +1062,7 @@ export async function proveEmbeddedFileToolAudit(
     "Workspace for the installed audit test.",
     false,
   );
-  for (const admission of ["succeeded", "refused"] as const) {
+  for (const scenario of ["admitted-success", "admitted-failure", "admission-refused"] as const) {
     const id = randomUUID();
     const nonce = `OCE_SMOKE_audit-read-${id}`;
     const file = `audit-probe-${id}.txt`;
@@ -1070,25 +1070,34 @@ export async function proveEmbeddedFileToolAudit(
     const fixture = (remove: boolean) => workspaceProbeFile(stack, gateway, file, marker, remove);
     const previousIds = new Set((await readAudit()).events.map(({ id }) => id));
     try {
-      await fixture(false);
+      // The missing file must reach the read tool. A refusal before dispatch
+      // cannot prove that we record errors from an admitted attempt.
+      if (scenario !== "admitted-failure") {
+        await fixture(false);
+      }
       const send = () => gatewayChat(stack, gateway, `Read the workspace test file for ${nonce}`);
       const reply =
-        admission === "refused"
+        scenario === "admission-refused"
           ? await withRefusedToolAdmission(stack, revisionId, send)
           : await send();
       assert.ok(
         wireField(reply, "content") !== "AUDIT_READ_TOOL_MISSING",
         "embedded: model did not receive the read tool on this revision",
       );
-      assertChatReply(reply, admission === "refused" ? "AUDIT_READ_BLOCKED" : marker, agent.label);
+      const expectedReply = {
+        "admitted-success": marker,
+        "admitted-failure": "AUDIT_READ_FILE_MISSING",
+        "admission-refused": "AUDIT_READ_BLOCKED",
+      };
+      assertChatReply(reply, expectedReply[scenario], agent.label);
       const events = await assertAgentToolAudit(readAudit, {
         label: agent.label,
         revisionId,
         runtimeSource: "openclaw",
         toolName: "read",
         previousIds,
-        expected: admission === "refused" ? "admission-refused" : "admitted-success",
-        requireArgumentLink: admission === "succeeded",
+        expected: scenario,
+        requireArgumentLink: scenario !== "admission-refused",
       });
       assert.ok(events, "expected tool events after the file request");
       const visible = JSON.stringify(events);
@@ -1098,7 +1107,7 @@ export async function proveEmbeddedFileToolAudit(
           "file-tool audit disclosed private turn content",
         );
       }
-      if (admission === "succeeded") {
+      if (scenario !== "admission-refused") {
         // The fixture asks for the unique filename. The stored link must open
         // its path without exposing the file contents or the user's prompt.
         const links = events.filter(
@@ -1121,11 +1130,13 @@ export async function proveEmbeddedFileToolAudit(
         );
       }
     } finally {
-      await fixture(true);
+      if (scenario !== "admitted-failure") {
+        await fixture(true);
+      }
     }
   }
   log(
-    `${agent.label}: protected audit read returned only the file path, and refusal blocked the tool`,
+    `${agent.label}: the audit distinguished a successful read, a missing file and a refused attempt`,
   );
 }
 

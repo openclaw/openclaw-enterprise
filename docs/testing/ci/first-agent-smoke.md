@@ -251,8 +251,9 @@ model error. The API rejects lookups for replaced revisions.
   preserves one start record for the interrupted turn, with no result.
 - **Tool calls.** Embedded OpenClaw reads a workspace file. Only a reader
   with both audit permissions can open its path. The event list omits
-  the path and file contents. If PostgreSQL refuses admission, the tool
-  cannot return the file contents. Dedicated Codex reads a public repository.
+  the path and file contents. An admitted read of a missing file reports
+  failure. If PostgreSQL refuses admission, the tool cannot return the
+  file contents. Dedicated Codex reads a public repository.
   For both tools, match the request, admission and result by turn, call
   and attempt ID.
 - **Model attempts.** Compare provider requests with the turn's attempt IDs

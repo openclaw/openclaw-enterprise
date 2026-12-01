@@ -517,8 +517,34 @@ function fileAuditEvents(model, request, caller) {
       item.type === "function_call_output" && /^call_audit_read_[a-f0-9-]{36}$/u.test(item.call_id),
   );
   if (output) {
-    const marker = JSON.stringify(output.output ?? "").match(/AUDIT_TOOL_[a-f0-9-]{36}/u)?.[0];
-    return answerEvents(model, marker ?? "AUDIT_READ_BLOCKED");
+    const result = output.output;
+    if (result === "OpenClaw Control Plane could not record tool admission.") {
+      return answerEvents(model, "AUDIT_READ_BLOCKED");
+    }
+    const marker = JSON.stringify(result ?? "").match(/AUDIT_TOOL_[a-f0-9-]{36}/u)?.[0];
+    if (marker) {
+      return answerEvents(model, marker);
+    }
+    // The provider receives OpenClaw's structured tool error as JSON text.
+    // Check the generated path so an unrelated error cannot count as a failed read.
+    if (typeof result === "string") {
+      try {
+        const failure = JSON.parse(result);
+        const id = output.call_id.slice("call_audit_read_".length);
+        if (
+          failure?.status === "error" &&
+          failure.tool === "read" &&
+          typeof failure.error === "string" &&
+          failure.error.startsWith("File not found: ") &&
+          failure.error.endsWith(`/audit-probe-${id}.txt.`)
+        ) {
+          return answerEvents(model, "AUDIT_READ_FILE_MISSING");
+        }
+      } catch {
+        // An unexpected reply fails the smoke check below.
+      }
+    }
+    return answerEvents(model, "AUDIT_READ_UNEXPECTED_RESULT");
   }
   const user = input.findLast((item) => item.role === "user");
   const id = /OCE_SMOKE_audit-read-([a-f0-9-]{36})/u.exec(JSON.stringify(user?.content ?? ""))?.[1];
