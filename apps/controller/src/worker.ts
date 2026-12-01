@@ -647,23 +647,37 @@ class RefusedCandidateStopError extends Error {
   }
 }
 
+interface PendingRevisionResult {
+  readonly outcome: "pending";
+  readonly code: string;
+  readonly dependencyFailure?: TransientDependencyError;
+  readonly data?: { readonly runtimeFailure: RuntimeFailureEvidence };
+}
+
+function pendingRevisionResult(
+  code: string,
+  runtimeFailure?: RuntimeFailureEvidence,
+): PendingRevisionResult {
+  return {
+    outcome: "pending",
+    code,
+    ...(runtimeFailure === undefined ? {} : { data: { runtimeFailure } }),
+  };
+}
+
 /**
  * The pending result of an activation pass that did not finish: a dependency
  * that is converging and a known activation wait keep their own codes (D330);
  * anything else stays REVISION_FINALIZATION_INCOMPLETE.
  */
-function activationPendingResult(error: unknown): {
-  readonly outcome: "pending";
-  readonly code: string;
-  readonly dependencyFailure?: TransientDependencyError;
-} {
+function activationPendingResult(error: unknown): PendingRevisionResult {
   if (error instanceof TransientDependencyError) {
     return { outcome: "pending", code: error.code, dependencyFailure: error };
   }
   if (error instanceof ActivationPendingError) {
-    return { outcome: "pending", code: error.code };
+    return pendingRevisionResult(error.code);
   }
-  return { outcome: "pending", code: "REVISION_FINALIZATION_INCOMPLETE" };
+  return pendingRevisionResult("REVISION_FINALIZATION_INCOMPLETE");
 }
 
 function revisionPendingCode(observation: unknown): string {
@@ -4927,12 +4941,7 @@ export class ControllerWorker {
       // A failed recheck ends only this claim; the maintenance chain continues, so the next
       // pass rechecks again and still re-queues pending withdrawals.
       const pending = activationPendingResult(error);
-      await this.finalizeActiveRevision(claim, revision, pending.code, undefined, {
-        ...(pending.dependencyFailure === undefined
-          ? {}
-          : { dependencyFailure: pending.dependencyFailure }),
-        failureLogFields: revisionFailureLogFields(error),
-      });
+      await this.finalizeActiveRevision(claim, revision, pending, revisionFailureLogFields(error));
       return;
     }
     await this.state.transactWithQueue(async (unit, queue) => {
@@ -5786,8 +5795,10 @@ export class ControllerWorker {
         await this.finalizeActiveRevision(
           claim,
           revision,
-          revisionPendingCode(observation),
-          runtimeFailureFromObservation(observation),
+          pendingRevisionResult(
+            revisionPendingCode(observation),
+            runtimeFailureFromObservation(observation),
+          ),
         );
         return;
       }
@@ -5857,12 +5868,7 @@ export class ControllerWorker {
         return;
       }
       const pending = activationPendingResult(error);
-      await this.finalizeActiveRevision(claim, revision, pending.code, undefined, {
-        ...(pending.dependencyFailure === undefined
-          ? {}
-          : { dependencyFailure: pending.dependencyFailure }),
-        failureLogFields: revisionFailureLogFields(error),
-      });
+      await this.finalizeActiveRevision(claim, revision, pending, revisionFailureLogFields(error));
       return;
     }
     await this.completeActivatedRevision(claim, {
@@ -6299,11 +6305,7 @@ export class ControllerWorker {
       const credentialPrepared = credentialActivationPrepared(observation, revision, this.compute);
       if (!observation.ready && !held && !credentialPrepared) {
         const runtimeFailure = runtimeFailureFromObservation(observation);
-        return {
-          outcome: "pending",
-          code: revisionPendingCode(observation),
-          ...(runtimeFailure === undefined ? {} : { data: { runtimeFailure } }),
-        };
+        return pendingRevisionResult(revisionPendingCode(observation), runtimeFailure);
       }
       if (revision.repositoryCredentials !== undefined) {
         await this.assertCurrentRepositoryAuthority(claim, revision);
@@ -8126,33 +8128,21 @@ export class ControllerWorker {
   private async finalizeActiveRevision(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
-    code: string,
-    runtimeFailure?: RuntimeFailureEvidence,
-    failure: {
-      readonly dependencyFailure?: TransientDependencyError;
-      readonly failureLogFields?: Readonly<Record<string, string | number>>;
-    } = {},
+    result: string | PendingRevisionResult,
+    failureLogFields?: Readonly<Record<string, string | number>>,
   ): Promise<void> {
+    const pending = typeof result === "string" ? pendingRevisionResult(result) : result;
     if (
       this.revisionMaintenanceInterval(revision) === undefined ||
       !new RegExp(`^agent_revision:${revision.id}:maintenance:(0|[1-9][0-9]*)$`).test(
         claim.idempotencyKey,
       )
     ) {
-      await this.finalizeRevision(
-        claim,
-        {
-          outcome: "pending",
-          code,
-          ...(runtimeFailure === undefined ? {} : { data: { runtimeFailure } }),
-          ...(failure.dependencyFailure === undefined
-            ? {}
-            : { dependencyFailure: failure.dependencyFailure }),
-        },
-        failure.failureLogFields,
-      );
+      await this.finalizeRevision(claim, pending, failureLogFields);
       return;
     }
+    const { code } = pending;
+    const runtimeFailure = pending.data?.runtimeFailure;
     if (revision.repositoryCredentials !== undefined) {
       try {
         await this.assertCurrentRepositoryAuthority(claim, revision);
@@ -8197,7 +8187,7 @@ export class ControllerWorker {
       result: "pending",
       outcome: "pending",
       code,
-      ...failure.failureLogFields,
+      ...failureLogFields,
       ...(runtimeFailure === undefined
         ? {}
         : { failure: recognizedRuntimeFailureValues(runtimeFailure).code }),
