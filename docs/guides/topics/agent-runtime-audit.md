@@ -119,34 +119,48 @@ file cannot prove that the Sandbox let the Agent open it.
 
 ### Recover local tool audit state
 
-The Gateway keeps two SQLite files beside the delivery queue on the
-Agent's state volume. Restarting the Gateway preserves these files.
+The Gateway keeps three SQLite files beside the delivery queue. Each
+file is on the Agent's state volume. The files survive a Gateway restart.
 
 - `native-attempts.sqlite` stores each native attempt ID as a hash. It
-  prevents the Gateway from admitting the same attempt twice.
-  Its main file has a 64 MiB limit.
-- `review-links.sqlite` matches saved messages to automatic decisions.
-  It also holds signed decisions and link updates until the queue accepts
-  them. It stores no reason text. Its main file has a 16 MiB limit.
+  prevents a second admission of the same attempt. Its limit is 64 MiB.
+- `review-links.sqlite` matches messages to decisions. It also holds
+  signed updates until the queue accepts them. Its limit is 16 MiB.
+- `review-guard.sqlite` records which review links must stay closed.
+  Before the Gateway sends a link, it saves a signed event here that can
+  close the link. Its limit is 16 MiB.
 
-Allow extra space for the SQLite journals. The queue's `status` and
-`retry` commands do not clear either file. If native attempt storage fails,
-the Gateway refuses new attempts with native IDs. Restore storage and
-restart the Gateway. If review storage fails, decisions and links can be
-missing. If only the delivery queue is full, the Gateway retries saved
-updates when it frees space, on restart and every 15 seconds. It does not
-need another review. Until OCC receives a conflict, an old link can still open.
+Allow extra space for SQLite journals. These files contain no reason text.
+The Gateway hashes sensitive review IDs and omits sensitive message IDs.
+A hash cannot open a message. The queue's `status` and `retry` commands
+do not clear the files.
 
-If a file reaches its limit, stop all writers to this Agent's volume.
-Back up each database with SQLite. Remove attempt or review state only
-for revisions that can never run again. First confirm that their workloads
-are gone and their credentials are revoked. Keep a revision's review state
-if `review_outbox` still has rows for it. Include `unbound_reviews` when
-you clean up retired reviews. Do not clear pending records.
+If native attempt storage fails, the Gateway refuses new attempts with
+native IDs. Restore storage and restart the Gateway.
+
+If review storage fails, a decision can be missing. The Gateway blocks
+the affected reason link across restarts. It sends a saved event to close
+an existing link. Until OCC receives that event, the old link can still
+open. If the queue is full, the Gateway tries again when space is available,
+at startup and every 15 seconds. No new review is necessary.
+
+If the guard cannot record the affected review, the Gateway disables
+reason links for that revision. Keep the `review-disabled-*` marker.
+Restore storage and deploy a new revision to get new reason links. Do not
+clear the hold on the old revision. If the volume cannot accept any writes,
+even the hold can be lost. Stop the affected revision and restrict content
+access until the operator verifies the records.
+
+If a file reaches its limit, stop all writers to the Agent's volume.
+Back up each database with SQLite. Remove state only for revisions that
+can never run again. Confirm that their workloads are gone and their
+credentials are revoked. Keep pending updates in `review_outbox` and
+pending link closures in `review_guard`. Keep related rows in
+`unbound_reviews` and `review_guard_revisions` until delivery finishes.
 A stopped revision can run again. Keep its rows.
-If you cannot verify retirement, keep the rows and contact the operator.
-Do not delete the databases or the volume. Restart the Gateway and verify
-a new attempt and a review link. Freed pages can be reused even if the
+If you cannot verify retirement, contact the operator.
+Do not delete the databases or volume. Deletion removes the record of
+blocked links. Restart the Gateway and verify a new attempt and a review link. SQLite can reuse pages even if the
 file size does not change.
 
 ## Network decisions and external sends

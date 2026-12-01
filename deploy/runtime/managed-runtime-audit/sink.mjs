@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -18,7 +18,7 @@ const retryMs = 15_000;
 const maxEventBytes = 4096;
 const maxUnboundReviewsPerCall = 8;
 
-function encode(event) {
+function encode(event, projectedReview = false) {
   const sessionId = event.sessionId && runtimeAuditReference(event.sessionId);
   // Message lookup needs both the original physical session ID and the original message ID.
   const canLink =
@@ -35,7 +35,10 @@ function encode(event) {
     modelCallId: event.modelCallId && runtimeAuditReference(event.modelCallId),
     toolCallId: event.toolCallId && runtimeAuditReference(event.toolCallId),
     attemptId: event.attemptId && runtimeAuditReference(event.attemptId),
-    approvalId: event.approvalId && runtimeAuditReference(event.approvalId),
+    approvalId:
+      projectedReview && /^sha256:[a-f0-9]{64}$/u.test(event.approvalId)
+        ? event.approvalId
+        : event.approvalId && runtimeAuditReference(event.approvalId),
     reviewerId: event.reviewerId && runtimeAuditReference(event.reviewerId),
     nativeApprovalId: event.nativeApprovalId && runtimeAuditReference(event.nativeApprovalId),
     transcriptMessageId:
@@ -185,6 +188,130 @@ function openNativeAttempts(directory) {
   }
 }
 
+// The main review database can run out of pages while processing an event.
+// Reserve a signed, metadata-only revocation before a link can leave the
+// Gateway. A failed decision with no earlier link needs only a tombstone.
+function disabledReviewPath(directory, revisionId) {
+  return join(
+    directory ?? queueDirectory,
+    "review-disabled-" + createHash("sha256").update(revisionId).digest("hex"),
+  );
+}
+
+function openReviewGuard(directory) {
+  const db = openToolStore(directory, "review-guard.sqlite", 4096);
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS review_guard (
+        revision_id TEXT NOT NULL,
+        review_hash BLOB NOT NULL,
+        endpoint TEXT,
+        revocation TEXT,
+        blocked INTEGER NOT NULL DEFAULT 0,
+        sent INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (revision_id, review_hash)
+      ) STRICT, WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS pending_guard_revocations ON review_guard(endpoint)
+        WHERE blocked=1 AND sent=0 AND revocation IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS review_guard_revisions (
+        revision_id TEXT PRIMARY KEY,
+        disabled INTEGER NOT NULL DEFAULT 0
+      ) STRICT, WITHOUT ROWID;
+    `);
+    const register = db.prepare(
+      "INSERT OR IGNORE INTO review_guard_revisions(revision_id) VALUES (?)",
+    );
+    const disable = db.prepare("UPDATE review_guard_revisions SET disabled=1 WHERE revision_id=?");
+    const activeRevisions = db.prepare(
+      "SELECT revision_id FROM review_guard_revisions WHERE disabled=0",
+    );
+    const check = db.prepare(`
+      SELECT (SELECT disabled FROM review_guard_revisions WHERE revision_id=?) AS disabled,
+        (SELECT blocked FROM review_guard WHERE revision_id=? AND review_hash=?) AS blocked
+    `);
+    const snapshot = db.prepare(
+      "SELECT revocation,blocked FROM review_guard WHERE revision_id=? AND review_hash=?",
+    );
+    const registered = db.prepare(
+      "SELECT disabled FROM review_guard_revisions WHERE revision_id=?",
+    );
+    const claim = db.prepare(`
+      INSERT INTO review_guard (revision_id,review_hash,endpoint,revocation)
+      VALUES (?,?,?,?) ON CONFLICT (revision_id,review_hash) DO NOTHING
+    `);
+    const poison = db.prepare(`
+      INSERT INTO review_guard (revision_id,review_hash,blocked) VALUES (?,?,1)
+      ON CONFLICT (revision_id,review_hash) DO UPDATE SET blocked=1,
+        revocation=CASE WHEN review_guard.blocked=0 AND ? IS NOT NULL THEN ? ELSE review_guard.revocation END
+    `);
+    const pending = db.prepare(`
+      SELECT revision_id,review_hash,revocation FROM review_guard
+        WHERE blocked=1 AND sent=0 AND revocation IS NOT NULL AND endpoint=?
+      UNION ALL
+      SELECT g.revision_id, g.review_hash, g.revocation FROM review_guard_revisions AS r
+        CROSS JOIN review_guard AS g ON g.revision_id=r.revision_id
+        WHERE r.disabled=1 AND g.blocked=0 AND g.sent=0 AND g.revocation IS NOT NULL
+          AND g.endpoint=? LIMIT 16
+    `);
+    const sent = db.prepare("UPDATE review_guard SET sent=1 WHERE revision_id=? AND review_hash=?");
+    return {
+      register(revisionId) {
+        register.run(revisionId);
+        if (!registered.get(revisionId)) {
+          throw new Error("Review guard registration failed.");
+        }
+      },
+      refreshDisabled() {
+        // A writer may have placed only the filesystem marker when this
+        // file was unavailable. A successor also honors markers for old revisions.
+        for (const { revision_id } of activeRevisions.all()) {
+          if (lstatSync(disabledReviewPath(directory, revision_id), { throwIfNoEntry: false })) {
+            disable.run(revision_id);
+          }
+        }
+      },
+      disable(revisionId) {
+        if (!disable.run(revisionId).changes) {
+          throw new Error("Missing revision guard.");
+        }
+      },
+      blocked(revisionId, hash) {
+        const row = check.get(revisionId, revisionId, hash);
+        return row.disabled === null || !!(row.disabled || row.blocked);
+      },
+      reserve(revisionId, hash, row) {
+        claim.run(revisionId, hash, row.endpoint, JSON.stringify(row));
+        if (!snapshot.get(revisionId, hash)?.revocation || this.blocked(revisionId, hash)) {
+          throw new Error("A failed review must remain unavailable.");
+        }
+      },
+      poison(revisionId, hash, refresh) {
+        const saved = snapshot.get(revisionId, hash);
+        const updated = saved?.revocation && !saved.blocked ? refresh(saved.revocation) : null;
+        if (!poison.run(revisionId, hash, updated, updated).changes) {
+          throw new Error("Cannot retain the failed review.");
+        }
+      },
+      transfer(endpoint, enqueue) {
+        const rows = pending.all(endpoint, endpoint);
+        let blocked = false;
+        for (const item of rows) {
+          if (enqueue(JSON.parse(item.revocation))) {
+            sent.run(item.revision_id, item.review_hash);
+          } else {
+            blocked = true;
+          }
+        }
+        return { blocked, remaining: blocked || rows.length === 16 };
+      },
+      close: () => db.close(),
+    };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
 // Transcript candidates can outnumber verified reviews. A separate budget
 // prevents unconfirmed candidates from filling the native admission store.
 function openReviewLinks(directory) {
@@ -236,7 +363,7 @@ function openReviewLinks(directory) {
         AND json_extract(body, '$.reviewStatus') <> 'conflict'
     `);
     const next = db.prepare(`
-      SELECT rowid, scope, revision_id, source, endpoint, body, verifier, signature
+      SELECT rowid, scope, revision_id, review_hash, source, endpoint, body, verifier, signature
       FROM review_outbox WHERE endpoint = ?
         AND scope NOT IN (SELECT value FROM json_each(?))
       ORDER BY rowid LIMIT 1
@@ -270,13 +397,16 @@ function openReviewLinks(directory) {
         const callHash = createHash("sha256").update(callKey).digest();
         return unbound.all(revisionId, callHash).map((row) => row.approval_id);
       },
-      update(revisionId, key, fold, eventsFor, signed, trusted) {
-        const hash = createHash("sha256").update(key).digest();
+      update(revisionId, hash, fold, eventsFor, signed, trusted, guard, disabled) {
         // A verified decision and its pending link must survive or fail
         // together. Candidate metadata alone never enters the outbox.
         return transaction(() => {
           const saved = get.get(revisionId, hash)?.metadata;
           const state = saved ? JSON.parse(saved) : {};
+          const unavailable = disabled || guard.blocked(revisionId, hash);
+          if (unavailable) {
+            state.ambiguous = true;
+          }
           if (fold(state) === false) {
             return false;
           }
@@ -303,6 +433,24 @@ function openReviewLinks(directory) {
             }
             if (seen.has(event.eventId)) {
               continue;
+            }
+            if (event.action === "openclaw.runtime.tool_content.linked" && unavailable) {
+              // The guard supplies the revocation independently. Never send
+              // a new link or a second conflict event for this lost history.
+              retract.run(revisionId, hash);
+              continue;
+            }
+            if (event.reviewStatus && event.reviewStatus !== "conflict") {
+              guard.reserve(
+                revisionId,
+                hash,
+                signed({
+                  ...event,
+                  reviewStatus: "conflict",
+                  eventId: randomUUID(),
+                  occurredAt: new Date().toISOString(),
+                }),
+              );
             }
             if (event.reviewStatus === "conflict") {
               // If the old link has not left this file, do not publish it
@@ -447,6 +595,10 @@ export function createAuditDelivery(destination, ca, token, directory) {
   let nativeAttempts;
   let nativeStorageFailed = false;
   let reviewLinks;
+  let reviewGuard;
+  let disableReviewLinks = false;
+  const recoveryDirectory = directory ?? queueDirectory;
+  const disabledPath = disabledReviewPath(recoveryDirectory, revisionId);
   let reviewStorageWarned = false;
   let reviewBacklogWarned = false;
   let pendingReviews = false;
@@ -515,8 +667,63 @@ export function createAuditDelivery(destination, ca, token, directory) {
     }
   }
 
-  function signedObservation(event) {
-    const body = encode(event);
+  function getReviewGuard() {
+    if (!reviewGuard) {
+      const opened = openReviewGuard(directory);
+      try {
+        opened.register(revisionId);
+        reviewGuard = opened;
+      } catch (error) {
+        opened.close();
+        throw error;
+      }
+    }
+    return reviewGuard;
+  }
+
+  function failReview(hash) {
+    warnReviewStorage();
+    try {
+      getReviewGuard().poison(revisionId, hash, (raw) => {
+        const row = JSON.parse(raw);
+        // The fallback is already signed. With its original credential,
+        // timestamp the marker at the time of the actual failure.
+        if (row.scope !== scope) {
+          return null;
+        }
+        const fields = { revisionId, source, endpoint: endpoint.href, body: row.body };
+        const original = signReplay(fields);
+        if (row.signature !== original.signature || row.verifier !== original.verifier) {
+          throw new Error("Invalid stored review revocation.");
+        }
+        const body = JSON.stringify({
+          ...JSON.parse(row.body),
+          occurredAt: new Date().toISOString(),
+        });
+        return JSON.stringify({ ...row, body, ...signReplay({ ...fields, body }) });
+      });
+    } catch {
+      // A full or unreadable guard cannot retain another key. A permanent
+      // marker protects this revision even if the guard file is later repaired.
+      disableReviewLinks = true;
+      try {
+        writeFileSync(disabledPath, "", { mode: 0o600, flag: "wx", flush: true });
+      } catch {
+        // The guard row below was reserved before the first successful link.
+      }
+      try {
+        getReviewGuard().disable(revisionId);
+      } catch {
+        // Without writable storage only this process can enforce the hold.
+      }
+    }
+    pendingReviews = true;
+    transferReviews();
+    void drain();
+  }
+
+  function signedObservation(event, projectedReview = false) {
+    const body = encode(event, projectedReview);
     if (Buffer.byteLength(body) > maxEventBytes) {
       throw new Error("Runtime audit observation exceeds the queue limit.");
     }
@@ -554,41 +761,76 @@ export function createAuditDelivery(destination, ca, token, directory) {
     );
   }
 
+  function queueReview(row) {
+    try {
+      // The files commit separately. A crash between commits can leave an
+      // identical signed copy. Reuse the queued copy and its event ID.
+      return (
+        !!alreadyQueued.get(row.scope, row.body, row.verifier, row.signature) || enqueueSigned(row)
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function transferReviews(checkDisk = false) {
     if (closed || (!pendingReviews && !checkDisk)) {
       return;
     }
+    let remaining = false;
+    let blocked = false;
+    let guard;
+    // Revocations must not depend on opening the ordinary review database.
     try {
-      if (!reviewLinks) {
-        const path = join(directory ?? queueDirectory, "review-links.sqlite");
-        if (!existsSync(path)) {
-          return;
+      if (reviewGuard || existsSync(join(recoveryDirectory, "review-guard.sqlite"))) {
+        guard = getReviewGuard();
+        if (checkDisk) {
+          guard.refreshDisabled();
         }
-        reviewLinks = openReviewLinks(directory);
-      }
-      const { blocked, remaining } = reviewLinks.transfer(endpoint.href, (row) => {
-        // The queue and outbox commit separately. A crash between those
-        // commits leaves an exact signed duplicate, never a new event.
-        try {
-          return (
-            !!alreadyQueued.get(row.scope, row.body, row.verifier, row.signature) ||
-            enqueueSigned(row)
-          );
-        } catch {
-          // A refusal for one scope must not suppress a different revision.
-          return false;
+        if (!disableReviewLinks && lstatSync(disabledPath, { throwIfNoEntry: false })) {
+          disableReviewLinks = true;
+          guard.disable(revisionId);
         }
-      });
-      pendingReviews = remaining;
-      if (blocked && !reviewBacklogWarned) {
-        reviewBacklogWarned = true;
-        process.emitWarning("The Gateway could not queue some review records. It will retry.");
-      } else if (!blocked) {
-        reviewBacklogWarned = false;
+        const urgent = guard.transfer(endpoint.href, queueReview);
+        remaining = urgent.remaining;
+        blocked = urgent.blocked;
       }
     } catch {
-      pendingReviews = true;
+      remaining = true;
       warnReviewStorage();
+    }
+    try {
+      if (reviewLinks || existsSync(join(recoveryDirectory, "review-links.sqlite"))) {
+        reviewLinks ??= openReviewLinks(directory);
+        const ordinary = reviewLinks.transfer(endpoint.href, (row) => {
+          const status = JSON.parse(row.body).reviewStatus;
+          if (status && status !== "conflict") {
+            if (!guard) {
+              return row.revision_id === revisionId && disableReviewLinks;
+            }
+            if (
+              (row.revision_id === revisionId && disableReviewLinks) ||
+              guard.blocked(row.revision_id, row.review_hash)
+            ) {
+              // The revocation already represents this invalidated link.
+              return true;
+            }
+          }
+          return queueReview(row);
+        });
+        remaining ||= ordinary.remaining;
+        blocked ||= ordinary.blocked;
+      }
+    } catch {
+      remaining = true;
+      warnReviewStorage();
+    }
+    pendingReviews = remaining;
+    if (blocked && !reviewBacklogWarned) {
+      reviewBacklogWarned = true;
+      process.emitWarning("The Gateway could not queue some review records. It will retry.");
+    } else if (!blocked) {
+      reviewBacklogWarned = false;
     }
   }
 
@@ -693,15 +935,30 @@ export function createAuditDelivery(destination, ca, token, directory) {
       if (closed) {
         return;
       }
+      const hash = createHash("sha256").update(key).digest();
       try {
+        let guard;
+        try {
+          guard = getReviewGuard();
+          if (!disableReviewLinks && lstatSync(disabledPath, { throwIfNoEntry: false })) {
+            disableReviewLinks = true;
+            guard.disable(revisionId);
+          }
+        } catch {
+          // An unavailable guard cannot authorize a reason link. A trusted
+          // verdict can still reach its own durable outbox.
+          failReview(hash);
+        }
         reviewLinks ??= openReviewLinks(directory);
         const added = reviewLinks.update(
           revisionId,
-          key,
+          hash,
           fold,
           eventsFor,
-          signedObservation,
+          (event) => signedObservation(event, true),
           trusted,
+          guard,
+          !guard || disableReviewLinks,
         );
         if (added || pendingReviews) {
           pendingReviews = true;
@@ -709,7 +966,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
           void drain();
         }
       } catch {
-        warnReviewStorage();
+        failReview(hash);
       }
     },
     recordNativeAttempt(key, name, phase) {
@@ -762,6 +1019,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
         shutdown.abort();
         nativeAttempts?.close();
         reviewLinks?.close();
+        reviewGuard?.close();
         db.close();
       }
     },

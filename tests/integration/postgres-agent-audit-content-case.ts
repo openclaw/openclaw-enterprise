@@ -117,6 +117,32 @@ async function startTranscript(t: TestContext, gatewayKey: string, sessionId: st
   return { endpoint: `wss://127.0.0.1:${address.port}`, messages, fetched, paths };
 }
 
+// Fill a disposable review database to the real production page limit.
+// A small write can fit on an existing page. Force each write to allocate
+// another page so the producer sees SQLITE_FULL, even with that free space.
+function fillReviewStore(db: DatabaseSync) {
+  db.exec(`
+    PRAGMA max_page_count = 4096;
+    CREATE TABLE capacity_filler (data BLOB NOT NULL);
+    CREATE TRIGGER capacity_write BEFORE INSERT ON review_links BEGIN
+      INSERT INTO capacity_filler VALUES (zeroblob(16384));
+    END;
+  `);
+  const insert = db.prepare("INSERT INTO capacity_filler VALUES (zeroblob(?))");
+  for (const bytes of [65536, 3100]) {
+    for (;;) {
+      try {
+        insert.run(bytes);
+      } catch (err) {
+        assert.equal((err as { errcode?: number }).errcode, 13, "SQLite must report SQLITE_FULL");
+        break;
+      }
+    }
+  }
+  assert.equal(db.prepare("PRAGMA page_count").get()?.page_count, 4096);
+  assert.equal(db.prepare("PRAGMA freelist_count").get()?.freelist_count, 0);
+}
+
 export async function checkClassifierReads(
   t: TestContext,
   fixture: Pick<Fixture, "app" | "state" | "computeDriver" | "controller" | "inject" | "pool">,
@@ -649,4 +675,124 @@ export async function checkClassifierReads(
     "Restart must deliver the conflict marker without another notification.",
   );
   await hiddenWithoutLookup(recovery.reviewId, 2);
+
+  // A full review store can lose a decision before the tool starts. Another
+  // call already has a readable reason when its conflicting evidence arrives.
+  // Both calls must stay unavailable after space returns and the writer restarts.
+  const nextCall = () => ({
+    toolId: randomUUID(),
+    reviewId: randomUUID(),
+    messageId: randomUUID(),
+  });
+  const lost = nextCall();
+  const issued = nextCall();
+  const healthy = nextCall();
+  start(issued.toolId);
+  notify(issued);
+  save(issued);
+  await waitFor(
+    async () => (await storedIds(issued.reviewId)).length === 1,
+    "Issue the URL before the failure.",
+  );
+  const [issuedId] = await storedIds(issued.reviewId);
+  assert.ok(issuedId && (await list()).has(issuedId));
+  assert.equal((await open(issuedId)).statusCode, 200);
+  const full = new DatabaseSync(join(directory, "review-links.sqlite"));
+  const guard = new DatabaseSync(join(directory, "review-guard.sqlite"));
+  const delayed = new DatabaseSync(join(directory, "observations.sqlite"));
+  try {
+    // Keep the closure out of the delivery queue until the next writer
+    // starts. Only the independent guard can recover the old URL.
+    delayed.exec(`CREATE TRIGGER hold_revocation BEFORE INSERT ON observations
+      WHEN json_extract(NEW.body, '$.reviewStatus') = 'conflict'
+      BEGIN SELECT RAISE(IGNORE); END`);
+    fillReviewStore(full);
+    notify(lost, "approved");
+    save(issued, randomUUID());
+    const blocked = guard
+      .prepare("SELECT count(*) AS count FROM review_guard WHERE revision_id=? AND blocked=1")
+      .get(revision.id);
+    assert.equal(
+      blocked?.count,
+      2,
+      "Both failed writes must leave evidence outside the full store.",
+    );
+    producer.sink.close();
+    assert.deepEqual(await storedIds(issued.reviewId), [issuedId]);
+    delayed.exec("DROP TRIGGER hold_revocation");
+    full.exec("DROP TRIGGER capacity_write; DROP TABLE capacity_filler");
+    assert.ok(Number(full.prepare("PRAGMA freelist_count").get()?.freelist_count) > 0);
+  } finally {
+    delayed.close();
+    guard.close();
+    full.close();
+  }
+  producer = writer();
+  // There is no second notification for the issued URL. Recovery must
+  // invalidate it on its own, even if the decision never arrives again.
+  await waitFor(
+    async () => (await storedIds(issued.reviewId)).length === 2,
+    "A storage fault must revoke the previously published link.",
+  );
+  await hiddenWithoutLookup(issued.reviewId, 2);
+  notify(lost);
+  start(lost.toolId);
+  save(lost);
+  start(healthy.toolId);
+  notify(healthy);
+  save(healthy);
+  await waitFor(
+    async () => (await storedIds(healthy.reviewId)).length === 1,
+    "An independent review on the recovered volume remains readable.",
+  );
+  const [healthyId] = await storedIds(healthy.reviewId);
+  assert.ok(healthyId && (await list()).has(healthyId));
+  const healthyRead = await open(healthyId);
+  assert.equal(healthyRead.statusCode, 200);
+  assert.equal(healthyRead.json().data.message.classifierReason, recoveryReason);
+  const observed = await pool.query(
+    `SELECT details->>'decision' AS decision FROM occ.audit_events
+       WHERE resource_id=$1 AND action='openclaw.runtime.approval.resolved'
+         AND details->>'approvalId'=$2`,
+    [revision.agentId, lost.reviewId],
+  );
+  assert.deepEqual(observed.rows, [{ decision: "deny" }]);
+  assert.deepEqual(await storedIds(lost.reviewId), [], "Incomplete evidence cannot issue a link.");
+
+  // If neither store can add a record, the guard cannot identify the
+  // affected review. Disable all reason links for this revision, including
+  // the URL that was usable immediately before the failure.
+  const failedGuard = new DatabaseSync(join(directory, "review-guard.sqlite"));
+  const last = nextCall();
+  try {
+    failedGuard.exec(`CREATE TRIGGER refuse_guard BEFORE INSERT ON review_guard
+      BEGIN SELECT RAISE(ABORT, 'cannot add a guard record'); END`);
+    start(last.toolId);
+    notify(last);
+    save(last);
+    producer.sink.close();
+    failedGuard.exec("DROP TRIGGER refuse_guard");
+  } finally {
+    failedGuard.close();
+  }
+  producer = writer();
+  await waitFor(
+    async () => (await storedIds(healthy.reviewId)).length === 2,
+    "The revision hold must revoke its earlier reason links.",
+  );
+  await hiddenWithoutLookup(healthy.reviewId, 2);
+  start(last.toolId);
+  notify(last);
+  save(last);
+  const endMarker = randomUUID();
+  start(endMarker);
+  await waitFor(async () => {
+    const marker = await pool.query(
+      `SELECT 1 FROM occ.audit_events WHERE resource_id=$1
+        AND action='openclaw.runtime.tool_call.requested' AND details->>'toolCallId'=$2`,
+      [revision.agentId, endMarker],
+    );
+    return marker.rowCount === 1;
+  }, "Other tool events must still arrive when review links are disabled.");
+  assert.deepEqual(await storedIds(last.reviewId), [], "A restart cannot clear the revision hold.");
 }

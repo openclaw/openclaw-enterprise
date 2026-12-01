@@ -28,8 +28,8 @@ function exact(value) {
 export function createToolContentLinks(sink, normalizeToolName) {
   const sent = new Set();
 
-  function reviewKey({ sessionId, turnId, toolCallId }, approvalId) {
-    return JSON.stringify([sessionId, turnId, toolCallId, approvalId]);
+  function reviewScope({ sessionId, turnId, toolCallId }) {
+    return [sessionId, turnId, toolCallId].map(runtimeAuditReference);
   }
 
   function emitLink(row) {
@@ -65,9 +65,16 @@ export function createToolContentLinks(sink, normalizeToolName) {
   // The sink hashes the review key before persistence. Until the runtime
   // supplies a verified tool name, keep transcript addresses separate by
   // name hash. An orphan cannot supply the identity for an approval.
-  function observeReview(identity, approvalId, approval, candidate, bindPending = false) {
+  function observeReview(identity, reportedId, approval, candidate, bindPending = false) {
     const { sessionId, turnId, toolCallId, toolName } = identity;
-    const key = reviewKey(identity, approvalId);
+    // Only the pending index returns a projected ID. Project incoming IDs
+    // exactly once. An input that looks like a digest must get its own hash.
+    const approvalId = bindPending ? reportedId : runtimeAuditReference(reportedId);
+    const scope = reviewScope(identity);
+    const key = JSON.stringify([...scope, approvalId]);
+    const canLink = scope.every(exact) && exact(approvalId);
+    const messageId =
+      exact(identity.messageId) && exact(sessionId) ? identity.messageId : undefined;
     sink.updateReview(
       key,
       (state) => {
@@ -103,9 +110,9 @@ export function createToolContentLinks(sink, normalizeToolName) {
               state.ambiguous ||= claim.ambiguous;
             }
             delete state.pending;
-            if (identity.messageId) {
+            if (messageId) {
               for (const verdict of state.verdicts ?? []) {
-                verdict.messageId = identity.messageId;
+                verdict.messageId = messageId;
               }
             }
           }
@@ -114,7 +121,7 @@ export function createToolContentLinks(sink, normalizeToolName) {
             verdicts.push({
               decision: approval.decision,
               reviewTrigger: approval.reviewTrigger,
-              ...(identity.messageId ? { messageId: identity.messageId } : {}),
+              ...(messageId ? { messageId } : {}),
               eventId: randomUUID(),
               occurredAt: approval.occurredAt ?? new Date().toISOString(),
             });
@@ -136,6 +143,7 @@ export function createToolContentLinks(sink, normalizeToolName) {
         // only redacted text or a status different from the verified verdict.
         const conflict = state.ambiguous && state.delivery && state.delivery.status !== "conflict";
         const ready =
+          canLink &&
           !state.ambiguous &&
           !state.delivery &&
           first?.eligible &&
@@ -166,7 +174,7 @@ export function createToolContentLinks(sink, normalizeToolName) {
           reviewerType: "auto",
           ...verdict,
         }));
-        if (delivery) {
+        if (delivery && canLink) {
           events.push({
             action: "openclaw.runtime.tool_content.linked",
             ...header,
@@ -179,9 +187,7 @@ export function createToolContentLinks(sink, normalizeToolName) {
         }
         return events;
       },
-      approval && !toolName
-        ? { callKey: JSON.stringify([sessionId, turnId, toolCallId]), approvalId }
-        : undefined,
+      approval && !toolName ? { callKey: JSON.stringify(scope), approvalId } : undefined,
     );
   }
 
@@ -189,7 +195,8 @@ export function createToolContentLinks(sink, normalizeToolName) {
     observeReview(identity, approval.approvalId, approval);
   }
 
-  function bindPendingReviews(identity, callKey) {
+  function bindPendingReviews(identity) {
+    const callKey = JSON.stringify(reviewScope(identity));
     for (const approvalId of sink.pendingReviewIds(callKey)) {
       observeReview(identity, approvalId, undefined, undefined, true);
     }

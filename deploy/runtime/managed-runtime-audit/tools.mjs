@@ -196,10 +196,16 @@ export function createToolAudit(
       return current;
     }
     const messageId = readMessageId?.(scope.sessionId, scope.runId);
+    // Review metadata goes to disk before the transport encodes it. A
+    // message is addressable only with the original safe session and ID.
+    const canLinkMessage =
+      isReference(messageId) &&
+      runtimeAuditReference(messageId) === messageId &&
+      runtimeAuditReference(scope.sessionId) === scope.sessionId;
     const identity = {
       sessionId: scope.sessionId,
       turnId: scope.runId,
-      ...(isReference(messageId) ? { messageId } : {}),
+      ...(canLinkMessage ? { messageId } : {}),
       toolCallId: scope.toolCallId,
       toolName: name,
     };
@@ -227,7 +233,7 @@ export function createToolAudit(
     }
     pendingApprovals.delete(key);
     if (sink.source === "codex") {
-      bindPendingReviews(call.identity, key);
+      bindPendingReviews(call.identity);
     }
     return call;
   }

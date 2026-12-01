@@ -9,6 +9,7 @@ import type pg from "pg";
 
 import { privateBootstrapDirectory } from "../helpers/bootstrap-installation.mjs";
 import { withPool } from "../helpers/postgres-database.mjs";
+import { checkAuditIdentifiers } from "./postgres-agent-audit-identifiers-case.ts";
 import { checkReviewDelivery } from "./postgres-agent-audit-review-delivery-case.ts";
 
 const runtime = new URL("../../deploy/runtime/managed-runtime-audit/", import.meta.url);
@@ -1002,5 +1003,6 @@ export async function checkToolAudit(
   assert.equal(permittedIds.length, permitted.length);
   assert.deepEqual(listed.map(({ id }) => id).sort(), permittedIds.sort());
   await checkReviewDelivery(t, input);
+  await checkAuditIdentifiers(t, input);
   return argument.id;
 }

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-01 15:32"
-last_updated_session: "authoring-run/8d4b8ea1-8039-4ed7-be5f-7459ef4cf0ab"
+updated: "2026-12-01 15:40"
+last_updated_session: "authoring-run/12405175-ccc7-45b6-9c1b-ecbe47d28582"
 ---
 
 # Audit ledger flow
@@ -271,20 +271,22 @@ It matches OpenClaw HTTP inputs by the `openai-http` channel and `<turn ID>:user
 `deploy/runtime/managed-runtime-audit/guardian.mjs:registerCodexGuardianSubscription`
 and `deploy/runtime/managed-runtime-audit/tool-content.mjs:createToolContentLinks`
 
-The Gateway and managed policy require saved admission before releasing a
-covered tool. Replay never releases a tool. Other observations use the queue.
-The plugin matches a call by revision, session, turn and `toolCallId`. Each
-attempt has an `attemptId`. Each review has an `approvalId`. A Codex Guardian
-review needs a target item ID. Its `reviewTrigger` is `unavailable`.
+Covered tools require saved admission. Replay cannot release a tool.
+Other observations use the queue. Revision, session, turn and `toolCallId`
+identify a call. Each attempt has an `attemptId`. Each review has an
+`approvalId`. Codex Guardian needs a target item ID. Its `reviewTrigger`
+is `unavailable`.
 
-The Gateway saves hashed native attempt IDs and refuses repeats after restart.
+The Gateway saves hashed attempt IDs and refuses repeats after restart.
 It ignores plugin-tagged starts. Only private decisions identify human reviewers.
 
-SQLite retains decisions before the tool name arrives. It also retains signed
-updates for retry. A conflicting decision, message or name overflow prevents
-a unique match. OCC checks reason links before listing and opening them in
+SQLite retains pending decisions and signed updates. The Gateway filters
+IDs before storage. Before it sends a reason link, it saves a signed
+revocation in a separate file. A failed write blocks the affected review.
+A conflict or overflow also prevents a unique match.
+OCC checks links before listing and opening them in
 `packages/occ/src/state/postgres-agent-audit.ts:SELECT_LINKED_AUDIT_MESSAGE`.
-It checks the message again before disclosure.
+It checks the message before disclosure.
 See [tool audit](../guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
 
 ### 10. OpenShell enrolls a Sandbox for network observations
@@ -342,6 +344,8 @@ response establishes only the facts that the receipt owner observed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 15:40: Trace review storage recovery. (authoring-run/12405175-ccc7-45b6-9c1b-ecbe47d28582 - 0e12ed14b7f8309db9f86f54de3b8d03e8f93629)
 
 - 2026-12-01 15:32: Trace pending decisions and ambiguous tool names. (authoring-run/8d4b8ea1-8039-4ed7-be5f-7459ef4cf0ab - 314b6fb966509c606f7df427a78724337d96e191)
 
