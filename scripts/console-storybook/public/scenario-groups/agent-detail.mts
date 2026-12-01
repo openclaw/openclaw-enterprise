@@ -1004,6 +1004,7 @@ export function createAgentDetailScenarios({
           "Change a draft setting. Focus Save Configuration and press Enter; “Checking Configuration…” takes focus while Save is disabled.",
           "If you stay in the editor, focus returns to Edit Configuration with “Configuration saved.” as its description.",
           "Edit and save once more. Move focus to the Agents link before the save finishes; focus stays on the link.",
+          "Edit and save again. While saving, press Shift+Tab until the model key link has focus (twice with the default keyboard settings). Check that it keeps focus after the save, then press Enter. Storybook requests the key’s Credentials page in a new tab. Use a signed-in Console to check the dialog itself.",
           "Visit Plugins, then Channels, then Configuration. Edit and save a setting, then use browser Back while the save is in progress. Configuration stays open to show the result.",
           "After “Configuration saved.”, use Back once to return to Channels. Forward returns to Configuration without saving again.",
         ],
