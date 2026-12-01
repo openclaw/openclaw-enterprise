@@ -1798,8 +1798,15 @@ export async function runOidcAgentChatScenario(context) {
   await runOidcAgentChatUpgradeScenario(context);
 }
 
-/** @param {Awaited<ReturnType<typeof import("../../scripts/ci/prepare.ts").prepareNativeProfileUpgradeDatabase>>} [upgrade] */
-export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefined) {
+/**
+ * @param {Awaited<ReturnType<typeof import("../../scripts/ci/prepare.ts").prepareNativeProfileUpgradeDatabase>>} [upgrade]
+ * @param {(stage: import("../../scripts/ci/reporter-diagnostics.ts").NativeProfileUpgradeStage) => void} [onUpgradeStage]
+ */
+export async function runOidcAgentChatUpgradeScenario(
+  context,
+  upgrade = undefined,
+  onUpgradeStage,
+) {
   const issuer = process.env.OCC_TEST_KEYCLOAK_ISSUER;
   const secrets = JSON.parse(await readFile(process.env.OCC_TEST_KEYCLOAK_SECRETS_FILE, "utf8"));
   const caCert = await readFile(process.env.OCC_TEST_KEYCLOAK_CA_CERT, "utf8");
@@ -2017,6 +2024,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
     assert.equal(observed.status, 200);
     return observed.data.activeRevisionId === deployed.data.id;
   });
+  onUpgradeStage?.("baseline");
   const ownerStatus = await ownerRequest("GET", agentPath + "/native-admin");
   assert.equal(ownerStatus.status, 200);
   assert.equal(ownerStatus.data.status, "available");
@@ -2135,6 +2143,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
     assert.equal(identity.rows.length, 1);
     await ownerNativePage.close();
     await legacyPage.close();
+    onUpgradeStage?.("installation-upgrade");
     await waitFor("old controller work to settle before replacing both writers", async () => {
       const queued = await topology.observerPool.query(
         "SELECT count(*) AS pending FROM occ.controller_work WHERE state IN ('queued','claimed')",
@@ -2143,6 +2152,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
     });
     const images = await topology.upgradeInstallation();
     context.diagnostic("native upgrade controller image custody: " + JSON.stringify(images));
+    onUpgradeStage?.("retained-identity");
     assert.deepEqual(
       (
         await topology.observerPool.query(
@@ -2187,6 +2197,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
       previousPod.metadata.uid,
       "controller rollout alone must not manufacture a new Agent deployment",
     );
+    onUpgradeStage?.("agent-reactivation");
     const next = await ownerRequest("POST", agentPath + "/deploy");
     assert.equal(next.status, 202, JSON.stringify(next.error));
     assert.notEqual(next.data.id, deployed.data.id, "normal deploy must create the new revision");
@@ -2213,6 +2224,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
       currentPod.spec.containers.find(({ name }) => name === "gateway").image,
       process.env.OCC_TEST_KUBERNETES_GATEWAY_IMAGE,
     );
+    onUpgradeStage?.("continuity-and-access");
     for (const claim of claimUids) {
       assert.equal(
         (await resource("persistentvolumeclaim", claim.name, topology.gatewayPlacement)).metadata
@@ -2483,6 +2495,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
   }
   if (upgrade !== undefined) {
     assert.notEqual(operatorProfile.id, legacy.sharedProfileId);
+    onUpgradeStage?.("selective-withdrawal-regrant");
     const stillOwner = await recordNativeChatTurn(
       ownerNativePage,
       "upgraded-owner-live-" + randomUUID(),
@@ -2547,6 +2560,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
     const marker = "upgraded-regrant-" + randomUUID();
     const reply = await recordNativeChatTurn(nativePage, marker, frames, media, "upgraded-regrant");
     await assertNativeAttribution(nativePage, reply, operatorProfile.id, marker);
+    onUpgradeStage?.("recovery-and-finish");
     await assertDelegationSecretRecovery(
       {
         ...topology,
