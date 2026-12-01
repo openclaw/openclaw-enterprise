@@ -252,9 +252,10 @@ export function requireChannelTopology(
 const TEAMS_WEBHOOK_PATH = "/api/messages";
 
 /**
- * The Teams settings Kubernetes Compute serves: Microsoft's public cloud, the one callback path
- * its Gateway route rewrites to, no legacy webhook, and literal app and tenant IDs, which the
- * Teams Channel Driver verifies and looks up with as written (a `${VAR}` reference is refused).
+ * The Teams settings Kubernetes Compute serves: one bot configured on the channel itself,
+ * Microsoft's public cloud, the one callback path its Gateway route rewrites to, no legacy
+ * webhook, and literal app and tenant IDs, which the Teams Channel Driver verifies and looks up
+ * with as written (a `${VAR}` reference is refused).
  */
 export function requireTeamsSettings(
   configuration: Readonly<OpenClawConfigurationDocument>,
@@ -265,6 +266,17 @@ export function requireTeamsSettings(
     return;
   }
   const teams = asRecord(asRecord(configuration.channels)?.msteams);
+  // The native runtime merges `accounts.default` over the channel's settings and serves any other
+  // account at its own callback path. These rules, the credential check and the callback route
+  // read only the channel's settings, so an account could change the policy or path unseen.
+  for (const key of ["accounts", "defaultAccount"] as const) {
+    if (teams?.[key] !== undefined) {
+      throw createError(
+        `channels.msteams.${key}`,
+        "must not be set: Kubernetes Compute serves one Teams bot, configured on channels.msteams",
+      );
+    }
+  }
   const webhook = asRecord(teams?.webhook);
   if (
     teams?.webhook !== undefined &&

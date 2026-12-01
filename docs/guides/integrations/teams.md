@@ -79,8 +79,8 @@ Teams deletes its callback route, so Microsoft can no longer reach it.
 
 The [callback route](../../reference/drivers/kubernetes-compute/networking-and-isolation.md#teams-callbacks)
 accepts only this path and follows the serving revision. Configuration save and
-deployment refuse a custom webhook path, a legacy webhook listener, and app or
-tenant IDs that are not literal GUIDs; see the
+deployment refuse native Teams accounts, a custom webhook path, a legacy webhook
+listener, and app or tenant IDs that are not literal GUIDs; see the
 [Teams settings rules](../../reference/drivers/teams-channel.md#limits). The editor does not
 flatten multiple Teams or wildcard access rules; see
 [advanced channel shapes](../../reference/console/versions-and-channel-drafts.md).

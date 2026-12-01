@@ -5265,6 +5265,8 @@ test("native channel settings require readable Credential Source bindings", asyn
   );
 
   const appId = "00000000-0000-4000-8000-0000000000aa";
+  const oneTeamsBot =
+    "must not be set: Kubernetes Compute serves one Teams bot, configured on channels.msteams";
   for (const msteams of [
     { enabled: true },
     { webhook: {} },
@@ -5288,6 +5290,10 @@ test("native channel settings require readable Credential Source bindings", asyn
     [{ cloud: "USGov" }, "cloud", "must be Public"],
     [{ appId: "${TEAMS_APP_ID}" }, "appId", "must be a literal GUID"],
     [{ tenantId: `${appId} ` }, "tenantId", "must be a literal GUID"],
+    // An account's callback path or access policy would apply unseen: the native runtime
+    // merges accounts.default over these settings and serves a named account at another path.
+    [{ accounts: { default: { webhook: { path: "/other" } } } }, "accounts", oneTeamsBot],
+    [{ defaultAccount: "second" }, "defaultAccount", oneTeamsBot],
   ]) {
     assert.throws(
       () => driver.validateConfiguration({ ...teamsConfiguration, channels: { msteams } }),

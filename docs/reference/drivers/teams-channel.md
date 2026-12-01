@@ -93,6 +93,10 @@ OCE supports Teams on Microsoft Public cloud with an app password. Kubernetes
 Compute checks these settings at Configuration save, deployment admission and
 preparation:
 
+- `channels.msteams.accounts` and `defaultAccount` must not be set. OCE serves
+  one bot, configured on `channels.msteams`. The native runtime applies an
+  account's settings over the channel's, which would change the access policy
+  or callback path that OCE checks.
 - `channels.msteams.webhook.path`, when set, must be `/api/messages`.
 - `channels.msteams.legacyWebhook`, when set, must be `false`.
 - `channels.msteams.cloud`, when set, must be `Public`.

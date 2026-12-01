@@ -583,9 +583,18 @@ export function registerConfigurationChannelCredentialCases(
     assert.equal(teamsSaved.status, 201, JSON.stringify(teamsSaved.body));
     // Kubernetes Compute serves only Microsoft's public cloud and literal app and tenant IDs, so
     // Configuration save refuses other values where they are written, before any deployment.
+    // The native runtime merges accounts.default over the channel's settings, so an account that
+    // opens personal messages would override the access policy that the Console shows and saves.
     for (const [msteams, refusal] of [
       [{ cloud: "USGov" }, setting("channels.msteams.cloud", "must be Public")],
       [{ appId: "${TEAMS_APP_ID}" }, setting("channels.msteams.appId", "must be a literal GUID")],
+      [
+        { accounts: { default: { dmPolicy: "open", allowFrom: ["*"] } } },
+        setting(
+          "channels.msteams.accounts",
+          "must not be set: Kubernetes Compute serves one Teams bot, configured on channels.msteams",
+        ),
+      ],
     ] satisfies [Record<string, unknown>, string][]) {
       assertRefused(
         await context.request("POST", context.collection, {
