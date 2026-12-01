@@ -32,7 +32,10 @@ import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/san
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell-staged-credential-policy.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import { validateStockRevision } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
+import { decodeGitHubAppSourceCredential } from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
@@ -65,6 +68,7 @@ import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
+import { attachStagedBoxKubernetesHarness } from "./strands-box-staged-fixture.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 
 test(
@@ -3565,6 +3569,7 @@ test(
       const app = createApp(boxed);
       return {
         runtime,
+        boxConfig: installation.drivers.sandbox.configuration,
         boxed,
         owner,
         request: (
@@ -3776,12 +3781,115 @@ test(
       true,
     );
 
-    // (c) Persisted Source withdrawal while Worker is offline immediately blocks renewal.
-    await pool.query(
-      `INSERT INTO occ.credential_withdrawals
-         (namespace_id, agent_id, revision_id, credential_source_id, state, requested_by, requested_at)
-       VALUES ($1, $2, $3, $4, 'pending', $5, now())`,
-      [namespaceId, agentId, revisionId, repoBinding.sourceRef.id, principal.id],
+    // With the Worker offline, seed the Box target from the saved revision.
+    const sandbox = active.runtime.sandboxDriver;
+    assert.ok(sandbox instanceof StrandsBoxSandboxDriver);
+    const namespace = await state.read((view) => view.namespaces.findNamespace(namespaceId));
+    assert.ok(namespace?.status === "ready");
+    const harness = await attachStagedBoxKubernetesHarness(t, {
+      box: active.runtime,
+      namespaceId,
+      kubernetesNamespace: k8sNamespace,
+      namespaceObject,
+      placedNamespace: { ...namespace, name: k8sNamespace, status: namespace.status },
+      agentId,
+      revision,
+      core,
+    });
+    const { client: kube, labels } = await sandbox.stagedScope(namespaceId);
+    const stockStaged = validateStockRevision(revision, active.boxConfig);
+    await kube.create({
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: {
+        name: harness.harnessName,
+        namespace: k8sNamespace,
+        labels: {
+          ...labels,
+          "openclaw.dev/agent": agentId,
+          "openclaw.dev/revision": revisionId,
+        },
+      },
+      data: { "workload.json": JSON.stringify({ stockStaged }) },
+    });
+    const sourceId = repoBinding.sourceRef.id;
+    const rotatePath = `${base}/credential-sources/${sourceId}/rotate`;
+    const storage = {
+      installationId: controller.installation.id,
+      id: JSON.stringify(["token_service", instanceId, "credential_source", namespaceId, sourceId]),
+    };
+    const readLatestMint = async () => {
+      const receipt = await store.withValue(storage, async (value) =>
+        decodeGitHubAppSourceCredential(value),
+      );
+      assert.ok(github.authorize(`Bearer ${receipt.credential}`));
+      const latest = github.issuesOfTokens.at(-1);
+      assert.equal(github.authenticationAttempts.at(-1)?.tokenIndex, latest?.index);
+      return receipt;
+    };
+    const refreshName = `${harness.harnessName}-refresh`;
+    const readRefresh = () => {
+      const secret = harness.getObject("Secret", refreshName);
+      assert.ok(secret?.metadata?.resourceVersion && "data" in secret);
+      const payload = asRecord(secret.data)?.["tokens.json"];
+      assert.ok(typeof payload === "string" && payload);
+      return { payload, resourceVersion: secret.metadata.resourceVersion };
+    };
+
+    // A signed-in rotation delivers the newly issued token to this exact target.
+    const rotated = await active.request("POST", rotatePath);
+    assert.equal(rotated.statusCode, 200, rotated.body);
+    const delivered = await readLatestMint();
+    assert.equal(delivered.deliveryPending, undefined);
+    assert.notEqual(delivered.version, repoVersion);
+    const refresh = readRefresh();
+    const projection = asRecord(
+      JSON.parse(Buffer.from(refresh.payload, "base64").toString("utf8")),
+    );
+    const token = asRecord(asRecord(projection?.tokens)?.[sourceId]);
+    assert.ok(token?.value === delivered.credential);
+    assert.equal(token.version, delivered.version);
+
+    // Withdraw while the second rotation is reading the target, after GitHub issues the token.
+    const mints = github.issuesOfTokens.length;
+    let withdrawal: Awaited<ReturnType<typeof active.request>> | undefined;
+    const read = kube.read.bind(kube);
+    const hook = t.mock.method(kube, "read", async (...args: Parameters<typeof read>) => {
+      const result = await read(...args);
+      const { kind, metadata } = args[0];
+      if (
+        kind === "Secret" &&
+        metadata?.name === refreshName &&
+        !withdrawal &&
+        github.issuesOfTokens.length > mints
+      ) {
+        withdrawal = await active.request(
+          "POST",
+          `${base}/agents/${agentId}/credential-sources/${sourceId}/withdraw`,
+        );
+      }
+      return result;
+    });
+    const refused = await active.request("POST", rotatePath);
+    hook.mock.restore();
+    assert.ok(withdrawal);
+    assert.equal(withdrawal.statusCode, 202, withdrawal.body);
+    assert.equal(withdrawal.json().data.state, "pending");
+
+    // A failed delivery does not roll back the provider mint or TokenService custody.
+    assert.equal(refused.statusCode, 503, refused.body);
+    assert.equal(refused.json().error.code, "DEPENDENCY_UNAVAILABLE");
+    assert.equal(github.issuesOfTokens.length, mints + 1);
+    const pending = await readLatestMint();
+    assert.equal(pending.deliveryPending, true);
+    assert.notEqual(pending.version, delivered.version);
+    assert.ok(pending.credential !== delivered.credential);
+    const unchanged = readRefresh();
+    assert.equal(unchanged.resourceVersion, refresh.resourceVersion);
+    assert.ok(unchanged.payload === refresh.payload);
+    assert.equal(
+      (await active.boxed.resolveAgentChat(principal.id, agentId, namespaceId)).revision?.id,
+      revisionId,
     );
     assert.equal(
       await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
