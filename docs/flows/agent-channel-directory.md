@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
-updated: 2026-11-30
-last_updated_session: authoring-run/8b94b609-1688-4ddd-b14f-8cde6d792762
+updated: 2026-12-01
+last_updated_session: authoring-run/acc5813d-610b-462b-89f9-4a610a02d179
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -26,8 +26,7 @@ selected IDs.
   and Compute must be the qualified OCC TokenService and Kubernetes Compute pair.
 - Source: `apps/controller/src/console/agents/slack-directory.mts:createSlackDirectoryField`,
   `packages/occ/src/setup-discovery.ts:SetupDiscovery.lookupChannelDirectory`,
-  `packages/occ/src/driver-registry.ts:DriverRegistry.channelDriver`,
-  and `apps/controller/src/drivers/channel/index.ts:createChannelProviders`.
+  and `packages/occ/src/driver-registry.ts:DriverRegistry.channelDriver`.
 
 ## Flow
 
@@ -104,9 +103,11 @@ An incomplete page cannot establish that a name is absent or unique.
 declares the nonsecret app, tenant and Entra group UUIDs as its required lookup
 context, which OCC validates before the Secret read. The Teams adapter exchanges the app
 password for a Graph token, resolves the native Team ID with `primaryChannel`,
-and reads only that Team's standard channels or member roster. Application RSC
-consent is checked by Microsoft, independently of OCC authorization. The Driver
-bounds requests, bodies and continuation, rejects redirects, and reconstructs
+and reads only that Team's standard channels or member roster. Member requests
+use Graph's default representation, which includes the derived `userId`
+field. The Driver selects the matched IDs and names for OCC's response.
+Microsoft checks application RSC consent independently of OCC authorization.
+The Driver bounds requests, bodies and continuation, rejects redirects, and reconstructs
 Graph URLs from checked scope and pagination tokens. Missing Graph consent does
 not participate in bot deployment credential admission.
 `apps/controller/src/drivers/channel/slack.ts:SlackChannelDriver.call`
@@ -232,6 +233,8 @@ Manual IDs remain available after missing-consent or provider errors.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 12:19: Use Graph's default member response so Teams name lookup receives the Entra user ID. (authoring-run/acc5813d-610b-462b-89f9-4a610a02d179 - 6c87b45db9122b701c8b7cd5cb033167bd7f2824)
 
 - 2026-11-30 12:00: Select the provider's Driver and check its context before Source resolution. (RFC-20261120-channel-provider-drivers - a933f9bb9)
 

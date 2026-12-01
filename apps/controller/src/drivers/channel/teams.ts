@@ -322,12 +322,11 @@ export class TeamsChannelDriver implements ChannelDriver {
     const ids = input.ids === undefined ? undefined : new Set(input.ids);
     for (let page = 0; page < MAX_PAGES; page += 1) {
       const url = new URL(path, GRAPH);
-      url.searchParams.set(
-        "$select",
-        input.kind === "users" ? "userId,displayName,email" : "id,displayName,membershipType",
-      );
       if (input.kind === "users") {
+        // Graph rejects an unqualified userId projection on conversationMember.
         url.searchParams.set("$top", "100");
+      } else {
+        url.searchParams.set("$select", "id,displayName,membershipType");
       }
       if (skip !== undefined) {
         url.searchParams.set("$skiptoken", skip);

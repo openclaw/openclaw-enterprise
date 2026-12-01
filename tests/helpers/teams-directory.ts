@@ -73,6 +73,15 @@ export async function teamsDirectoryProvider(t: TestContext) {
     }
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     calls.push({ url, headers: request.headers, method: request.method, body });
+    // Graph rejects an unqualified userId projection on the conversationMember collection.
+    if (
+      url.pathname === `${path}/members` &&
+      url.searchParams.get("$select")?.split(",").includes("userId")
+    ) {
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { code: "BadRequest" } }));
+      return;
+    }
     const route = routes.get(
       url.pathname +
         (url.searchParams.has("$skiptoken") ? `?${url.searchParams.get("$skiptoken")}` : ""),
