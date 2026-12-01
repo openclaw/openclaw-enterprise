@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-11-26
-last_updated_session: authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce
+updated: 2026-12-01
+last_updated_session: authoring-run/24ca23a6-13fd-42ce-8150-78b5ef20e853
 ---
 
 # Harness Execution Topology Flow
@@ -105,6 +105,19 @@ The Strands supervisor and workload share read-only runtime objects. `listenerCe
 `validateRevisionExecution` refuses provider changes or removal before Secret
 reads or execution updates. Refusal requires a new deployment. `runtimeAdmission`
 separately reads saved launch facts for cleanup and public-reader withdrawal.
+
+`runPreparationWave` runs independent preparation reads and reconciles concurrently in
+ordered waves: baseline Namespace NetworkPolicies and `allow-dns` updates; pre-Gateway
+setup and Gateway observation before `observeGatewayPreparation`; pre-Deployment
+manifests (ConfigMaps, ServiceAccount, gateway NetworkPolicies, repository ingress,
+PVCs, and parallel-read Secret delivery); `reconcileGatewayDeployment` prerequisites
+(trust, channel egress, node binding) before Gateway Deployment patches;
+`reconcileGatewayRoute` (`SecurityPolicy` and sandbox NetworkPolicy before each
+`HTTPRoute`) overlapped in dedicated mode with Agent ServiceAccount, Service/Harness
+route, and Agent NetworkPolicies before Gateway or Harness workloads; and post-Harness
+plugin status policies. Waves link `AbortSignal` to `currentComputeAbortSignal()`,
+cancel siblings on first failure, await `Promise.allSettled` before rethrowing the
+triggering stage-tagged error, and preserve caller-abort precedence.
 
 For Secret-based authentication, Kubernetes prepares versioned Harness Secrets;
 dedicated Gateways receive no keys through that Harness binding. Staged Codex account delivery instead
@@ -336,18 +349,6 @@ removal.
 
 ## Changelog
 
-- 2026-11-26 00:44: Trace Gateway Source admission, Worker resolution and Compute delivery in the accompanying implementation. (authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce - b120ae9c861223e56109dd28f477efa28866ad4d)
-
-- 2026-11-24 10:41: Describe placeholder-backed Codex account launch through the native HTTPS provider. (authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3 - 219356409a900924f407bb247b6bc064710a218a)
-
-- 2026-11-23 03:34: Correct dedicated preparation, readiness and stop ordering. (authoring-run/3c950f6a-7199-45dc-aa5d-a50930d02e77 - 627029a99cf9b5dc5f20bda8450cffd73900a538)
-- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
-- 2026-11-18 22:35: Retain native scope policy (authoring-run/348cb0b0-dd7c-4486-a0b4-415cb90f72d1 - 3f273a16a)
-
-- 2026-11-18 20:10: Remove the recovery-generation boundary; later Gateway startup uses native eligibility (authoring-run/348cb0b0-dd7c-4486-a0b4-415cb90f72d1 - 11cef2cb9)
-
-- 2026-11-18 02:11: Explain when Codex probes inherit Sandbox proxy settings and why existing revisions keep their commands. (authoring-run/01a1ec63-e738-7993-99ac-ba1086f636a6 - db2845858eec2f026747f6618a285a76c59fc63f)
-
-- 2026-11-17 23:51: A turn cut by stop, replacement or deletion does not resume; the Gateway's restart recovery is scoped to its revision. (finding 3347)
+- 2026-12-01 00:08: Trace concurrent Kubernetes preparation waves, barriers, sibling cancellation, and caller-abort precedence. (authoring-run/24ca23a6-13fd-42ce-8150-78b5ef20e853 - 7e980484ef65ddc370486d9262ebb8906da3d6e0)
 
 [Harness execution topology documentation history](harness-execution-topology/history.md) preserves the older dated entries.
