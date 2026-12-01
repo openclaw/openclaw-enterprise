@@ -3677,7 +3677,7 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
   const table = laneTable();
   assert.equal(
     present(table.find((row) => row.lane === "checks-baseline-1")).runner,
-    "blacksmith-8vcpu-ubuntu-2404",
+    "blacksmith-4vcpu-ubuntu-2404",
   );
   assert.equal(
     present(table.find((row) => row.lane === "postgres-platform")).runner,
