@@ -47,11 +47,16 @@ function runWordCount(directory: string, args: readonly string[] = []) {
 
 function readJson(result: SpawnSyncReturns<string>) {
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  return readJsonOutput(result);
+  // A successful report must be on stdout so it can be piped or redirected.
+  return parseReport(result.stdout);
 }
 
 function readJsonOutput(result: SpawnSyncReturns<string>) {
-  const report: unknown = JSON.parse(result.stdout || result.stderr);
+  return parseReport(result.stdout || result.stderr);
+}
+
+function parseReport(output: string) {
+  const report: unknown = JSON.parse(output);
   assert.ok(Check(reportSchema, report), "Expected a word-count report");
   return report;
 }
