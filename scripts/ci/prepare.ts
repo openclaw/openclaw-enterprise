@@ -2397,20 +2397,6 @@ async function prepareFileWithState({
     });
     resourceIds.push(database.resourceId);
     env.OCC_TEST_DATABASE_URL = database.appUrl;
-    if (
-      [
-        "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs",
-        "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts",
-        "tests/integration/openshell-plugin-install-real.test.ts",
-        "tests/integration/openshell-gateway-tool-policy-real.test.ts",
-        "tests/integration/openshell-refresh-real.test.ts",
-        "tests/integration/openshell-upstream-real.test.ts",
-        "tests/integration/openshell-credentials-real.test.ts",
-        "tests/integration/openshell-withdrawal-real.test.ts",
-      ].includes(relativeFile)
-    ) {
-      env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL = database.migrationUrl;
-    }
     if (name === "postgres-application" && relativeFile === nativeIAMBarrierFile) {
       env.OCC_TEST_NATIVE_IAM_BARRIER_CI = "1";
       env.OCC_TEST_NATIVE_IAM_BARRIER_DATABASE = database.name;

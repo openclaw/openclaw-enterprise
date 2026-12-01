@@ -55,7 +55,7 @@ import type { RevisionFixture } from "../helpers/postgres-worker-refused-candida
 import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
@@ -835,7 +835,9 @@ cases.revisionTest(
     });
     for (const secret of core.secrets.values()) {
       if (secret.metadata.namespace === namespace) {
-        transport.save({ kind: "Secret", ...secret });
+        const { name } = secret.metadata;
+        assert.ok(name);
+        transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
       }
     }
     const configuration = await controller.createConfiguration(fixture.actor.id, {
@@ -982,7 +984,9 @@ cases.revisionTest(
     });
     for (const secret of core.secrets.values()) {
       if (secret.metadata.namespace === namespace) {
-        transport.save({ kind: "Secret", ...secret });
+        const { name } = secret.metadata;
+        assert.ok(name);
+        transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
       }
     }
     // Each alias is legal; their combined decoded values exceed the one-Secret limit.
@@ -1044,7 +1048,9 @@ async function gatewaySourceCandidate(
   });
   for (const secret of core.secrets.values()) {
     if (secret.metadata.namespace === namespace) {
-      transport.save({ kind: "Secret", ...secret });
+      const { name } = secret.metadata;
+      assert.ok(name);
+      transport.save({ kind: "Secret", ...secret, metadata: { ...secret.metadata, name } });
     }
   }
   const configuration = await controller.createConfiguration(fixture.actor.id, {

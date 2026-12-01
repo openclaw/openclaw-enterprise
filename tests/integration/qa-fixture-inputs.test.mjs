@@ -353,12 +353,6 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
       }),
     /not applicable/,
   );
-  const sandbox = selectQaMatrix({
-    OCC_TEST_QA_SCENARIOS: "sandbox-policy",
-    OCC_TEST_QA_PRESET: "Codex",
-    OCC_TEST_QA_INSTALLATION: "kubernetes",
-  });
-  assert.equal(sandbox.sandboxPolicy, true);
   const scratchInput = {
     OCC_TEST_QA_SCENARIOS: "scratch-volume",
     OCC_TEST_QA_PRESET: "Codex",
@@ -403,14 +397,6 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   assert.throws(
     () => selectQaMatrix({ ...oidcSelection, OCC_TEST_QA_SCENARIOS: "oidc-agent-chat,model-ui" }),
     /exclusive QA selection/,
-  );
-  assert.deepEqual(sandbox.requiredEnv, [
-    "OCC_TEST_QA_CODEX_TOKEN_FILE",
-    "OCC_TEST_QA_SANDBOX_ENV",
-  ]);
-  assert.ok(
-    sandbox.cells.every((cell) => cell.scenarios.length === 0),
-    "OpenShell uses its prepared enforcement lane, not Sandbox-free installations",
   );
   const searchConfig = selectQaMatrix({
     OCC_TEST_QA_SCENARIOS: "codex-search-config",
