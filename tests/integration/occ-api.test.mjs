@@ -82,7 +82,7 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createReadyComputeDriver } from "../helpers/development.mjs";
+import { createReadyComputeDriver } from "../helpers/development.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import {
   AGENT_DELETING,

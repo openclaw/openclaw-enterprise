@@ -7,7 +7,7 @@ import { localMigratorDatabaseUrl, requiresPostgres } from "../helpers/postgres-
 import { waitFor } from "../helpers/wait-for.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import { createDevelopmentComputeDriver } from "../helpers/development.mjs";
+import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 
 const path = "/installation/sandbox-network-policy-ceiling";
 const rule = {

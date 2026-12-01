@@ -10,10 +10,8 @@ last_verified: "2026-11-04"
 
 ## Overview
 
-This workflow accepts only standalone **Enterprise Containers** publications,
-not **Release OCE** runs. Full Release OCE runs perform Full Integration and
-native image checks before publication. Image-only runs skip Full Integration
-and cannot use this workflow.
+This workflow accepts standalone **Publish OCE images** and **Enterprise Containers** publications. Full Release OCE runs perform Full Integration and
+native image checks before publication. Release OCE image-only runs skip Full Integration. Neither Release OCE mode is eligible for staging qualification.
 
 Use **Staging Release Qualification** after publishing standalone images and before you
 attempt an upgrade. CI checks the source commit. This manual workflow pulls the
@@ -38,7 +36,7 @@ prove that your staging or production installation will work.
 
 ## Execution
 
-1. Use a successful **Enterprise Containers** publication from `main`. Record
+1. Use a successful **Publish OCE images** or **Enterprise Containers** publication from `main`. Record
    its full lowercase `source_sha`, `publication_run_id`, and exact
    `publication_attempt`. The public GHCR images and the publication receipt
    must still be available; receipts expire after 30 days.

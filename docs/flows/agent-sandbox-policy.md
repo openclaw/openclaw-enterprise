@@ -283,8 +283,10 @@ counters, controls and empty rows.
   attributable audit evidence before retrying a stale or unconfirmed request.
 - [PostgreSQL admission integration](../../tests/integration/postgres-agent-sandbox-policy.test.mjs)
   exercises HTTP/IAM/storage, application-role refusal of pending application
-  removal, and worker settlement; the [OpenShell runtime lane](../../tests/helpers/openshell-sandbox-workflows.mjs)
-  owns real enforcement proof. Storybook proves simulated presentation only.
+  removal, and worker settlement. [Protected execution tests](../../tests/integration/static-egress.test.mjs)
+  check that the policy API refuses additions and live application on a protected revision.
+  The [archived OpenShell scenario](https://github.com/openclaw/openclaw-enterprise/blob/bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db/docs/testing/openshell-coverage.md#agent-network-policy)
+  records the pre-cutover live enforcement checks.
 - [Console batch browser tests](../../tests/browser/console-policy-denials.test.ts)
   cover selection across pages, stable Follow, deduplication, preservation of saved
   rules, and ceiling rejection through real controller routes. They use in-memory

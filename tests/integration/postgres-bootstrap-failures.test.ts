@@ -40,7 +40,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.mjs";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import {
   bootstrapInstallationInProcess,
   developmentBootstrapEnvironment,

@@ -269,7 +269,7 @@ function requirePeakCount(count: unknown): number {
   return count;
 }
 
-function requireEksTarget(clusterArn: unknown): EksTarget {
+function requireEksTarget(clusterArn: unknown, field = "eks.clusterArn"): EksTarget {
   const arn =
     typeof clusterArn === "string"
       ? /^arn:(aws|aws-us-gov|aws-cn):eks:([a-z0-9-]+):(\d{12}):cluster\/([A-Za-z0-9][A-Za-z0-9_-]{0,99})$/.exec(
@@ -278,7 +278,7 @@ function requireEksTarget(clusterArn: unknown): EksTarget {
       : null;
   const [, , region, account, cluster] = arn ?? [];
   if (typeof clusterArn !== "string" || !region || !account || !cluster) {
-    throw new DiagnosticError("eks.clusterArn must identify the intended EKS cluster");
+    throw new DiagnosticError(`${field} must be the full ARN of the intended EKS cluster`);
   }
   return { clusterArn, region, account, cluster };
 }
@@ -442,7 +442,7 @@ function isPolicyEntry(entry: unknown): boolean {
   return parts.every((part) => /^[A-Za-z0-9_+.-]+$/u.test(part) && part !== "." && part !== "..");
 }
 
-function isPolicyOnly(text: string): boolean {
+function credentialPluginPolicy(text: string): "DenyAll" | "Allowlist" | undefined {
   const policy: unknown = JSON.parse(text);
   if (
     !isObject(policy, [
@@ -454,18 +454,20 @@ function isPolicyOnly(text: string): boolean {
     policy.apiVersion !== "kubectl.config.k8s.io/v1beta1" ||
     policy.kind !== "Preference"
   ) {
-    return false;
+    return undefined;
+  }
+  const mode = policy.credentialPluginPolicy;
+  if (mode !== "DenyAll" && mode !== "Allowlist") {
+    return undefined;
   }
   const entries = policy.credentialPluginAllowlist;
   const supported =
-    (policy.credentialPluginPolicy === "DenyAll" && entries === undefined) ||
-    (policy.credentialPluginPolicy === "Allowlist" &&
-      Array.isArray(entries) &&
-      entries.length > 0 &&
-      entries.every(isPolicyEntry));
+    mode === "DenyAll"
+      ? entries === undefined
+      : Array.isArray(entries) && entries.length > 0 && entries.every(isPolicyEntry);
   // All admitted keys and values are ASCII without whitespace. This round trip
   // rejects duplicate keys and escapes. Hand kubectl the original bytes.
-  return supported && text.replace(/[ \t\r\n]/gu, "") === JSON.stringify(policy);
+  return supported && text.replace(/[ \t\r\n]/gu, "") === JSON.stringify(policy) ? mode : undefined;
 }
 
 async function kubectlExecutable(): Promise<string> {
@@ -496,6 +498,7 @@ const qualifiedKubectlVersions = ["v1.35.0", "v1.36.2", "v1.36.4"];
 
 async function withRequiredKuberc(
   directory: string,
+  showPolicy: boolean,
   deadline: number,
   signal: AbortSignal,
 ): Promise<ReadCommand> {
@@ -509,14 +512,16 @@ async function withRequiredKuberc(
     (commandEnv.KUBECTL_KUBERC !== undefined && commandEnv.KUBECTL_KUBERC !== "true")
   ) {
     throw new KubercError(
-      "Policy enforcement requires an absolute KUBERC path and KUBECTL_KUBERC unset or true.",
+      "Policy enforcement requires an absolute KUBERC path and KUBECTL_KUBERC unset or true. Set KUBERC to the credential owner’s policy-only JSON file. --require-kuberc stops the run if that path is missing.",
     );
   }
   const copy = resolve(directory, "kuberc.json");
   let original: Buffer;
+  let policy: "DenyAll" | "Allowlist" | undefined;
   try {
     original = await readKuberc(source);
-    if (!isPolicyOnly(original.toString("utf8"))) {
+    policy = credentialPluginPolicy(original.toString("utf8"));
+    if (!policy) {
       throw new Error();
     }
     await writeFile(copy, original, { flag: "wx", mode: 0o600 });
@@ -524,6 +529,9 @@ async function withRequiredKuberc(
     throw new KubercError(
       "Required kuberc must be a readable, policy-only v1beta1 JSON Preference with DenyAll or a nonempty Allowlist.",
     );
+  }
+  if (showPolicy) {
+    process.stderr.write(`Using the ${policy} credential plugin policy from KUBERC.\n`);
   }
   const executable = await kubectlExecutable();
   const client = await stat(executable, { bigint: true });
@@ -773,6 +781,8 @@ async function kubernetesGet<T>(
       resolve();
     });
   });
+  const proxyConnectionFailure =
+    "Could not connect to the local kubectl proxy for the selected endpoint. No GET was sent for this read.";
   // bind creates the socket file before listen. Retry only local connection
   // failures during startup. No HTTP request exists until this loop finishes.
   async function connectProxy() {
@@ -794,7 +804,7 @@ async function kubernetesGet<T>(
       }
       await delay(20, undefined, { signal: requestSignal });
     }
-    throw new DiagnosticError("The private transport to the selected endpoint could not start.");
+    throw new DiagnosticError(proxyConnectionFailure);
   }
 
   let transport: Socket | undefined;
@@ -882,7 +892,11 @@ async function kubernetesGet<T>(
       throw error;
     }
     if (requestSignal.aborted) {
-      throw new DiagnosticError("The selected endpoint did not respond before the deadline.");
+      throw new DiagnosticError(
+        transport
+          ? "The Kubernetes read exceeded its deadline after connecting to the local kubectl proxy."
+          : `The read deadline expired. ${proxyConnectionFailure}`,
+      );
     }
     throw new DiagnosticError("The read failed or returned incomplete data.");
   } finally {
@@ -1295,11 +1309,20 @@ async function diagnose(
   directory: string,
   signal: AbortSignal,
   requireKuberc: boolean,
+  showPolicy: boolean,
 ): Promise<DiagnosticReport | AddressInventory> {
   const deadline = performance.now() + 120_000;
   const kubectl = requireKuberc
-    ? await withRequiredKuberc(directory, deadline, signal)
+    ? await withRequiredKuberc(directory, showPolicy, deadline, signal)
     : withoutKuberc;
+  const optedOut = commandEnv.KUBERC === "off" || commandEnv.KUBECTL_KUBERC === "false";
+  if (showPolicy && !requireKuberc) {
+    process.stderr.write(
+      optedOut
+        ? "Explicit opt-out. Kubectl credential plugins can run without a policy.\n"
+        : "No KUBERC policy selected. Diagnosis refuses kubectl credential plugins.\n",
+    );
+  }
   const kubeconfig = join(directory, "kubeconfig.json");
   const checks: CheckReport[] = [];
   let localFailure: CheckResult | undefined;
@@ -1334,12 +1357,7 @@ async function diagnose(
         summary: "Required kuberc cannot use a context combining exec with other credentials.",
         action: "Ask the credential owner for a context with a single credential source.",
       };
-    } else if (
-      !requireKuberc &&
-      user?.exec?.command &&
-      commandEnv.KUBERC !== "off" &&
-      commandEnv.KUBECTL_KUBERC !== "false"
-    ) {
+    } else if (!requireKuberc && user?.exec?.command && !optedOut) {
       // Require the operator to opt out before running an exec plugin with
       // kuberc disabled, even if no policy exists when the context is resolved.
       localFailure = {
@@ -1897,17 +1915,50 @@ process.on("SIGHUP", hangup);
 process.on("SIGINT", interrupt);
 process.on("SIGTERM", terminate);
 
+const help = `Check Kubernetes installation prerequisites or collect EKS addresses (read-only).
+
+  node scripts/diagnose-kubernetes-prerequisites.ts --config FILE [--json] [--require-kuberc]
+  node scripts/diagnose-kubernetes-prerequisites.ts --inventory-eks CLUSTER_ARN --kubeconfig FILE --context NAME [--require-kuberc]
+
+--config reads a JSON plan. Add --json for a JSON report. Inventory prints JSON.
+-h, --help shows this help without reading configuration or contacting the cluster.
+
+A kubeconfig can run a login helper under your account. Both commands honor an
+inherited KUBERC. The policy checks the program name. You must trust its arguments.
+Set KUBERC to the absolute path of the credential owner’s policy-only JSON file.
+Leave KUBECTL_KUBERC unset or set it to true. Neither mode loads ~/.kube/kuberc by default.
+Use --require-kuberc to stop if the path is missing, even with a token or client certificate.
+Without a policy or explicit opt-out, diagnosis refuses exec plugins and inventory stops.
+Opt out only with the credential owner’s permission (unset KUBERC and set KUBECTL_KUBERC=false).
+See docs/guides/deploy/prerequisite-diagnosis.md for the plan, policy and prerequisites.
+`;
+
+function commandOptions(args: string[]) {
+  try {
+    return parseArgs({
+      args,
+      options: {
+        config: { type: "string" },
+        json: { type: "boolean", default: false },
+        "inventory-eks": { type: "string" },
+        "require-kuberc": { type: "boolean", default: false },
+        kubeconfig: { type: "string" },
+        context: { type: "string" },
+      },
+    }).values;
+  } catch {
+    // Parser errors may quote arbitrary arguments, including credentials.
+    throw new DiagnosticError("Invalid command arguments. Run with --help for options and values.");
+  }
+}
+
 async function main(): Promise<void> {
-  const { values } = parseArgs({
-    options: {
-      config: { type: "string" },
-      json: { type: "boolean", default: false },
-      "inventory-eks": { type: "string" },
-      "require-kuberc": { type: "boolean", default: false },
-      kubeconfig: { type: "string" },
-      context: { type: "string" },
-    },
-  });
+  const args = process.argv.slice(2);
+  if (args.length === 1 && (args[0] === "-h" || args[0] === "--help")) {
+    process.stdout.write(help);
+    return;
+  }
+  const values = commandOptions(args);
   // An empty or conflicting selection must never fall back to unrestricted exec.
   const requireKuberc =
     values["require-kuberc"] ||
@@ -1915,6 +1966,12 @@ async function main(): Promise<void> {
     (commandEnv.KUBECTL_KUBERC !== undefined && commandEnv.KUBECTL_KUBERC !== "false");
   let config: DiagnosticPlan | InventoryPlan;
   if (values["inventory-eks"] !== undefined && values.config === undefined && !values.json) {
+    if (!values.kubeconfig || !values.context) {
+      throw new DiagnosticError(
+        "Supply both --kubeconfig FILE and --context NAME for EKS inventory. Run with --help for usage.",
+      );
+    }
+    const eks = requireEksTarget(values["inventory-eks"], "--inventory-eks");
     // Require an explicit choice before a mutable kubeconfig can select a plugin.
     if (!requireKuberc && commandEnv.KUBECTL_KUBERC !== "false") {
       throw new DiagnosticError(
@@ -1923,9 +1980,9 @@ async function main(): Promise<void> {
     }
     config = {
       mode: "inventory",
-      kubeconfig: requireSelection(values.kubeconfig, "kubeconfig"),
-      context: requireSelection(values.context, "context"),
-      eks: requireEksTarget(values["inventory-eks"]),
+      kubeconfig: values.kubeconfig,
+      context: values.context,
+      eks,
     };
   } else if (
     values.config &&
@@ -1933,17 +1990,28 @@ async function main(): Promise<void> {
     values.kubeconfig === undefined &&
     values.context === undefined
   ) {
-    config = validateConfig(JSON.parse(await readFile(values.config, "utf8")));
+    let plan: unknown;
+    try {
+      plan = JSON.parse(await readFile(values.config, "utf8"));
+    } catch {
+      throw new DiagnosticError(
+        "Check that --config points to a readable JSON plan. Run with --help for usage.",
+      );
+    }
+    config = validateConfig(plan);
   } else {
     throw new DiagnosticError(
-      "Usage: node scripts/diagnose-kubernetes-prerequisites.ts --config FILE [--json] [--require-kuberc] or --inventory-eks CLUSTER_ARN --kubeconfig FILE --context NAME [--require-kuberc]",
+      "Choose either --config FILE [--json] or --inventory-eks CLUSTER_ARN --kubeconfig FILE --context NAME. Run with --help for usage.",
     );
   }
   const directory = await mkdtemp(join(tmpdir(), "oce-prerequisites-"));
   let report: DiagnosticReport | AddressInventory;
   let cleanupFailed = false;
   try {
-    report = await diagnose(config, directory, cancellation.signal, requireKuberc);
+    // Keep redirected JSON commands quiet for existing automation.
+    const showPolicy =
+      (!values.json && config.mode !== "inventory") || process.stderr.isTTY === true;
+    report = await diagnose(config, directory, cancellation.signal, requireKuberc, showPolicy);
   } finally {
     try {
       await rm(directory, { recursive: true, force: true });

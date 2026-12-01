@@ -10,6 +10,54 @@ const clusterArn = "arn:aws:eks:us-west-2:123456789012:cluster/oce-test";
 const endpoint = "https://eks.example.test";
 const ca = Buffer.from("fixture authority").toString("base64");
 
+function runPrerequisites(args: readonly string[], env: NodeJS.ProcessEnv) {
+  const result = spawnSync(
+    process.execPath,
+    ["scripts/diagnose-kubernetes-prerequisites.ts", ...args],
+    { encoding: "utf8", timeout: 15_000, env },
+  );
+  assert.ifError(result.error);
+  return result;
+}
+
+test("standalone prerequisite help explains both commands without tools or configuration", () => {
+  for (const flag of ["-h", "--help"]) {
+    const result = runPrerequisites([flag], { PATH: "" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    assert.match(result.stdout, /--config FILE \[--json\]/u);
+    assert.match(result.stdout, /--inventory-eks CLUSTER_ARN --kubeconfig FILE --context NAME/u);
+    assert.match(result.stdout, /KUBERC to the absolute path/u);
+    assert.match(result.stdout, /--require-kuberc to stop if the path is missing/u);
+  }
+});
+
+test("prerequisite argument errors give directions without quoting private inputs", () => {
+  const privateInput = "private-argument";
+  for (const [args, reason] of [
+    [[`--${privateInput}`], /--help/u],
+    [[privateInput], /--help/u],
+    [["--config"], /--help/u],
+    [["--config", privateInput, "--help"], /--help/u],
+    [["--config", privateInput, "--inventory-eks", clusterArn], /Choose either/u],
+    [["--config", `/dev/null/${privateInput}`], /readable JSON plan/u],
+    [
+      ["--inventory-eks", clusterArn, "--context", privateInput],
+      /--kubeconfig FILE and --context NAME/u,
+    ],
+    [
+      ["--inventory-eks", privateInput, "--kubeconfig", privateInput, "--context", "test"],
+      /full ARN/u,
+    ],
+  ] as const) {
+    const result = runPrerequisites(args, { PATH: "" });
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, reason);
+    assert.ok(!result.stderr.includes(privateInput));
+  }
+});
+
 async function rejectedInventory(
   t: TestContext,
   fault: "wrong-ca" | "ec2-page" | "preferences-managed",
@@ -80,21 +128,10 @@ process.stdout.write(JSON.stringify({
 }
 
 function expectInventoryFailure(kubeconfig: string, env: NodeJS.ProcessEnv, ...args: string[]) {
-  const result = spawnSync(
-    process.execPath,
-    [
-      "scripts/diagnose-kubernetes-prerequisites.ts",
-      "--inventory-eks",
-      clusterArn,
-      "--kubeconfig",
-      kubeconfig,
-      "--context",
-      "oce-test",
-      ...args,
-    ],
-    { encoding: "utf8", timeout: 15_000, env },
+  const result = runPrerequisites(
+    ["--inventory-eks", clusterArn, "--kubeconfig", kubeconfig, "--context", "oce-test", ...args],
+    env,
   );
-  assert.ifError(result.error);
   assert.equal(result.status, 2, result.stderr);
   assert.equal(result.stdout, "");
   return result.stderr;

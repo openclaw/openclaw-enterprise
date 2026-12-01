@@ -2,9 +2,14 @@ import { isDeepStrictEqual } from "node:util";
 
 import type {
   GitHubAppInstallationCredentialSource,
+  RepositoryNetworkPolicyCeiling,
   ResolvedCredential,
 } from "@openclaw-enterprise/contracts";
-import { ResourceStateConflictError, TokenServiceSourceInputError } from "@openclaw-enterprise/occ";
+import {
+  repositoryNetworkLimitForSelection,
+  ResourceStateConflictError,
+  TokenServiceSourceInputError,
+} from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import {
@@ -56,9 +61,58 @@ export function admitGitHubAppSourceScope(
   }
 }
 
+export function qualifyGitHubAppSourceScopeWithCeiling(
+  scope: GitHubAppRepositorySelection,
+  ceiling: RepositoryNetworkPolicyCeiling,
+): GitHubAppRepositorySelection {
+  const repositories = scope.repositories.map((entry) => {
+    const limit = repositoryNetworkLimitForSelection(ceiling, entry.repository, true);
+    if (limit === undefined) {
+      throw new ResourceStateConflictError(
+        "The GitHub App repository selection exceeds the Installation ceiling.",
+      );
+    }
+    return entry.repository.includes("/") || !limit.repository.includes("/")
+      ? entry
+      : { ...entry, repository: limit.repository };
+  });
+  const pinnedOwners = new Set(
+    repositories
+      .filter(({ repository }) => repository.includes("/"))
+      .map(({ repository }) => repository.slice(0, repository.indexOf("/")).toLowerCase()),
+  );
+  if (pinnedOwners.size > 1) {
+    throw new ResourceStateConflictError(
+      "The GitHub App repository selection exceeds the Installation ceiling.",
+    );
+  }
+  return { ...scope, repositories };
+}
+
+export function isGitHubAppRepositoriesWithinCeiling(
+  repositories: readonly Readonly<{ repository: string; repositoryId?: string }>[],
+  registry: GitHubRepositoryRegistry,
+  ceiling: RepositoryNetworkPolicyCeiling,
+): boolean {
+  return (
+    repositories.length > 0 &&
+    repositories.every((verified) => {
+      const configured = registry.repositories.find((entry) =>
+        matchesConfiguredGitHubRepository(entry, verified),
+      );
+      if (configured === undefined) {
+        return false;
+      }
+      const limit = repositoryNetworkLimitForSelection(ceiling, configured.repository, true);
+      return limit !== undefined && matchesConfiguredGitHubRepository(limit, verified);
+    })
+  );
+}
+
 export function isGitHubAppSourceScopeCurrent(
   { namespaceId, scope }: Readonly<GitHubAppInstallationCredentialSource>,
   registry: GitHubRepositoryRegistry,
+  ceiling: RepositoryNetworkPolicyCeiling,
 ): boolean {
   const repositoryRefs = scope.repositories.map(
     (verified) =>
@@ -66,6 +120,9 @@ export function isGitHubAppSourceScopeCurrent(
         ?.repositoryRef,
   );
   if (!repositoryRefs.every((ref) => ref !== undefined)) {
+    return false;
+  }
+  if (!isGitHubAppRepositoriesWithinCeiling(scope.repositories, registry, ceiling)) {
     return false;
   }
   try {

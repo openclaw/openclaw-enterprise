@@ -9,12 +9,26 @@ context, or run commands inside Pods.
 
 ## Keep the credential plugin policy in force
 
+Run `node scripts/diagnose-kubernetes-prerequisites.ts --help` to see both commands.
+A read-only cluster check can still run a login program on your machine. For
+example, your kubeconfig may ask kubectl to run `aws` to get an EKS token.
+
+`KUBERC` selects the policy. `--require-kuberc` makes the command stop if it
+cannot use that policy. Use the flag in automation.
+
+Human-readable diagnosis prints the selected policy mode on stderr. With
+`--json` or `--inventory-eks`, stdout carries only the JSON result. The policy
+notice appears only if stderr is a terminal, even when you save stdout to a file.
+
+| Environment                               | Diagnosis                                                    | EKS address inventory             |
+| ----------------------------------------- | ------------------------------------------------------------ | --------------------------------- |
+| `KUBERC` names an approved policy         | Honors the policy, including when inherited                  | Same                              |
+| Both variables and the flag unset         | Accepts a token or client certificate. Refuses exec plugins. | Stops before collecting addresses |
+| Policy is required but missing or invalid | Stops before authentication                                  | Same                              |
+
 Set `KUBERC` to the absolute path of the policy-only JSON file approved by
-the credential owner. Both commands honor an inherited path and can run an
-allowed plugin under your account. Leave `KUBECTL_KUBERC` unset or set it to
-`true`, which requires a policy path. An empty path or conflicting opt-out
-stops the run. Use `--require-kuberc` in automation so a missing path stops
-even a token-only run.
+the credential owner. Leave `KUBECTL_KUBERC` unset or set it to `true`.
+An empty path or conflicting opt-out stops the run.
 
 ```bash
 KUBERC=/secure/occ/operator-policy.json TMPDIR="$RUN_DIR" \
@@ -187,8 +201,9 @@ Use a kubeconfig with an explicit `https://` server URL, server verification
 and a configured credential.
 The tool resolves the selected context into a private temporary copy before
 its first Kubernetes request. Each read uses a short-lived kubectl proxy on a
-private Unix socket. The command sends a GET for the selected API path and
-reports redirects as unknown without following them. For EKS, the tool also
+private Unix socket. Only `ENOENT` or `ECONNREFUSED` while connecting to that
+socket can trigger a retry. The command never replays a GET and reports
+redirects as unknown without following them. For EKS, the tool also
 verifies the copy's endpoint, TLS name and CA against the intended
 cluster. The copy includes any configured CA and file-backed client certificate
 and key. Without a configured CA, ordinary HTTPS uses system trust.
@@ -231,6 +246,12 @@ writing its result. After a forced termination or cleanup error, check `TMPDIR`
 for that run's child directory. It can contain a credential-bearing
 `kubeconfig.json`. Once the process has stopped, remove that exact directory
 and keep its contents private during removal.
+
+If the report says it could not connect to the local kubectl proxy, check that
+`kubectl` can start and create a Unix socket under the selected `TMPDIR`.
+That read sent no GET and tells you nothing about cluster reachability.
+A timeout after connecting to the proxy does not establish whether the API
+received the GET.
 
 Each result is `passed`, `failed`, or `unknown`, with a next action for failed or
 unknown checks. Exit status is `0` when all requested checks passed, `1` when any

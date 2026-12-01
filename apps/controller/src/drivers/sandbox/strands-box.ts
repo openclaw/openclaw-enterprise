@@ -451,7 +451,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   private readonly routing: KubernetesGatewayRoutingOptions;
   private readonly dns: KubernetesWorkloadPeer;
   private readonly authentication: KubernetesAuthentication;
-  private observer?: Promise<KubernetesObjectApi>;
+  private observer: Promise<KubernetesObjectApi> | undefined;
 
   constructor(
     options: StrandsBoxOptions,
@@ -574,15 +574,30 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     return result.items;
   }
 
+  private observerClient(): Promise<KubernetesObjectApi> {
+    if (this.observer !== undefined) {
+      return this.observer;
+    }
+    const created = createKubernetesClientConfiguration(
+      this.authentication,
+      (message) => new Error(message),
+    ).then(({ sdk, clientConfiguration }) => new sdk.KubernetesObjectApi(clientConfiguration));
+    this.observer = created;
+    // Clear a failed client setup so a transient initialization error does not
+    // pin observeHarness to { state: "unknown" } until controller restart.
+    created.catch(() => {
+      if (this.observer === created) {
+        this.observer = undefined;
+      }
+    });
+    return created;
+  }
+
   async observeHarness(context: SandboxLogContext): Promise<SandboxHarnessObservation> {
     const ref = this.harnessResource(context);
     const { signal } = context;
     try {
-      this.observer ??= createKubernetesClientConfiguration(
-        this.authentication,
-        (message) => new Error(message),
-      ).then(({ sdk, clientConfiguration }) => new sdk.KubernetesObjectApi(clientConfiguration));
-      const client = await this.observer;
+      const client = await this.observerClient();
       signal.throwIfAborted();
       const deployments = await this.revisionResources(context, client, "Deployment");
       if (deployments.length === 0) {

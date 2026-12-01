@@ -306,7 +306,7 @@ Configuration sets one. Model access requires concrete names in
 `tools.gatewayPolicy.allow`. Plugin approval and `tools.alsoAllow` alone grant
 no model tools.
 
-Select reviewed task tools, for example:
+Select reviewed task tools:
 
 ```json
 {
@@ -322,10 +322,10 @@ Select reviewed task tools, for example:
 Enable Diffs as a plugin. Omitting the policy uses the
 [baseline](../../apps/controller/src/drivers/compute/gateway-tool-policy.ts);
 empty `allow` withholds Gateway tools. Action-bearing tools, such as `dashboard`,
-require explicit allowed actions. Baseline actions can only narrow; administrative tools and
-additional baseline actions are rejected. Profiles, denies and Codex dynamic-tool
-exclusions still apply. Save and deployment refuse such a policy; a running
-revision keeps an older one until its next deployment.
+require explicit allowed actions. Save and deployment reject administrative tools and actions outside the baseline.
+Profiles, denies and Codex dynamic-tool exclusions still apply.
+
+The baseline allows `automations.plan` to reserve job names before `automations.add` in the same turn. Planning creates no scheduled jobs.
 
 Dedicated composition also sets `automations.scope: "caller"` and
 `allowCommandJobs: false` under `tools.gatewayPolicy`, plus `agents.defaults.modelSelectionScope: "session"` and
