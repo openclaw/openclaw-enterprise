@@ -47,6 +47,8 @@ import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/
 import {
   admitRepositoryNetworkPolicy,
   type AgentRevision,
+  type ConnectionEndpoint,
+  type ConnectionTemplateVersion,
   type DeploymentCredentialBinding,
 } from "../../packages/contracts/src/index.ts";
 import { SandboxRevisionUnsupportedError } from "../../packages/occ/src/index.ts";
@@ -892,7 +894,11 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
     sandbox: driver,
   });
   assert.equal(
-    supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: credentialDeployment }),
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: credentialDeployment,
+    }),
     true,
   );
   const nativeBackend = {
@@ -949,17 +955,40 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
       allowedRequests: [pluginRequests[index]!],
     })),
   };
+  const sharedTemplates = new Map<string, ConnectionTemplateVersion>([
+    [
+      sharedPluginSource.id,
+      {
+        mode: "static_bearer",
+        templateId: "ctp_shared",
+        version: 1,
+        createdAt: "2026-01-01T00:00:00Z",
+        destinations: pluginRequests.map(({ host }) => ({
+          host,
+          port: 443,
+          path: "/api",
+          method: "GET",
+        })),
+      },
+    ],
+  ]);
   assert.equal(gateway.sandboxes.size, 0);
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: nativeDriver,
       proxy: nativeProxy,
       policy: duplicateSource,
+      templates: sharedTemplates,
     }),
     false,
   );
   assert.equal(
-    supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: duplicateSource }),
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: duplicateSource,
+      templates: sharedTemplates,
+    }),
     true,
   );
   assert.equal(gateway.sandboxes.size, 0);
@@ -975,7 +1004,11 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
     ],
   };
   assert.equal(
-    supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: movedPolicy }),
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: movedPolicy,
+    }),
     false,
   );
 
@@ -1496,12 +1529,33 @@ ${NATIVE_WORKER_ENTRYPOINT}
         },
       },
     ];
+  const calendar = { host: googleRequest.host, port: 443, path: "/calendar/v3/colors" };
+  const googleTemplates = (destinations: readonly ConnectionEndpoint[]) =>
+    new Map<string, ConnectionTemplateVersion>([
+      [
+        googleSource.id,
+        {
+          mode: "manual",
+          templateId: "ctp_google",
+          version: 1,
+          createdAt: "2026-01-01T00:00:00Z",
+          issuer: "https://accounts.google.com",
+          authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+          tokenUrl: "https://oauth2.googleapis.com/token",
+          scopes: [],
+          authorizationParameters: {},
+          destinations,
+        },
+      ],
+    ]);
+  const templates = googleTemplates([calendar]);
   for (const unsafe of unsafeRevisions) {
     assert.equal(
       supportsOpenShellCredentialDeployment({
         sandbox: driver,
         proxy,
         policy: unsafe.revision.credentialDeployment!,
+        templates,
       }),
       false,
       unsafe.reason,
@@ -1525,10 +1579,27 @@ ${NATIVE_WORKER_ENTRYPOINT}
     bindings: [pluginBinding],
     injectionPolicies: [{ bindingRef: pluginBinding.bindingRef, allowedRequests: [googleRequest] }],
   };
+  const qualifies = (destinations: readonly ConnectionEndpoint[]) =>
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: pluginOnly,
+      templates: googleTemplates(destinations),
+    });
+  const get: ConnectionEndpoint = { ...calendar, methods: ["GET"] };
+  const head: ConnectionEndpoint = { ...calendar, methods: ["HEAD"] };
   assert.equal(
     supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: pluginOnly }),
-    true,
+    false,
+    "a GET cannot be qualified without its Source Template",
   );
+  assert.equal(qualifies([calendar]), true);
+  assert.equal(qualifies([get]), false, "a native GET also admits HEAD");
+  assert.equal(qualifies([{ ...calendar, methods: ["GET", "HEAD"] }]), true);
+  assert.equal(qualifies([get, { ...head, path: "/calendar/**" }]), true);
+  assert.equal(qualifies([get, { ...head, path: "/calendar/v3/colors/child" }]), false);
+  assert.equal(qualifies([get, { ...head, host: "other.googleapis.com" }]), false);
+  assert.equal(qualifies([get, { ...head, port: 8443 }]), false);
   await assert.rejects(
     driver.provisionStagedHarness({
       ...context,
@@ -1565,6 +1636,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
       sandbox: driver,
       proxy,
       policy: revision.credentialDeployment!,
+      templates,
     }),
     true,
   );

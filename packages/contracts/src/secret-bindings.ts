@@ -55,11 +55,7 @@ export function isAllowedSecretBindingDestination(name: string): boolean {
   return destinationRule(name) === undefined;
 }
 
-/**
- * Validate a caller-chosen placeholder environment variable for a direct template-associated
- * Credential Source: uppercase ASCII identifier up to 128 characters, excluding all Secret binding
- * reserved names, OpenClaw host-environment blocked names/prefixes, and driver/runtime-owned names.
- */
+/** Direct placeholders must also avoid host and runtime-owned environment names. */
 export function isAllowedDirectCredentialEnvironment(name: string): boolean {
   return (
     typeof name === "string" &&

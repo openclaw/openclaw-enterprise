@@ -8,7 +8,7 @@ import {
   type ResourceKind,
   type ResourceRef,
 } from "@openclaw-enterprise/contracts";
-import { isNonEmptyString } from "@openclaw-enterprise/utils";
+import { isNonEmptyString, printableComputeFailureMessage } from "@openclaw-enterprise/utils";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
@@ -20,7 +20,13 @@ import {
 } from "./errors.ts";
 import { removeNamespacePolicy, removedPolicyDetails } from "./iam-policy-cleanup.ts";
 import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
-import type { NamespaceLifecycleEvidence } from "./namespace-lifecycle.ts";
+import {
+  namespaceCleanupPlan,
+  participantCleanupSkippedDetail,
+  type NamespaceLifecycleEvidence,
+  type NamespaceLifecycleOptions,
+} from "./namespace-lifecycle.ts";
+import { publicNamespaceShape } from "./ports/namespaces.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { createPresetOperations } from "./preset-operations.ts";
 import { exactNamespace, namespaceIdentity } from "./resource-scope.ts";
@@ -43,6 +49,17 @@ type NamespaceOperation = Extract<
   { readonly kind: "namespace" }
 >;
 
+/**
+ * A concurrent delete moved the Namespace out of provisioning after Compute completed its
+ * ensure. Participants must not provision into a deleting Namespace.
+ */
+class NamespaceSetupSupersededError extends Error {
+  constructor() {
+    super("The Namespace left provisioning before participant setup ran.");
+    this.name = "NamespaceSetupSupersededError";
+  }
+}
+
 interface NamespaceDependencies {
   readonly installationId: string;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
@@ -64,6 +81,7 @@ interface NamespaceDependencies {
     target: "ready" | "deleted",
     signal: AbortSignal,
     record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
+    options?: NamespaceLifecycleOptions,
   ) => Promise<NamespaceEnsureResult | NamespaceDeleteResult>;
   readonly selectedCompute: () => ComputeDriver;
   readonly selectedIAMId: () => string;
@@ -383,7 +401,8 @@ export function createNamespaceOperations({
       // was offboarded), so terminal teardown is never stranded.
       if (namespace.status === "deleting") {
         await retryNamespaceDeletion(state, principalId, namespace);
-        return namespace;
+        // The locked row carries persistence-only facts; the API promises the public shape.
+        return publicNamespaceShape(namespace);
       }
       const defaultPresets = await checkNamespaceDeletion(state, principalId, namespace);
       // Installation defaults were seeded by Namespace creation, so deletion removes
@@ -429,7 +448,8 @@ export function createNamespaceOperations({
         resourceId: deleting.id,
         actorId: principalId,
       });
-      return deleting;
+      // The in-memory adapter stamps the readiness fact into its returned record.
+      return publicNamespaceShape(deleting);
     });
   }
 
@@ -438,31 +458,75 @@ export function createNamespaceOperations({
     namespace: Readonly<Namespace>,
     compute: ComputeDriver,
     target: "ready",
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult>;
   function observeAndValidateLifecycle(
     actorId: string,
     namespace: Readonly<Namespace>,
     compute: ComputeDriver,
     target: "deleted",
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceDeleteResult>;
   async function observeAndValidateLifecycle(
     actorId: string,
     namespace: Readonly<Namespace>,
     compute: ComputeDriver,
     target: "ready" | "deleted",
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult | NamespaceDeleteResult> {
     let result: NamespaceEnsureResult | NamespaceDeleteResult;
     try {
-      result = await observeLifecycle(namespace, target, new AbortController().signal, (evidence) =>
-        recordLifecycleResult(
-          actorId,
-          namespace,
-          compute,
-          evidence.outcome === "complete" ? "success" : "failure",
-          { ...evidence },
-        ),
+      result = await observeLifecycle(
+        namespace,
+        target,
+        new AbortController().signal,
+        async (evidence) => {
+          if (
+            evidence.actor === "compute" &&
+            evidence.phase === "ensure" &&
+            evidence.outcome === "complete"
+          ) {
+            // Persist the fact in its own transaction before any participant runs, so a
+            // concurrent delete cannot drop it while participant hooks hold effects.
+            const live = await transactions.transact(async (state) => {
+              const current = await state.namespaces.lockNamespace(namespace.id, {
+                includeDeleted: true,
+              });
+              if (
+                current === undefined ||
+                current.deletedAt !== undefined ||
+                current.status !== "provisioning"
+              ) {
+                return false;
+              }
+              await state.namespaces.noteParticipantsRan(current.id);
+              return true;
+            });
+            if (!live) {
+              // Participants never ran, so leaving the stamp false is correct, and provisioning
+              // them into a deleting Namespace would leak effects the teardown no longer cleans up.
+              throw new NamespaceSetupSupersededError();
+            }
+          }
+          // The audit names the skip like the worker path does; one helper owns the field.
+          const { cleanupSkip: _cleanupSkip, ...details } = evidence;
+          return recordLifecycleResult(
+            actorId,
+            namespace,
+            compute,
+            evidence.outcome === "complete" ? "success" : "failure",
+            {
+              ...details,
+              ...participantCleanupSkippedDetail([evidence]),
+            },
+          );
+        },
+        options,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof NamespaceSetupSupersededError) {
+        throw error;
+      }
       await recordLifecycleResult(actorId, namespace, compute, "failure", {
         failure: "unavailable",
       });
@@ -507,11 +571,13 @@ export function createNamespaceOperations({
       return undefined;
     }
     if (target === "ready" && namespace.status !== "provisioning") {
-      return namespace;
+      return publicNamespaceShape(namespace);
     }
     if (target === "deleted" && namespace.status !== "deleting") {
-      return namespace;
+      return publicNamespaceShape(namespace);
     }
+    // Project the persisted row once so no lifecycle hook receives persistence-only facts.
+    const plan = namespaceCleanupPlan(namespace);
 
     let compute: ComputeDriver;
     try {
@@ -524,7 +590,13 @@ export function createNamespaceOperations({
     }
 
     if (target === "deleted") {
-      const result = await observeAndValidateLifecycle(actorId, namespace, compute, "deleted");
+      const result = await observeAndValidateLifecycle(
+        actorId,
+        plan.namespace,
+        compute,
+        "deleted",
+        plan.skipParticipantCleanup ? { skipParticipantCleanup: true } : undefined,
+      );
       const deleted = result.namespaceDeleted && result.failure === undefined;
       return transactions.transact(async (state) => {
         const current = await state.namespaces.lockNamespace(namespace.id, {
@@ -534,7 +606,7 @@ export function createNamespaceOperations({
           return undefined;
         }
         if (current.status !== "deleting") {
-          return current;
+          return publicNamespaceShape(current);
         }
         if (deleted) {
           await state.pluginReleases.purgeNamespace(current.id);
@@ -552,14 +624,24 @@ export function createNamespaceOperations({
           {
             namespaceDeleted: result.namespaceDeleted,
             ...(result.failure === undefined ? {} : { failure: result.failure }),
+            // A failed delete keeps its bounded reason here exactly as the worker path does.
+            ...(result.failure !== undefined &&
+            typeof result.reason === "string" &&
+            result.reason.length > 0 &&
+            printableComputeFailureMessage(result.reason)
+              ? { reason: result.reason }
+              : {}),
             ...removedPolicyDetails(removedPolicy),
           },
         );
-        return updated;
+        if (updated?.deletedAt !== undefined) {
+          return Object.freeze({ ...publicNamespaceShape(updated), deletedAt: updated.deletedAt });
+        }
+        return updated === undefined ? undefined : publicNamespaceShape(updated);
       });
     }
 
-    const result = await observeAndValidateLifecycle(actorId, namespace, compute, "ready");
+    const result = await observeAndValidateLifecycle(actorId, plan.namespace, compute, "ready");
     const ready = result.namespaceReady && result.failure === undefined;
     return transactions.transact(async (state) => {
       const current = await state.namespaces.lockNamespace(namespace.id);
@@ -567,7 +649,7 @@ export function createNamespaceOperations({
         return undefined;
       }
       if (current.status !== "provisioning") {
-        return current;
+        return publicNamespaceShape(current);
       }
       let next: Namespace["status"] = current.status;
       if (ready) {
@@ -583,7 +665,7 @@ export function createNamespaceOperations({
         namespaceReady: result.namespaceReady,
         ...(result.failure === undefined ? {} : { failure: result.failure }),
       });
-      return updated ?? current;
+      return publicNamespaceShape(updated ?? current);
     });
   }
 

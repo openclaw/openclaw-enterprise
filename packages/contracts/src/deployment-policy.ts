@@ -14,7 +14,7 @@ import { publicCaBundle } from "@openclaw-enterprise/utils";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { ErrorDetail } from "./api/common.ts";
-import type { ConnectionEndpoint, StandardHttpMethod } from "./connection-templates.ts";
+import type { ConnectionEndpoint } from "./connection-templates.ts";
 import type {
   CredentialInjectionPolicy,
   CredentialProxyRouting,
@@ -213,8 +213,7 @@ function sourceCoversRequest(
         Number.isInteger(endpoint.port) &&
         (endpoint.method === null
           ? endpoint.methods === undefined ||
-            (policy?.type === "http" &&
-              endpoint.methods.includes(policy.method as StandardHttpMethod))
+            (policy?.type === "http" && endpoint.methods.some((method) => method === policy.method))
           : policy?.type === "http" && endpoint.method === policy.method) &&
         pathCovered(path, endpoint.path),
     )

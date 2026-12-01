@@ -1,14 +1,14 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-01
-last_updated_session: authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008
+last_updated_session: authoring-run/1260974e-b0f3-400d-90f0-83052b0db30f
 ---
 
 # Credential source lifecycle flow
 
 ## Overview
 
-OpenClaw Control Plane (OCC) authorizes selected Sources and records approved policy in the Agent revision. Compute, Worker, Sandbox, and Credential Proxy prepare credential delivery before Harness startup. See the [credential reference](../reference/credential-sources.md#intended-credential-flow) and [current limits](../reference/credential-sources.md#implementation-status).
+OpenClaw Control Plane (OCC) saves [authorized Source policies](../reference/credential-sources.md#intended-credential-flow) in the Agent revision. Compute, Worker, Sandbox and Credential Proxy prepare delivery before Harness startup. See [current limits](../reference/credential-sources.md#implementation-status).
 
 ## Entry Points
 
@@ -63,7 +63,7 @@ The OpenShell TokenService checks a static credential against the [native size l
 
 The deprecated legacy Proxy still exposes a separate [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md). Credential 1.0 retires it; ordinary metadata reads have only a Sandbox network rule.
 
-After [Template consent](connection-templates.md#3-authorize-the-account-in-the-browser), TokenService creates the Source and stores the OAuth grant. The Source records the original Template version and client. Each new Plugin or direct Agent deployment resolves the Template’s current approved version. See [Source metadata](../reference/credential-sources.md#read-and-list-sources).
+After [Template consent](connection-templates.md#3-authorize-the-account-in-the-browser), TokenService saves the grant, [original Template version and client](../reference/credential-sources.md#read-and-list-sources).
 
 #### Device authorization and configuration
 
@@ -83,9 +83,15 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 ### 2. Bind and admit an Agent revision
 
-`packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-credential-access.ts:qualifyTemplateCredentialSource`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
+`packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
 
-Callers bind a same-Namespace ready Source for Harness auth, Plugin connections, or direct Template access (`credentialSources[].environment`). OCC verifies ownership, exact caller and Agent permissions, and collisions against Configuration `secretBindings`, normalized `env`/`env.vars` (trimmed names and aliases such as `Z_AI_API_KEY` to `ZAI_API_KEY`), and reserved runtime names. Model admission uses a saved grant or derives [preset model requests](../reference/credential-sources/managed-static.md#native-model-requests) within the Installation ceiling. Plugin and direct Template Sources resolve the current Template (`static_bearer` or verified `manual` OAuth with explicit standard HTTP `methods` on DNS port-443 destinations) and freeze its version. Direct bindings expand to `consumer: { kind: "credential_source", sourceId }` (single exact binary with port-443 L4 replacement on OpenShell, or `subject: "agent"` on whole-Agent Sandboxes), require a Sandbox, and compile through the [native qualifier](../../apps/controller/src/composition/openshell-credential-admission.ts) before saving or queuing; built-in OpenShell and Strands Box Drivers still refuse direct delivery until follow-up Driver support lands.
+OCC checks Source readiness, Namespace, ownership and caller and Agent permissions. For Harness authentication, it verifies the destination and uses a saved grant or [preset model requests](../reference/credential-sources/managed-static.md#native-model-requests) within the Installation ceiling.
+
+OCC saves the current approved Template version for Plugin and direct bindings. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) can serve `HEAD` under a Plugin `GET` rule. For manual OAuth, OCC refuses admission unless the Template covers `HEAD` across that host, port and full path.
+
+[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and a static Bearer or verified manual OAuth Template with explicit methods, DNS hosts and port 443. OCC rejects `credentialSources[].environment` names that collide with reserved names, Secret bindings or normalized Configuration variables, including aliases.
+
+The revision identifies the consumer by Source ID. OpenShell replaces the port grant with HTTP rules for one executable per destination. Whole-Agent Sandboxes use `subject: "agent"`. The built-in OpenShell and Strands Box Drivers still refuse direct delivery.
 
 In the [Strands Box preview](strands-box-companion.md#managed-source-startup), the operator names a saved dedicated Codex Agent and a static OpenAI Source in `agentGrants`. On deployment, OCC saves the [same Responses rule](../../apps/controller/src/drivers/sandbox/strands-box-model.ts) with `subject: "agent"` in both policies. Worker authenticates the idle launcher before delivery and rechecks Source access before Compute releases that launch.
 
@@ -96,15 +102,15 @@ In the [Strands Box preview](strands-box-companion.md#managed-source-startup), t
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevisionWorkloads`, `apps/controller/src/worker.ts:configureCredentialDeployment`, `apps/controller/src/drivers/credential-proxy/openshell.ts:configureDeployment`
 
-Compute records an idle Sandbox without model credential routes, opens the authenticated operator enrollment route, and requests Worker configuration. Worker rechecks actor and Agent access, verifies each Source's identity, type, and TokenService instance against the revision, and refuses withdrawn or unavailable Sources. Proxy can resolve only admitted Sources.
+Compute opens authenticated operator enrollment on an idle Sandbox without model routes. Worker rechecks caller and Agent access, matches Source identity, type and TokenService to the revision, and refuses withdrawn or unavailable Sources. Proxy resolves only admitted Sources.
 
-For OCC custody, Proxy creates or reuses one Provider per projection. New copies need at most one resolution per Source. Existing Providers attach without renewal. Each binding gets a fresh placeholder. Failed attachments trigger cleanup. OpenShell refuses to delete attached Providers.
+With OCC custody, Proxy reuses Providers without renewal. For new Providers, it resolves each Source at most once and creates one Provider per projection. Each binding gets a fresh placeholder. Proxy cleans up failed attachments. OpenShell refuses to delete attached Providers.
 
-For [OpenShell custody](../reference/credential-sources/managed-static.md#preview-openshell-custody), `apps/controller/src/drivers/token-service/openshell.ts:resolveNativeProvider` verifies Source, Workspace, and Provider identity. Proxy attaches that Provider. `apps/controller/src/drivers/sandbox/openshell.ts:prepareStagedHarness` maps its Source-specific supervisor placeholder to the binding's environment and removes the internal variable before starting the Harness. For Dedicated OpenClaw, `stagedHarnessSupervisor` forwards verified direct placeholders through `OPENCLAW_NODE_WORKER_EXECUTION.toolData.directCredentialPlaceholders` (`OPENCLAW_WORKER_TOOL_DATA`).
+For [OpenShell custody](../reference/credential-sources/managed-static.md#preview-openshell-custody), `apps/controller/src/drivers/token-service/openshell.ts:resolveNativeProvider` verifies Source, Workspace and Provider identity before Proxy attaches the Provider. `apps/controller/src/drivers/sandbox/openshell.ts:prepareStagedHarness` maps the supervisor placeholder to the binding’s environment variable and removes the internal variable. Dedicated OpenClaw passes verified placeholders to the worker in `OPENCLAW_WORKER_TOOL_DATA` (`directCredentialPlaceholders`).
 
-Admission freezes the [three OAuth requests](../reference/credential-sources.md#codex-account-model-requests) or [seven base PAT requests](../reference/credential-sources/managed-static.md#codex-pat) for one stock executable within the Installation ceiling. For a managed PAT with enabled hosted plugins, [plugin admission](agent-plugins.md#2-admit-an-immutable-plugin-deployment) adds its exact requests. Both receive placeholders. Worker also projects trusted account metadata for OAuth.
+For one stock executable, admission freezes [three OAuth requests](../reference/credential-sources.md#codex-account-model-requests) or [seven base PAT requests](../reference/credential-sources/managed-static.md#codex-pat) within the Installation ceiling. [Enabled hosted plugins](agent-plugins.md#2-admit-an-immutable-plugin-deployment) add exact requests for managed PATs. Both use placeholders. Worker projects trusted OAuth account metadata.
 
-Sandbox compiles HTTP and managed MCP bindings. MCP checks exact RPCs and selected tools at the approved endpoint. Sandbox refuses overlapping credential-free routes and unsupported broad Plugin grants. For Git, Proxy compares the complete effective policy, allowing name-only rules for approved attached Providers. During staged activation, OpenShell derives the policy request ID from the Agent revision and observed Sandbox resource version. A new version requires a new ID. Compute waits for Sandbox policy and Proxy readiness. See [MCP exceptions](../reference/drivers/credential-proxy.md).
+Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [Managed MCP](../reference/drivers/credential-proxy.md) limits RPCs and tools to the approved endpoint. For Git, Proxy checks the full policy, allowing name-only rules for approved attached Providers. OpenShell derives each policy request ID from the Agent revision and Sandbox resource version. Compute waits for Sandbox policy and Proxy readiness.
 
 ### 4. Activate and stop the Agent
 
@@ -181,9 +187,9 @@ A caller enrolls the PAT as a static Source with the `codex-pat` preset. OCC use
 
 ## Debugging and Verification
 
-The [staged Source and Agent integration](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) covers direct Template admission, DELETE, Stop, and withdrawal through Fastify and PostgreSQL with controlled Kubernetes and OpenShell transports. The [Worker integration](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) covers active PATCH, retry authorization, and Proxy receipts with modeled attachments. See the [custody verification notes](token-service-static-custody.md#debugging-and-verification) for test setup and runtime proof limits.
+The [staged integration](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) checks direct admission, DELETE, Stop and withdrawal through Fastify and PostgreSQL with controlled Kubernetes and OpenShell transports. The [Worker integration](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) models attachments to check PATCH, retry authorization and Proxy receipts. See [custody verification](token-service-static-custody.md#debugging-and-verification).
 
-For a failed retry result, check `credential.resolution_failed` or `credential.delivery_failed` logs and the mutation audit. Logs identify the Namespace, Source, request, and fixed error code without exposing credential material or backend errors.
+For retry failures, check the audit and `credential.resolution_failed` or `credential.delivery_failed` logs. They identify Namespace, Source, request and error code without credentials or backend errors.
 
 ## Related docs
 
@@ -198,6 +204,10 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 18:43: Clarify Plugin HEAD coverage and direct Source admission. (authoring-run/1260974e-b0f3-400d-90f0-83052b0db30f - 5ec377898f4d85f6e69f18cf2671a56e6f6e1371)
+
+- 2026-12-01 18:34: Check HEAD on manual OAuth Plugin reads. (authoring-run/45787d12-90c0-4770-80a2-b6254774e5cd - c75fc2d18ec32c5bc1ffddf214fc1b615a56e1d4)
 
 - 2026-12-01 13:30: Document direct Template-associated Source admission, normalized Configuration environment collision checks, Dedicated OpenClaw `OPENCLAW_WORKER_TOOL_DATA` placeholder forwarding, and the current Driver refusal boundary.
 

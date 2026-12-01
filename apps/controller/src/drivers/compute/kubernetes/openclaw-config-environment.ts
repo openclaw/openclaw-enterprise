@@ -1,7 +1,6 @@
 import {
-  OPENCLAW_NORMALIZED_ENV_ALIASES,
-  OPENCLAW_PORTABLE_ENV_NAME,
   isOpenClawBlockedEnvironmentVariable,
+  normalizeOpenClawConfigEnvironmentKey,
 } from "@openclaw-enterprise/contracts";
 import { environmentReferenceNames } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
@@ -44,18 +43,12 @@ export function openClawConfigEnvironmentNames(configuration: unknown): Readonly
     ...Object.entries(asRecord(env.vars) ?? {}),
     ...Object.entries(env).filter(([key]) => key !== "shellEnv" && key !== "vars"),
   ]) {
-    const name = rawName.trim();
-    if (
-      typeof value === "string" &&
-      OPENCLAW_PORTABLE_ENV_NAME.test(name) &&
-      appliesConfigVariable(name, value)
-    ) {
-      names.add(name);
-    }
-  }
-  for (const [alias, name] of Object.entries(OPENCLAW_NORMALIZED_ENV_ALIASES)) {
-    if (names.has(alias)) {
-      names.add(name);
+    const normalized = normalizeOpenClawConfigEnvironmentKey(rawName);
+    const name = normalized[0];
+    if (name !== undefined && typeof value === "string" && appliesConfigVariable(name, value)) {
+      for (const variable of normalized) {
+        names.add(variable);
+      }
     }
   }
   return names;

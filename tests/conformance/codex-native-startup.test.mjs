@@ -1444,6 +1444,14 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
   const billingPlaceholder = "openshell:resolve:env:v1_BILLING_API_TOKEN";
   const gitPlaceholder = `openshell:resolve:env:s${"c".repeat(64)}_GITHUB_TOKEN`;
 
+  const crmProjection = {
+    bindingRef: "credential_source:cs_crm",
+    environment: "CRM_API_TOKEN",
+    runtimeEnvironment: "OCE_SRC_CRM",
+    placeholder: { kind: "runtime" },
+    direct: true,
+  };
+
   async function runScenario(
     subtest,
     { workerRepositories, forwardDirectPlaceholders, projections, activateEnv },
@@ -1489,10 +1497,13 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       env: { ...process.env, HOME: home, ...activateEnv },
     });
     if (activated.status !== 0) {
-      return { activated: false };
+      assert.equal(activated.status, 1);
+      assert.equal(activated.stderr.toString(), "");
+      assert.equal(existsSync(marker), false);
+      return undefined;
     }
     await waitUntil("staged launch marker", () => existsSync(marker), 5000);
-    return { activated: true, result: JSON.parse(readFileSync(marker, "utf8")) };
+    return JSON.parse(readFileSync(marker, "utf8"));
   }
 
   await t.test(
@@ -1503,13 +1514,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
         forwardDirectPlaceholders: true,
         projections: [
           { bindingRef: "model", environment: "OPENAI_API_KEY", placeholder: { kind: "runtime" } },
-          {
-            bindingRef: "credential_source:cs_crm",
-            environment: "CRM_API_TOKEN",
-            runtimeEnvironment: "OCE_SRC_CRM",
-            placeholder: { kind: "runtime" },
-            direct: true,
-          },
+          crmProjection,
           {
             bindingRef: "credential_source:cs_billing",
             environment: "BILLING_API_TOKEN",
@@ -1523,11 +1528,11 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
           BILLING_API_TOKEN: billingPlaceholder,
         },
       });
-      assert.equal(outcome.activated, true);
-      assert.equal(outcome.result.model, modelPlaceholder);
-      assert.equal(outcome.result.crm, crmPlaceholder);
-      assert.equal(outcome.result.billing, billingPlaceholder);
-      assert.deepEqual(JSON.parse(outcome.result.workerExecution), {
+      assert.ok(outcome);
+      assert.equal(outcome.model, modelPlaceholder);
+      assert.equal(outcome.crm, crmPlaceholder);
+      assert.equal(outcome.billing, billingPlaceholder);
+      assert.deepEqual(JSON.parse(outcome.workerExecution), {
         toolData: {
           directCredentialPlaceholders: JSON.stringify({
             BILLING_API_TOKEN: billingPlaceholder,
@@ -1550,21 +1555,15 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
             environment: "GITHUB_TOKEN",
             placeholder: { kind: "runtime" },
           },
-          {
-            bindingRef: "credential_source:cs_crm",
-            environment: "CRM_API_TOKEN",
-            runtimeEnvironment: "OCE_SRC_CRM",
-            placeholder: { kind: "runtime" },
-            direct: true,
-          },
+          crmProjection,
         ],
         activateEnv: {
           GITHUB_TOKEN: gitPlaceholder,
           OCE_SRC_CRM: crmPlaceholder,
         },
       });
-      assert.equal(outcome.activated, true);
-      assert.deepEqual(JSON.parse(outcome.result.workerExecution), {
+      assert.ok(outcome);
+      assert.deepEqual(JSON.parse(outcome.workerExecution), {
         gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig",
         toolData: {
           gitRepositories: "acme/demo",
@@ -1583,94 +1582,56 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       const outcome = await runScenario(sub, {
         workerRepositories: undefined,
         forwardDirectPlaceholders: false,
-        projections: [
-          {
-            bindingRef: "credential_source:cs_crm",
-            environment: "CRM_API_TOKEN",
-            runtimeEnvironment: "OCE_SRC_CRM",
-            placeholder: { kind: "runtime" },
-            direct: true,
-          },
-        ],
+        projections: [crmProjection],
         activateEnv: { OCE_SRC_CRM: crmPlaceholder },
       });
-      assert.equal(outcome.activated, true);
-      assert.equal(outcome.result.crm, crmPlaceholder);
-      assert.equal(outcome.result.workerExecution, null);
+      assert.ok(outcome);
+      assert.equal(outcome.crm, crmPlaceholder);
+      assert.equal(outcome.workerExecution, null);
     },
   );
 
-  await t.test(
-    "Dedicated OpenClaw refuses direct projections with reserved names, invalid names, duplicates, or non-runtime placeholders",
-    async (sub) => {
-      const reserved = await runScenario(sub, {
-        workerRepositories: undefined,
-        forwardDirectPlaceholders: true,
-        projections: [
-          {
-            bindingRef: "credential_source:cs_bad",
-            environment: "OPENAI_API_KEY",
-            placeholder: { kind: "runtime" },
-            direct: true,
-          },
-        ],
-        activateEnv: { OPENAI_API_KEY: modelPlaceholder },
-      });
-      assert.equal(reserved.activated, false);
-
-      const reservedPrefix = await runScenario(sub, {
-        workerRepositories: undefined,
-        forwardDirectPlaceholders: true,
-        projections: [
-          {
-            bindingRef: "credential_source:cs_prefix",
-            environment: "OPENCLAW_SECRET_TOKEN",
-            runtimeEnvironment: "OCE_SRC_CRM",
-            placeholder: { kind: "runtime" },
-            direct: true,
-          },
-        ],
-        activateEnv: { OCE_SRC_CRM: crmPlaceholder },
-      });
-      assert.equal(reservedPrefix.activated, false);
-
-      const duplicate = await runScenario(sub, {
-        workerRepositories: undefined,
-        forwardDirectPlaceholders: true,
-        projections: [
-          {
-            bindingRef: "credential_source:cs_crm_1",
-            environment: "CRM_API_TOKEN",
-            runtimeEnvironment: "OCE_SRC_CRM",
-            placeholder: { kind: "runtime" },
-            direct: true,
-          },
-          {
-            bindingRef: "credential_source:cs_crm_2",
-            environment: "CRM_API_TOKEN",
-            runtimeEnvironment: "OCE_SRC_CRM",
-            placeholder: { kind: "runtime" },
-            direct: true,
-          },
-        ],
-        activateEnv: { OCE_SRC_CRM: crmPlaceholder },
-      });
-      assert.equal(duplicate.activated, false);
-
-      const nonRuntime = await runScenario(sub, {
-        workerRepositories: undefined,
-        forwardDirectPlaceholders: true,
-        projections: [
-          {
-            bindingRef: "credential_source:cs_raw",
-            environment: "CRM_API_TOKEN",
-            placeholder: { kind: "proxy", value: "raw-secret" },
-            direct: true,
-          },
-        ],
-        activateEnv: {},
-      });
-      assert.equal(nonRuntime.activated, false);
+  for (const { name, projections, activateEnv } of [
+    {
+      name: "reserved model environment",
+      projections: [
+        {
+          ...crmProjection,
+          environment: "OPENAI_API_KEY",
+          runtimeEnvironment: undefined,
+        },
+      ],
+      activateEnv: { OPENAI_API_KEY: modelPlaceholder },
     },
-  );
+    {
+      name: "reserved runtime prefix",
+      projections: [{ ...crmProjection, environment: "OPENCLAW_SECRET_TOKEN" }],
+      activateEnv: { OCE_SRC_CRM: crmPlaceholder },
+    },
+    {
+      name: "duplicate environment",
+      projections: [crmProjection, { ...crmProjection, bindingRef: "credential_source:cs_crm_2" }],
+      activateEnv: { OCE_SRC_CRM: crmPlaceholder },
+    },
+    {
+      name: "non-runtime placeholder",
+      projections: [
+        {
+          ...crmProjection,
+          runtimeEnvironment: undefined,
+          placeholder: { kind: "proxy", value: "raw-secret" },
+        },
+      ],
+      activateEnv: {},
+    },
+  ]) {
+    await t.test(`Dedicated OpenClaw refuses a direct projection with ${name}`, async (sub) => {
+      const outcome = await runScenario(sub, {
+        forwardDirectPlaceholders: true,
+        projections,
+        activateEnv,
+      });
+      assert.equal(outcome, undefined);
+    });
+  }
 });

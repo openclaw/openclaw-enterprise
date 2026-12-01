@@ -1906,8 +1906,6 @@ export {
   normalizeSecretBindings,
 } from "./secret-bindings.ts";
 export {
-  OPENCLAW_NORMALIZED_ENV_ALIASES,
-  OPENCLAW_PORTABLE_ENV_NAME,
   isOpenClawBlockedEnvironmentVariable,
   normalizeOpenClawConfigEnvironmentKey,
 } from "./openclaw-host-env-policy.ts";
