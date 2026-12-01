@@ -618,6 +618,44 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
     }
   }
 
+  hostedAccountRequests(selections: PluginDesiredState) {
+    const entries = Object.entries(selections);
+    if (!entries.some(([, selection]) => selection.enabled)) {
+      return [];
+    }
+
+    const request = (method: "GET" | "POST", path: string) => ({
+      method,
+      host: "chatgpt.com",
+      port: 443,
+      path: `/backend-api/ps/${path}`,
+    });
+    // All selectable entries in the recorded catalog contain a hosted app. Codex checks
+    // the app and tool policy before it uses the shared MCP transport for a normal turn.
+    const requests = [
+      request("GET", "plugins/search"),
+      request("GET", "plugins/installed"),
+      request("POST", "apps/batch"),
+      request("POST", "mcp"),
+    ];
+    for (const [pluginId, selection] of entries) {
+      const id = pluginId.startsWith(`${this.id}:`) ? pluginId : `${this.id}:${pluginId}`;
+      const entry = OPENAI_CURATED_CATALOG.find((plugin) => plugin.id === id);
+      if (!entry?.remoteId || entry.available === false) {
+        throw new ConfigurationHarnessError(
+          "The selected Codex plugin has no approved hosted account routes.",
+        );
+      }
+      // Mixed selections need disabled entries' details to detect conflicting shared apps.
+      const detail = `plugins/${entry.remoteId}`;
+      requests.push(request("GET", detail));
+      if (selection.enabled) {
+        requests.push(request("POST", `${detail}/install`));
+      }
+    }
+    return requests;
+  }
+
   validateAgentConfiguration(
     selections: PluginDesiredState,
     configuration: Readonly<OpenClawConfigurationDocument>,

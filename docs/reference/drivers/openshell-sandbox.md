@@ -125,9 +125,14 @@ Omit `tls` for verified REST TLS inspection. Admission refuses explicit skip and
 deprecated termination modes. Wildcards, numeric
 addresses, GitHub repository hosts, reserved names and credential/provider fields are refused.
 
-Admission freezes only that qualified map with empty Agent additions. Preparation
+For protected repository execution, admission freezes only that qualified map with empty Agent additions. Preparation
 and replay use the revision, even if Installation defaults change. Select a new
 revision to change artifact authority. Live Agent policy apply remains unavailable.
+
+For a dedicated Codex Agent with a staged PAT, OpenShell includes the declared
+artifact rules only when the Agent enables a hosted plugin. It restricts each
+rule to the executable admitted for the PAT. Package hosts receive
+credential-free requests. Other Installation defaults keep their own scope.
 
 ### Gateway readiness and workspace
 

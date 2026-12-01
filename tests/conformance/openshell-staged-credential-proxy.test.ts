@@ -27,6 +27,7 @@ import {
   OpenShellAdmissionLimitError,
 } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { OpenShellGatewayFailure } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-errors.ts";
+import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell-staged-credential-policy.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell.ts";
 import type {
@@ -1919,36 +1920,31 @@ test("OpenShell custody delivers a Codex PAT from its authoritative Source Provi
 
   // Readiness requires OpenShell's loaded exact-route policy and serving receipt for the Source.
   const evidence = f.observeServing();
-  const networks = record(evidence.policy.network_policies);
-  Reflect.deleteProperty(networks, "model");
-  for (const [
-    index,
-    {
-      host,
-      requestPolicy: { method, path },
-    },
-  ] of requests.entries()) {
-    const ruleName = `model_${index}`;
-    networks[ruleName] = {
-      name: ruleName,
-      binaries: [{ path: binary }],
-      endpoints: [
-        {
-          host,
-          path,
-          ports: [443],
-          protocol: "rest",
-          enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-          rules: [{ allow: { method, path } }],
-          credential_binding: { provider: name },
-          provider_credentialed: true,
-        },
-      ],
-    };
-  }
+  const { admitted } = stagedCredentialPolicies(
+    { network_policies: {} },
+    context.revision,
+    { driverId: proxy.id, implementation: "openshell", version: 1, additions: [], defaults: {} },
+    undefined,
+    true,
+  );
+  Object.assign(evidence.policy, structuredClone(admitted));
+  const endpoints = Object.values(record(evidence.policy.network_policies)).flatMap((rule) =>
+    (record(rule).endpoints as Wire[]).map((endpoint) => {
+      endpoint.provider_credentialed = true;
+      return endpoint;
+    }),
+  );
+  const read = endpoints.find(({ path }) => path === "/backend-api/codex/models");
+  assert.ok(read);
+  assert.deepEqual(read.deny_rules, [{ method: "HEAD", path: read.path }]);
   f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
   record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
   assert.deepEqual(await proxy.getDeploymentStatus(context, configuration), { state: "ready" });
+  // Even if source and effective policy agree, an implicit HEAD match cannot receive the PAT.
+  delete read.deny_rules;
+  f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
+  record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
+  assert.notEqual((await proxy.getDeploymentStatus(context, configuration)).state, "ready");
   record(f.state.policyStatus!.revision).status = "POLICY_STATUS_PENDING";
   assert.deepEqual(await proxy.getDeploymentStatus(context, configuration), { state: "pending" });
 });

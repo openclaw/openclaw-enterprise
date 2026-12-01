@@ -1049,111 +1049,58 @@ test("Codex runtime helper keeps pre-install native uncertainty generic", async 
   assert.equal(result.error.startupCode, "PLUGIN_NOT_READY");
 });
 
-test("Codex runtime keeps disabled selected plugins default-denied while preserving install identity", async () => {
-  for (const [name, selectionOverride] of [["disabled", { enabled: false }]] as const) {
-    const state = codexLinearPluginState(selectionOverride);
-    const runtime = {
-      manifest: pluginRuntimeSpecForRevision(revision(state)),
-    };
-    let readCount = 0;
-    const installRequests: unknown[] = [];
-    const { requests, value } = await runCodexRuntimeHelper(runtime, (method, params) => {
-      if (method === "initialize") {
-        return { serverInfo: { name: "codex", version: "0.149.0" } };
-      }
-      if (method === "plugin/search") {
-        return codexSearchResponse();
-      }
-      if (method === "plugin/read") {
-        readCount += 1;
-        return codexReadResponse({ installed: readCount > 1, enabled: readCount > 1 });
-      }
-      if (method === "config/batchWrite") {
-        assert.deepEqual(configEdits(params).find((edit) => edit.keyPath === "plugins")?.value, {
-          _default: { enabled: false },
-          [CODEX_LINEAR_NATIVE_ID]: { enabled: false },
-        });
-        return { status: "ok", version: `${name}-config-1` };
-      }
-      if (method === "plugin/install") {
-        installRequests.push(params);
-        return { authPolicy: "ON_USE", appsNeedingAuth: [] };
-      }
-      if (method === "config/read") {
-        return {
+test("Codex keeps disabled selections default-denied without remote plugin requests", async () => {
+  const state = codexLinearPluginState({ enabled: false });
+  const runtime = { manifest: pluginRuntimeSpecForRevision(revision(state)) };
+  const denied = {
+    features: { apps: false, plugins: false, remote_plugin: false },
+    apps: { _default: { enabled: false } },
+    plugins: { _default: { enabled: false } },
+  };
+  const { requests, value } = await runCodexRuntimeHelper(
+    runtime,
+    codexRequestDispatcher(codexApiKeyDisabledResponses()),
+  );
+  assert.deepEqual(plain(value), { successfulPluginIds: [], failures: [] });
+  // A disabled selection gets no network grant. Local configuration must reach readiness on its own.
+  const written = requests.find(({ method }) => method === "config/batchWrite");
+  assert.ok(written);
+  const edits = configEdits(written.params);
+  for (const [name, enabled] of Object.entries(denied.features)) {
+    assert.equal(edits.find(({ keyPath }) => keyPath === `features.${name}`)?.value, enabled);
+  }
+  for (const key of ["apps", "plugins"] as const) {
+    assert.deepEqual(edits.find(({ keyPath }) => keyPath === key)?.value, denied[key]);
+  }
+
+  const gateway = runOpenClawRuntimeHelper(runtime, []);
+  assert.ok("files" in gateway);
+  const configuration: unknown = gateway.files.get("/home/node/.openclaw/openclaw.json");
+  assert.ok(typeof configuration === "string");
+  const effective = JSON.parse(configuration) as {
+    plugins: {
+      entries: {
+        codex: {
           config: {
-            features: { apps: true, plugins: true, remote_plugin: true },
-            apps: { _default: { enabled: false } },
-            plugins: {
-              _default: { enabled: false },
-              [CODEX_LINEAR_NATIVE_ID]: { enabled: false },
-            },
-          },
-          origins: {},
-        };
-      }
-      throw new Error(`unexpected request ${method}`);
-    });
-
-    assert.deepEqual(
-      installRequests,
-      selectionOverride.enabled === false
-        ? []
-        : [
-            {
-              remoteMarketplaceName: "openai-curated-remote",
-              pluginName: CODEX_LINEAR_REMOTE_ID,
-            },
-          ],
-    );
-    assert.deepEqual(plain(value), {
-      successfulPluginIds:
-        selectionOverride.enabled === false ? [] : ["codex-plugin:linear@openai-curated-remote"],
-      failures: [],
-    });
-    assert.equal(
-      requests.some(
-        (request) =>
-          request.method === "config/batchWrite" &&
-          configEdits(request.params).some(
-            (edit) => edit.keyPath === "apps" && CODEX_LINEAR_APP_ID in edit.value,
-          ),
-      ),
-      false,
-    );
-
-    const gatewayRuntime = {
-      manifest: pluginRuntimeSpecForRevision(revision(state)),
-    };
-    const gateway = runOpenClawRuntimeHelper(gatewayRuntime, []);
-    assert.ok("files" in gateway);
-    const configuration: unknown = gateway.files.get("/home/node/.openclaw/openclaw.json");
-    assert.ok(typeof configuration === "string");
-    const effective = JSON.parse(configuration) as {
-      plugins: {
-        entries: {
-          codex: {
-            config: {
-              codexPlugins: {
-                enabled: boolean;
-                allow_all_plugins: boolean;
-                plugins: Record<string, unknown>;
-              };
+            codexPlugins: {
+              enabled: boolean;
+              allow_all_plugins: boolean;
+              plugins: Record<string, unknown>;
             };
           };
         };
       };
     };
-    const bridge = effective.plugins.entries.codex.config.codexPlugins;
-    assert.equal(bridge.enabled, true);
-    assert.equal(bridge.allow_all_plugins, false);
-    assert.deepEqual(bridge.plugins.linear, {
-      enabled: false,
-      marketplaceName: "openai-curated-remote",
-      pluginName: "linear",
-      allow_destructive_actions: "auto",
-    });
-  }
+  };
+  const bridge = effective.plugins.entries.codex.config.codexPlugins;
+  assert.equal(bridge.enabled, true);
+  assert.equal(bridge.allow_all_plugins, false);
+  assert.deepEqual(bridge.plugins.linear, {
+    enabled: false,
+    marketplaceName: "openai-curated-remote",
+    pluginName: "linear",
+    allow_destructive_actions: "auto",
+  });
 });
 
 test("Codex runtime installs and reports only enabled selections in mixed plugin sets", async () => {

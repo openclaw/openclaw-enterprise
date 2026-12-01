@@ -797,7 +797,7 @@
         "Codex runtime cannot report installation success when its deadline expires before the first attempt",
         "Codex selected-plugin search stops before writes or continuation when its budget expires",
         "Codex runtime helper keeps pre-install native uncertainty generic",
-        "Codex runtime keeps disabled selected plugins default-denied while preserving install identity",
+        "Codex keeps disabled selections default-denied without remote plugin requests",
         "Codex runtime installs and reports only enabled selections in mixed plugin sets",
         "Codex runtime helper fails before readiness when catalog identity is absent",
         "Codex runtime helper rejects catalog drift before app grants and readiness",

@@ -223,9 +223,9 @@ function codexToml(
   pluginDefaults: boolean,
 ): string {
   const plugins = `${
-    Object.keys(runtime.selections).length === 0
-      ? CODEX_NO_PLUGIN_FEATURES_TOML
-      : CODEX_SELECTED_PLUGIN_FEATURES_TOML
+    Object.values(runtime.selections).some((selection) => selection.enabled)
+      ? CODEX_SELECTED_PLUGIN_FEATURES_TOML
+      : CODEX_NO_PLUGIN_FEATURES_TOML
   }${pluginDefaults ? CODEX_PLUGIN_DEFAULTS_TOML : ""}`;
   const configuration =
     (runtime.providerTools === "none" ? 'web_search = "disabled"\n\n' : "") +

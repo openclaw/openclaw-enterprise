@@ -205,7 +205,10 @@ constraint and returns a detached snapshot of Driver identity, version, defaults
 and additions. Provisioning uses that saved policy even if startup defaults change. `scope.repositoryCredentials` marks an
 Agent with repository bindings: a Driver that routes repository hosts only through
 its own path refuses a rule that reaches them with a
-`SandboxNetworkPolicyConflictError` naming the rule.
+`SandboxNetworkPolicyConflictError` naming the rule. For a staged Codex PAT,
+`scope.pluginArtifactConsumer` names the executable that can download packages
+for enabled hosted plugins. A null consumer removes declared plugin artifact
+rules. Repository admission uses the same scope when checking the base policy.
 
 `observeNetworkPolicy(context, snapshot)` returns the provider resource version,
 policy version, load state, and whether the complete candidate matches.

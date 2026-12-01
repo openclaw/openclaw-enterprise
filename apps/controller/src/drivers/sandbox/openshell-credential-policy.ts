@@ -44,6 +44,20 @@ type McpCredentialRoute = OpenShellCredentialRouteBase & {
 };
 
 export type OpenShellCredentialRoute = RestCredentialRoute | McpCredentialRoute;
+
+/** OpenShell also matches HEAD against GET. Model credentials require the admitted method. */
+export function openShellModelMethodLimits(route: OpenShellCredentialRoute) {
+  if (
+    route.binding.consumer.kind === "model" &&
+    route.protocol === "rest" &&
+    route.rules.some(({ allow }) => allow.method === "GET") &&
+    !route.rules.some(({ allow }) => allow.method === "HEAD")
+  ) {
+    return { deny_rules: requestPaths(route.path).map((path) => ({ method: "HEAD", path })) };
+  }
+  return {};
+}
+
 type MutableCredentialRoute =
   | (Omit<RestCredentialRoute, "rules"> & { rules: RestRule[] })
   | (Omit<McpCredentialRoute, "rules"> & { rules: McpRule[] });
