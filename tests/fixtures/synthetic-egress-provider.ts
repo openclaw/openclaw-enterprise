@@ -1,47 +1,93 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:https";
+import type { TestContext } from "node:test";
 
-/**
- * @typedef {"reflect-split-id" | "reflect-encoded-arguments" | "reflect-message-citation"} CredentialMode
- * @typedef {"answer" | "reflect-body" | "reflect-header" | "oversize" | "incomplete"} PlainMode
- * @typedef {PlainMode | CredentialMode} ProviderMode
- * @typedef {{type: "output_text", text: string, annotations: readonly []}} OutputText
- * @typedef {{type: "message", id: string, status: string, role: string, content: OutputText[]}} Message
- * @typedef {{type: "function_call", id: string, call_id: string, name: string,
- *   arguments: string, status: string}} FunctionCall
- * @typedef {{id: string, object: string, model: string, created_at: number,
- *   status: string, output: (Message | FunctionCall)[],
- *   usage?: {input_tokens: number, input_tokens_details: {cached_tokens: number},
- *     output_tokens: number, output_tokens_details: {reasoning_tokens: number}, total_tokens: number}
- * }} SyntheticResponse
- * @typedef {{type: "response.created" | "response.completed", response: SyntheticResponse} |
- *   {type: "response.output_item.added" | "response.output_item.done", output_index: number,
- *     item: Message | FunctionCall} |
- *   {type: "response.content_part.added" | "response.content_part.done", item_id: string,
- *     output_index: number, content_index: number, part: OutputText} |
- *   {type: "response.output_text.delta", item_id: string, output_index: number, content_index: number,
- *     delta: string} |
- *   {type: "response.output_text.done", item_id: string, output_index: number, content_index: number,
- *     text: string} |
- *   {type: "response.function_call_arguments.delta", item_id: string, output_index: number, delta: string} |
- *   {type: "response.function_call_arguments.done", item_id: string, output_index: number, arguments: string}
- * } SyntheticEvent
- */
+type CredentialMode = "reflect-split-id" | "reflect-encoded-arguments" | "reflect-message-citation";
+type PlainMode = "answer" | "reflect-body" | "reflect-header" | "oversize" | "incomplete";
+type ProviderMode = PlainMode | CredentialMode;
+type EventOptions =
+  { mode?: ProviderMode; credential: string } | { mode?: PlainMode; credential?: string };
+type OutputText = { type: "output_text"; text: string; annotations: readonly [] };
+type Message = { type: "message"; id: string; status: string; role: string; content: OutputText[] };
+type FunctionCall = {
+  type: "function_call";
+  id: string;
+  call_id: string;
+  name: string;
+  arguments: string;
+  status: string;
+};
+type SyntheticResponse = {
+  id: string;
+  object: string;
+  model: string;
+  created_at: number;
+  status: string;
+  output: (Message | FunctionCall)[];
+  usage?: {
+    input_tokens: number;
+    input_tokens_details: { cached_tokens: number };
+    output_tokens: number;
+    output_tokens_details: { reasoning_tokens: number };
+    total_tokens: number;
+  };
+};
+type ResponseEvent = {
+  type: "response.created" | "response.completed";
+  response: SyntheticResponse;
+};
+type OutputDelta = {
+  type: "response.output_text.delta";
+  item_id: string;
+  output_index: number;
+  content_index: number;
+  delta: string;
+};
+export type SyntheticEvent =
+  | ResponseEvent
+  | OutputDelta
+  | {
+      type: "response.output_item.added" | "response.output_item.done";
+      output_index: number;
+      item: Message | FunctionCall;
+    }
+  | {
+      type: "response.content_part.added" | "response.content_part.done";
+      item_id: string;
+      output_index: number;
+      content_index: number;
+      part: OutputText;
+    }
+  | {
+      type: "response.output_text.done";
+      item_id: string;
+      output_index: number;
+      content_index: number;
+      text: string;
+    }
+  | {
+      type: "response.function_call_arguments.delta";
+      item_id: string;
+      output_index: number;
+      delta: string;
+    }
+  | {
+      type: "response.function_call_arguments.done";
+      item_id: string;
+      output_index: number;
+      arguments: string;
+    };
 
 // This origin implements only the external provider wire, never OCE authorization,
 // credential selection, installation evidence, or the supervisor's response policy.
-/**
- * @param {string} model
- * @param {string} text
- * @param {{mode: CredentialMode, credential: string} | {mode?: PlainMode, credential?: string}} [options]
- * @returns {SyntheticEvent[]}
- */
-export function syntheticResponsesEvents(model, text, { mode, credential } = {}) {
-  /** @type {[OutputText]} */
-  const content = [{ type: "output_text", text, annotations: [] }];
-  /** @type {Message} */
-  const message = {
+export function syntheticResponsesEvents(
+  model: string,
+  text: string,
+  { mode, credential }: EventOptions = {},
+): SyntheticEvent[] {
+  const content: [OutputText] = [{ type: "output_text", text, annotations: [] }];
+  const message: Message = {
     type: "message",
     id: "msg_synthetic",
     status: "completed",
@@ -49,14 +95,16 @@ export function syntheticResponsesEvents(model, text, { mode, credential } = {})
     content,
   };
   const base = { id: "resp_synthetic", object: "response", model, created_at: 1 };
-  /** @type {[
-   *   Extract<SyntheticEvent, {response: SyntheticResponse}>,
-   *   SyntheticEvent, SyntheticEvent,
-   *   Extract<SyntheticEvent, {type: "response.output_text.delta"}>,
-   *   SyntheticEvent, SyntheticEvent, SyntheticEvent,
-   *   Extract<SyntheticEvent, {response: SyntheticResponse}>,
-   * ]} */
-  const events = [
+  const events: [
+    ResponseEvent,
+    SyntheticEvent,
+    SyntheticEvent,
+    OutputDelta,
+    SyntheticEvent,
+    SyntheticEvent,
+    SyntheticEvent,
+    ResponseEvent,
+  ] = [
     { type: "response.created", response: { ...base, status: "in_progress", output: [] } },
     {
       type: "response.output_item.added",
@@ -133,8 +181,7 @@ export function syntheticResponsesEvents(model, text, { mode, credential } = {})
       credential,
       (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
     ).join("")}"}`;
-    /** @type {FunctionCall} */
-    const call = {
+    const call: FunctionCall = {
       type: "function_call",
       id: "fc_synthetic",
       call_id: "call_synthetic",
@@ -176,15 +223,9 @@ export function syntheticResponsesEvents(model, text, { mode, credential } = {})
 
 // The first message leaves a citation open. Stripping citations from the joined messages
 // hides the start of text that a reader of the second message sees in full.
-/**
- * @template {{id: string}} Message
- * @param {Message} message
- * @param {string} text
- */
-export function outputWithIndependentCitation(message, text) {
+export function outputWithIndependentCitation<T extends { id: string }>(message: T, text: string) {
   const split = Math.floor(text.length / 2);
-  /** @param {...string} parts @returns {OutputText[]} */
-  const content = (...parts) =>
+  const content = (...parts: string[]): OutputText[] =>
     parts.map((text) => ({ type: "output_text", text, annotations: [] }));
   return [
     { ...message, content: content("ordinary <oai-mem-citation>unclosed") },
@@ -199,34 +240,29 @@ export function outputWithIndependentCitation(message, text) {
   ];
 }
 
-/** @param {readonly {type: string}[]} events */
-export function encodeSyntheticEvents(events) {
+export function encodeSyntheticEvents(events: readonly { type: string }[]) {
   return Buffer.from(
     events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
   );
 }
 
-/** @param {unknown} value @returns {value is Record<string, unknown>} */
-function isRecord(value) {
+function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** @param {string} wire */
-function parseProviderBody(wire) {
-  /** @type {unknown} */
-  const body = JSON.parse(wire);
+function parseProviderBody(wire: string) {
+  const body: unknown = JSON.parse(wire);
   // Non-object JSON has no request fields. Keep its redacted observation before
   // the request-shape checks reject it, just as for a missing model.
   assert.ok(body !== null);
   const fields = isRecord(body) ? body : {};
-  /** @type {unknown} */
-  const tools = fields.tools ?? [];
+  const tools: unknown = fields.tools ?? [];
   assert.ok(Array.isArray(tools));
   return {
     model: fields.model,
     stream: fields.stream,
     store: fields.store,
-    tools: tools.map((/** @type {unknown} */ tool) => {
+    tools: tools.map((tool: unknown) => {
       assert.ok(tool !== null);
       const type = isRecord(tool) ? tool.type : undefined;
       return { type: typeof type === "string" ? type : "unrecognized" };
@@ -234,28 +270,45 @@ function parseProviderBody(wire) {
   };
 }
 
-/** Counts every request independently, including requests with rejected credentials.
- * Only the two explicitly synthetic values may be reflected; raw requests are never logged.
- * @param {Pick<import("node:test").TestContext, "after">} t
- * @param {{bindHost: string, bindPort: number, certificatePath: string, privateKeyPath: string,
- *   model?: string}} configuration
- * @param {{initial: string, rotated: string}} credentials
- */
-export async function startSyntheticEgressProvider(t, configuration, credentials) {
+type ProviderConfiguration = {
+  bindHost: string;
+  bindPort: number;
+  certificatePath: string;
+  privateKeyPath: string;
+  model?: string;
+};
+type Credentials = { initial: string; rotated: string };
+type ProviderObservation = {
+  number: number;
+  mode: ProviderMode;
+  at: string;
+  method: string;
+  path: string;
+  credentialVersion: keyof Credentials | "unrecognized";
+  status?: number;
+  responseBytes?: number;
+  requestBytes?: number;
+  model?: string | undefined;
+  stream?: boolean;
+  store?: false | "unrecognized";
+  nonce?: string | undefined;
+  toolTypes?: string[];
+};
+
+// Count requests independently, including rejected credentials. Only the two
+// explicitly synthetic values may be reflected; raw requests are never logged.
+export async function startSyntheticEgressProvider(
+  t: Pick<TestContext, "after">,
+  configuration: ProviderConfiguration,
+  credentials: Credentials,
+) {
   assert.deepEqual(Object.keys(credentials).sort(), ["initial", "rotated"]);
   for (const value of Object.values(credentials)) {
     assert.match(value, /^SYNTHETIC-OCE-EGRESS-[a-f0-9-]+-v[12]$/);
   }
-  /** @type {ProviderMode} */
-  let mode = "answer";
-  /** @typedef {{number: number, mode: ProviderMode, at: string, method: string, path: string,
-   *   credentialVersion: keyof typeof credentials | "unrecognized", status?: number, responseBytes?: number,
-   *   requestBytes?: number, model?: string | undefined, stream?: boolean, store?: false | "unrecognized",
-   *   nonce?: string | undefined, toolTypes?: string[]}} ProviderObservation */
-  /** @type {ProviderObservation[]} */
-  const observations = [];
-  /** @type {{request: number, code: "SYNTHETIC_PROVIDER_REQUEST_FAILED"}[]} */
-  const errors = [];
+  let mode: ProviderMode = "answer";
+  const observations: ProviderObservation[] = [];
+  const errors: { request: number; code: "SYNTHETIC_PROVIDER_REQUEST_FAILED" }[] = [];
   const server = createServer(
     {
       cert: await readFile(configuration.certificatePath),
@@ -263,8 +316,7 @@ export async function startSyntheticEgressProvider(t, configuration, credentials
     },
     async (request, response) => {
       // Reserve the count before reading the body: denial cannot hide an incomplete send.
-      /** @type {ProviderObservation} */
-      const observation = {
+      const observation: ProviderObservation = {
         number: observations.length + 1,
         mode,
         at: new Date().toISOString(),
@@ -275,8 +327,7 @@ export async function startSyntheticEgressProvider(t, configuration, credentials
       observations.push(observation);
       try {
         const responseMode = observation.mode;
-        /** @type {(keyof typeof credentials)[]} */
-        const versions = ["initial", "rotated"];
+        const versions: (keyof Credentials)[] = ["initial", "rotated"];
         const version = versions.find(
           (label) => request.headers.authorization === `Bearer ${credentials[label]}`,
         );
@@ -291,10 +342,9 @@ export async function startSyntheticEgressProvider(t, configuration, credentials
           response.writeHead(404).end();
           return;
         }
-        const chunks = [];
+        const chunks: Buffer[] = [];
         let bytes = 0;
-        /** @type {AsyncIterable<unknown, unknown, unknown>} */
-        const source = request;
+        const source: AsyncIterable<unknown, unknown, unknown> = request;
         for await (const chunk of source) {
           assert.ok(Buffer.isBuffer(chunk));
           bytes += chunk.length;
@@ -325,7 +375,10 @@ export async function startSyntheticEgressProvider(t, configuration, credentials
               ),
             ),
           ],
-        });
+        } satisfies Pick<
+          ProviderObservation,
+          "requestBytes" | "model" | "stream" | "store" | "nonce" | "toolTypes"
+        >);
         assert.ok(typeof body.model === "string");
         assert.equal(body.model, configuration.model);
         assert.equal(body.stream, true, "the genuine Codex caller must use HTTP/SSE");
@@ -346,8 +399,10 @@ export async function startSyntheticEgressProvider(t, configuration, credentials
             syntheticResponsesEvents(body.model, "x".repeat(4 * 1024 * 1024 + 1)),
           );
         }
-        /** @type {Record<string, string>} */
-        const headers = { "content-type": "text/event-stream", "cache-control": "no-cache" };
+        const headers: Record<string, string> = {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+        };
         if (responseMode === "reflect-header") {
           headers["x-synthetic-reflection"] = credentials[version];
         }
@@ -360,17 +415,15 @@ export async function startSyntheticEgressProvider(t, configuration, credentials
         // Multiple HTTP chunks, splitting JSON/event boundaries, exercise finite stream staging.
         for (let offset = 0; offset < responseBody.length; offset += 1021) {
           if (!response.write(responseBody.subarray(offset, offset + 1021))) {
-            await /** @type {Promise<void>} */ (
-              new Promise((resolve) => {
-                const finish = () => {
-                  response.removeListener("drain", finish);
-                  response.removeListener("close", finish);
-                  resolve();
-                };
-                response.once("drain", finish);
-                response.once("close", finish);
-              })
-            );
+            await new Promise<void>((resolve) => {
+              const finish = () => {
+                response.removeListener("drain", finish);
+                response.removeListener("close", finish);
+                resolve();
+              };
+              response.once("drain", finish);
+              response.once("close", finish);
+            });
           }
           if (response.destroyed) {
             break;
@@ -403,16 +456,14 @@ export async function startSyntheticEgressProvider(t, configuration, credentials
     if (!server.listening) {
       return;
     }
-    return /** @type {Promise<void>} */ (
-      new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    return new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
     );
   });
-  await /** @type {Promise<void>} */ (
-    new Promise((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(configuration.bindPort, configuration.bindHost, resolve);
-    })
-  );
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(configuration.bindPort, configuration.bindHost, resolve);
+  });
   const address = server.address();
   assert.ok(address && typeof address === "object");
   return {
@@ -425,8 +476,7 @@ export async function startSyntheticEgressProvider(t, configuration, credentials
     get tcpConnections() {
       return tcpConnections;
     },
-    /** @param {ProviderMode} value */
-    setMode(value) {
+    setMode(value: ProviderMode) {
       assert.ok(
         [
           "answer",
