@@ -7,7 +7,7 @@ import {
   CredentialSourceListResponse,
   CredentialSourceResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { bindRole, grantRole } from "../helpers/iam-grants.ts";
 import {
   assertDeviceAudit,

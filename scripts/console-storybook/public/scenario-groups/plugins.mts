@@ -7,6 +7,7 @@ import type {
 import type { StoryAction } from "../../story-action.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
+  calendarPlugin,
   pluginCapabilities,
   pluginCatalog,
   pluginDiscovery,
@@ -14,6 +15,7 @@ import {
   pluginSelectionState,
   projectTrackerPlugin,
 } from "../plugin-scenario-data.mts";
+import type { createFixtureFetch } from "../preview-rules.mts";
 
 type PluginScenario = {
   name: string;
@@ -33,10 +35,11 @@ type PluginScenario = {
       group: "Pages/Agent detail";
       path: string;
       slack: true;
-      auth: "codex_pat";
+      auth: "oauth";
       agentPlugins: PluginDesiredState;
       agentPluginApprovers: PluginApprovers;
       pluginDiscovery: typeof pluginDiscovery;
+      rules?: Parameters<typeof createFixtureFetch>[0];
     }
 );
 
@@ -103,7 +106,8 @@ export const pluginsScenarios = {
       "Type create into Filter tools one character at a time; only Create event remains. Clear the search to restore the other tools.",
       "Compare Create event's ID beneath its title with its key in Plugin selections JSON after Done.",
       "Inspect Require approval for: Write actions is selected. Choose Every action, Provider default, or No additional approval to compare the available scopes.",
-      "Change Calendar's default reviewer to Human, click Done, and inspect toolDefaults.approval and toolDefaults.reviewer in Plugin selections JSON.",
+      "Tab to Tool policy for Create event and press Enter. Click Tool policy to close it, then click again to reopen it. Its reviewer should show Automatic review. Use Set reviewer for all tools, change Calendar's default reviewer to Human, and check that Create event now shows Human.",
+      "Click Done and inspect toolDefaults.approval and toolDefaults.reviewer in Plugin selections JSON.",
       "Choose inheritance to omit the reviewer field without changing default approval or tool overrides.",
       "Use a tool toggle to set enabled or disabled explicitly; Tool policy opens overrides and lets you restore inheritance. Set reviewer for all tools jumps to the plugin default reviewer because this Driver does not support per-tool reviewers.",
     ],
@@ -335,36 +339,68 @@ export function pluginApproverScenarios(draft: string) {
       approvers: [{ channel: "teams", id: "person-1" }],
     } satisfies PluginDesiredSelection,
   };
+  const pluginApproversInherited = {
+    group: "Pages/Agent detail",
+    name: "Plugin approver inheritance",
+    path: draft,
+    slack: true,
+    auth: "oauth",
+    agentPlugins: structuredClone(pluginSelectionState),
+    agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
+    pluginCapabilities: overrideApproverCapabilities,
+    pluginDiscovery,
+    actions: [
+      click("Plugins"),
+      click("Configure plugins"),
+      { selector: 'button[aria-label="Calendar"]', click: true },
+      {
+        selector: 'details.plugin-tool-row[data-tool="app_calendar/create_event"] > summary',
+        click: true,
+      },
+    ],
+    description:
+      "The Agent default has one workspace-qualified Slack user. Calendar inherits that list, and Create event inherits Calendar. Clearing a plugin or tool override restores inheritance.",
+    gap: overrideApproverGap,
+  } satisfies PluginScenario;
   return {
-    pluginApproversInherited: {
-      group: "Pages/Agent detail",
-      name: "Plugin approver inheritance",
-      path: draft,
-      slack: true,
-      auth: "codex_pat",
-      agentPlugins: structuredClone(pluginSelectionState),
-      agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
-      pluginCapabilities: overrideApproverCapabilities,
-      pluginDiscovery,
-      actions: [
-        click("Plugins"),
-        click("Configure plugins"),
-        { selector: 'button[aria-label="Calendar"]', click: true },
-        {
-          selector: 'details.plugin-tool-row[data-tool="app_calendar/create_event"] > summary',
-          click: true,
-        },
-      ],
+    pluginApproversInherited,
+    savedToolPolicyWhileLoading: {
+      ...pluginApproversInherited,
+      name: "Tool policy while saved tools load",
       description:
-        "The Agent default has one workspace-qualified Slack user. Calendar inherits that list, and Create event inherits Calendar. Clearing a plugin or tool override restores inheritance.",
-      gap: overrideApproverGap,
+        "Selecting Calendar gives you ten seconds to press Enable plugin, a tool checkbox or a closed policy disclosure before the saved tool names load.",
+      actions: [click("Plugins"), click("Configure plugins")],
+      rules: [{ suffix: "/plugins/details", method: "POST", delayMs: 10_000 }],
+      pluginDiscovery: {
+        ...pluginDiscovery,
+        details: {
+          ...pluginDiscovery.details,
+          [calendarPlugin.remoteId]: {
+            ...calendarPlugin,
+            // Keep the saved rows in place when their names arrive.
+            tools: calendarPlugin.tools.filter((tool) =>
+              Object.hasOwn(calendarSelection.tools, tool.id),
+            ),
+          },
+        },
+      },
+      steps: [
+        "Try each gesture at 1440 px and 390 px. Select Calendar, then scroll to the tool rows if needed. While Loading tools… is visible and both policies are closed, press and hold the primary mouse button on the app_calendar/create_event label. Keep clear of the enablement switch.",
+        "Wait for Create event and Delete event to appear. Release without moving the pointer. Only Create event should open.",
+        "Reset story or reload the standalone preview. Select Calendar and press and hold the same tool ID again. When the names appear, move to the Delete event summary with the button still held, then release. Both policies should remain closed.",
+        "Reset the story, click Calendar and hold the app_calendar/create_event checkbox while Loading tools… is visible. Follow that checkbox if it moves, then release on the renamed Create event checkbox. Only Create event should turn on. Close without saving.",
+        "Reset the story, click Calendar and hold the same checkbox while the tool ID is visible. After the names appear, release outside both checkboxes. Neither override should change. Close without saving.",
+        "Reset the story and click Calendar. While app_calendar/create_event is shown, Tab from Filter tools to its summary and press Enter. Tab past the checkbox to Enable app_calendar/create_event. When Create event appears, the same dropdown should keep focus without a value change. Close without saving.",
+        "Reset the story and select Calendar. While Loading tools… is visible, choose Selected Slack users in Calendar plugin approvers and type Ale in the people picker. When Create event and Delete event appear, check that the picker stays focused with Ale visible, then type x to continue to Alex. Do not select a result. Plugin selections JSON should remain unchanged.",
+        "Reset the story and select Calendar. While Loading tools… is visible, press and hold Enable plugin itself, not a tool switch. After the tools load successfully, release on Enable plugin. Calendar should turn off in the draft. Reset and repeat, dragging away before release. Calendar should stay on. Close without saving.",
+      ],
     },
     pluginApproversOverrides: {
       group: "Pages/Agent detail",
       name: "Plugin and tool approver overrides",
       path: draft,
       slack: true,
-      auth: "codex_pat",
+      auth: "oauth",
       agentPlugins: pluginApproverOverrides,
       agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
       pluginCapabilities: overrideApproverCapabilities,
@@ -392,7 +428,7 @@ export function pluginApproverScenarios(draft: string) {
       name: "No Slack approvers hints",
       path: draft,
       slack: true,
-      auth: "codex_pat",
+      auth: "oauth",
       agentPlugins: pluginApproverNoneHints,
       agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
       pluginCapabilities: overrideApproverCapabilities,
@@ -416,7 +452,7 @@ export function pluginApproverScenarios(draft: string) {
       name: "Preserved non-Slack approver",
       path: draft,
       slack: true,
-      auth: "codex_pat",
+      auth: "oauth",
       agentPlugins: pluginApproverPreservedHints,
       agentPluginApprovers: [{ channel: "slack", id: "team:TDEMO123:user:UDEMO123" }],
       pluginCapabilities: overrideApproverCapabilities,
