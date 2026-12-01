@@ -188,7 +188,33 @@ content rules check the Teams settings, and Helm validates both public
 listeners with one rule. The WebKit browser run and its CI lane were removed.
 The runtime guarded-fetch case proves only proxy selection, and First Agent
 Smoke sends an unsigned `POST` and a `GET` through Envoy to a Teams callback.
-At `5e6d0d987` on macOS, the static and docs checks passed; 535 integration cases, 376 Kubernetes Compute conformance cases and 98 Helm packaging cases passed; and 1,548 of 1,574 Console browser cases passed, with the 19 failures also failing at `ea03f8078`. Helm rendered byte-identical manifests for valid values. The live Teams, directory, Helm channel-egress and Storybook evidence must be regenerated at the final head.
+At `5e6d0d987` on macOS, the static and docs checks passed; 535 integration cases, 376 Kubernetes Compute conformance cases and 98 Helm packaging cases passed; and 1,548 of 1,574 Console browser cases passed, with the 19 failures also failing at `ea03f8078`. Helm rendered byte-identical manifests for valid values. The next entry records the live and Storybook evidence for this design.
+
+**2026-12-01, live Teams at `5d79eef1953dd08efa662769432825e0eae7a8b5`.** Disposable
+arm64 k3d clusters ran the Helm-installed OCC, PostgreSQL and Envoy with
+controller `sha256:370b955b…` and runtime `sha256:ee531803…`. Microsoft Teams
+sent signed callbacks through a temporary Dev Tunnel to the `channels` listener.
+
+- The Console deployed and redeployed a Teams Agent with a static Credential
+  Source; the bot replied in a personal chat on both revisions. A wrong
+  password returned `400 CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED`, and the
+  serving revision and Gateway Pod stayed.
+- An allowed channel mention got a threaded reply. A message without a mention
+  and a denied sender's mention reached the Gateway and got no reply. A
+  callback for a second registered bot returned `401`. The Gateway saved the
+  same inline PNG bytes that Graph returned, and the Agent replied with digits
+  only the image contained.
+- Through Envoy, unsigned and reserved-identity callbacks returned `401`;
+  `GET`, a neighboring path, the native handler path and the native browser
+  administration path returned `404`.
+- Through the shared provider transport, channel and member lookup returned the
+  expected IDs in a Team with consent and `400 CHANNEL_DIRECTORY_MISSING_SCOPE`
+  in a Team without consent.
+- The credentialed Helm channel-egress case passed for Slack-only, Teams-only
+  and combined Agents, with cross-Agent and Harness listener denials and one
+  live Slack reply with one native Codex turn after cutover.
+- Storybook was rebuilt at this commit, including the shared Slack and Teams
+  directory field and the Teams `403` and `501` lookup states.
 
 ## Change record
 
@@ -198,3 +224,4 @@ At `5e6d0d987` on macOS, the static and docs checks passed; 535 integration case
 - 2026-12-01: Recorded the member lookup fix and the live Graph consent results.
 - 2026-12-01: Reorganized into current design, open holds and a dated verification record.
 - 2026-12-01: Updated the design for the shared directory field, provider transport, callback route kind, Teams settings rules and Helm listener validation.
+- 2026-12-01: Recorded the live Teams, directory, Helm channel-egress and Storybook evidence at `5d79eef19`.
