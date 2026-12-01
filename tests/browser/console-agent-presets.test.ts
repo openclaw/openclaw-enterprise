@@ -183,8 +183,6 @@ async function createTokenServiceConsoleFixture(t: TestContext) {
   const secretDriver = createTestSecretDriver({ id: "console-preset-token-storage" });
   const core = new FakeSecretCoreV1Api();
   const installation = buildSandboxInstallation();
-  Reflect.deleteProperty(installation.drivers, "credential_gateway");
-  Reflect.deleteProperty(installation.backend[0]?.drivers ?? {}, "credential_gateway");
   const runtime = await loadSelectedOpenShellAgentInstallation(t, {
     installation,
     computeId: "console-preset-compute",
