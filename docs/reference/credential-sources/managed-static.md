@@ -39,6 +39,8 @@ HTTP request on port 443. Deployment requires the Installation ceiling to permit
 | `chatgpt.com`     | GET    | `/backend-api/wham/settings/user`              |
 | `chatgpt.com`     | GET    | `/backend-api/wham/usage`                      |
 
+OpenShell also matches `HEAD` on the fixed `GET` routes above. Hosted plugin reads explicitly deny `HEAD`.
+
 Remove the exception once OpenShell enforces HTTPS during substitution and a
 native test verifies that a matching plaintext request cannot receive the PAT.
 OpenShell already [reports the transport scheme to middleware](https://github.com/ai-openshell/openshell/pull/4397).
