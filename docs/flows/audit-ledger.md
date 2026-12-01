@@ -104,22 +104,22 @@ and results on its persistent volume. Other covered routes save
 and authentication errors.
 
 The result hook covers account, service-key, sign-in, recovery, and native
-administration routes. A route with a separate check or recorder can save only
-a result. A resource API `405` records `methodNotAllowed`. Google and OIDC
-callbacks use an authentication recorder. Runtime log reads use a disclosure
-recorder.
+administration routes. Separate checks can give result-only records.
+A resource API `405` records `methodNotAllowed`. Google and OIDC callbacks use
+the authentication recorder. Runtime log reads use the disclosure recorder.
 
-At graceful shutdown, OCC waits for tracked resource API requests in
-`occApiRoutes` that reached admission to finish their result audit attempt before
-closing State, even after a client disconnect. The drain excludes Agent chat,
-which can own the socket, and the separate account and authentication routes.
-If requests remain after sockets close, `http.audit_drain_started` gives the
-count and oldest request and operation IDs. `http.audit_drain_finished` gives
-elapsed milliseconds and:
+At shutdown, OCC waits for audited `occApiRoutes` handlers and result writes,
+even after a disconnect. These writes include early rejections and shutdown
+`503` responses. The wait excludes admitted Agent chat handlers that can own
+the socket, and separate account and authentication routes.
 
-- `recorded`: result audits were saved; requests can still have failed.
-- `reconcile`: investigate the first affected request.
-  `AUDIT_RESULT_UNCONFIRMED` means the append was not confirmed.
+If requests remain after sockets close, `http.audit_drain_started` reports the
+count and oldest request and operation IDs. `http.audit_drain_finished` reports
+elapsed milliseconds and the outcome.
+
+- `recorded` means OCC saved the results, including request failures.
+- `reconcile` identifies the first unconfirmed request.
+  `AUDIT_RESULT_UNCONFIRMED` indicates an unconfirmed write.
   `COMMIT_OUTCOME_UNKNOWN` means PostgreSQL can still commit after OCC exits.
 
 For `occ-api`, the Collector exports `request.id` when available and

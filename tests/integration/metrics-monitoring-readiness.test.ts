@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import test from "node:test";
+import { createServer, type RequestListener, type ServerResponse } from "node:http";
+import test, { type TestContext } from "node:test";
 
 import {
   checkGrafanaDatasource,
@@ -9,16 +9,16 @@ import {
   portClash,
   queryPrometheus,
   waitForMonitoring,
-} from "../helpers/metrics-monitoring-readiness.mjs";
+} from "../helpers/metrics-monitoring-readiness.ts";
 import { listen } from "../helpers/listen.ts";
 
-async function loopbackServer(t, respond) {
+async function loopbackServer(t: TestContext, respond: RequestListener) {
   const server = createServer(respond);
   return `http://127.0.0.1:${await listen(t, server)}`;
 }
 
 // The diagnostic a non-retryable readiness query error carries.
-const queryError = (stage, lastHttpStatus) => ({
+const queryError = (stage: string, lastHttpStatus: number) => ({
   openclawCiDiagnostic: {
     kind: "metrics-monitoring",
     stage,
@@ -28,7 +28,7 @@ const queryError = (stage, lastHttpStatus) => ({
 });
 
 // Successful headers, then a truncated JSON body and a dropped connection.
-function interruptBody(response) {
+function interruptBody(response: ServerResponse) {
   response.flushHeaders();
   response.write('{"status":');
   setTimeout(() => response.destroy(), 50);
@@ -54,9 +54,7 @@ test("non-retryable Grafana health failures retain their stage and status", asyn
       "grafana-health",
       async () => {
         attempts += 1;
-        const error = new Error("Grafana health returned HTTP 401");
-        error.httpStatus = 401;
-        throw error;
+        throw Object.assign(new Error("Grafana health returned HTTP 401"), { httpStatus: 401 });
       },
       [],
     ),
@@ -177,7 +175,14 @@ test("null or malformed Prometheus responses retain their stage and status", asy
 
 test("monitoring ports are distinct and picked within a bound", async () => {
   const picks = [9100, 9100, 9200];
-  assert.deepEqual(await distinctPorts(2, async () => picks.shift()), [9100, 9200]);
+  assert.deepEqual(
+    await distinctPorts(2, async () => {
+      const port = picks.shift();
+      assert.ok(port !== undefined);
+      return port;
+    }),
+    [9100, 9200],
+  );
   let picked = 0;
   await assert.rejects(
     distinctPorts(
@@ -221,4 +226,33 @@ test("a container log diagnostic keeps the last lines one per entry", () => {
     containerLogTail(log),
     Array.from({ length: 15 }, (_, index) => `line ${index + 15}`),
   );
+});
+
+test("a container exit preserves the role and exit code without attempting a query", async () => {
+  let reads = 0;
+  await assert.rejects(
+    waitForMonitoring(
+      "prometheus-up",
+      async () => {
+        reads += 1;
+        return true;
+      },
+      [["agent", "test-agent"]],
+      async (name) => {
+        assert.equal(name, "test-agent");
+        return { Running: false, ExitCode: 1 };
+      },
+    ),
+    {
+      openclawCiDiagnostic: {
+        kind: "metrics-monitoring",
+        stage: "prometheus-up",
+        reason: "container-exited",
+        container: "agent",
+        exitCode: 1,
+        lastHttpStatus: undefined,
+      },
+    },
+  );
+  assert.equal(reads, 0);
 });
