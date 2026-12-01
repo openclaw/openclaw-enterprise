@@ -9,7 +9,7 @@ import type { createStaticEgressExchange } from "../helpers/static-egress-exchan
 import {
   encodeSyntheticEvents,
   type syntheticResponsesEvents,
-} from "../fixtures/synthetic-egress-provider.mjs";
+} from "../fixtures/synthetic-egress-provider.ts";
 import captured from "../fixtures/static-egress/codex-responses.json" with { type: "json" };
 
 type SyntheticEvent = ReturnType<typeof syntheticResponsesEvents>[number];

@@ -2351,7 +2351,7 @@ if (args[0] === "pull") {
   test("OpenShell prepares the source selection once and passes the resulting inputs to a gateway file", async (t) => {
     const root = await fixture(t);
     const lane = "openshell";
-    const file = "tests/integration/openshell-refresh-real.test.ts";
+    const file = "tests/integration/openshell-withdrawal-real.test.ts";
     const sourceRevision = "a".repeat(40);
     const baseEnv = {
       OPENAI_API_KEY: "synthetic-fixture-credential",
@@ -2431,17 +2431,14 @@ if (args[0] === "pull") {
            assert.equal(prepared.env[key], value);
          }
          const application = new URL(prepared.env.OCC_TEST_DATABASE_URL);
-         const migration = new URL(prepared.env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL);
          assert.equal(application.username, "occ_app");
-         assert.equal(migration.username, "occ_migrator");
-         assert.equal(migration.host, application.host);
-         assert.equal(migration.pathname, application.pathname);
+         assert.equal(prepared.env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL, undefined);
          await prepared.cleanup();`,
         statePath,
         {
           ...baseEnv,
           ...env,
-          // Main's stock scratch case retains its PAT path; the candidate refresh uses API keys.
+          // The stock scratch case uses its PAT. The candidate withdrawal uses an API key.
           ...(name === "stock"
             ? { OPENAI_API_KEY: "", CODEX_ACCESS_TOKEN: "synthetic-fixture-credential" }
             : {}),

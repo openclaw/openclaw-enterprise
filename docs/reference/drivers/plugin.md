@@ -41,6 +41,7 @@ The [shared interface](../../../packages/contracts/src/drivers/plugin/index.ts) 
   `gateway` field remains in the interface and OCC passes `undefined`. The
   Plugin Driver can refuse placements that cannot deliver its credential. OCC
   checks placement on save and deployment.
+- `hostedAccountRequests(selections)` (optional) returns exact GET and POST destinations for the enabled hosted plugin workflow. OCC binds each request to the existing managed PAT and its executable. The Driver receives the saved selections without credential material. See [Codex hosted requests](codex-plugin.md#hosted-requests-with-a-managed-pat).
 - `describeDeployment({plugin, selection, connections})` (optional) returns
   [deployment requirements](../../../packages/contracts/src/drivers/plugin/deployment.ts)
   for one admitted catalog identity. The OpenClaw Driver accepts

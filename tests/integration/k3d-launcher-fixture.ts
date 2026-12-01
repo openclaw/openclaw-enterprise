@@ -449,7 +449,7 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
         "--lane",
         "openshell",
         selection,
-        "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs",
+        "tests/integration/openshell-gateway-tool-policy-real.test.ts",
         "--state",
         join(state, "state.json"),
         "--github-env",
@@ -472,7 +472,7 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       "--test",
       "--test-concurrency=1",
       "tests/integration/openshell-gateway-tool-policy-real.test.ts",
-      "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs",
+      "tests/integration/openshell-native-lifecycle.mjs",
     ]);
     assert.equal(recorded.openShellHarness, "openclaw");
   } else if (action === "test") {
@@ -482,7 +482,7 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
       "tests/integration/harness-topology-k3d-routing-real.test.mjs",
     ]);
   } else {
-    assert.deepEqual(recorded.args, ["scripts/k3d-demo.mjs"]);
+    assert.deepEqual(recorded.args, ["scripts/k3d-demo.ts"]);
   }
   if (action === "test") {
     assert.equal(recorded.demoState, "");
