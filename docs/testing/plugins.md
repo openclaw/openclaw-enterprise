@@ -32,6 +32,24 @@ node --test tests/integration/kubernetes-plugin-status-real.test.ts
 
 This checks status transport and restart behavior with controlled producers. It does not prove native plugin compatibility.
 
+## Imported plugins on dedicated OpenClaw
+
+Use a dedicated Kubernetes OpenClaw Agent with the OpenShell Sandbox for hosted
+MCP. [Import a package](../guides/topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent)
+and record the release digest, Agent revision and runtime image digest.
+
+- For skills, check a supporting file from a fresh turn. Restart and repeat
+  without the upload archive. Verify a new release changes the result only after
+  a new deployment. A workspace skill with the same name can take precedence.
+- For a hosted server, enable one harmless tool and leave another disabled.
+  Check the provider's request count. The selected tool must reach the server,
+  and the disabled tool must produce zero requests. Withdraw the Source, restart
+  the worker and check again. Repeat both paths for a mixed release.
+
+The [delivery plan](../../specs/plans/20261105-dedicated-openclaw-plugin-import.md#verification)
+distinguishes earlier runs with patched Gateways from this runtime. A Console
+preview or saved release is insufficient evidence of deployment.
+
 ## Native startup metadata reads
 
 After credential authorization under the [contribution policy](../../CONTRIBUTING.md), inject `CODEX_ACCESS_TOKEN` without printing it. Set `OCC_TEST_KUBERNETES_AGENT_IMAGE` to an available immutable image containing Codex `0.164.0`, and start Docker.
@@ -39,7 +57,7 @@ After credential authorization under the [contribution policy](../../CONTRIBUTIN
 ```sh
 OCC_TEST_CODEX_STARTUP_READS_REAL=1 node --test \
   --test-name-pattern='native Codex app-server' \
-  tests/integration/codex-plugin-startup-reads-real.test.mjs
+  tests/integration/codex-plugin-startup-reads-real.test.ts
 ```
 
 The test removes its container. It checks the authenticated metadata protocol, not a model turn or connector call.
