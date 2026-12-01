@@ -85,6 +85,17 @@ async function startAttemptAudit({ token, revisionId }) {
         .filter(Boolean)
         .join(","),
     },
-    serve: buffer.serve,
+    // Keep response error handling in the worker module. The launch command
+    // must fit in the serialized command budget for a protected Codex child.
+    async serve(request, response) {
+      try {
+        await buffer.serve(request, response);
+      } catch {
+        if (!response.headersSent) {
+          response.writeHead(503);
+        }
+        response.end();
+      }
+    },
   };
 }

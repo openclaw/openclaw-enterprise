@@ -1212,14 +1212,8 @@ function startPluginRuntimeStatusServer(readiness) {
     }
 ${
   computeOwnedCodex
-    ? `    if (request.method === "GET" && pathname === "/runtime/codex-attempts" && attemptAudit) {
-      try {
-        await attemptAudit.serve(request, response);
-      } catch {
-        if (!response.headersSent) response.writeHead(503);
-        response.end();
-      }
-      return;
+    ? `    if (request.method === "GET" && pathname === "/runtime/codex-attempts" && audit) {
+      return audit.serve(request, response);
     }
 `
     : ""
@@ -4596,7 +4590,7 @@ ${
 }
 }
 
-${computeOwned ? "let attemptAudit;\n" : ""}startPluginRuntimeStatusServer(agentRuntimeReady);
+${computeOwned ? "let audit;\n" : ""}startPluginRuntimeStatusServer(agentRuntimeReady);
 const loginMode = process.env.CODEX_LOGIN_MODE;
 const apiKey = process.env.OPENAI_API_KEY;
 const accessToken = process.env.CODEX_ACCESS_TOKEN;
@@ -5147,11 +5141,11 @@ ${disableUnboundedConnectionRetries ? '    "--disable", "unbounded_connection_re
   }
 ${
   computeOwned
-    ? `  const servingEnvironment = codexChildEnvironment();
+    ? `  const childEnv = codexChildEnvironment();
   if (process.env.OCE_CODEX_ATTEMPT_AUDIT === "1") {
     try {
-      attemptAudit = await require("/app/oce-plugins/oce-runtime-audit/codex-worker.mjs")
-        .configureServingAudit(servingEnvironment, nativeArguments);
+      audit = await require("/app/oce-plugins/oce-runtime-audit/codex-worker.mjs")
+        .configureServingAudit(childEnv, nativeArguments);
     } catch {
       console.warn("Codex request audit is unavailable.");
     }
@@ -5165,7 +5159,7 @@ ${
     "codex",
     [...nativeArguments, "--listen", "ws://0.0.0.0:" + process.env.APP_SERVER_PORT,
       "--ws-auth", "capability-token", "--ws-token-sha256", digest],
-    { stdio: ["inherit", "inherit", "pipe"], cwd: workspaceDirectory, env: ${computeOwned ? "servingEnvironment" : "codexChildEnvironment()"} },
+    { stdio: ["inherit", "inherit", "pipe"], cwd: workspaceDirectory, env: ${computeOwned ? "childEnv" : "codexChildEnvironment()"} },
   );
   forwardTermination(child);
   const codexStderrDone = child.stderr ? forwardCodexStderr(child.stderr) : Promise.resolve();
