@@ -11,6 +11,8 @@ import {
   type GitHubAppInstallationCredentialSource,
   type RepositoryNetworkGrant,
   type RepositoryNetworkPolicyCeiling,
+  projectUncredentialedEgressBundle,
+  type SandboxDriver,
 } from "@openclaw-enterprise/contracts";
 import {
   repositoryNetworkLimitForSelection,
@@ -28,6 +30,7 @@ import {
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
 } from "../drivers/repo/access/delivery.ts";
+import { GITHUB_ACTIONS_DOWNLOADS_V1 } from "../drivers/repo/github/actions-downloads.ts";
 import {
   githubCredentialRule,
   githubPullRequestCreationRequest,
@@ -282,6 +285,7 @@ export function resolveStagedRepositoryEligibility(
       readonly pullRequestRepositories: readonly string[];
       readonly issueRepositories: readonly string[];
       readonly reads: readonly DeploymentRequestMatch[];
+      readonly actionsDownloadsEligible: boolean;
     }
   | undefined {
   if (!registry || !input.grants.length) {
@@ -304,6 +308,14 @@ export function resolveStagedRepositoryEligibility(
   ) {
     return undefined;
   }
+  const sourceActions = source.scope.permissions.actions;
+  const scopeActions = scope.permissions.actions;
+  const actionsDownloadsEligible =
+    (sourceActions === "read" || sourceActions === "write") &&
+    (scopeActions === "read" || scopeActions === "write") &&
+    selected.some(({ repository }) =>
+      grants.some((grant) => grant.repository.toLowerCase() === repository),
+    );
   // Registry policy can use a short name. The request must use GitHub's verified full name.
   const scopedRest = scope.scopedRest.flatMap((authority) => {
     const verified = selected.find((entry) => matchesConfiguredGitHubRepository(authority, entry));
@@ -352,6 +364,7 @@ export function resolveStagedRepositoryEligibility(
       : [];
   return {
     reads,
+    actionsDownloadsEligible,
     pullRequestRepositories,
     issueRepositories: issues ? operations.map(({ repository }) => repository) : [],
   };
@@ -362,6 +375,7 @@ export function admitOpenShellRepositoryCredentials(
   registry: GitHubRepositoryRegistry | undefined,
   input: OpenShellRepositorySourceSelection & {
     readonly grants: readonly RepositoryNetworkGrant[];
+    readonly sandbox?: SandboxDriver | undefined;
   },
 ): ReturnType<NonNullable<ControllerOptions["repositoryCredentialAdmission"]>> {
   try {
@@ -377,6 +391,15 @@ export function admitOpenShellRepositoryCredentials(
     const publication = eligibility.pullRequestRepositories.map((repository) =>
       githubPullRequestCreationRequest(repository),
     );
+    const actionsDownloadsEnabled =
+      !(input.sandbox instanceof OpenShellSandboxDriver) ||
+      input.sandbox.repositoryActionsDownloadsEnabled;
+    const uncredentialedNetworkRequests =
+      eligibility.actionsDownloadsEligible && actionsDownloadsEnabled
+        ? projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, {
+            binary: "/usr/local/bin/gh",
+          })
+        : [];
     return {
       credentialRequests: [
         ...gitRequests,
@@ -387,6 +410,7 @@ export function admitOpenShellRepositoryCredentials(
         ...eligibility.reads,
       ].map(githubCredentialRule),
       publicNetworkRequests,
+      ...(uncredentialedNetworkRequests.length > 0 && { uncredentialedNetworkRequests }),
     };
   } catch {
     return undefined;

@@ -21,6 +21,7 @@ import {
   modelProviderRequestApproved,
   normalizeOpenClawConfigEnvironmentKey,
   sandboxNetworkGrantsWithinCeiling,
+  uncredentialedEgressDisjointFromCredentials,
   validRequestPath,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type Agent,
@@ -666,6 +667,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       readonly source: Readonly<GitHubAppInstallationCredentialSource>;
       readonly credentialRequests: readonly CredentialInjectionRule[];
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
+      readonly uncredentialedNetworkRequests?: readonly DeploymentRequestMatch[];
     },
     directBindings: readonly DirectTemplateCredentialBinding[] = [],
     reservedEnvironments: ReadonlySet<string> = new Set(),
@@ -792,6 +794,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       extraNetwork.push(...credentialNetwork);
     }
     const repositoryNetwork = repository?.credentialRequests.map(injectionRequestMatch) ?? [];
+    const uncredentialedNetwork: DeploymentRequestMatch[] = [];
     if (repository) {
       reserveEnvironment("GITHUB_TOKEN");
       bindings.push({
@@ -801,6 +804,16 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         projection: { environment: "GITHUB_TOKEN" },
       });
       injections.push({ bindingRef: "repository", allowedRequests: repository.credentialRequests });
+      const bundleRequests = repository.uncredentialedNetworkRequests ?? [];
+      if (
+        bundleRequests.length > 0 &&
+        !uncredentialedEgressDisjointFromCredentials(bundleRequests, injections)
+      ) {
+        throw new ResourceStateConflictError(
+          "Uncredentialed repository network requests cannot overlap credentialed routes.",
+        );
+      }
+      uncredentialedNetwork.push(...bundleRequests);
       const publicRepositoryRequests = wholeAgent
         ? repository.publicNetworkRequests
         : repository.publicNetworkRequests.filter((request) =>
@@ -808,7 +821,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           );
       addPublicRequests("repository", publicRepositoryRequests);
       if (wholeAgent) {
-        agentCeiling.push(...repositoryNetwork, ...publicRepositoryRequests);
+        agentCeiling.push(...repositoryNetwork, ...publicRepositoryRequests, ...uncredentialedNetwork);
       }
     }
     for (const { environment, source, destinations } of directBindings) {
@@ -910,7 +923,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       return requests;
     });
     const network: DeploymentRequestMatch[] = [...baseNetwork, ...extraNetwork];
-    const allowedNetwork = dedupeMatches(repository ? [...network, ...repositoryNetwork] : network);
+    const allowedNetwork = dedupeMatches(repository ? [...network, ...repositoryNetwork, ...uncredentialedNetwork] : network);
     const policy: DeploymentPolicy = {
       networkAccessPolicy: { allowed: allowedNetwork },
       bindings,

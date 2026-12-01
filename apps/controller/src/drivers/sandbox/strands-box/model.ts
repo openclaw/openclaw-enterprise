@@ -9,6 +9,7 @@ import {
   isNativeStagedRepositoryRevision,
   bindingUsesHeader,
   injectionRequestMatch,
+  uncredentialedEgressDisjointFromCredentials,
   validateDeploymentPolicy,
   validRequestPath,
   type CredentialInjectionRule,
@@ -19,6 +20,7 @@ import {
 import type { StrandsBoxOptions } from "./driver.ts";
 import { SandboxRevisionUnsupportedError } from "@openclaw-enterprise/occ";
 import { isDeepStrictEqual } from "node:util";
+import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "../../repo/github/actions-downloads.ts";
 import {
   PLUGIN_RUNTIME_CODEX_CONFIG,
   PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT,
@@ -33,6 +35,7 @@ import {
   GITHUB_GIT_ENV,
   OPENAI_RESPONSES,
   pathPrefixCovers,
+  parseStrandsBoxExcludedCidr,
   responsesRoute,
   STOCK_HTTP_METHODS,
   workspacePolicy,
@@ -112,15 +115,55 @@ function validStockEndpoints(
   return hasOpenAi;
 }
 
+export function validStrandsBoxNetworkMode(
+  network: StrandsBoxOptions["policy"]["network"],
+): boolean {
+  const mode = network.egressMode ?? "pinned-endpoints";
+  if (mode !== "pinned-endpoints" && mode !== "public-https-443") {
+    return false;
+  }
+  if (
+    Object.keys(network).some((key) => !["endpoints", "egressMode", "excludedCidrs"].includes(key))
+  ) {
+    return false;
+  }
+  if (network.excludedCidrs !== undefined) {
+    if (
+      mode !== "public-https-443" ||
+      !Array.isArray(network.excludedCidrs) ||
+      network.excludedCidrs.length > 64
+    ) {
+      return false;
+    }
+    const seen = new Set<string>();
+    for (const cidr of network.excludedCidrs) {
+      const parsed = parseStrandsBoxExcludedCidr(cidr);
+      if (!parsed || seen.has(parsed.canonical)) {
+        return false;
+      }
+      seen.add(parsed.canonical);
+    }
+  }
+  if (
+    mode === "public-https-443" &&
+    network.endpoints.some((endpoint) => endpoint.ports.some((port) => port !== 443))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function validStockConfiguration(options: StrandsBoxOptions): boolean {
   const launcher = options.kubernetes.stockLauncher;
   const grants = launcher?.agentGrants;
   const grant = grants?.[0];
+  const egressMode = options.policy.network.egressMode ?? "pinned-endpoints";
   if (
     typeof launcher?.namespace !== "string" ||
     !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(launcher.namespace) ||
     launcher.namespace === options.kubernetes.controlPlanePeer?.namespace ||
-    options.kubernetes.seccompProfile !== `${STOCK_BOX_PROFILE}.json`
+    options.kubernetes.seccompProfile !== `${STOCK_BOX_PROFILE}.json` ||
+    !validStrandsBoxNetworkMode(options.policy.network)
   ) {
     return false;
   }
@@ -142,8 +185,19 @@ export function validStockConfiguration(options: StrandsBoxOptions): boolean {
     grant.sourceId.length === 0 ||
     (grant.allowRepositoryAccess !== undefined &&
       typeof grant.allowRepositoryAccess !== "boolean") ||
+    (grant.allowActionsDownloads !== undefined &&
+      typeof grant.allowActionsDownloads !== "boolean") ||
+    (grant.allowActionsDownloads === true &&
+      (grant.allowRepositoryAccess !== true || egressMode !== "public-https-443")) ||
     Object.keys(grant).some(
-      (key) => !["profile", "agentId", "sourceId", "allowRepositoryAccess"].includes(key),
+      (key) =>
+        ![
+          "profile",
+          "agentId",
+          "sourceId",
+          "allowRepositoryAccess",
+          "allowActionsDownloads",
+        ].includes(key),
     )
   ) {
     return false;
@@ -163,6 +217,22 @@ export interface StockPolicyCapabilities {
   readonly allowRepositoryAccess?: boolean;
   /** Receives the reason for the refusals an Agent's owner can act on. */
   readonly explain?: (reason: string) => void;
+  readonly allowActionsDownloads?: boolean;
+  readonly egressMode?: StrandsBoxOptions["policy"]["network"]["egressMode"];
+}
+
+function isValidActionsDownloadMatch(match: DeploymentRequestMatch): boolean {
+  return (
+    match.subject === "agent" &&
+    match.binary === undefined &&
+    GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(match.host) &&
+    match.ports.length === 1 &&
+    match.ports[0]!.from === 443 &&
+    match.ports[0]!.to === 443 &&
+    match.requestPolicy?.type === "http" &&
+    match.requestPolicy.method === "GET" &&
+    match.requestPolicy.path === "/**"
+  );
 }
 
 function isAgentHttpMatch(
@@ -259,6 +329,10 @@ export function supportsStockPolicy(
   capabilities: StockPolicyCapabilities = {},
 ): boolean {
   const allowRepositoryAccess = capabilities.allowRepositoryAccess === true;
+  const allowActionsDownloads =
+    allowRepositoryAccess &&
+    capabilities.egressMode === "public-https-443" &&
+    capabilities.allowActionsDownloads !== false;
   const endpoints = capabilities.endpoints ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
   ];
@@ -299,9 +373,13 @@ export function supportsStockPolicy(
   ) {
     return false;
   }
+  const allowedHosts = allowRepositoryAccess ? REPOSITORY_HOSTS : new Set([OPENAI_RESPONSES.host]);
+  const isAllowedNetworkMatch = (match: DeploymentRequestMatch): boolean =>
+    isAgentHttpMatch(match, endpoints) ||
+    (allowActionsDownloads && repositories.length === 1 && isValidActionsDownloadMatch(match));
   if (
     policy.networkAccessPolicy.allowed.length === 0 ||
-    !policy.networkAccessPolicy.allowed.every((match) => isAgentHttpMatch(match, endpoints))
+    !policy.networkAccessPolicy.allowed.every(isAllowedNetworkMatch)
   ) {
     const unlisted = policy.networkAccessPolicy.allowed.find(
       ({ host, ports }) =>
@@ -404,7 +482,7 @@ export function supportsStockPolicy(
   );
   if (
     publicRoutes.length > 0 &&
-    (!repository || !publicRoutes.every((match) => isValidRepositoryMetadataMatch(match)))
+    (!repository || !publicRoutes.every((match) => isValidRepositoryMetadataMatch(match) || (allowActionsDownloads && isValidActionsDownloadMatch(match))))
   ) {
     return false;
   }
@@ -436,8 +514,7 @@ export function supportsStockPolicy(
         wildcards: false,
         portRanges: false,
         supportsAgentSubject: true,
-        supportsNetworkPolicy: (network) =>
-          network.allowed.every((match) => isAgentHttpMatch(match, endpoints)),
+        supportsNetworkPolicy: (network) => network.allowed.every(isAllowedNetworkMatch),
       },
       authorityForBinding: (requested) => {
         const binding = policy.bindings.find(
@@ -527,6 +604,12 @@ export function validateStockRevision(
   const allowRepositoryAccess = fromDriver
     ? grant?.allowRepositoryAccess === true
     : options?.allowRepositoryAccess === true;
+  const egressMode = fromDriver
+    ? (options.policy.network.egressMode ?? "pinned-endpoints")
+    : options?.egressMode;
+  const allowActionsDownloads = fromDriver
+    ? grant?.allowActionsDownloads
+    : options?.allowActionsDownloads;
   const endpoints = (fromDriver ? options.policy.network.endpoints : options?.endpoints) ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
   ];
@@ -566,6 +649,8 @@ export function validateStockRevision(
     !supportsStockPolicy(policy, {
       endpoints,
       allowRepositoryAccess,
+      ...(egressMode !== undefined && { egressMode }),
+      ...(allowActionsDownloads !== undefined && { allowActionsDownloads }),
     })
   ) {
     refuse();

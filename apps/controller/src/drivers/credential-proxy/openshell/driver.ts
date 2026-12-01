@@ -1360,7 +1360,11 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
       throw new DependencyUnavailableError("The combined credential policy cannot be reduced.");
     }
-    const admitted = this.repositoryPolicies(context, target.sandbox, routes).combined;
+    const { combined: admitted, repositoryPublicRuleNames } = this.repositoryPolicies(
+      context,
+      target.sandbox,
+      routes,
+    );
     const admittedNetworks = asRecord(admitted.network_policies);
     const request = { workspace: target.workspace, sandbox: target.name };
     const current = await client.getPolicyStatus(request, context.signal);

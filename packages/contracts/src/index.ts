@@ -2151,3 +2151,15 @@ export type {
 
 export { admitRepositoryNetworkPolicy } from "./repository-network-policy.ts";
 export { admitSandboxRepositoryNetworkPolicy } from "./sandbox-policy.ts";
+export {
+  projectUncredentialedEgressBundle,
+  uncredentialedEgressDisjointFromCredentials,
+  validateUncredentialedEgressBundle,
+} from "./uncredentialed-egress.ts";
+export type {
+  UncredentialedEgressBundle,
+  UncredentialedEgressClientRole,
+  UncredentialedEgressDestination,
+  UncredentialedEgressHttpPolicy,
+  UncredentialedEgressTarget,
+} from "./uncredentialed-egress.ts";

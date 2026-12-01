@@ -226,6 +226,7 @@ export function openShellRepositoryDeploymentPolicy(
   readonly idle: Readonly<Record<string, unknown>>;
   readonly generic: Readonly<Record<string, unknown>>;
   readonly combined: Readonly<Record<string, unknown>>;
+  readonly repositoryPublicRuleNames: ReadonlySet<string>;
 } {
   const snapshot = revision.sandboxPolicy;
   const deployment = revision.credentialDeployment;
@@ -261,7 +262,7 @@ export function openShellRepositoryDeploymentPolicy(
     throw new Error("A generic network grant overlaps the Repository credential route.");
   }
   const activeBindingRefs = new Set(routes.map(({ binding }) => binding.bindingRef));
-  const { idle, admitted: generic } = stagedCredentialPolicies(
+  const { idle, admitted: generic, repositoryPublicRuleNames } = stagedCredentialPolicies(
     baseline,
     revision,
     snapshot,
@@ -295,5 +296,10 @@ export function openShellRepositoryDeploymentPolicy(
       ],
     };
   }
-  return { idle, generic, combined: { ...generic, network_policies: networks } };
+  return {
+    idle,
+    generic,
+    combined: { ...generic, network_policies: networks },
+    repositoryPublicRuleNames,
+  };
 }

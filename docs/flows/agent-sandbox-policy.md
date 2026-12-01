@@ -88,15 +88,15 @@ Deployment admits saved additions against the Installation ceiling and the
 Sandbox Driver's policy. When the Proxy builds policy for native Git, it rejects
 general network grants that overlap an admitted Repository credential route.
 
-`packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` refuses
-a separate repository network policy before Source enrollment. OCC derives
-Repository grants from Agent selections, the registry, the repository ceiling,
-and verified Source identities. `admitCredentialPolicy` saves public requests
-separately from credential injection when the Sandbox ceiling permits
-`/usr/bin/curl` to reach `api.github.com:443`. `apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts:stagedCredentialPolicies`
-enforces `GET /repos/{owner}/{repository}` for each covered grant. The Worker
-retains this public rule during Git Source withdrawal.
-[Public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+`prepareGitHubRepository` refuses a separate repository policy before Source
+enrollment. OCC derives grants from Agent selections, registry, ceiling, and
+verified Sources. `admitCredentialPolicy` separates public metadata
+(`GET /repos/{owner}/{repo}`) and uncredentialed bundles
+(`uncredentialedEgressDisjointFromCredentials`) from injections.
+`stagedCredentialPolicies` keeps metadata across withdrawal and groups Actions
+downloads into one `GET`-only rule removed on `repository` withdrawal; Strands
+Box compiles one Cedar `GET`-only rule under `public-https-443`.
+[Access levels](../reference/repository-credentials/access-levels.md#github-actions-download-egress)
 
 `apps/controller/src/http/sandbox-policy.ts` audits the approved additions
 and version in the save transaction. The only facet is `networking`.

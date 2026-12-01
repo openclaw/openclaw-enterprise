@@ -12,6 +12,7 @@ import {
 import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
 import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
+import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "./drivers/repo/github/actions-downloads.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { NamespaceLifecycleEvidence, PersistedNamespace } from "@openclaw-enterprise/occ";
 import {
@@ -7154,12 +7155,18 @@ export class ControllerWorker {
         this.sandbox instanceof StrandsBoxSandboxDriver
           ? admitStrandsBoxRepositoryCredentials
           : admitOpenShellRepositoryCredentials;
-      const matches = (
+      const admittedRepository = (
         live
           ? live.admit(repositoryInput)
           : configured(this.tokenServiceDrivers?.repositoryRegistry, repositoryInput)
-      )?.credentialRequests;
-      if (!stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches)) {
+      );
+      const matches = admittedRepository?.credentialRequests;
+      const savedActionsDownloads = policy.networkAccessPolicy.allowed.filter((request) =>
+        GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(request.host.toLowerCase()),
+      );
+      const approvedActionsDownloads = admittedRepository?.uncredentialedNetworkRequests ?? [];
+
+      if (!stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches) || !savedActionsDownloads.every((saved) => approvedActionsDownloads.some((allowed) => isDeepStrictEqual(saved, allowed)))) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }
     }

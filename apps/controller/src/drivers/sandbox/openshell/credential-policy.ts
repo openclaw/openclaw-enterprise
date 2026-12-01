@@ -180,7 +180,10 @@ function inheritSubtreeRules(
 }
 
 export function requestPaths(path: string): readonly string[] {
-  return path.endsWith("/**") ? [path.slice(0, -3) || "/", path] : [path];
+  if (path === "/**") {
+    return [path];
+  }
+  return path.endsWith("/**") ? [path.slice(0, -3), path] : [path];
 }
 
 type CheckedRequest =
@@ -535,6 +538,13 @@ export function compileOpenShellCredentialPolicy(
       continue;
     }
     for (const route of stagedRoutes) {
+      const hostOverlaps =
+        route.host.toLowerCase() === grant.host.toLowerCase() ||
+        (!("binding" in route) &&
+          openShellNetworkRouteMayOverlap(
+            { grant: { endpoints: [{ host: grant.host, ports: [route.port] }] } },
+            route,
+          ));
       if (
         !openShellHostMayOverlap(grant.host, route.host) ||
         !grant.ports.some(({ from, to }) => from <= route.port && route.port <= to)
@@ -581,7 +591,7 @@ export function compileOpenShellCredentialPolicy(
   };
 }
 
-interface OpenShellPublicRoute {
+export interface OpenShellPublicRoute {
   readonly binary: string;
   readonly host: string;
   readonly port: number;
