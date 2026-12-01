@@ -551,12 +551,14 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
     workerEvents: Parameters<typeof waitForOpenShellRevisionActivation>[1]["workerEvents"] = [],
     checkDeploymentBeforeActivation = false,
     deploymentStatus = 200,
+    requireDeploymentSuccess = false,
   ) =>
     waitForOpenShellRevisionActivation(waitOnce, {
       agentPath,
       revisionId,
       workerEvents,
       checkDeploymentBeforeActivation,
+      requireDeploymentSuccess,
       request: async (method: string, path: string) => {
         assert.equal(method, "GET");
         if (path === agentPath) {
@@ -643,6 +645,21 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
     { activeRevisionId: revisionId },
     "initial activation keeps its existing pointer-first behavior",
   );
+
+  const chatReady = (status: string, active = revisionId, id = revisionId) =>
+    activate({ deploymentId: id, status }, active, [], false, 200, true);
+  const pending = { message: `Timed out waiting for OpenShell revision ${revisionId} activation.` };
+  await assert.rejects(chatReady("queued"), pending);
+  await assert.rejects(chatReady("running"), pending);
+  await assert.rejects(chatReady("failed"), {
+    name: "Error",
+    message: `OpenShell revision ${revisionId} deployment failed.`,
+  });
+  await assert.rejects(chatReady("succeeded", "previous"), pending);
+  await assert.rejects(chatReady("succeeded", revisionId, "previous"), {
+    message: "Unexpected OpenShell deployment ID.",
+  });
+  assert.deepEqual(await chatReady("succeeded"), { activeRevisionId: revisionId });
 });
 
 test("the OpenShell policy replacement timeout reports only the last recognized deployment status", async (t) => {
