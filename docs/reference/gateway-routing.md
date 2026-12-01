@@ -56,8 +56,8 @@ Helm/Compute and resolve to Envoy. The chart requests DNS SANs, not IP SANs;
 use a certificate-covered DNS name.
 
 `getGatewayEndpoint(revision)` computes the URL without a Kubernetes lookup;
-it does not check whether the gateway is ready, reads no per-Agent endpoint
-file, and persists no URL in Agent Configuration. When preparing and activating a
+it does not check whether the gateway is ready and persists no URL in Agent
+Configuration. When preparing and activating a
 version, Compute creates or updates an HTTPRoute attached to the shared
 Gateway's `https` listener. The route matches the exact hostname and forwards
 to the Agent Service in the same namespace. The exact Agent path rewrites to
@@ -185,8 +185,7 @@ hostname verification remain enabled; OCC does not pin the listener leaf.
 To use an existing issuer, set `issuerRef.name` and its kind/group. Set
 `caSecretName` and `caSecretKey` together if OCC needs an additional public
 CA bundle; otherwise it uses Node's existing trust store. Explicit CA trust
-requires an explicit issuer. Keep root, listener, service-key, and other
-credential Secrets distinct.
+requires an explicit issuer.
 
 OCC rereads the service-key file for new operations, allowing projected Secret
 updates without an API restart after Envoy also observes the update. Rotation
@@ -220,10 +219,13 @@ Helm's `gatewayRouting` settings configure shared infrastructure:
 Routing ports must be decimal integers from `1` to `65535`, without leading
 zeros. With the sandbox enabled, `tenantGatewayPort` stops at `65534`, because
 the sandbox backend takes the next port. It is never `18791`, the private
-runtime status port, nor `18790` with the sandbox. The sandbox listener must
-also be at least `1024` and differ from
-`envoyHttpsTargetPort`. Helm refuses fractional YAML numbers before rendering
-Gateway and NetworkPolicy resources.
+runtime status port, nor `18790` with the sandbox. Helm refuses fractional YAML
+numbers.
+
+Each public listener (`channels`, `sandbox`) needs a dedicated TLS Secret, a
+non-empty `ingressPeers` list, and a `listenerPort` from `1024` other than
+`443`, `envoyHttpsTargetPort` and the other listener's.
+`channels.hostname` is a multi-label DNS name of at most 253 characters.
 
 The Installation's `drivers.compute.configuration.gatewayRouting` separately
 requires `gatewayName`, `gatewayNamespace`, and `envoyNamespace`; `hostname` is
@@ -316,8 +318,8 @@ keeps the origin stable; stopping or deleting its serving version removes the
 route before its policy. Retiring an older version preserves newer resources.
 An Agent-owned ingress policy and the Envoy egress policy admit the additional
 backend port only when configured. Agent deployment reconciles preview ingress
-even when the tenant namespace already exists. Helm requires explicit ingress peers on the separate listener,
-a wildcard certificate, and a domain outside the shared session cookie scope.
+even when the tenant namespace already exists. Helm also requires a wildcard
+certificate and a domain outside the shared session cookie scope.
 See [HTML preview setup](../guides/deploy/native-admin.md#enable-html-previews).
 
 ## Source and verification

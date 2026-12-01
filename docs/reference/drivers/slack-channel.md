@@ -22,7 +22,9 @@ and OCC refuses any key in it with `400 INVALID_REQUEST` before it calls Slack.
 For exact-ID searches and saved IDs, the Driver calls [`users.info`](https://docs.slack.dev/reference/methods/users.info/)
 or [`conversations.info`](https://docs.slack.dev/reference/methods/conversations.info/)
 directly. The Console shows selected names as removable chips, with exact IDs
-available on hover. IDs the bot cannot see remain visible without a name.
+available on hover. IDs the bot cannot see remain visible without a name. A
+user or channel whose Slack name contains control characters or is longer than
+200 characters uses its ID as its name.
 Search in the field and choose a result, or paste exact IDs and press Enter.
 The Console waits 300 ms after typing and shows up to five results per page.
 Enter searches immediately. Next and Previous reuse fetched matches before
@@ -33,9 +35,9 @@ does not switch to everyone.
 
 An invalid token, missing scope, rate limit, invalid response, or unavailable
 Slack service produces a safe error without returning the token or upstream
-payload. Non-success HTTP responses release their unused response body before
-returning the error. Retry after fixing the token or scopes. Exact IDs can be entered when
-directory browsing is unavailable.
+payload. The [shared transport](channel.md#implementations) sets request
+timeouts, body limits and redirect refusal. Retry after fixing the token or
+scopes. Exact IDs can be entered when directory browsing is unavailable.
 
 ## Credential validation
 
@@ -47,8 +49,9 @@ must start with `xapp-`; bot tokens must start with `xoxb-` and pass `auth.test`
 with a bot identity. An explicit Enterprise Grid installation requires an enterprise ID;
 other installations require a workspace ID. User and channel lookup still
 require a workspace ID. HTTP mode skips the app-token check. Disabled Slack
-accounts make no provider call. Validation has an eight-second request budget
-and never opens a Socket Mode connection or sends a message.
+accounts make no provider call. Each `auth.test` request has its own
+eight-second timeout. Validation never opens a Socket Mode connection or sends
+a message.
 
 Failures return sanitized `CHANNEL_CREDENTIAL_*` errors with the native field
 path. An unavailable configured route remains retryable. If no managed OCC

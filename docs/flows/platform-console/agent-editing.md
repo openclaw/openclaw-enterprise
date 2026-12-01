@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-11-30
-last_updated_session: authoring-run/0ffb8917-a4a3-4954-a4dc-804964e58b67
+updated: 2026-12-01
+last_updated_session: authoring-run/73c36b07-2b3a-4d6d-a57f-7761247d7d17
 ---
 
 # Console Agent editing and runtime requests
@@ -195,7 +195,7 @@ only **Open draft** permits editing. The
 [console reference](../../reference/console/versions-and-channel-drafts.md)
 owns Slack requirements and rejected native shapes; Teams remains native JSON.
 
-The Slack drawer and Agent Credentials panel use `credential-source-picker.mts` to discover same-Namespace ready static Sources. The drawer selects app and bot tokens. The panel also selects Sources for signing, user, relay, and named-account credential references. The persisted Configuration binding is `{source:{kind:"credential_source",namespaceId,id},delivery:{type:"env"}}`. Ordinary edits preserve admitted Source references; a previous Namespace Secret binding requires a newly created Source. `agents/slack-directory.mts` sends `sourceId` to Channel directory lookup for channel, user, and approver search and name hydration. The API authorizes the target and exact Source `operate`, and rejects an unsupported owner before resolving custody. Console never exports a Source value.
+The Slack drawer and Agent Credentials panel use `credential-source-picker.mts` to discover same-Namespace ready static Sources. The drawer selects app and bot tokens. The panel also selects Sources for signing, user, relay, and named-account credential references. The persisted Configuration binding is `{source:{kind:"credential_source",namespaceId,id},delivery:{type:"env"}}`. Ordinary edits preserve admitted Source references; a previous Namespace Secret binding requires a newly created Source. `agents/channel-directory.mts` sends `sourceId` to Channel directory lookup for search and name hydration. The API authorizes the target and exact Source `operate`, and rejects an unsupported owner before resolving custody. Console never exports a Source value.
 
 With the drawer closed, `console.mts` rechecks draft
 **Channels** access on tab return. Header **Refresh** uses `confirmForAgent` to require a valid
@@ -331,6 +331,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
+- 2026-12-01 13:56: Shared directory field. (authoring-run/73c36b07-2b3a-4d6d-a57f-7761247d7d17 - ea03f80785e471a47439ff284a452432a88a4fae)
 - 2026-11-30 14:02: Protect proxy drafts. (authoring-run/0ffb8917-a4a3-4954-a4dc-804964e58b67 - e49236002a17ef0283e34cef99c6c966cd7a58b1)
 
 - 2026-11-29 19:35: Selection freshness and cleanup polls. (authoring-run/4d4edc1f-7036-4717-b1fd-1dc18806010a - f2fd88d2be10fad32a68b461af4e4e144b431f8c)

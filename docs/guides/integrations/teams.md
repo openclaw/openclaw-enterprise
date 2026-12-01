@@ -6,7 +6,7 @@ IDs, channel sender restrictions, mentions, and separate personal-message
 policies. The native Teams plugin handles messages and replies.
 
 The integration supports Microsoft Public cloud with an app password.
-Deployment refuses other clouds. See the
+Configuration save and deployment refuse other clouds. See the
 [supported scope and limits](../../reference/drivers/teams-channel.md#limits)
 before using it beyond testing.
 
@@ -39,6 +39,10 @@ gatewayRouting:
           matchLabels:
             app: public-ingress
 ```
+
+`tlsSecretName` must be a dedicated Secret. Helm also checks the port, ingress
+peers and hostname against the
+[public listener rules](../../reference/gateway-routing.md#routing-configuration).
 
 In the Installation's selected Compute Driver configuration, set
 `gatewayRouting.channels.hostname` to the same hostname. Enable the
@@ -74,8 +78,10 @@ Teams deletes its callback route, so Microsoft can no longer reach it.
    personal message or channel mention and verify the reply in Teams.
 
 The [callback route](../../reference/drivers/kubernetes-compute/networking-and-isolation.md#teams-callbacks)
-accepts only this path and follows the serving revision. Custom webhook paths
-and legacy webhook listeners fail deployment admission. The editor does not
+accepts only this path and follows the serving revision. Configuration save and
+deployment refuse a custom webhook path, a legacy webhook listener, and app or
+tenant IDs that are not literal GUIDs; see the
+[Teams settings rules](../../reference/drivers/teams-channel.md#limits). The editor does not
 flatten multiple Teams or wildcard access rules; see
 [advanced channel shapes](../../reference/console/versions-and-channel-drafts.md).
 

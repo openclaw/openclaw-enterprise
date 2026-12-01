@@ -25,27 +25,28 @@ tenant access, proxy connectivity, model execution or replies.
 
 ## Attachment proxy
 
-The runtime case `runtime image downloads native guarded Teams media through the
-channel proxy` calls the public native `fetchWithSsrFGuard` and
-`saveResponseMedia` SDK functions against `tests/fixtures/teams-attachment-download.ts`
-over real TLS through a local CONNECT fixture. Run it with the image above:
+The runtime case `runtime image's guarded fetch uses the Teams channel proxy
+only when Compute marks it active` runs `tests/fixtures/teams-attachment-download.ts`
+in the image. The fixture calls the public native `fetchWithSsrFGuard` SDK
+function over real TLS through a local CONNECT fixture. Run it with the image
+above:
 
 ```sh
 OCC_TEST_RUNTIME_IMAGE=oce-runtime:teams node --test \
-  --test-name-pattern='native guarded Teams media' tests/integration/runtime-image-startup.test.ts
+  --test-name-pattern='Teams channel proxy' tests/integration/runtime-image-startup.test.ts
 ```
 
-The case checks failure without the managed-proxy marker, a Graph redirect to
-approved storage, saved bytes, removal of the bearer token before storage access,
-and refusal of an unapproved redirect. It proves native guarded-fetch and
-media-storage integration with the proxy. It does not prove the private Teams
-downloader caller, a Teams activity, Microsoft network access, file permission
-or a model turn.
+Without `OPENCLAW_PROXY_ACTIVE`, the guarded fetch fails and sends no CONNECT,
+although `HTTPS_PROXY` is set. With the marker, it sends one CONNECT to
+`graph.microsoft.com:443` through `HTTPS_PROXY`. The case proves only that
+Compute's proxy variables select the proxy for native guarded fetches. It does
+not prove redirects, storage hosts, media saving, the Teams downloader, a Teams
+activity, Microsoft network access, file permission or a model turn.
 
 ## Console and directory
 
 `tests/browser/console-agent-channels.test.ts` runs the regular Console workflow
-through the development HTTP API, in Chromium and WebKit:
+through the development HTTP API, in Chromium:
 
 - Save separate personal and channel access, bind a static Credential Source,
   and keep the native plugin selection.
@@ -53,11 +54,14 @@ through the development HTTP API, in Chromium and WebKit:
   configuration handling, not Microsoft upload permissions or file delivery.
 - Look up Team names through the real API, OCC, IAM, OCC TokenService and bundled
   Channel Driver against a local Microsoft protocol fixture. The case checks
-  mouse and keyboard selection, chips and exact IDs, pagination, dismissal,
-  saving and reopening, and manual entry after consent denial.
+  pointer selection that keeps focus in the search box, chips, the next result
+  page, typed exact IDs, saving and reopening, and manual entry after consent
+  denial.
 
 `tests/integration/teams-directory.test.ts` also checks Team-scoped requests,
-pagination, refusal of foreign continuations and response sanitization. These
+pagination, refusal of foreign continuations, a missing `teamId`, an unknown
+Team, the `409` deploy refusal without the OCC listener, and response
+sanitization. These
 fixtures do not prove live Graph authentication or RSC consent. Storybook's
 `Components/Channels/Teams*` stories are simulated UI evidence, not deployment
 proof.
@@ -74,6 +78,13 @@ serving and candidate callback ownership, exact method, path and header rules,
 cutover, and disable cleanup through the production Driver with a substituted
 Kubernetes transport. Its manifest assertions do not prove that public requests
 pass through Envoy.
+
+[First Agent Smoke](ci/first-agent-smoke.md) sends an unsigned `POST` and a
+`GET` to a serving Teams Agent's callback URL through the Envoy `channels`
+listener, from the listener's admitted ingress peer. Envoy passes the `POST`
+without the OCE API key and the Teams SDK returns `401`; the `GET` returns
+`404`. This proves the route and its policy in a real cluster, not Microsoft
+delivery.
 
 ## Managed egress on Helm
 

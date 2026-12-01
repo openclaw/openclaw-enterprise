@@ -152,6 +152,17 @@ A successful lookup does not prove the bot can post to a channel.
 - [Bundled Slack Channel Driver](slack-channel.md) uses a Slack bot token for
   user and channel directory reads.
 
+Both bundled Drivers send provider requests through one shared transport. In
+production it uses only the
+[managed OCC listener](kubernetes-compute/channel-egress.md). If that listener
+is absent, credential validation returns `409` before provider I/O, and lookup
+returns `CHANNEL_DIRECTORY_UNAVAILABLE`. Each request has its own eight-second
+timeout, which the caller's cancellation can end sooner. The transport refuses
+redirects, so a credential never reaches a redirect target. It returns
+`rate_limited` for HTTP `429`, cancels the body of other non-success responses,
+and reads at most 8,000,000 bytes of a response body before it parses the JSON.
+A larger or malformed body returns `invalid_response`.
+
 ## Related
 
 - [SecretDriver contract](secret.md)

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-27
 updated: 2026-12-01
-last_updated_session: authoring-run/acc5813d-610b-462b-89f9-4a610a02d179
+last_updated_session: authoring-run/73c36b07-2b3a-4d6d-a57f-7761247d7d17
 ---
 
 # Agent Channel Directory Lookup Flow
@@ -24,7 +24,7 @@ selected IDs.
 - Assumptions: the caller can create an Agent or update the exact Agent or
   Configuration, and can operate the selected same-Namespace Source. Its owner
   and Compute must be the qualified OCC TokenService and Kubernetes Compute pair.
-- Source: `apps/controller/src/console/agents/slack-directory.mts:createSlackDirectoryField`,
+- Source: `apps/controller/src/console/agents/channel-directory.mts:createChannelDirectoryField`,
   `packages/occ/src/setup-discovery.ts:SetupDiscovery.lookupChannelDirectory`,
   and `packages/occ/src/driver-registry.ts:DriverRegistry.channelDriver`.
 
@@ -55,9 +55,8 @@ graph TD
 `packages/occ/src/setup-discovery.ts:SetupDiscovery.channelDirectorySource`
 
 The request names `sourceId`, the channel `provider`, optional provider-owned
-`context`, and optionally the Agent or Configuration being edited. The API
-treats a request without `provider` as a Slack lookup, so clients written before
-provider selection keep working. OCC checks Agent create or exact target update
+`context`, and optionally the Agent or Configuration being edited. A request
+without `provider` is a Slack lookup. OCC checks Agent create or exact target update
 and `operate` on that same-Namespace Credential Source. It requires a ready
 static TokenService Source and the qualified OCC TokenService/Kubernetes Compute
 pair. A missing, foreign, or unsupported Source is rejected before credential
@@ -71,22 +70,19 @@ resolution or provider I/O.
 each `drivers.channel` selection with `createChannelProviders`, binds it to the
 reserved OCC channel-egress listener from the validated Installation
 configuration, and gives the same provider set to OCC (`installChannelDrivers`)
-and Kubernetes Compute. `DriverRegistry.channelDriver` selects the Driver for
-the request's provider; a provider without one returns 501. Missing routing prevents provider
-I/O; it never enables direct fallback. Directory failures are returned as
-unavailable. Credential validation reports a configuration conflict when the
-managed route is absent. Helm admits only the authorized API Pods to this
-listener and permits Teams directory OAuth and Graph targets on port 443
-alongside the Slack targets; it does not include Teams storage or bot hosts.
-Agent and Harness grants remain separate. See
+and Kubernetes Compute. Missing routing prevents provider I/O and never enables
+direct fallback: lookup returns unavailable, and credential validation reports
+a configuration conflict. Helm admits only the authorized API Pods to this
+listener and permits Teams OAuth and Graph targets on port 443 alongside the
+Slack targets, but not Teams storage or bot hosts. See
 [channel egress](channel-egress.md) for policy enforcement and address checks.
 
-OCC selects the ChannelDriver installed for the provider. Without one, it
-returns `501 NOT_IMPLEMENTED`. OCC validates `context` against that Driver's
-`directoryContextSchema()` and returns `400 INVALID_REQUEST` with field paths on
-a mismatch, before the Source owner resolves the token. The bundled Slack
-implementation declares an empty schema, so any context is refused before a
-provider call.
+`DriverRegistry.channelDriver` selects the Driver for the request's provider.
+Without one, OCC returns `501 NOT_IMPLEMENTED`. OCC validates `context` against
+that Driver's `directoryContextSchema()` and returns `400 INVALID_REQUEST` with
+field paths on a mismatch, before the Source owner resolves the token. The
+bundled Slack implementation declares an empty schema, so any context is
+refused before a provider call.
 
 OCC repeats exact authorization before the Source owner resolves the token.
 After resolution, OCC rechecks target and Source authorization, Source readiness,
@@ -100,60 +96,59 @@ The response contains at most 100 candidates and pagination state, never the tok
 An incomplete page cannot establish that a name is absent or unique.
 
 `apps/controller/src/drivers/channel/teams.ts:TeamsChannelDriver.lookupDirectory`
-declares the nonsecret app, tenant and Entra group UUIDs as its required lookup
-context, which OCC validates before the Secret read. The Teams adapter exchanges the app
-password for a Graph token, resolves the native Team ID with `primaryChannel`,
-and reads only that Team's standard channels or member roster. Member requests
-use Graph's default representation, which includes the derived `userId`
-field. The Driver selects the matched IDs and names for OCC's response.
-Microsoft checks application RSC consent independently of OCC authorization.
-The Driver bounds requests, bodies and continuation, rejects redirects, and reconstructs
-Graph URLs from checked scope and pagination tokens. Missing Graph consent does
-not participate in bot deployment credential admission.
-`apps/controller/src/drivers/channel/slack.ts:SlackChannelDriver.call`
-cancels an unused response body on a non-success HTTP status before returning
-the safe rate-limit or unavailable error. This releases occupied transport
-capacity even when the error body has not finished. The same request owner
-serves credential validation; no automatic retry is added. Successful responses
-have an 8,000,000-byte streaming cap before decoded JSON is checked against the
-existing limit of 2,000,000 UTF-16 code units. Overflow cancels the body read and returns `invalid_response`.
+exchanges the app password for a Graph token, resolves the native Team ID with
+`primaryChannel`, and reads only that Team's standard channels or member
+roster. A Graph `404` for the Team returns `400 INVALID_REQUEST` for
+`/context/teamId`. Member requests use Graph's default representation, which
+includes `userId`. Microsoft checks application RSC consent independently of
+OCC authorization; missing consent does not affect bot credential admission.
+The Driver rebuilds Graph URLs from the checked scope and skip token.
 
-### 3. Save selected IDs in the Console
+`apps/controller/src/drivers/channel/transport.ts:fetchProviderJson` sends
+every Slack and Teams request. It refuses redirects, ends a request after eight
+seconds or on caller cancellation, and cancels the unused body of a
+non-success response, which releases transport capacity. It reads at most
+8,000,000 bytes of a success body before it parses the JSON; overflow cancels
+the read and returns `invalid_response`. It adds no automatic retry.
 
-`apps/controller/src/console/channels/slack.mts:appendFields`,
-`apps/controller/src/console/agents/slack-directory.mts:createSlackDirectoryField`
+### 3. Select names in the shared Console field
 
-The Console presents bot-token selection before channel access and explains that
-name lookup needs that token. It debounces typing and shows each candidate's name,
-exact ID, and workspace. The directory result panel overlays the form, following
-the credential picker pattern in `apps/controller/src/console/console.css`. Closing
-results on focus loss cancels pending searches without moving the clicked control;
-name-status hints retain their layout space while results are open. It buffers the provider's complete returned batch and divides it into
+`apps/controller/src/console/agents/channel-directory.mts:createChannelDirectoryField`
+
+The Slack and Teams editors use one directory field. Each provider supplies
+only its wording and exact-ID rules: `agents/slack-directory.mts:SLACK_DIRECTORY`
+and the Teams definition in `channels/teams.mts`. The editor presents credential
+selection before channel access. The field waits 300 ms after typing and shows
+each candidate's name and exact ID. Its result panel overlays the form, as the
+credential picker does in `apps/controller/src/console/console.css`. The field
+divides the provider's returned batch into
 [display pages](../reference/drivers/slack-channel.md). Previous and Next reuse
 those pages before Next follows the provider cursor. An empty provider page with
-a continuation still offers Next. New input, dismissal, or a changed Source
-cancels the queued search and its browser request; generation checks also discard
-obsolete responses. Browser cancellation does not guarantee cancellation of
-provider work already started by the API.
+a continuation still offers Next. New input, dismissal, or a changed lookup
+context cancels the queued search and its browser request; generation checks
+also discard obsolete responses. Browser cancellation does not cancel provider
+work that the API has started.
 
-Selecting a result or confirming pasted IDs adds removable chips to the field;
-search text remains separate from committed IDs. Plugin approver fields accept
-raw Slack user IDs when lookup is unavailable; directory-selected approvers
-remain workspace-qualified. Arrow keys move the active option; Enter confirms it.
-Escape closes the list and retains input focus and text. With the list closed,
-plain Down starts a fresh authorized search and activates its first current result.
-Clicking the focused input also starts a fresh search, without an active option.
-Neither action commits a selection. Dismissal, new input, or a changed Source
-cancels pending activation with the search.
-It resolves saved IDs again when the editor opens or the
-selected Source changes. A view sends the first of these name lookups alone
-(`slack-directory.mjs:nameLookupInTurn`, `request-turns.mjs`); the others wait
-until one succeeds, then go at once. A `403` answers the lookups waiting behind
-it for the same Source, unsent, so each field shows that refusal and the API
-audits one denial; once no lookup is pending, a later one asks again. A lookup
-still waiting when its page is left is not sent. A denied or failed lookup leaves manual exact-ID entry
-available; no directory result changes the saved Configuration until the
-operator saves the channel edit.
+Selecting a result, or typing exact IDs in the search box and pressing Enter,
+adds removable chips; search text remains separate from committed IDs. Plugin
+approver fields accept raw Slack user IDs; directory-selected approvers remain
+workspace-qualified. The panel prevents the default mouse-down action, so focus
+stays in the search box during a pointer selection and the search box names the
+active option. Arrow keys move the active option; Enter confirms it. Escape
+closes the list and retains input focus and text. With the list closed, plain
+Down starts a fresh authorized search and activates its first result. Clicking
+the focused input also starts a fresh search, without an active option. Neither
+action commits a selection.
+
+The field resolves saved IDs again when the editor opens or the lookup context
+changes. `channel-directory.mts:lookupNames` sends a view's first name lookup
+alone (`request-turns.mjs`); the others wait until one succeeds, then go at
+once. A `403` answers the lookups waiting behind it for the same Source, unsent,
+so each field shows the API's named refusal and the API audits one denial. A
+`501` states that directory lookup is not enabled for this installation and asks
+for exact IDs. A lookup still waiting when its page is left is not sent. Exact-ID
+entry stays available after any failure. No directory result changes the saved
+Configuration until the operator saves the channel edit.
 
 When Agent detail performs a browser-refocus access check, it keeps the mounted
 view. The picker keeps its open query and results while controls are temporarily
@@ -170,19 +165,14 @@ view.
 group access based only on sender allowlists outside the limited editor.
 Their JSON remains inspectable; no editor save can disable that existing policy.
 
-`apps/controller/src/console/channels/teams.mts:appendFields`,
-`apps/controller/src/console/agents/teams-directory.mts:createTeamsDirectoryField`
+`apps/controller/src/console/channels/teams.mts:appendFields`
 
 The Teams editor accepts a native Team ID for manual setup, or a Team link/group
 UUID for lookup. A successful lookup resolves a bare group UUID to the native
 bot Team ID before channel access can be saved. Link/native ID mismatch rejects
-the result. Search and saved-name hydration use the selected app-password Credential Source
-and exact Configuration edit target. Context changes clear names and results,
-abort the browser request and discard stale responses. Selecting a candidate
-adds its exact ID to the editable ID list; names and search text are not saved.
-Result buttons and Load more retain search focus on pointer-down, so Safari does
-not hide them on blur before their click handlers run. Keyboard activation,
-Escape and focus leaving the field retain their existing behavior.
+the result. Search and saved-name hydration use the selected app-password
+Credential Source and exact Configuration edit target. Selecting a candidate
+adds its exact ID; names and search text are not saved.
 The existing channel transaction persists channel and personal rules. Native
 Teams applies `allowFrom` to channel senders while `groupAllowFrom` is absent,
 so the editor shows that inherited list and follows personal-list edits. Channel
@@ -193,12 +183,10 @@ events, so it is not a user change. Choosing the Open personal-message policy
 does not open inherited channels: channel access keeps its people and becomes a
 separate setting, which the editor states.
 It also saves the optional SharePoint site ID in native
-`channels.msteams.sharePointSiteId`; clearing the field removes that key. The
-editor describes outgoing storage and native organization-scoped channel links.
+`channels.msteams.sharePointSiteId`; clearing the field removes that key.
 Saving this setting performs no provider request or permission grant; see
 [outgoing channel files](../guides/integrations/teams.md#configure-outgoing-channel-files).
 Only native IDs persist, so reopening requires a Team link again for browsing.
-Manual IDs remain available after missing-consent or provider errors.
 
 ## Debugging and Verification
 
@@ -215,10 +203,11 @@ Manual IDs remain available after missing-consent or provider errors.
 - The Agent plugin approver browser check holds the refocus access read and
   verifies that an open directory search remains available without a second lookup.
 - Teams API integration and browser checks exercise real controller and Driver
-  calls against a local HTTP Microsoft protocol fixture; live RSC consent remains
-  a separate [Teams verification](../testing/teams.md) requirement.
-- Fixture and simulated provider tests do not prove a live Slack token, bot
-  visibility, or channel message delivery.
+  calls against a local HTTP Microsoft protocol fixture, including a missing
+  `teamId` and an unknown Team. Live RSC consent remains a separate
+  [Teams verification](../testing/teams.md) requirement.
+- Fixture tests do not prove a live Slack token, bot visibility, or message
+  delivery.
 
 ## Related docs
 
@@ -233,6 +222,8 @@ Manual IDs remain available after missing-consent or provider errors.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 13:56: Describe the shared Slack and Teams directory field and provider transport in the accompanying change. (authoring-run/73c36b07-2b3a-4d6d-a57f-7761247d7d17 - ea03f80785e471a47439ff284a452432a88a4fae)
 
 - 2026-12-01 12:19: Use Graph's default member response so Teams name lookup receives the Entra user ID. (authoring-run/acc5813d-610b-462b-89f9-4a610a02d179 - 6c87b45db9122b701c8b7cd5cb033167bd7f2824)
 

@@ -13,10 +13,10 @@ Select it in [`drivers.channel`](channel.md#installation-selection). Its optiona
 `fileHosts` list adds exact attachment storage hosts to the Envoy listener of
 each Gateway with Teams enabled. OCC directory requests never use these hosts.
 
-`fileHosts` defaults to empty. It accepts up to 32 unique, exact lowercase
-subdomains of `sharepoint.com`, `sharepoint-df.com`, `1drv.com`, `onedrive.com`
-or `blob.core.windows.net`. OCC loads the list at startup, and a new revision
-applies it. Envoy admits only these exact names and, without an upstream proxy,
+`fileHosts` defaults to empty. The Driver's configuration schema accepts up to
+32 unique, exact lowercase subdomains of `sharepoint.com`, `sharepoint-df.com`,
+`1drv.com`, `onedrive.com` or `blob.core.windows.net`; startup refuses other
+values. OCC loads the list at startup, and a new revision applies it. Envoy admits only these exact names and, without an upstream proxy,
 checks the address that it connects to on each tunnel. Native media and
 credential checks still apply. See
 [attachment setup](../../guides/integrations/teams.md#prepare-attachment-downloads).
@@ -28,10 +28,13 @@ Lookup uses the [ChannelDriver contract](channel.md). The Driver's
 UUIDs in `context`. OCC refuses other or missing keys with `400 INVALID_REQUEST`
 before TokenService resolves the Credential Source. The Driver refuses a cursor
 from another app, tenant, Team, kind or query with the same error, before any
-Microsoft request. `teamId` is the Entra group ID that Graph uses. The returned
+Microsoft request. `teamId` is the Entra group ID that Graph uses; the Driver
+uses it in lowercase. If Graph does not find the Team, lookup returns
+`400 INVALID_REQUEST` with `/context/teamId` and `INVALID_VALUE`. The returned
 `workspaceId` is the native Team ID that bot routing uses.
 `kind` selects `channels` or `users`. Searches match names, IDs and available
-member email addresses. Hydration resolves up to twenty selected IDs from the
+member email addresses. An entry whose display name is empty, longer than 200
+characters or contains control characters is not returned. Hydration resolves up to twenty selected IDs from the
 same bounded pages; an ID that those pages do not contain, such as a person
 outside the Team, stays an exact ID without a name. Lookups and the deploy check
 trim the app password, as the native Teams plugin does.
@@ -65,12 +68,14 @@ or [`/members`](https://learn.microsoft.com/en-us/graph/api/team-list-members?vi
 People use the member's `userId`, not its opaque membership-entry ID. The
 adapter does not enumerate tenant-wide Teams or users.
 
-Each lookup has an eight-second budget, reads at most three provider pages,
-and returns at most 100 candidates. Provider bodies are bounded to two MB;
-member pages request 100 entries and channel responses permit up to 1,000.
-An opaque cursor binds continuation to the app, tenant, Team, kind and query.
-Only a checked Graph skip token and local page offset can continue lookup;
-provider-supplied URLs are never followed. Redirects are rejected.
+A lookup sends at most five requests: the token exchange, `primaryChannel` and
+up to three directory pages. It returns at most 100 candidates. Member pages
+request 100 entries and channel responses permit up to 1,000. The
+[shared provider transport](channel.md#implementations) sets the timeout, body
+limit and redirect refusal of each request. An opaque cursor binds continuation
+to the app, tenant, Team, kind and query. Only a checked Graph skip token and
+local page offset can continue lookup; provider-supplied URLs are never
+followed.
 
 ## Lifecycle
 
@@ -84,8 +89,17 @@ obsolete browser results.
 
 ## Limits
 
-OCE supports Teams on Microsoft Public cloud with an app password. Deployment
-refuses a `channels.msteams.cloud` value other than `Public`. SharePoint and
+OCE supports Teams on Microsoft Public cloud with an app password. Kubernetes
+Compute checks these settings at Configuration save, deployment admission and
+preparation:
+
+- `channels.msteams.webhook.path`, when set, must be `/api/messages`.
+- `channels.msteams.legacyWebhook`, when set, must be `false`.
+- `channels.msteams.cloud`, when set, must be `Public`.
+- `channels.msteams.appId` and `tenantId` must be literal GUIDs, not `${VAR}`
+  references, because the Driver uses them as written.
+
+SharePoint and
 OneDrive attachment downloads, outgoing channel files, SSO, federated
 credentials and Teams approval workflows are not qualified;
 [Teams verification](../../testing/teams.md) lists the live checks.
@@ -95,8 +109,9 @@ standard channels and the selected Team's roster; private/shared channel
 discovery and organization-wide directory search are outside this scope.
 Known IDs outside the roster remain available through exact-ID entry. A label
 does not prove bot installation, message visibility, consent in another Team,
-or successful posting. Incomplete search requires continuation. Hydration fails
-if its page budget ends before determining the requested IDs.
+or successful posting. Incomplete search requires continuation. Hydration reads
+at most three member or channel pages and does not fail when an ID is outside
+them.
 
 ## Troubleshooting
 
