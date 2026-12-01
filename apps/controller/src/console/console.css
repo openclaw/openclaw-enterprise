@@ -5431,6 +5431,10 @@ html:has(#create-agent-form) {
   border-top: 1px solid var(--line);
   background: var(--bg);
 }
+/* Keep the explanation on its own line so a growing count cannot rewrap it during selection. */
+.log-filter-status > span {
+  display: block;
+}
 .log-retention:empty,
 .log-output-status:empty {
   display: none;

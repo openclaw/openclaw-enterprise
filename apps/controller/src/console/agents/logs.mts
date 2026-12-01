@@ -1192,15 +1192,16 @@ export function renderAgentLogs(
   // The status is a live region: unchanged text is not written again, so a Follow poll that
   // appends lines with no filter active does not re-announce it.
   function updateFilterStatus() {
-    let text = "Filters search only the lines loaded in this view, not the whole container log.";
+    const scope = "Filters search only the lines loaded in this view, not the whole container log.";
+    let count = "";
     if (hasActiveFilters()) {
       // Gap and withheld notices have no level and are not counted.
       const lines = pane.querySelectorAll(":scope > [data-level]").length;
       const shown = pane.querySelectorAll(":scope > [data-level]:not([hidden])").length;
-      text = `Showing ${shown} of ${lines} loaded lines. ${text}`;
+      count = `Showing ${shown} of ${lines} loaded lines. `;
     }
-    if (filterStatus.textContent !== text) {
-      filterStatus.textContent = text;
+    if (filterStatus.textContent !== count + scope) {
+      filterStatus.replaceChildren(count, element("span", {}, scope));
     }
   }
 

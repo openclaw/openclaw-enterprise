@@ -3546,6 +3546,56 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   assert.equal(await status.textContent(), `Showing 0 of 0 loaded lines. ${scope}`);
 });
 
+// Font metrics put the count's wrap boundary at slightly different phone widths.
+for (const width of [348, 360]) {
+  test(`Follow keeps selected text in place when the filtered count gains a digit at ${width}px`, async (t) => {
+    const logs = await logsFixture(t);
+    logs.computeDriver.state.lines = earlierOutput(99);
+    const { fixture, namespace, agent, revisionId } = logs;
+    const { page } = await newPage(t, fixture);
+    await page.setViewportSize({ width, height: 844 });
+    await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revisionId, "logs"));
+    const pane = runtimeLogOutput(page);
+    const message = pane.getByText("earlier output 98", { exact: true });
+    await message.waitFor();
+    await page.getByLabel("Filter", { exact: true }).fill("output");
+    const status = page.getByRole("status").filter({ hasText: /^Showing / });
+    await status.filter({ hasText: /^Showing 99 of 99 loaded lines\./ }).waitFor();
+    await page.getByRole("button", { name: "Follow", exact: true }).click();
+    await message.scrollIntoViewIfNeeded();
+    assert.equal(await pane.evaluate(atBottom), true);
+    const { left, right, y } = await logWordBounds(message, "output");
+    const selection = () => page.evaluate(() => globalThis.getSelection()?.toString());
+    await page.mouse.move(left + 1, y);
+    await page.mouse.down();
+    try {
+      await page.mouse.move((left + right) / 2, y, { steps: 4 });
+      assert.equal(await selection(), "out");
+      // The count can wrap above the pane even when its scroll offset stays fixed.
+      const poll = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          url.origin === logs.fixture.origin &&
+          url.pathname === revisionLogsPath(logs) &&
+          url.searchParams.has("cursor")
+        );
+      });
+      logs.computeDriver.state.lines.push(line(1, "new output"));
+      assert.equal((await poll).status(), 200);
+      await status.filter({ hasText: /^Showing 100 of 100 loaded lines\./ }).waitFor();
+      await page.mouse.move(right - 1, y, { steps: 4 });
+      assert.equal((await logWordBounds(message, "output")).y, y);
+    } finally {
+      await page.mouse.up();
+    }
+    assert.equal(await selection(), "output");
+    logs.computeDriver.state.lines.push(line(2, "continued output"));
+    await pane.getByText("continued output", { exact: true }).waitFor();
+    assert.equal(await pane.evaluate(atBottom), true);
+    assert.equal(await selection(), "output");
+  });
+}
+
 test("Follow reports the first output after an empty tail, and a failed refresh keeps it", async (t) => {
   const logs = await logsFixture(t);
   const { computeDriver } = logs;
