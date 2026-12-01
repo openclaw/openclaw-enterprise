@@ -11,16 +11,9 @@ rfc: ../rfcs/20261118-strands-box/index.md
 
 ## Outcome and scope
 
-One saved Codex Agent on clean ARM64 Helm gets a real model reply, pushes a fix over native Git
-smart-HTTP to its assigned GitHub repository, and opens a draft PR via `gh api`
-(`POST api.github.com:443/repos/{owner}/{repo}/pulls`), optionally combining approved managed API
-Sources under `subject: "agent"`. Live token renewal runs through stock Box `v0.3.3` `credsd://`
-without restarting Box. First-release withdrawal sets `pending` immediately (`503` on new HTTP chat
-for required model Sources), blocks further renewals, confirms Stop retirement, and redeploys a new
-Agent revision with Git removed or narrowed while model access continues. In-place withdrawal
-without Stop is a stretch goal. V1 admits HTTP API keys, GitHub App installation tokens, and
-approved Connection Template static or OAuth Bearer Sources; refuse personal access tokens,
-interactive login, and WebSocket credential delivery.
+Qualify the [saved Agent journey](../rfcs/20261118-strands-box/index.md#ac-5) on clean ARM64 Helm.
+Prove publication and renewal on the running revision, then withdrawal with verified Stop and
+separately authorized replacement. Test expiry without renewal independently.
 
 ## Credential and execution boundary
 
@@ -29,20 +22,15 @@ interactive login, and WebSocket credential delivery.
   a dedicated revision Secret, no Git, and no migration. ARM64 qualification on `v0.3.3` remains
   open.
 - **Managed model, proposed.** [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
-  (`#7382`) binds one static OpenAI `CredentialSource` via `occ` `TokenService`, PostgreSQL `0101`
-  `subject: "agent"` validation, staged activation (`provisionStagedHarness`, `prepareStagedHarness`,
-  `activateStagedHarness`), `503` chat gating during `pending` withdrawal, and Stop-confirmed
-  revocation.
-- **Combined model, Git, and managed APIs, proposed.** Extends `#7641` with migration `0102` for
-  `subject: "agent"` `repository` matches, multi-Source `[egress.<name>]` + Cedar `policy.dw`
-  rendering, `credsd://` live token renewal for finite GitHub App and OAuth tokens, and verified
-  Stop-and-redeploy withdrawal that fences every grant of the retiring execution before admitting a
-  replacement.
+  (`#7382`) binds one static OpenAI `CredentialSource` through `occ` TokenService. It adds
+  whole-Agent validation and stages activation.
+- **Combined grants, proposed here.** Extend staged activation to model, Git, and approved static
+  or OAuth API Sources. Add on-demand renewal for expiring tokens.
 
 The [evidence summary](../rfcs/20261118-strands-box/index.md#delivery-and-verification) separates
-earlier hosted draft-PR checks from standalone Box `v0.3.3` renewal (and an earlier
-[Box #703](https://github.com/strands-agents/box/pull/703) synthetic expiry check); the combined
-installed workflow remains open. See
+the earlier hosted draft PR from standalone renewal on Box `v0.3.3`. The earlier
+[Box #703](https://github.com/strands-agents/box/pull/703) expiry check used synthetic credentials.
+The combined installed workflow remains unverified. See
 [credential ownership](../rfcs/20261124-credential-design-1-0/installation-credential-ownership.md),
 [held startup](../rfcs/20261118-strands-box/strands-box-held-launch.md), and
 [Agent-wide policy](../rfcs/20261118-strands-box/strands-box-agent-policy.md).
@@ -56,57 +44,24 @@ flows with each behavior change. Verify the
 
 1. **Establish the boundary (AC-0–AC-4).** Exercise
    [selection](../rfcs/20261118-strands-box/strands-box-held-launch.md#credentialproxy-contract-selection)
-   through Installation, package loader, Compute, and Worker. Extend `#7641`'s staged activation
-   handshake across all staged Sources, add migration `0102` admitting `subject: "agent"` on
-   `repository` `DeploymentRequestMatch` entries (rejecting mixed `subject: "agent"` and `binary`
-   rules), and prove [containment](../rfcs/20261118-strands-box/strands-box-held-launch.md#acceptance-criteria)
-   and [two subprocesses](../rfcs/20261118-strands-box/strands-box-agent-policy.md#acceptance-criteria).
+   through Installation, package loader, Compute, and Worker. Extend staged activation to all
+   Sources. Add the [repository validator](../rfcs/20261118-strands-box/index.md#database-entities).
+   Prove [containment](../rfcs/20261118-strands-box/strands-box-held-launch.md#acceptance-criteria)
+   with [two subprocesses](../rfcs/20261118-strands-box/strands-box-agent-policy.md#acceptance-criteria).
 2. **Qualify inference (AC-4, AC-5).** Verify mandatory egress, injection at the admitted origin,
    and a real Codex reply. Reject other destinations, dangerous redirects, missing credentials,
    incompatible presentation, and unsupported authentication. Block sentinel disclosure in headers,
    bodies, trailers, errors, and logs.
-3. **Push, open a draft PR, and compose managed APIs (AC-4, AC-5).** Admit model, GitHub App, and
-   any approved Connection Template static/OAuth Bearer bindings under one TokenService owner
-   through normal Installation pairing and revision admission. Reject unsupported pairs before
-   provisioning. Follow [RFC-20261126-native-github-pr-publication](../rfcs/20261126-native-github-pr-publication.md)
-   and [Credential Design 1.0](../rfcs/20261124-credential-design-1-0/index.md):
-   - Staged v8 `standalone` (`0102`) represents combined `subject: "agent"` bindings; preserve
-     legacy executable `v7` / `bindRepositoryGit`, exact dispatch, and OpenShell behavior and tests.
-     Representation alone never releases a child.
-   - Render distinct Box `v0.3.3` `[egress.<name>]` sections and Cedar `policy.dw` permits: dual
-     presentation from one GitHub App installation token (`placement = "basic_auth"` for
-     `github.com:443/{owner}/{repo}.git` smart-HTTP and `Bearer` for `api.github.com:443`, with
-     distinct phantoms), path-based read-only vs write gating on
-     `POST /{owner}/{repo}.git/git-receive-pack` (GitHub branch/repo rules enforce ref policy), C6
-     full-Source read-coverage checks for `POST api.github.com:443/repos/{owner}/{repo}/pulls` via
-     `gh api`, and approved managed API Sources. Keep `#7482` PR readback and `#7642` Issues out of
-     scope.
-   - Push, open a draft PR via `gh api`, and read back both at GitHub. Reject another eligible
-     repository, wrong method/path/phantom, PR creation without full-Source read coverage, and
-     out-of-scope GitHub endpoints. Renew the 1-hour GitHub App token through TokenService and the
-     local `credsd://` socket without restarting Box, push from the same running revision, and
-     verify the ref. Keep raw and encoded credentials out of Agent arguments, configuration,
-     inference, responses, and logs.
-4. **Rotate and withdraw (AC-2, AC-4, AC-5).** Exercise
-   [failed delivery, stale copies, rejected withdrawal, and lost replies](../rfcs/20261118-strands-box/strands-box-held-launch.md#ownership-and-release).
-   Run separate withdrawal and expiry trials, each starting from fresh grants and an authorized
-   push. Read back uncertain GitHub effects without replay:
-   - **Withdrawal (first-release path).** Request withdrawal/Stop and record admission separately
-     from retirement. While `pending`, verify `503` on new HTTP chat when withdrawing a required
-     model Source, refusal of issuance and renewal at TokenService and `credsd://` for every grant
-     of the retiring execution, and refusal of delivery at CredentialProxy. Block replacement until
-     Compute and CredentialProxy confirm retirement of the Pod, execution, route, and every copy
-     (reporting last possible use or `unknown`). Refuse stale copies, rollback, and silent grant
-     restoration. Only then, with separate authorization, remove or narrow Git, retain model access,
-     deploy a new Agent revision, record both revision IDs, and run the
-     [AC-5 withdrawal checks](../rfcs/20261118-strands-box/index.md#ac-5).
-   - **In-place withdrawal (stretch goal only).** On one running execution and conversation, verify
-     the reduced policy on every serving copy before acknowledgment, and test a send authorized
-     before acknowledgment that starts afterward.
-   - **Expiry without renewal (single running revision).** Without stopping or redeploying, let the
-     Git token expire on the running revision. Confirm `credsd://` refuses the expired token without
-     restarting Box, the push is denied, the GitHub ref is unchanged, and another model reply
-     succeeds in the same running revision and conversation.
+3. **Add Git and PR publication (AC-4, AC-5).** Compose the [Git and API routes](../rfcs/20261118-strands-box/strands-box-agent-policy.md#policy-and-credential-boundary)
+   with model access under one TokenService through normal Installation and revision admission.
+   Deny access to a repository eligible for the Source but absent from the Agent grant. Preserve legacy executable `v7`, `bindRepositoryGit`,
+   exact dispatch, and OpenShell behavior and tests. Keep raw and encoded credentials out of Agent
+   arguments, configuration, inference, responses, and logs.
+4. **Implement withdrawal and expiry (AC-2, AC-4, AC-5).** Add
+   [verified Stop, recovery, and replacement](../rfcs/20261118-strands-box/strands-box-held-launch.md#ownership-and-release).
+   Exercise failed delivery, stale copies, rejected withdrawal, and lost replies. Run the
+   [separate renewal, withdrawal, and expiry checks](../rfcs/20261118-strands-box/index.md#ac-5).
+   For stretch in-place withdrawal, require denial of a fresh push in the same conversation.
 5. **Qualify the installation (AC-0–AC-5).** On clean ARM64, install the chart and Worker built from
    the reviewed commit and verify image digests. Check installer egress, RBAC, DNS, bootstrap, and
    held-start diagnostics. Run the [journey](#outcome-and-scope), denials, `credsd://` rotation,
@@ -116,13 +71,11 @@ flows with each behavior change. Verify the
 ## Delivery baseline
 
 Use [Box 0.3.3](https://github.com/strands-agents/box/releases/tag/v0.3.3) at
-`b4e3d3999d0df8d3b916dfc081868c451b7bbfe9`. Unmodified Box `v0.3.3` supports rotating opaque tokens
-over its local `credsd://` (`type = "token"`) Unix socket (`CREDSD_SOCKET` inside the outer launcher
-container, outside Box's PID and mount namespaces):
-[Box #735](https://github.com/strands-agents/box/pull/735) renews expiring `credsd` tokens on demand
-and refuses expired tokens without restarting Box, whereas static environment keys remain fixed for
-the run. Background refresh in [Box #751](https://github.com/strands-agents/box/pull/751) landed
-after `v0.3.3`. Qualify TLS, addressing, identity, and request handling for each route.
+`b4e3d3999d0df8d3b916dfc081868c451b7bbfe9`.
+[Box #735](https://github.com/strands-agents/box/pull/735) added on-demand renewal of expiring
+`credsd` tokens and refusal of expired tokens without restart. Static environment keys stay fixed
+for the run. Background refresh in [Box #751](https://github.com/strands-agents/box/pull/751)
+landed later. Qualify TLS, addressing, identity, and request handling for each route.
 
 The [historical Pod readiness gate](../rfcs/20261118-strands-box/strands-box-held-launch.md#problem-and-decision)
 explains the first milestone. [#6098](https://github.com/openclaw/openclaw-enterprise/pull/6098)

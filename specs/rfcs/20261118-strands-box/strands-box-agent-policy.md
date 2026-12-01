@@ -16,23 +16,16 @@ Build directly on `#7641`'s whole-Agent (`subject: "agent"`) policy model. Grant
 quota, or call an admitted API without learning the secret. Separate Agents, Sandbox identities, and
 policies when rights differ.
 
-An authorized administrator delegates routes and Source grants explicitly; selecting Box grants
-nothing. Before provisioning, OCC/API verifies Driver support for the full effective policy and
-selected RFC-0023 protection level:
+Selecting Box grants nothing. An authorized administrator delegates routes and Sources.
+Before provisioning, OCC/API checks the full policy and selected RFC-0023 protection level.
 
-- **No mixed subjects or widening.** Strictly forbid mixed `subject: "agent"` and `binary` rules in
-  one revision. Never widen legacy, ambiguous, or executable-specific grants, alone or combined.
-  Preserve legacy executable scope, exact dispatch, and online checks; reject unenforceable
-  executable or port restrictions before provisioning.
-- **PostgreSQL v8 `standalone` validation (`0102`).** Extend `#7641`'s `0101` validator in follow-up
-  migration `0102` so `standalone` revisions admit `subject: "agent"` on `repository`
-  `DeploymentRequestMatch` entries—Git smart-HTTP on `github.com:443/{owner}/{repo}.git` and PR
-  publication on `POST api.github.com:443/repos/{owner}/{repo}/pulls`—while preserving
-  executable-only legacy repository grants.
-- **Multi-Source composition.** One Box `v0.3.3` revision can combine a model Source, a GitHub App
-  Source, and additional approved managed API Sources (such as Connection Template static or OAuth
-  Bearer endpoints) using distinct `[egress.<name>]` sections, distinct placeholders (phantoms), and
-  explicit Cedar `policy.dw` permits.
+- Reject mixed `subject: "agent"` and `binary` rules, even across grants. Never widen legacy,
+  ambiguous, or executable-specific grants. Preserve exact dispatch and online checks. Reject
+  executable or port restrictions the Driver cannot enforce.
+- Use the [repository validator](index.md#database-entities) for whole-Agent Git and PR grants.
+- Give the model, GitHub App, and approved managed API Sources (including Connection Template
+  static or OAuth Bearer endpoints) distinct `[egress.<name>]` sections, placeholders (phantoms),
+  and Cedar `policy.dw` permits.
 
 Bind once per Sandbox to the authenticated current execution. Rebind every replacement, even on the
 same Agent revision. Expiry and withdrawal still apply.
@@ -75,8 +68,8 @@ flowchart TB
   style Agent fill:#FAFBFC,stroke:#D8DEE6
 ```
 
-- **Box Policy (`policy.dw`).** Sandbox installs admitted Cedar policy and prevents bypass. Default
-  is deny; floors can only deny; unsupported representations are rejected before provisioning.
+- **Box Policy (`policy.dw`).** Sandbox installs admitted Cedar policy and prevents bypass. Deny by
+  default. Floors can only deny. Reject unsupported policy before provisioning.
 - **OCE authorization and Box `v0.3.3` injection.** OCC checks IAM, Source, and repository policy
   for execution, destination, port, HTTP method, and path. Injection requires both permits. The
   trusted Box parent verifies upstream TLS, replaces only the matching per-execution phantom from
@@ -85,70 +78,75 @@ flowchart TB
 
 ### Stock Box `v0.3.3` route and GitHub rules
 
-- **Dual presentation from one GitHub App token.** One installation token is exposed through two
-  distinct `[egress.<name>]` sections with distinct phantoms: `placement = "basic_auth"`
-  (`x-access-token:<token>`) for `github.com:443` smart-HTTP and `Bearer` for `api.github.com:443`.
-- **Cedar `http:request` matching and Git Read vs Write.** Box `v0.3.3` Cedar `http:request` rules
-  match `host`, `port`, `method`, `path`, and `intercepted` (not query strings). Read-only vs write
-  Git enforcement gates `POST /{owner}/{repo}.git/git-receive-pack` by path while permitting
-  `GET /{owner}/{repo}.git/info/refs` and `POST /{owner}/{repo}.git/git-upload-pack`. GitHub branch
-  and repository rules enforce ref policy; OCE does not enforce per-ref push allowlists.
-- **Native GitHub PR publication (C6).** Following
-  [RFC-20261126-native-github-pr-publication](../20261126-native-github-pr-publication.md) and
-  [Credential Design 1.0](../20261124-credential-design-1-0/index.md), `gh api` uses
-  `POST api.github.com:443/repos/{owner}/{repo}/pulls` when the Agent holds Write on the target, the
-  Source has verified `pull_requests:write`, Namespace repository policy permits creation, and the
-  Agent holds Read or Write on **every** repository in the Source's complete verified token scope.
-  GraphQL `gh pr create` inspection and proxy-enforced draft-only PR checks are excluded.
-- **Out-of-scope GitHub APIs.** `#7482` PR readback and `#7642` Issues remain out of scope until
-  their numeric-path, bounded-query, JSON-body, and executable-vs-agent-subject requirements are
-  separately admitted.
+The same GitHub App installation token serves two routes. Sandbox renders separate
+`[egress.<name>]` sections and phantoms for each.
+
+| Client     | Route                                                | Presentation                                         |
+| ---------- | ---------------------------------------------------- | ---------------------------------------------------- |
+| Native Git | `github.com:443/{owner}/{repo}.git`                  | `placement = "basic_auth"`, `x-access-token:<token>` |
+| `gh api`   | `POST api.github.com:443/repos/{owner}/{repo}/pulls` | `Bearer`                                             |
+
+**Git.** Cedar matches `host`, `port`, `method`, `path`, and `intercepted` on `http:request`.
+Read allows `POST /git-upload-pack`. Only Write allows `POST /git-receive-pack`. Both allow
+`GET /info/refs`, including receive-pack discovery. Stock Box cannot distinguish the `service`
+query. Refuse policies that require [query enforcement](../20261124-credential-design-1-0/github-app-template-policy.md). GitHub enforces branch and repository rules.
+
+**PR creation (C6).** Follow [native PR publication](../20261126-native-github-pr-publication.md)
+and [Credential Design 1.0](../20261124-credential-design-1-0/index.md). Require all three conditions.
+
+- The Agent holds Write on the target.
+- The Source has verified `pull_requests:write` and Namespace policy allows creation after API limits.
+- The Agent holds **Read or Write on every repository** in the Source's complete verified token scope.
+
+The body can name a different head repository. GitHub accepts any permitted head and base,
+non-draft creation, and conversion of an existing issue into a PR. Box cannot enforce draft-only
+publication. Exclude GraphQL, `#7482` PR readback, and `#7642` Issues. Other numeric paths, bounded
+queries, JSON bodies, and subjects require separate admission.
+
+**Replacement tokens.** Before each renewal, TokenService checks the same installation and Source,
+complete repository scope, and permission ceiling against the admitted routes, current Namespace
+API limits, and Agent grants. Withhold the replacement from both routes if scope is stale, wider, or
+unverified. PR access still requires full read coverage. Git alone can serve a narrower grant.
+
+Each presentation expires at the earlier of token expiry and its Agent grant deadline, even offline.
+Reject finite grants if the selected profile cannot enforce that deadline. Other Agents retain their
+own grants on the shared Source.
 
 Trust the host kernel and use providers that do not maliciously encode or reflect credentials.
 
 In the historical [split Pod preview](https://github.com/openclaw/openclaw-enterprise/pull/6948),
 `policy.network.experimentalOpenAiModelCredential` allowed only `POST https://api.openai.com/v1/responses`
 on port 443 for dedicated `api_key` Codex using `env://OPENAI_API_KEY`, with no spending limit and
-workload-controlled body/tools. Restrict workload writers and enforce mounts at admission; stop and
+workload-controlled body/tools. Restrict workload writers and enforce mounts at admission. Stop and
 verify retirement before redeployment, and revoke any key an old execution could read.
 
 ## Startup, withdrawal, and audit
 
-Follow [staged release, `credsd://` renewal, and withdrawal](strands-box-held-launch.md#ownership-and-release)
-and [containment](strands-box-held-launch.md#trust-boundary). Grants cannot release a child. Live
-GitHub App and OAuth token refresh and expired-token refusal run through `credsd://` without
-restarting Box. First-release withdrawal uses immediate `pending` state (`503` on new HTTP chat for
-required model Sources), refusal of further renewals and deliveries, verified Stop, confirmed
-retirement, and redeployment of a new Agent revision. In-place withdrawal without Stop is a stretch
-goal.
-
-Audit admission, use, denial, version changes, and withdrawal by execution and scope without secrets
-or executable attribution:
-
-- withdrawal or Stop admission (`pending`), `503` chat gating when applicable, and the block on
-  issuance, renewal, and delivery for all grants of the retiring execution,
-- the `pending` interval until OCE verifies retirement of the Pod, execution, route, and all
-  delivered credential copies,
-- the last possible credential-use timestamp (or `unknown` when unproved),
-- confirmed retirement of the old execution,
-- any refused stale copy, rollback to a pre-withdrawal revision, or silent grant restoration, and
-- the grants admitted for the new Agent revision.
+Follow [staged release, renewal, and withdrawal](strands-box-held-launch.md#ownership-and-release)
+and [containment](strands-box-held-launch.md#trust-boundary). Audit admission, use, denial, version
+changes, and withdrawal by execution and scope. Record when the block took effect, the pending
+interval, required chat refusals, retirement proof, last possible use or `unknown`, and replacement
+grants. Record refusals of stale copies, rollback, and silent restoration. Omit secrets and executable
+attribution.
 
 ## Acceptance criteria
 
 Before wider use, run two real subprocesses in one deployed Agent against the same `subject: "agent"`
 route and binding. Independently distinguish both requests at the trusted origin and verify the
-invented sentinel on each; neither subprocess may retrieve it.
+invented sentinel on each. Neither subprocess may retrieve it.
 
-| Exercise                                                                                                                                             | Required observation                                                                                                                     |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Select Box. Omit route grant, credential grant, then both.                                                                                           | Deny ungranted routes; refuse binding and injection without credential authority; verify both refusals together.                         |
-| Try legacy, ambiguous, executable-only, and combined executable grants; try mixed `subject: "agent"` and `binary` rules.                             | Reject mixed or unenforceable subjects before provisioning with zero provisioning calls; never widen legacy executable scope.            |
-| Combine model, GitHub App (dual `basic_auth` + `Bearer` phantoms), and an approved Connection Template API Source in one revision.                   | Each `[egress.<name>]` injects only its matching phantom on its admitted host/method/path; cross-route phantom reuse is denied.          |
-| Exercise Read-only vs Write Git and C6 PR publication (`POST /repos/{owner}/{repo}/pulls`) with partial vs complete Source read coverage.            | Read-only denies `POST /git-receive-pack`; missing Source read coverage withholds PR creation; `#7482`/`#7642` routes are refused.       |
-| Replace the execution on the same revision. Try the old binding, another Agent, and wrong route, host, port, method, or path separately.             | Reject each where enforced; require a fresh binding; keep the predecessor denied.                                                        |
-| Revoke binding with permissive Policy; remove Box Policy separately; run [AC-5](index.md#ac-5) Stop-and-redeploy withdrawal and expiry trials.       | Refuse fresh requests; stale readback holds startup; unverified retirement keeps withdrawal `pending` and blocks replacement.            |
-| Deny a request on an allowed proxy connection; try forbidden destination, forbidden port, and direct egress; probe control and release interfaces.   | Zero denied application bytes forwarded, unauthorized injections, direct connections, disclosures, control mutations, or bad releases.   |
+| Exercise                                                                                                                            | Required observation                                                                                                  |
+| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Omit the route grant, the credential grant, then both.                                                                              | Deny ungranted routes. Refuse unauthorized binding and injection. Verify both refusals together.                      |
+| Try legacy, ambiguous, executable-only, combined executable, and mixed subjects.                                                    | Reject mixed or unenforceable rules before provisioning. Never widen executable scope.                                |
+| Combine model, both GitHub App phantoms, and an approved Connection Template API.                                                   | Inject only on the matching phantom and admitted host, method, and path. Deny cross-route reuse.                      |
+| Try receive-pack discovery and push under Read, then Write.                                                                         | Record discovery reaching the origin. Permit the push POST only with Write.                                           |
+| Try C6 with partial and complete Source read coverage.                                                                              | Withhold publication without full coverage. Deny `#7482` and `#7642` routes.                                          |
+| Widen the issuer's repository scope between tokens.                                                                                 | Withhold the wider token from both routes.                                                                            |
+| Let one Agent's grant expire with Worker offline and a provider-valid token.                                                        | Refuse new Git and PR requests at the deadline. Verify a separately authorized peer can still use its grant.          |
+| Replace the execution on the same revision. Vary binding, Agent, route, host, port, method, or path separately.                     | Require fresh binding. Reject the predecessor and each mismatch.                                                      |
+| Revoke the binding with permissive policy. Remove Box policy separately. Run [AC-5](index.md#ac-5).                                 | Stale readback holds startup. Deny renewal while pending. Confirm the retired execution cannot send.                  |
+| Deny a request on an open proxy connection. Probe forbidden destinations, ports, direct egress, and control and release interfaces. | No denied application bytes, unauthorized injection, direct connection, disclosure, control mutation, or bad release. |
 
 Limit results to tested source, runtime, and deployment. See the
 [implementation plan](../../plans/20261118-strands-box.md).
