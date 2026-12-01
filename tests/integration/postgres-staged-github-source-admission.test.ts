@@ -2819,6 +2819,11 @@ test(
     });
     const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
 
+    const curl = {
+      binary: "/usr/bin/curl",
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+    };
     const installation = {
       ...buildSandboxInstallation(),
       iam: defaultUsersIAM(),
@@ -2829,12 +2834,7 @@ test(
           host: "chatgpt.com",
           ports: [{ from: 443, to: 443 }],
         },
-        {
-          id: "repository-metadata",
-          binary: "/usr/bin/curl",
-          host: "api.github.com",
-          ports: [{ from: 443, to: 443 }],
-        },
+        { id: "repository-metadata", ...curl },
       ],
       repositoryNetworkPolicyCeiling: [{ repository: "org-a/app", access: "read" as const }],
       runtime: { nativeWorkerSupport: "custom-image" },
@@ -3312,18 +3312,81 @@ test(
     });
     assert.equal(secondAgent.statusCode, 201, secondAgent.body);
     const secondAgentId: string = secondAgent.json().data.id;
-    const mintsBeforeSecondDeploy = github.issuesOfTokens.length;
-    const secondDeploy = await tightened.request(
-      "POST",
-      `${base}/agents/${secondAgentId}/deploy`,
-      {},
+    const secondPath = `${base}/agents/${secondAgentId}`;
+    const networking = `${secondPath}/sandbox-policy/networking`;
+    const enable = await tightened.request("PATCH", `${networking}/editing`, { enabled: true });
+    assert.equal(enable.statusCode, 200, enable.body);
+    const current = await tightened.request("GET", networking);
+    assert.equal(current.statusCode, 200, current.body);
+    const saved = await tightened.request("PUT", networking, {
+      expectedVersion: current.json().data.policy.version,
+      additions: [{ id: "github", ...curl }],
+    });
+    assert.equal(saved.statusCode, 200, saved.body);
+    const bindDirect = async (path: string) => {
+      const template = await tightened.request("POST", "/connection-templates", {
+        namespaceId,
+        displayName: `Direct GET ${path}`,
+        mode: "static_bearer",
+        destinations: [{ host: "api.github.com", port: 443, path, method: "GET" }],
+      });
+      assert.equal(template.statusCode, 201, template.body);
+      const source = await tightened.request("POST", `${base}/credential-sources`, {
+        name: `Direct GET ${path}`,
+        type: "static",
+        connectionTemplateId: template.json().data.id,
+        secret: randomUUID(),
+      });
+      assert.equal(source.statusCode, 201, source.body);
+      const patched = await tightened.request("PATCH", secondPath, {
+        configurationId: config.json().data.id,
+        credentialSources: [
+          { sourceId: modelSource.id },
+          { sourceId: source.json().data.id, environment: "DIRECT_API_TOKEN" },
+        ],
+      });
+      assert.equal(patched.statusCode, 200, patched.body);
+    };
+
+    // Repository metadata must stay public even when curl matches the exact direct request.
+    await bindDirect("/repos/org-b/app");
+    const collision = await tightened.request("POST", `${secondPath}/deploy`, {});
+    assert.equal(collision.statusCode, 409, collision.body);
+    assert.equal(collision.json().error.code, "RESOURCE_CONFLICT");
+    assert.match(collision.json().error.message, /public repository request/u);
+    const written = await pool.query(
+      `SELECT
+         (SELECT count(*)::int FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2) AS revisions,
+         (SELECT count(*)::int FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND revision_id IS NOT NULL) AS work`,
+      [namespaceId, secondAgentId],
     );
+    assert.deepEqual(written.rows, [{ revisions: 0, work: 0 }]);
+
+    await bindDirect("/user");
+    const mintsBeforeSecondDeploy = github.issuesOfTokens.length;
+    const secondDeploy = await tightened.request("POST", `${secondPath}/deploy`, {});
     assert.equal(secondDeploy.statusCode, 202, secondDeploy.body);
     assert.equal(github.issuesOfTokens.length, mintsBeforeSecondDeploy);
     const secondRevisions = await state.read((view) =>
       view.revisions.listRevisions(namespaceId, secondAgentId),
     );
     assert.equal(secondRevisions.length, 1);
+    const admitted = secondRevisions[0]!.credentialDeployment;
+    assert.ok(admitted);
+    const curlGet = (path: string) => ({
+      ...curl,
+      requestPolicy: { type: "http", method: "GET", path },
+    });
+    assert.deepEqual(
+      admitted.networkAccessPolicy.allowed.filter(({ host }) => host === "api.github.com"),
+      [curlGet("/repos/org-b/app"), curlGet("/user")],
+    );
+    const direct = admitted.bindings.find(({ consumer }) => consumer.kind === "credential_source");
+    assert.deepEqual(
+      admitted.injectionPolicies.find(({ bindingRef }) => bindingRef === direct?.bindingRef)
+        ?.allowedRequests,
+      [curlGet("/user")],
+    );
     assert.equal(
       secondRevisions[0]!.credentialDeployment?.bindings.find(
         ({ consumer }) => consumer.kind === "repository",
@@ -3608,17 +3671,18 @@ test(
     });
     assert.equal(configRes.statusCode, 201, configRes.body);
 
+    const repositoryAccess = (access: "read" | "write") => ({
+      githubAppClientId: clientId,
+      defaultProfile: "github-repository",
+      repositories: [{ repositoryRef: "app", access }],
+    });
     const agentRes = await bootstrap.request("POST", `${base}/agents`, {
       name: `Strands Box PR Agent ${randomUUID()}`,
       configurationId: configRes.json().data.id,
       executionMode: "dedicated",
       harnessAuth: { method: "credential_source", sourceId: modelSourceId },
       credentialSources: [{ sourceId: modelSourceId }],
-      repositoryAccess: {
-        githubAppClientId: clientId,
-        defaultProfile: "github-repository",
-        repositories: [{ repositoryRef: "app", access: "write" }],
-      },
+      repositoryAccess: repositoryAccess("write"),
     });
     assert.equal(agentRes.statusCode, 201, agentRes.body);
     const agentId: string = agentRes.json().data.id;
@@ -3795,8 +3859,7 @@ test(
       "Pending Source withdrawal must block renewal while Worker is offline",
     );
 
-    // Coexistence on api.github.com:443 with a direct credential_source binding on Strands Box:
-    // disjoint /user succeeds with allowManagedApiSources: true, while overlapping /repos/<repo>/** fails (409).
+    // Check direct API and repository coexistence through deployment admission.
     const ghUserTemplate = await active.request("POST", "/connection-templates", {
       namespaceId,
       displayName: "GitHub User Direct API",
@@ -3811,28 +3874,6 @@ test(
       secret: `ghp-user-direct-${randomUUID()}`,
     });
     assert.equal(ghUserSource.statusCode, 201, ghUserSource.body);
-
-    const ghOverlapTemplate = await active.request("POST", "/connection-templates", {
-      namespaceId,
-      displayName: "GitHub Repo Overlap Direct API",
-      mode: "static_bearer",
-      destinations: [
-        {
-          host: "api.github.com",
-          port: 443,
-          path: `/repos/${fixtureRepository}/**`,
-          method: "GET",
-        },
-      ],
-    });
-    assert.equal(ghOverlapTemplate.statusCode, 201, ghOverlapTemplate.body);
-    const ghOverlapSource = await active.request("POST", `${base}/credential-sources`, {
-      name: "GitHub Overlap Direct Source",
-      type: "static",
-      connectionTemplateId: ghOverlapTemplate.json().data.id,
-      secret: `ghp-overlap-direct-${randomUUID()}`,
-    });
-    assert.equal(ghOverlapSource.statusCode, 201, ghOverlapSource.body);
 
     // Clear the synthetic active revision from the offline renewal checks above so we can deploy
     // successor revisions exercising api.github.com:443 coexistence on Strands Box.
@@ -3850,24 +3891,52 @@ test(
       allowRepositoryAccess: true,
       allowManagedApiSources: true,
     });
-    // Overlapping /repos/<repo>/** against repository PR/metadata routes is refused (409).
-    const patchOverlap = await coexistBox.request("PATCH", `${base}/agents/${agentId}`, {
-      configurationId: configRes.json().data.id,
-      credentialSources: [
-        { sourceId: modelSourceId },
-        { sourceId: ghOverlapSource.json().data.id, environment: "DIRECT_OVERLAP_TOKEN" },
-      ],
-    });
-    assert.equal(patchOverlap.statusCode, 200, patchOverlap.body);
-    const deployOverlap = await coexistBox.request("POST", `${base}/agents/${agentId}/deploy`, {});
-    assert.equal(deployOverlap.statusCode, 409, deployOverlap.body);
-    assert.match(
-      deployOverlap.json().error.message,
-      /cannot enforce the credential source policy/u,
-      deployOverlap.body,
-    );
+    // Read has no PR route. Even when OCC deduplicates the identical GET, the
+    // repository metadata request must stay public. Write also tests a subtree
+    // that covers both metadata and PR creation.
+    for (const [access, path] of [
+      ["read", `/repos/${fixtureRepository}`],
+      ["write", `/repos/${fixtureRepository}/**`],
+    ] as const) {
+      const template = await coexistBox.request("POST", "/connection-templates", {
+        namespaceId,
+        displayName: `GitHub Repo Overlap Direct API ${access}`,
+        mode: "static_bearer",
+        destinations: [{ host: "api.github.com", port: 443, path, method: "GET" }],
+      });
+      assert.equal(template.statusCode, 201, template.body);
+      const source = await coexistBox.request("POST", `${base}/credential-sources`, {
+        name: `GitHub Overlap Direct Source ${access}`,
+        type: "static",
+        connectionTemplateId: template.json().data.id,
+        secret: `ghp-overlap-direct-${randomUUID()}`,
+      });
+      assert.equal(source.statusCode, 201, source.body);
+      const patchOverlap = await coexistBox.request("PATCH", `${base}/agents/${agentId}`, {
+        repositoryAccess: repositoryAccess(access),
+        configurationId: configRes.json().data.id,
+        credentialSources: [
+          { sourceId: modelSourceId },
+          { sourceId: source.json().data.id, environment: "DIRECT_OVERLAP_TOKEN" },
+        ],
+      });
+      assert.equal(patchOverlap.statusCode, 200, patchOverlap.body);
+      const deployOverlap = await coexistBox.request(
+        "POST",
+        `${base}/agents/${agentId}/deploy`,
+        {},
+      );
+      assert.equal(deployOverlap.statusCode, 409, deployOverlap.body);
+      assert.match(
+        deployOverlap.json().error.message,
+        access === "read"
+          ? /public repository request/u
+          : /cannot enforce the credential source policy/u,
+        deployOverlap.body,
+      );
+    }
 
-    // Disjoint /user on api.github.com:443 coexists cleanly alongside repository PR & metadata!
+    // Direct /user coexists with PR creation and public metadata.
     const patchDisjoint = await coexistBox.request("PATCH", `${base}/agents/${agentId}`, {
       configurationId: configRes.json().data.id,
       credentialSources: [

@@ -257,6 +257,18 @@ function requireNamespaceAcceptsAgents(namespace: Pick<Namespace, "status">): vo
   }
 }
 
+function assertDistinctBindingEnvironments(
+  sources: readonly AgentCredentialSourceBinding[],
+  secretBindings: SecretBindings,
+): void {
+  const names = new Set(Object.keys(secretBindings));
+  if (sources.some(({ environment }) => environment !== undefined && names.has(environment))) {
+    throw new ResourceStateConflictError(
+      "Credential bindings require distinct environment variables.",
+    );
+  }
+}
+
 function rejectDraftRepositorySources(sources: readonly StoredCredentialSource[] | undefined) {
   if (sources?.some(({ type }) => type === "github-app-installation")) {
     throw new ResourceStateConflictError(
@@ -491,16 +503,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       rejectDraftRepositorySources(sources);
       const agentId = dependencies.nextAgentId();
       const configurationBindings = storedSecretBindings(existingConfiguration.secretBindings);
-      const secretBindingEnvs = new Set(Object.keys(configurationBindings));
-      if (
-        (credentialSources ?? []).some(
-          ({ environment }) => environment !== undefined && secretBindingEnvs.has(environment),
-        )
-      ) {
-        throw new ResourceStateConflictError(
-          "Credential bindings require distinct environment variables.",
-        );
-      }
+      assertDistinctBindingEnvironments(credentialSources ?? [], configurationBindings);
       requireDedicatedGatewaySources(configurationBindings, executionMode);
       await dependencies.authorizeBindings(state, principalId, namespace.id, configurationBindings);
       await authorizeNetworkProxySecret(
@@ -924,17 +927,10 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       // Configuration write (or naming another Configuration) can replace them, so loosening this
       // would not unblock the Agent. SecretBindingDriverError names that fix.
       const secretBindings = storedSecretBindings(configuration.secretBindings);
-      const effectiveSources = requestedSources ?? agent.credentialSources ?? [];
-      const secretBindingEnvs = new Set(Object.keys(secretBindings));
-      if (
-        effectiveSources.some(
-          ({ environment }) => environment !== undefined && secretBindingEnvs.has(environment),
-        )
-      ) {
-        throw new ResourceStateConflictError(
-          "Credential bindings require distinct environment variables.",
-        );
-      }
+      assertDistinctBindingEnvironments(
+        requestedSources ?? agent.credentialSources ?? [],
+        secretBindings,
+      );
       requireDedicatedGatewaySources(secretBindings, input.executionMode ?? agent.executionMode);
       await dependencies.authorizeBindings(state, principalId, namespace.id, secretBindings);
       const savedConfiguration = dependencies.savedConfigurationReader(configuration);

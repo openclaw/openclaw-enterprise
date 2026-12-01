@@ -62,7 +62,7 @@ import { selection as boxSelection } from "../fixtures/strands-box.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
-import { waitFor, waitUntil } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
@@ -1256,7 +1256,11 @@ test(
       }
     }
 
-    const deploymentEffects = async (selectedSourceId = sourceId, selectedAgent = agent) =>
+    const deploymentEffects = async (
+      selectedSourceId = sourceId,
+      selectedAgent = agent,
+      selectedNamespaceId = namespaceId,
+    ) =>
       (
         await pool.query(
           `SELECT
@@ -1266,11 +1270,11 @@ test(
           (SELECT count(*)::int FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2) AS revisions,
           (SELECT count(*)::int FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND revision_id IS NOT NULL) AS work`,
           [
-            namespaceId,
+            selectedNamespaceId,
             selectedAgent.id,
             selectedSourceId,
             selectedAgent.servicePrincipalId,
-            `role_${namespaceId}_agent_credential_source_operate`,
+            `role_${selectedNamespaceId}_agent_credential_source_operate`,
           ],
         )
       ).rows[0];
@@ -4132,7 +4136,7 @@ test(
           config: { provider_preset: "openai" },
         });
 
-        // 2. Create static_bearer Template (v1 -> bumped to v2) and enroll static direct Source.
+        // 2. Enroll a static direct Source against the initial CRM Template.
         const crmTemplateV1 = (
           await directRequest(
             "POST",
@@ -4146,21 +4150,6 @@ test(
             201,
           )
         ).data;
-        const crmTemplateV2 = (
-          await directRequest(
-            "PATCH",
-            `/connection-templates/${crmTemplateV1.id}`,
-            {
-              mode: "static_bearer",
-              destinations: [
-                { method: "GET", host: "api.crm.example", port: 443, path: "/v1/contacts/**" },
-                { method: "POST", host: "api.crm.example", port: 443, path: "/v1/contacts" },
-              ],
-            },
-            200,
-          )
-        ).data;
-        assert.equal(crmTemplateV2.current.version, 2);
         const crmSource = await createDirectStaticSource("CRM Direct Source", {
           connectionTemplateId: crmTemplateV1.id,
         });
@@ -4182,6 +4171,17 @@ test(
             201,
           )
         ).data;
+        const billingSettings = (methods: string[]) => ({
+          mode: "manual",
+          issuer,
+          authorizationUrl: `${issuer}/authorize`,
+          tokenUrl,
+          scopes: ["billing:read", "billing:write"],
+          authorizationParameters: {},
+          destinations: [
+            { host: "api.billing.example", port: 443, path: "/v2/invoices/**", methods },
+          ],
+        });
         const billingTemplate = (
           await directRequest(
             "POST",
@@ -4189,20 +4189,7 @@ test(
             {
               namespaceId: directNamespaceId,
               displayName: "Billing Manual OAuth API",
-              mode: "manual",
-              issuer,
-              authorizationUrl: `${issuer}/authorize`,
-              tokenUrl,
-              scopes: ["billing:read", "billing:write"],
-              authorizationParameters: {},
-              destinations: [
-                {
-                  host: "api.billing.example",
-                  port: 443,
-                  path: "/v2/invoices/**",
-                  methods: ["GET", "POST"],
-                },
-              ],
+              ...billingSettings(["GET"]),
             },
             201,
           )
@@ -4648,7 +4635,7 @@ test(
           409,
         );
 
-        // 6. Save valid Dedicated OpenClaw draft with static (v2) + manual OAuth (v1) direct Sources.
+        // 6. Save valid Dedicated OpenClaw draft with static + manual OAuth direct Sources.
         const openclawAgent = (
           await directRequest(
             "POST",
@@ -4967,7 +4954,82 @@ test(
         );
         assert.match(pluginEnvCollision.error.message, /distinct environment variables/);
 
-        // 8. Admit Dedicated OpenClaw revision into real PostgreSQL 18.6 (migration 0104!).
+        // Hold the second Source until admission has read the first Template. Narrow CRM
+        // before widening Billing, so no committed state ever authorizes both old CRM and new Billing.
+        const deploySession = await signInToControllerApp(admissionApp, adminAccount);
+        const effects = () =>
+          Promise.all(
+            [modelSource.id, crmSource.id, billingSource.id].map((id) =>
+              deploymentEffects(id, openclawAgent, directNamespaceId),
+            ),
+          );
+        const before = await effects();
+        const blocker = await pool.connect();
+        let deploying: Promise<Awaited<ReturnType<typeof inject>>> | undefined;
+        let editing: Promise<void> | undefined;
+        try {
+          await blocker.query("BEGIN");
+          // Allow the earlier IAM grant's FOR KEY SHARE, but block the admission Source lock.
+          const held = await blocker.query(
+            "SELECT pg_backend_pid() AS pid FROM occ.credential_sources WHERE id=$1 FOR NO KEY UPDATE",
+            [billingSource.id],
+          );
+          deploying = Promise.resolve(
+            admissionApp.inject({
+              method: "POST",
+              url: `${directBase}/agents/${openclawAgent.id}/deploy`,
+              headers: {
+                host: "127.0.0.1",
+                ...authenticatedHeaders(deploySession),
+                "content-type": "application/json",
+              },
+              payload: "{}",
+            }),
+          );
+          await waitUntil("deployment waiting for the Billing Source", async () => {
+            const blocked = await pool.query(
+              "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%occ.credential_sources AS cs%FOR UPDATE OF cs%'",
+              [held.rows[0].pid],
+            );
+            return blocked.rowCount === 1;
+          });
+          editing = (async () => {
+            const crmTemplateV2 = (
+              await directRequest(
+                "PATCH",
+                `/connection-templates/${crmTemplateV1.id}`,
+                {
+                  mode: "static_bearer",
+                  destinations: [
+                    { method: "GET", host: "api.crm.example", port: 443, path: "/v1/contacts/**" },
+                    { method: "POST", host: "api.crm.example", port: 443, path: "/v1/contacts" },
+                  ],
+                },
+                200,
+              )
+            ).data;
+            assert.equal(crmTemplateV2.current.version, 2);
+
+            const updated = await directRequest(
+              "PATCH",
+              `/connection-templates/${billingTemplate.id}`,
+              billingSettings(["GET", "POST"]),
+              200,
+            );
+            assert.equal(updated.data.current.version, 2);
+          })();
+          await within(editing, "Template edits while admission waits for the Billing Source");
+        } finally {
+          await blocker.query("ROLLBACK");
+          blocker.release();
+          await Promise.allSettled([deploying, editing]);
+        }
+        const conflict = await deploying;
+        assert.equal(conflict.statusCode, 409, conflict.body);
+        assert.match(conflict.json().error.message, /Connection Template changed/);
+        assert.deepEqual(await effects(), before);
+
+        // A fresh deployment freezes both current versions and their request policies together.
         const admittedOpenClaw = (
           await directRequest("POST", `${directBase}/agents/${openclawAgent.id}/deploy`, {}, 202)
         ).data;
@@ -4993,7 +5055,7 @@ test(
             sourceId: billingSource.id,
             sourceType: "oauth2-refresh-token",
             tokenServiceInstanceId: instanceId,
-            connectionTemplate: { id: billingTemplate.id, version: 1 },
+            connectionTemplate: { id: billingTemplate.id, version: 2 },
           },
         );
 

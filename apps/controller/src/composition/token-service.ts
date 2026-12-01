@@ -387,6 +387,9 @@ export async function installTokenServiceDriver(
   if (delivery instanceof OpenShellCredentialProxyDriver) {
     const { OpenShellCredentialDeliveryRefusedError } =
       await import("../drivers/credential-proxy/openshell-pushed-provider.ts");
+    delivery.bindSourceVersionResolver((sourceRef, signal) =>
+      owner.currentSourceVersion({ sourceRef, tokenServiceInstanceId: instanceId }, signal),
+    );
     delivery.bindSourceNamespaceResolver(async (sourceRef, signal) => {
       signal.throwIfAborted();
       if (controller.selectedDriver("credential_proxy_delivery") !== delivery) {

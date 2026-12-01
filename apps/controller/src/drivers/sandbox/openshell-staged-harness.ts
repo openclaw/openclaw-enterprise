@@ -40,7 +40,7 @@ const server = net.createServer((peer) => {
       delete environment.OCE_CODEX_CHATGPT_ACCOUNT;
       delete environment[${JSON.stringify(managedCredentialAliasesEnvironment)}];
       const pluginAliases = {};
-      let workerExecution;
+      const toolData = {};
       const directCredentialPlaceholders = new Map();
       for (const projection of plan.projections) {
         if (projection.runtimeEnvironment !== undefined) {
@@ -59,15 +59,8 @@ const server = net.createServer((peer) => {
         environment[projection.environment] = value;
         if (workerRepositories && projection.environment === "GITHUB_TOKEN") {
           if (projection.placeholder.kind !== "runtime" || projection.runtimeEnvironment !== undefined || !/^openshell:resolve:env:s[0-9a-f]{64}_GITHUB_TOKEN$/.test(value)) throw new Error();
-          workerExecution = {
-            ...(workerExecution ?? {}),
-            gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig",
-            toolData: {
-              ...(workerExecution?.toolData ?? {}),
-              gitRepositories: workerRepositories.join(" "),
-              gitPlaceholder: value,
-            },
-          };
+          toolData.gitRepositories = workerRepositories.join(" ");
+          toolData.gitPlaceholder = value;
         }
         if (forwardDirectPlaceholders && projection.direct === true) {
           if (
@@ -96,16 +89,13 @@ const server = net.createServer((peer) => {
         for (const key of [...directCredentialPlaceholders.keys()].sort()) {
           orderedPlaceholders[key] = directCredentialPlaceholders.get(key);
         }
-        workerExecution = {
-          ...(workerExecution ?? {}),
-          toolData: {
-            ...(workerExecution?.toolData ?? {}),
-            directCredentialPlaceholders: JSON.stringify(orderedPlaceholders),
-          },
-        };
+        toolData.directCredentialPlaceholders = JSON.stringify(orderedPlaceholders);
       }
-      if (workerExecution !== undefined) {
-        environment.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify(workerExecution);
+      if (Object.keys(toolData).length > 0) {
+        environment.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify({
+          ...(toolData.gitPlaceholder !== undefined && { gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig" }),
+          toolData,
+        });
       }
       if (Object.keys(pluginAliases).length > 0) {
         environment[${JSON.stringify(managedCredentialAliasesEnvironment)}] = JSON.stringify(pluginAliases);

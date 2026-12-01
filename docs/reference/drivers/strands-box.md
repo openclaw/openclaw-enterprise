@@ -307,19 +307,17 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 
 #### Rotation and retirement limits
 
-- **Live rotation (`credsd://`):** Rotating GitHub App and direct OAuth Sources
-  refresh in-place through the revision `-refresh` Secret (guarded by
-  `resourceVersion` CAS) and in-Pod `credsd` socket without restarting the Pod.
-  Static model and direct API keys remain startup snapshots (`PATCH` returns
-  `409` while active or retained); rotate them after retirement and deploy a new
-  revision under the same registration.
-- **Withdrawal and Stop:** Withdrawing a Source, requesting Stop, or revoking
-  IAM/grant access immediately blocks token issuance, renewal, and `-refresh`
-  delivery — even while the Worker is offline. Model withdrawals also block new
-  OCE HTTP chats, while non-model direct withdrawals keep `POST /chat` unblocked.
-  Running processes can still use already-projected static keys or already-cached
-  short-lived rotating tokens (until natural expiry) until an authorized operator
-  stops the Agent and confirms retirement (`revoked`). Keep the original API, Worker and
-  grant until cleanup finishes. Removing the pair disables its checks for
+- Box reads refreshed GitHub App and OAuth tokens from the Pod's credential
+  service while the Agent runs. On a conflicting Secret write the Driver reads
+  the latest Secret and resolves the token again. Each material or refresh file
+  can hold up to 64 KiB of UTF-8 JSON. An oversized renewal leaves the previous
+  file in place. Static model and API keys stay fixed until retirement. Updating
+  a referenced static Source returns `409`.
+- Withdrawing any Source blocks further token delivery to that revision, including
+  refreshes for its other Sources. Only withdrawal of the model Source gates new
+  chat requests. Withdrawal cannot undo a provider exchange or a write already
+  in flight. The running Pod can use a cached token until it expires, or a static
+  key until retirement. To end access, stop the Agent and confirm retirement
+  (`revoked`). Keep the original API, Worker and grant until cleanup finishes. Removing the pair disables its checks for
   retained copies. When changing registrations, plan to use a new Agent because
   deployment and Stop revisit earlier revisions.

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-01"
-last_updated_session: "authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9"
+last_updated_session: "authoring-run/d372a564-94f0-4b85-a4a8-fc6f2ece8645"
 ---
 
 # Run the Strands Box companion
@@ -160,17 +160,21 @@ copies at the same Source versions. The Worker rechecks authority. Compute
 checks readiness, and the Sandbox repeats the material check before creating
 or accepting the release.
 
-Immediately before it calls the Kubernetes SDK to create the Secret or the
-release ConfigMap, the Worker checks that the same Sandbox, Credential Proxy
-delivery Driver and TokenService are still selected, and that the projection
-verifier and material observer are unchanged. This check runs synchronously.
-A mismatch stops the call. Selection can change after the call starts. The
-check does not lock the Source during the write or revoke material already
-delivered.
+Immediately before each Kubernetes SDK create (Secret or release ConfigMap),
+the Worker synchronously rechecks the selected Sandbox, Credential Proxy
+delivery Driver, TokenService, projection verifier and material observer.
+A change blocks the call. Selection can still change during the write.
+The check neither locks the Source nor revokes delivered material.
 
 A replacement launcher may mount the existing Secret but cannot reuse the
 release. Retirement must confirm the Pod and credential copies are gone before
 settling withdrawal.
+
+After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
+reads `-refresh` on each rotating token lookup. Git and draft requests share
+per-Source state. After rotation, expiry or a missing or malformed projection
+returns `REAUTH_REQUIRED`. The process rejects previously superseded versions,
+but cannot order unseen versions or revoke cached tokens.
 
 ## Kubernetes startup convergence
 
@@ -246,6 +250,7 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-01 18:58: Trace rotating token expiry (authoring-run/d372a564-94f0-4b85-a4a8-fc6f2ece8645 - f057091e97475943cb8390cc9c16833f4425df19)
 - 2026-12-01 06:08: Describe the ownership checks before the Secret and release writes (authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9 - df757447344833435247b8d64dc0dde91cb2ac3c)
 - 2026-12-01 02:35: Trace how the Worker verifies the cached model key before release (authoring-run/a658c926-e1e3-4413-b923-bb31dabaa5ff - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
 - 2026-12-01 00:42: Group standalone Git inspection with operational checks, separate from launcher startup (authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6 - 413964d4ea554a104839de4b63ab8ca6e251974c)

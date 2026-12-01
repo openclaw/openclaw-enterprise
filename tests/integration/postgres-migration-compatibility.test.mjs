@@ -1696,6 +1696,7 @@ async function canonicalData(db) {
     ],
     agent_revisions: ["gateway_managed_mode"],
     controller_work: ["work_kind", "audit_attempt_id"],
+    namespaces: ["participants_ran"],
   };
   const hasPresets =
     (await db.app.query("SELECT to_regclass('occ.presets') AS relation")).rows[0].relation !== null;
@@ -1821,7 +1822,8 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
-      [103, "preDirectTemplateCredentialSources"],
+      [103, "preNamespaceParticipantsRan"],
+      [104, "preDirectTemplateCredentialSources"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2558,8 +2560,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
   const directStaticSourceId = `cs_${randomUUID()}`;
   const secondDirectSourceId = `cs_${randomUUID()}`;
 
-  // Seed pre-0104 templates (static_bearer + manual OAuth without methods + mcp_discovery) and a static template-associated Source.
-  // Wrap template + initial version inserts in one transaction so deferred current-version FKs check at COMMIT.
+  // The current-version foreign keys are deferred until each template and its first version exist.
   await db.app.query("BEGIN");
   try {
     await db.app.query(
@@ -2614,8 +2615,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
     [directStaticSourceId, namespaceId, instanceId, staticTemplateId, secondDirectSourceId],
   );
 
-  // Seed a pre-0104 plugin revision (revision 3) alongside model-only revision 2 to prove existing
-  // model and plugin revisions remain readable and valid after migration 0104.
+  // Keep both a model-only and a plugin revision across the upgrade.
   const pluginRequest = {
     binary: "/usr/bin/node",
     host: "api.example.org",
@@ -2706,7 +2706,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
     return candidate;
   };
 
-  // Before migration 0104, all three new shapes must be rejected by the pre-0104 validators.
+  // Confirm the predecessor rejects each shape that the upgrade enables.
   assert.equal(
     (
       await db.app.query("SELECT occ.agent_credential_sources_are_valid($1::jsonb) AS valid", [
@@ -2736,10 +2736,8 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
     false,
   );
 
-  // Apply migration 0104 over the populated pre-0104 database.
   await upgrade();
 
-  // Verify the 1-arg valid_connection_destinations overload was replaced and privileges are least-privilege.
   assert.deepEqual(
     (
       await db.migrator.query(
@@ -2758,7 +2756,6 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
   try {
     const state = new PostgresPlatformState(pool);
 
-    // 1. Existing pre-0104 agent, revisions (1, 2, 3), and OAuth template remain readable.
     const preRevisions = await state.read((view) =>
       view.revisions.listRevisions(namespaceId, original.agent_id),
     );
@@ -2771,7 +2768,6 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
     );
     assert.equal(existingOAuthTemplate?.current.version, 1);
 
-    // 2. occ.agent_credential_sources_are_valid accepts valid optional environment and rejects duplicates/invalid names.
     await db.app.query("UPDATE occ.agents SET credential_sources = $1::jsonb WHERE id = $2", [
       JSON.stringify([
         { sourceId: modelSourceId },
@@ -2814,7 +2810,6 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
       );
     }
 
-    // 3. oauth_connection_template_versions_destinations_valid allows methods + canonical paths on manual, refuses mcp_discovery and invalid shapes.
     await db.app.query(
       `INSERT INTO occ.oauth_connection_template_versions
          (template_id, version, issuer, mode, authorization_url, token_url, scopes,
@@ -2886,7 +2881,6 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
       { code: "23514", constraint: "oauth_connection_template_versions_destinations_valid" },
     );
 
-    // 4. occ.standalone_credential_deployment_is_valid accepts binary and agent-subject credential_source bindings and rejects invalid ones.
     const binaryDirect = makeDirectSpec({ subjectKind: "binary" });
     const binaryRevId = `rev_${randomUUID()}`;
     await db.app.query(
@@ -3038,7 +3032,8 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
-      [103, "preDirectTemplateCredentialSources"],
+      [103, "preNamespaceParticipantsRan"],
+      [104, "preDirectTemplateCredentialSources"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3176,6 +3171,14 @@ test(
           });
           assert.deepEqual(await runHistoryMigration(db), { ok: true, history });
           await assertSourceOwners?.();
+          if (history === "preNamespaceParticipantsRan") {
+            // A populated predecessor has unknown participant history and must keep cleanup.
+            const { rows } = await db.app.query(
+              "SELECT participants_ran FROM occ.namespaces WHERE id = $1",
+              [namespaceId],
+            );
+            assert.deepEqual(rows, [{ participants_ran: true }]);
+          }
           if (prefix === 94) {
             const { rows } = await db.app.query(
               "SELECT repository_access FROM occ.agents WHERE namespace_id=$1",
@@ -4883,7 +4886,8 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
-      [103, "preDirectTemplateCredentialSources"],
+      [103, "preNamespaceParticipantsRan"],
+      [104, "preDirectTemplateCredentialSources"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5032,7 +5036,8 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
-      [103, "preDirectTemplateCredentialSources"],
+      [103, "preNamespaceParticipantsRan"],
+      [104, "preDirectTemplateCredentialSources"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5219,7 +5224,8 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
-      [103, "preDirectTemplateCredentialSources"],
+      [103, "preNamespaceParticipantsRan"],
+      [104, "preDirectTemplateCredentialSources"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5248,6 +5254,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [104, "CREATE FUNCTION"],
+                [103, "GRANT"],
                 [102, "CREATE FUNCTION"],
                 [101, "ALTER TABLE"],
                 [95, "CREATE FUNCTION"],
@@ -5290,7 +5298,11 @@ test(
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 103) {
-          // Abort 0104 on its final CREATE FUNCTION after the destination validator, constraint, and old overload drop ran.
+          // Abort the final grant after 0104 backfills the existing Namespace.
+          failAt =
+            "IF NOT EXISTS (SELECT 1 FROM occ.namespaces WHERE participants_ran) THEN RETURN; END IF;";
+        } else if (prefix === 104) {
+          // Fail the last function replacement after retiring the old validator.
           failAt =
             "IF to_regprocedure('occ.valid_connection_destinations(jsonb)') IS NOT NULL THEN RETURN; END IF;";
         } else if (prefix === 101) {

@@ -28,40 +28,45 @@ function loadRefreshTokens(refreshPath) {
   return tokens && typeof tokens === "object" && !Array.isArray(tokens) ? tokens : {};
 }
 
-function resolveCurrentToken(entry, refreshPath, nowMs) {
+function resolveCurrentToken(entry, refreshPath, nowMs, rotations) {
   if (entry.rotating === false) {
     return entry.initial;
   }
-  let current = entry.initial;
-  if (refreshPath) {
-    const refreshed = loadRefreshTokens(refreshPath)[entry.sourceId];
-    if (
-      refreshed &&
-      typeof refreshed === "object" &&
-      !Array.isArray(refreshed) &&
-      validString(refreshed.version, 256) &&
-      validString(refreshed.value, 4096) &&
-      validExpiry(refreshed.expiresAt)
-    ) {
-      const refreshedExp = Date.parse(refreshed.expiresAt);
-      const initialExp = Date.parse(current.expiresAt);
-      if (
-        refreshedExp > initialExp ||
-        (refreshed.version !== current.version && refreshedExp > nowMs)
-      ) {
-        current = {
-          version: refreshed.version,
-          value: refreshed.value,
-          expiresAt: refreshed.expiresAt,
-        };
-      }
-    }
+  const { initial, sourceId } = entry;
+  const rotation = rotations.get(sourceId);
+  const initialExpiry = Date.parse(initial.expiresAt);
+  const refreshed = refreshPath ? loadRefreshTokens(refreshPath)[sourceId] : undefined;
+  if (
+    !refreshed ||
+    typeof refreshed !== "object" ||
+    Array.isArray(refreshed) ||
+    !validString(refreshed.version, 256) ||
+    !validString(refreshed.value, 4096) ||
+    !validExpiry(refreshed.expiresAt)
+  ) {
+    return !rotation && initialExpiry > nowMs ? initial : undefined;
   }
-  const expMs = Date.parse(current.expiresAt);
-  if (!Number.isFinite(expMs) || expMs <= nowMs) {
+
+  const expires = Date.parse(refreshed.expiresAt);
+  if (!rotation && refreshed.version === initial.version && expires <= initialExpiry) {
+    return initialExpiry > nowMs ? initial : undefined;
+  }
+
+  // Git and the draft API share a Source. Retire its previous version before
+  // testing expiry, even if the first lookup of the replacement is already late.
+  const previous = rotation?.version ?? initial.version;
+  const retired = rotation?.retired ?? new Set();
+  if (
+    retired.has(refreshed.version) ||
+    (rotation?.version === refreshed.version && expires < rotation.expires)
+  ) {
     return undefined;
   }
-  return current;
+  if (previous !== refreshed.version) {
+    retired.add(previous);
+  }
+  rotations.set(sourceId, { version: refreshed.version, expires, retired });
+  return expires > nowMs ? refreshed : undefined;
 }
 
 function rpcResult(id, result) {
@@ -98,6 +103,7 @@ export async function startStockCredsd({
     throw new Error("stock-credsd requires at least one credential");
   }
   const byName = new Map();
+  const rotations = new Map();
   for (const entry of credentials) {
     const rotating = entry?.rotating !== false;
     if (
@@ -152,7 +158,7 @@ export async function startStockCredsd({
       if (!entry) {
         return rpcError(id, -32000, "Credential not found", "CREDENTIAL_NOT_FOUND");
       }
-      const current = resolveCurrentToken(entry, refreshPath, now());
+      const current = resolveCurrentToken(entry, refreshPath, now(), rotations);
       if (!current) {
         return rpcError(id, -32000, "Credential expired", "REAUTH_REQUIRED");
       }

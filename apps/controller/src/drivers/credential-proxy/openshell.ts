@@ -76,6 +76,11 @@ import {
   updateOccTokenServiceProviderCopy,
 } from "./openshell-pushed-provider.ts";
 
+type SourceVersionResolver = (
+  sourceRef: CredentialSourceReference,
+  signal: AbortSignal,
+) => Promise<string>;
+
 /** Attach the Provider for a credential binding to the paired OpenShell Sandbox. */
 export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
   readonly capability = "credential_proxy_delivery" as const;
@@ -89,6 +94,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     sourceRef: CredentialSourceReference,
     signal: AbortSignal,
   ) => Promise<Readonly<Namespace>>;
+  private sourceVersionResolver?: SourceVersionResolver;
   private sourceRevisionResolver?: (
     sourceRef: CredentialSourceReference,
     agentId: string,
@@ -167,6 +173,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     ) => Promise<Readonly<Namespace>>,
   ): void {
     this.sourceNamespaceResolver ??= resolve;
+  }
+
+  bindSourceVersionResolver(resolve: SourceVersionResolver): void {
+    this.sourceVersionResolver ??= resolve;
   }
 
   /** The Proxy needs the admitted Agent policy to recheck recipients before pushing updates. */
@@ -269,9 +279,18 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       sourceRef,
       await client.listProviders(workspace, signal),
     );
-    let resolved: Promise<ResolvedCredential> | undefined;
-    // A Sandbox can attach several projections of this Source. Observe each update before the next
-    // changes the Sandbox's Provider environment revision.
+    // A repair rewrites every copy, even at the same version. Pin only the version so each
+    // Provider still resolves fresh material after reading its own resource version.
+    let repairVersion: string | undefined;
+    const resolveForRepair = async () => {
+      const resolved = await resolveCredential();
+      repairVersion ??= resolved.version;
+      if (resolved.version !== repairVersion) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      return resolved;
+    };
+    // Observe each update before the next changes the Sandbox's Provider environment revision.
     for (const name of names) {
       await this.pushCredentialUpdate({
         namespace,
@@ -280,7 +299,8 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         sourceRef,
         name,
         ...(notification.version === undefined ? {} : { version: notification.version }),
-        resolveCredential: () => (resolved ??= resolveCredential()),
+        resolveCredential:
+          notification.version === undefined ? resolveForRepair : resolveCredential,
         signal,
       });
     }
@@ -323,20 +343,28 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       }
       return recipients;
     };
-    const recipients = checkRecipients ? await listRecipients() : undefined;
-    for (const { sandbox } of recipients ?? []) {
-      if (sandbox.configurationActivated !== false) {
-        await this.authorizedDeliveryTarget(
-          input.namespace,
-          input.sourceRef,
-          input.name,
-          sandbox,
-          signal,
-        );
+    const listAuthorizedRecipients = async () => {
+      if (!checkRecipients) {
+        return undefined;
       }
-    }
-
-    const result = await updateOccTokenServiceProviderCopy(input);
+      const recipients = await listRecipients();
+      for (const { sandbox } of recipients) {
+        if (sandbox.configurationActivated !== false) {
+          await this.authorizedDeliveryTarget(
+            input.namespace,
+            input.sourceRef,
+            input.name,
+            sandbox,
+            signal,
+          );
+        }
+      }
+      return recipients;
+    };
+    const recipients = await listAuthorizedRecipients();
+    const result = await updateOccTokenServiceProviderCopy(input, async () => {
+      await listAuthorizedRecipients();
+    });
     if (!result) {
       return;
     }
@@ -576,6 +604,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!admitted) {
       throw new DependencyUnavailableError("The native credential bindings are unavailable.");
     }
+    const sourceVersion = this.sourceVersionResolver;
+    if (!this.nativeSourceOwner && !sourceVersion) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
     const routes = this.routes(admitted, context.revision);
     if (!isDeepStrictEqual(input.injectionPolicies, admitted.injectionPolicies)) {
       throw new OpenShellCredentialDeliveryRefusedError();
@@ -629,6 +661,19 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               requireCurrentVersion:
                 revisionCredentialSourceSnapshot(context.revision, binding.sourceRef.id)
                   ?.sourceType === "oauth2-refresh-token",
+              // Rotation can finish while the first Provider is absent from the Gateway.
+              // Read custody after the copy is visible, independent of the Worker's material cache.
+              verifySourceVersion: async (provider) => {
+                const version = await sourceVersion!(binding.sourceRef, context.signal);
+                if (version !== provider.sourceVersion) {
+                  // Source delivery can refresh this copy conditionally. Deleting by name here
+                  // could remove a newer Provider that won the race.
+                  throw new ActivationPendingError(
+                    "CREDENTIAL_ACTIVATION_PENDING",
+                    "The OpenShell Provider is waiting for the current credential.",
+                  );
+                }
+              },
               resolveCredential: async () => {
                 const target = await this.readSandboxTarget(context, input);
                 if (repositoryPolicy) {

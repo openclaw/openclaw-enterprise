@@ -169,6 +169,19 @@ function readRefreshTokens(secret: V1Secret | undefined): Record<string, Refresh
   return out;
 }
 
+// stock-stage and stock-credsd limit the mounted JSON bytes, before Kubernetes base64 encoding.
+const MAX_PROJECTION_BYTES = 64 * 1024;
+
+function projectionData(file: "material.json" | "tokens.json", payload: object) {
+  const bytes = Buffer.from(JSON.stringify(payload));
+  if (bytes.length > MAX_PROJECTION_BYTES) {
+    throw new ResourceStateConflictError(
+      `Strands Box ${file} exceeds ${MAX_PROJECTION_BYTES} bytes.`,
+    );
+  }
+  return { [file]: bytes.toString("base64") };
+}
+
 function material(
   target: Target,
   expected: CredentialDeploymentConfiguration,
@@ -213,7 +226,7 @@ function material(
     },
     type: "Opaque",
     immutable: true,
-    data: { "material.json": Buffer.from(JSON.stringify(payload)).toString("base64") },
+    data: projectionData("material.json", payload),
   };
 }
 
@@ -887,30 +900,27 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     if (rotatingTargets.length === 0) {
       return;
     }
-    // Fail closed if any attached rotating target has pending withdrawal, Stop intent,
-    // or revoked IAM/grant access (including while the Worker is offline), before resolving
-    // or projecting fresh tokens.
-    await this.assertRenewalAuthorized(source, rotatingTargets, signal);
-    const resolved = await resolve();
-    signal.throwIfAborted();
-    if (
-      !isValidVersion(resolved.version) ||
-      !isValidSecretValue(resolved.credential) ||
-      !isValidExpiry(resolved.expiresAt)
-    ) {
-      refuse();
-    }
     const maxRefreshWriteAttempts = 8;
     for (const copy of rotatingTargets) {
       const base = copy.metadata!.name!;
       const labels = copy.metadata?.labels ?? scope.labels;
       let written = false;
       for (let attempt = 0; attempt < maxRefreshWriteAttempts; attempt += 1) {
-        // Re-authorize on every attempt so late completions or conflict retries cannot
-        // deliver fresh tokens after a Stop, withdrawal, or IAM revocation persisted in-flight.
-        await this.assertRenewalAuthorized(source, [copy], signal);
+        await this.assertRenewalAuthorized(source, rotatingTargets, signal);
         const existing = await readSecret({ ...scope, name: base }, "-refresh");
         signal.throwIfAborted();
+        // Read the Secret before resolving. A competing delivery then conflicts on create
+        // or resourceVersion, and the retry resolves current material instead of replaying it.
+        await this.assertRenewalAuthorized(source, rotatingTargets, signal);
+        const resolved = await resolve();
+        signal.throwIfAborted();
+        if (
+          !isValidVersion(resolved.version) ||
+          !isValidSecretValue(resolved.credential) ||
+          !isValidExpiry(resolved.expiresAt)
+        ) {
+          refuse();
+        }
         const tokens = {
           ...readRefreshTokens(existing),
           [source.id]: {
@@ -919,7 +929,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
             expiresAt: resolved.expiresAt,
           },
         };
-        const encoded = Buffer.from(JSON.stringify({ tokens })).toString("base64");
+        const data = projectionData("tokens.json", { tokens });
         if (existing) {
           if (existing.metadata?.deletionTimestamp) {
             throw new DependencyUnavailableError("The Box refresh Secret is terminating.");
@@ -942,7 +952,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
                   ...(existing.metadata?.uid ? { uid: existing.metadata.uid } : {}),
                   resourceVersion,
                 },
-                data: { "tokens.json": encoded },
+                data,
               },
               undefined,
               undefined,
@@ -1007,7 +1017,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
                 ...(ownerReferences ? { ownerReferences } : {}),
               },
               type: "Opaque",
-              data: { "tokens.json": encoded },
+              data,
             });
             written = true;
             break;

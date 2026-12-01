@@ -9,12 +9,8 @@ export function isOAuthScopeToken(value: unknown): value is string {
 export const STANDARD_HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] as const;
 export type StandardHttpMethod = (typeof STANDARD_HTTP_METHODS)[number];
 
-const standardHttpMethodOrder = new Map<string, number>(
-  STANDARD_HTTP_METHODS.map((method, index) => [method, index]),
-);
-
 export function isStandardHttpMethod(value: unknown): value is StandardHttpMethod {
-  return typeof value === "string" && standardHttpMethodOrder.has(value);
+  return STANDARD_HTTP_METHODS.some((method) => method === value);
 }
 
 /** Where a connected credential may be sent; the Credential Gateway releases it nowhere else. */
@@ -241,17 +237,17 @@ function normalizeEndpointMethods(
       "HTTP methods are supported only on manual OAuth connection templates.",
     );
   }
-  if (!Array.isArray(methods) || methods.length === 0 || !methods.every(isStandardHttpMethod)) {
+  if (
+    !Array.isArray(methods) ||
+    methods.length === 0 ||
+    !Array.from(methods).every(isStandardHttpMethod)
+  ) {
     throw new ConnectionTemplateValidationError(
       "destinations",
       "Choose one or more standard uppercase HTTP methods (GET, POST, PUT, PATCH, DELETE, HEAD).",
     );
   }
-  const unique = [...new Set(methods)];
-  unique.sort(
-    (left, right) => standardHttpMethodOrder.get(left)! - standardHttpMethodOrder.get(right)!,
-  );
-  return unique;
+  return STANDARD_HTTP_METHODS.filter((method) => methods.includes(method));
 }
 
 /** Save exact HTTPS routes in a stable order regardless of editor row order or omitted defaults. */

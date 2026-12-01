@@ -17,6 +17,7 @@ import {
   type Agent,
   type AgentCredentialSourceBinding,
   type ComputeDriver,
+  type ConnectionEndpoint,
   type ConnectionTemplateVersion,
   type CredentialSource,
   type StoredCredentialSource,
@@ -31,6 +32,7 @@ import {
   type SandboxDriver,
   type SecretBindings,
   type SecretReference,
+  type StandardHttpMethod,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import type { ControllerAuthority } from "./controller-authority.ts";
@@ -53,7 +55,7 @@ type AgentOperateSource = SecretReference | CredentialSourceReference;
 const directTemplateDnsHostPattern =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
-export function isDirectTemplateDnsHost(host: string): boolean {
+function isDirectTemplateDnsHost(host: string): boolean {
   return (
     typeof host === "string" &&
     host.length > 0 &&
@@ -64,10 +66,69 @@ export function isDirectTemplateDnsHost(host: string): boolean {
   );
 }
 
+interface DirectDestination {
+  readonly host: string;
+  readonly port: 443;
+  readonly method: StandardHttpMethod;
+  readonly path: string;
+}
+
 export interface DirectTemplateCredentialBinding {
-  readonly binding: AgentCredentialSourceBinding & { readonly environment: string };
+  readonly environment: string;
+  readonly destinations: readonly DirectDestination[];
   readonly source: Readonly<Extract<StoredCredentialSource, { ownerCapability: "token_service" }>>;
   readonly template: ConnectionTemplateVersion;
+}
+
+/** Validate once when binding the Source and retain the exact HTTP tuples for admission. */
+function directTemplateDestinations(
+  template: ConnectionTemplateVersion,
+): readonly DirectDestination[] {
+  if (template.mode !== "static_bearer" && template.mode !== "manual") {
+    throw new ResourceStateConflictError(
+      "Direct Credential Source attachment does not support MCP discovery Connection Templates.",
+    );
+  }
+  if (template.mode === "manual" && template.issuerVerification === undefined) {
+    throw new ResourceStateConflictError(
+      "Direct OAuth Credential Sources require a manual Connection Template with verified endpoints.",
+    );
+  }
+  const invalidDestination =
+    template.mode === "static_bearer"
+      ? "Direct static bearer Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and standard HTTP methods."
+      : "Direct manual OAuth Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.";
+  const destinations = new Map<string, DirectDestination>();
+  function add({ host, port, path }: ConnectionEndpoint, methods: readonly string[] | undefined) {
+    if (
+      !isDirectTemplateDnsHost(host) ||
+      port !== 443 ||
+      !validRequestPath(path, true) ||
+      methods === undefined ||
+      methods.length === 0
+    ) {
+      throw new ResourceStateConflictError(invalidDestination);
+    }
+    for (const method of methods) {
+      if (!isStandardHttpMethod(method)) {
+        throw new ResourceStateConflictError(invalidDestination);
+      }
+      destinations.set(JSON.stringify([host, method, path]), { host, port, method, path });
+    }
+  }
+  if (template.mode === "static_bearer") {
+    for (const destination of template.destinations) {
+      add(destination, [destination.method]);
+    }
+  } else {
+    for (const destination of template.destinations) {
+      add(destination, destination.methods);
+    }
+  }
+  if (destinations.size === 0) {
+    throw new ResourceStateConflictError(invalidDestination);
+  }
+  return [...destinations.values()];
 }
 
 interface AgentCredentialAccessDependencies {
@@ -268,11 +329,12 @@ export function createAgentCredentialAccess({
               "A direct template-associated credential source requires an environment variable.",
             );
           }
-          const template = await qualifyTemplateCredentialSource(state, namespaceId, source);
+          const { current } = await qualifyAssociatedTemplate(state, namespaceId, source, "direct");
           directBindings.push({
-            binding: { sourceId, environment },
+            environment,
             source,
-            template,
+            template: current,
+            destinations: directTemplateDestinations(current),
           });
         } else {
           if (environment !== undefined) {
@@ -445,59 +507,6 @@ export function createAgentCredentialAccess({
     return current;
   }
 
-  /** Qualify a direct template-associated Credential Source against its approved Template. */
-  async function qualifyTemplateCredentialSource(
-    state: PlatformReadView,
-    namespaceId: string,
-    source: Readonly<CredentialSource>,
-  ): Promise<ConnectionTemplateVersion> {
-    const { current } = await qualifyAssociatedTemplate(state, namespaceId, source, "direct");
-    if (current.mode === "mcp_discovery") {
-      throw new ResourceStateConflictError(
-        "Direct Credential Source attachment does not support MCP discovery Connection Templates.",
-      );
-    }
-    if (current.mode === "static_bearer") {
-      if (
-        current.destinations.length === 0 ||
-        current.destinations.some(
-          (destination) =>
-            !isDirectTemplateDnsHost(destination.host) ||
-            destination.port !== 443 ||
-            !validRequestPath(destination.path, true) ||
-            !isStandardHttpMethod(destination.method),
-        )
-      ) {
-        throw new ResourceStateConflictError(
-          "Direct static bearer Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and standard HTTP methods.",
-        );
-      }
-      return current;
-    }
-    if (current.issuerVerification === undefined) {
-      throw new ResourceStateConflictError(
-        "Direct OAuth Credential Sources require a manual Connection Template with verified endpoints.",
-      );
-    }
-    if (
-      current.destinations.length === 0 ||
-      current.destinations.some(
-        (destination) =>
-          !isDirectTemplateDnsHost(destination.host) ||
-          destination.port !== 443 ||
-          !validRequestPath(destination.path, true) ||
-          destination.methods === undefined ||
-          destination.methods.length === 0 ||
-          !destination.methods.every(isStandardHttpMethod),
-      )
-    ) {
-      throw new ResourceStateConflictError(
-        "Direct manual OAuth Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.",
-      );
-    }
-    return current;
-  }
-
   /** Authorize each reported Source and resolve the Template version for this admission. */
   async function authorizePluginCredentialSources(
     state: PlatformReadView,
@@ -549,10 +558,7 @@ export function createAgentCredentialAccess({
     }
     const attached =
       explicit.length === 0
-        ? {
-            sources: [] as readonly StoredCredentialSource[],
-            directBindings: [] as readonly DirectTemplateCredentialBinding[],
-          }
+        ? { sources: [], directBindings: [] }
         : await authorizeAgentCredentialSources(
             state,
             principalId,
@@ -613,6 +619,27 @@ export function createAgentCredentialAccess({
           throw new CredentialSourceTypeNotOfferedError();
         }
         snapshots.push({ sourceId, credentialProxyId: proxy.id, sourceType: source.type });
+      }
+    }
+    // Recheck only after collecting every direct and Plugin version. Versions only advance,
+    // and each locked Source keeps its Template alive through the foreign key. A match means
+    // all versions were current between the two passes. Locking Templates here would invert
+    // the order used by DELETE, which locks the Template before checking its Sources.
+    const checked = new Map<string, number>();
+    for (const { templateId, version } of [
+      ...directTemplates.values(),
+      ...plugin.templates.values(),
+    ]) {
+      if (!checked.has(templateId)) {
+        const template = await state.connectionTemplates.findConnectionTemplate(templateId);
+        if (template) {
+          checked.set(templateId, template.current.version);
+        }
+      }
+      if (checked.get(templateId) !== version) {
+        throw new ResourceStateConflictError(
+          "A Connection Template changed during deployment. Review the Agent before deploying.",
+        );
       }
     }
     return {
@@ -820,7 +847,6 @@ export function createAgentCredentialAccess({
     authorizeAgentCredentialSources,
     authorizePluginCredentialSources,
     qualifyPluginCredentialSource,
-    qualifyTemplateCredentialSource,
     savedStagedPluginIds,
     admitCredentialSources,
     ensureAgentOperateGrants,

@@ -17,6 +17,7 @@ import {
   type OpenShellCredentialRoute,
 } from "../sandbox/openshell-credential-policy.ts";
 import {
+  AGENT_POLICY_PREFIX,
   openShellAgentNetworkRules,
   openShellNetworkRouteMayOverlap,
 } from "../sandbox/openshell-policy.ts";
@@ -154,30 +155,6 @@ export function narrowOpenShellRepositoryRoutes(
   });
 }
 
-function stripPortsFromRanges(
-  ports: readonly { readonly from: number; readonly to: number }[],
-  removed: ReadonlySet<number>,
-): { readonly from: number; readonly to: number }[] {
-  let ranges = [...ports];
-  for (const port of removed) {
-    const next: { readonly from: number; readonly to: number }[] = [];
-    for (const range of ranges) {
-      if (port < range.from || port > range.to) {
-        next.push(range);
-        continue;
-      }
-      if (range.from < port) {
-        next.push({ from: range.from, to: port - 1 });
-      }
-      if (port < range.to) {
-        next.push({ from: port + 1, to: range.to });
-      }
-    }
-    ranges = next;
-  }
-  return ranges;
-}
-
 /** Compose the Proxy's exact Repository rules with the Sandbox-owned baseline and other bindings. */
 export function openShellRepositoryDeploymentPolicy(
   revision: Readonly<AgentRevision>,
@@ -198,23 +175,24 @@ export function openShellRepositoryDeploymentPolicy(
     deployment,
     snapshot.defaults,
   ).credentialRoutes.filter(({ binding }) => binding.consumer.kind !== "repository");
-  const unreplacedAdditions = snapshot.additions.flatMap((grant) => {
-    const replacedPorts = new Set(
-      admittedNonRepoRoutes
-        .filter(
-          (route) =>
-            route.binary === grant.binary && route.host.toLowerCase() === grant.host.toLowerCase(),
-        )
-        .map(({ port }) => port),
-    );
-    if (replacedPorts.size === 0) {
-      return [grant];
+  const additions = openShellAgentNetworkRules(snapshot.additions);
+  // A repository overlap check considers one port at a time. Ignore the exact generic
+  // rules replaced on that port, even after the non-repository binding is withdrawn.
+  const replacedByPort = new Map<number, string[]>();
+  for (const route of admittedNonRepoRoutes) {
+    const names = replacedByPort.get(route.port) ?? [];
+    for (const grant of snapshot.additions) {
+      if (route.binary === grant.binary && route.host.toLowerCase() === grant.host.toLowerCase()) {
+        names.push(`${AGENT_POLICY_PREFIX}${grant.id}`);
+      }
     }
-    const remaining = stripPortsFromRanges(grant.ports, replacedPorts);
-    return remaining.length > 0 ? [{ ...grant, ports: remaining }] : [];
-  });
-  const additions = openShellAgentNetworkRules(unreplacedAdditions);
-  if (repositoryRoutes.some((route) => openShellNetworkRouteMayOverlap(additions, route))) {
+    replacedByPort.set(route.port, names);
+  }
+  if (
+    repositoryRoutes.some((route) =>
+      openShellNetworkRouteMayOverlap(additions, route, replacedByPort.get(route.port)),
+    )
+  ) {
     throw new Error("A generic network grant overlaps the Repository credential route.");
   }
   const activeBindingRefs = new Set(routes.map(({ binding }) => binding.bindingRef));

@@ -312,12 +312,7 @@ const BLOCKED_KEYS = new Set([
 const ALL_BLOCKED_PREFIXES: readonly string[] = [...BLOCKED_PREFIXES, ...BLOCKED_OVERRIDE_PREFIXES];
 
 /** Portable env var key pattern (`normalizeEnvVarKey(key, { portable: true })` in OpenClaw). */
-export const OPENCLAW_PORTABLE_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** Normalized env aliases (`normalizeZaiEnv` in OpenClaw's `src/infra/env.ts`). */
-export const OPENCLAW_NORMALIZED_ENV_ALIASES: Readonly<Record<string, string>> = Object.freeze({
-  Z_AI_API_KEY: "ZAI_API_KEY",
-});
+const OPENCLAW_PORTABLE_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * Normalize a Configuration `env` / `env.vars` entry key using OpenClaw's trimming and alias rules.
@@ -328,8 +323,8 @@ export function normalizeOpenClawConfigEnvironmentKey(rawName: string): readonly
   if (!OPENCLAW_PORTABLE_ENV_NAME.test(trimmed)) {
     return [];
   }
-  const alias = OPENCLAW_NORMALIZED_ENV_ALIASES[trimmed];
-  return alias !== undefined ? [trimmed, alias] : [trimmed];
+  // normalizeZaiEnv in OpenClaw's src/infra/env.ts also sets ZAI_API_KEY.
+  return trimmed === "Z_AI_API_KEY" ? [trimmed, "ZAI_API_KEY"] : [trimmed];
 }
 
 /** True when OpenClaw's host environment security policy blocks the variable name. */

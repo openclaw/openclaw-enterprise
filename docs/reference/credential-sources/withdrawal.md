@@ -39,13 +39,16 @@ until Source deletion. Direct template-associated `credential_source` bindings o
 also support live per-binding withdrawal (including alongside an active `repository` binding)
 without stopping the Agent, and OAuth renewal rechecks each recipient Agent's live
 `servicePrincipalId` `credential_source:operate` grant, consent state, and withdrawal state before
-pushing refreshed tokens.
+resolving the token and again just before updating the Provider. Withdrawal after that last check
+can race with delivery.
 
-For Strands Box whole-Agent revisions, withdrawing a direct `credential_source` binding records
-`pending`, immediately blocks new starts (`CREDENTIAL_WITHDRAWN`) and rotating OAuth `-refresh`
-renewals even while the Worker is offline, keeps static `PATCH` blocked (`409`) while active or
-retained, leaves `POST /chat` unblocked for non-model bindings, and requires Stop to retire the Pod
-and record `revoked`.
+For Strands Box, withdrawing a direct API Source records `pending` and blocks
+new starts and fresh token delivery to the revision, even while the Worker is
+offline. Other Sources on the same Pod can miss their next refresh. A non-model
+withdrawal leaves the Agent eligible for chat. The Pod can keep using material
+it already has. Stop the Agent and confirm retirement to finish withdrawal.
+Updating a static Source returns `409` while an active or retained Box revision
+references it.
 
 For other supported delivery paths, the Worker detaches the Source from the version's Sandbox. The
 Worker records `revoked` only after the selected delivery owner confirms revocation. While confirmation

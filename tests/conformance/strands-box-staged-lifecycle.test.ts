@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { Duplex } from "node:stream";
 import { holdStockKey } from "../../deploy/runtime/strands-box/stock-stage.mjs";
 
@@ -1350,6 +1350,49 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   configMap.data!["workload.json"] = originalWorkloadJson;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
 
+  // A manual delivery retry can resolve the old Git token before a rotation finishes,
+  // then resume after the rotation has already delivered the new token.
+  const sourceRef = multiDeployment.bindings[1]!.sourceRef;
+  resources.delete(refreshKey);
+  for (const stage of ["create", "patch"]) {
+    const older = {
+      credential: "ghs_older_github_token_1234",
+      version: randomUUID(),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    };
+    const newer = {
+      credential: "ghs_newer_github_token_5678",
+      version: randomUUID(),
+      expiresAt: new Date(Date.now() + 1_800_000).toISOString(),
+    };
+    currentVersions[repoSourceId] = older.version;
+    const resolveCurrent = async () => {
+      if (currentVersions[repoSourceId] === older.version) {
+        // Finish the competing rotation while this resolver holds the previous material.
+        repoVer = newer.version;
+        currentVersions[repoSourceId] = repoVer;
+        await proxy.notifyCredentialUpdated(
+          { sourceRef, version: newer.version },
+          async () => newer,
+          context.signal,
+        );
+        return older;
+      }
+      return newer;
+    };
+    await proxy.notifyCredentialUpdated({ sourceRef }, resolveCurrent, context.signal);
+    const winner = resources.get(refreshKey) as V1Secret;
+    const { tokens } = JSON.parse(
+      Buffer.from(winner.data!["tokens.json"]!, "base64").toString("utf8"),
+    );
+    assert.deepEqual(
+      tokens[repoSourceId],
+      { version: newer.version, value: newer.credential, expiresAt: newer.expiresAt },
+      `A late ${stage} must not restore the older Git token`,
+    );
+    assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  }
+
   // Static Source update STILL requires runtime retirement and never calls resolve.
   await assert.rejects(
     proxy.notifyCredentialUpdated(
@@ -1560,10 +1603,9 @@ test("Strands Box staged repository revision skips OpenShell inspectedWorkspace 
   );
 });
 
-test("staged Box direct static + rotating OAuth sources verify multi-static materialProof, hot-reload -refresh with CAS, and require Stop for withdrawal", async (t) => {
+async function stagedDirectBox(t: TestContext, oauthCount: number) {
   const { staged, stagedOptions, sourceId, deployment } = await stagedStockFixture();
   const staticDirectId = "cs_" + randomUUID();
-  const oauthDirectId = "cs_" + randomUUID();
   const namespaceId = staged.revision.namespaceId;
   const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
   const options = {
@@ -1604,22 +1646,47 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
     consumer: { kind: "credential_source" as const, sourceId: staticDirectId },
     projection: { environment: "STRIPE_API_KEY", presentation: "bearer" as const },
   };
-  const oauthDirectBinding = {
-    bindingRef: `credential_source:${oauthDirectId}`,
-    sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthDirectId },
-    consumer: { kind: "credential_source" as const, sourceId: oauthDirectId },
-    projection: { environment: "LINEAR_TOKEN", presentation: "bearer" as const },
-  };
+  const oauth = Array.from({ length: oauthCount }, (_, i) => {
+    const id = "cs_" + randomUUID();
+    const binding = {
+      bindingRef: `credential_source:${id}`,
+      sourceRef: { kind: "credential_source" as const, namespaceId, id },
+      consumer: { kind: "credential_source" as const, sourceId: id },
+      projection: {
+        environment: i === 0 ? "LINEAR_TOKEN" : `LINEAR_TOKEN_${i}`,
+        presentation: "bearer" as const,
+      },
+    };
+    const request = {
+      ...linearPost,
+      requestPolicy: {
+        ...linearPost.requestPolicy,
+        path: i === 0 ? "/graphql" : `/tenant/${i}/graphql`,
+      },
+    };
+    return { binding, request };
+  });
   const directDeployment = {
     ...deployment,
-    bindings: [deployment.bindings[0]!, staticDirectBinding, oauthDirectBinding],
+    bindings: [
+      deployment.bindings[0]!,
+      staticDirectBinding,
+      ...oauth.map(({ binding }) => binding),
+    ],
     injectionPolicies: [
       deployment.injectionPolicies[0]!,
       { bindingRef: staticDirectBinding.bindingRef, allowedRequests: [stripeGet] },
-      { bindingRef: oauthDirectBinding.bindingRef, allowedRequests: [linearPost] },
+      ...oauth.map(({ binding, request }) => ({
+        bindingRef: binding.bindingRef,
+        allowedRequests: [request],
+      })),
     ],
     networkAccessPolicy: {
-      allowed: [...deployment.networkAccessPolicy.allowed, stripeGet, linearPost],
+      allowed: [
+        ...deployment.networkAccessPolicy.allowed,
+        stripeGet,
+        ...oauth.map(({ request }) => request),
+      ],
     },
   };
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
@@ -1650,12 +1717,12 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
           tokenServiceInstanceId,
           connectionTemplate: { id: "tpl_stripe", version: 1 },
         },
-        {
-          sourceId: oauthDirectId,
+        ...oauth.map(({ binding }, i) => ({
+          sourceId: binding.sourceRef.id,
           sourceType: "oauth2-refresh-token" as const,
           tokenServiceInstanceId,
-          connectionTemplate: { id: "tpl_linear", version: 1 },
-        },
+          connectionTemplate: { id: i === 0 ? "tpl_linear" : `tpl_linear_${i}`, version: 1 },
+        })),
       ],
     },
     signal: t.signal,
@@ -1879,9 +1946,48 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
     transportToken: "transport-token",
   });
 
+  return {
+    sourceId,
+    staticDirectId,
+    staticDirectBinding,
+    oauth,
+    directDeployment,
+    driver,
+    proxy,
+    context,
+    name,
+    resources,
+    pods,
+    objects,
+    expected,
+    setReceipt(value: Record<string, unknown>) {
+      receipt = value;
+    },
+  };
+}
+
+test("staged Box direct static + rotating OAuth sources verify multi-static materialProof, hot-reload -refresh with CAS, and require Stop for withdrawal", async (t) => {
+  const {
+    sourceId,
+    staticDirectId,
+    staticDirectBinding,
+    oauth,
+    directDeployment,
+    driver,
+    proxy,
+    context,
+    name,
+    resources,
+    pods,
+    objects,
+    expected,
+    setReceipt,
+  } = await stagedDirectBox(t, 1);
+  const oauthDirectBinding = oauth[0]!.binding;
+  const oauthDirectId = oauthDirectBinding.sourceRef.id;
   const modelVer = randomUUID();
   const staticDirectVer = randomUUID();
-  let oauthDirectVer = randomUUID();
+  const oauthDirectVer = randomUUID();
   const currentVersions: Record<string, string> = {
     [sourceId]: modelVer,
     [staticDirectId]: staticDirectVer,
@@ -1937,16 +2043,16 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
   };
 
   // Single-model proof (omitting static direct key) or tampered direct static key must fail closed!
-  receipt = {
+  setReceipt({
     ...baseReport,
     materialProof: createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
       .update(challenge)
       .update(modelSecret)
       .digest("hex"),
-  };
+  });
   await assert.rejects(proxy.getDeploymentStatus(context, expected), /does not match/i);
 
-  receipt = {
+  setReceipt({
     ...baseReport,
     materialProof: createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
       .update(challenge)
@@ -1959,7 +2065,7 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
       .update("\0")
       .update("sk-tampered-direct-value")
       .digest("hex"),
-  };
+  });
   await assert.rejects(proxy.getDeploymentStatus(context, expected), /does not match/i);
 
   // Exact multi-static HMAC proof succeeds and releases the launcher!
@@ -1974,12 +2080,12 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
     .update("\0")
     .update(stripeSecret)
     .digest("hex");
-  receipt = { ...baseReport, materialProof: validProof };
+  setReceipt({ ...baseReport, materialProof: validProof });
   const driverContext = { ...context, kubernetes: objects };
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
   await driver.prepareStagedHarness(driverContext, credentialProjections);
   await driver.activateStagedHarness(driverContext);
-  receipt = { ...baseReport, materialProof: validProof, released: true };
+  setReceipt({ ...baseReport, materialProof: validProof, released: true });
   await driver.activateStagedHarness(driverContext);
 
   // Rotating direct OAuth Source hot-reloads via -refresh Secret when renewalAuthorizer allows.
@@ -1988,28 +2094,41 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
     assert.equal(sourceRef.id, oauthDirectId);
     return renewalAllowed;
   });
-  oauthDirectVer = randomUUID();
-  currentVersions[oauthDirectId] = oauthDirectVer;
-  await proxy.notifyCredentialUpdated(
-    { sourceRef: oauthDirectBinding.sourceRef },
-    async () => ({
-      credential: "lin-oauth-direct-renewed-3456",
-      version: oauthDirectVer,
-      expiresAt: "2026-12-01T02:00:00.000Z",
-    }),
-    context.signal,
-  );
-  const refreshSecret = resources.get(`Secret/${name}-refresh`) as V1Secret;
-  assert.ok(refreshSecret);
-  const refreshTokens = JSON.parse(
-    Buffer.from(refreshSecret.data!["tokens.json"]!, "base64").toString("utf8"),
-  );
-  assert.deepEqual(refreshTokens.tokens[oauthDirectId], {
-    version: oauthDirectVer,
-    value: "lin-oauth-direct-renewed-3456",
-    expiresAt: "2026-12-01T02:00:00.000Z",
-  });
-  assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  const notify = { sourceRef: oauthDirectBinding.sourceRef };
+  // A later renewal finishes while the earlier resolver still holds the previous version.
+  // Exercise the race both when creating the refresh Secret and when patching it.
+  for (const stage of ["create", "patch"]) {
+    const older = {
+      credential: "lin-oauth-direct-older-1234",
+      version: randomUUID(),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    };
+    const newer = {
+      credential: "lin-oauth-direct-newer-5678",
+      version: randomUUID(),
+      expiresAt: new Date(Date.now() + 1_800_000).toISOString(),
+    };
+    currentVersions[oauthDirectId] = older.version;
+    const current = async () => {
+      if (currentVersions[oauthDirectId] === older.version) {
+        currentVersions[oauthDirectId] = newer.version;
+        await proxy.notifyCredentialUpdated(notify, current, context.signal);
+        return older;
+      }
+      return newer;
+    };
+    await proxy.notifyCredentialUpdated(notify, current, context.signal);
+    const refreshSecret = resources.get(`Secret/${name}-refresh`) as V1Secret;
+    const refreshTokens = JSON.parse(
+      Buffer.from(refreshSecret.data!["tokens.json"]!, "base64").toString("utf8"),
+    );
+    assert.deepEqual(
+      refreshTokens.tokens[oauthDirectId],
+      { version: newer.version, value: newer.credential, expiresAt: newer.expiresAt },
+      `A late ${stage} must not replace the newer delivery`,
+    );
+    assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  }
 
   // Direct OAuth renewal fails closed BEFORE resolve() when renewalAuthorizer denies.
   renewalAllowed = false;
@@ -2053,4 +2172,62 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
   assert.equal(resources.has(`Secret/${name}-material`), false);
   assert.equal(resources.has(`Secret/${name}-refresh`), false);
   assert.equal(resources.has(`ConfigMap/${name}-release`), false);
+});
+
+test("staged Box refuses oversized escaped material before creating the immutable Secret", async (t) => {
+  const { proxy, context, expected, directDeployment, resources, name, oauth } =
+    await stagedDirectBox(t, 8);
+  proxy.bindProjectionVerifier(async () => ({
+    version: "current",
+    checkSelection: () => undefined,
+  }));
+  // Eight individually valid 4096-byte values exceed 64 KiB only after JSON escaping and framing.
+  const rotating = new Set(oauth.map(({ binding }) => binding.sourceRef.id));
+  const configure = (credential: string) =>
+    proxy.configureDeployment(context, {
+      ...expected,
+      injectionPolicies: directDeployment.injectionPolicies,
+      bindings: directDeployment.bindings.map((binding) => ({
+        binding,
+        resolveCredential: async () =>
+          rotating.has(binding.sourceRef.id)
+            ? { credential, version: "v1", expiresAt: "2030-12-01T00:00:00Z" }
+            : { credential: "x".repeat(16), version: "v1" },
+      })),
+    });
+  await assert.rejects(configure("\\".repeat(4096)), {
+    name: "ResourceStateConflictError",
+    message: "Strands Box material.json exceeds 65536 bytes.",
+  });
+  assert.equal(resources.has(`Secret/${name}-material`), false);
+  await configure("x".repeat(4096));
+  assert.ok(resources.has(`Secret/${name}-material`));
+});
+
+test("staged Box accepts a 64 KiB refresh and keeps it when renewal grows by one byte", async (t) => {
+  const { proxy, context, oauth, resources, name } = await stagedDirectBox(t, 8);
+  proxy.bindRenewalAuthorizer(async () => true);
+  const refresh = (index: number, credential: string) =>
+    proxy.notifyCredentialUpdated(
+      { sourceRef: oauth[index]!.binding.sourceRef },
+      async () => ({ credential, version: randomUUID(), expiresAt: "2030-12-01T00:00:00Z" }),
+      context.signal,
+    );
+  for (let i = 0; i < 7; i++) {
+    await refresh(i, "\\".repeat(4096));
+  }
+  await refresh(7, "x".repeat(4096));
+  const secret = () => resources.get(`Secret/${name}-refresh`) as V1Secret;
+  const bytes = () => Buffer.from(secret().data!["tokens.json"]!, "base64").length;
+  // Replacing one ordinary byte with a backslash adds one JSON escape byte.
+  const padding = 65536 - bytes();
+  const value = (escapes: number) => "\\".repeat(escapes) + "x".repeat(4096 - escapes);
+  await refresh(7, value(padding));
+  assert.equal(bytes(), 65536);
+  const retained = structuredClone(secret());
+  await assert.rejects(refresh(7, value(padding + 1)), {
+    name: "ResourceStateConflictError",
+    message: "Strands Box tokens.json exceeds 65536 bytes.",
+  });
+  assert.deepEqual(secret(), retained);
 });

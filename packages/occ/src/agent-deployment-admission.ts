@@ -20,7 +20,6 @@ import {
   inferenceKeyDestination,
   isAllowedDirectCredentialEnvironment,
   isSourceProviderPresetId,
-  isStandardHttpMethod,
   normalizeOpenClawConfigEnvironmentKey,
   sandboxNetworkGrantsWithinCeiling,
   validRequestPath,
@@ -57,7 +56,6 @@ import {
   type SandboxNetworkGrant,
   type SecretBindings,
   type SourceProviderPresetId,
-  type StandardHttpMethod,
   type TokenServiceDriver,
   type GitHubAppInstallationCredentialSource,
   type StaticKeyTemplateValues,
@@ -95,10 +93,9 @@ import { resolveConfiguredHarnessId, type ModelPolicyAgent } from "./configured-
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { ControllerWorkRecorder } from "./controller-work-recorder.ts";
-import {
-  isDirectTemplateDnsHost,
-  type AgentCredentialAccess,
-  type DirectTemplateCredentialBinding,
+import type {
+  AgentCredentialAccess,
+  DirectTemplateCredentialBinding,
 } from "./agent-credential-access.ts";
 import {
   runtimeCredentialOperation,
@@ -177,6 +174,14 @@ interface PreparedModelCredentialDeployment {
   readonly proxy: CredentialProxyDriver;
   readonly sandbox: SandboxDriver;
 }
+
+export type SupportsCredentialDeployment = (input: {
+  readonly sandbox: SandboxDriver;
+  readonly proxy: CredentialProxyDriver;
+  readonly policy: DeploymentPolicy;
+  /** Supplied at admission. A Worker can also qualify a saved policy without current Templates. */
+  readonly templates?: ReadonlyMap<string, ConnectionTemplateVersion>;
+}) => boolean;
 
 export interface DeploymentAdmissionDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
@@ -262,21 +267,8 @@ export interface DeploymentAdmissionDependencies {
       }) => ModelCredentialPreset | undefined)
     | undefined;
   readonly agentModelGrant: AgentModelGrant | undefined;
-  readonly supportsCredentialDeployment:
-    | ((input: {
-        readonly sandbox: SandboxDriver;
-        readonly proxy: CredentialProxyDriver;
-        readonly policy: DeploymentPolicy;
-      }) => boolean)
-    | undefined;
+  readonly supportsCredentialDeployment: SupportsCredentialDeployment | undefined;
   readonly workRecorder: Pick<ControllerWorkRecorder, "record">;
-}
-
-interface DirectDestinationTuple {
-  readonly host: string;
-  readonly port: 443;
-  readonly method: StandardHttpMethod;
-  readonly path: string;
 }
 
 function stripPortFromRanges(
@@ -297,78 +289,6 @@ function stripPortFromRanges(
     }
   }
   return remaining;
-}
-
-function directTemplateDestinations(
-  template: ConnectionTemplateVersion,
-): readonly DirectDestinationTuple[] {
-  const tuples: DirectDestinationTuple[] = [];
-  const seen = new Set<string>();
-  const add = (tuple: DirectDestinationTuple): void => {
-    const key = `${tuple.host}\u0000${tuple.port}\u0000${tuple.method}\u0000${tuple.path}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      tuples.push(tuple);
-    }
-  };
-  if (template.mode === "static_bearer") {
-    for (const destination of template.destinations) {
-      if (
-        !isDirectTemplateDnsHost(destination.host) ||
-        destination.port !== 443 ||
-        !validRequestPath(destination.path, true) ||
-        !isStandardHttpMethod(destination.method)
-      ) {
-        throw new ResourceStateConflictError(
-          "Direct static bearer Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and standard HTTP methods.",
-        );
-      }
-      add({
-        host: destination.host,
-        port: 443,
-        method: destination.method,
-        path: destination.path,
-      });
-    }
-  } else if (template.mode === "manual") {
-    if (template.issuerVerification === undefined) {
-      throw new ResourceStateConflictError(
-        "Direct OAuth Credential Sources require a manual Connection Template with verified endpoints.",
-      );
-    }
-    for (const destination of template.destinations) {
-      if (
-        !isDirectTemplateDnsHost(destination.host) ||
-        destination.port !== 443 ||
-        !validRequestPath(destination.path, true) ||
-        destination.methods === undefined ||
-        destination.methods.length === 0 ||
-        !destination.methods.every(isStandardHttpMethod)
-      ) {
-        throw new ResourceStateConflictError(
-          "Direct manual OAuth Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.",
-        );
-      }
-      for (const method of destination.methods) {
-        add({
-          host: destination.host,
-          port: 443,
-          method,
-          path: destination.path,
-        });
-      }
-    }
-  } else {
-    throw new ResourceStateConflictError(
-      "Direct Credential Source attachment does not support MCP discovery Connection Templates.",
-    );
-  }
-  if (tuples.length === 0) {
-    throw new ResourceStateConflictError(
-      "Direct Credential Source admission requires at least one approved HTTP destination.",
-    );
-  }
-  return tuples;
 }
 
 function reservedDeploymentEnvironments(
@@ -659,23 +579,37 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       return unique;
     };
     const extraNetwork: DeploymentRequestMatch[] = [];
+    const publicRequests: { owner: "Plugin" | "repository"; request: DeploymentRequestMatch }[] =
+      [];
+    function addPublicRequests(
+      owner: "Plugin" | "repository",
+      requests: readonly DeploymentRequestMatch[],
+    ): void {
+      for (const request of requests) {
+        publicRequests.push({ owner, request });
+        extraNetwork.push(request);
+      }
+    }
     const bindings: DeploymentCredentialBinding[] = [];
     const injections: CredentialInjectionPolicy[] = [];
     const agentCeiling: DeploymentRequestMatch[] = [];
     const replacedL4Port443 = new Set<string>();
     const environments = new Set<string>(reservedEnvironments);
+    function reserveEnvironment(name: string): void {
+      if (environments.has(name)) {
+        throw new ResourceStateConflictError(
+          "Credential bindings require distinct environment variables.",
+        );
+      }
+      environments.add(name);
+    }
     let modelAllowedRequests: readonly DeploymentRequestMatch[] = [];
     if (stagedModel !== undefined) {
       const { binding, injectionPolicy, automaticNetwork } = admitModelCredentialBinding(
         stagedModel,
         additions,
       );
-      if (environments.has(binding.projection.environment)) {
-        throw new ResourceStateConflictError(
-          "Credential bindings require distinct environment variables.",
-        );
-      }
-      environments.add(binding.projection.environment);
+      reserveEnvironment(binding.projection.environment);
       extraNetwork.push(...automaticNetwork);
       modelAllowedRequests = injectionPolicy.allowedRequests;
       if (stagedModel.agentGrant) {
@@ -694,8 +628,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           Object.values(accounts).flatMap(({ networkRequirementIds }) => networkRequirementIds),
         ),
       );
-      extraNetwork.push(
-        ...description.networkRequirements
+      addPublicRequests(
+        "Plugin",
+        description.networkRequirements
           .filter(
             ({ id, toolId }) => !credentialRequirements.has(id) && roles.get(toolId) === "harness",
           )
@@ -703,12 +638,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
       for (const [requirement, accounts] of Object.entries(description.credentials)) {
         for (const [connection, account] of Object.entries(accounts)) {
-          if (environments.has(account.projection.environment)) {
-            throw new ResourceStateConflictError(
-              "Credential bindings require distinct environment variables.",
-            );
-          }
-          environments.add(account.projection.environment);
+          reserveEnvironment(account.projection.environment);
           const allowedRequests = pluginCredentialRequests(
             description,
             account,
@@ -727,12 +657,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
     }
     if (repository) {
-      if (environments.has("GITHUB_TOKEN")) {
-        throw new ResourceStateConflictError(
-          "Credential bindings require distinct environment variables.",
-        );
-      }
-      environments.add("GITHUB_TOKEN");
+      reserveEnvironment("GITHUB_TOKEN");
       bindings.push({
         bindingRef: "repository",
         sourceRef: credentialSourceRef(repository.source),
@@ -740,41 +665,35 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
       });
       injections.push({ bindingRef: "repository", allowedRequests: repository.credentialRequests });
-      if (wholeAgent) {
-        extraNetwork.push(...repository.publicNetworkRequests);
-        agentCeiling.push(...repository.credentialRequests, ...repository.publicNetworkRequests);
-      } else {
-        extraNetwork.push(
-          ...repository.publicNetworkRequests.filter((request) =>
+      const publicRepositoryRequests = wholeAgent
+        ? repository.publicNetworkRequests
+        : repository.publicNetworkRequests.filter((request) =>
             sandboxNetworkGrantsWithinCeiling([request], dependencies.sandboxNetworkPolicyCeiling),
-          ),
-        );
+          );
+      addPublicRequests("repository", publicRepositoryRequests);
+      if (wholeAgent) {
+        agentCeiling.push(...repository.credentialRequests, ...publicRepositoryRequests);
       }
     }
-    for (const { binding, source, template } of directBindings) {
-      if (
-        !isAllowedDirectCredentialEnvironment(binding.environment) ||
-        environments.has(binding.environment)
-      ) {
+    for (const { environment, source, destinations } of directBindings) {
+      if (!isAllowedDirectCredentialEnvironment(environment)) {
         throw new ResourceStateConflictError(
           "Credential bindings require distinct environment variables.",
         );
       }
-      environments.add(binding.environment);
-      const tuples = directTemplateDestinations(template);
+      reserveEnvironment(environment);
       let allowedRequests: DeploymentRequestMatch[];
       if (wholeAgent) {
-        allowedRequests = tuples.map(({ host, port, method, path }) => ({
+        allowedRequests = destinations.map(({ host, port, method, path }) => ({
           subject: "agent",
           host,
           ports: [{ from: port, to: port }],
           requestPolicy: { type: "http", method, path },
         }));
-        extraNetwork.push(...allowedRequests);
         agentCeiling.push(...allowedRequests);
       } else {
         const resolved: DeploymentRequestMatch[] = [];
-        for (const { host, port, method, path } of tuples) {
+        for (const { host, port, method, path } of destinations) {
           const covering = additions.filter((grant) =>
             sandboxNetworkGrantsWithinCeiling(
               [{ binary: grant.binary, host, ports: [{ from: port, to: port }] }],
@@ -802,8 +721,16 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           });
         }
         allowedRequests = dedupeMatches(resolved);
-        extraNetwork.push(...allowedRequests);
       }
+      // Deduplicating the network policy would erase the public request's distinct role.
+      for (const { owner, request } of publicRequests) {
+        if (allowedRequests.some((direct) => isDeepStrictEqual(direct, request))) {
+          throw new ResourceStateConflictError(
+            `A public ${owner} request cannot receive a direct credential.`,
+          );
+        }
+      }
+      extraNetwork.push(...allowedRequests);
       const bindingRef = `credential_source:${source.id}`;
       // Aligns with #7385's CredentialPresentation union (using temporary main compatibility
       // "bearer" until #7385 lands structured header presentations).
@@ -811,7 +738,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         bindingRef,
         sourceRef: credentialSourceRef(source),
         consumer: { kind: "credential_source", sourceId: source.id },
-        projection: { environment: binding.environment, presentation: "bearer" },
+        projection: { environment, presentation: "bearer" },
       });
       injections.push({ bindingRef, allowedRequests });
     }
@@ -834,9 +761,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
       }
     }
-    const allowedNetwork = wholeAgent
-      ? dedupeMatches(repository ? [...network, ...repository.credentialRequests] : network)
-      : dedupeMatches(repository ? [...network, ...repository.credentialRequests] : network);
+    const allowedNetwork = dedupeMatches(
+      repository ? [...network, ...repository.credentialRequests] : network,
+    );
     const policy: DeploymentPolicy = {
       networkAccessPolicy: { allowed: allowedNetwork },
       bindings,
@@ -847,16 +774,13 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       supported =
         sandboxNetworkGrantsWithinCeiling(
           wholeAgent ? allowedNetwork : network,
-          wholeAgent
-            ? agentCeiling
-            : stagedModel?.agentGrant
-              ? [stagedModel.agentGrant]
-              : dependencies.sandboxNetworkPolicyCeiling,
+          wholeAgent ? agentCeiling : dependencies.sandboxNetworkPolicyCeiling,
         ) &&
         dependencies.supportsCredentialDeployment?.({
           sandbox: delivery.sandbox,
           proxy: delivery.proxy,
           policy,
+          templates,
         }) === true;
     } catch {
       // Qualification failure has the same fixed admission refusal as an unsupported pair.
