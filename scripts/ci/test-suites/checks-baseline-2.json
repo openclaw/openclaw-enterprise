@@ -26,7 +26,7 @@
     "tests/integration/release-oce.test.ts",
     "tests/integration/cli-release.test.ts",
     "tests/integration/container-resume.test.ts",
-    "tests/integration/metrics-monitoring-readiness.test.mjs",
+    "tests/integration/metrics-monitoring-readiness.test.ts",
     "tests/integration/repository-credentials-control.test.ts",
     "tests/integration/repository-credential-operator-recovery.test.ts",
     "tests/integration/repository-receipt-observation.test.ts",
@@ -408,7 +408,7 @@
       "path": "tests/integration/ci-impact-gate.test.ts"
     },
     {
-      "path": "tests/integration/metrics-monitoring-readiness.test.mjs",
+      "path": "tests/integration/metrics-monitoring-readiness.test.ts",
       "expectedTests": [
         "datasource readiness retries a transient HTTP 400",
         "non-retryable Grafana health failures retain their stage and status",
@@ -417,7 +417,8 @@
         "malformed or invalid Grafana datasource responses retain their stage and status",
         "a timed-out Prometheus response body retries and accepts a later valid query",
         "Prometheus readiness retries an interrupted response body",
-        "null or malformed Prometheus responses retain their stage and status"
+        "null or malformed Prometheus responses retain their stage and status",
+        "a container exit preserves the role and exit code without attempting a query"
       ]
     },
     {
