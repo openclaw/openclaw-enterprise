@@ -208,6 +208,7 @@ export const configurationSchema = Object.freeze({
             },
             excludedCidrs: {
               type: "array",
+              minItems: 1,
               maxItems: 64,
               uniqueItems: true,
               items: { type: "string", minLength: 3, maxLength: 43 },
@@ -226,7 +227,7 @@ export function validateConfiguration(input: Readonly<StrandsBoxOptions>): reado
       path: "/policy/network",
       code: "INVALID_VALUE",
       message:
-        "Use egressMode pinned-endpoints or public-https-443 (port 443 endpoints only) with valid unique canonical excludedCidrs only under public-https-443.",
+        "Use egressMode pinned-endpoints (without excludedCidrs) or public-https-443 (port 443 endpoints only with non-empty unique canonical excludedCidrs covering cluster Pod, Service, and Node CIDRs).",
     });
   }
   if (input.kubernetes?.stockLauncher !== undefined && !validStockConfiguration(input)) {
@@ -1289,7 +1290,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
 
   private async networkEndpointEgress(signal: AbortSignal) {
     if (this.networkEgressMode === "public-https-443") {
-      return strandsBoxPublicHttps443Egress(this.options.policy.network.excludedCidrs);
+      return strandsBoxPublicHttps443Egress(this.options.policy.network.excludedCidrs ?? []);
     }
     return (await this.endpointAddresses(signal)).map(strandsBoxEndpointEgress);
   }
@@ -1408,7 +1409,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       this.networkEgressMode === "public-https-443" &&
       !isDeepStrictEqual(
         ipBlockEgress,
-        strandsBoxPublicHttps443Egress(this.options.policy.network.excludedCidrs),
+        strandsBoxPublicHttps443Egress(this.options.policy.network.excludedCidrs ?? []),
       )
     ) {
       throw new Error("Strands Box public-https-443 egress rules differ from the rendered policy.");

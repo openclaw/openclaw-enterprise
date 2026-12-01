@@ -117,8 +117,12 @@ export function admitStrandsBoxRepositoryCredentials(
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];
+    const actionsDownloadsEnabled =
+      sandbox.agentResponsesGrant.allowRepositoryAccess &&
+      sandbox.networkEgressMode === "public-https-443" &&
+      (input.enforceAdmissionOptOut === false || sandbox.agentResponsesGrant.allowActionsDownloads);
     const uncredentialedNetworkRequests =
-      eligibility.actionsDownloadsEligible && sandbox.agentResponsesGrant.allowActionsDownloads
+      eligibility.actionsDownloadsEligible && actionsDownloadsEnabled
         ? projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, { subject: "agent" })
         : [];
     return {
@@ -151,14 +155,17 @@ export function strandsBoxAgentModelGrant({
       return false;
     }
     try {
+      const egressMode =
+        sandbox instanceof StrandsBoxSandboxDriver ? sandbox.networkEgressMode : undefined;
       return (
         validateStockRevision(revision, {
           endpoints:
             sandbox instanceof StrandsBoxSandboxDriver ? sandbox.configuredNetworkEndpoints : [],
           allowRepositoryAccess: grant.allowRepositoryAccess,
-          allowActionsDownloads: grant.allowActionsDownloads,
-          egressMode:
-            sandbox instanceof StrandsBoxSandboxDriver ? sandbox.networkEgressMode : undefined,
+          // Saved-revision reconciliation preserves frozen Actions downloads even if the
+          // admission-only opt-out (grant.allowActionsDownloads: false) is later toggled.
+          allowActionsDownloads: grant.allowRepositoryAccess && egressMode === "public-https-443",
+          egressMode,
         }).sourceId === grant.sourceId
       );
     } catch {
@@ -214,7 +221,7 @@ export function strandsBoxAgentModelGrant({
 
 type DeploymentSupportInput = Parameters<
   NonNullable<ControllerOptions["supportsCredentialDeployment"]>
->[0];
+>[0] & { readonly enforceAdmissionOptOut?: boolean };
 
 export function supportsStrandsBoxCredentialDeployment(input: DeploymentSupportInput): boolean {
   const { sandbox, proxy } = input;
@@ -232,14 +239,20 @@ export function supportsStrandsBoxPair({
   grant,
   policy,
   explain,
+  enforceAdmissionOptOut,
 }: {
   sandbox: StrandsBoxSandboxDriver;
   proxy: StrandsBoxCredentialProxyDriver;
   grant: NonNullable<StrandsBoxSandboxDriver["agentResponsesGrant"]>;
   policy: DeploymentSupportInput["policy"];
   explain?: DeploymentSupportInput["explain"];
+  enforceAdmissionOptOut?: boolean;
 }): boolean {
   const model = policy.bindings.find(({ consumer }) => consumer.kind === "model");
+  const allowActionsDownloads =
+    enforceAdmissionOptOut === false
+      ? grant.allowRepositoryAccess && sandbox.networkEgressMode === "public-https-443"
+      : grant.allowActionsDownloads;
   return (
     proxy.isPairedWith(sandbox) &&
     model?.sourceRef.id === grant.sourceId &&
@@ -250,7 +263,7 @@ export function supportsStrandsBoxPair({
       endpoints: sandbox.configuredNetworkEndpoints,
       allowRepositoryAccess: grant.allowRepositoryAccess,
       ...(explain ? { explain } : {}),
-      allowActionsDownloads: grant.allowActionsDownloads,
+      allowActionsDownloads,
       egressMode: sandbox.networkEgressMode,
     })
   );
