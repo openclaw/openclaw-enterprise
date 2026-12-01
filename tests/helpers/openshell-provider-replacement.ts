@@ -118,16 +118,14 @@ function checked<Schema extends TSchema>(
   return value;
 }
 
-// JSON syntax errors can quote the malformed source, so report only the label.
-// Read and transport failures stay with their own errors.
+// JSON syntax errors can quote the malformed source, so report only the label
+// and do not attach the parser error. Callers read the text first, so read and
+// transport failures keep their own errors.
 function decodeJson(text: string, label: string): unknown {
   try {
     return parseJson(text);
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      throw new Error(`Malformed JSON in ${label}`);
-    }
-    throw error;
+  } catch {
+    throw new Error(`Malformed JSON in ${label}`);
   }
 }
 
