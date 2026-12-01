@@ -2536,6 +2536,7 @@ function runOpenClawAuthenticationProbe(fs, capMs, cleanup) {
         OPENCLAW_STATE_DIR: directory + "/state",
         OPENCLAW_CONFIG_PATH: configPath,
         NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE,
+        NODE_COMPILE_CACHE_PORTABLE: process.env.NODE_COMPILE_CACHE_PORTABLE,
         NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS,
         SSL_CERT_FILE: process.env.SSL_CERT_FILE,
         [credentialEnvironment]: process.env[credentialEnvironment],
@@ -6208,6 +6209,8 @@ const doctorEnv = {
   OPENCLAW_CONFIG_PATH: workerConfigPath,
   OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: nodeEnv.OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF,
   OPENCLAW_NO_AUTO_UPDATE: "1",
+  ...(process.env.NODE_COMPILE_CACHE === undefined ? {} : { NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE }),
+  ...(process.env.NODE_COMPILE_CACHE_PORTABLE === undefined ? {} : { NODE_COMPILE_CACHE_PORTABLE: process.env.NODE_COMPILE_CACHE_PORTABLE }),
   ...(nodeEnv.NODE_EXTRA_CA_CERTS === undefined ? {} : { NODE_EXTRA_CA_CERTS: nodeEnv.NODE_EXTRA_CA_CERTS }),
 };
 (async () => {

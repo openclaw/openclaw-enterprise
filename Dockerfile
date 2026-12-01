@@ -57,8 +57,32 @@ RUN --mount=type=bind,source=scripts/write-inspected-workspace-image-pin.ts,targ
 # so the server loads them instead of compiling every schema at start
 # (apps/controller/src/http/route-compilers.ts).
 RUN node apps/controller/src/precompile-route-schemas.ts
+# Warm a portable, read-only V8 compile cache as uid 1000 (node) for the API,
+# worker, and precompiled route compilers so container cold-starts skip
+# re-parsing/re-compiling JS/TS while writing zero bytes to ephemeral storage.
+RUN set -eu; \
+    install -d -m 0755 -o node -g node /opt/occ-compile-cache; \
+    su -s /bin/sh node -c ' \
+      NODE_COMPILE_CACHE=/opt/occ-compile-cache NODE_COMPILE_CACHE_PORTABLE=1 \
+      node --input-type=module -e " \
+        await import(\"./apps/controller/src/api-startup.ts\"); \
+        await import(\"./apps/controller/src/worker.ts\"); \
+        await import(\"./apps/controller/src/backends/repository-credentials/receipt-server.ts\"); \
+        await import(\"./apps/controller/src/backends/repository-credentials/prepared-git-owner.ts\"); \
+        await import(\"./apps/controller/src/metrics/listener.ts\"); \
+        await import(\"./apps/controller/dist/route-compilers.cjs\"); \
+      " \
+    '; \
+    chown -R root:root /opt/occ-compile-cache; \
+    chmod -R a=rX /opt/occ-compile-cache; \
+    find /opt/occ-compile-cache -exec touch -h -d @0 {} +; \
+    test "$(find /opt/occ-compile-cache -type f | wc -l)" -gt 0
+ENV NODE_COMPILE_CACHE=/opt/occ-compile-cache \
+    NODE_COMPILE_CACHE_PORTABLE=1
 
 USER node
+RUN test -r /opt/occ-compile-cache && test ! -w /opt/occ-compile-cache \
+    && node -e 'const dir = require("node:module").getCompileCacheDir(); if (!dir || !dir.startsWith("/opt/occ-compile-cache/")) throw new Error(`Expected baked read-only compile cache; got ${dir}`);'
 ENTRYPOINT ["node"]
 CMD ["apps/controller/src/server.mjs"]
 
@@ -104,7 +128,29 @@ RUN --mount=type=bind,source=scripts/write-inspected-workspace-image-pin.ts,targ
     node /tmp/write-inspected-workspace-image-pin.ts "$OCC_INSPECTED_WORKSPACE_GATEWAY_DIGEST" "$OCC_INSPECTED_WORKSPACE_AGENT_DIGEST" "$OCC_INSPECTED_OPENCLAW_GATEWAY_DIGEST"
 # As in the development stage: precompiled route validators and serializers for this image.
 RUN node apps/controller/src/precompile-route-schemas.ts
+# As in the development stage: warm a portable, read-only V8 compile cache as uid 1000 (node).
+RUN set -eu; \
+    install -d -m 0755 -o node -g node /opt/occ-compile-cache; \
+    su -s /bin/sh node -c ' \
+      NODE_COMPILE_CACHE=/opt/occ-compile-cache NODE_COMPILE_CACHE_PORTABLE=1 \
+      node --input-type=module -e " \
+        await import(\"./apps/controller/src/api-startup.ts\"); \
+        await import(\"./apps/controller/src/worker.ts\"); \
+        await import(\"./apps/controller/src/backends/repository-credentials/receipt-server.ts\"); \
+        await import(\"./apps/controller/src/backends/repository-credentials/prepared-git-owner.ts\"); \
+        await import(\"./apps/controller/src/metrics/listener.ts\"); \
+        await import(\"./apps/controller/dist/route-compilers.cjs\"); \
+      " \
+    '; \
+    chown -R root:root /opt/occ-compile-cache; \
+    chmod -R a=rX /opt/occ-compile-cache; \
+    find /opt/occ-compile-cache -exec touch -h -d @0 {} +; \
+    test "$(find /opt/occ-compile-cache -type f | wc -l)" -gt 0
+ENV NODE_COMPILE_CACHE=/opt/occ-compile-cache \
+    NODE_COMPILE_CACHE_PORTABLE=1
 
 USER node
+RUN test -r /opt/occ-compile-cache && test ! -w /opt/occ-compile-cache \
+    && node -e 'const dir = require("node:module").getCompileCacheDir(); if (!dir || !dir.startsWith("/opt/occ-compile-cache/")) throw new Error(`Expected baked read-only compile cache; got ${dir}`);'
 ENTRYPOINT ["node"]
 CMD ["apps/controller/src/server.mjs"]

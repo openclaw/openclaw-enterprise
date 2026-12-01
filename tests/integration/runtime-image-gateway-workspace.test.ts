@@ -300,7 +300,8 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
         volumes: [`${source}:${target}:ro`],
         extraEnvironment: [
           `OPENCLAW_WORKSPACE_DIR=${workspace}`,
-          "NODE_DISABLE_COMPILE_CACHE=1",
+          "NODE_COMPILE_CACHE=/opt/openclaw-compile-cache",
+          "NODE_COMPILE_CACHE_PORTABLE=1",
           "OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF=1",
         ],
       });
@@ -392,7 +393,8 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
         volumes: [`${configurationPath}:/etc/openclaw/openclaw.json:ro`],
         extraEnvironment: [
           `OPENCLAW_WORKSPACE_DIR=${gatewayWorkspace}`,
-          "NODE_DISABLE_COMPILE_CACHE=1",
+          "NODE_COMPILE_CACHE=/opt/openclaw-compile-cache",
+          "NODE_COMPILE_CACHE_PORTABLE=1",
           "OPENCLAW_WORKSPACE_NODE_PATH=/home/node/workspace-node-binding/workspace-node.json",
           "OPENCLAW_AGENT_REVISION_ID=revision-workspace-node",
           "OPENCLAW_RUNTIME_STATUS_PORT=18791",
@@ -400,15 +402,22 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
           "OPENCLAW_POD_UID=pod-workspace-node",
         ],
       });
+      // The baked compile cache stays read-only and populated while writing nothing into /tmp.
+      await runDocker([
+        "exec",
+        containerName,
+        "sh",
+        "-ec",
+        'test -r /opt/openclaw-compile-cache && test ! -w /opt/openclaw-compile-cache && test "$(find /opt/openclaw-compile-cache -type f | wc -l)" -gt 0 && test ! -e /tmp/node-compile-cache',
+      ]);
       // Exercise the shipped launcher without starting a second server in this container.
-      // A cache-triggered process replacement would lose the workspace declaration.
+      // A writable compile cache activates at boot and could replace the process through the
+      // stock launcher, losing the workspace declaration.
       await assert.rejects(
         runDocker([
           "exec",
           containerName,
           "env",
-          "-u",
-          "NODE_DISABLE_COMPILE_CACHE",
           "NODE_COMPILE_CACHE=/tmp/workspace-launch-cache",
           "node",
           "/app/openclaw.mjs",

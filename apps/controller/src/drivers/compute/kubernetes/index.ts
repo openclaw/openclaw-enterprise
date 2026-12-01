@@ -1409,6 +1409,7 @@ const AGENT_TRANSPORT_PORT = 18_790;
 const NATIVE_WORKER_PROFILE = "dedicated-native";
 const DEFAULT_NATIVE_OPENCLAW_SESSION_CAPACITY = 8;
 const NATIVE_WORKER_COMPILE_CACHE = "/home/node/.openclaw-node/.cache/node-compile";
+const RUNTIME_IMAGE_COMPILE_CACHE = "/opt/openclaw-compile-cache";
 const AGENT_TRANSPORT_TOKEN_KEY = "app-server-token";
 const APP_TOKEN_SHA = "APP_TOKEN_SHA";
 const GATEWAY_PASSWORD_KEY = "gateway-password";
@@ -18530,8 +18531,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           }
         }
         if (dedicated) {
-          // The worker bytecode cache can outgrow the Gateway's 64 MiB temporary volume.
-          variables.push({ name: "NODE_DISABLE_COMPILE_CACHE", value: "1" });
+          // Point dedicated Gateways at the runtime image's baked read-only compile cache:
+          // its non-writable root leaves getCompileCacheDir() undefined at boot (preventing
+          // stock-launcher respawns), while CLIs and worker threads hit the pre-warmed
+          // cache without writing to the Gateway's 64 MiB temporary volume.
+          variables.push(
+            { name: "NODE_COMPILE_CACHE", value: RUNTIME_IMAGE_COMPILE_CACHE },
+            { name: "NODE_COMPILE_CACHE_PORTABLE", value: "1" },
+          );
         }
         if (configuration?.usesGatewayPasswordEnv === true) {
           variables.push(

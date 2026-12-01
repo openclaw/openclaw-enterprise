@@ -411,3 +411,135 @@ packages:
     patches["openclaw-codex-read-only-paths.patch"],
   );
 });
+
+test("Dockerfiles bake portable read-only V8 compile caches that Node reads without writing", async (t) => {
+  const controllerDockerfile = await readFile("Dockerfile", "utf8");
+  const runtimeDockerfile = await readFile("deploy/runtime/Dockerfile", "utf8");
+
+  // Both controller stages (development and runtime) warm /opt/occ-compile-cache as uid 1000
+  // (node), lock it read-only, and export NODE_COMPILE_CACHE + NODE_COMPILE_CACHE_PORTABLE.
+  assert.equal(
+    controllerDockerfile.match(/NODE_COMPILE_CACHE=\/opt\/occ-compile-cache/g)?.length,
+    4,
+    "Expected warming and ENV for /opt/occ-compile-cache in both controller stages",
+  );
+  assert.equal(
+    controllerDockerfile.match(/chmod -R a=rX \/opt\/occ-compile-cache/g)?.length,
+    2,
+    "Expected read-only lockdown of /opt/occ-compile-cache in both controller stages",
+  );
+  assert.equal(
+    controllerDockerfile.match(/NODE_COMPILE_CACHE_PORTABLE=1/g)?.length,
+    4,
+    "Expected portable compile cache setting in both controller stages",
+  );
+
+  // The runtime image warms only the OpenClaw namespace under /opt/openclaw-compile-cache
+  // so getCompileCacheDir() stays undefined at boot while CLIs and workers hit the cache.
+  assert.match(runtimeDockerfile, /resolveOpenClawCompileCacheDirectory/);
+  assert.match(runtimeDockerfile, /chmod -R a=rX \/opt\/openclaw-compile-cache/);
+  assert.match(
+    runtimeDockerfile,
+    /ENV NODE_COMPILE_CACHE=\/opt\/openclaw-compile-cache \\\n\s+NODE_COMPILE_CACHE_PORTABLE=1/,
+  );
+
+  // Verify the real Node.js runtime contract: a read-only portable nested cache leaves
+  // getCompileCacheDir() undefined at boot when the parent root is non-writable, enables
+  // cleanly on the pre-warmed nested namespace, reads cached modules, and silently ignores
+  // write failures for uncached modules with zero stderr output.
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    return;
+  }
+  const root = await temporaryDirectory(t, "oce-ro-compile-cache-");
+  const cacheRoot = join(root, "cache");
+  const nestedCache = join(cacheRoot, "openclaw", "test", "0123456789abcdef");
+  const appDir = join(root, "app");
+  await mkdir(nestedCache, { recursive: true });
+  await mkdir(appDir, { recursive: true });
+  const cachedModule = join(appDir, "cached.mjs");
+  const uncachedModule = join(appDir, "uncached.mjs");
+  await writeFile(cachedModule, "export const value = 42;\n");
+  await writeFile(uncachedModule, "export const extra = 99;\n");
+
+  const warm = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const m = await import(${JSON.stringify(pathToFileURL(cachedModule).href)}); if (m.value !== 42) process.exit(1);`,
+    ],
+    {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        NODE_COMPILE_CACHE: nestedCache,
+        NODE_COMPILE_CACHE_PORTABLE: "1",
+      },
+    },
+  );
+  assert.equal(warm.status, 0, warm.stdout + warm.stderr);
+
+  // Make the entire cache tree read-only (0555 dirs, 0444 files); restore write bits on cleanup.
+  const setTreeModes = async (dir: string, dirMode: number, fileMode: number) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const target = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await setTreeModes(target, dirMode, fileMode);
+      } else {
+        await chmod(target, fileMode);
+      }
+    }
+    await chmod(dir, dirMode);
+  };
+  const restoreWritable = async (dir: string) => {
+    await chmod(dir, 0o755);
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const target = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await restoreWritable(target);
+      } else {
+        await chmod(target, 0o644);
+      }
+    }
+  };
+  await setTreeModes(cacheRoot, 0o555, 0o444);
+  try {
+    const probe = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { constants, enableCompileCache, flushCompileCache, getCompileCacheDir } from "node:module";
+         const atBoot = getCompileCacheDir();
+         const enabled = enableCompileCache(${JSON.stringify(nestedCache)});
+         const a = await import(${JSON.stringify(pathToFileURL(cachedModule).href)});
+         const b = await import(${JSON.stringify(pathToFileURL(uncachedModule).href)});
+         flushCompileCache();
+         process.stdout.write(JSON.stringify({
+           atBoot: atBoot ?? null,
+           status: enabled.status,
+           expectedStatus: constants.compileCacheStatus.ENABLED,
+           loaded: [a.value, b.extra],
+         }));`,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          NODE_COMPILE_CACHE: cacheRoot,
+          NODE_COMPILE_CACHE_PORTABLE: "1",
+        },
+      },
+    );
+    assert.equal(probe.status, 0, probe.stdout + probe.stderr);
+    assert.equal(probe.stderr, "", "Expected zero stderr warnings on read-only compile cache");
+    assert.deepEqual(JSON.parse(probe.stdout), {
+      atBoot: null,
+      status: 1,
+      expectedStatus: 1,
+      loaded: [42, 99],
+    });
+  } finally {
+    await restoreWritable(cacheRoot);
+  }
+});

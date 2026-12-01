@@ -24,9 +24,12 @@ if (
     throw new Error("OPENCLAW_WORKSPACE_DIR must be an absolute path for a workspace-node Gateway");
   }
 
-  // Kubernetes disables the compile cache for dedicated Gateways. Starting with
-  // an active cache can replace this process through the stock launcher, which
-  // loses the declaration and would allow writes to the Gateway's local disk.
+  // Dedicated Gateways point NODE_COMPILE_CACHE at the image's read-only cache
+  // root (/opt/openclaw-compile-cache), which leaves getCompileCacheDir()
+  // undefined at boot while still letting worker threads and CLIs hit the baked
+  // cache. Starting with an already-active compile cache can replace this
+  // process through the stock launcher, losing the declaration and allowing
+  // writes to the Gateway's local disk.
   if (getCompileCacheDir() !== undefined) {
     throw new Error("Start the workspace-node Gateway with NODE_DISABLE_COMPILE_CACHE=1");
   }
