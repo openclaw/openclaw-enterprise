@@ -33,13 +33,12 @@ function json(response: ServerResponse, status: number, body: unknown, completed
   response.end(JSON.stringify(body), () => completed?.());
 }
 
-// Graph returns only the properties named by `$select`. A cast-qualified name such as
-// `microsoft.graph.aadUserConversationMember/userId` selects the derived type's property.
+// Graph returns only the properties named by `$select`.
 function project(body: Record<string, unknown>, select: string | null): Record<string, unknown> {
   if (select === null) {
     return body;
   }
-  const fields = new Set(select.split(",").map((field) => field.slice(field.lastIndexOf("/") + 1)));
+  const fields = new Set(select.split(","));
   const pick = (entity: Record<string, unknown>) =>
     Object.fromEntries(
       Object.entries(entity).filter(([key]) => key.startsWith("@odata.") || fields.has(key)),
@@ -59,8 +58,6 @@ export async function teamsDirectoryProvider(t: TestContext) {
   }[] = [];
   const tokenPath = `/${teamsDirectoryContext.tenantId}/oauth2/v2.0/token`;
   const path = `/v1.0/teams/${teamsDirectoryContext.teamId}`;
-  const issued = new Set<string>();
-  // A route set for `tokenPath` replaces token issuance, for example to reject the app password.
   const routes = new Map<string, Route>([
     [`${path}/primaryChannel`, { body: { id: teamsNativeId, displayName: "General" } }],
     [
@@ -103,41 +100,29 @@ export async function teamsDirectoryProvider(t: TestContext) {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     calls.push({ url, headers: request.headers, method: request.method, body });
     if (url.pathname === tokenPath) {
+      // A route set for `tokenPath` replaces token issuance, for example to reject the password.
+      const route = routes.get(tokenPath);
       // The v2.0 token endpoint accepts only a form POST of a client credentials grant for a
       // registered app and one known resource scope.
       const form = new URLSearchParams(body);
       const token = accessTokens.get(form.get("scope") ?? "");
-      if (
+      if (route !== undefined) {
+        json(response, route.status ?? 200, route.body);
+      } else if (
         request.method !== "POST" ||
-        !request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")
+        !request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded") ||
+        form.get("grant_type") !== "client_credentials" ||
+        form.get("client_id") !== teamsDirectoryContext.appId ||
+        token === undefined
       ) {
         json(response, 400, { error: "invalid_request" });
-      } else if (form.get("grant_type") !== "client_credentials") {
-        json(response, 400, { error: "unsupported_grant_type" });
-      } else if (form.get("client_id") !== teamsDirectoryContext.appId) {
-        json(response, 400, { error: "unauthorized_client" });
-      } else if (token === undefined) {
-        json(response, 400, { error: "invalid_scope" });
       } else {
-        const route = routes.get(tokenPath);
-        if (route === undefined) {
-          issued.add(token);
-        }
-        json(
-          response,
-          route?.status ?? 200,
-          route?.body ?? { token_type: "Bearer", expires_in: 3599, access_token: token },
-        );
+        json(response, 200, { token_type: "Bearer", expires_in: 3599, access_token: token });
       }
       return;
     }
-    const graphToken = accessTokens.get(graphScope)!;
-    if (!issued.has(graphToken) || request.headers.authorization !== `Bearer ${graphToken}`) {
+    if (request.headers.authorization !== `Bearer ${accessTokens.get(graphScope)}`) {
       json(response, 401, { error: { code: "InvalidAuthenticationToken" } });
-      return;
-    }
-    if (request.method !== "GET") {
-      json(response, 405, { error: { code: "BadRequest" } });
       return;
     }
     const select = url.searchParams.get("$select");

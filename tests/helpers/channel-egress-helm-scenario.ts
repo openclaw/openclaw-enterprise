@@ -652,6 +652,37 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       201,
     );
   const model = await saveSecret("model", process.env.OPENAI_API_KEY);
+  // Every Agent in this proof is a dedicated Codex Agent that uses the same model key.
+  const createChannelAgent = (name: string, configurationId: unknown) =>
+    api(
+      "POST",
+      `/namespaces/${namespaceId}/agents`,
+      {
+        name,
+        configurationId,
+        executionMode: "dedicated",
+        harnessAuth: { method: "api_key", source: model.ref },
+      },
+      201,
+    );
+  // The Gateway and Harness Pods that serve one Agent revision.
+  const servingGateway = async (agentId: string, revisionId: string) => {
+    const pods = await resources(
+      "pods",
+      tenant,
+      "-l",
+      `openclaw.dev/agent=${agentId},openclaw.dev/revision=${revisionId}`,
+    );
+    const gateway = podWithRole(pods, "gateway");
+    const harness = podWithRole(pods, "agent");
+    assert.ok(gateway && harness);
+    return {
+      gateway,
+      harness,
+      env: containerEnv(gateway),
+      name: string(object(gateway.metadata).name),
+    };
+  };
   const app = await (upgrade ? saveSecret : saveSource)("slack-app", slack.appToken);
   const bot = await (upgrade ? saveSecret : saveSource)("slack-bot", slack.botToken);
   const values = createNativeTopologyConfiguration(
@@ -684,29 +715,9 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
     },
     201,
   );
-  const agent = await api(
-    "POST",
-    `/namespaces/${namespaceId}/agents`,
-    {
-      name: `slack-${suffix}`,
-      configurationId: saved.id,
-      executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: model.ref },
-    },
-    201,
-  );
+  const agent = await createChannelAgent(`slack-${suffix}`, saved.id);
   const stoppedAgent = upgrade
-    ? await api(
-        "POST",
-        `/namespaces/${namespaceId}/agents`,
-        {
-          name: `stay-stopped-${suffix}`,
-          configurationId: saved.id,
-          executionMode: "dedicated",
-          harnessAuth: { method: "api_key", source: model.ref },
-        },
-        201,
-      )
+    ? await createChannelAgent(`stay-stopped-${suffix}`, saved.id)
     : undefined;
   let channelFreeAgent: Record<string, unknown> | undefined;
   let channelFreeConfiguration: Record<string, unknown> | undefined;
@@ -729,16 +740,9 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       },
       201,
     );
-    channelFreeAgent = await api(
-      "POST",
-      `/namespaces/${namespaceId}/agents`,
-      {
-        name: `channel-free-${suffix}`,
-        configurationId: channelFreeConfiguration.id,
-        executionMode: "dedicated",
-        harnessAuth: { method: "api_key", source: model.ref },
-      },
-      201,
+    channelFreeAgent = await createChannelAgent(
+      `channel-free-${suffix}`,
+      channelFreeConfiguration.id,
     );
     const freePath = `/namespaces/${namespaceId}/agents/${String(channelFreeAgent.id)}`;
     await api("POST", `${freePath}/runtime-credentials`, {});
@@ -1187,22 +1191,15 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       const stoppedSlack = await api("GET", agentPath);
       assert.equal(stoppedSlack.desiredRuntimeState, "stopped");
       assert.equal(stoppedSlack.activeRevisionId, undefined);
-      const freePods = await resources(
-        "pods",
-        tenant,
-        "-l",
-        `openclaw.dev/agent=${transitionAgentId},openclaw.dev/revision=${String(accepted.id)}`,
+      const { env: freeEnv, name: freeGatewayName } = await servingGateway(
+        transitionAgentId,
+        String(accepted.id),
       );
-      assert.ok(freePods);
-      const freeGateway = podWithRole(freePods, "gateway");
-      assert.ok(freeGateway);
-      const freeEnv = containerEnv(freeGateway);
       assert.ok(
         !freeEnv.some((entry) =>
           ["HTTPS_PROXY", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"].includes(string(entry.name)),
         ),
       );
-      const freeGatewayName = string(object(freeGateway.metadata).name);
       const channelProxy = `http://${egress.serviceName}.${namespace}.svc:${egress.listenerPortStart}`;
       assert.notEqual(
         (await probeChannelConnect(tenant, freeGatewayName, channelProxy, "slack.com")).status,
@@ -1246,17 +1243,10 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       480_000,
     );
     await waitForDeployment("the complete deployment outcome", agentPath, String(revision.id));
-    const pods = await resources(
-      "pods",
-      tenant,
-      "-l",
-      `openclaw.dev/agent=${agentId},openclaw.dev/revision=${String(revision.id)}`,
-    );
-    assert.ok(pods);
-    gatewayPod = podWithRole(pods, "gateway");
-    const harnessPod = podWithRole(pods, "agent");
-    assert.ok(gatewayPod && harnessPod);
-    const gatewayEnv = containerEnv(gatewayPod);
+    const serving = await servingGateway(agentId, String(revision.id));
+    gatewayPod = serving.gateway;
+    const harnessPod = serving.harness;
+    const gatewayEnv = serving.env;
     const harnessEnv = containerEnv(harnessPod);
     assert.ok(!gatewayEnv.some((entry) => entry.name === "OPENAI_API_KEY"));
     if (!upgrade) {
@@ -1296,7 +1286,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       ),
     );
     const proxy = httpsProxy(gatewayEnv);
-    const gatewayName = string(object(gatewayPod.metadata).name);
+    const gatewayName = serving.name;
     assert.deepEqual(await probeChannelConnect(tenant, gatewayName, proxy, "slack.com"), {
       status: 200,
       tlsVerified: true,
@@ -1411,17 +1401,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       },
       201,
     );
-    const teamsAgent = await api(
-      "POST",
-      `/namespaces/${namespaceId}/agents`,
-      {
-        name: `teams-${suffix}`,
-        configurationId: teamsConfiguration.id,
-        executionMode: "dedicated",
-        harnessAuth: { method: "api_key", source: model.ref },
-      },
-      201,
-    );
+    const teamsAgent = await createChannelAgent(`teams-${suffix}`, teamsConfiguration.id);
     teamsAgentId = string(teamsAgent.id);
     const teamsPath = `/namespaces/${namespaceId}/agents/${teamsAgentId}`;
     await api("POST", `${teamsPath}/runtime-credentials`, {});
@@ -1431,17 +1411,12 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       teamsPath,
       string(teamsRevision.id),
     );
-    const teamsPods = await resources(
-      "pods",
-      tenant,
-      "-l",
-      `openclaw.dev/agent=${string(teamsAgent.id)},openclaw.dev/revision=${string(teamsRevision.id)}`,
-    );
-    const teamsGateway = podWithRole(teamsPods, "gateway");
-    assert.ok(teamsGateway);
-    const teamsEnv = containerEnv(teamsGateway);
+    const {
+      harness: teamsHarness,
+      env: teamsEnv,
+      name: teamsPod,
+    } = await servingGateway(teamsAgentId, string(teamsRevision.id));
     const teamsProxy = httpsProxy(teamsEnv);
-    const teamsPod = string(object(teamsGateway.metadata).name);
     assert.equal(teamsEnv.find((entry) => entry.name === "OPENCLAW_PROXY_ACTIVE")?.value, "1");
     // The Harness route bypasses the process-wide proxy; Envoy would refuse it.
     const harnessHost = new URL(
@@ -1481,8 +1456,6 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
         "a Gateway cannot use another Agent's listener",
       );
     }
-    const teamsHarness = podWithRole(teamsPods, "agent");
-    assert.ok(teamsHarness);
     assert.notEqual(
       (
         await probeChannelConnect(
@@ -1515,16 +1488,11 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       teamsPath,
       string(combined.id),
     );
-    const combinedPods = await resources(
-      "pods",
-      tenant,
-      "-l",
-      `openclaw.dev/agent=${teamsAgentId},openclaw.dev/revision=${string(combined.id)}`,
+    const { env: combinedEnv, name: combinedPod } = await servingGateway(
+      teamsAgentId,
+      string(combined.id),
     );
-    const combinedGateway = podWithRole(combinedPods, "gateway");
-    assert.ok(combinedGateway);
-    const combinedPod = string(object(combinedGateway.metadata).name);
-    const combinedProxy = httpsProxy(containerEnv(combinedGateway));
+    const combinedProxy = httpsProxy(combinedEnv);
     for (const host of ["slack.com", "graph.microsoft.com", teamsFileHost]) {
       assert.deepEqual(
         await probeChannelConnect(tenant, combinedPod, combinedProxy, host),

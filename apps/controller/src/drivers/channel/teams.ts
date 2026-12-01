@@ -11,23 +11,27 @@ import {
 import {
   ChannelCredentialError,
   ChannelDirectoryError,
-  ResourceStateConflictError,
   secretInputReference,
 } from "@openclaw-enterprise/occ";
-import { asRecord, deepFreeze, readCappedBody } from "@openclaw-enterprise/utils";
+import { asRecord, deepFreeze, GUID_PATTERN, isGuid } from "@openclaw-enterprise/utils";
+import { match } from "ts-pattern";
 
-import type { ChannelRequest } from "./transport.ts";
+import {
+  boundedText,
+  fetchProviderJson,
+  httpsDestinations,
+  requireRoute,
+  type ChannelRequest,
+} from "./transport.ts";
 
 const GRAPH = "https://graph.microsoft.com";
 const BOT_CONNECTOR = "https://api.botframework.com";
-const REQUEST_TIMEOUT_MS = 8_000;
 const DIRECTORY_HOSTS = ["login.microsoftonline.com", "graph.microsoft.com"];
 const BOT_HOSTS = ["login.botframework.com", "api.botframework.com", "smba.trafficmanager.net"];
 const STORAGE_HOST =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:sharepoint(?:-df)?\.com|1drv\.com|onedrive\.com|blob\.core\.windows\.net)$/;
-const UUID_PATTERN =
-  "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
-const GUID = new RegExp(UUID_PATTERN);
+const CHANNEL = /^19:[^\s]{1,170}@thread\.(?:tacv2|skype)$/;
+const MAX_PAGES = 3;
 
 /** Teams lookups need the bot's app and tenant and the Entra group UUID of one Team. */
 const TEAMS_DIRECTORY_CONTEXT_SCHEMA: JSONSchema = deepFreeze({
@@ -35,45 +39,48 @@ const TEAMS_DIRECTORY_CONTEXT_SCHEMA: JSONSchema = deepFreeze({
   additionalProperties: false,
   required: ["appId", "tenantId", "teamId"],
   properties: {
-    appId: { type: "string", pattern: UUID_PATTERN },
-    tenantId: { type: "string", pattern: UUID_PATTERN },
-    teamId: { type: "string", pattern: UUID_PATTERN },
+    appId: { type: "string", pattern: GUID_PATTERN },
+    tenantId: { type: "string", pattern: GUID_PATTERN },
+    teamId: { type: "string", pattern: GUID_PATTERN },
   },
 });
 
-function httpsDestinations(hosts: readonly string[]): NetworkDestinationRule[] {
-  return hosts.map((name) => ({
-    destination: { kind: "dns", name, match: "exact" },
-    ports: [443],
-  }));
-}
-
+/** The Microsoft hosts that OCC credential checks and directory lookups reach. */
 export function teamsDirectoryDestinations(): readonly NetworkDestinationRule[] {
-  return httpsDestinations(DIRECTORY_HOSTS);
+  return httpsDestinations(DIRECTORY_HOSTS, ["exact"]);
 }
 
-const CHANNEL = /^19:[^\s]{1,170}@thread\.(?:tacv2|skype)$/;
-const MAX_PAGES = 3;
+// Graph refuses a token with 401 and a Team without the app's RSC consent with 403.
+function microsoftError(status: number): ChannelDirectoryError {
+  return new ChannelDirectoryError(
+    match(status)
+      .returnType<ChannelDirectoryError["reason"]>()
+      .with(401, () => "credentials_rejected")
+      .with(403, () => "missing_scope")
+      .otherwise(() => "unavailable"),
+  );
+}
 
-function text(value: unknown): string | undefined {
-  return typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= 200 &&
-    ![...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
-    ? value
-    : undefined;
+// The OAuth token endpoint refuses an unknown app, tenant or password with 400.
+function oauthError(status: number): ChannelDirectoryError {
+  return status === 400
+    ? new ChannelDirectoryError("credentials_rejected")
+    : microsoftError(status);
+}
+
+// Graph answers 404 for a Team ID that names no Team.
+function primaryChannelError(status: number): ChannelDirectoryError {
+  return status === 404
+    ? new ChannelDirectoryError("invalid_request", [
+        { path: "/context/teamId", code: "INVALID_VALUE" },
+      ])
+    : microsoftError(status);
 }
 
 /** `drivers.channel[].configuration` for `teams-channel`. */
 export interface TeamsChannelConfiguration {
   /** Exact storage and redirect hosts that Teams Gateways may reach for attachment downloads. */
   readonly fileHosts?: readonly string[];
-}
-
-export interface TeamsChannelDriverOptions {
-  readonly request?: ChannelRequest;
-  /** Production refuses provider requests when the managed OCC listener is absent. */
-  readonly proxyMissing?: boolean;
 }
 
 /** Teams bot credential validation, egress destinations, and Team-scoped directory lookup. */
@@ -89,58 +96,34 @@ export class TeamsChannelDriver implements ChannelDriver {
       fileHosts: {
         type: "array",
         maxItems: 32,
-        items: { type: "string", minLength: 1, maxLength: 253 },
+        uniqueItems: true,
+        items: { type: "string", maxLength: 253, pattern: STORAGE_HOST.source },
       },
     },
   });
+
+  static validateConfiguration(): readonly ErrorDetail[] {
+    return [];
+  }
 
   directoryContextSchema(): JSONSchema {
     return TEAMS_DIRECTORY_CONTEXT_SCHEMA;
   }
 
-  static validateConfiguration(
-    configuration: Readonly<TeamsChannelConfiguration>,
-  ): readonly ErrorDetail[] {
-    const hosts = configuration.fileHosts ?? [];
-    return hosts.flatMap((host, index): ErrorDetail[] => {
-      const path = `/fileHosts/${index}`;
-      if (!STORAGE_HOST.test(host)) {
-        return [
-          {
-            path,
-            code: "INVALID_VALUE",
-            message:
-              "must be an exact lowercase subdomain of sharepoint.com, sharepoint-df.com, 1drv.com, onedrive.com or blob.core.windows.net",
-          },
-        ];
-      }
-      if (hosts.indexOf(host) !== index) {
-        return [{ path, code: "INVALID_VALUE", message: "must be unique" }];
-      }
-      return [];
-    });
-  }
-
-  private readonly request: ChannelRequest;
-  private readonly proxyMissing: boolean;
+  // Without a request function the Driver refuses provider work.
+  private readonly request: ChannelRequest | undefined;
   private readonly fileHosts: readonly string[];
 
-  constructor(
-    configuration: Readonly<Record<string, unknown>> = {},
-    options: TeamsChannelDriverOptions = {},
-  ) {
+  constructor(configuration: Readonly<Record<string, unknown>>, request?: ChannelRequest) {
     this.fileHosts = Object.freeze([
-      ...(requireConfiguration(TeamsChannelDriver, configuration).fileHosts ?? []),
+      ...(requireConfiguration<TeamsChannelConfiguration>(TeamsChannelDriver, configuration)
+        .fileHosts ?? []),
     ]);
-    this.request = options.request ?? globalThis.fetch;
-    this.proxyMissing = options.proxyMissing === true;
+    this.request = request;
   }
 
   enableRouting(): readonly NetworkDestinationRule[] {
-    return [
-      ...teamsDirectoryDestinations(),
-      ...httpsDestinations([...BOT_HOSTS, ...this.fileHosts]),
-    ];
+    return httpsDestinations([...DIRECTORY_HOSTS, ...BOT_HOSTS, ...this.fileHosts], ["exact"]);
   }
 
   async validateCredentials(
@@ -151,31 +134,30 @@ export class TeamsChannelDriver implements ChannelDriver {
     if (teams === undefined || teams.enabled === false) {
       return;
     }
+    const request = requireRoute(this.request);
     const field = "/channels/msteams/appPassword";
     const ref = secretInputReference(teams.appPassword, values.secrets);
     if (ref === undefined || !("variable" in ref)) {
       throw new ChannelCredentialError("binding_required", field);
     }
-    const appId = typeof teams.appId === "string" ? teams.appId.trim() : "";
-    const tenantId = typeof teams.tenantId === "string" ? teams.tenantId.trim() : undefined;
-    if (!GUID.test(appId)) {
+    // Kubernetes Compute admits only literal GUIDs here; other values cannot reach Microsoft.
+    const appId = teams.appId;
+    const tenantId = teams.tenantId;
+    if (!isGuid(appId)) {
       throw new ChannelCredentialError("credentials_rejected", "/channels/msteams/appId");
     }
-    if (teams.tenantId !== undefined && (tenantId === undefined || !GUID.test(tenantId))) {
+    if (tenantId !== undefined && !isGuid(tenantId)) {
       throw new ChannelCredentialError("credentials_rejected", "/channels/msteams/tenantId");
-    }
-    if (this.proxyMissing || (teams.cloud !== undefined && teams.cloud !== "Public")) {
-      throw new ChannelCredentialError("unavailable", field);
     }
     await withSecret(ref.variable, field, async (password) => {
       try {
         // Use the messaging scope. Directory consent is optional for a messaging-only bot.
-        await this.accessToken(
+        await accessToken(
+          request,
           tenantId ?? "botframework.com",
           appId,
           password.trim(),
           BOT_CONNECTOR,
-          AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         );
       } catch (error) {
         throw new ChannelCredentialError(
@@ -188,88 +170,15 @@ export class TeamsChannelDriver implements ChannelDriver {
     });
   }
 
-  private async call(
-    url: URL,
-    options: Parameters<ChannelRequest>[1],
-    oauth = false,
-  ): Promise<Record<string, unknown>> {
-    let response: Awaited<ReturnType<ChannelRequest>>;
-    try {
-      response = await this.request(url, { ...options, redirect: "error" });
-    } catch {
-      throw new ChannelDirectoryError("unavailable");
-    }
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-    }
-    if (response.status === 429) {
-      throw new ChannelDirectoryError("rate_limited");
-    }
-    if (response.status === 401 || (oauth && response.status === 400)) {
-      throw new ChannelDirectoryError("credentials_rejected");
-    }
-    if (response.status === 403) {
-      throw new ChannelDirectoryError("missing_scope");
-    }
-    if (!response.ok) {
-      throw new ChannelDirectoryError("unavailable");
-    }
-    // Bound consumption, not just parsing: a bad provider must not exhaust API memory.
-    let body: Record<string, unknown> | undefined;
-    try {
-      const bytes = await readCappedBody(response.body, 2_000_000);
-      body = bytes === undefined ? undefined : asRecord(JSON.parse(bytes.toString("utf8")));
-    } catch {
-      throw new ChannelDirectoryError("invalid_response");
-    }
-    if (!body) {
-      throw new ChannelDirectoryError("invalid_response");
-    }
-    return body;
-  }
-
-  private async accessToken(
-    tenant: string,
-    appId: string,
-    password: string,
-    resource: string,
-    signal: AbortSignal,
-  ): Promise<string> {
-    const auth = await this.call(
-      new URL(`https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`),
-      {
-        method: "POST",
-        signal,
-        body: new URLSearchParams({
-          client_id: appId,
-          client_secret: password,
-          grant_type: "client_credentials",
-          scope: `${resource}/.default`,
-        }),
-      },
-      true,
-    );
-    if (
-      typeof auth.access_token !== "string" ||
-      !auth.access_token ||
-      auth.access_token.length > 32_768
-    ) {
-      throw new ChannelDirectoryError("invalid_response");
-    }
-    return auth.access_token;
-  }
-
   async lookupDirectory(
     input: ChannelDirectoryLookupInput,
     signal?: AbortSignal,
   ): Promise<ChannelDirectoryResult> {
-    if (this.proxyMissing) {
-      throw new ResourceStateConflictError(
-        "Managed channel egress is not configured for OCC provider requests. Ask an Installation administrator to enable the channel egress fleet.",
-      );
-    }
-    // OCC validated context against `directoryContextSchema()` before this call.
-    const { appId = "", tenantId = "", teamId = "" } = input.context ?? {};
+    const request = requireRoute(this.request);
+    // OCC validated context against `directoryContextSchema()` before this call. Graph answers
+    // next links with the lowercase Team ID.
+    const { appId = "", tenantId = "" } = input.context ?? {};
+    const teamId = (input.context?.teamId ?? "").toLowerCase();
     const path = `/v1.0/teams/${teamId}/${input.kind === "users" ? "members" : "channels"}`;
     const query = (input.query ?? "").trim().toLocaleLowerCase();
     const scope = JSON.stringify([appId, tenantId, teamId, input.kind, query]);
@@ -298,20 +207,21 @@ export class TeamsChannelDriver implements ChannelDriver {
         throw new ChannelDirectoryError("invalid_request");
       }
     }
-    const boundedSignal = signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
-      : AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     // The native Teams plugin trims the password, as the deploy check does.
-    const token = await this.accessToken(tenantId, appId, input.token.trim(), GRAPH, boundedSignal);
-    const options = {
-      signal: boundedSignal,
-      headers: { authorization: `Bearer ${token}` },
-    };
+    const token = await accessToken(request, tenantId, appId, input.token.trim(), GRAPH, signal);
+    const graph = (url: URL, statusError = microsoftError) =>
+      fetchProviderJson(
+        request,
+        url,
+        { headers: { authorization: `Bearer ${token}` } },
+        signal,
+        statusError,
+      );
     // Graph uses the Entra group UUID; native bot routing uses the General channel's ID.
     const primaryUrl = new URL(`/v1.0/teams/${teamId}/primaryChannel`, GRAPH);
     primaryUrl.searchParams.set("$select", "id");
-    const primary = await this.call(primaryUrl, options);
-    const workspaceId = text(primary.id);
+    const primary = await graph(primaryUrl, primaryChannelError);
+    const workspaceId = boundedText(primary.id);
     if (!workspaceId || !CHANNEL.test(workspaceId)) {
       throw new ChannelDirectoryError("invalid_response");
     }
@@ -328,7 +238,7 @@ export class TeamsChannelDriver implements ChannelDriver {
       if (skip !== undefined) {
         url.searchParams.set("$skiptoken", skip);
       }
-      const body = await this.call(url, options);
+      const body = await graph(url);
       if (!Array.isArray(body.value) || body.value.length > (input.kind === "users" ? 100 : 1000)) {
         throw new ChannelDirectoryError("invalid_response");
       }
@@ -337,17 +247,17 @@ export class TeamsChannelDriver implements ChannelDriver {
       }
       for (let position = offset; position < body.value.length; position += 1) {
         const entry = asRecord(body.value[position]);
-        const id = text(input.kind === "users" ? entry?.userId : entry?.id);
-        const name = text(entry?.displayName);
+        const id = boundedText(input.kind === "users" ? entry?.userId : entry?.id);
+        const name = boundedText(entry?.displayName);
         if (
           !id ||
           !name ||
-          !(input.kind === "users" ? GUID : CHANNEL).test(id) ||
+          !(input.kind === "users" ? isGuid(id) : CHANNEL.test(id)) ||
           (input.kind === "channels" && entry?.membershipType !== "standard")
         ) {
           continue;
         }
-        const email = text(entry?.email);
+        const email = boundedText(entry?.email);
         if (
           ids
             ? ids.has(id)
@@ -401,8 +311,8 @@ export class TeamsChannelDriver implements ChannelDriver {
       }
     }
     if (ids !== undefined) {
-      // Saved-ID names are best effort: an ID outside the Team, or beyond the pages read,
-      // stays an exact ID without a name.
+      // OCC accepts only a complete ID lookup, so hydration is best effort: an ID that the
+      // pages read do not contain, such as one outside the Team, stays an exact ID without a name.
       return { workspaceId, candidates: [...candidates.values()], complete: true };
     }
     return {
@@ -412,4 +322,35 @@ export class TeamsChannelDriver implements ChannelDriver {
       nextCursor: Buffer.from(JSON.stringify({ scope, skip, offset: 0 })).toString("base64url"),
     };
   }
+}
+
+// Exchange the app password for a token to one Microsoft resource.
+async function accessToken(
+  request: ChannelRequest,
+  tenant: string,
+  appId: string,
+  password: string,
+  resource: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const auth = await fetchProviderJson(
+    request,
+    new URL(`https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`),
+    {
+      method: "POST",
+      body: new URLSearchParams({
+        client_id: appId,
+        client_secret: password,
+        grant_type: "client_credentials",
+        scope: `${resource}/.default`,
+      }),
+    },
+    signal,
+    oauthError,
+  );
+  const token = boundedText(auth.access_token, 32_768);
+  if (token === undefined) {
+    throw new ChannelDirectoryError("invalid_response");
+  }
+  return token;
 }

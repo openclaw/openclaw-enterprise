@@ -9,7 +9,8 @@ import {
   channelEgressFilterChain,
 } from "../../../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts";
 
-// Packaging consumes the same provider contract as deployment reconciliation.
+// The OCC listener admits every Slack Gateway destination, and only the Microsoft hosts that
+// Teams credential checks and directory lookups reach: Teams Gateway hosts stay per Agent.
 const destinations = [...new SlackChannelDriver().enableRouting(), ...teamsDirectoryDestinations()];
 const generation = createHash("sha256")
   .update(JSON.stringify(destinations))

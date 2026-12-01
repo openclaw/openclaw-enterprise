@@ -10,24 +10,36 @@ import type {
 import {
   ChannelCredentialError,
   ChannelDirectoryError,
-  ResourceStateConflictError,
   slackAccountTargets,
   wholeEnvironmentReferenceName,
 } from "@openclaw-enterprise/occ";
-import { asRecord, deepFreeze, readCappedBody } from "@openclaw-enterprise/utils";
-import { fetch as undiciFetch, type ProxyAgent, type Response as UndiciResponse } from "undici";
+import { asRecord, deepFreeze } from "@openclaw-enterprise/utils";
 
-import { channelProxyAgent } from "./transport.ts";
+import {
+  boundedText,
+  fetchProviderJson,
+  httpsDestinations,
+  requireRoute,
+  type ChannelRequest,
+} from "./transport.ts";
 
 const SLACK_API = "https://slack.com/api/";
+const SLACK_HOSTS = ["slack.com", "slack-edge.com", "slack-msgs.com"];
 const PAGE_SIZE = 100;
 const SEARCH_PAGES = 3;
-const REQUEST_TIMEOUT_MS = 8_000;
 const INFO_BATCH_SIZE = 5;
 const SLACK_APP_TOKEN = /^xapp-/;
 const SLACK_BOT_TOKEN = /^xoxb-/;
 
 type SlackRecord = Record<string, unknown>;
+type SlackMethod =
+  "auth.test" | "users.list" | "conversations.list" | "users.info" | "conversations.info";
+// One credential check or lookup: its route, bot token and caller signal.
+type SlackSession = {
+  readonly request: ChannelRequest;
+  readonly token: string;
+  readonly signal?: AbortSignal | undefined;
+};
 
 const SLACK_DIRECTORY_CONTEXT_SCHEMA: JSONSchema = deepFreeze({
   type: "object",
@@ -35,63 +47,20 @@ const SLACK_DIRECTORY_CONTEXT_SCHEMA: JSONSchema = deepFreeze({
   properties: {},
 });
 
-/** Provider calls require the separate managed OCC channel-egress listener. */
-export class SlackRouteNotConfiguredError extends ResourceStateConflictError {
-  constructor() {
-    super(
-      "Managed channel egress is not configured for OCC provider requests. Ask an Installation administrator to enable the channel egress fleet.",
-    );
-    this.name = "SlackRouteNotConfiguredError";
-  }
-}
-
-/** A request that got no HTTP answer: no connection, no DNS answer, or the time budget ran out. */
-class SlackUnansweredError extends ChannelDirectoryError {
-  constructor() {
-    super("unavailable");
-  }
-}
-
-// Fetch failure causes that mean Slack never answered (finding 2532). A redirect that
-// `redirect: "error"` refuses, a TLS failure or an invalid header value is a different failure.
-const UNANSWERED_CAUSES = new Set([
-  "ECONNREFUSED",
-  "EHOSTUNREACH",
-  "ENETUNREACH",
-  "ETIMEDOUT",
-  "ENOTFOUND",
-  "EAI_AGAIN",
-  "UND_ERR_CONNECT_TIMEOUT",
-]);
-
-function neverAnswered(error: unknown): boolean {
-  const failure = asRecord(error);
-  return (
-    failure?.name === "TimeoutError" ||
-    UNANSWERED_CAUSES.has(String(asRecord(failure?.cause)?.code))
-  );
-}
-
-function boundedString(value: unknown, maxLength = 200): string | undefined {
-  return typeof value === "string" && value.length > 0 && value.length <= maxLength
-    ? value
-    : undefined;
-}
-
 function candidate(value: unknown, kind: "users" | "channels") {
   const entry = asRecord(value);
   if (!entry || entry.deleted === true || entry.is_archived === true) {
     return undefined;
   }
-  const id = boundedString(entry.id, 32);
+  const id = boundedText(entry.id, 32);
   if (!id || !(kind === "users" ? /^[UW][A-Z0-9]+$/ : /^[CG][A-Z0-9]+$/).test(id)) {
     return undefined;
   }
   const profile = asRecord(entry.profile);
-  const name = boundedString(entry.name) ?? id;
+  const name = boundedText(entry.name) ?? id;
   const displayName =
     kind === "users"
-      ? (boundedString(profile?.display_name) ?? boundedString(profile?.real_name))
+      ? (boundedText(profile?.display_name) ?? boundedText(profile?.real_name))
       : undefined;
   return { id, name, ...(displayName === undefined ? {} : { displayName }) };
 }
@@ -109,8 +78,8 @@ function matchesQuery(
       value.id,
       value.name,
       value.displayName ?? "",
-      boundedString(entry?.real_name) ?? "",
-      boundedString(profile?.real_name) ?? "",
+      boundedText(entry?.real_name) ?? "",
+      boundedText(profile?.real_name) ?? "",
     ].some((part) => part.toLocaleLowerCase().includes(query))
   );
 }
@@ -137,34 +106,15 @@ export class SlackChannelDriver implements ChannelDriver {
     return SLACK_DIRECTORY_CONTEXT_SCHEMA;
   }
 
-  private readonly request: typeof fetch;
-  private readonly proxy?: ProxyAgent;
-  // Production never falls back to direct provider access.
-  private readonly proxyMissing: boolean;
+  // Without a request function the Driver refuses provider work.
+  private readonly request: ChannelRequest | undefined;
 
-  constructor(
-    request: typeof fetch = globalThis.fetch,
-    proxyUrl?: string,
-    options: {
-      readonly managedProxyHosts?: readonly string[];
-      readonly expectProxy?: boolean;
-    } = {},
-  ) {
+  constructor(request?: ChannelRequest) {
     this.request = request;
-    this.proxyMissing = options.expectProxy === true && proxyUrl === undefined;
-    if (proxyUrl !== undefined) {
-      this.proxy = channelProxyAgent(proxyUrl, {
-        ...options,
-        label: "Slack directory proxy",
-      });
-    }
   }
 
   enableRouting(): readonly NetworkDestinationRule[] {
-    return ["slack.com", "slack-edge.com", "slack-msgs.com"].flatMap((name) => [
-      { destination: { kind: "dns" as const, name, match: "exact" as const }, ports: [443] },
-      { destination: { kind: "dns" as const, name, match: "subdomains" as const }, ports: [443] },
-    ]);
+    return httpsDestinations(SLACK_HOSTS, ["exact", "subdomains"]);
   }
 
   async validateCredentials(
@@ -175,10 +125,7 @@ export class SlackChannelDriver implements ChannelDriver {
     if (slack === undefined || slack.enabled === false) {
       return;
     }
-    if (this.proxyMissing) {
-      throw new SlackRouteNotConfiguredError();
-    }
-    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const request = requireRoute(this.request);
     // OpenClaw still starts an implicit "default" account from the top-level bot and app
     // tokens when named accounts exist, unless one of them is named "default".
     const targets = slackAccountTargets(slack).map(({ account, config }) => ({
@@ -220,7 +167,7 @@ export class SlackChannelDriver implements ChannelDriver {
             return;
           }
           try {
-            const identity = await this.call("auth.test", value, new URLSearchParams(), signal);
+            const identity = await this.call({ request, token: value }, "auth.test");
             if (typeof identity.bot_id !== "string" || !/^B[A-Z0-9]+$/.test(identity.bot_id)) {
               throw new ChannelCredentialError("credentials_rejected", field);
             }
@@ -250,58 +197,22 @@ export class SlackChannelDriver implements ChannelDriver {
   }
 
   private async call(
-    method: "auth.test" | "users.list" | "conversations.list" | "users.info" | "conversations.info",
-    token: string,
-    parameters: URLSearchParams,
-    signal?: AbortSignal,
+    session: SlackSession,
+    method: SlackMethod,
+    parameters = new URLSearchParams(),
   ): Promise<SlackRecord> {
-    if (this.proxyMissing) {
-      throw new SlackRouteNotConfiguredError();
-    }
     const url = new URL(method, SLACK_API);
-    if (method !== "auth.test") {
-      url.search = parameters.toString();
-    }
-    let response: Response | UndiciResponse;
-    try {
-      const options = {
+    url.search = parameters.toString();
+    const body = await fetchProviderJson(
+      session.request,
+      url,
+      {
         method: method === "auth.test" ? "POST" : "GET",
-        headers: { authorization: `Bearer ${token}` },
-        // Never send the bot token to a redirect target, even on slack.com (finding 1349).
-        redirect: "error" as const,
-        signal:
-          signal === undefined
-            ? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-            : AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
-      };
-      // Node's built-in fetch does not use an external Undici dispatcher.
-      response =
-        this.proxy === undefined
-          ? await this.request(url, options)
-          : await undiciFetch(url, { ...options, dispatcher: this.proxy });
-    } catch (error) {
-      throw neverAnswered(error)
-        ? new SlackUnansweredError()
-        : new ChannelDirectoryError("unavailable");
-    }
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      throw new ChannelDirectoryError(response.status === 429 ? "rate_limited" : "unavailable");
-    }
-    let body: SlackRecord | undefined;
-    try {
-      // Each UTF-16 unit decodes from at most three UTF-8 bytes, so a body over 8,000,000
-      // bytes is always over the 2,000,000-character limit: stop reading there.
-      const bytes = await readCappedBody(response.body, 8_000_000);
-      const content = bytes === undefined ? undefined : new TextDecoder().decode(bytes);
-      body =
-        content !== undefined && content.length <= 2_000_000
-          ? asRecord(JSON.parse(content))
-          : undefined;
-    } catch {
-      throw new ChannelDirectoryError("invalid_response");
-    }
-    if (!body || typeof body.ok !== "boolean") {
+        headers: { authorization: `Bearer ${session.token}` },
+      },
+      session.signal,
+    );
+    if (typeof body.ok !== "boolean") {
       throw new ChannelDirectoryError("invalid_response");
     }
     if (!body.ok) {
@@ -342,18 +253,20 @@ export class SlackChannelDriver implements ChannelDriver {
     input: ChannelDirectoryLookupInput,
     signal?: AbortSignal,
   ): Promise<ChannelDirectoryResult> {
+    const request = requireRoute(this.request);
     if (!SLACK_BOT_TOKEN.test(input.token)) {
       throw new ChannelDirectoryError("credentials_rejected");
     }
-    const auth = await this.call("auth.test", input.token, new URLSearchParams(), signal);
-    if (!/^B[A-Z0-9]+$/.test(boundedString(auth.bot_id, 32) ?? "")) {
+    const session = { request, token: input.token, signal };
+    const auth = await this.call(session, "auth.test");
+    if (!/^B[A-Z0-9]+$/.test(boundedText(auth.bot_id, 32) ?? "")) {
       throw new ChannelDirectoryError("credentials_rejected");
     }
-    const workspaceId = boundedString(auth.team_id, 32);
+    const workspaceId = boundedText(auth.team_id, 32);
     if (!workspaceId || !/^T[A-Z0-9]+$/.test(workspaceId)) {
       throw new ChannelDirectoryError("invalid_response");
     }
-    const workspaceName = boundedString(auth.team);
+    const workspaceName = boundedText(auth.team);
     if (input.ids !== undefined) {
       const method = input.kind === "users" ? "users.info" : "conversations.info";
       const parameter = input.kind === "users" ? "user" : "channel";
@@ -365,10 +278,9 @@ export class SlackChannelDriver implements ChannelDriver {
               return undefined;
             }
             const reply = await this.call(
+              session,
               method,
-              input.token,
               new URLSearchParams({ [parameter]: id }),
-              signal,
             );
             return reply.ok
               ? candidate(reply[input.kind === "users" ? "user" : "channel"], input.kind)
@@ -404,7 +316,7 @@ export class SlackChannelDriver implements ChannelDriver {
         parameters.set("types", "public_channel,private_channel");
         parameters.set("exclude_archived", "true");
       }
-      const reply = await this.call(method, input.token, parameters, signal);
+      const reply = await this.call(session, method, parameters);
       const entries = reply[input.kind === "users" ? "members" : "channels"];
       if (!Array.isArray(entries)) {
         throw new ChannelDirectoryError("invalid_response");

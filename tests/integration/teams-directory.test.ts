@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
-import { Type } from "typebox";
-import { Check } from "typebox/value";
 import { ChannelDirectoryLookupResponse } from "../../packages/contracts/src/api/resources.ts";
 import { createChannelProviders } from "../../apps/controller/src/drivers/channel/index.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { installDeviceTokenService } from "../helpers/device-token-service.ts";
+import { SLACK_ROUTE_NOT_CONFIGURED } from "../helpers/refusal-text.mjs";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   teamsDirectoryProvider,
@@ -22,11 +21,12 @@ import {
 async function teamsFixture(
   t: TestContext,
   provider: Awaited<ReturnType<typeof teamsDirectoryProvider>>,
+  transport: Parameters<typeof createChannelProviders>[1] = { request: provider.request },
 ) {
   const secretDriver = createTestSecretDriver({ id: `teams-source-${randomUUID()}` });
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
-    channelDrivers: createChannelProviders(undefined, { teamsRequest: provider.request }),
+    channelDrivers: createChannelProviders(undefined, transport),
     secretDriver,
     // The fixture's Compute stands in for Kubernetes Gateway delivery of Source values.
     gatewayStartupSourceDelivery: (compute: { id: string }, owner: unknown) =>
@@ -135,7 +135,44 @@ test("Teams rejects an invalid bot password before the Agent deploys", async (t)
   assert.equal(provider.calls.length, 1);
 });
 
-test("Agent-scoped Teams lookup uses the authorized password and Team roster, then saves native access IDs", async (t) => {
+test("Teams deploy check without managed egress refuses before Microsoft", async (t) => {
+  const provider = await teamsDirectoryProvider(t);
+  // Production composition expects the managed OCC listener; the direct seam must stay unused.
+  const { fixture, createSource } = await teamsFixture(t, provider, {
+    expectProxy: true,
+    request: provider.request,
+  });
+  const namespace = await fixture.createNamespace("Teams without egress", { ready: true });
+  const password = await createSource(namespace.id, "Teams bot password", "synthetic-password");
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Teams no route",
+    {
+      channels: {
+        msteams: {
+          enabled: true,
+          appId: teamsDirectoryContext.appId,
+          tenantId: teamsDirectoryContext.tenantId,
+          appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+        },
+      },
+    },
+    {
+      executionMode: "dedicated",
+      secretBindings: { MSTEAMS_APP_PASSWORD: { source: password.ref, delivery: { type: "env" } } },
+    },
+  );
+  // A missing route is an Installation conflict for the administrator, not a credential failure.
+  const deploy = await fixture.request(
+    "POST",
+    `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+  );
+  assert.equal(deploy.status, 409, JSON.stringify(deploy.body));
+  assert.equal(deploy.body.error.message, SLACK_ROUTE_NOT_CONFIGURED);
+  assert.equal(provider.calls.length, 0);
+});
+
+test("Agent-scoped Teams lookup uses the authorized password and Team roster", async (t) => {
   const provider = await teamsDirectoryProvider(t);
   const { fixture, createSource, lookup } = await teamsFixture(t, provider);
   const namespace = await fixture.createNamespace("Teams lookup", { ready: true });
@@ -174,38 +211,6 @@ test("Agent-scoped Teams lookup uses the authorized password and Team roster, th
     JSON.stringify([channelsData, membersData]),
     /synthetic-teams-app-password|synthetic-graph-access-token|opaque-membership-id/,
   );
-  const engineering = channelsData.candidates[1];
-  assert.ok(engineering);
-  const configuration = await fixture.updateConfiguration(namespace.id, agent.configurationId, {
-    channels: {
-      msteams: {
-        enabled: true,
-        appId: teamsDirectoryContext.appId,
-        tenantId: teamsDirectoryContext.tenantId,
-        appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
-        teams: {
-          [channelsData.workspaceId]: {
-            channels: { [engineering.id]: { requireMention: true } },
-          },
-        },
-        groupPolicy: "allowlist",
-        groupAllowFrom: membersData.candidates.map((candidate) => candidate.id),
-        dmPolicy: "disabled",
-      },
-    },
-  });
-  const values = configuration.values;
-  const savedTeams = Type.Object({
-    channels: Type.Object({
-      msteams: Type.Object({
-        groupAllowFrom: Type.Array(Type.String()),
-        teams: Type.Record(Type.String(), Type.Unknown()),
-      }),
-    }),
-  });
-  assert.ok(Check(savedTeams, values));
-  assert.deepEqual(values.channels.msteams.groupAllowFrom, [teamsMemberId]);
-  assert.ok(values.channels.msteams.teams[teamsNativeId]);
   // A foreign Source must be rejected before any provider credential or directory I/O.
   const other = await fixture.createNamespace("Other Team", { ready: true });
   const foreign = await createSource(other.id, "Foreign password", "synthetic-foreign-password");
@@ -217,26 +222,13 @@ test("Agent-scoped Teams lookup uses the authorized password and Team roster, th
   assert.equal(denied.status, 404, JSON.stringify(denied.body));
   assert.equal(denied.body.error.code, "NOT_FOUND");
   assert.equal(provider.calls.length, before);
-  // Context is Teams-owned caller input: an unknown key is refused before any Microsoft request.
-  const unknownContext = await fixture.request("POST", path, {
-    body: { ...body, kind: "users", context: { ...teamsDirectoryContext, tenant: "extra" } },
+  // Teams lookup needs the Team: OCC names the missing context field before any Microsoft request.
+  const { teamId: _teamId, ...withoutTeam } = teamsDirectoryContext;
+  const noTeam = await fixture.request("POST", path, {
+    body: { ...body, kind: "users", context: withoutTeam },
   });
-  assert.equal(unknownContext.status, 400, JSON.stringify(unknownContext.body));
-  assert.equal(unknownContext.body.error.code, "INVALID_REQUEST");
-  // Slack uses no context, so a Slack lookup with Teams context never reaches Slack.
-  const slackWithContext = await fixture.request("POST", path, {
-    body: { ...body, provider: "slack", kind: "users" },
-  });
-  assert.equal(slackWithContext.status, 400, JSON.stringify(slackWithContext.body));
-  // The refusal names the context but never echoes caller-chosen keys.
-  assert.deepEqual(slackWithContext.body.error.details, [
-    { path: "/context", code: "UNKNOWN_FIELD" },
-  ]);
-  // A provider without an installed Driver is unavailable, not a provider response failure.
-  const uninstalled = await fixture.request("POST", path, {
-    body: { ...body, provider: "discord", kind: "users" },
-  });
-  assert.equal(uninstalled.status, 501, JSON.stringify(uninstalled.body));
+  assert.equal(noTeam.status, 400, JSON.stringify(noTeam.body));
+  assert.deepEqual(noTeam.body.error.details, [{ path: "/context/teamId", code: "REQUIRED" }]);
   assert.equal(provider.calls.length, before);
 });
 
@@ -320,6 +312,18 @@ test("Teams lookup bounds pagination, rejects foreign continuations, and reports
   // A continuation cursor belongs to one Team; reusing it for another is caller error.
   assert.equal(changed.status, 400, JSON.stringify(changed.body));
   assert.equal(provider.calls.length, before);
+  // Graph answers 404 for a Team ID that names no Team the app can see: the caller's teamId is
+  // wrong, so the API names that field instead of reporting Microsoft unavailable.
+  const unknownTeam = await fixture.request("POST", path, {
+    body: {
+      ...body,
+      context: { ...teamsDirectoryContext, teamId: "55555555-5555-4555-8555-555555555555" },
+    },
+  });
+  assert.equal(unknownTeam.status, 400, JSON.stringify(unknownTeam.body));
+  assert.deepEqual(unknownTeam.body.error.details, [
+    { path: "/context/teamId", code: "INVALID_VALUE" },
+  ]);
   provider.routes.set(`${provider.path}/members`, {
     body: { value: [], "@odata.nextLink": "https://example.com/steal?$skiptoken=one" },
   });

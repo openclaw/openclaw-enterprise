@@ -113,7 +113,7 @@ function startupFailureCode(error: unknown): string {
   if (/ChatGPT admin-key Secret/.test(message)) {
     return "CHATGPT_ADMIN_KEY_UNAVAILABLE";
   }
-  if (/Slack directory proxy/i.test(message)) {
+  if (/Channel directory proxy/i.test(message)) {
     return "CHANNEL_DIRECTORY_PROXY_INVALID";
   }
   const settingCode = installationSettingFailureCode(message);

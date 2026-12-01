@@ -27,14 +27,13 @@ const SLACK_SECRET_INPUTS: FieldKeys = [
  * The secret-input fields of the channels Kubernetes Compute supports, on the channel and on each
  * named account: `extensions/<channel>/src/secret-contract.ts` at the commit in
  * `deploy/runtime/openclaw-source.json`. Update this list when that pin changes. The runtime reads a `$NAME`
- * value there as an environment SecretRef.
+ * value there as an environment SecretRef. Deploy delivers these inputs only from a Credential
+ * Source binding.
  */
 const CHANNEL_SECRET_INPUTS: Readonly<Record<string, SecretInputFields>> = {
   slack: { channel: SLACK_SECRET_INPUTS, account: SLACK_SECRET_INPUTS },
   msteams: { channel: [["appPassword"]], account: [] },
 };
-// Providers whose credential inputs Deploy delivers only from a Credential Source binding.
-const SOURCE_BOUND_PROVIDERS: ReadonlySet<string> = new Set(["slack", "msteams"]);
 
 /**
  * The `channels.<provider>` entries a Configuration enables, in Configuration order: every key
@@ -54,7 +53,7 @@ export function enabledChannelEntries(
 
 /**
  * Each listed channel's references need a Configuration binding of that name where Compute
- * delivers channel values only from bindings. Active Slack credential inputs require a Source.
+ * delivers channel values only from bindings. Active `CHANNEL_SECRET_INPUTS` require a Source.
  * A reference is an env SecretRef's `id`, each `${NAME}` the runtime substitutes in a string
  * without a `:-fallback`, and in a secret-input field (`CHANNEL_SECRET_INPUTS`) also a `${NAME}`
  * with one and a `$NAME` value (`environment-references.ts`): an unbound name is never set there,
@@ -84,7 +83,6 @@ export function requireChannelSecretBindings(
       [],
       Object.hasOwn(CHANNEL_SECRET_INPUTS, provider) ? CHANNEL_SECRET_INPUTS[provider] : undefined,
       bound,
-      SOURCE_BOUND_PROVIDERS.has(provider),
     );
     if (refusal !== undefined) {
       throw createError(refusal.path, refusal.requirement);
@@ -293,11 +291,10 @@ function channelReferenceRefusal(
   keys: readonly (string | number)[],
   fields: SecretInputFields | undefined,
   bound: (name: string, requiresSource: boolean) => boolean,
-  sourceBound: boolean,
   enabled = true,
 ): { readonly path: string; readonly requirement: string } | undefined {
   const secretInput = isSecretInput(keys, fields);
-  const requiresSource = sourceBound && secretInput && enabled;
+  const requiresSource = secretInput && enabled;
   if (typeof value === "string") {
     const literal = secretInput ? unsubstitutedReference(value) : undefined;
     if (literal !== undefined) {
@@ -322,7 +319,6 @@ function channelReferenceRefusal(
         [...keys, index],
         fields,
         bound,
-        sourceBound,
         enabled,
       );
       if (refusal !== undefined) {
@@ -350,7 +346,6 @@ function channelReferenceRefusal(
       [...keys, key],
       fields,
       bound,
-      sourceBound,
       enabled &&
         !(keys.length === 1 && keys[0] === "accounts" && asRecord(item)?.enabled === false),
     );
