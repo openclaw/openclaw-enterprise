@@ -430,6 +430,7 @@ RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(
 # image exposes Yarn through /usr/local/bin links into its versioned /opt tree.
 RUN install -d -m 0755 /usr/local/lib/oce \
     && mv "/opt/yarn-v${YARN_VERSION}" /usr/local/lib/oce/ \
+    && chown -R 0:0 "/usr/local/lib/oce/yarn-v${YARN_VERSION}" \
     && ln -s "/usr/local/lib/oce/yarn-v${YARN_VERSION}" "/opt/yarn-v${YARN_VERSION}"
 COPY --from=native-tools /out/ /
 RUN --mount=type=bind,from=curl-packages,source=/out,target=/tmp/curl-packages \
