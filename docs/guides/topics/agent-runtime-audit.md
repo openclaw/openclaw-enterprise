@@ -80,7 +80,7 @@ records for this dispatch. Do not use it to find a different call in chat. Each 
 | `approval.requested`     | The reviewer received a request. Each review has an `approvalId`.                                                                  |
 | `approval.resolved`      | The decision for that review. A human decision can identify the reviewer.                                                          |
 | `tool_attempt.admitted`  | OCC saved admission for the attempt. Further checks can refuse execution.                                                          |
-| `tool_attempt.started`   | The managed policy began dispatch, or OpenClaw reported that the tool started.                                                           |
+| `tool_attempt.started`   | The managed policy began dispatch, or OpenClaw reported that the tool started.                                                     |
 | `tool_attempt.completed` | The observer reported the result for that `attemptId`.                                                                             |
 | `tool_content.linked`    | A saved message identifies the call. Use the [content request](audit-log.md#open-the-message-for-a-turn) to read permitted fields. |
 
