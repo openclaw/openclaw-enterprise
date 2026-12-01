@@ -129,16 +129,18 @@ async function smoke() {
     const initialized = Object.assign(setup, { namespaceId });
     assert.ok(initialized.namespaceId, "Local Setup created no default Namespace");
     const stack = initialized as SmokeStack;
-    const reader = await smokeStep("install-reader", () => enablePublicReader(stack));
-    await smokeStep("route-model", () =>
-      routeModelProvider(
-        stack,
-        modelDirectory,
-        process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
-          process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
-        { credentialDigests, slackStandIn: true },
+    const [reader] = await Promise.all([
+      smokeStep("install-reader", () => enablePublicReader(stack)),
+      smokeStep("route-model", () =>
+        routeModelProvider(
+          stack,
+          modelDirectory,
+          process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
+            process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
+          { credentialDigests, slackStandIn: true },
+        ),
       ),
-    );
+    ]);
     const [embedded, codex, control] = await initialAdmissions({
       embedded: () => runFirstAgent(stack, modelCredentials.embedded),
       codex: () => createCodexAgent(stack, reader, "codex", modelCredentials.codex),
@@ -150,11 +152,13 @@ async function smoke() {
     const retiredRevision = await smokeStep("reader-retirement", () =>
       proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
     );
-    await smokeStep("agent-logs", async () => {
-      await readLogs(stack, embedded.agent, "gateway");
-      await readLogs(stack, codex.agent, "gateway");
-      await readLogs(stack, codex.agent, "agent");
-    });
+    await smokeStep("agent-logs", () =>
+      Promise.all([
+        readLogs(stack, embedded.agent, "gateway"),
+        readLogs(stack, codex.agent, "gateway"),
+        readLogs(stack, codex.agent, "agent"),
+      ]),
+    );
     const workspaceBeforeStop = `<!-- First Agent Smoke before stop ${randomUUID()} -->\n`;
     await step("write and read Codex workspace before stop", () =>
       checkCodexWorkspaceFile(stack, codex.agent, workspaceBeforeStop, { write: true }),

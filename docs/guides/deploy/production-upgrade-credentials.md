@@ -23,6 +23,14 @@ controller, and Installation settings. Use the [Installation-change guide](produ
 for Secret and checksum handling only; do not apply its old-controller upgrade
 unchanged. Follow the [controller upgrade safeguards](production-upgrade.md#upgrade-the-control-plane).
 Select [TokenService and Credential Proxy](../../reference/drivers/selection.md#supported-selections).
+Include the required model provider endpoints (such as `api.openai.com:443`) for each
+exact Harness binary (for example, the architecture-specific Codex binary or
+`/usr/local/bin/node` for OpenClaw) in [`sandboxNetworkPolicyCeiling`](../../reference/sandbox-policies.md);
+otherwise Agent deployments using TokenService and the native Credential Proxy fail
+with `409`. For Codex, automatic first-deploy admission requires exactly one
+ceiling-qualified Codex executable for the preset requests; if a mixed-architecture
+ceiling permits both stock Codex binaries, save an exact Agent grant for the
+executable on the selected runtime (see [native model requests](../../reference/credential-sources/managed-static.md#native-model-requests)).
 The migration drops Gateway Source records and clears their draft assignments;
 it does not transfer credentials or clean external Providers. Keep the OpenShell
 gateway service and unrelated credential material. After upgrade, enroll replacement

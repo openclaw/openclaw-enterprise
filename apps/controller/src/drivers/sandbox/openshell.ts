@@ -1,5 +1,5 @@
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
-import { admitsFrozenWorkspace } from "./inspected-workspace-release.ts";
+import { admitsFrozenWorkspace } from "./repository-workspace.ts";
 import { stagedCredentialPolicies } from "./openshell-staged-credential-policy.ts";
 import {
   narrowOpenShellRepositoryRoutes,
@@ -97,6 +97,7 @@ import {
 } from "./openshell-policy.ts";
 import type {
   SandboxNetworkGrant,
+  SandboxNetworkPolicyScope,
   RepositoryNetworkPolicy,
   ProtectedCodexArtifactPolicyAdmission,
   SandboxPolicySnapshot,
@@ -1136,6 +1137,13 @@ export async function harnessRuntimeCredentials(
   });
 }
 
+/** Format a domain-separated hash as an RFC 9562 version-8 UUID. */
+function gatewayRequestUuid(input: string): string {
+  const hex = sha256Hex(input, 32);
+  const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20)}`;
+}
+
 /** Attempt 0 is the revision UUID; later attempts are stable RFC 9562 version-8 UUIDs. */
 function createRequestIds(revisionId: string): readonly string[] {
   const uuid = revisionUuid(revisionId);
@@ -1143,9 +1151,7 @@ function createRequestIds(revisionId: string): readonly string[] {
     if (attempt === 0) {
       return uuid;
     }
-    const hex = sha256Hex(`openclaw.dev/openshell-create-sandbox/v1\0${uuid}\0${attempt}`, 32);
-    const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20)}`;
+    return gatewayRequestUuid(`openclaw.dev/openshell-create-sandbox/v1\0${uuid}\0${attempt}`);
   });
 }
 
@@ -5324,11 +5330,15 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   admitRepositoryNetworkPolicy(
     policy: RepositoryNetworkPolicy,
     network: SandboxPolicySnapshot,
+    scope?: SandboxNetworkPolicyScope,
   ): SandboxPolicySnapshot["defaults"] {
     if (this.options.integrationMode === "service" || this.stagedRepositoryPolicy) {
       if (
         Array.isArray(policy.grants) &&
-        isDeepStrictEqual(network, this.admitNetworkPolicy(network.additions, network.version))
+        isDeepStrictEqual(
+          network,
+          this.admitNetworkPolicy(network.additions, network.version, undefined, scope),
+        )
       ) {
         return network.defaults;
       }
@@ -5386,13 +5396,32 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     this.openShellGit.validateRepositoryNetworkPolicy(revision);
   }
 
+  private deploymentNetworkDefaults(version: number, consumer: string | null | undefined) {
+    const defaults = networkPolicies(this.options);
+    if (consumer === undefined || !this.options.policy.codexArtifactRuleNames?.length) {
+      return defaults;
+    }
+    const { declaredRuleNames } = this.admitProtectedCodexArtifactPolicy(version);
+    for (const name of declaredRuleNames) {
+      const rule = defaults[name]!;
+      const binaries = rule.binaries.filter(({ path }) => path === consumer);
+      if (binaries.length === 0) {
+        delete defaults[name];
+      } else {
+        defaults[name] = { ...rule, binaries };
+      }
+    }
+    return defaults;
+  }
+
   admitNetworkPolicy(
     additions: readonly SandboxNetworkGrant[],
     version: number,
     defaults?: SandboxPolicySnapshot["defaults"],
-    scope?: { readonly repositoryCredentials?: boolean },
+    scope?: SandboxNetworkPolicyScope,
   ): SandboxPolicySnapshot {
-    const rules = defaults ?? networkPolicies(this.options);
+    const rules =
+      defaults ?? this.deploymentNetworkDefaults(version, scope?.pluginArtifactConsumer);
     // First, so the named refusal answers even when another check below would also fail.
     if (scope?.repositoryCredentials === true) {
       const overlap = this.gitRouteOverlap(rules, additions);
@@ -5819,7 +5848,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         expectedResourceVersion: input.expectedProviderVersion,
         requestId:
           staged && input.operationId === context.revision.id
-            ? revisionUuid(input.operationId)
+            ? gatewayRequestUuid(
+                `openclaw.dev/openshell-staged-policy/v1\0${revisionUuid(input.operationId)}\0${input.expectedProviderVersion}`,
+              )
             : input.operationId,
       },
       context.signal,

@@ -750,7 +750,7 @@ export function createOpenShellTokenServiceInstallationConfiguration(options) {
   return installation;
 }
 
-// TODO(TokenService qualification): port the remaining Gateway-owned refresh and policy proofs.
+// TODO(TokenService qualification): port the upstream outage and native lifecycle fixtures.
 export function createOpenShellInstallationConfiguration(options) {
   const installation = createOpenShellSandboxConfiguration(options);
   installation.backend[0].drivers.credential_gateway = "credential-gateway-openshell-kubernetes";
@@ -1213,7 +1213,7 @@ export function createOpenShellKubernetesFixture({
    * Installs the Namespace's gateway. `extraTrustPem` adds a private CA through the chart's
    * extra volume settings. The gateway image sets SSL_CERT_FILE to its CA bundle, so its TLS
    * stack reads only that file: the mount replaces it with the public roots plus the CA, and a
-   * gateway-owned refresh can then reach an issuer whose certificate that CA signs.
+   * the gateway can then verify the HTTPS issuer used for the native policy scope checks.
    */
   async function installOpenShellGateway(
     namespace,
