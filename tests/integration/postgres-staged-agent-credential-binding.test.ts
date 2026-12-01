@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import pg from "pg";
@@ -20,6 +21,7 @@ import {
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { gatewayStartupSourceDelivery } from "../../apps/controller/src/composition/token-service.ts";
+import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell-staged-credential-policy.ts";
@@ -63,6 +65,7 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
+import { listen } from "../helpers/listen.ts";
 import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
@@ -2560,6 +2563,44 @@ test(
     );
     assert.equal(deniedWithdrawal.statusCode, 403, deniedWithdrawal.body);
     assert.equal(nativeTransport.actions.length, 0);
+    // Route the real HTTP relay to a loopback observer. This fixture has no
+    // live Gateway. A revision selection alone cannot prove a chat was sent.
+    const arrivals: string[] = [];
+    const gatewayPort = await listen(
+      t,
+      createServer((incoming, reply) => {
+        arrivals.push(`${incoming.method} ${incoming.url}`);
+        incoming.resume();
+        reply.writeHead(200, { "content-type": "application/json" });
+        reply.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" } }] }));
+      }),
+    );
+    assert.ok(runtime.computeDriver instanceof KubernetesComputeDriver);
+    const endpoint = t.mock.method(
+      runtime.computeDriver,
+      "getChatCompletionsEndpoint",
+      (active: AgentRevision) => ({
+        status: "available" as const,
+        url: `http://127.0.0.1:${gatewayPort}/${active.id}`,
+        model: "openclaw:main",
+      }),
+    );
+    const chat = async (id: string, status: 200 | 503) => {
+      const response = await inject(
+        "POST",
+        `/agents/${id}/chat`,
+        { messages: [{ role: "user", content: "Hello" }] },
+        nativeApp,
+      );
+      assert.equal(response.statusCode, status, response.body);
+      if (status === 200) {
+        assert.equal(response.json().choices[0].message.content, "ok");
+      } else {
+        assert.equal(response.json().error.code, "DEPENDENCY_UNAVAILABLE");
+      }
+    };
+    await chat(dedicatedId, 200);
+    assert.deepEqual(arrivals, [`POST /${revision.id}`]);
     const requested = await request(
       "POST",
       `${withdrawalPath(dedicatedId)}/withdraw`,
@@ -2567,6 +2608,13 @@ test(
       202,
     );
     assert.equal(requested.state, "pending");
+    // The Worker has not run. The Provider can still hold the withdrawn
+    // credential, so the next request must stop before reaching the Gateway.
+    await chat(dedicatedId, 503);
+    await chat(siblingId, 200);
+    const expectedArrivals = [`POST /${revision.id}`, `POST /${siblingRevision.id}`];
+    assert.deepEqual(arrivals, expectedArrivals);
+    endpoint.mock.restore();
     nativeTransport.effectivePolicyPermissive = true;
     await withWorker(runtime, async () => {
       // The effective configuration can report admission while another rule still permits the
