@@ -3,12 +3,12 @@ import pg from "pg";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { OpenClawController, PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import { createDevelopmentComputeDriver } from "./development.mjs";
+import { createDevelopmentComputeDriver } from "./development.ts";
 import { authorizedPrincipal } from "./development-iam-state.ts";
 import { createInstallationDriverConfiguration } from "./installation-driver-configuration.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
-import { createTestSecretDriver } from "./secret-driver.mjs";
-import { createTestKubernetesComputeDriver } from "./kubernetes-compute.mjs";
+import { createTestSecretDriver } from "./secret-driver.ts";
+import { createTestKubernetesComputeDriver } from "./kubernetes-compute.ts";
 import { databaseUrl } from "./postgres-database.mjs";
 import {
   backendDefinition,

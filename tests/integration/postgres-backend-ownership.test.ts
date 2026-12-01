@@ -21,7 +21,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import type { OpenClawController } from "../../packages/occ/src/index.ts";
 import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-session.ts";
 import {
   createConsoleFixtureTransport,
