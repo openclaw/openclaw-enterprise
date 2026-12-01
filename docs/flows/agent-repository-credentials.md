@@ -149,12 +149,11 @@ reuses a ready GitHub App Source only for an exact repository set;
 [eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation).
 OCC freezes Source and rules; Worker and Proxy enforce them. Renewal rechecks
 every attached recipient's saved access (resolving admitted bindings through
-`resolveGitHubAdmittedRepository`) and withdrawals fail-closed: when multiple
-Agents share an exact-set Source and one Agent's repository access is
-downgraded or switched, renewal and manual rotation pause (logging
-`git-source.delivery-recipient-warning` with the blocked recipient and reason)
-until the Worker detaches the withdrawn Sandbox. Independent per-peer refresh
-during withdrawal settlement is tracked as a follow-up.
+`resolveGitHubAdmittedRepository`) and withdrawals fail-closed: when a shared
+exact-set Source has a downgraded or switched recipient, renewal pauses (logging
+`git-source.delivery-recipient-warning`), idempotently queues `withdrawFinite`
+if missing, and resumes after Worker detachment. Independent per-peer refresh
+during settlement is tracked as a follow-up.
 
 Ownership changes after approval lookup return 503. Unbound deploys recheck
 their Driver. Denial or changed bindings or scope block admission.

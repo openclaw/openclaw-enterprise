@@ -2181,14 +2181,139 @@ test(
       mainProcessInstanceId: randomUUID(),
     });
 
-    const clientChangeAPI = await startRenewalAPI();
+    const peerRenewalAPI = await startRenewalAPI();
     await waitFor(
       "pending renewal delivery to clear while both peers are authorized",
       async () => (await readReceipt()).deliveryPending === undefined || undefined,
     );
-    const bothPeersRotate = await inject("POST", renewalPath, undefined, clientChangeAPI);
+    const bothPeersRotate = await inject("POST", renewalPath, undefined, peerRenewalAPI);
     assert.equal(bothPeersRotate.statusCode, 200, bothPeersRotate.body);
 
+    // Pre-existing running Write revision whose saved draft narrowed to Read without queued
+    // withdrawal work: renewal still refuses fail-closed (503) AND durably queues finite
+    // withdrawal idempotently so the Worker detaches the mismatched recipient and authorized
+    // peers on the same shared Source recover renewal automatically.
+    const writePeerAgent = await state.read((view) =>
+      view.agents.findAgent(namespaceId, writePeerId),
+    );
+    assert.ok(writePeerAgent);
+    const narrowedWithoutSave = await state.transact((unit) =>
+      unit.agents.updateConfiguration(
+        namespaceId,
+        writePeerId,
+        writePeerAgent.configurationId,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        selected("read"),
+      ),
+    );
+    assert.deepEqual(narrowedWithoutSave?.repositoryAccess, selected("read"));
+    assert.equal(await work(repositoryRemovalWorkKey(writePeerRevision.id)), undefined);
+    const attemptsBeforeUnqueuedRefusal = deliveryAttempts;
+    const logsBeforeUnqueuedRefusal = observedLogs.length;
+    const refusedWithoutWithdrawal = await inject("POST", renewalPath, undefined, peerRenewalAPI);
+    assert.equal(refusedWithoutWithdrawal.statusCode, 503, refusedWithoutWithdrawal.body);
+    assert.equal(deliveryAttempts, attemptsBeforeUnqueuedRefusal);
+    assert.ok(
+      observedLogs
+        .slice(logsBeforeUnqueuedRefusal)
+        .some(
+          (entry) =>
+            entry.event === "git-source.delivery-recipient-warning" &&
+            entry.code === "CREDENTIAL_DELIVERY_REFUSED" &&
+            entry.namespaceId === namespaceId &&
+            entry.agentId === writePeerId &&
+            entry.revisionId === writePeerRevision.id &&
+            entry.reason === "repository_access_revoked",
+        ),
+    );
+    const queuedWriteRemoval = await work(repositoryRemovalWorkKey(writePeerRevision.id));
+    assert.equal(queuedWriteRemoval?.state, "queued");
+    const queuedWriteRowsBeforeRetry = await pool.query<{ created_at: Date }>(
+      "SELECT created_at FROM occ.controller_work WHERE idempotency_key=$1",
+      [repositoryRemovalWorkKey(writePeerRevision.id)],
+    );
+    assert.equal(queuedWriteRowsBeforeRetry.rowCount, 1);
+
+    // A second renewal attempt before the Worker settles still refuses fail-closed and stays
+    // idempotent (no duplicate withdrawal work created).
+    const logsBeforeRepeatedRefusal = observedLogs.length;
+    const repeatedRefusal = await inject("POST", renewalPath, undefined, peerRenewalAPI);
+    assert.equal(repeatedRefusal.statusCode, 503, repeatedRefusal.body);
+    assert.equal(deliveryAttempts, attemptsBeforeUnqueuedRefusal);
+    assert.ok(
+      observedLogs
+        .slice(logsBeforeRepeatedRefusal)
+        .some(
+          (entry) =>
+            entry.event === "git-source.delivery-recipient-warning" &&
+            entry.code === "CREDENTIAL_DELIVERY_REFUSED" &&
+            entry.namespaceId === namespaceId &&
+            entry.agentId === writePeerId &&
+            entry.revisionId === writePeerRevision.id &&
+            entry.reason === "repository_withdrawal_pending",
+        ),
+    );
+    const queuedWriteRowsAfterRetry = await pool.query<{ created_at: Date }>(
+      "SELECT created_at FROM occ.controller_work WHERE idempotency_key=$1",
+      [repositoryRemovalWorkKey(writePeerRevision.id)],
+    );
+    assert.equal(queuedWriteRowsAfterRetry.rowCount, 1);
+    assert.equal(
+      queuedWriteRowsAfterRetry.rows[0]?.created_at.getTime(),
+      queuedWriteRowsBeforeRetry.rows[0]?.created_at.getTime(),
+    );
+
+    // Re-adding Write on the draft cannot lift the recorded finite withdrawal on this revision.
+    const writePeerPath = `${base}/agents/${writePeerId}`;
+    const readdedWrite = await request("PATCH", writePeerPath, {
+      configurationId: config.json().data.id,
+      repositoryAccess: selected("write"),
+    });
+    assert.equal(readdedWrite.statusCode, 200, readdedWrite.body);
+    const refusedAfterReadd = await inject("POST", renewalPath, undefined, peerRenewalAPI);
+    await peerRenewalAPI.close();
+    assert.equal(refusedAfterReadd.statusCode, 503, refusedAfterReadd.body);
+    assert.equal(deliveryAttempts, attemptsBeforeUnqueuedRefusal);
+
+    const downgradeWorker = createControllerWorker({
+      pool: new pg.Pool({ connectionString: databaseUrl }),
+      drivers,
+      pollIntervalMs: 15,
+      maxAttempts: 1,
+      emit() {},
+    });
+    try {
+      await downgradeWorker.start();
+      const downgradeRemoval = await succeed(repositoryRemovalWorkKey(writePeerRevision.id));
+      assert.equal(downgradeRemoval.reasonCode, "REPOSITORY_ACCESS_WITHDRAWN");
+      assert.ok(
+        withdraw.mock.calls.some(
+          ({ arguments: [revision, source] }) =>
+            revision.id === writePeerRevision.id && source.id === gitSource.id,
+        ),
+      );
+    } finally {
+      await downgradeWorker.stop();
+    }
+    gateway.sandboxes.delete(writeSandboxName);
+    attachedRecipients.delete(writeSandboxName);
+
+    // Once the Worker retires the mismatched Write recipient, the authorized Read peer on the
+    // same shared Source recovers scheduled and manual renewal automatically.
+    const clientChangeAPI = await startRenewalAPI();
+    await waitFor(
+      "pending renewal delivery to clear for the authorized Read peer",
+      async () => (await readReceipt()).deliveryPending === undefined || undefined,
+    );
+    const authorizedReadRotate = await inject("POST", renewalPath, undefined, clientChangeAPI);
+    assert.equal(authorizedReadRotate.statusCode, 200, authorizedReadRotate.body);
+
+    // Save-time Client switch also queues durable withdrawal immediately and pauses renewal
+    // until the Worker detaches the withdrawn Sandbox.
     const switchedClient = await request("PATCH", readPeerPath, {
       configurationId: config.json().data.id,
       repositoryAccess: { ...selected("read"), githubAppClientId: namespaceClientId },
@@ -2235,103 +2360,42 @@ test(
     } finally {
       await lifecycleWorker.stop();
     }
-
     gateway.sandboxes.delete(sandboxName);
     attachedRecipients.delete(sandboxName);
-    const writeRenewalAPI = await startRenewalAPI();
-    await waitFor(
-      "pending renewal delivery to clear for the authorized Write peer",
-      async () => (await readReceipt()).deliveryPending === undefined || undefined,
-    );
-    const authorizedWriteRotate = await inject("POST", renewalPath, undefined, writeRenewalAPI);
-    assert.equal(authorizedWriteRotate.statusCode, 200, authorizedWriteRotate.body);
 
-    // Saved access narrowed without a withdrawal (as a save did before the renewal recheck):
-    // today renewal is refused and nothing is queued, so recovery is manual. Whether this state
-    // should queue the withdrawal automatically is an open design question.
-    const writePeerAgent = await state.read((view) =>
-      view.agents.findAgent(namespaceId, writePeerId),
+    // Save-time Write -> Read downgrade on an active Write revision queues withdrawal immediately.
+    const stopWritePeer = await request("POST", `${writePeerPath}/stop`);
+    assert.equal(stopWritePeer.statusCode, 202, stopWritePeer.body);
+    assert.equal(
+      (
+        await state.transact((unit) =>
+          unit.agents.compareAndClearActiveRevision(namespaceId, writePeerId, writePeerRevision.id),
+        )
+      )?.activeRevisionId,
+      undefined,
     );
-    assert.ok(writePeerAgent);
-    const narrowedWithoutSave = await state.transact((unit) =>
-      unit.agents.updateConfiguration(
-        namespaceId,
-        writePeerId,
-        writePeerAgent.configurationId,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        selected("read"),
-      ),
+    const redeployedWrite = await request("POST", `${writePeerPath}/deploy`, {});
+    assert.equal(redeployedWrite.statusCode, 202, redeployedWrite.body);
+    const redeployedWriteId: string = redeployedWrite.json().data.id;
+    assert.equal(
+      (
+        await state.transact((unit) =>
+          unit.agents.compareAndSetActiveRevision(
+            namespaceId,
+            writePeerId,
+            undefined,
+            redeployedWriteId,
+          ),
+        )
+      )?.activeRevisionId,
+      redeployedWriteId,
     );
-    assert.deepEqual(narrowedWithoutSave?.repositoryAccess, selected("read"));
-    const attemptsBeforeUnqueuedRefusal = deliveryAttempts;
-    const logsBeforeUnqueuedRefusal = observedLogs.length;
-    const refusedWithoutWithdrawal = await inject("POST", renewalPath, undefined, writeRenewalAPI);
-    assert.equal(refusedWithoutWithdrawal.statusCode, 503, refusedWithoutWithdrawal.body);
-    assert.equal(deliveryAttempts, attemptsBeforeUnqueuedRefusal);
-    assert.ok(
-      observedLogs
-        .slice(logsBeforeUnqueuedRefusal)
-        .some(
-          (entry) =>
-            entry.event === "git-source.delivery-recipient-warning" &&
-            entry.code === "CREDENTIAL_DELIVERY_REFUSED" &&
-            entry.namespaceId === namespaceId &&
-            entry.agentId === writePeerId &&
-            entry.revisionId === writePeerRevision.id &&
-            entry.reason === "repository_access_revoked",
-        ),
-    );
-    assert.equal(await work(repositoryRemovalWorkKey(writePeerRevision.id)), undefined);
-
-    const writePeerPath = `${base}/agents/${writePeerId}`;
-    const downgraded = await request("PATCH", writePeerPath, {
+    const downgradedAtSave = await request("PATCH", writePeerPath, {
       configurationId: config.json().data.id,
       repositoryAccess: selected("read"),
     });
-    assert.equal(downgraded.statusCode, 200, downgraded.body);
-    assert.equal((await work(repositoryRemovalWorkKey(writePeerRevision.id)))?.state, "queued");
-    const attemptsBeforeDowngrade = deliveryAttempts;
-    const refusedAfterDowngrade = await inject("POST", renewalPath, undefined, writeRenewalAPI);
-    assert.equal(refusedAfterDowngrade.statusCode, 503, refusedAfterDowngrade.body);
-    assert.equal(deliveryAttempts, attemptsBeforeDowngrade);
-
-    // Re-adding Write on the draft cannot lift the recorded finite withdrawal on this revision.
-    const readdedWrite = await request("PATCH", writePeerPath, {
-      configurationId: config.json().data.id,
-      repositoryAccess: selected("write"),
-    });
-    assert.equal(readdedWrite.statusCode, 200, readdedWrite.body);
-    const refusedAfterReadd = await inject("POST", renewalPath, undefined, writeRenewalAPI);
-    await writeRenewalAPI.close();
-    assert.equal(refusedAfterReadd.statusCode, 503, refusedAfterReadd.body);
-    assert.equal(deliveryAttempts, attemptsBeforeDowngrade);
-
-    const downgradeWorker = createControllerWorker({
-      pool: new pg.Pool({ connectionString: databaseUrl }),
-      drivers,
-      pollIntervalMs: 15,
-      maxAttempts: 1,
-      emit() {},
-    });
-    try {
-      await downgradeWorker.start();
-      const downgradeRemoval = await succeed(repositoryRemovalWorkKey(writePeerRevision.id));
-      assert.equal(downgradeRemoval.reasonCode, "REPOSITORY_ACCESS_WITHDRAWN");
-      assert.ok(
-        withdraw.mock.calls.some(
-          ({ arguments: [revision, source] }) =>
-            revision.id === writePeerRevision.id && source.id === gitSource.id,
-        ),
-      );
-    } finally {
-      await downgradeWorker.stop();
-    }
-    gateway.sandboxes.delete(writeSandboxName);
-    attachedRecipients.delete(writeSandboxName);
+    assert.equal(downgradedAtSave.statusCode, 200, downgradedAtSave.body);
+    assert.equal((await work(repositoryRemovalWorkKey(redeployedWriteId)))?.state, "queued");
 
     // An exact-Namespace Client participates in the same ordinary Agent deployment path;
     // the already-enrolled Installation Client's Source cannot satisfy this distinct pin.
