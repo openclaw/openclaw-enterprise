@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import pg from "pg";
@@ -20,6 +21,7 @@ import {
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { gatewayStartupSourceDelivery } from "../../apps/controller/src/composition/token-service.ts";
+import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell-staged-credential-policy.ts";
@@ -62,6 +64,7 @@ import { selection as boxSelection } from "../fixtures/strands-box.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
+import { listen } from "../helpers/listen.ts";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
@@ -1561,6 +1564,52 @@ test(
       assert.equal(response.statusCode, status, response.body);
       return status === 204 ? undefined : response.json().data;
     };
+    const observeGateway = async (context: TestContext, driver: typeof runtime.computeDriver) => {
+      const arrivals: string[] = [];
+      const port = await listen(
+        context,
+        createServer((incoming, reply) => {
+          arrivals.push(`${incoming.method} ${incoming.url}`);
+          incoming.resume();
+          reply.writeHead(200, { "content-type": "application/json" });
+          reply.end(
+            JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" } }] }),
+          );
+        }),
+      );
+      // Keep the real Compute admission, model, and revision route. Only a
+      // genuinely available endpoint can reach the loopback Gateway fixture.
+      assert.ok(driver instanceof KubernetesComputeDriver);
+      const resolve = driver.getChatCompletionsEndpoint.bind(driver);
+      const endpoint = context.mock.method(
+        driver,
+        "getChatCompletionsEndpoint",
+        (active: AgentRevision) => {
+          const selected = resolve(active);
+          if (selected.status !== "available") {
+            return selected;
+          }
+          const url = new URL(selected.url);
+          url.protocol = "http:";
+          url.host = `127.0.0.1:${port}`;
+          return { ...selected, url: url.href };
+        },
+      );
+      return { arrivals, restore: () => endpoint.mock.restore() };
+    };
+    const expectChat = async (app: typeof nativeApp, active: AgentRevision, arrivals: string[]) => {
+      const response = await inject(
+        "POST",
+        `/agents/${active.agentId}/chat`,
+        { messages: [{ role: "user", content: "Hello" }] },
+        app,
+      );
+      assert.equal(response.statusCode, 200, response.body);
+      assert.equal(response.json().choices[0].message.content, "ok");
+      assert.deepEqual(arrivals, [
+        `POST /http-chat/namespaces/${namespaceId}/agents/${active.agentId}/revisions/${active.id}/v1/chat/completions`,
+      ]);
+    };
     const createStaticSource = async (
       name: string,
       options: { config?: object; connectionTemplateId?: string } = {},
@@ -2573,6 +2622,10 @@ test(
       202,
     );
     assert.equal(requested.state, "pending");
+    // The sibling shares the Source but has no withdrawal of its own.
+    const siblingGateway = await observeGateway(t, runtime.computeDriver);
+    await expectChat(nativeApp, siblingRevision, siblingGateway.arrivals);
+    siblingGateway.restore();
     nativeTransport.effectivePolicyPermissive = true;
     await withWorker(runtime, async () => {
       // The effective configuration can report admission while another rule still permits the
@@ -3079,7 +3132,17 @@ test(
         const selectChat = () =>
           box.controller.resolveAgentChat(principal.id, approved.id, namespaceId);
         assert.equal((await selectChat()).revision?.id, revision.id);
-        await request("POST", `${withdrawalPath(approved.id)}/withdraw`, undefined, 202, box.app);
+        const gateway = await observeGateway(subtest, box.drivers.computeDriver);
+        await expectChat(box.app, revision, gateway.arrivals);
+        const beforeWithdrawal = [...gateway.arrivals];
+        const withdrawal = await request(
+          "POST",
+          `${withdrawalPath(approved.id)}/withdraw`,
+          undefined,
+          202,
+          box.app,
+        );
+        assert.equal(withdrawal.state, "pending");
         // The Worker is offline. OCC must already deny a new model turn
         // before routing any bytes to the still-running Gateway.
         assert.equal((await selectChat()).revision, undefined);
@@ -3090,6 +3153,9 @@ test(
           box.app,
         );
         assert.equal(denied.statusCode, 503, denied.body);
+        assert.equal(denied.json().error.code, "DEPENDENCY_UNAVAILABLE");
+        assert.deepEqual(gateway.arrivals, beforeWithdrawal);
+        gateway.restore();
         await withWorker(box.drivers, async () => {
           const row = () =>
             state.read((view) =>
