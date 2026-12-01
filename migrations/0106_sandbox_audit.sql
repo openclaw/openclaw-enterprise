@@ -9,13 +9,15 @@ CREATE TABLE occ.sandbox_runtime_audit_bindings (
     REFERENCES occ.gateway_runtime_audit_grants(namespace_id, agent_id, revision_id) ON DELETE CASCADE ON UPDATE RESTRICT
 );
 --> statement-breakpoint
--- Only automatic decisions can authorize a classifier reason. Restrict the
+-- Match automatic decisions and competing classifier links. Restrict the
 -- lookup to one Agent and review ID before matching the full execution scope.
 CREATE INDEX audit_events_auto_review_idx ON occ.audit_events
   (namespace_id, resource_id, (details->>'agentRevisionId'), (details->>'approvalId'))
   WHERE resource_kind = 'agent' AND kind = 'runtime_activity'
-    AND action = 'openclaw.runtime.approval.resolved'
-    AND details->>'observedBy' = 'runtime' AND details->>'reviewerType' = 'auto';
+    AND ((action = 'openclaw.runtime.approval.resolved'
+      AND details->>'observedBy' = 'runtime' AND details->>'reviewerType' = 'auto')
+      OR (action = 'openclaw.runtime.tool_content.linked'
+        AND details->>'contentKind' = 'classifierReason'));
 --> statement-breakpoint
 REVOKE ALL ON occ.sandbox_runtime_audit_bindings FROM PUBLIC, occ_app;
 --> statement-breakpoint

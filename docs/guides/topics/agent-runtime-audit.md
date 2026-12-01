@@ -93,13 +93,45 @@ attempt ID if the runtime supplies one.
 For automatic review, `reviewTrigger` states which check required the review.
 `unavailable` means the reporter did not supply the check. This includes Codex
 Guardian reviews. A linked reason explains the decision. It can be absent even
-when the trigger is known. A reason requires one automatic decision for that
-tool call and review ID. OCE withholds text that contains an environment
-assignment. Shared credentials cannot identify a human reviewer. If OpenClaw
+when the trigger is known. OCE checks that one saved result matches one
+automatic decision for that tool call and review ID. If a second message
+claims the same review, OCE hides the link after it receives the conflict.
+An old link then stops working. OCE also withholds environment assignments
+and most command flags. This can hide harmless text such as `ls -l`.
+Shared credentials cannot identify a human reviewer. If OpenClaw
 supplies a private decision, OCE uses it to identify the reviewer.
 Codex does not report each internal tool retry. The pinned OpenClaw image
 also lacks some attempt, trigger and reviewer details. A tool request for a
 file cannot prove that the Sandbox let the Agent open it.
+
+### Recover local tool audit state
+
+The Gateway keeps two SQLite files beside the delivery queue on the
+Agent's state volume. Restarting the Gateway preserves these files.
+
+- `native-attempts.sqlite` stores each native attempt ID as a hash. It
+  prevents the Gateway from admitting the same attempt twice.
+  Its main file has a 64 MiB limit.
+- `review-links.sqlite` matches saved messages to automatic decisions.
+  It stores IDs and status. It does not store reason text.
+  Its main file has a 16 MiB limit.
+
+Allow extra space for the SQLite journals. The queue's `status` and
+`retry` commands do not clear either file. If native attempt storage fails,
+the Gateway refuses new attempts with native IDs. Restore storage and
+restart the Gateway. If review storage fails, new links can be missing.
+An old link can still open until the Gateway delivers the conflict.
+If the queue refused the conflict, the Gateway retries it when it observes
+the same review again.
+
+If a file reaches its limit, stop all writers to this Agent's volume.
+Back up each database with SQLite. Remove rows only for revisions that
+can never run again. First confirm that their workloads are gone and their
+credentials are revoked. A stopped revision can run again. Keep its rows.
+If you cannot verify retirement, keep the rows and contact the operator.
+Do not delete the databases or the volume. Restart the Gateway and verify
+a new attempt and a review link. Freed pages can be reused even if the
+file size does not change.
 
 ## Network decisions and external sends
 

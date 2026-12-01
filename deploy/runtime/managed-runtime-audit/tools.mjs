@@ -116,7 +116,6 @@ export function createToolAudit(
 ) {
   const calls = new Map();
   const pendingApprovals = new Map();
-  const nativeAttempts = new Map();
   const { observeTranscript, acceptReview } = createToolContentLinks(sink, normalizedToolName);
 
   function scopeFor(sessionId, runId, toolCallId) {
@@ -156,7 +155,7 @@ export function createToolAudit(
       ...(decision && reviewerType === "human" && isReference(reviewerId) ? { reviewerId } : {}),
     });
     if (decision && reviewerType === "auto") {
-      acceptReview(call.identity, approvalId);
+      acceptReview(call.identity, approvalId, decision);
     }
   }
 
@@ -166,7 +165,7 @@ export function createToolAudit(
       : toolName;
   }
 
-  function rememberCall(scope, toolName, occurredAt, observedBy) {
+  function rememberCall(scope, toolName, occurredAt, observedBy, acceptAttempt) {
     const key = keyFor(scope);
     if (
       !key ||
@@ -179,9 +178,16 @@ export function createToolAudit(
     }
     const name = normalizedToolName(toolName);
     const current = calls.get(key);
+    if (current && current.identity.toolName !== name) {
+      return;
+    }
+    // Check the durable attempt before emitting a request for a call that
+    // has left the cache or is being replayed after a Gateway restart.
+    if (acceptAttempt && !acceptAttempt(name)) {
+      return;
+    }
     if (current) {
-      // Stock observations identify the call, not individual retries within it.
-      return current.identity.toolName === name ? current : undefined;
+      return current;
     }
     const messageId = readMessageId?.(scope.sessionId, scope.runId);
     const identity = {
@@ -304,27 +310,17 @@ export function createToolAudit(
     ) {
       return;
     }
-    const call = rememberCall(scope, data.name, occurredAt, "runtime");
+    const started = data.phase === "attempt_started";
+    const key = nativeAttemptKey(scope, data.attemptId);
+    const call = rememberCall(scope, data.name, occurredAt, "runtime", (name) =>
+      sink.recordNativeAttempt?.(key, name, started ? "started" : "completed"),
+    );
     if (!call) {
       return;
     }
     // A native attempt has its own start and end. The stock wrapper outcome
     // describes the whole call and must not complete this attempt a second time.
     call.native = true;
-    const key = nativeAttemptKey(scope, data.attemptId);
-    const phase = nativeAttempts.get(key);
-    const started = data.phase === "attempt_started";
-    // A dedicated worker may report a native attempt without running the
-    // Gateway hook. Only an admission for this exact attempt can veto it.
-    if (
-      phase === "pending" ||
-      phase === "refused" ||
-      phase === "completed" ||
-      (started && phase === "started")
-    ) {
-      return;
-    }
-    remember(nativeAttempts, key, started ? "started" : "completed");
     sink.emit({
       action: started
         ? "openclaw.runtime.tool_attempt.started"
@@ -379,20 +375,24 @@ export function createToolAudit(
         // The Gateway cannot assign a turn to a direct or background caller without these IDs.
         return;
       }
-      const call = rememberCall(scope, event.toolName, eventTime(), "gateway_hook");
+      const native = sink.source === "openclaw" && event.attemptId !== undefined;
+      if (native && !isReference(event.attemptId)) {
+        return toolAdmissionRefused;
+      }
+      const attemptId = native ? event.attemptId : randomUUID();
+      const attemptKey = native ? nativeAttemptKey(scope, attemptId) : undefined;
+      const call = rememberCall(
+        scope,
+        event.toolName,
+        eventTime(),
+        "gateway_hook",
+        attemptKey ? (name) => sink.recordNativeAttempt?.(attemptKey, name, "pending") : undefined,
+      );
       if (!call) {
         return toolAdmissionRefused;
       }
-      const native = sink.source === "openclaw" && isReference(event.attemptId);
-      const attemptId = native ? event.attemptId : randomUUID();
-      const attemptKey = native ? nativeAttemptKey(scope, attemptId) : undefined;
       if (attemptKey) {
-        // A retry has a new ID. Reusing an ID cannot release a second execution.
-        if (nativeAttempts.has(attemptKey)) {
-          return toolAdmissionRefused;
-        }
         call.native = true;
-        remember(nativeAttempts, attemptKey, "pending");
       }
       const deadline = AbortSignal.timeout(admissionBudgetMs);
       const callerSignal = context.abortSignal;
@@ -414,13 +414,15 @@ export function createToolAudit(
         );
         signal.throwIfAborted();
         if (attemptKey) {
-          remember(nativeAttempts, attemptKey, "admitted");
+          if (!sink.recordNativeAttempt(attemptKey, call.identity.toolName, "admitted")) {
+            throw new Error("Failed to mark native attempt admitted.");
+          }
         } else {
           call.attemptId = attemptId;
         }
       } catch {
         if (attemptKey) {
-          remember(nativeAttempts, attemptKey, "refused");
+          sink.recordNativeAttempt(attemptKey, call.identity.toolName, "refused");
         }
         // Stock diagnostics have no attempt ID. After a refusal their call-level
         // block could be our own, so do not report a second policy denial.
@@ -443,17 +445,17 @@ export function createToolAudit(
       }
     },
     observeAgentEvent({ sessionId, runId, stream, data, ts }) {
+      // The first start binds the tool name to the call ID. A bundled plugin
+      // must not claim that ID before the runtime reports a real approval.
+      if (!data || data.pluginId !== undefined) {
+        return;
+      }
       const scope = scopeFor(sessionId, runId, data.toolCallId);
       const occurredAt = eventTime(ts);
       if (stream === "tool" && data.phase === "start") {
         rememberCall(scope, data.name, occurredAt, "runtime");
       }
-      if (
-        stream !== "approval" ||
-        sink.source !== "openclaw" ||
-        data.kind !== "exec" ||
-        data.pluginId !== undefined
-      ) {
+      if (stream !== "approval" || sink.source !== "openclaw" || data.kind !== "exec") {
         return;
       }
       if (data.phase === "requested" && data.status === "pending") {

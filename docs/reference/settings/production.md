@@ -133,6 +133,8 @@ With Helm-managed routing, changing the setting can restart affected
 Gateways and dedicated Codex workers on the control cluster.
 A restart can interrupt a turn. See
 [Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
+Gateway tool audit uses the Agent state volume for attempt IDs and review
+links. See [local storage limits and recovery](../../guides/topics/agent-runtime-audit.md#recover-local-tool-audit-state).
 For the `legacy` Sandbox integration, set `controlPlaneAudit.openShellExporterSecret`
 to receive [OpenShell network decisions](../../guides/topics/openshell-audit.md).
 

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-01 15:00"
-last_updated_session: "authoring-run/60a25f70-04d7-49a0-9aaa-614fb4d98796"
+updated: "2026-12-01 15:16"
+last_updated_session: "authoring-run/8bed3008-a654-4a56-bddb-06f55d856a90"
 ---
 
 # Audit ledger flow
@@ -277,14 +277,16 @@ The plugin matches a call by revision, session, turn and `toolCallId`. Each
 attempt has an `attemptId`. Each review has an `approvalId`. A Codex Guardian
 review needs a target item ID. Its `reviewTrigger` is `unavailable`.
 
-A refused native attempt cannot hide a later attempt. When OpenClaw supports
-private decisions, only that channel can resolve a human approval.
+The Gateway saves native attempt IDs as hashes on the Agent volume.
+It refuses a repeated ID after restart. It ignores plugin-tagged starts.
+Only a private decision can identify a human reviewer.
 
-For a reason link, the Gateway matches the saved result to an automatic
-decision. It can retain IDs until both arrive. OCC checks for one matching
-decision before listing or opening the link in
+For a reason, the Gateway matches one saved result to one automatic decision.
+It saves the match in SQLite. A second message or a conflicting status
+invalidates the link. OCC checks the decision and the link before listing
+or opening it in
 `packages/occ/src/state/postgres-agent-audit.ts:SELECT_LINKED_AUDIT_MESSAGE`.
-It checks the message again and withholds sensitive fields.
+It checks the message again before disclosure.
 See [tool audit](../guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
 
 ### 10. OpenShell enrolls a Sandbox for network observations
@@ -342,6 +344,8 @@ response establishes only the facts that the receipt owner observed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 15:16: Trace saved attempt IDs and conflicting review links. (authoring-run/8bed3008-a654-4a56-bddb-06f55d856a90 - 0ea61465f909a02c6259ecf4249ac2800ae21763)
 
 - 2026-12-01 15:00: Check the source of each review and track native attempts separately. (authoring-run/60a25f70-04d7-49a0-9aaa-614fb4d98796 - e70430f441f67fb09280dcc9d81556d56d47bc8b)
 

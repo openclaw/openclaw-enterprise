@@ -229,3 +229,21 @@ test("tool content withholds assignments but keeps a reason that names a variabl
     assert.ok(permittedRuntimeToolText(reason) === undefined);
   }
 });
+
+test("tool content withholds credential flags and retains safe flag explanations", () => {
+  const safe = "The command only requests --help for the read-only tool.";
+  assert.equal(permittedRuntimeToolText(safe), safe);
+  for (const flag of [
+    "--password fixture-value",
+    "--token fixture-value",
+    "--client-secret 'fixture-value'",
+    "-password fixture-value",
+    "-pfixture-value",
+    "-uusername:fixture-value",
+    "-H 'X-Api-Key: fixture-value'",
+    "--custom-auth fixture-value",
+    '["--access-token", "fixture-value"]',
+  ]) {
+    assert.ok(permittedRuntimeToolText(`Denied: command uses ${flag}`) === undefined);
+  }
+});

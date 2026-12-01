@@ -761,6 +761,7 @@ export async function checkGatewayAudit(
     post,
     readPage: input.readPage,
     openclaw: { agentId: revision.agentId, revisionId: replacementId, token: replacement.token },
+    retired: { revisionId: revision.id, token },
     codex: { agentId: input.codex.agentId, revisionId: input.codex.id, token: codex.token },
   });
   await checkSandboxAudit(state, { ...revision, id: replacementId }, replacement, post, () =>

@@ -24760,6 +24760,15 @@
                                             "type": "string"
                                           },
                                           "observedBy": { "const": "runtime", "type": "string" },
+                                          "reviewStatus": {
+                                            "enum": [
+                                              "approved",
+                                              "denied",
+                                              "timed_out",
+                                              "aborted",
+                                              "conflict"
+                                            ]
+                                          },
                                           "runtimeSource": { "enum": ["openclaw", "codex"] },
                                           "sessionId": {
                                             "maxLength": 256,
@@ -24800,7 +24809,8 @@
                                           "observedBy",
                                           "transcriptMessageId",
                                           "contentKind",
-                                          "approvalId"
+                                          "approvalId",
+                                          "reviewStatus"
                                         ],
                                         "type": "object"
                                       },
@@ -28428,6 +28438,15 @@
                                       "type": "string"
                                     },
                                     "observedBy": { "const": "runtime", "type": "string" },
+                                    "reviewStatus": {
+                                      "enum": [
+                                        "approved",
+                                        "denied",
+                                        "timed_out",
+                                        "aborted",
+                                        "conflict"
+                                      ]
+                                    },
                                     "runtimeSource": { "enum": ["openclaw", "codex"] },
                                     "sessionId": {
                                       "maxLength": 256,
@@ -28468,7 +28487,8 @@
                                     "observedBy",
                                     "transcriptMessageId",
                                     "contentKind",
-                                    "approvalId"
+                                    "approvalId",
+                                    "reviewStatus"
                                   ],
                                   "type": "object"
                                 },

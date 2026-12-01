@@ -194,6 +194,9 @@ const reasonLink = runtimeEvent("openclaw.runtime.tool_content.linked", {
   ...transcriptLink,
   contentKind: Type.Literal("classifierReason"),
   approvalId: reference,
+  // A conflict is internal evidence. It can invalidate an earlier link, but
+  // the public query never selects this marker for listing or disclosure.
+  reviewStatus: Type.Enum(["approved", "denied", "timed_out", "aborted", "conflict"]),
 });
 
 export function linkedToolEntries<Common extends TProperties>(common: Common) {

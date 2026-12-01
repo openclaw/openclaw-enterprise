@@ -59,19 +59,24 @@ function post(url, headers, ca, body, signal) {
   });
 }
 
-function openQueue(command, directory = queueDirectory) {
-  if (!command) {
+function checkedPath(directory, filename, existingOnly = false) {
+  if (!existingOnly) {
     mkdirSync(directory, { mode: 0o700, recursive: true });
   }
   const dir = lstatSync(directory);
   if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077) !== 0) {
     throw new Error("Invalid runtime audit queue directory.");
   }
-  const path = join(directory, "observations.sqlite");
-  const stat = lstatSync(path, { throwIfNoEntry: !!command });
+  const path = join(directory, filename);
+  const stat = lstatSync(path, { throwIfNoEntry: existingOnly });
   if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.uid !== dir.uid)) {
     throw new Error("Invalid runtime audit queue file.");
   }
+  return path;
+}
+
+function openQueue(command, directory = queueDirectory) {
+  const path = checkedPath(directory, "observations.sqlite", !!command);
   const db = new DatabaseSync(path, {
     readOnly: command === "status",
     // A manual retry briefly takes the same SQLite write lock as a new event.
@@ -106,6 +111,133 @@ function openQueue(command, directory = queueDirectory) {
       PRAGMA user_version = 1;
     `);
     return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function openToolStore(directory, filename, pages) {
+  const db = new DatabaseSync(checkedPath(directory ?? queueDirectory, filename), { timeout: 25 });
+  try {
+    db.exec(`
+      PRAGMA page_size = 4096;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      PRAGMA max_page_count = ${pages};
+    `);
+    if (
+      db.prepare("PRAGMA page_size").get().page_size !== 4096 ||
+      db.prepare("PRAGMA max_page_count").get().max_page_count !== pages
+    ) {
+      throw new Error("Invalid tool audit storage size.");
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+// Keep admission decisions separate from the observation queue. Successful
+// delivery removes a queue entry, but must never allow reuse of its attempt ID.
+function openNativeAttempts(directory) {
+  const db = openToolStore(directory, "native-attempts.sqlite", 16384);
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS native_attempts (
+        revision_id TEXT NOT NULL,
+        attempt_hash BLOB NOT NULL,
+        tool_name TEXT NOT NULL,
+        phase TEXT NOT NULL CHECK (phase IN ('pending', 'admitted', 'refused', 'started', 'completed')),
+        PRIMARY KEY (revision_id, attempt_hash)
+      ) STRICT, WITHOUT ROWID;
+    `);
+    // A dedicated worker can report an attempt without calling the Gateway hook.
+    // Never treat a known refused or pending attempt as a new worker observation.
+    const claim = db.prepare(`
+      INSERT INTO native_attempts (revision_id, attempt_hash, tool_name, phase)
+        VALUES (?, ?, ?, ?)
+      ON CONFLICT (revision_id, attempt_hash) DO UPDATE SET phase = excluded.phase
+      WHERE native_attempts.tool_name = excluded.tool_name
+        AND ((native_attempts.phase = 'admitted' AND excluded.phase IN ('started', 'completed'))
+          OR (native_attempts.phase = 'started' AND excluded.phase = 'completed'))
+    `);
+    const finish = db.prepare(`
+      UPDATE native_attempts SET phase = ?
+      WHERE revision_id = ? AND attempt_hash = ? AND tool_name = ? AND phase = 'pending'
+    `);
+    return {
+      transition(revisionId, key, name, phase) {
+        const hash = createHash("sha256").update(key).digest();
+        const result =
+          phase === "admitted" || phase === "refused"
+            ? finish.run(phase, revisionId, hash, name)
+            : claim.run(revisionId, hash, name, phase);
+        return result.changes === 1;
+      },
+      close: () => db.close(),
+    };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+// Transcript candidates can outnumber verified reviews. A separate budget
+// prevents unconfirmed candidates from filling the native admission store.
+function openReviewLinks(directory) {
+  const db = openToolStore(directory, "review-links.sqlite", 4096);
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS review_links (
+        revision_id TEXT NOT NULL,
+        review_hash BLOB NOT NULL,
+        metadata TEXT NOT NULL CHECK (json_valid(metadata)),
+        PRIMARY KEY (revision_id, review_hash)
+      ) STRICT, WITHOUT ROWID;
+    `);
+    const get = db.prepare(
+      "SELECT metadata FROM review_links WHERE revision_id=? AND review_hash=?",
+    );
+    const upsert = db.prepare(`
+      INSERT INTO review_links (revision_id, review_hash, metadata) VALUES (?, ?, ?)
+      ON CONFLICT (revision_id, review_hash) DO UPDATE SET metadata=excluded.metadata
+    `);
+    const ack = db.prepare(`
+      UPDATE review_links SET metadata = ?
+      WHERE revision_id=? AND review_hash=? AND metadata=?
+    `);
+    return {
+      update(revisionId, key, fold, publish) {
+        const hash = createHash("sha256").update(key).digest();
+        let state;
+        let encoded;
+        // Serialize comparisons across Gateways. Commit the pending delivery
+        // first, so a restart cannot forget the scope of an already sent link.
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const saved = get.get(revisionId, hash)?.metadata;
+          state = saved ? JSON.parse(saved) : {};
+          fold(state);
+          encoded = JSON.stringify(state);
+          if (saved !== encoded) {
+            upsert.run(revisionId, hash, encoded);
+          }
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+        if (state.delivery && !state.delivery.sent && publish(state)) {
+          state.delivery.sent = true;
+          // Another writer can discover a conflict while we enqueue the link.
+          // An old acknowledgement cannot replace the conflict.
+          ack.run(JSON.stringify(state), revisionId, hash, encoded);
+        }
+      },
+      close: () => db.close(),
+    };
   } catch (error) {
     db.close();
     throw error;
@@ -192,6 +324,10 @@ export function createAuditDelivery(destination, ca, token, directory) {
   }
   let sending = false;
   let closed = false;
+  let nativeAttempts;
+  let nativeStorageFailed = false;
+  let reviewLinks;
+  let reviewStorageWarned = false;
   let deliveryDelayed = false;
   let retryTimer;
   let globalRetryAt = 0;
@@ -302,50 +438,88 @@ export function createAuditDelivery(destination, ca, token, directory) {
     }
   }
 
+  function enqueueObservation(event) {
+    if (closed) {
+      return false;
+    }
+    try {
+      const body = encode(event);
+      if (Buffer.byteLength(body) > maxEventBytes) {
+        throw new Error("Runtime audit observation exceeds the queue limit.");
+      }
+      const { verifier, signature } = signReplay({
+        revisionId,
+        source,
+        endpoint: endpoint.href,
+        body,
+      });
+      if (
+        enqueue.run(
+          scope,
+          revisionId,
+          source,
+          endpoint.href,
+          body,
+          verifier,
+          signature,
+          totalCapacity,
+          scope,
+          scopeCapacity,
+        ).changes === 1
+      ) {
+        void drain();
+        return true;
+      }
+    } catch {
+      // A storage error must not interrupt the turn that produced the observation.
+    }
+    process.emitWarning(
+      "The Gateway could not queue a runtime audit event. The record is missing.",
+    );
+    return false;
+  }
+
   // A separate operator process can release a held row while chat is idle.
   const poll = setInterval(() => void drain(), retryMs);
   poll.unref();
   void drain();
   return {
     source,
-    emit(event) {
+    updateReview(key, fold, eventFor) {
       if (closed) {
         return;
       }
       try {
-        const body = encode(event);
-        if (Buffer.byteLength(body) > maxEventBytes) {
-          throw new Error("Runtime audit observation exceeds the queue limit.");
-        }
-        const { verifier, signature } = signReplay({
-          revisionId,
-          source,
-          endpoint: endpoint.href,
-          body,
-        });
-        if (
-          enqueue.run(
-            scope,
-            revisionId,
-            source,
-            endpoint.href,
-            body,
-            verifier,
-            signature,
-            totalCapacity,
-            scope,
-            scopeCapacity,
-          ).changes === 1
-        ) {
-          void drain();
-          return;
-        }
+        reviewLinks ??= openReviewLinks(directory);
+        reviewLinks.update(revisionId, key, fold, (state) => enqueueObservation(eventFor(state)));
       } catch {
-        // A storage error must not interrupt the turn that produced the observation.
+        if (!reviewStorageWarned) {
+          reviewStorageWarned = true;
+          process.emitWarning(
+            "Review link storage unavailable. New links and conflict records can be missing.",
+          );
+        }
       }
-      process.emitWarning(
-        "The Gateway could not queue a runtime audit event. The record is missing.",
-      );
+    },
+    recordNativeAttempt(key, name, phase) {
+      if (source !== "openclaw" || closed || nativeStorageFailed) {
+        return false;
+      }
+      try {
+        nativeAttempts ??= openNativeAttempts(directory);
+        return nativeAttempts.transition(revisionId, key, name, phase);
+      } catch {
+        // A missing reservation cannot safely become a new worker observation
+        // after intermittent storage failure. Require recovery before resuming.
+        nativeStorageFailed = true;
+        process.emitWarning(
+          "Native tool audit storage unavailable. Restore storage and restart the Gateway. Native tool admissions are blocked.",
+        );
+        return false;
+      }
+    },
+    emit(event) {
+      enqueueObservation(event);
     },
     async requireRecord(event, signal) {
       // An admission belongs to this waiting operation. Replaying it from the
@@ -375,6 +549,8 @@ export function createAuditDelivery(destination, ca, token, directory) {
         clearInterval(poll);
         clearTimeout(retryTimer);
         shutdown.abort();
+        nativeAttempts?.close();
+        reviewLinks?.close();
         db.close();
       }
     },

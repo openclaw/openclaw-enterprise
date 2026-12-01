@@ -170,10 +170,10 @@ export async function checkClassifierReads(
   const childId = randomUUID();
   const privateId = randomUUID();
   const other = { ...call, toolCallId: randomUUID() };
-  const review = (id: string, rationale: string) => ({
+  const review = (id: string, rationale: string, status: "approved" | "denied" = "denied") => ({
     id,
     label: "Guardian",
-    status: "denied",
+    status,
     rationale,
   });
   const result = (messageId: string, toolCallId: string, approvalReviews: object[]) => ({
@@ -192,52 +192,71 @@ export async function checkClassifierReads(
     result(privateId, other.toolCallId, [review(secretId, unsafe)]),
   );
 
+  // Keep the flagged reasons on separate calls. Each old link must pass
+  // the decision lookup before the controller checks the actual saved text.
+  const flags = [
+    { reason: "The command requests --help for the read-only tool.", eligible: true },
+    { reason: "Denied: tool --password fixture-value", eligible: false },
+    { reason: "Denied: tool --token fixture-value", eligible: false },
+    { reason: "Denied: tool -pfixture-value", eligible: false },
+  ].map(({ reason, eligible }) => {
+    const scope = { ...call, toolCallId: randomUUID() };
+    const approvalId = randomUUID();
+    const messageId = randomUUID();
+    transcript.messages.set(
+      messageId,
+      result(messageId, scope.toolCallId, [review(approvalId, reason)]),
+    );
+    return { scope, approvalId, messageId, reason, eligible };
+  });
+
+  const send = async (event: object) => {
+    assert.equal(await post(event, token, "codex"), 204);
+  };
+  const verdict = (scope: typeof call, approvalId: string, decision: "allow-once" | "deny") =>
+    send({
+      ...envelope(),
+      ...scope,
+      approvalId,
+      action: "openclaw.runtime.approval.resolved",
+      reviewerType: "auto",
+      decision,
+      reviewTrigger: "unavailable",
+    });
+  const reasonLink = (
+    scope: typeof call,
+    approvalId: string,
+    transcriptMessageId: string,
+    reviewStatus: "approved" | "denied" | "conflict",
+  ) => ({
+    ...envelope(),
+    ...scope,
+    approvalId,
+    transcriptMessageId,
+    contentKind: "classifierReason",
+    reviewStatus,
+    action: "openclaw.runtime.tool_content.linked",
+  });
+
   // Emulate persisted links from an older sender. The child shares a tool
   // and a saved message with its parent, but has no matching automatic decision.
   for (const [scope, approvalId] of [
     [call, safeId],
     [other, secretId],
+    ...flags.map(({ scope, approvalId }) => [scope, approvalId] as const),
     // A decision for the same review ID on a different tool call cannot
     // authorize the child link in the parent transcript.
     [other, childId],
   ] as const) {
-    assert.equal(
-      await post(
-        {
-          ...envelope(),
-          ...scope,
-          approvalId,
-          action: "openclaw.runtime.approval.resolved",
-          reviewerType: "auto",
-          decision: "deny",
-          reviewTrigger: "unavailable",
-        },
-        token,
-        "codex",
-      ),
-      204,
-    );
+    await verdict(scope, approvalId, "deny");
   }
   for (const [scope, approvalId, transcriptMessageId] of [
     [call, safeId, resultId],
     [call, childId, resultId],
     [other, secretId, privateId],
+    ...flags.map(({ scope, approvalId, messageId }) => [scope, approvalId, messageId] as const),
   ] as const) {
-    assert.equal(
-      await post(
-        {
-          ...envelope(),
-          ...scope,
-          approvalId,
-          transcriptMessageId,
-          contentKind: "classifierReason",
-          action: "openclaw.runtime.tool_content.linked",
-        },
-        token,
-        "codex",
-      ),
-      204,
-    );
+    await send(reasonLink(scope, approvalId, transcriptMessageId, "denied"));
   }
 
   const auditPath = `${agentPath}/audit-events`;
@@ -304,4 +323,118 @@ export async function checkClassifierReads(
   assert.equal(selected.rowCount, 1);
   assert.equal(selected.rows[0].details.auditEventId, permitted.json().data.event.id);
   assert.ok(!JSON.stringify(selected.rows).includes(approved));
+
+  for (const { approvalId, messageId, reason, eligible } of flags) {
+    const response = await read(approvalId);
+    assert.equal(transcript.fetched.at(-1), messageId);
+    assert.ok(!response.body.includes("fixture-value"));
+    if (eligible) {
+      assert.equal(response.statusCode, 200);
+      assert.deepEqual(response.json().data.message, {
+        role: "toolResult",
+        classifierReason: reason,
+      });
+    } else {
+      assert.equal(response.statusCode, 404);
+      assert.equal(response.json().error.reason, "message_unavailable");
+      assert.equal(response.json().data, undefined);
+    }
+  }
+
+  // Seed one accepted decision per call. Untrusted stored links can name a
+  // different result or report a status that differs from the decision.
+  const provision = async (
+    savedStatus: "approved" | "denied",
+    reportedStatus: "approved" | "denied",
+  ) => {
+    const scope = { ...call, toolCallId: randomUUID() };
+    const approvalId = randomUUID();
+    const messageId = randomUUID();
+    const reason = "The reviewer checked the workspace read.";
+    transcript.messages.set(
+      messageId,
+      result(messageId, scope.toolCallId, [review(approvalId, reason, savedStatus)]),
+    );
+    await verdict(scope, approvalId, "allow-once");
+    const link = reasonLink(scope, approvalId, messageId, reportedStatus);
+    await send(link);
+    return { scope, approvalId, messageId, reason, link };
+  };
+  const storedIds = async (approvalId: string) => {
+    const persisted = await pool.query<{ id: string }>(
+      `SELECT id FROM occ.audit_events
+         WHERE namespace_id = $1 AND resource_id = $2
+           AND action = 'openclaw.runtime.tool_content.linked'
+           AND details->>'approvalId' = $3`,
+      [revision.namespaceId, revision.agentId, approvalId],
+    );
+    return persisted.rows.map(({ id }) => id);
+  };
+  const open = (id: string) => inject("GET", `${auditPath}/${id}/message`);
+  const list = async () => {
+    const reply = await inject("GET", `${auditPath}?limit=100`);
+    assert.equal(reply.statusCode, 200);
+    const entries: AgentAuditPage["events"] = reply.json().data.events;
+    return new Set(entries.map(({ id }) => id));
+  };
+  const hiddenWithoutLookup = async (approvalId: string, expectedCount: number) => {
+    const ids = await storedIds(approvalId);
+    assert.equal(ids.length, expectedCount);
+    const visible = await list();
+    const prior = transcript.fetched.length;
+    for (const id of ids) {
+      assert.ok(!visible.has(id), "The public list must hide competing links and markers.");
+      const response = await open(id);
+      assert.equal(response.statusCode, 404);
+      assert.equal(response.json().data, undefined);
+    }
+    assert.equal(transcript.fetched.length, prior, "Ineligible links must never read history.");
+  };
+
+  // The reported denial contradicts the saved allow-once decision. This is
+  // knowable in the database, even when history agrees with the incorrect link.
+  const wrongStatus = await provision("denied", "denied");
+  await hiddenWithoutLookup(wrongStatus.approvalId, 1);
+
+  // A link and its authoritative decision agree, but the saved transcript
+  // now says denied. The controller has to catch this after fetching history.
+  const changed = await provision("denied", "approved");
+  const [changedId] = await storedIds(changed.approvalId);
+  assert.ok(changedId && (await list()).has(changedId));
+  const mismatch = await open(changedId);
+  assert.equal(mismatch.statusCode, 404);
+  assert.equal(mismatch.json().error.reason, "message_unavailable");
+  assert.equal(mismatch.json().data, undefined);
+  assert.ok(!mismatch.body.includes(changed.reason));
+  assert.equal(transcript.fetched.at(-1), changed.messageId);
+
+  // A retry with the same event ID is idempotent. A different message or
+  // incompatible evidence on this same call must immediately revoke the old URL.
+  for (const conflict of [
+    { differentMessage: true, status: "approved" },
+    { differentMessage: true, status: "denied" },
+    { differentMessage: false, status: "denied" },
+    { differentMessage: false, status: "conflict" },
+  ] as const) {
+    const original = await provision("approved", "approved");
+    await send(original.link);
+    const ids = await storedIds(original.approvalId);
+    assert.equal(ids.length, 1);
+    const originalId = ids[0]!;
+    assert.ok((await list()).has(originalId));
+    const visible = await open(originalId);
+    assert.equal(visible.statusCode, 200);
+    assert.equal(visible.json().data.message.classifierReason, original.reason);
+    const nextId = conflict.differentMessage ? randomUUID() : original.messageId;
+    if (conflict.differentMessage) {
+      transcript.messages.set(
+        nextId,
+        result(nextId, original.scope.toolCallId, [
+          review(original.approvalId, "Conflicting reason", conflict.status),
+        ]),
+      );
+    }
+    await send(reasonLink(original.scope, original.approvalId, nextId, conflict.status));
+    await hiddenWithoutLookup(original.approvalId, 2);
+  }
 }

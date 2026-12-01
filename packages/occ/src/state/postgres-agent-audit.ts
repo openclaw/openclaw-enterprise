@@ -45,7 +45,14 @@ const eligibleReasonLink = `(
     candidate.action <> 'openclaw.runtime.tool_content.linked'
     OR candidate.details->>'contentKind' = 'arguments'
     OR (candidate.details->>'contentKind' = 'classifierReason' AND (
-      SELECT count(*) = 1
+      SELECT count(*) = 1 AND bool_and(
+        candidate.details->>'reviewStatus' = CASE verdict.details->>'decision'
+          WHEN 'allow-once' THEN 'approved'
+          WHEN 'deny' THEN 'denied'
+          WHEN 'expired' THEN 'timed_out'
+          WHEN 'cancelled' THEN 'aborted'
+        END
+      )
       FROM occ.audit_events AS verdict
       WHERE verdict.namespace_id = candidate.namespace_id
         AND verdict.resource_kind = 'agent' AND verdict.resource_id = candidate.resource_id
@@ -61,6 +68,22 @@ const eligibleReasonLink = `(
         AND verdict.details->>'toolCallId' = candidate.details->>'toolCallId'
         AND verdict.details->>'toolName' = candidate.details->>'toolName'
         AND verdict.occurred_at <= statement_timestamp()
+    ) AND NOT EXISTS (
+      SELECT 1 FROM occ.audit_events AS other
+      WHERE other.namespace_id = candidate.namespace_id
+        AND other.resource_kind = 'agent' AND other.resource_id = candidate.resource_id
+        AND other.kind = 'runtime_activity'
+        AND other.action = 'openclaw.runtime.tool_content.linked'
+        AND other.details->>'contentKind' = 'classifierReason'
+        AND other.details->>'agentRevisionId' = candidate.details->>'agentRevisionId'
+        AND other.details->>'approvalId' = candidate.details->>'approvalId'
+        AND other.details->>'runtimeSource' = candidate.details->>'runtimeSource'
+        AND other.details->>'sessionId' = candidate.details->>'sessionId'
+        AND other.details->>'turnId' = candidate.details->>'turnId'
+        AND other.details->>'toolCallId' = candidate.details->>'toolCallId'
+        AND other.details->>'toolName' = candidate.details->>'toolName'
+        AND (other.details->>'transcriptMessageId' IS DISTINCT FROM candidate.details->>'transcriptMessageId'
+          OR other.details->>'reviewStatus' IS DISTINCT FROM candidate.details->>'reviewStatus')
     ))
   )`;
 

@@ -11,6 +11,9 @@ export function permittedRuntimeToolText(value: unknown) {
     // A variable can carry credentials under any name. Reject assignments even
     // when the text quotes the key, appends a value, or adds spaces around "=".
     /\b[a-z_][a-z0-9_]*["']?\s*\+?=/iu.test(value) ||
+    // A tool can give a credential flag any name, or attach a value to a
+    // short option (-pVALUE). Only retain the common help and version flags.
+    /(?:^|[^\w./-])-(?!-(?:help|version)(?=$|[\s"',!?)]|\.(?:$|\s)))-?[a-z]/iu.test(value) ||
     /(?:\b|_)(?:authorization|cookie|password|passwd|token|secret|(?:api|access|private)[_-]?key)["']?\s*:/iu.test(
       value,
     ) ||

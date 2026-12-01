@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
@@ -28,6 +30,7 @@ export async function checkToolAudit(
     pool: pg.Pool;
     migrationUrl: string;
     openclaw: Source;
+    retired: Pick<Source, "revisionId" | "token">;
     codex: Source;
     readPage: (agentId: string) => Promise<AgentAuditPage>;
     post: (payload: unknown, token: string, source: string) => Promise<number | undefined>;
@@ -39,9 +42,10 @@ export async function checkToolAudit(
   const sessionId = randomUUID();
   const runId = randomUUID();
   const scope = { sessionId, runId };
-  const makeProducer = async (source: "openclaw" | "codex") => {
+  const makeProducer = async (source: "openclaw" | "codex", existingDirectory?: string) => {
     const { revisionId, token } = input[source];
-    const directory = await privateBootstrapDirectory(t, `tool-audit-${source}-`);
+    const directory =
+      existingDirectory ?? (await privateBootstrapDirectory(t, `tool-audit-${source}-`));
     const sink = createAuditDelivery(
       { url: input.endpoint, source, revisionId },
       input.ca,
@@ -49,7 +53,7 @@ export async function checkToolAudit(
       directory,
     );
     t.after(() => sink.close());
-    return (hasApprovalDecisions: boolean) =>
+    const create = (hasApprovalDecisions: boolean) =>
       createToolAudit(
         sink,
         undefined,
@@ -58,11 +62,13 @@ export async function checkToolAudit(
         (id: string) => (id === runId ? sessionId : undefined),
         { hasApprovalDecisions },
       );
+    return Object.assign(create, { directory, close: () => sink.close(), sink });
   };
   const openclaw = await makeProducer("openclaw");
   const oc = openclaw(true);
   const legacy = openclaw(false);
-  const codex = (await makeProducer("codex"))(false);
+  let codexWriter = await makeProducer("codex");
+  let codex = codexWriter(false);
 
   // Two calls use the same tool in one turn. Complete the second one first.
   // Each native attempt must retain its ID even if a stock diagnostic arrives later.
@@ -116,7 +122,7 @@ export async function checkToolAudit(
       reviewerId: "forged-actor",
     },
   };
-  // A public plugin can copy a real approval ID. It cannot open a review
+  // A bundled plugin can copy a real approval ID. It cannot open a review
   // or decide it. An early public denial must not mask the private verdict.
   oc.observeAgentEvent({
     ...publicDenial,
@@ -160,6 +166,13 @@ export async function checkToolAudit(
   // separate tool call so no action is both accepted and refused.
   const deniedApproval = randomUUID();
   const deniedCall = "call_denied";
+  // A bundled plugin can send a start before the runtime reports it. Its
+  // tool name must not claim the call ID and hide the real reviewer's denial.
+  oc.observeAgentEvent({
+    ...scope,
+    stream: "tool",
+    data: { phase: "start", name: "forged_tool", toolCallId: deniedCall, pluginId: "other" },
+  });
   oc.observeAgentEvent({
     ...scope,
     stream: "tool",
@@ -236,6 +249,24 @@ export async function checkToolAudit(
   const workerAttempt = { ...retry, toolCallId: "call_worker", attemptId: randomUUID() };
   native(workerAttempt, { phase: "attempt_started" });
   native(workerAttempt, { phase: "attempt_completed", outcome: "succeeded" });
+
+  // Cross the former in-memory limit with a cancelled caller. The real
+  // delivery path refuses each admission before opening a network request.
+  // Later traffic must not permit a second execution or revive a refused ID.
+  const cancelled = { ...scope, abortSignal: AbortSignal.abort() };
+  for (let i = 0; i < 4096; ++i) {
+    const attempt = { ...retry, attemptId: randomUUID() };
+    assert.equal((await oc.beforeToolCall(attempt, cancelled))?.block, true);
+  }
+  assert.equal(
+    (await oc.beforeToolCall(retry, scope))?.block,
+    true,
+    "a replay must stay blocked after heavy traffic",
+  );
+  native(refused, { phase: "attempt_completed", outcome: "succeeded" });
+  native(workerAttempt, { phase: "attempt_completed", outcome: "succeeded" });
+  const freshAttempt = { ...retry, attemptId: randomUUID() };
+  assert.equal(await oc.beforeToolCall(freshAttempt, scope), undefined);
   oc.observeDiagnostic(
     {
       ...scope,
@@ -287,24 +318,6 @@ export async function checkToolAudit(
       ],
     },
   });
-  for (const rationale of [
-    "Bearer example-credential",
-    "Denied: export AWS_SECRET_ACCESS_KEY=fixture-value",
-  ]) {
-    oc.observeTranscript({
-      target: { sessionId },
-      messageId: randomUUID(),
-      message: {
-        role: "toolResult",
-        __openclaw: { runId },
-        toolCallId: first.toolCallId,
-        toolName: "exec",
-        details: {
-          approvalReviews: [{ id: reviewId, label: "Guardian", status: "denied", rationale }],
-        },
-      },
-    });
-  }
   // chat.message.get retains the last 16 reviews and limits a reason to
   // 2,000 UTF-16 units. A link to a hidden or shortened reason is misleading.
   const example = { label: "Guardian", status: "denied" };
@@ -502,9 +515,22 @@ export async function checkToolAudit(
     delivered(firstResultId) && delivered(codexResultId),
     "Both signed queues must deliver their transcript links.",
   );
+  // A replacement Gateway on the same volume must retain both outcomes,
+  // including an attempt that the dedicated worker reported without a hook.
+  openclaw.close();
+  const reopened = await makeProducer("openclaw", openclaw.directory);
+  const restarted = reopened(true);
+  for (const previous of [refused, retry, workerAttempt]) {
+    assert.equal((await restarted.beforeToolCall(previous, scope))?.block, true);
+  }
+  assert.equal(
+    await restarted.beforeToolCall({ ...retry, attemptId: randomUUID() }, scope),
+    undefined,
+    "a fresh native attempt remains usable after a Gateway restart",
+  );
   assert.doesNotMatch(
     JSON.stringify(rows),
-    /private command|private-file|private (?:codex )?reason|forged-actor|forged-review|example-credential/,
+    /private command|private-file|private (?:codex )?reason|forged-actor|forged-review|forged_tool|example-credential/,
   );
   for (const source of ["openclaw", "codex"] as const) {
     const { agentId, revisionId } = input[source];
@@ -553,6 +579,7 @@ export async function checkToolAudit(
   assert.equal(human?.details.reviewerId, "operator-42");
   assert.equal(human?.details.toolCallId, second.toolCallId);
   const refusal = decisions.find(({ details }) => details.approvalId === deniedApproval);
+  assert.equal(refusal?.details.toolName, "exec");
   assert.equal(refusal?.details.decision, "deny");
   assert.equal(refusal?.details.reviewerId, "operator-43");
   const legacyRefusal = decisions.find(({ details }) => details.approvalId === legacyApproval);
@@ -615,5 +642,210 @@ export async function checkToolAudit(
       details.contentKind === "arguments",
   );
   assert.ok(argument);
+
+  // During a rolling restart two connections can open the same volume.
+  // A pending reservation must exclude the second writer even before OCC
+  // has replied to the first one. A fresh attempt still has its own ID.
+  const peer = await makeProducer("openclaw", openclaw.directory);
+  const simultaneous = { ...retry, attemptId: randomUUID() };
+  const admitted = restarted.beforeToolCall(simultaneous, scope);
+  assert.equal((await peer(true).beforeToolCall(simultaneous, scope))?.block, true);
+  assert.equal(await admitted, undefined);
+  assert.equal(
+    (await peer(true).beforeToolCall({ ...simultaneous, toolName: "exec" }, scope))?.block,
+    true,
+  );
+  const duplicates = await input.pool.query(
+    `SELECT count(*)::int AS total FROM occ.audit_events
+     WHERE action='openclaw.runtime.tool_attempt.admitted' AND details->>'attemptId'=$1`,
+    [simultaneous.attemptId],
+  );
+  assert.equal(duplicates.rows[0]?.total, 1);
+
+  // A retired revision can still have local rows. Work on its replacement
+  // must neither inherit them nor delete them. The old credential is revoked,
+  // so exercise its local attempt store without sending any old requests.
+  const retired = createAuditDelivery(
+    { url: input.endpoint, source: "openclaw", revisionId: input.retired.revisionId },
+    input.ca,
+    input.retired.token,
+    openclaw.directory,
+  );
+  t.after(() => retired.close());
+  const sameKey = randomUUID();
+  assert.equal(retired.recordNativeAttempt(sameKey, "read", "pending"), true);
+  assert.equal(reopened.sink.recordNativeAttempt(sameKey, "read", "pending"), true);
+  assert.equal(retired.recordNativeAttempt(sameKey, "read", "pending"), false);
+  assert.equal(reopened.sink.recordNativeAttempt(sameKey, "read", "pending"), false);
+
+  // A broken ledger must never fall back to in-memory admission. The stock
+  // path has no native IDs and still reaches the separate audit endpoint.
+  const broken = await makeProducer("openclaw");
+  await mkdir(join(broken.directory, "native-attempts.sqlite"));
+  const brokenTools = broken(true);
+  const bad = { ...retry, attemptId: randomUUID() };
+  assert.equal((await brokenTools.beforeToolCall(bad, scope))?.block, true);
+  assert.equal(
+    (await brokenTools.beforeToolCall({ ...bad, attemptId: randomUUID() }, scope))?.block,
+    true,
+  );
+  assert.equal(
+    await brokenTools.beforeToolCall({ toolName: "read", toolCallId: randomUUID() }, scope),
+    undefined,
+  );
+  // Exercise both orders through the actual plugin, signed delivery and
+  // reader. An identical replay is safe. A second transcript or an
+  // inconsistent status must never leave a readable reason.
+  const checkScope = { sessionId: randomUUID(), runId: randomUUID() };
+  const credentials = [
+    "Bearer example-credential",
+    "Denied: export AWS_SECRET_ACCESS_KEY=fixture-value",
+    "Denied: --password fixture-value",
+    "Denied: --token fixture-value",
+    "Denied: -pfixture-value",
+  ];
+  const cases = [
+    "before",
+    "after",
+    "wrong",
+    "same",
+    "restart",
+    "pending",
+    "unsafe",
+    "onlySensitive",
+    "replay",
+  ] as const;
+  for (const kind of cases) {
+    const toolCallId = `ambiguity_${kind}`;
+    const approvalId = randomUUID();
+    const start = () =>
+      codex.observeAgentEvent({
+        ...checkScope,
+        stream: "tool",
+        data: { phase: "start", name: "bash", toolCallId },
+      });
+    const restart = async () => {
+      codexWriter.close();
+      codexWriter = await makeProducer("codex", codexWriter.directory);
+      codex = codexWriter(false);
+    };
+    start();
+    const verdict = () =>
+      receive({
+        ...checkScope,
+        ts: Date.now(),
+        data: {
+          actionType: "command",
+          targetItemId: toolCallId,
+          reviewId: approvalId,
+          phase: "completed",
+          method: "item/autoApprovalReview/completed",
+          status: "denied",
+        },
+      });
+    const id = randomUUID();
+    const saved = (messageId: string, status: string, rationale = "restricted test reason") =>
+      codex.observeTranscript({
+        target: { sessionId: checkScope.sessionId },
+        messageId,
+        message: {
+          role: "toolResult",
+          __openclaw: { runId: checkScope.runId },
+          toolCallId,
+          toolName: "bash",
+          details: {
+            approvalReviews: [{ id: approvalId, label: "Guardian", status, rationale }],
+          },
+        },
+      });
+    const pending = kind === "before" || kind === "pending";
+    if (!pending) {
+      verdict();
+    }
+    if (kind === "onlySensitive") {
+      for (const reason of credentials) {
+        saved(randomUUID(), "denied", reason);
+      }
+      continue;
+    }
+    saved(id, kind === "wrong" ? "approved" : "denied");
+    if (kind === "restart" || kind === "replay") {
+      // A fresh process sees only the new notification, with no second
+      // verdict. An exact replay stays usable. A new message revokes the link.
+      await restart();
+    }
+    if (kind === "replay") {
+      saved(id, "denied");
+    } else if (kind === "unsafe") {
+      saved(randomUUID(), "denied", credentials[0]);
+    } else if (kind !== "wrong") {
+      saved(randomUUID(), kind === "same" ? "denied" : "approved");
+    }
+    if (kind === "pending") {
+      // The two results were already ambiguous at shutdown. This stays
+      // true even if only one result is replayed with the eventual verdict.
+      await restart();
+      start();
+      saved(id, "denied");
+    }
+    if (pending) {
+      verdict();
+    }
+  }
+
+  // The valid replay case is last on the signed connection. Its appearance
+  // confirms that earlier conflicts reached the reader before we assert absence.
+  const inspectLinks = async () =>
+    (
+      await input.pool.query<Stored>(
+        `SELECT id,action,details FROM occ.audit_events WHERE resource_id=$1
+         AND kind='runtime_activity' AND details->>'sessionId'=$2 AND action=$3`,
+        [input.codex.agentId, checkScope.sessionId, linked],
+      )
+    ).rows;
+  let seen = await inspectLinks();
+  const bound = Date.now() + 8_000;
+  while (
+    !seen.some(({ details }) => details.toolCallId === "ambiguity_replay") &&
+    Date.now() < bound
+  ) {
+    await delay(30);
+    seen = await inspectLinks();
+  }
+  const surviving = seen.filter(({ details }) => details.toolCallId === "ambiguity_replay");
+  assert.equal(surviving.length, 1, "the exact replay creates one usable link");
+  for (const kind of ["after", "same", "restart", "unsafe"]) {
+    const affected = seen.filter(({ details }) => details.toolCallId === `ambiguity_${kind}`);
+    assert.deepEqual(affected.map(({ details }) => details.reviewStatus).sort(), [
+      "conflict",
+      "denied",
+    ]);
+  }
+  assert.equal(
+    seen.some(({ details }) =>
+      [
+        "ambiguity_before",
+        "ambiguity_wrong",
+        "ambiguity_pending",
+        "ambiguity_onlySensitive",
+      ].includes(String(details.toolCallId)),
+    ),
+    false,
+  );
+  assert.doesNotMatch(
+    JSON.stringify(seen),
+    /restricted test reason|fixture-value|example-credential/,
+  );
+  const listed = (await input.readPage(input.codex.agentId)).events.filter(
+    (entry) =>
+      entry.event === "runtime_activity" &&
+      entry.action === linked &&
+      "sessionId" in entry.details &&
+      entry.details.sessionId === checkScope.sessionId,
+  );
+  assert.deepEqual(
+    listed.map(({ id }) => id),
+    [surviving[0]!.id],
+  );
   return argument.id;
 }
