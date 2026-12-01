@@ -3,6 +3,7 @@ import type {
   ConnectionTemplate,
   McpAuthorizationMetadata,
   Namespace,
+  StandardHttpMethod,
   StaticKeyDestination,
 } from "@openclaw-enterprise/contracts";
 import { isOAuthTemplate, type OAuthTemplate } from "./credential-consent.mjs";
@@ -40,7 +41,10 @@ function destinationEditor(
   const body = element("tbody");
   const panel = element("details", { className: "connection-destinations" });
   const summary = element("summary");
-  const rows = new Map<HTMLTableRowElement, ReturnType<typeof inputs>>();
+  const rows = new Map<
+    HTMLTableRowElement,
+    ReturnType<typeof inputs> & { readonly methods?: readonly StandardHttpMethod[] }
+  >();
   function inputs(value?: ConnectionEndpoint | StaticKeyDestination) {
     return {
       ...(includeMethod && {
@@ -81,8 +85,12 @@ function destinationEditor(
       remove.disabled = rows.size === 1;
     }
   }
-  function append(value?: ConnectionEndpoint) {
+  function append(value?: ConnectionEndpoint | StaticKeyDestination) {
     const controls = inputs(value);
+    const methods =
+      !includeMethod && value && "methods" in value && value.methods?.length
+        ? [...value.methods]
+        : undefined;
     const row = element("tr");
     const remove = button(
       resourceActionIcon("delete"),
@@ -102,7 +110,7 @@ function destinationEditor(
       ),
       element("td", {}, remove),
     );
-    rows.set(row, controls);
+    rows.set(row, { ...controls, ...(methods && { methods }) });
     body.append(row);
     return controls.host;
   }
@@ -151,11 +159,12 @@ function destinationEditor(
         method ? [method, host, port, path] : [host, port, path],
       ),
     values: () =>
-      Array.from(rows.values(), ({ method, host, port, path }) => ({
+      Array.from(rows.values(), ({ method, methods, host, port, path }) => ({
         ...(method && { method: method.value.trim() }),
         host: host.value.trim(),
         port: Number(port.value),
         path: path.value.trim(),
+        ...(methods && { methods: [...methods] }),
       })),
   };
 }
