@@ -30,7 +30,7 @@ No changes. The revision records its admitted request policies.
 
 ### Driver contracts
 
-The Plugin Driver can return account request requirements for a selected deployment. It receives no PAT. Sandbox network-policy admission accepts an optional artifact consumer for a staged PAT deployment. OCC supplies the selected executable when a plugin needs downloads, or explicitly selects no consumer. OpenShell removes its named artifact rules when there is no consumer. Otherwise it qualifies those Installation rules and narrows them to that executable before freezing the revision defaults. The Proxy uses the existing request and binding contracts.
+The Plugin Driver can return account request requirements for a selected deployment. It receives no PAT. Sandbox network-policy admission accepts an optional artifact consumer. OCC supplies the selected executable for a staged PAT deployment with an enabled hosted plugin. It selects no consumer for a standalone dedicated Codex Agent without an enabled plugin, regardless of its model credential. OpenShell removes its named artifact rules when there is no consumer. Otherwise it qualifies those Installation rules and narrows them to that executable before freezing the revision defaults. The Proxy uses the existing request and binding contracts.
 
 ## Simplifications
 

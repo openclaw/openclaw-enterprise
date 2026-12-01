@@ -696,7 +696,13 @@ function pluginRuntimeHelpers(
   includeOpenClawInstaller: boolean,
   includeWorkspaceProbeTransport = false,
   inspectedWorkspace = false,
+  immutableProviderCommand = false,
 ): string {
+  // Provider-owned commands must match the stored admission byte for byte. Managed
+  // PAT launches already skip disabled-only preparation with the transport verifier.
+  const skipDisabledCatalog = immutableProviderCommand
+    ? ""
+    : " || !hasEnabledPluginSelections(runtime)";
   // Keep the shared OpenShell launcher within its command size limit.
   const transport = includeWorkspaceProbeTransport
     ? {
@@ -2215,10 +2221,11 @@ async function installCodexSelectionSet(selections, failures, request, deadline 
   return { successfulPluginIds, failures: failed };
 }
 
-// A disabled-only selection needs no catalog access. An API-key login cannot use
-// the remote catalog, so report any enabled selection as requiring authentication.
-async function disableCodexSelections(selections, failures, request) {
-  pluginRuntimeTranslator.validatePolicies("codex", selections);
+// Codex serves the curated remote catalog only to ChatGPT logins and rejects an
+// API-key login ("api key auth is not supported"), so retrying cannot succeed.
+// Disable every enabled selection as an authentication requirement and turn the
+// plugin features off instead of holding the Harness unready.
+async function disableCodexSelectionsWithoutChatGptLogin(selections, failures, request) {
   const failed = [...failures];
   const failedIds = pluginFailureIds(failed);
   for (const pluginId of enabledCodexSelectionIds(selections)) {
@@ -2234,7 +2241,11 @@ async function disableCodexSelections(selections, failures, request) {
     failedIds.add(pluginId);
   }
   if (Object.keys(selections).length > 0) {
-    const configuration = pluginRuntimeTranslator.codexRuntimeArtifact({}, []).configuration;
+    const configuration = {
+      features: { apps: false, plugins: false, remote_plugin: false },
+      apps: { _default: { enabled: false } },
+      plugins: { _default: { enabled: false } },
+    };
     // The app-server may still be starting: retry like the ChatGPT install path.
     const deadline = Date.now() + CODEX_PLUGIN_RUNTIME_INSTALL_DEADLINE_MS;
     let lastError = new Error("Codex plugin disable deadline expired before the first attempt.");
@@ -2266,8 +2277,8 @@ async function installCodexPlugins(runtime, failures = [], request) {
   if (Object.keys(selections).length > 0 && typeof request !== "function") {
     throw new Error("Codex plugin preparation requires a native request caller.");
   }
-  if (process.env.CODEX_LOGIN_MODE === "api_key" || !hasEnabledPluginSelections(runtime)) {
-    return disableCodexSelections(selections, failures, request);
+  if (process.env.CODEX_LOGIN_MODE === "api_key"${skipDisabledCatalog}) {
+    return disableCodexSelectionsWithoutChatGptLogin(selections, failures, request);
   }
   const deadline = Date.now() + CODEX_PLUGIN_RUNTIME_INSTALL_DEADLINE_MS;
   let lastError = new Error("Codex plugin installation deadline expired before the first attempt.");
@@ -4498,7 +4509,7 @@ const { mkdirSync, mkdtempSync, rmSync } = require("node:fs");
 const { spawn, spawnSync } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
 
-${pluginRuntimeHelpers(!withNode)}
+${pluginRuntimeHelpers(!withNode, false, false, !computeOwned)}
 ${AUTH_PROBE_FAILURE_HELPER}
 ${CODEX_FAILURE_OUTPUT_CLASS_HELPER}
 ${CODEX_STDERR_FILTER_HELPER}

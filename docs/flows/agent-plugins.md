@@ -216,7 +216,7 @@ workspace/session/model changes and strict review. Codex 0.156 readback omits
 execution-time managed app/tool requirements; [effective-policy proof](../testing/plugins.md#current-proof-notes)
 remains necessary.
 
-`runtime-entrypoints.ts:disableCodexSelections` disables enabled
+`runtime-entrypoints.ts:disableCodexSelectionsWithoutChatGptLogin` disables enabled
 selections and app/plugin features for API-key logins when best-effort preparation
 allows authentication warnings. API-key logins cannot install remote plugins.
 Startup verifies both default-off tables before handing off readiness.

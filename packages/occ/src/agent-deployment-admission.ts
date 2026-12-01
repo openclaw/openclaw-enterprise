@@ -406,7 +406,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         );
       }
       const request = { ...accountRoute, requestPolicy: { type: "http", method, path } } as const;
-      automaticNetwork.push(request);
+      if (!sandboxNetworkGrantsWithinCeiling([request], networkGrants)) {
+        automaticNetwork.push(request);
+      }
       requests.push(request);
     }
     const binding: DeploymentCredentialBinding = {
@@ -1416,12 +1418,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const delivery =
         stagedModel ??
         (admittedSources.descriptions.size > 0 ? prepareCredentialDelivery(sandbox) : undefined);
+      const dedicatedCodex = revisionHarness.id === "codex" && revisionHarness.mode === "dedicated";
+      const hasEnabledPlugin = Object.values(pluginState?.plugins ?? {}).some(
+        ({ enabled }) => enabled,
+      );
       const hostedAccountRequests =
-        fixedPat &&
-        revisionHarness.id === "codex" &&
-        revisionHarness.mode === "dedicated" &&
-        pluginState &&
-        Object.values(pluginState.plugins).some((selection) => selection.enabled)
+        fixedPat && dedicatedCodex && hasEnabledPlugin && pluginState
           ? driver?.hostedAccountRequests?.(pluginState.plugins)
           : undefined;
       const credentialDeployment =
@@ -1515,13 +1517,15 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
       const policyScope = {
         repositoryCredentials: repositoryCredentials !== undefined,
-        ...(fixedPat && {
-          pluginArtifactConsumer: hostedAccountRequests?.length
-            ? (credentialDeployment?.injectionPolicies.find(
-                ({ bindingRef }) => bindingRef === "model",
-              )?.allowedRequests[0]?.binary ?? null)
-            : null,
-        }),
+        ...(dedicatedCodex &&
+          !protectedExecution &&
+          (fixedPat || !hasEnabledPlugin) && {
+            pluginArtifactConsumer: hostedAccountRequests?.length
+              ? (credentialDeployment?.injectionPolicies.find(
+                  ({ bindingRef }) => bindingRef === "model",
+                )?.allowedRequests[0]?.binary ?? null)
+              : null,
+          }),
       };
       const sandboxSnapshot = await dependencies.sandboxPolicy.admitDeploymentSnapshot(
         policy,

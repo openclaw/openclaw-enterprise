@@ -113,26 +113,25 @@ not satisfy the per-Agent production requirement below.
 
 ### Protected Codex artifact rules
 
-For protected, dedicated Codex repository execution, select
-[approved artifact rules](../../snippets/openshell-quickstart/plugin-network-policy.yaml)
-with `policy.codexArtifactRuleNames`, for example
-`codexArtifactRuleNames: [codex-plugin-artifacts]`. Each name must identify exactly
-one existing `policy.networkPolicies` rule. Omission grants no artifact access.
+List [approved artifact rules](../../snippets/openshell-quickstart/plugin-network-policy.yaml)
+in `policy.codexArtifactRuleNames`, for example
+`codexArtifactRuleNames: [codex-plugin-artifacts]`. Each name must identify
+exactly one `policy.networkPolicies` rule.
 
-Selected rules require the bundled Codex executable paths, exact DNS hosts,
-port 443, `protocol: rest`, `enforcement: enforce` and `access: read_only`.
-Omit `tls` for verified REST TLS inspection. Admission refuses explicit skip and
-deprecated termination modes. Wildcards, numeric
-addresses, GitHub repository hosts, reserved names and credential/provider fields are refused.
+Require bundled Codex executable paths, exact DNS hosts, port 443,
+`protocol: rest`, `enforcement: enforce` and `access: read_only`.
+Omit `tls` for verified REST TLS inspection. Admission rejects explicit TLS
+modes, wildcards, IP addresses, GitHub repository hosts, reserved names,
+credential fields and Provider fields.
 
-For protected repository execution, admission freezes only that qualified map with empty Agent additions. Preparation
-and replay use the revision, even if Installation defaults change. Select a new
-revision to change artifact authority. Live Agent policy apply remains unavailable.
+Protected dedicated Codex repository execution freezes only the declared rules
+with empty Agent additions. Without a declaration it grants no artifact access.
+Preparation and replay use the saved rules. Live apply is unavailable. Changing
+them requires a new revision.
 
-For a dedicated Codex Agent with a staged PAT, OpenShell includes the declared
-artifact rules only when the Agent enables a hosted plugin. It restricts each
-rule to the executable admitted for the PAT. Package hosts receive
-credential-free requests. Other Installation defaults keep their own scope.
+For standalone dedicated Codex Agents, OpenShell removes the declared rules when
+no plugin is enabled. With a hosted plugin and a staged PAT, package downloads
+use the admitted executable and carry no PAT. Other defaults keep their scope.
 
 ### Gateway readiness and workspace
 

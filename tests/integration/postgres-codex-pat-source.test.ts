@@ -96,7 +96,7 @@ test(
     });
     assert.ok(runtime.credentialDeliveryRegistration);
     assert.equal(Object.hasOwn(runtime.installation.drivers, "credential_gateway"), false);
-    const grants = ["auth.openai.com", "chatgpt.com"].map((host, index) => ({
+    const grants = ["auth.openai.com", "chatgpt.com", "api.openai.com"].map((host, index) => ({
       id: `codex-pat-${index}`,
       binary: OPEN_SHELL_CODEX_BINARIES[0],
       host,
@@ -189,13 +189,17 @@ test(
     });
     assert.equal(configuration.statusCode, 201, configuration.body);
     const configurationId: string = configuration.json().data.id;
-    async function deployPatAgent(name: string, plugins?: PluginDesiredState) {
+    async function deployAgent(
+      name: string,
+      plugins?: PluginDesiredState,
+      modelSourceId = sourceId,
+    ) {
       const created = await request("POST", `${base}/agents`, {
         name,
         executionMode: "dedicated",
         configurationId,
-        harnessAuth: { method: "credential_source", sourceId },
-        credentialSources: [{ sourceId }],
+        harnessAuth: { method: "credential_source", sourceId: modelSourceId },
+        credentialSources: [{ sourceId: modelSourceId }],
         ...(plugins && { plugins }),
       });
       assert.equal(created.statusCode, 201, created.body);
@@ -210,7 +214,7 @@ test(
     }
 
     // A model-only Agent sharing this PAT must receive only the fixed model requests.
-    const revision = await deployPatAgent("PAT Agent");
+    const revision = await deployAgent("PAT Agent");
     assert.ok(revision.sandboxPolicy);
     assert.equal(Object.hasOwn(revision.sandboxPolicy.defaults, artifactRule.name), false);
     const [binding] = revision.credentialDeployment?.bindings ?? [];
@@ -241,7 +245,7 @@ test(
     assert.doesNotMatch(JSON.stringify(revision), new RegExp(pat));
 
     const linear = "codex-plugin:linear@openai-curated-remote";
-    const linked = await deployPatAgent("Hosted plugin Agent", {
+    const linked = await deployAgent("Hosted plugin Agent", {
       [linear]: { enabled: true },
       "codex-plugin:slack@openai-curated-remote": { enabled: false },
     });
@@ -288,10 +292,21 @@ test(
     assert.deepEqual(new Set(linkedInjection.allowedRequests), approvedRequests);
     assert.deepEqual(new Set(linkedPolicy.networkAccessPolicy.allowed), approvedRequests);
 
-    const disabled = await deployPatAgent("Disabled plugin Agent", {
+    const disabled = await deployAgent("Disabled plugin Agent", {
       [linear]: { enabled: false },
     });
     assert.deepEqual(disabled.credentialDeployment, revision.credentialDeployment);
     assert.deepEqual(disabled.sandboxPolicy?.defaults, revision.sandboxPolicy.defaults);
+
+    // A model-only Agent excludes plugin packages even when its model uses an API key.
+    const apiKey = await request("POST", `${base}/credential-sources`, {
+      name: "Model API key",
+      type: "static",
+      config: { provider_preset: "openai" },
+      secret: randomUUID(),
+    });
+    assert.equal(apiKey.statusCode, 201, apiKey.body);
+    const modelOnly = await deployAgent("API key Agent", undefined, apiKey.json().data.id);
+    assert.deepEqual(modelOnly.sandboxPolicy?.defaults, revision.sandboxPolicy.defaults);
   },
 );

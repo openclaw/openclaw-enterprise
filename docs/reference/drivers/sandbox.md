@@ -193,30 +193,29 @@ node route without Kubernetes namespace or Pod selectors for its Sandboxes.
 
 ### Optional network policy operations
 
-`networkPolicy` declares `wildcards`, `portRanges`, and `live` support. An
-implementation advertising it must declare the configuration contribution
-`{ scope: "agent", key: "sandbox-network-policy" }` for `{ additions }`, using the
+`networkPolicy` declares `wildcards`, `portRanges`, and `live` support. Register
+`{ scope: "agent", key: "sandbox-network-policy" }` for `{ additions }` using the
 [shared definition contract](selection.md#configuration-definitions-and-discovery).
-OCC resolves this definition through the registry before admission. For invalid
-settings, throw `ConfigurationValidationError` and identify the rejected fields
-in `error.details` without including secret values.
-`admitNetworkPolicy(additions, version, defaults?, scope?)` validates every requested
-constraint and returns a detached snapshot of Driver identity, version, defaults,
-and additions. Provisioning uses that saved policy even if startup defaults change. `scope.repositoryCredentials` marks an
-Agent with repository bindings: a Driver that routes repository hosts only through
-its own path refuses a rule that reaches them with a
-`SandboxNetworkPolicyConflictError` naming the rule. For a staged Codex PAT,
-`scope.pluginArtifactConsumer` names the executable that can download packages
-for enabled hosted plugins. A null consumer removes declared plugin artifact
-rules. Repository admission uses the same scope when checking the base policy.
+OCC resolves it before admission. For invalid settings, throw
+`ConfigurationValidationError` with rejected field paths in `error.details`.
+Omit secret values.
 
-`observeNetworkPolicy(context, snapshot)` returns the provider resource version,
-policy version, load state, and whether the complete candidate matches.
+`admitNetworkPolicy(additions, version, defaults?, scope?)` validates requested
+constraints and returns a detached snapshot of Driver identity, version, defaults,
+and additions. Provisioning uses this snapshot after startup defaults change.
+With `scope.repositoryCredentials`, reject grants that bypass the Driver's
+repository route with a `SandboxNetworkPolicyConflictError` naming the rule.
+For a staged Codex PAT, `scope.pluginArtifactConsumer` names the executable
+eligible for declared package downloads. OCC passes null to remove those rules
+from every standalone dedicated Codex Agent without an enabled plugin.
+Repository admission checks the same scope.
+
+`observeNetworkPolicy(context, snapshot)` returns provider resource version,
+policy version, load state, and whether the complete policy matches.
 `applyNetworkPolicy(context, {snapshot, expectedProviderVersion, operationId})`
-must apply the change only at the expected provider version and must tolerate a
-retry with the same operation ID. OCC confirms application only when the full
-policy matches the requested snapshot and the provider has loaded that version.
-Reject a change that would discard static, default, or generated policy.
+checks the provider version and supports retries with the same operation ID.
+OCC confirms the change once the provider loads the matching snapshot.
+Preserve static, default, and generated policy.
 
 `readPolicyRecommendations(context, limit)` must honor `limit`. OCC currently
 requests at most 32 suggestions. Return each suggestion's ID, grant, status,

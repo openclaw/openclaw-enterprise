@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-11-30
-last_updated_session: authoring-run/57fc1a58-2a28-4131-a3b3-2374db4f4acf
+last_updated_session: authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008
 ---
 
 # Credential source lifecycle flow
@@ -194,6 +194,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 16:10: Link selected hosted plugin requests to their deployment flow. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - a65a873c4208b6a452b9f58d51b219e920dc4bd7)
 
 - 2026-11-30 11:27: Trace OpenShell policy retries after the Sandbox resource version changes. (authoring-run/57fc1a58-2a28-4131-a3b3-2374db4f4acf - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)
 

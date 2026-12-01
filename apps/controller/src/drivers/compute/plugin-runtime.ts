@@ -221,11 +221,10 @@ function codexToml(
   runtime: Extract<PluginRuntimeSpec, { readonly kind: "codex" }>,
   approvalPolicy: string | undefined,
   pluginDefaults: boolean,
+  enableFeatures = Object.values(runtime.selections).some((selection) => selection.enabled),
 ): string {
   const plugins = `${
-    Object.values(runtime.selections).some((selection) => selection.enabled)
-      ? CODEX_SELECTED_PLUGIN_FEATURES_TOML
-      : CODEX_NO_PLUGIN_FEATURES_TOML
+    enableFeatures ? CODEX_SELECTED_PLUGIN_FEATURES_TOML : CODEX_NO_PLUGIN_FEATURES_TOML
   }${pluginDefaults ? CODEX_PLUGIN_DEFAULTS_TOML : ""}`;
   const configuration =
     (runtime.providerTools === "none" ? 'web_search = "disabled"\n\n' : "") +
@@ -287,8 +286,9 @@ export function pluginRuntimeConfigMapData(
  * prepared before a controller upgrade keeps the files its Pods mounted until the Agent
  * is deployed again. Only Codex `config.toml` changed: on 2026-10-09 #508 added the
  * `[plugins._default]` table and #1995 the native `approval_policy`, and on 2026-10-10
- * `on-failure` became `on-request` there.
- * TODO: remove once no Codex revision prepared before that last change can still be active;
+ * `on-failure` became `on-request` there. Before selection-scoped plugin routes, a
+ * nonempty selection enabled plugin features even if every plugin was disabled.
+ * TODO: remove once no Codex revision prepared before these changes can still be active;
  * deploying the Agent again replaces it.
  */
 export function pluginRuntimeEarlierConfigMapData(
@@ -298,11 +298,14 @@ export function pluginRuntimeEarlierConfigMapData(
     return [];
   }
   const current = codexConfigurationToml(runtime);
-  return [
-    codexToml(runtime, runtime.approvalPolicy, true),
-    codexToml(runtime, undefined, true),
-    codexToml(runtime, undefined, false),
-  ]
+  const hadSelections = Object.keys(runtime.selections).length > 0;
+  const earlier = new Set([
+    codexToml(runtime, nativeCodexApprovalPolicy(runtime.approvalPolicy), true, hadSelections),
+    codexToml(runtime, runtime.approvalPolicy, true, hadSelections),
+    codexToml(runtime, undefined, true, hadSelections),
+    codexToml(runtime, undefined, false, hadSelections),
+  ]);
+  return [...earlier]
     .filter((config) => config !== current)
     .map((config) => configMapData(runtime, config));
 }
