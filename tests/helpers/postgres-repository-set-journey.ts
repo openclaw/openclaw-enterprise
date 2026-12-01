@@ -1,4 +1,4 @@
-import { createHarnessConfiguration } from "./harness-configuration.mjs";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { createTestKubernetesComputeDriver } from "./kubernetes-compute.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";

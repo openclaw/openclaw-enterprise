@@ -10,7 +10,7 @@ import type {
   AgentRevision,
   SecretEnvironmentProjection,
 } from "../../packages/contracts/src/index.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.ts";
 import {
   podTemplate,

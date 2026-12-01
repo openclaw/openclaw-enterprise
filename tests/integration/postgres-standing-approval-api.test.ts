@@ -36,7 +36,7 @@ import { createTestConfigurationDriver } from "../helpers/configuration-driver.t
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { cookieHeaderFromSetCookie, signInToControllerApp } from "../helpers/auth-session.ts";
 import { injectJson } from "../helpers/inject-json.ts";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";

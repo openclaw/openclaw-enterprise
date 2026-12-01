@@ -22,7 +22,7 @@ import type {
 import { startNativeTcpProbe } from "./openshell-token-service-raw-tcp.ts";
 import { verifyNativeGitPush } from "./openshell-token-service-git-push.ts";
 import { verifyNativePullRequest } from "./openshell-token-service-pull-request.ts";
-import { createHarnessConfiguration } from "./harness-configuration.mjs";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { waitUntil } from "./wait-for.ts";
 
 const selection = "OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT";
