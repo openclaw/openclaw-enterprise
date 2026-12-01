@@ -5,10 +5,10 @@ that bundles `msteams`. The console supports one selected Team, channel and memb
 IDs, channel sender restrictions, mentions, and separate personal-message
 policies. The native Teams plugin handles messages and replies.
 
-This integration currently targets Microsoft Public cloud with an app password.
-Live SharePoint and OneDrive attachment downloads, SSO, federated credentials,
-sovereign clouds, and Teams approval workflows are not qualified.
-See [Teams verification](../../testing/teams.md) before using it beyond testing.
+The integration supports Microsoft Public cloud with an app password.
+Deployment refuses other clouds. See the
+[supported scope and limits](../../reference/drivers/teams-channel.md#limits)
+before using it beyond testing.
 
 ## Prepare the operator prerequisites
 
@@ -18,8 +18,8 @@ ID, and client secret available; the client secret becomes a static
 [Credential Source](../../reference/credential-sources.md) in the Namespace.
 Install the Teams app in the personal or team scopes you intend to use.
 
-Configure a separate public HTTPS origin for callbacks. Its certificate must be
-trusted by Microsoft. Forward public TCP/443 to the **channels** listener only;
+Configure a separate public HTTPS origin for callbacks, with a certificate that
+Microsoft trusts. Forward public TCP/443 to the **channels** listener only;
 the private gateway administrative listener must retain its private access.
 Set these Helm values, replacing the hostname, Secret, and ingress selectors:
 
@@ -73,18 +73,11 @@ Teams deletes its callback route, so Microsoft can no longer reach it.
    Use OCE resource IDs, not Kubernetes namespace names. Send a permitted
    personal message or channel mention and verify the reply in Teams.
 
-The callback accepts only POST at that exact Agent path and rewrites it to the
-native `/api/messages` handler. The Teams SDK validates Microsoft's bearer
-token. The route removes OCE identity, scope, API-key, and cookie headers. It
-does not require an OCE session or admit gateway administrative paths.
-Callback ownership follows the serving revision. A failed candidate cannot
-remove its predecessor's callback; stopping or deleting the serving revision
-removes the route and its authentication-policy override.
-
-Advanced native configurations remain inspectable and can be disabled in the
-console. Unsupported editor shapes require the Configuration API; the editor
-does not flatten multiple teams or wildcard access rules. Custom webhook paths
-and legacy webhook listeners fail deployment admission.
+The [callback route](../../reference/drivers/kubernetes-compute/networking-and-isolation.md#teams-callbacks)
+accepts only this path and follows the serving revision. Custom webhook paths
+and legacy webhook listeners fail deployment admission. The editor does not
+flatten multiple Teams or wildcard access rules; see
+[advanced channel shapes](../../reference/console/versions-and-channel-drafts.md).
 
 ## Configure outgoing channel files
 
@@ -95,12 +88,11 @@ or a site URL. OCE saves this as native `channels.msteams.sharePointSiteId`;
 the Configuration API and `occ configuration update` use the same setting.
 Clearing the field removes it. Existing advanced settings remain intact.
 
-The pinned native plugin uploads to `OpenClawShared` in that site's default
+The native plugin uploads to `OpenClawShared` in that site's default
 document library, independently of the selected Team/channel. The app needs
 Microsoft Graph permission and a write grant for the destination; prefer
 `Sites.Selected` with a grant to the intended site rather than tenant-wide access.
-A write grant alone does not prove the complete upload and sharing operation
-will succeed. Group-chat sharing also needs a supported chat-member read grant.
+Group-chat sharing also needs a supported chat-member read grant.
 OCE does not grant these permissions, discover a destination automatically, or
 open network destinations when this field is saved.
 
@@ -108,14 +100,14 @@ For channel files, the native plugin creates organization-scoped view links:
 people signed into the organization who obtain the link can access the file,
 including people outside the Team. Group chats use links for the resolved chat
 members; existing site/library permissions still apply. These are native
-[upload and sharing semantics](https://github.com/openclaw/openclaw/blob/554f0b886bde6c089578c49967227f8b50d1cf16/extensions/msteams/src/graph-upload.ts),
+[upload and sharing semantics](https://github.com/openclaw/openclaw/blob/67f29364a94a82f93ca37e28f7e2d980ae05205a/extensions/msteams/src/graph-upload.ts),
 not additional restrictions enforced by the editor.
 
 Leave the destination empty when channel/group document sending is unnecessary.
 Text messaging and personal-chat file consent do not require it; channel/group
 images can use the native inline path when no site is configured. Incoming
 attachment downloads use message references and have separate permissions and
-network requirements. Live outgoing file delivery remains unqualified.
+network requirements.
 
 ## Prepare attachment downloads
 
@@ -130,8 +122,7 @@ Graph when the callback does not provide a downloadable attachment.
 For a file reference in SharePoint or OneDrive, the bot also needs application
 read access to the referenced file. Microsoft lists `Files.Read.All` for the
 [app-only download endpoint](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0).
-That permission grants read access to files across the tenant. Live
-SharePoint and OneDrive file downloads still require separate verification.
+That permission grants read access to files across the tenant.
 
 For a controlled trial, review the actual attachment and redirect hostnames
 without recording signed URLs. Set the required hosts in the Installation's
@@ -151,14 +142,10 @@ drivers:
           - files.blob.core.windows.net
 ```
 
-`fileHosts` defaults to empty and accepts up to 32 unique, exact lowercase
-subdomains of `sharepoint.com`, `sharepoint-df.com`, `1drv.com`, `onedrive.com`
-or `blob.core.windows.net`. Enter each required redirect hostname separately.
-Restart OCC to load the change, then deploy a revision to apply the updated
-destination policy. The Teams Driver adds these hosts only to Gateways with
-Teams enabled. Envoy admits only these exact names and, without an upstream
-proxy, checks the address it connects to on each tunnel. Native media and
-credential checks still apply.
+Enter each required redirect hostname separately; the
+[`fileHosts` reference](../../reference/drivers/teams-channel.md#configuration)
+lists the accepted names. Restart OCC to load the change, then deploy a revision
+to apply the updated destination policy.
 
 ## Use an upstream proxy
 
@@ -195,7 +182,7 @@ to those permissions, subject to your tenant's app and RSC policies. A personal
 installation alone does not grant access to a Team. See Microsoft's
 [RSC installation instructions](https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/rsc/grant-resource-specific-consent).
 No tenant-wide user or Team read grant is required, and these permissions do
-not allow reading channel messages. OCE does not grant Microsoft permissions.
+not allow reading channel messages.
 
 In the editor, enter app and tenant IDs and select the app password Credential
 Source. In Teams, use **Get link to team**, then paste that link in **Team ID or
@@ -208,8 +195,7 @@ Team link again when reopening to browse names. See the
 visibility limits.
 
 The API uses the managed fleet's OCC listener for Microsoft OAuth and Graph
-requests. If consent or egress is missing, enter exact IDs. Directory consent
-is optional for bot deployment.
+requests. If consent or egress is missing, enter exact IDs.
 
 ## Diagnose a missing reply
 

@@ -94,7 +94,7 @@ API keys. Other paths have no callback route.
 
 ### 3. Authenticate and process the activity
 
-The [pinned native monitor](https://github.com/openclaw/openclaw/blob/82b682c627ba8bfc2c2bd51cf46ad8f51c583857/extensions/msteams/src/monitor.ts)
+The [pinned native monitor](https://github.com/openclaw/openclaw/blob/67f29364a94a82f93ca37e28f7e2d980ae05205a/extensions/msteams/src/monitor.ts)
 `extensions/msteams/src/monitor.ts:monitorMSTeamsProvider` registers
 `/api/messages` with plugin authentication. Its Express adapter and
 Microsoft Teams SDK reject unauthenticated activities before Agent execution.
@@ -103,7 +103,7 @@ sends the response using its admitted app credentials through provider egress.
 
 ### 4. Fetch remote attachment bytes
 
-The [pinned native attachment downloader](https://github.com/openclaw/openclaw/blob/82b682c627ba8bfc2c2bd51cf46ad8f51c583857/extensions/msteams/src/attachments/download.ts)
+The [pinned native attachment downloader](https://github.com/openclaw/openclaw/blob/67f29364a94a82f93ca37e28f7e2d980ae05205a/extensions/msteams/src/attachments/download.ts)
 `extensions/msteams/src/attachments/download.ts:downloadMSTeamsAttachments` retains its media-host admission,
 redirect and authentication-header policy. Its guarded fetch uses the Gateway's
 managed Envoy listener. `apps/controller/src/drivers/channel/teams.ts:TeamsChannelDriver.enableRouting`
@@ -152,8 +152,8 @@ by the serving revision.
 
 - 2026-11-05 03:21: Document early channel prerequisite refusal before deployment work in the accompanying change. (authoring-run/d608e15a-be6e-41e1-8b09-5470f5abc4bc - 24ce51f702664d3f3fc450bb9b1b7c563664e267)
 
-- 2026-11-05 00:21: Refresh callback, provider transport, and typed Console owners against pinned upstream in the accompanying uncommitted merge. (authoring-run/eb325c8c-65eb-4385-a7c0-21c2839e6da6 - 93c1dc4f24b9f544b26a451b71a0cfeff34be4fc)
+- 2026-11-05 00:21: Refresh callback, provider transport, and typed Console owners against pinned upstream. (authoring-run/eb325c8c-65eb-4385-a7c0-21c2839e6da6 - 93c1dc4f24b9f544b26a451b71a0cfeff34be4fc)
 
-- 2026-10-15 13:12: Document reviewed proxy delegation and exact Teams storage destinations in the accompanying uncommitted change (authoring-run/d5112085-b889-44de-a3c9-3fc6420c77cb - 339aa5d26f4c)
+- 2026-10-15 13:12: Document reviewed proxy delegation and exact Teams storage destinations (authoring-run/d5112085-b889-44de-a3c9-3fc6420c77cb - 339aa5d26f4c)
 - 2026-10-10 22:48: Preserve the native Teams default callback path during deployment admission (authoring-run/4c4cf7ac-5025-4ac6-9cb5-1ae3fcc217a9 - a2f7ad762117)
 - 2026-10-06 16:42: Documented the source-backed Teams callback path (codex/authoring-run/5ef92e66-9d7a-4101-a43a-59a23d70ef72 - 447c387b63c1)

@@ -339,5 +339,15 @@ evidence from the issuing cluster. OCC does not accept it to
 
 ## Teams callbacks
 
-See [Teams setup](../../../guides/integrations/teams.md) for public callbacks,
-credentials, routing, cleanup, and verification.
+The public `channels` listener accepts only `POST` at
+`/namespaces/<namespace-id>/agents/<agent-id>/channels/msteams` and rewrites it
+to the native `/api/messages` handler. The Teams SDK validates Microsoft's
+bearer token. The route removes OCE identity, scope, API-key and cookie
+headers. It does not require an OCE session or admit Gateway administrative
+paths.
+
+Callback ownership follows the serving revision. A failed candidate cannot
+remove its predecessor's callback. Stopping or deleting the serving revision
+removes the route and its authentication-policy override. See
+[Teams setup](../../../guides/integrations/teams.md) for the public origin and
+credentials.

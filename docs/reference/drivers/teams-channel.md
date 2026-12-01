@@ -11,18 +11,25 @@ delivery remains the native `msteams` plugin's responsibility.
 
 Select it in [`drivers.channel`](channel.md#installation-selection). Its optional
 `fileHosts` list adds exact attachment storage hosts to the Envoy listener of
-each Gateway with Teams enabled; see
+each Gateway with Teams enabled. OCC directory requests never use these hosts.
+
+`fileHosts` defaults to empty. It accepts up to 32 unique, exact lowercase
+subdomains of `sharepoint.com`, `sharepoint-df.com`, `1drv.com`, `onedrive.com`
+or `blob.core.windows.net`. OCC loads the list at startup, and a new revision
+applies it. Envoy admits only these exact names and, without an upstream proxy,
+checks the address that it connects to on each tunnel. Native media and
+credential checks still apply. See
 [attachment setup](../../guides/integrations/teams.md#prepare-attachment-downloads).
-OCC directory requests never use these hosts.
 
 ## Interface
 
 Lookup uses the [ChannelDriver contract](channel.md). The Driver's
 `directoryContextSchema()` requires exactly the `appId`, `tenantId` and `teamId`
-UUIDs in `context`; OCC refuses other or missing keys with `400 INVALID_REQUEST`
-before TokenService resolves the Credential Source. The Driver refuses a cursor from another app, tenant,
-Team, kind or query the same way, before any Microsoft request. `teamId` is the Entra group ID used by
-Graph; returned `workspaceId` is the native Team ID used for bot routing.
+UUIDs in `context`. OCC refuses other or missing keys with `400 INVALID_REQUEST`
+before TokenService resolves the Credential Source. The Driver refuses a cursor
+from another app, tenant, Team, kind or query with the same error, before any
+Microsoft request. `teamId` is the Entra group ID that Graph uses. The returned
+`workspaceId` is the native Team ID that bot routing uses.
 `kind` selects `channels` or `users`. Searches match names, IDs and available
 member email addresses. Hydration resolves up to twenty selected IDs from the
 same bounded pages; an ID that those pages do not contain, such as a person
@@ -77,7 +84,13 @@ obsolete browser results.
 
 ## Limits
 
-This adapter supports Microsoft Public cloud with an app password. It lists
+OCE supports Teams on Microsoft Public cloud with an app password. Deployment
+refuses a `channels.msteams.cloud` value other than `Public`. SharePoint and
+OneDrive attachment downloads, outgoing channel files, SSO, federated
+credentials and Teams approval workflows are not qualified;
+[Teams verification](../../testing/teams.md) lists the live checks.
+
+The directory adapter lists
 standard channels and the selected Team's roster; private/shared channel
 discovery and organization-wide directory search are outside this scope.
 Known IDs outside the roster remain available through exact-ID entry. A label
@@ -88,9 +101,9 @@ if its page budget ends before determining the requested IDs.
 ## Troubleshooting
 
 Credential rejection, missing consent, rate limiting, malformed responses and
-unavailable providers return sanitized `CHANNEL_DIRECTORY_*` errors. Missing
-consent requires updating and installing the app in the selected Team; broader
-tenant permissions are unnecessary. Production lookup uses the [managed OCC listener](kubernetes-compute/channel-egress.md)
+unavailable providers return sanitized `CHANNEL_DIRECTORY_*` errors. For missing
+consent, follow [directory setup](../../guides/integrations/teams.md#enable-team-scoped-name-lookup);
+broader tenant permissions are unnecessary. Production lookup uses the [managed OCC listener](kubernetes-compute/channel-egress.md)
 for `login.microsoftonline.com:443` and `graph.microsoft.com:443`.
 Exact-ID entry remains available during lookup failures.
 

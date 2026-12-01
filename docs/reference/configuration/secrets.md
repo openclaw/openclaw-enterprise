@@ -304,8 +304,7 @@ For Slack or Teams setup, use a dedicated Agent with Kubernetes Compute and OCC 
 2. Enable the native Slack or Teams plugin and select the Sources in the Agent's Channel or Configuration editor. Saving requires `configuration:create` or `configuration:update` and `credential_source:operate` on each selected Source. Preserve the Agent's model settings.
 3. Deploy the updated Agent with `agent:deploy` and exact Source `operate` permission. The Agent service principal also needs exact Source `operate`. Managed transactional Native IAM can grant it during admission. Kubernetes Compute projects revision-scoped copies only into the dedicated Gateway. See [Gateway startup credentials](../drivers/kubernetes-compute/gateway-credentials.md).
 
-Teams message ingress uses the separate **channels** listener and an exact
-Agent-specific POST route to the native `/api/messages` handler. Its SDK validates
-Microsoft bearer tokens. Configure the public origin, certificate, and provider
-proxy before deployment; see [Teams setup](../../guides/integrations/teams.md)
-and [verification limits](../../testing/teams.md).
+Teams message ingress uses the separate **channels** listener and its
+[exact callback route](../drivers/kubernetes-compute/networking-and-isolation.md#teams-callbacks).
+Configure the public origin, certificate and provider proxy before deployment;
+see [Teams setup](../../guides/integrations/teams.md).

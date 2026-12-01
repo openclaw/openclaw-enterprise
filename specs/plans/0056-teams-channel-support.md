@@ -17,192 +17,164 @@ A Dedicated Agent can receive Microsoft Teams personal messages and mentions in
 selected channels, then reply through the bundled native plugin. OCE exposes
 essential access controls and an app-password Credential Source picker
 alongside Slack.
-The Kubernetes Compute Driver owns the exact callback route, serving-revision
-ownership, provider-only authentication override, and cleanup. OCC installs
-one Channel Driver per provider, as
-[RFC-20261120-channel-provider-drivers](../rfcs/20261120-channel-provider-drivers.md)
-proposes; the Teams Driver owns Team-scoped directory lookup and its
-attachment storage hosts.
 
 This implementation targets Microsoft Public cloud and password-based bot
 credentials. SSO, sovereign clouds, federated credentials, and Teams approvers
-are deferred. Existing Slack behavior
-and the OpenClaw source pin stay in scope for regression verification.
+are deferred. Existing Slack behavior and the OpenClaw source pin stay in scope
+for regression verification.
 
-## Delivery and proof
+## Design
 
-- Bundle `msteams` and its locked dependencies using the same source assembly
-  as Slack. Verify plugin discovery and actual SDK callback token rejection in
-  the runtime-image integration suite.
-- Extend the existing gateway-routing primitive with a separate callback
-  listener and exact POST route. Preserve Microsoft Authorization while removing
-  OCE administrative headers. Follow the serving Deployment's revision marker
-  and remove callback resources during disable, stop, and deletion.
-- Declare Microsoft Public cloud destinations through the Teams Channel Driver
-  for [managed channel egress](../rfcs/20261118-channel-egress.md). Teams
-  Gateways get their own Envoy listener; OCC directory requests use the
-  reserved OCC listener. Verify rejected destinations and retained Slack
-  tunnels. Earlier drafts extended a Slack proxy that the platform later removed.
-- Add the Teams editor through the shared channel save transaction and
-  Credential Source binding. Exercise persistence through the real development
-  API and inspect rebuilt Storybook states with screenshots and a short video.
-- Update the [operator guide](../../docs/guides/integrations/teams.md), current
-  configuration references, [flow](../../docs/flows/agent-channel-ingress.md), and
-  [verification boundary](../../docs/testing/teams.md).
+- **Runtime.** The runtime image bundles `msteams` and its locked dependencies
+  with the same source assembly as Slack.
+- **Callback route.** The Kubernetes Compute Driver extends the gateway-routing
+  primitive with a separate `channels` listener and an exact `POST` route for
+  each Agent. The route keeps Microsoft `Authorization`, removes OCE identity
+  and session headers, and follows the serving Deployment's revision marker.
+  Compute removes the route and its SecurityPolicy on disable, stop and
+  deletion. Deployment admission checks callback routing before a worker can
+  stop a predecessor; draft save stays allowed. Startup and the upgrade check
+  refuse a Compute callback hostname that differs from the Helm `channels`
+  listener.
+- **Channel Driver.** OCC installs one Channel Driver per provider, as
+  [RFC-20261120-channel-provider-drivers](../rfcs/20261120-channel-provider-drivers.md)
+  defines and its [primary plan](20261120-channel-provider-drivers.md)
+  delivers. This plan adds the Teams Driver, its `teams-channel` selection in
+  `drivers.channel`, and its lookup schema: the app, tenant and Team UUIDs,
+  declared with `directoryContextSchema()`. The Driver owns Team-scoped
+  directory lookup and the attachment storage hosts (`fileHosts`). Member
+  requests use Graph's default representation, because Graph refuses an
+  unqualified `userId` projection.
+- **Credentials.** On bundled Kubernetes Compute, a save or deployment refuses a
+  Teams `appPassword` that is not bound to a same-Namespace Credential Source.
+  The Teams editor, the Credentials tab and Create Agent select a static Source.
+  The directory lookup sends `sourceId`.
+- **Egress.** The Teams Driver declares Microsoft Public cloud destinations for
+  [managed channel egress](../rfcs/20261118-channel-egress.md). Teams Gateways
+  get their own Envoy listener, and OCC directory requests use the reserved OCC
+  listener. An
+  [Agent Gateway channel proxy](../../docs/reference/drivers/kubernetes-compute/channel-egress.md#upstream-proxy-configuration)
+  can also serve Teams Agents. Envoy admits only the Driver's destinations, and
+  the proxy owns final DNS resolution and address checks, including attachment
+  downloads. Teams Gateways keep the Compute-assigned Harness and peer status
+  hosts out of the process-wide channel proxy.
+- **Chat route.** The chat route keeps the trusted identity and scope headers
+  that it sets, and strips client `x-api-key` and Tailscale headers.
+- **Console.** The Teams editor uses the shared channel save transaction.
+- **Documentation.** The [operator guide](../../docs/guides/integrations/teams.md),
+  configuration references, [flow](../../docs/flows/agent-channel-ingress.md),
+  and [verification boundary](../../docs/testing/teams.md).
+
+## Delivery requirements
 
 Full delivery requires live Teams messages and real public Envoy ingress,
-including denied requests and lifecycle cutover/cleanup. A missing test tenant
-or public endpoint leaves those checks pending and keeps the PR in draft.
+including denied requests and lifecycle cutover and cleanup. A missing test
+tenant or public endpoint leaves those checks pending and keeps the PR in draft.
 Synthetic SDK rejection and fixture Kubernetes tests cannot replace that proof.
+Console persistence goes through the real development API, and changed
+Storybook states need rebuilt screenshots and a short video.
 
-## Current refresh and admission repair (2026-11-05)
+## Open holds
 
-The refresh onto `b891554203643c769f19d71860d03382bb9717bc` retains the typed
-Console owners, serving-revision routing and current runtime source pin.
+- Direct public Envoy ingress: a `channels` listener with public DNS and a
+  publicly trusted certificate, or an explicit reviewer decision that accepts
+  the Dev Tunnel evidence below.
+- Cross-tenant tokens.
+- SharePoint and OneDrive document downloads. Microsoft refused the file content
+  (`403 accessDenied`) and the `Sites.Selected` assignment for the available
+  admin session.
+- Native qualification on AMD64 at the final head. All runs so far used arm64.
+- Full upstream CI, including Linux First Agent Smoke.
 
-The follow-up checks Teams callback routing at deployment admission, before a
-worker can stop a predecessor. Draft save remains allowed. The existing native
-channel Compute case fails before this repair with a missing expected exception;
-the full repaired Compute suite passes 405/405 without skips. The supported real
-PostgreSQL/K3d provisioning file passes 2/2 without skips, including refusal of
-Teams with missing Installation callback routing through the actual API's
-409 conflict contract, before provisioning admission. Its public message is
-intentionally generic. The initial assertion expected a private Driver diagnostic
-and was corrected to the existing public contract.
+## Verification record
 
-An attempted additional callback-Pod case lacked Gateway API/Envoy CRDs in this
-fixture lane and was removed in favor of extending the existing supported case.
-These results do not prove live public callback delivery or preservation of a
-serving callback Pod in this PR's fixture run.
+Each entry names the commit and environment that it used.
 
-Initial refresh evidence remains recorded in the PR: actual Chromium/WebKit
-channel browser checks 41/41; directory/runtime assets 26/26; API compatibility
-2/2; native image build checks 35 plus 99 Control UI cases and both type graphs;
-selected native Teams SDK rejection/guarded-media checks 2/2. The broad
-Compute/proxy/Helm run passed 529/530, then the repaired affected fixture passed
-1/1, not a single all-green 530-case run. The
-[Console gallery](https://gist.github.com/miguelbranco80/00cb9c549d8533c31eeb77935a9687e1)
-contains 14 states and a 21.44-second interaction recording using simulated state.
-Console and native image inputs are unchanged by this admission repair.
-
-Independent Codex review of the full refreshed diff at
-`95f24e2b12c0075475cb693f00f0cbc3103f1f0a` completed two passes with no
-actionable P0–P2 findings. Types, full lint, format, workspace, CI inventory,
-docs and flow checks passed; the 17-node flow rendered without errors and was
-visually inspected. Later changes record this result only. Exact-final-head native
-qualification on both architectures, approved live Teams messages/attachments,
-production public Envoy ingress and required CI remain before-merge holds.
-
-## Credential Sources and upstream refresh (2026-11-30)
-
-[RFC-20261120-channel-provider-drivers](../rfcs/20261120-channel-provider-drivers.md)
-merged to `main`. Before that merge, Slack channel credentials moved to
-Credential Sources. This refresh applies the same rule to Teams:
-
-- On bundled Kubernetes Compute, a save or deployment refuses a Teams
-  `appPassword` that is not bound to a same-Namespace Credential Source.
-- The Teams editor, the Credentials tab and Create Agent select a static
-  Credential Source for the app password. The directory lookup sends `sourceId`.
-- The QA `teams` scenario binds its invalid password through a static Source and
-  selects the OCC TokenService for that run.
-
-The plan number changed from 0045 to 0056 because `main` already uses 0045.
-At this refresh, the live Teams proof and Console media still used a Namespace
-Secret. The December verification below used a Credential Source.
-
-## Live Teams callback evidence (2026-12-01)
-
-At commit `3c12d1f14931927f683f8d44d5da9f3a562789f0`, Microsoft Teams sent
-signed callbacks through a temporary Dev Tunnel to the `channels` listener in
-a disposable Helm deployment. Envoy forwarded the callbacks to the native
-Teams Gateway. The bot used an app password from a static Credential Source.
-It replied in a personal chat before and after an Agent redeploy and replied
-in the original thread to an allowed channel mention.
-The Gateway received a denied sender's mention and an allowed sender's
-message without a mention. Neither received a reply.
-
-The same callback endpoint returned HTTP `200` for the configured bot and
-HTTP `401` for a Microsoft callback addressed to a second registered test bot.
-With `ChannelMessage.Read.Group` granted in the test Team, the Gateway saved
-the same inline PNG bytes that Graph returned. The Agent read digits found
-only in the image and replied in the original thread. SharePoint document byte
-delivery and cross-tenant behavior remain unverified.
-
-The Dev Tunnel provided public DNS and the public TLS certificate. The run
-qualifies Microsoft callback delivery through the Helm listener. Direct
-public ingress still needs a listener with public DNS and a publicly trusted
-certificate, or an explicit reviewer decision accepting the tunnel evidence
-for that hold.
-
-At controller commit `0218cda7769ec7a6fa2bad43d7c9ab2c213ba8ec`, the Helm-installed
-OCC used its Envoy egress listener to query Microsoft Graph. Channel and
-member lookup returned HTTP `200` with the expected IDs in the consented
-Team. Both lookups returned HTTP `400 CHANNEL_DIRECTORY_MISSING_SCOPE` in
-the Team without consent. Graph rejected the former unqualified `userId`
-field projection with HTTP `400`. The repaired member request uses the
-default Graph representation.
-
-## Contract split (2026-11-24)
-
-Review asked to land the Channel Driver contract change on its own. The
-per-provider Drivers, lookup `context`, `invalid_request` and `drivers.channel`
-selection now come from
-[RFC-20261120-channel-provider-drivers](../rfcs/20261120-channel-provider-drivers.md)
-and its [primary plan](20261120-channel-provider-drivers.md). That change makes the lookup `provider` optional: an omitted provider is Slack, so
-existing Slack clients keep working. Each Channel Driver declares its lookup
-fields with `directoryContextSchema()`, and OCC validates them. This plan
-adds only the Teams Driver, its `teams-channel` selection and its
-declared lookup schema (app, tenant and Team UUIDs).
-
-## Refresh and channel proxies (2026-11-23)
-
-The refresh onto `b951774841` follows the split of the OCC controller into
-modules: per-provider Channel Driver installation is in `driver-registry.ts`,
-directory dispatch in `setup-discovery.ts` and multi-provider validation in
-`deployment-channels.ts`. The chat-route header fix keeps the `browser` route
-unchanged.
-
-[Agent Gateway channel proxies](../../docs/reference/drivers/kubernetes-compute/channel-egress.md#upstream-proxy-configuration)
-also apply to Teams Agents. Envoy still admits only the Teams Driver's
-destinations; a selected proxy owns final DNS resolution and address checks,
-including attachment downloads. The Teams guide states this boundary.
-
-## Envoy egress port and Channel Driver selection (2026-11-20)
-
-The Teams implementation moved onto `e88dc58831`, which includes managed
-per-Agent channel egress. Review of that port changed the following:
-
-- OCC installs the Slack and Teams Drivers per provider instead of one composite
-  Driver. The lookup Driver input has no `provider` field; Drivers refuse
-  foreign context and cursors with `400 INVALID_REQUEST`. Teams storage hosts
-  move from Kubernetes Compute `runtime.channelEgress` to the `teams-channel`
-  selection in `drivers.channel`.
-- The chat route again keeps the trusted identity and scope headers that it
-  sets, and it now also strips client `x-api-key` and Tailscale headers.
-- Teams Gateways exclude the Compute-assigned Harness and peer status hosts from
-  the process-wide channel proxy.
-- Startup and the upgrade check refuse a Compute channel callback hostname that
-  differs from the Helm `channels` listener.
-
-Verification for this change is in the PR. Live Microsoft delivery, public
-callback ingress, attachments and native image qualification remain pending.
-
-## Original local verification record
-
-On 2026-10-06, the regular console/API channel suite passed all 16 cases,
+**2026-10-06, local.** The console/API channel suite passed all 16 cases,
 including authorized Teams password binding and retained independent access
-policies. The real Helm packaging suite passed 34 cases. Kubernetes Compute
-and proxy conformance passed 239 cases with one Linux-only argument-limit case skipped on macOS.
-The four disposable real-cluster fixture cases passed without skips; they verify
-existing API/worker/NetworkPolicy behavior, not native Teams messages or public
-callback requests. Runtime-image integration separately verifies bundled SDK
-registration and token rejection with networking disabled. Storybook previews
-were rebuilt and all eight Teams states inspected; screenshots and a short
-interaction video stay outside the checkout for PR attachment.
+policies. The real Helm packaging suite passed 34 cases. Kubernetes Compute and
+proxy conformance passed 239 cases, with one Linux-only argument-limit case
+skipped on macOS. The four disposable real-cluster fixture cases passed without
+skips. They verify existing API, worker and NetworkPolicy behavior, not native
+Teams messages or public callback requests. Runtime-image integration verified
+bundled SDK registration and token rejection with networking disabled. All eight
+rebuilt Teams Storybook states were inspected. Build, lint, formatting,
+workspace and module boundaries, flow structure, and docs length, navigation
+and link checks passed.
 
-Build, lint, formatting, workspace/module boundaries, flow structure, and docs
-length/navigation/link checks passed. These results do not remove the pending
-live Microsoft and public ingress holds above.
+**2026-11-05, refresh onto `b891554203643c769f19d71860d03382bb9717bc`.** Before
+the admission repair, the native channel Compute case failed with a missing
+expected exception. The repaired Compute suite passed 405/405 without skips.
+The real PostgreSQL and k3d provisioning file passed 2/2 without skips. It
+includes refusal of Teams with missing Installation callback routing, before
+provisioning admission, through the API's generic `409` conflict. A separate
+callback-Pod case lacked Gateway API and Envoy CRDs in that fixture lane, so
+the existing supported case was extended instead.
+
+- Chromium and WebKit channel browser checks 41/41; directory and runtime
+  assets 26/26; API compatibility 2/2.
+- Native image build checks 35, plus 99 Control UI cases and both type graphs;
+  native Teams SDK rejection and guarded-media checks 2/2.
+- The broad Compute, proxy and Helm run passed 529/530; the repaired fixture
+  then passed 1/1.
+- The
+  [Console gallery](https://gist.github.com/miguelbranco80/00cb9c549d8533c31eeb77935a9687e1)
+  holds 14 simulated states and a 21.44-second interaction recording.
+- Independent Codex review of the diff at
+  `95f24e2b12c0075475cb693f00f0cbc3103f1f0a` found no actionable P0–P2 issues
+  in two passes. The 17-node flow rendered and was inspected.
+
+None of these results prove live public callback delivery.
+
+**2026-11-20 to 2026-11-24, managed egress port and contract split.** The
+implementation moved onto `e88dc58831` (managed per-Agent channel egress) and
+then onto `b951774841` (OCC controller modules). Review moved the per-provider
+Driver contract into its own RFC and PR. The PR records the verification for
+these changes.
+
+**2026-11-30, Credential Sources and upstream refresh.** The plan number changed
+from 0045 to 0056 because `main` uses 0045. The QA `teams` scenario binds its
+invalid password through a static Source and selects the OCC TokenService.
+
+**2026-12-01, live Teams at `3c12d1f14931927f683f8d44d5da9f3a562789f0`.** A
+disposable arm64 k3d cluster ran the Helm-installed OCC, PostgreSQL and Envoy
+with a dedicated Codex Agent. The bot used an app password from a static
+Credential Source. Microsoft Teams sent signed callbacks through a temporary
+Dev Tunnel, which provided public DNS and TLS, to the Helm `channels` listener
+and the native Teams Gateway.
+
+- Microsoft validated the password through Envoy during deployment. A wrong
+  password returned `400 CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED`, and the
+  serving revision and Gateway Pod stayed. The QA rejection helper confirmed
+  this against the live release.
+- The bot replied in a personal chat before and after a Console redeploy onto a
+  new Gateway Pod. It replied in the original thread to an allowed channel
+  mention. A denied sender's mention and an allowed sender's message without a
+  mention reached the Gateway and got no reply.
+- The callback returned `200` for the configured bot and `401` for a Microsoft
+  callback addressed to a second registered bot. Through Envoy, unsigned and
+  forged-identity requests returned `401`. `GET`, a neighboring path and the
+  native admin path returned `404`.
+- With `ChannelMessage.Read.Group` granted in the test Team, the Gateway saved
+  the same inline PNG bytes that Graph returned. The Agent replied with digits
+  that only the image contained.
+- The Teams Gateway reached Graph and the configured OneDrive host with verified
+  TLS. Envoy refused an unlisted OneDrive host and Slack on that listener, and
+  the Harness could not use it. Agent deletion released the listener.
+- The credentialed Helm channel-egress case passed for Slack-only, Teams-only
+  and combined Agents. It verified cross-Agent listener denial in both
+  directions, Teams Harness denial, and one live Slack reply with one native
+  Codex turn after cutover.
+- Locally, 904 Teams, Console, Compute, Configuration, Helm and QA input cases
+  passed with one Linux-only skip. PostgreSQL Agent provisioning passed 58/58.
+  The arm64 runtime passed both bundled Teams checks, and the First Agent Smoke
+  helpers passed 8/8.
+
+**2026-12-01, member lookup fix at `0218cda7769ec7a6fa2bad43d7c9ab2c213ba8ec`.**
+Through the OCC Envoy listener, channel and member lookup returned the expected
+IDs in the consented Team. Both returned `400 CHANNEL_DIRECTORY_MISSING_SCOPE`
+in a Team without consent. The two lookup integration cases that failed before
+the fix pass after it.
 
 ## Change record
 
@@ -210,3 +182,4 @@ live Microsoft and public ingress holds above.
 - 2026-11-30: Moved the app password to Credential Sources and renumbered from 0045.
 - 2026-12-01: Recorded the live Teams callback evidence and the remaining public ingress hold.
 - 2026-12-01: Recorded the member lookup fix and the live Graph consent results.
+- 2026-12-01: Reorganized into current design, open holds and a dated verification record.
