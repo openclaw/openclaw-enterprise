@@ -12,7 +12,7 @@ author: jhjaggars
 
 ## Summary
 
-This defines the three responsibilities that selecting a Provider Harness outside the Kubernetes Compute Driver's Pod-selection reach lacks: how the provider's supervisor reaches only its own Agent's Gateway for the workspace-node connection, how OCE identifies its Sandboxes without Harness Pod labels, and who creates the Agent's workspace storage in the provider cluster. All extend the Sandbox Driver contract and reuse the per-Agent relay policy and workspace mount admission, so activation trimming keeps working. Because the network layer cannot fence a superseded revision's supervisor when source CIDRs are shared, the proposal adds an activation-time enrollment fence at the Agent Gateway and keeps the provider workspace claim Agent-scoped until final Agent deletion.
+This defines the three responsibilities that selecting a Provider Harness outside the Kubernetes Compute Driver's Pod-selection reach lacks: how the provider's supervisor reaches only its own Agent's Gateway for the workspace-node connection, how its Harness Pod labels reach a provider-managed gateway, and who creates the Agent's workspace storage in the provider cluster. All extend the Sandbox Driver contract and reuse the per-Agent relay policy and workspace mount admission, so activation trimming keeps working. Because the network layer cannot fence a superseded revision's supervisor when source CIDRs are shared, the proposal adds an activation-time enrollment fence at the Agent Gateway and keeps the provider workspace claim Agent-scoped until final Agent deletion.
 
 ## Motivation
 
@@ -27,7 +27,7 @@ A Sandbox Driver may own the dedicated Harness endpoint (the `harnessEndpoint` c
 
 - A remote provider configuration that activates a revision end to end — enrollment, model turns, cutover — with no manual provider-cluster setup beyond operator infrastructure.
 - The remote form preserves #2183's boundary as far as the network layer allows and supplies a fencing mechanism for the gap it cannot.
-- The callback, identity, and storage responsibilities are Driver contract changes, decided here per the repository's Driver-contract rule; the fence names its Agent Gateway owner.
+- The callback, label, and storage responsibilities are contract changes, decided here per the repository's Driver-contract rule; the fence names its Agent Gateway owner.
 - Fail closed: a remote form without a Sandbox Driver that implements the contract refuses at startup, never degrades to a broad grant.
 
 ## Non-goals
@@ -96,18 +96,13 @@ Building it needs a Gateway-side per-Agent accepted-enrollment record refusing s
 
 **Dev-only variant.** For single-address topologies — one provider node, NodePort or k3d — the driver returns its address as a `/32` (or `/128`): the same mechanism at its smallest range.
 
-### Sandbox identity without Pod labels
+### Harness Pod labels on a remote gateway
 
-A managed provider gateway decides which template labels it accepts. HyperShell renders `allowed_pod_labels` only for operator-mode gateways, and workspace mode is immutable after creation, so a managed gateway never gains the key: a live run against one failed every revision at sandbox creation with `SANDBOX_POD_LABELS_NOT_PERMITTED`, on `0.1.8-rhaiv.0` and `0.1.5`. OCE cannot list Pods in the provider cluster either, so labels there identify nothing.
+A provider gateway refuses template labels its Kubernetes driver does not allow. Today HyperShell renders `allowed_pod_labels` only for operator-mode gateways, and workspace mode is immutable after creation, so a managed gateway never gains the key: a live run against one failed every revision at sandbox creation with `SANDBOX_POD_LABELS_NOT_PERMITTED`, on `0.1.8-rhaiv.0` and `0.1.5`.
 
-The remote form sends no Harness Pod labels. It keeps the Workspace ownership metadata it already writes — the `app.kubernetes.io/managed-by` label and the `openclaw.dev/namespace-id` annotation (`openshell.ts:1289`) — and drops the labels Compute forwards as `template.labels` (`index.ts:12756`, `openshell.ts:2571`): `openclaw.dev/agent`, `openclaw.dev/revision`, `openclaw.dev/workload-role`, and `app.kubernetes.io/name`.
+The remote form therefore requires the gateway owner to allow OCE's Harness Pod labels. HyperShell is adding a per-gateway allowlist for managed-mode gateways in a separate change; the owner admits the keys OCE forwards as `template.labels` (`index.ts:12756`, `openshell.ts:2571`): `openclaw.dev/agent`, `openclaw.dev/revision`, `openclaw.dev/workload-role`, `app.kubernetes.io/name`, and the ownership labels.
 
-In OCE's driver:
-
-- Compute stops identifying a Harness by its Pods: the label-matched readiness and observation of agent Pods (`index.ts:11904`) gives way to the gateway's Sandbox record, whose id and status it reads (`openshell-gateway-client.ts:1916`).
-- The NetworkPolicies selecting `openclaw.dev/*` keep their meaning only for OCE-cluster Pods, such as the per-Agent policies selecting `openclaw.dev/workload-role: gateway` (`index.ts:14202`). The remote form adds no selector for provider Pods; the relay policy filled with CIDR peers stays the admission control.
-
-Local and `legacy` integration keep today's behaviour: supplied Harness labels, an `allowed_pod_labels` admitting `openclaw.dev/*`, and the label-matched Pod checks. Fencing inside the provider cluster is the gateway owner's.
+OCE's label contract does not change. Compute still matches and observes Harness Pods by label (`index.ts:11904`), and the NetworkPolicies selecting `openclaw.dev/*` keep their meaning (`index.ts:14202`). Fencing inside the provider cluster remains the gateway owner's.
 
 ### Workspace storage placement and lifecycle
 
@@ -184,9 +179,9 @@ The platform has no production consumers. The local Pod-peer form, embedded mode
 
 A future implementation may admit the form when:
 
-1. The Sandbox Driver contract carries the new members, the OpenShell driver implements them, and the remote form sends no Harness Pod labels.
+1. The Sandbox Driver contract carries the new members, the OpenShell driver implements them, and the gateway owner allows OCE's Harness Pod labels.
 2. Compute validates the form at startup, renders CIDR peers inside the per-Agent relay policy with the trusted-proxy refusal, and the Agent Gateway enforces the activation-driven fence before any Gateway effect.
-3. Workspace storage stays Agent-scoped and durable, and an integration test through the regular Agent workflow exercises activation, a model turn, foreign-node refusal, a retired predecessor refused after cutover, and a Sandbox created without Pod labels.
+3. Workspace storage stays Agent-scoped and durable, and an integration test through the regular Agent workflow exercises activation, a model turn, foreign-node refusal, a retired predecessor refused after cutover, and a Sandbox whose Pod labels the gateway allows.
 
 ## Open questions
 
