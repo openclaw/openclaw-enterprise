@@ -1131,7 +1131,7 @@ test("Create Agent clears approvers when the selected Harness has no plugin cata
   const people = page.getByRole("combobox", { name: "Default plugin approvers people" });
   await people.fill("UOTHER123");
   await people.press("Enter");
-  await page.locator('.slack-directory-chip[data-value="UOTHER123"]').waitFor();
+  await page.locator('.channel-directory-chip[data-value="UOTHER123"]').waitFor();
   await harness.selectOption("openclaw");
   await approvers.waitFor({ state: "hidden" });
   await enterManualModel(page, "single-catalog-model-key", "gpt-4.1");

@@ -1,6 +1,7 @@
 import type { PluginApprovers } from "@openclaw-enterprise/contracts";
 import { element } from "../dom.mjs";
-import { createSlackDirectoryField, type SlackDirectoryContext } from "./slack-directory.mjs";
+import { createChannelDirectoryField, type ChannelDirectoryContext } from "./channel-directory.mjs";
+import { SLACK_DIRECTORY } from "./slack-directory.mjs";
 
 export function createSlackApproverField({
   context,
@@ -15,7 +16,7 @@ export function createSlackApproverField({
   directorySetup = null,
   onDirectoryVisibilityChange,
 }: {
-  context: SlackDirectoryContext;
+  context: ChannelDirectoryContext;
   label: string;
   getSourceId(): string | null | undefined;
   agentId?: string;
@@ -52,12 +53,16 @@ export function createSlackApproverField({
     id,
     type: "hidden",
   });
-  const picker = createSlackDirectoryField({
+  const picker = createChannelDirectoryField({
     context,
+    provider: SLACK_DIRECTORY,
     kind: "users",
     control,
     label: `${label} people`,
-    getSourceId,
+    lookupInput: () => {
+      const sourceId = getSourceId();
+      return sourceId ? { sourceId } : null;
+    },
     agentId,
     qualifyUsers: true,
     lazyNames,

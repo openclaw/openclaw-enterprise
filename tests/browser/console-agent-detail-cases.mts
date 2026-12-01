@@ -35,8 +35,8 @@ import {
   expectReachableReason,
   expireSessionsWhenSettled,
   login,
-  setSlackSelection,
-  slackSelectionValue as readSlackSelection,
+  setDirectorySelection,
+  directorySelectionValue as readSlackSelection,
   nativeValues,
   newPage,
   nonAuthWriteRequests,
@@ -129,7 +129,7 @@ function slackSettings(value: unknown): Record<string, unknown> {
   return record(record(channels).slack);
 }
 
-async function slackSelectionValue(locator: Locator): Promise<string> {
+async function directorySelectionValue(locator: Locator): Promise<string> {
   return text(await readSlackSelection(locator));
 }
 
@@ -1561,9 +1561,9 @@ export function registerSettingsRefocusAndTabsCases(detailApp: ReturnType<typeof
         exact: true,
       });
       const allowEveryone = dialog.getByLabel("Who can use the agent in these channels?");
-      assert.equal(await slackSelectionValue(allowedUsers), "UKEEP123");
+      assert.equal(await directorySelectionValue(allowedUsers), "UKEEP123");
       assert.equal(await allowEveryone.inputValue(), "selected");
-      await setSlackSelection(
+      await setDirectorySelection(
         dialog.getByRole("combobox", { name: "Channels", exact: true }),
         "CKEEP123, CNEW123",
       );
@@ -3727,7 +3727,7 @@ export function registerSharingCredentialsAndChannelsCases(
     await page.clock.runFor(300);
     assert.equal(directoryBodies.filter((body) => body.query === "general").length, 2);
     await page.clock.resume();
-    assert.equal(await slackSelectionValue(channelSearch), "CEXIST123");
+    assert.equal(await directorySelectionValue(channelSearch), "CEXIST123");
     assert.equal(await page.getByRole("dialog").count(), 1);
     assert.ok(directoryBodies.some((body) => body.query === "general" && !body.ids));
     await channelSearch.press("ArrowUp");
@@ -3779,7 +3779,7 @@ export function registerSharingCredentialsAndChannelsCases(
     assert.equal(await channelSearch.getAttribute("aria-expanded"), "false");
     assert.equal(await channelSearch.getAttribute("aria-activedescendant"), null);
     assert.equal(await channelSearch.evaluate((input) => input === document.activeElement), false);
-    assert.equal(await slackSelectionValue(channelSearch), "CEXIST123");
+    assert.equal(await directorySelectionValue(channelSearch), "CEXIST123");
     assert.deepEqual(
       nonAuthWriteRequests(requests).filter((request) => request.path !== directoryPath),
       [],
@@ -3809,7 +3809,7 @@ export function registerSharingCredentialsAndChannelsCases(
     // A provider scan without matches still permits continuing to a later matching channel.
     await channelPicker.getByRole("button", { name: "Next page" }).click();
     await channelPicker.getByRole("option", { name: /GENERALX.*CUPPER123/ }).click();
-    assert.equal(await slackSelectionValue(channelSearch), "CEXIST123, CUPPER123");
+    assert.equal(await directorySelectionValue(channelSearch), "CEXIST123, CUPPER123");
     assert.ok(directoryBodies.some((body) => body.ids?.[0] === "GENERALX"));
     assert.ok(directoryBodies.some((body) => body.query === "GENERALX" && !body.ids));
     assert.ok(
@@ -3821,7 +3821,7 @@ export function registerSharingCredentialsAndChannelsCases(
     await channelSearch.press("ArrowDown");
     await channelSearch.press("Enter");
     assert.equal(await channelSearch.inputValue(), "");
-    assert.equal(await slackSelectionValue(channelSearch), "CEXIST123, CTEST456");
+    assert.equal(await directorySelectionValue(channelSearch), "CEXIST123, CTEST456");
     // Clearing specific people must not turn channel access into Everyone.
     await channelDialog
       .getByLabel("Who can use the agent in these channels?")
@@ -3830,7 +3830,7 @@ export function registerSharingCredentialsAndChannelsCases(
       name: "Allowed people in these channels",
       exact: true,
     });
-    await setSlackSelection(people, "UTEST123");
+    await setDirectorySelection(people, "UTEST123");
     await people
       .locator("..")
       .locator("..")
@@ -3882,7 +3882,7 @@ export function registerSharingCredentialsAndChannelsCases(
     await page.getByRole("button", { name: "Edit Slack" }).click();
     await page
       .getByRole("dialog", { name: "Edit Slack" })
-      .locator('.slack-directory-chip[data-value="CTEST456"]')
+      .locator('.channel-directory-chip[data-value="CTEST456"]')
       .getByText("#release-room")
       .waitFor();
   });
@@ -3962,14 +3962,16 @@ export function registerSharingCredentialsAndChannelsCases(
     const dialog = page.getByRole("dialog", { name: "Edit Slack" });
     assert.deepEqual(
       (
-        await slackSelectionValue(dialog.getByRole("combobox", { name: "Channels", exact: true }))
+        await directorySelectionValue(
+          dialog.getByRole("combobox", { name: "Channels", exact: true }),
+        )
       ).split(", "),
       channelIds,
     );
     assert.deepEqual(
       new Set(
         (
-          await slackSelectionValue(
+          await directorySelectionValue(
             dialog.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
           )
         ).split(", "),
@@ -3978,7 +3980,7 @@ export function registerSharingCredentialsAndChannelsCases(
     );
     assert.deepEqual(
       (
-        await slackSelectionValue(
+        await directorySelectionValue(
           dialog.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
         )
       ).split(", "),
@@ -3993,17 +3995,22 @@ export function registerSharingCredentialsAndChannelsCases(
       await search.focus();
       await search.locator("..").locator("..").getByRole("option", { name: candidate }).click();
     }
-    assert.equal(await dialog.locator('.slack-directory-chip[data-value="CEXIST123"]').count(), 0);
+    assert.equal(
+      await dialog.locator('.channel-directory-chip[data-value="CEXIST123"]').count(),
+      0,
+    );
     assert.deepEqual(
       (
-        await slackSelectionValue(dialog.getByRole("combobox", { name: "Channels", exact: true }))
+        await directorySelectionValue(
+          dialog.getByRole("combobox", { name: "Channels", exact: true }),
+        )
       ).split(", "),
       channelIds,
     );
     assert.deepEqual(
       new Set(
         (
-          await slackSelectionValue(
+          await directorySelectionValue(
             dialog.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
           )
         ).split(", "),
@@ -4012,7 +4019,7 @@ export function registerSharingCredentialsAndChannelsCases(
     );
     assert.deepEqual(
       (
-        await slackSelectionValue(
+        await directorySelectionValue(
           dialog.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
         )
       ).split(", "),

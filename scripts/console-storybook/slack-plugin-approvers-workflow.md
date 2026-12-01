@@ -14,4 +14,4 @@ These stories use production Console controls with simulated Agent, Credential S
    - From **Use OpenClaw routing**, choose **Selected Slack users**. Without adding anyone, check for `No Slack users selected. OpenClaw routing will apply.`
    - Choose **No Slack approvers**, then return to **Selected Slack users**. Check for `No Slack user can approve until people are selected.`
 
-See [Slack directory](slack-directory-workflow.md) for channel and user name lookup stories.
+See [Slack directory](channel-directory-workflow.md) for channel and user name lookup stories.

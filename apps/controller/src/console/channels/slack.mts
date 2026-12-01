@@ -1,8 +1,7 @@
-import type { SecretBinding } from "@openclaw-enterprise/contracts";
 import { element } from "../dom.mjs";
-import { createInlineStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
-import { SLACK_SECRET_BINDINGS } from "../agents/credentials.mjs";
-import { createSlackDirectoryField, isSlackConfigTarget } from "../agents/slack-directory.mjs";
+import { credentialSourceForBinding, SLACK_SECRET_BINDINGS } from "../agents/credentials.mjs";
+import { createChannelDirectoryField } from "../agents/channel-directory.mjs";
+import { isSlackConfigTarget, SLACK_DIRECTORY } from "../agents/slack-directory.mjs";
 import {
   environmentReferenceNames,
   secretInputShorthandName,
@@ -20,8 +19,13 @@ import {
   field,
   input,
   checkbox,
+  select,
+  showList,
+  CHANNEL_ACCESS,
+  createChannelCredentialPickers,
   uniqueList,
   arrayOfStrings,
+  channelSummary,
 } from "./shared-ui.mjs";
 
 const STANDARD_REFS = {
@@ -66,7 +70,6 @@ type SlackConfig = ChannelValues & {
   allowFrom?: string[];
   dm?: { enabled?: boolean };
 };
-type BindingField = (typeof SLACK_SECRET_BINDINGS)[number];
 const originalTargets = new WeakMap<
   HTMLFormElement,
   {
@@ -249,60 +252,6 @@ function updatedSlack(values: ChannelValues, body: HTMLFormElement) {
   return withProvider(values, "slack", config);
 }
 
-function updatedSecretBindings(context: ChannelDrawerContext) {
-  if (context.draftSecretBindings === undefined) {
-    return undefined;
-  }
-  return {
-    secretBindings: context.draftSecretBindings,
-  };
-}
-
-function bindingSource(binding: SecretBinding | undefined, namespaceId: string) {
-  const source = binding?.source;
-  return source?.kind === "credential_source" &&
-    source.namespaceId === namespaceId &&
-    (binding?.delivery === undefined || binding.delivery.type === "env")
-    ? source
-    : null;
-}
-
-function activeSecretBindings(context: ChannelDrawerContext) {
-  return context.draftSecretBindings ?? context.secretBindings ?? {};
-}
-
-function credentialReferenceField(
-  binding: BindingField,
-  context: ChannelDrawerContext,
-  body: HTMLFormElement,
-  onSelected: (key: string) => void,
-  onEnrollmentPending: (value: boolean) => void,
-) {
-  const picker = createInlineStaticCredentialSourcePicker(context, body, {
-    id: `slack-source-${binding.key.toLowerCase().replaceAll("_", "-")}`,
-    label: binding.label,
-    initial: bindingSource(activeSecretBindings(context)[binding.key], context.namespaceId),
-    inputClassName: "channel-field",
-    deliveryHint: "Slack delivery currently requires OCC TokenService and Kubernetes Compute.",
-    onChange(source) {
-      const next = { ...activeSecretBindings(context) };
-      if (source) {
-        next[binding.key] = { source, delivery: { type: "env" } };
-      } else {
-        delete next[binding.key];
-      }
-      context.draftSecretBindings = next;
-      onSelected(binding.key);
-    },
-    onPending: onEnrollmentPending,
-  });
-  picker.field.classList.add("channel-field", "channel-reference");
-  picker.control.classList.add("channel-select");
-  picker.control.dataset.channelBinding = "";
-  picker.setActive(true);
-  return picker;
-}
-
 function appendFields(body: HTMLFormElement, config: SlackConfig, context: ChannelDrawerContext) {
   const channelIds = Object.keys(config.channels ?? {});
   const firstChannel = Object.values(config.channels ?? {})[0];
@@ -314,17 +263,23 @@ function appendFields(body: HTMLFormElement, config: SlackConfig, context: Chann
   });
   const mention = firstChannel?.requireMention ?? config.requireMention ?? true;
   const allowedUsers = input("slack-allowed-user-ids", users.join(", "));
-  const getSourceId = () =>
-    bindingSource(activeSecretBindings(context).SLACK_BOT_TOKEN, context.namespaceId)?.id ?? null;
-  const workspace = element("p", { className: "hint slack-directory-workspace" });
+  const lookupInput = () => {
+    const source = credentialSourceForBinding(
+      (context.draftSecretBindings ?? context.secretBindings)?.SLACK_BOT_TOKEN,
+      context.namespaceId,
+    );
+    return source ? { sourceId: source.id } : null;
+  };
+  const workspace = element("p", { className: "hint channel-directory-workspace" });
   const channelInput = input("slack-channel-ids", channelIds.join(", "));
   const picker = (kind: "users" | "channels", control: HTMLInputElement, label: string) =>
-    createSlackDirectoryField({
+    createChannelDirectoryField({
       context,
+      provider: SLACK_DIRECTORY,
       kind,
       control,
       label,
-      getSourceId,
+      lookupInput,
       configurationId: context.configurationId,
       onWorkspace: (page) => {
         workspace.textContent = page
@@ -335,43 +290,34 @@ function appendFields(body: HTMLFormElement, config: SlackConfig, context: Chann
     });
   const channelPicker = picker("channels", channelInput, "Channels");
   const allowedUsersPicker = picker("users", allowedUsers, "Allowed people in these channels");
-  const access = element(
-    "select",
-    { id: "slack-channel-access" },
-    element("option", { value: "selected" }, "Specific people"),
-    element("option", { value: "everyone" }, "Everyone in these channels"),
+  const access = select(
+    "slack-channel-access",
+    CHANNEL_ACCESS,
+    channelIds.length > 0 && users.length === 0 ? "everyone" : "selected",
   );
-  access.value = channelIds.length > 0 && users.length === 0 ? "everyone" : "selected";
-  const updateAccessControls = () => {
-    allowedUsers.disabled = access.value === "everyone";
-    allowedUsersPicker.hidden = allowedUsers.disabled;
-    allowedUsersPicker.refreshValue();
-  };
+  const updateAccessControls = () =>
+    showList(allowedUsersPicker, allowedUsers, access.value !== "everyone");
   access.addEventListener("change", updateAccessControls);
   updateAccessControls();
-  const dmPolicy = element("select", { id: "slack-dm-policy" });
-  if (context.isConfigured && config.dmPolicy === undefined) {
-    dmPolicy.append(element("option", { value: "" }, "Runtime default (pairing)"));
-  }
-  for (const [value, label] of [
-    ["pairing", "Pairing — approve new senders"],
-    ["allowlist", "Allowlist — selected users only"],
-    ["open", "Open — anyone"],
-    ["disabled", "Disabled — no direct messages"],
-  ] as const) {
-    dmPolicy.append(element("option", { value }, label));
-  }
-  dmPolicy.value = config.dmPolicy ?? (context.isConfigured ? "" : "allowlist");
+  const runtimeDefault = context.isConfigured && config.dmPolicy === undefined;
+  const dmPolicy = select(
+    "slack-dm-policy",
+    [
+      ...(runtimeDefault ? [["", "Runtime default (pairing)"] as const] : []),
+      ["pairing", "Pairing — approve new senders"],
+      ["allowlist", "Allowlist — selected users only"],
+      ["open", "Open — anyone"],
+      ["disabled", "Disabled — no direct messages"],
+    ],
+    config.dmPolicy ?? (context.isConfigured ? "" : "allowlist"),
+  );
   dmPolicy.dataset.enterpriseRestricted = String(
     config.enterpriseOrgInstall === true && config.dm?.enabled !== false,
   );
   const dmUsers = input("slack-dm-user-ids", (config.allowFrom ?? []).join(", "));
   const dmUsersPicker = picker("users", dmUsers, "Allowed people in direct messages");
-  const updateDmControls = () => {
-    dmUsers.disabled = dmPolicy.value === "open" || dmPolicy.value === "disabled";
-    dmUsersPicker.hidden = dmUsers.disabled;
-    dmUsersPicker.refreshValue();
-  };
+  const updateDmControls = () =>
+    showList(dmUsersPicker, dmUsers, dmPolicy.value !== "open" && dmPolicy.value !== "disabled");
   dmPolicy.addEventListener("change", () => {
     // Leaving open access must require an explicit sender choice for an allowlist.
     if (
@@ -383,40 +329,14 @@ function appendFields(body: HTMLFormElement, config: SlackConfig, context: Chann
     updateDmControls();
   });
   updateDmControls();
-  const tokenPickers = [...SLACK_SECRET_BINDINGS].reverse().map((binding) =>
-    credentialReferenceField(
-      binding,
-      context,
-      body,
-      (key) => {
-        // The binding is staged separately from ordinary fields.
-        body.dispatchEvent(new Event("change"));
-        if (key === "SLACK_BOT_TOKEN") {
-          for (const picker of [channelPicker, allowedUsersPicker, dmUsersPicker]) {
-            picker.refreshNames();
-          }
-        }
-      },
-      (pending) => {
-        context.onEnrollmentPending?.(pending);
-        for (const picker of tokenPickers) {
-          picker.setDisabled(pending);
-        }
-      },
-    ),
-  );
-  // Configuration save refuses an enabled channel whose token references have no Source
-  // binding (finding 2319), so a drawer that saves names the missing token under its picker
-  // first. Create Agent's drawer only stages settings, which may take several visits; its
-  // preflight refuses an unbound token before anything is saved.
-  const enabled = body.querySelector<HTMLInputElement>("#slack-enabled");
-  const requireTokens = () => {
-    for (const picker of tokenPickers) {
-      picker.setRequired(!context.creating && enabled?.checked !== false);
+  const tokenPickers = createChannelCredentialPickers(slack, context, body, (key) => {
+    // The bot token is the one directory lookups read.
+    if (key === "SLACK_BOT_TOKEN") {
+      for (const picker of [channelPicker, allowedUsersPicker, dmUsersPicker]) {
+        picker.refreshNames();
+      }
     }
-  };
-  enabled?.addEventListener("change", requireTokens);
-  requireTokens();
+  });
   body.append(
     element("h2", {}, "Slack credentials"),
     element(
@@ -424,7 +344,8 @@ function appendFields(body: HTMLFormElement, config: SlackConfig, context: Chann
       { className: "hint" },
       "Choose ready static Credential Sources or add new credentials for the Slack bot and app tokens. An enabled Slack channel requires both tokens.",
     ),
-    ...tokenPickers.map((picker) => picker.field),
+    // The bot token first: it enables name lookup.
+    ...tokenPickers.reverse(),
     element("h2", {}, "Channel access"),
     element(
       "p",
@@ -474,12 +395,9 @@ function appendFields(body: HTMLFormElement, config: SlackConfig, context: Chann
 }
 
 function summary(config: SlackConfig, status: { label: string }) {
-  const ids = Object.keys(config.channels ?? {});
   return [
     config.mode === "socket" || status.label === "Not configured" ? "Socket Mode" : "Native Slack",
-    ids.length
-      ? `${ids.length} selected channel${ids.length === 1 ? "" : "s"}`
-      : "No selected channels",
+    channelSummary(Object.keys(config.channels ?? {}).length),
   ].join(" · ");
 }
 
@@ -491,15 +409,10 @@ export const slack = {
     "To deploy with Slack enabled, bind ready static Credential Sources to SLACK_APP_TOKEN and SLACK_BOT_TOKEN.",
   plugin: "slack",
   secretBindings: SLACK_SECRET_BINDINGS,
-  acceptsBinding: (source, namespaceId) =>
-    source?.kind === "credential_source" && source.namespaceId === namespaceId,
   // Comma lists: a save conflict carries the entries the reader added and removed.
   listFields: ["slack-channel-ids", "slack-allowed-user-ids", "slack-dm-user-ids"],
   support: supportSlack,
   validate(body) {
-    if (body.querySelector(".credential-enrollment:not([hidden])")) {
-      return "Create the new credential or Cancel before saving channel settings.";
-    }
     const existing = originalTargets.get(body);
     const ids = uniqueList(
       body.querySelector<HTMLInputElement>("#slack-channel-ids")!.value.split(","),
@@ -550,7 +463,6 @@ export const slack = {
     return null;
   },
   updatedValues: updatedSlack,
-  updatedSecretBindings,
   appendFields,
   summary,
 } satisfies ChannelProvider<SlackConfig>;

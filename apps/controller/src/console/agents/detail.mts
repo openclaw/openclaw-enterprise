@@ -143,7 +143,7 @@ import {
   createChannelSecretsPanel,
   createChannelCredentialBindingFields,
   channelCredentialBindingKeys,
-  slackSourceForBinding,
+  credentialSourceForBinding,
   CHANNEL_SECRETS_CONFIGURATION_READ_ONLY,
   CHECKING_CREDENTIAL_ACCESS,
   channelBindingsToReplace,
@@ -7752,7 +7752,7 @@ export async function renderAgentDetail(
       const pickerKeys = channelCredentialBindingKeys(nextValues, stagedSecretBindings);
       const excluded = pickerKeys.filter(
         (key) =>
-          slackSourceForBinding(initialSecretBindings[key], namespaceId) &&
+          credentialSourceForBinding(initialSecretBindings[key], namespaceId) &&
           sameValue(stagedSecretBindings[key], initialSecretBindings[key]),
       );
       const signature = JSON.stringify(pickerKeys.filter((key) => !excluded.includes(key)));
@@ -7787,7 +7787,7 @@ export async function renderAgentDetail(
 
     function missingEditedBindings() {
       return channelCredentialBindingKeys(parseEditor(), stagedSecretBindings).filter(
-        (key) => !slackSourceForBinding(stagedSecretBindings[key], namespaceId),
+        (key) => !credentialSourceForBinding(stagedSecretBindings[key], namespaceId),
       );
     }
 

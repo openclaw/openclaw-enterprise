@@ -351,10 +351,6 @@ install_browser_dependencies() {
     if [[ -z "${OCC_TEST_BROWSER_EXECUTABLE:-}" ]]; then
       pnpm exec playwright install --with-deps --only-shell chromium
     fi
-    # Lanes that own WebKit browser cases request Playwright's WebKit and its system libraries.
-    if [[ "${CI_PLAYWRIGHT_WEBKIT:-}" == "1" ]]; then
-      pnpm exec playwright install --with-deps webkit
-    fi
     # A system browser does not include Playwright's pinned video encoder.
     if [[ -n "${OCC_TEST_BROWSER_EXECUTABLE:-}" || -n "${OPENCLAW_CI_NATIVE_BROWSER_EVIDENCE_DIR:-}" ]]; then
       pnpm exec playwright install ffmpeg

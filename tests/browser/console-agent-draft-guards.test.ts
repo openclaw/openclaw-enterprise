@@ -66,7 +66,7 @@ import {
   pathRequests,
   recordFocusTrail,
   repositoryCheckbox,
-  setSlackSelection,
+  setDirectorySelection,
   settlePageRequests,
   stopFocusTrail,
   waitForCondition,
@@ -3365,11 +3365,11 @@ for (const action of ["disable", "drawer"]) {
       await page.getByRole("button", { name: "Disable Slack" }).click();
     } else {
       await page.getByRole("button", { name: "Edit Slack" }).click();
-      await setSlackSelection(
+      await setDirectorySelection(
         page.getByRole("combobox", { name: "Channels", exact: true }),
         "CPENDING123",
       );
-      await setSlackSelection(
+      await setDirectorySelection(
         page.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
         "UPENDING123",
       );

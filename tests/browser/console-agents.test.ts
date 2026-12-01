@@ -62,8 +62,8 @@ import {
   expectReachableReason,
   holdRequests,
   login,
-  setSlackSelection,
-  slackSelectionValue,
+  setDirectorySelection,
+  directorySelectionValue,
   nativeValues,
   newPage,
   nonAuthWriteRequests,
@@ -1573,7 +1573,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
     false,
   );
   await everyone.selectOption("selected");
-  await setSlackSelection(
+  await setDirectorySelection(
     savedDialog.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
     "USENDER123",
   );
@@ -1588,7 +1588,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
   await page.getByRole("button", { name: "Edit Slack", exact: true }).click();
   savedDialog = page.getByRole("dialog", { name: "Edit Slack" });
   assert.equal(
-    await slackSelectionValue(
+    await directorySelectionValue(
       savedDialog.getByRole("combobox", { name: "Allowed people in these channels", exact: true }),
     ),
     "USENDER123",
@@ -1616,7 +1616,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
   // An empty or wildcard allowlist must not produce a write or broaden channel access.
   await savedDialog.getByLabel("Direct-message policy").selectOption("allowlist");
   for (const invalid of ["", "*"]) {
-    await setSlackSelection(
+    await setDirectorySelection(
       savedDialog.getByRole("combobox", { name: "Allowed people in direct messages", exact: true }),
       invalid,
     );
@@ -1637,7 +1637,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
     if (policy === "allowlist" || policy === "pairing") {
       if (policy === "pairing") {
         assert.equal(
-          await slackSelectionValue(
+          await directorySelectionValue(
             savedDialog.getByRole("combobox", {
               name: "Allowed people in direct messages",
               exact: true,
@@ -1646,7 +1646,7 @@ test("Slack Source-backed access settings reject invalid DM senders and persist 
           "",
         );
       }
-      await setSlackSelection(
+      await setDirectorySelection(
         savedDialog.getByRole("combobox", {
           name: "Allowed people in direct messages",
           exact: true,

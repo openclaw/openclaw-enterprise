@@ -88,14 +88,10 @@ import {
   type SlotConnection,
 } from "./plugin-connection.mjs";
 import { createSlackApproverField } from "./slack-approvers.mjs";
-import { renderChannels } from "../channels.mjs";
-import { slack } from "../channels/slack.mjs";
-import { teams } from "../channels/teams.mjs";
+import { CHANNEL_PROVIDERS, renderChannels } from "../channels.mjs";
 import {
   channelCredentialBindingKeys,
   createChannelCredentialBindingFields,
-  SLACK_SECRET_BINDINGS,
-  TEAMS_SECRET_BINDINGS,
 } from "./credentials.mjs";
 import {
   administratorMessage,
@@ -2995,10 +2991,9 @@ function renderAgentForm(
       },
     });
     // A supported channel's drawer binds its own credentials.
-    const excludeKeys = [
-      ...(slack.support(values).supported ? SLACK_SECRET_BINDINGS : []),
-      ...(teams.support(values).supported ? TEAMS_SECRET_BINDINGS : []),
-    ].map(({ key }) => key);
+    const excludeKeys = CHANNEL_PROVIDERS.filter((provider) => provider.support(values).supported)
+      .flatMap((provider) => provider.secretBindings)
+      .map(({ key }) => key);
     const bindingKeys = channelCredentialBindingKeys(values, configurationSecretBindings).filter(
       (key) => !excludeKeys.includes(key),
     );

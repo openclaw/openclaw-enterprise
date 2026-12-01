@@ -48,25 +48,26 @@ export const SLACK_SECRET_BINDINGS = [
   { key: "SLACK_APP_TOKEN", label: "Slack app token" },
   { key: "SLACK_BOT_TOKEN", label: "Slack bot token" },
 ];
-export const TEAMS_APP_PASSWORD_BINDING = {
-  key: "MSTEAMS_APP_PASSWORD",
-  label: "Teams app password",
-};
-export const TEAMS_SECRET_BINDINGS = [TEAMS_APP_PASSWORD_BINDING];
-const CHANNEL_SECRET_BINDINGS = [...SLACK_SECRET_BINDINGS, ...TEAMS_SECRET_BINDINGS];
+export const TEAMS_SECRET_BINDINGS = [{ key: "MSTEAMS_APP_PASSWORD", label: "Teams app password" }];
+// The credential bindings the channel editors write, with the labels the console shows.
+const STANDARD_BINDINGS = [...SLACK_SECRET_BINDINGS, ...TEAMS_SECRET_BINDINGS];
 const isChannelBindingKey = (key: string) =>
-  CHANNEL_SECRET_BINDINGS.some((binding) => binding.key === key);
-// Slack is off, but the Configuration still binds Secrets the Agent has no confirmed access to:
-// Deploy checks each bound Secret, so the tab lists them with Retry Secret access (finding 3018).
-const SLACK_OFF_BOUND_HINT =
-  "Slack is off, but this Configuration still binds the Secrets listed below. Deploying checks this Agent's access to each of them.";
-// A Retry with Slack off grants the Agent access to those Secrets; it saves nothing about Slack.
-const SLACK_OFF_RETRY_GRANTED = "Secret access granted. This Agent can use its bound Secrets.";
+  STANDARD_BINDINGS.some((binding) => binding.key === key);
+const bindingLabel = (key: string) =>
+  STANDARD_BINDINGS.find((binding) => binding.key === key)?.label ?? key;
+// Every channel is off, but the Configuration still binds Secrets the Agent has no confirmed
+// access to: Deploy checks each bound Secret, so the tab lists them with Retry Secret access
+// (finding 3018).
+const CHANNELS_OFF_BOUND_HINT =
+  "Channels are off, but this Configuration still binds the Secrets listed below. Deploying checks this Agent's access to each of them.";
+// A Retry with every channel off grants the Agent access to those Secrets; it saves no channel
+// setting.
+const CHANNELS_OFF_RETRY_GRANTED = "Secret access granted. This Agent can use its bound Secrets.";
 // A grant read after Reload draft found the grants an earlier Retry left unconfirmed, as when the
 // Retry's answer was lost after the grant was made (finding 3030).
-const SLACK_ACCESS_CONFIRMED =
-  "Secret access confirmed. This Agent can use its bound Namespace Secrets.";
-const SLACK_OFF_ACCESS_CONFIRMED = "Secret access confirmed. This Agent can use its bound Secrets.";
+const ACCESS_CONFIRMED = "Secret access confirmed. This Agent can use its bound Namespace Secrets.";
+const CHANNELS_OFF_ACCESS_CONFIRMED =
+  "Secret access confirmed. This Agent can use its bound Secrets.";
 function channelPolicy(values: unknown, provider: string) {
   return responseFields(responseFields(values).channels)[provider];
 }
@@ -81,9 +82,9 @@ function channelEnabled(values: unknown, provider: string) {
   );
 }
 
-// The environment key a Slack token reads, as the Slack Channel Driver reads it: an env
-// SecretRef's id, or NAME when the token is exactly one `${NAME}` (finding 2513).
-function slackTokenKey(token: unknown) {
+// The environment key a channel credential reads, as its Channel Driver reads it: an env
+// SecretRef's id, or NAME when the value is exactly one `${NAME}` (finding 2513).
+function environmentKey(token: unknown) {
   if (typeof token === "string") {
     return wholeEnvironmentReferenceName(token);
   }
@@ -170,7 +171,7 @@ function defaultSlackAccountReads(slack: Record<string, unknown>) {
   const http = slack.mode === "http";
   for (const role of ["appToken", "botToken"] as const) {
     const token = slack[role];
-    const key = slackTokenKey(token);
+    const key = environmentKey(token);
     if (role === "appToken" && http) {
       const shorthand = typeof token === "string" ? secretInputShorthandName(token) : undefined;
       const names =
@@ -231,15 +232,15 @@ export function createChannelCredentialBindingFields(
   },
 ) {
   const excluded = new Set(options.excludeKeys ?? []);
-  const keys = channelCredentialBindingKeys(options.values, options.bindings).filter(
-    (key) => !excluded.has(key),
+  const bindings = channelBindings(options.values, options.bindings).filter(
+    ({ key }) => !excluded.has(key),
   );
   const fields = element("fieldset", {
     className: "credential-binding-fields",
-    hidden: keys.length === 0,
+    hidden: bindings.length === 0,
   });
   fields.disabled = options.disabled === true;
-  if (!keys.length) {
+  if (!bindings.length) {
     return fields;
   }
   fields.append(
@@ -250,16 +251,16 @@ export function createChannelCredentialBindingFields(
       `Choose a ready static Credential Source for each referenced ${credentialChannels(options.values)} credential. These bindings save with the Configuration.`,
     ),
   );
-  for (const key of keys) {
-    const currentId = slackSourceForBinding(
+  for (const { provider, key, label } of bindings) {
+    const currentId = credentialSourceForBinding(
       options.currentBindings?.[key],
       context.namespaceId,
     )?.id;
     const picker = createCredentialSourcePicker(context, {
       ...staticCredentialSourceSelection,
-      id: `${key === TEAMS_APP_PASSWORD_BINDING.key ? "msteams" : "slack"}-binding-${key.toLowerCase().replaceAll("_", "-")}`,
-      label: channelBindingLabel(options.values, key),
-      initial: slackSourceForBinding(options.bindings[key], context.namespaceId),
+      id: `${provider}-binding-${key.toLowerCase().replaceAll("_", "-")}`,
+      label,
+      initial: credentialSourceForBinding(options.bindings[key], context.namespaceId),
       ...(currentId ? { currentId } : {}),
       onChange(source) {
         options.onChange(key, source ? { source, delivery: { type: "env" } } : undefined);
@@ -277,7 +278,7 @@ function slackBindingLabel(values: unknown, key: string) {
     const reads = defaultSlackAccountReads(responseFields(channelPolicy(values, "slack")));
     const matches = reads.filter((read) => read.key === key);
     if (matches.length === 1 && STANDARD_SLACK_KEYS[matches[0]!.role] === key) {
-      return SLACK_SECRET_BINDINGS.find((binding) => binding.key === key)?.label ?? key;
+      return bindingLabel(key);
     }
   }
   return key;
@@ -287,25 +288,32 @@ const teamsEnabled = (values: unknown) => channelEnabled(values, "msteams");
 const channelsEnabled = (values: unknown) =>
   channelEnabled(values, "slack") || teamsEnabled(values);
 
-/** Channel references needing a Source binding: Slack's, then the Teams app password. */
-export function channelCredentialBindingKeys(values: unknown, bindings?: SecretBindings) {
-  return [
-    ...slackCredentialBindingKeys(values, bindings),
-    ...(teamsEnabled(values) ? TEAMS_SECRET_BINDINGS.map(({ key }) => key) : []),
-  ];
+// The key the Teams app password reads: an env SecretRef's id, one whole `${NAME}`, or `$NAME`.
+function teamsPasswordKey(values: unknown) {
+  const password = responseFields(channelPolicy(values, "msteams")).appPassword;
+  return (
+    environmentKey(password) ??
+    (typeof password === "string" ? secretInputShorthandName(password) : undefined)
+  );
 }
 
-function channelBindingLabel(values: unknown, key: string) {
-  return teamsEnabled(values) && key === TEAMS_APP_PASSWORD_BINDING.key
-    ? TEAMS_APP_PASSWORD_BINDING.label
-    : slackBindingLabel(values, key);
-}
-
-function channelFormBindings(values: unknown, bindings?: SecretBindings) {
-  return channelCredentialBindingKeys(values, bindings).map((key) => ({
+/** Channel references needing a Source binding, with the provider that reads each. */
+function channelBindings(values: unknown, bindings?: SecretBindings) {
+  const slack = slackCredentialBindingKeys(values, bindings).map((key) => ({
+    provider: "slack",
     key,
-    label: channelBindingLabel(values, key),
+    label: slackBindingLabel(values, key),
   }));
+  const teamsKey = teamsEnabled(values) ? teamsPasswordKey(values) : undefined;
+  const teams =
+    teamsKey === undefined || slack.some(({ key }) => key === teamsKey)
+      ? []
+      : [{ provider: "msteams", key: teamsKey, label: bindingLabel(teamsKey) }];
+  return [...slack, ...teams];
+}
+
+export function channelCredentialBindingKeys(values: unknown, bindings?: SecretBindings) {
+  return channelBindings(values, bindings).map(({ key }) => key);
 }
 
 // The enabled channels a credential message names.
@@ -328,7 +336,7 @@ export { secretBinding, secretIdForBinding };
 
 type ChannelBindings = Pick<Configuration, "secretBindings">;
 
-export function slackSourceForBinding(
+export function credentialSourceForBinding(
   binding: unknown,
   namespaceId?: string,
 ): CredentialSourceReference | null {
@@ -342,28 +350,19 @@ export function slackSourceForBinding(
     : null;
 }
 
+// Without an environment reference there is no binding to choose; the Teams editor writes one.
 export function channelCredentialBlockReason(values: unknown) {
-  if (!teamsEnabled(values)) {
-    return null;
-  }
-  const teams = responseFields(channelPolicy(values, "msteams"));
-  const ref = responseFields(teams.appPassword);
-  return typeof teams.appId !== "string" ||
-    !teams.appId.trim() ||
-    typeof teams.tenantId !== "string" ||
-    !teams.tenantId.trim() ||
-    ref.source !== "env" ||
-    ref.provider !== "default" ||
-    ref.id !== TEAMS_APP_PASSWORD_BINDING.key
-    ? "Configure the Teams app ID, tenant ID, and app password reference in Channels before deploying."
+  return teamsEnabled(values) && teamsPasswordKey(values) === undefined
+    ? "Set the Teams app password in Channels before deploying."
     : null;
 }
 
 export function missingChannelCredentialGroups(values: unknown, configuration: ChannelBindings) {
+  const teamsKey = teamsEnabled(values) ? teamsPasswordKey(values) : undefined;
   return [
     ...missingSlackCredentialGroups(values, configuration),
-    ...(teamsEnabled(values) &&
-    !slackSourceForBinding(configuration?.secretBindings?.[TEAMS_APP_PASSWORD_BINDING.key])
+    ...(teamsKey !== undefined &&
+    !credentialSourceForBinding(configuration?.secretBindings?.[teamsKey])
       ? ["Teams app password credential binding"]
       : []),
   ];
@@ -375,7 +374,7 @@ function missingSlackCredentialGroups(values: unknown, configuration: ChannelBin
   }
   const keys = slackCredentialBindingKeys(values, configuration?.secretBindings);
   const unbound = keys.filter(
-    (key) => !slackSourceForBinding(configuration?.secretBindings?.[key]),
+    (key) => !credentialSourceForBinding(configuration?.secretBindings?.[key]),
   );
   if (!unbound.length) {
     return [];
@@ -468,7 +467,7 @@ export interface GrantWarningSubject {
   retry: string;
 }
 
-const SLACK_GRANT: GrantWarningSubject = {
+const CHANNEL_GRANT: GrantWarningSubject = {
   saved: "Configuration",
   credential: "the bound Namespace Secret",
   refusal: "this Agent cannot use the bound Namespace Secret until it is granted access",
@@ -616,22 +615,22 @@ function applyCarriedSecrets(state: ChannelState, carried: CarriedChannelSecrets
       "Your Credential Source choices were not reapplied: this Agent now uses another Configuration.";
     return;
   }
-  // No Slack token form renders for these, so the note shows in the section instead
+  // No channel credential form renders for these, so the note shows in the section instead
   // (finding 1525).
   if (!channelsEnabled(state.values)) {
     state.carriedNote =
       "Your Credential Source choices were not reapplied: channels are off in the reloaded Configuration.";
     return;
   }
-  const form = channelFormBindings(state.values);
+  const form = channelBindings(state.values);
   const saved = state.configuration.secretBindings ?? {};
   const secretBindings = { ...saved };
   const names: string[] = [];
   for (const { key, label } of form) {
     const choice = carried.secretBindings[key];
-    const initial = slackSourceForBinding(carried.initialSecretBindings[key])?.id;
-    const current = slackSourceForBinding(saved[key])?.id;
-    const selected = slackSourceForBinding(choice)?.id;
+    const initial = credentialSourceForBinding(carried.initialSecretBindings[key])?.id;
+    const current = credentialSourceForBinding(saved[key])?.id;
+    const selected = credentialSourceForBinding(choice)?.id;
     if (choice && selected && selected !== initial && selected !== current) {
       secretBindings[key] = choice;
       names.push(
@@ -650,13 +649,13 @@ function applyCarriedSecrets(state: ChannelState, carried: CarriedChannelSecrets
 }
 
 // The Configuration's bound Secrets. Deploy checks that the Agent may operate each of them,
-// whether or not a Slack setting reads it (`apps/controller/src/worker.ts`), so grant checks,
+// whether or not a channel setting reads it (`apps/controller/src/worker.ts`), so grant checks,
 // outstanding grants and Retry Secret access cover them all (finding 2558).
 function boundSecrets(secretBindings: SecretBindings | undefined, values: unknown) {
   const secrets = new Map<string, SecretReference>();
   const references = channelEnabled(values, "slack") ? slackBindingReferences(values) : undefined;
   for (const [key, binding] of Object.entries(secretBindings ?? {})) {
-    if (references?.get(key) || (key === TEAMS_APP_PASSWORD_BINDING.key && teamsEnabled(values))) {
+    if (references?.get(key) || (teamsEnabled(values) && key === teamsPasswordKey(values))) {
       continue;
     }
     const secret = secretSourceForBinding(binding);
@@ -667,34 +666,34 @@ function boundSecrets(secretBindings: SecretBindings | undefined, values: unknow
   return [...secrets.values()];
 }
 
-// The rows the tab shows: the pickers' tokens, the other keys the Slack settings read, then each
-// other bound key, such as SLACK_APP_TOKEN left bound after a switch to HTTP mode. Deploy checks
-// those Secrets' grants too, so their warning and Retry need a row (finding 2558).
-function slackBindingRows(state: ChannelState) {
+// The rows the tab shows: the pickers' credentials, the other keys the channel settings read, then
+// each other bound key, such as SLACK_APP_TOKEN left bound after a switch to HTTP mode. Deploy
+// checks those Secrets' grants too, so their warning and Retry need a row (finding 2558).
+function bindingRows(state: ChannelState) {
   // With every channel off, no channel setting reads a bound key (finding 3018).
-  const form = channelFormBindings(state.values);
+  const form = channelBindings(state.values);
   const shown = new Set(form.map(({ key }) => key));
   const unused = Object.keys(state.configuration.secretBindings ?? {})
     .filter(
       (key) =>
         !shown.has(key) &&
         (secretIdForBinding(state.configuration.secretBindings?.[key]) !== null ||
-          slackSourceForBinding(state.configuration.secretBindings?.[key]) !== null),
+          credentialSourceForBinding(state.configuration.secretBindings?.[key]) !== null),
     )
     .sort()
     .map((key) => ({ key, label: key, unused: true }));
   return [...form.map((binding) => ({ ...binding, unused: false })), ...unused];
 }
 
-function renderSlackBindings(state: ChannelState) {
+function renderBindings(state: ChannelState) {
   const list = element("dl", { className: "credential-status-list" });
   const sourceKeys = new Set(
     channelCredentialBindingKeys(state.values, state.configuration.secretBindings),
   );
-  for (const binding of slackBindingRows(state)) {
+  for (const binding of bindingRows(state)) {
     const current = state.configuration.secretBindings?.[binding.key];
     const id =
-      slackSourceForBinding(current)?.id ??
+      credentialSourceForBinding(current)?.id ??
       (sourceKeys.has(binding.key) ? null : secretIdForBinding(current));
     // A bound Secret the Agent may not use yet is not plainly Bound (finding 1920).
     const ungranted =
@@ -737,14 +736,13 @@ export const CHANNEL_SECRETS_CONFIGURATION_READ_ONLY =
 export const CHANNEL_SECRETS_OPERATE_READ_ONLY =
   "Saving channel credentials needs operate permission on each credential the saved Configuration keeps bound, which your access does not include.";
 
-const bindingNames = (keys: readonly string[]) =>
-  keys.map((key) => CHANNEL_SECRET_BINDINGS.find((binding) => binding.key === key)?.label ?? key);
+const bindingNames = (keys: readonly string[]) => keys.map(bindingLabel);
 const listed = (names: readonly string[]) =>
   names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
 /**
  * The binding names a channel save must replace, from the permission answer: each bound Secret
- * the caller may not operate sits under a Slack token name, which channel saves replace (finding
+ * the caller may not operate sits under a channel credential name, which channel saves replace (finding
  * 2444). Null when the answer allows every save, denies Configuration update, does not list the
  * names, or lists one that channel saves keep, so the usual rule applies.
  */
@@ -763,7 +761,7 @@ export function channelBindingsToReplace(
   const denied = permissions?.configurationSecretsOperateDeniedBindings;
   const replaceable = new Set(
     values === undefined
-      ? CHANNEL_SECRET_BINDINGS.map(({ key }) => key)
+      ? STANDARD_BINDINGS.map(({ key }) => key)
       : channelCredentialBindingKeys(values, bindings),
   );
   return permissions?.configurationUpdate === true &&
@@ -810,7 +808,8 @@ export function channelReplaceRefusal(
 
 /**
  * Why Disable is offered disabled: it saves no bindings, so it keeps each listed binding on the
- * Secret it binds now and the API would answer 403 (finding 2471). Edit Slack rebinds them first.
+ * Secret it binds now and the API would answer 403 (finding 2471). The channel's editor rebinds
+ * them first.
  */
 export function channelDisableRefusal(
   keys: readonly string[] | null,
@@ -818,7 +817,7 @@ export function channelDisableRefusal(
 ) {
   const kept = keptReplaceBindings(keys, saved, undefined);
   return kept.length
-    ? `Disabling keeps ${listed(bindingNames(kept))} unchanged, but your access does not include ${bindingOperateRequirement(kept, saved)}. Choose ${kept.length > 1 ? "replacement Credential Sources" : "a replacement Credential Source"} in Edit Slack first, then disable.`
+    ? `Disabling keeps ${listed(bindingNames(kept))} unchanged, but your access does not include ${bindingOperateRequirement(kept, saved)}. Choose ${kept.length > 1 ? "replacement Credential Sources" : "a replacement Credential Source"} in the channel's editor first, then disable.`
     : null;
 }
 
@@ -903,7 +902,7 @@ export function createChannelSecretsPanel({
   // Why the bindings are read-only: Configuration update, or Secret operate on the Secrets it
   // binds, which every Configuration save also needs (finding 2437).
   readOnlyReason?(): string;
-  // Slack token names whose bound Secret the caller may not operate: a save must replace each of
+  // Channel credential names whose bound Secret the caller may not operate: a save must replace each of
   // them, since it is checked on the Secrets it submits (finding 2444).
   bindingsToReplace?(): readonly string[] | null;
   // Why a save that bound these chosen Secrets was refused, when a fresh permission answer
@@ -999,7 +998,7 @@ export function createChannelSecretsPanel({
   }
 
   // Every bound Secret, which grants and their checks cover whether or not the form offers a
-  // picker for it or a Slack setting reads it: Deploy checks them all (finding 2558).
+  // picker for it or a channel setting reads it: Deploy checks them all (finding 2558).
   function referencedSecretIds(secretBindings: SecretBindings) {
     return new Set(boundSecrets(secretBindings, state.values).map(({ id }) => id));
   }
@@ -1028,15 +1027,15 @@ export function createChannelSecretsPanel({
 
   // Retry Secret access is offered only to a reader who may save the bindings. After a Retry,
   // the warning does not say the Configuration saved (finding 3023).
-  function slackGrantWarning() {
-    const subject = state.grantRetried ? { ...SLACK_GRANT, saved: null } : SLACK_GRANT;
+  function channelGrantWarning() {
+    const subject = state.grantRetried ? { ...CHANNEL_GRANT, saved: null } : CHANNEL_GRANT;
     return grantWarning(state.grantProblem, subject, !readOnly());
   }
 
   function updateGrantWarning(secretBindings = state.configuration.secretBindings ?? {}) {
     prunePendingSecretGrants(secretBindings);
     const pending = pendingSecretGrants(secretBindings);
-    state.saveGrantWarning = pending.length ? slackGrantWarning() : "";
+    state.saveGrantWarning = pending.length ? channelGrantWarning() : "";
     // The page keeps the outstanding grants across rebuilds of this panel.
     onOutstandingGrants?.(
       pending.length
@@ -1080,7 +1079,7 @@ export function createChannelSecretsPanel({
   // tab lists them, and where to grant access (finding 3017).
   function grantDeployReason() {
     const pending = new Set(pendingSecretGrants().map(({ id }) => id));
-    const names = slackBindingRows(state)
+    const names = bindingRows(state)
       .filter(({ key }) => {
         const id = secretIdForBinding(state.configuration.secretBindings?.[key]);
         return id !== null && pending.has(id);
@@ -1088,7 +1087,7 @@ export function createChannelSecretsPanel({
       .map(({ label }) => label);
     const secrets = names.length
       ? `the ${names.length > 1 ? "Secrets" : "Secret"} bound to ${listed(names)}`
-      : SLACK_GRANT.bound;
+      : CHANNEL_GRANT.bound;
     const problem =
       state.grantProblem === "missing"
         ? `This Agent has no access to ${secrets}, so deploying it would be refused.`
@@ -1096,8 +1095,8 @@ export function createChannelSecretsPanel({
     // A refused grant, or a reader this page offers no Retry, is granted by an administrator.
     const step =
       state.grantProblem === "refused" || readOnly()
-        ? `Granting access ${ADMINISTRATOR_STEP(SLACK_GRANT.administratorStep)}`
-        : `Open Credentials and select ${SLACK_GRANT.retry}.`;
+        ? `Granting access ${ADMINISTRATOR_STEP(CHANNEL_GRANT.administratorStep)}`
+        : `Open Credentials and select ${CHANNEL_GRANT.retry}.`;
     return `${problem} ${step}`;
   }
 
@@ -1180,9 +1179,9 @@ export function createChannelSecretsPanel({
       // With every channel off, Retry saved no channel setting: it granted bound Secrets' access.
       saved = channelsOn
         ? "This Agent can use its bound Namespace Secrets."
-        : SLACK_OFF_RETRY_GRANTED;
+        : CHANNELS_OFF_RETRY_GRANTED;
     } else if (outcome === "confirmed") {
-      saved = channelsOn ? SLACK_ACCESS_CONFIRMED : SLACK_OFF_ACCESS_CONFIRMED;
+      saved = channelsOn ? ACCESS_CONFIRMED : CHANNELS_OFF_ACCESS_CONFIRMED;
     }
     return grantRecheck || state.checkingGrants || pendingSecretGrants().length
       ? saved
@@ -1204,7 +1203,7 @@ export function createChannelSecretsPanel({
       changedSecrets: {},
       ...structuredClone(state.draftSeed ?? {}),
     };
-    const formBindings = channelFormBindings(state.values, draft.secretBindings);
+    const formBindings = channelBindings(state.values, draft.secretBindings);
     const listOnly = formBindings.length === 0;
     // Reopen the form with its unsaved choices after a refused write or a draft reload.
     state.draftSeed = null;
@@ -1226,8 +1225,11 @@ export function createChannelSecretsPanel({
     shown.status = status;
     shown.save = save;
     function createTokenPicker(binding: { key: string; label: string }) {
-      const initial = slackSourceForBinding(draft.secretBindings[binding.key], context.namespaceId);
-      const currentId = slackSourceForBinding(
+      const initial = credentialSourceForBinding(
+        draft.secretBindings[binding.key],
+        context.namespaceId,
+      );
+      const currentId = credentialSourceForBinding(
         state.configuration.secretBindings?.[binding.key],
         context.namespaceId,
       )?.id;
@@ -1238,7 +1240,7 @@ export function createChannelSecretsPanel({
         ...(currentId === undefined ? {} : { currentId }),
         ...staticCredentialSourceSelection,
         onChange(source) {
-          const previous = slackSourceForBinding(
+          const previous = credentialSourceForBinding(
             draft.secretBindings[binding.key],
             context.namespaceId,
           );
@@ -1267,7 +1269,8 @@ export function createChannelSecretsPanel({
       canEnterChannelCredentials() &&
       formBindings.every(
         (binding) =>
-          slackSourceForBinding(draft.secretBindings[binding.key], context.namespaceId) !== null,
+          credentialSourceForBinding(draft.secretBindings[binding.key], context.namespaceId) !==
+          null,
       ) &&
       (state.unsavedSecrets || retryableGrants());
     const updateControls = () => {
@@ -1275,8 +1278,8 @@ export function createChannelSecretsPanel({
       // an unsaved authentication source does.
       state.unsavedSecrets = formBindings.some(
         (binding) =>
-          slackSourceForBinding(draft.secretBindings[binding.key], context.namespaceId)?.id !==
-          slackSourceForBinding(
+          credentialSourceForBinding(draft.secretBindings[binding.key], context.namespaceId)?.id !==
+          credentialSourceForBinding(
             state.configuration.secretBindings?.[binding.key],
             context.namespaceId,
           )?.id,
@@ -1311,7 +1314,8 @@ export function createChannelSecretsPanel({
       if (!save.hidden && saveUnavailable && canEnterChannelCredentials()) {
         saveReason = formBindings.some(
           (binding) =>
-            slackSourceForBinding(draft.secretBindings[binding.key], context.namespaceId) === null,
+            credentialSourceForBinding(draft.secretBindings[binding.key], context.namespaceId) ===
+            null,
         )
           ? `Choose a ready static Credential Source for each ${credentialChannels(state.values)} credential.`
           : "No channel credential changes to save.";
@@ -1621,7 +1625,7 @@ export function createChannelSecretsPanel({
             void onReload(state.reloadRequired && !state.outcomeUnknown ? state.carried : null);
           })
         : null;
-    const bindings = renderSlackBindings(state);
+    const bindings = renderBindings(state);
     shown.bindings = bindings;
     shown.error = error;
     const form = renderChannelForm(error);
@@ -1653,7 +1657,7 @@ export function createChannelSecretsPanel({
           { className: "muted" },
           channelsOn
             ? `Select ready static Credential Sources for ${credentialChannels(state.values)} credentials, then deploy a new version. Saved bindings do not confirm live channel readiness.`
-            : SLACK_OFF_BOUND_HINT,
+            : CHANNELS_OFF_BOUND_HINT,
         ),
         bindings,
         error,
@@ -1780,7 +1784,7 @@ export function createChannelSecretsPanel({
       return;
     }
     // Update in place: a rebuilt form would drop Secret choices made meanwhile and the focus.
-    const bindings = renderSlackBindings(state);
+    const bindings = renderBindings(state);
     shown.bindings?.replaceWith(bindings);
     shown.bindings = bindings;
     if (shown.error && (!state.saveError || state.saveError.step === "grant")) {
@@ -1799,7 +1803,7 @@ export function createChannelSecretsPanel({
 
   updateGrantWarning();
   render();
-  // Deploy checks every bound Secret, with Slack on or off (finding 3018).
+  // Deploy checks every bound Secret, with channels on or off (finding 3018).
   if (checkGrants) {
     void checkBoundSecretGrants();
   }
@@ -1811,7 +1815,8 @@ export function createChannelSecretsPanel({
       }
     },
     // What the Channels tab says while bound Namespace Secrets wait for the Agent's grant.
-    grantWarning: () => (state.saving || !pendingSecretGrants().length ? "" : slackGrantWarning()),
+    grantWarning: () =>
+      state.saving || !pendingSecretGrants().length ? "" : channelGrantWarning(),
     section:
       channelsEnabled(values) ||
       state.carriedNote ||
@@ -1829,7 +1834,7 @@ export function createChannelSecretsPanel({
       // grants it.
       // Only the words change: the outstanding grants stay as they are.
       if (state.saveGrantWarning) {
-        state.saveGrantWarning = slackGrantWarning();
+        state.saveGrantWarning = channelGrantWarning();
         if (shown.error && (!state.saveError || state.saveError.step === "grant")) {
           shown.error.textContent = saveErrorText();
         }

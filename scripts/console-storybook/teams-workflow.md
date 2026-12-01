@@ -2,7 +2,7 @@
 
 Use **Components / Channels / Teams Editor** to inspect app and tenant IDs,
 the app password Credential Source picker, channel mentions, and personal-message policy.
-Change the personal policy to Allowlist, enter an exact user ID, save, reopen,
+Change the personal policy to Allowlist, add an exact user ID, save, reopen,
 and inspect native Configuration. Channel access must retain its separate rules.
 Open **Teams Inherited Channel Access**: the channel people show the
 personal-message list with an inheritance hint. Editing personal people updates
@@ -24,20 +24,27 @@ remains without a Team map; **Edit Microsoft Teams** stays disabled. Deployed
 versions have no mutable editor. The shared channel transaction provides loading,
 error, permission, and outcome-unknown states; Teams uses the same transaction.
 
-Inspect **Teams Directory Channels**, **Teams Directory Members**, **Teams
-Directory Denied**, **Teams Directory Request Rejected**, **Teams Directory
-Loading**, **Teams Directory Empty** and **Teams Directory Missing Source**. Paste a Team link, search Engineering, select
-it, choose selected people, search Sam and select that member. Set personal
-messages to Allowlist and choose Alex. Save and reopen: native IDs persist;
-paste the Team link again to resolve names. Check exact-ID entry after the
-missing-consent error. After a rejected request, the message names the app,
-tenant and Team inputs, not directory egress. Check that changing Team, app, tenant or Source prevents
-old search results from becoming selections.
+Teams people and channel lists use the same directory field as Slack: chips for
+saved IDs, a search box that also accepts exact IDs, result pages, and keyboard
+selection. See [Slack directory](slack-directory-workflow.md) for those
+mechanics. Inspect **Teams Directory Channels** and **Teams Directory Members**.
+Paste a Team link, search Engineering, select it, choose specific people, search
+Sam and select that member. Set personal messages to Allowlist and choose Alex.
+Save and reopen: native IDs persist; paste the Team link again and the saved
+chips show names. Check that changing Team, app, tenant or Source prevents old
+search results from becoming selections.
 
-Check mouse selection in Safari/WebKit as well as Chromium: selecting a result
-must immediately show its chip and populate the exact-ID field for channels and
-both people pickers. Check Load more, Enter, Arrow Down then Enter, Escape and an
-outside click. Save and reopen to confirm exact IDs persist.
+Inspect the directory failure states. Each keeps saved selections and exact-ID
+entry:
+
+- **Teams Directory Denied**: missing Team consent names the Microsoft permissions.
+- **Teams Directory Refused**: the message names the missing Credential Source operate grant.
+- **Teams Directory Not Enabled**: says Teams directory lookup is not enabled for
+  this installation.
+- **Teams Directory Request Rejected**: names the app ID, tenant ID and Team
+  reference, not directory egress.
+- **Teams Directory Loading**, **Teams Directory Empty** and **Teams Directory
+  Missing Source**: loading, no matches, and the setup hint before search can run.
 
 These are simulated UI fixtures. They do not prove Microsoft credentials,
 persistence, deployment, callback authentication, or actual Teams replies.

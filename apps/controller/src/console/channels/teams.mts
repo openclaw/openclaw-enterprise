@@ -1,8 +1,10 @@
-import type { ChannelDirectoryLookupInput, SecretBinding } from "@openclaw-enterprise/contracts";
-import { GUID, createTeamsDirectoryField, teamsReference } from "../agents/teams-directory.mjs";
 import { element } from "../dom.mjs";
-import { createInlineStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
-import { TEAMS_APP_PASSWORD_BINDING, TEAMS_SECRET_BINDINGS } from "../agents/credentials.mjs";
+import { credentialSourceForBinding, TEAMS_SECRET_BINDINGS } from "../agents/credentials.mjs";
+import {
+  type ChannelDirectoryProvider,
+  type DirectoryKind,
+  createChannelDirectoryField,
+} from "../agents/channel-directory.mjs";
 import {
   type ChannelValues,
   type ChannelSupport,
@@ -15,11 +17,17 @@ import {
   field,
   input,
   checkbox,
+  select,
+  showList,
+  createChannelCredentialPickers,
+  CHANNEL_ACCESS,
+  channelSummary,
   uniqueList,
   arrayOfStrings,
 } from "./shared-ui.mjs";
 
-const PASSWORD_REF = { source: "env", provider: "default", id: TEAMS_APP_PASSWORD_BINDING.key };
+const PASSWORD = TEAMS_SECRET_BINDINGS[0]!;
+const PASSWORD_REF = { source: "env", provider: "default", id: PASSWORD.key };
 type TeamsChannel = { requireMention?: boolean };
 type TeamsTeam = { channels?: Record<string, TeamsChannel>; requireMention?: boolean };
 type TeamsConfig = ChannelValues & {
@@ -34,10 +42,78 @@ type TeamsConfig = ChannelValues & {
   teams?: Record<string, TeamsTeam>;
   webhook?: { path?: string };
 };
-const teamReferences = new WeakMap<HTMLFormElement, () => string | undefined>();
-/** Whether channel access still inherits native `allowFrom` (no `groupAllowFrom` to save). */
-const inheritedAccess = new WeakMap<HTMLFormElement, () => boolean>();
 const DM_POLICIES = ["disabled", "allowlist", "open", "pairing"];
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Native Team and channel IDs share this form; a Team's native ID is its General channel's ID.
+const NATIVE_ID = /^19:[^\s,]{1,170}@thread\.(?:tacv2|skype)$/;
+// People are Entra object IDs, which the directory returns, or Bot Framework user IDs.
+const USER_ID = /^29:[^\s,]{1,200}$/;
+const INHERITED_ACCESS =
+  "Uses the personal-message list. Change these people or this choice to set channel access separately.";
+const SEPARATED_ACCESS =
+  "Channel access is now set separately: opening personal messages does not open these channels.";
+
+// Per open editor: the native Team ID to save (null when a Team link names two Teams), and
+// whether channel access still inherits the personal-message list.
+const editors = new WeakMap<
+  HTMLFormElement,
+  { teamId(): string | null | undefined; inheritsAccess(): boolean }
+>();
+
+const isTeamsId = (value: string, kind: DirectoryKind) =>
+  kind === "users" ? GUID.test(value) || USER_ID.test(value) : NATIVE_ID.test(value);
+
+const TEAMS_DIRECTORY: ChannelDirectoryProvider = {
+  id: "msteams",
+  name: "Teams",
+  source: "app password Credential Source",
+  setupHint:
+    "Enter app and tenant IDs, select an app password Credential Source, and paste a Team link or group UUID to search by name. You can still paste exact IDs.",
+  lookupInputs: "app ID, tenant ID and Team reference",
+  reasons: {
+    CHANNEL_DIRECTORY_MISSING_SCOPE:
+      "Directory consent is missing. Reinstall the app in this Team with ChannelSettings.Read.Group and TeamMember.Read.Group, or enter exact IDs.",
+    CHANNEL_DIRECTORY_CREDENTIALS_REJECTED:
+      "Microsoft rejected the app credentials. Check the app, tenant and selected app password Credential Source.",
+    CHANNEL_DIRECTORY_RATE_LIMITED: "Microsoft rate limited the directory. Try again shortly.",
+    CHANNEL_DIRECTORY_INVALID_RESPONSE:
+      "Check the Team reference. Microsoft returned an unexpected directory response.",
+    CHANNEL_DIRECTORY_UNAVAILABLE: "Teams directory is unavailable. Try again or enter exact IDs.",
+  },
+  target: (value, kind) => (isTeamsId(value, kind) ? { id: value } : null),
+  isExactId: isTeamsId,
+  describe: (candidate) => ({ title: candidate.name }),
+};
+
+/** A native Team ID, an Entra group UUID for directory lookup, or a Team link carrying both. */
+function teamsReference(value: string): { nativeId?: string; groupId?: string } | null {
+  const text = value.trim();
+  if (GUID.test(text)) {
+    return { groupId: text };
+  }
+  if (NATIVE_ID.test(text)) {
+    return { nativeId: text };
+  }
+  try {
+    const url = new URL(text);
+    const nativeId = decodeURIComponent(
+      /^\/l\/team\/([^/]+)\/conversations\/?$/.exec(url.pathname)?.[1] ?? "",
+    );
+    const groupId = url.searchParams.get("groupId") ?? "";
+    if (
+      url.origin === "https://teams.microsoft.com" &&
+      !url.username &&
+      !url.password &&
+      GUID.test(groupId) &&
+      NATIVE_ID.test(nativeId)
+    ) {
+      return { nativeId, groupId };
+    }
+  } catch {
+    // Exact native IDs remain usable without Graph consent or a Team link.
+  }
+  return null;
+}
 
 function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
   const raw = providerConfig(values, "msteams");
@@ -99,16 +175,6 @@ function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
   };
 }
 
-function select(id: string, options: readonly (readonly [string, string])[], value: string) {
-  return element(
-    "select",
-    { id, className: "channel-select" },
-    ...options.map(([key, label]) =>
-      element("option", { value: key, ...(key === value ? { selected: "" } : {}) }, label),
-    ),
-  );
-}
-
 /** The native `allowFrom` that a personal-message policy and its people produce. */
 function personalAccess(policy: string, people: string): string[] {
   return policy === "open" ? ["*"] : uniqueList(people.split(","));
@@ -118,82 +184,43 @@ function sameUsers(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((id) => right.includes(id));
 }
 
-// The app password's ready static Credential Source in this Namespace, as Deploy delivers it.
-function passwordSource(binding: SecretBinding | undefined, namespaceId: string) {
-  const source = binding?.source;
-  return source?.kind === "credential_source" &&
-    source.namespaceId === namespaceId &&
-    (binding?.delivery === undefined || binding.delivery.type === "env")
-    ? source
-    : null;
-}
-
 function appendFields(body: HTMLFormElement, config: TeamsConfig, context: ChannelDrawerContext) {
-  const [teamId, team] = Object.entries(config.teams ?? {})[0] ?? ["", {}];
+  const [savedTeamId, team] = Object.entries(config.teams ?? {})[0] ?? ["", {}];
   const appId = input("msteams-app-id", config.appId ?? "");
   const tenantId = input("msteams-tenant-id", config.tenantId ?? "");
-  const teamInput = input("msteams-team-id", teamId);
-  const directoryFields: ReturnType<typeof createTeamsDirectoryField>[] = [];
-  const getLookup = () => {
-    const source = passwordSource(
-      (context.draftSecretBindings ?? context.secretBindings)?.[TEAMS_APP_PASSWORD_BINDING.key],
+  const teamInput = input("msteams-team-id", savedTeamId);
+  // Graph searches the Team by its group UUID, so search needs a link or the UUID.
+  const lookupInput = () => {
+    const source = credentialSourceForBinding(
+      (context.draftSecretBindings ?? context.secretBindings)?.[PASSWORD.key],
       context.namespaceId,
     );
-    const reference = teamsReference(teamInput.value);
-    return source &&
-      reference?.groupId &&
-      GUID.test(appId.value.trim()) &&
-      GUID.test(tenantId.value.trim())
-      ? {
-          sourceId: source.id,
-          context: {
-            appId: appId.value.trim(),
-            tenantId: tenantId.value.trim(),
-            teamId: reference.groupId,
-          },
-        }
+    const groupId = teamsReference(teamInput.value)?.groupId;
+    const app = appId.value.trim();
+    const tenant = tenantId.value.trim();
+    return source && groupId && GUID.test(app) && GUID.test(tenant)
+      ? { sourceId: source.id, context: { appId: app, tenantId: tenant, teamId: groupId } }
       : null;
   };
-  let resolved: { scope: string | undefined; nativeId: string } | undefined;
-  teamReferences.set(body, () => {
-    const reference = teamsReference(teamInput.value);
-    return (
-      reference?.nativeId ??
-      (resolved?.scope === JSON.stringify(getLookup()) ? resolved.nativeId : undefined)
-    );
-  });
-  const refresh = () => directoryFields.forEach((field) => field.refreshValue());
-  for (const control of [appId, tenantId, teamInput]) {
-    control.addEventListener("input", refresh);
-  }
-  const directory = (
-    kind: ChannelDirectoryLookupInput["kind"],
-    control: HTMLInputElement,
-    label: string,
-  ) => {
-    const field = createTeamsDirectoryField({
+  // The native Team ID the directory reported for the Team the current lookup searches.
+  let searched: { scope: string; nativeId: string } | undefined;
+  const directory = (kind: DirectoryKind, control: HTMLInputElement, label: string) =>
+    createChannelDirectoryField({
       context,
+      provider: TEAMS_DIRECTORY,
       kind,
       control,
       label,
-      getLookup,
-      onWorkspace(nativeId) {
-        const reference = teamsReference(teamInput.value);
-        if (reference?.nativeId && reference.nativeId !== nativeId) {
-          return false;
+      lookupInput,
+      configurationId: context.configurationId,
+      onWorkspace(page) {
+        if (page) {
+          searched = { scope: JSON.stringify(lookupInput()), nativeId: page.workspaceId };
         }
-        resolved = { scope: JSON.stringify(getLookup()), nativeId };
-        return true;
       },
     });
-    directoryFields.push(field);
-    return field;
-  };
-  const channelField = directory(
-    "channels",
-    input("msteams-channel-ids", Object.keys(team.channels ?? {}).join(", ")),
-    "Channels",
-  );
+  const channelInput = input("msteams-channel-ids", Object.keys(team.channels ?? {}).join(", "));
+  const channelField = directory("channels", channelInput, "Channels");
   const groupInput = input(
     "msteams-group-users",
     (config.groupAllowFrom ?? config.allowFrom ?? []).filter((id) => id !== "*").join(", "),
@@ -204,12 +231,22 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
     (config.allowFrom ?? []).filter((id) => id !== "*").join(", "),
   );
   const personalField = directory("users", personalInput, "Allowed people in personal messages");
+  const lists = [channelField, groupField, personalField];
+  // Names change only with the lookup scope, not with every keystroke in its inputs.
+  let scope = JSON.stringify(lookupInput());
+  const refreshNames = () => {
+    const next = JSON.stringify(lookupInput());
+    if (next !== scope) {
+      scope = next;
+      lists.forEach((list) => list.refreshNames());
+    }
+  };
+  for (const control of [appId, tenantId, teamInput]) {
+    control.addEventListener("input", refreshNames);
+  }
   const channelAccess = select(
     "msteams-channel-access",
-    [
-      ["selected", "Selected people"],
-      ["everyone", "Everyone in these channels"],
-    ],
+    CHANNEL_ACCESS,
     (config.groupAllowFrom ?? config.allowFrom)?.includes("*") ? "everyone" : "selected",
   );
   const dmPolicy = select(
@@ -217,111 +254,74 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
     DM_POLICIES.map((policy) => [policy, policy.charAt(0).toUpperCase() + policy.slice(1)]),
     config.dmPolicy ?? "pairing",
   );
-  // Native Teams applies `allowFrom` to channel senders while `groupAllowFrom` is absent.
-  // Channel access stays inherited until the user changes it and while it equals that list.
-  const inheritable = config.groupAllowFrom === undefined;
+  // Native Teams applies `allowFrom` to channel senders while `groupAllowFrom` is absent. Channel
+  // access keeps inheriting the personal-message list until the reader changes channel access or
+  // opens personal messages, and a save leaves `groupAllowFrom` unset while it inherits.
+  let inherits = config.groupAllowFrom === undefined;
   const channelUsers = () =>
     channelAccess.value === "everyone" ? ["*"] : uniqueList(groupInput.value.split(","));
-  // The list that channel access inherits; it starts as the saved native list.
-  let inherited = [...(config.allowFrom ?? [])];
-  let explicit = !inheritable;
-  // Typing and picker choices bubble; a draft restore replays values without bubbling.
-  const markExplicit = (event: Event) => {
-    if (event.bubbles) {
-      explicit = true;
-    }
-  };
-  const following = () => inheritable && !explicit && sameUsers(channelUsers(), inherited);
-  inheritedAccess.set(body, following);
-  const inheritedHint = element(
-    "p",
-    { className: "hint", id: "msteams-channel-access-inherited" },
-    "Uses the personal-message list. Change these people or this choice to set channel access separately.",
-  );
-  const keptHint = element(
-    "p",
-    { className: "hint", id: "msteams-channel-access-kept", role: "status" },
-    "Channel access is now set separately: opening personal messages does not open these channels.",
-  );
-  keptHint.hidden = true;
-  const followPersonalAccess = () => {
-    const follows = following();
-    const next = personalAccess(dmPolicy.value, personalInput.value);
-    if (follows && next.includes("*") && !inherited.includes("*")) {
-      // Opening personal messages must not silently open the channels too.
-      keptHint.hidden = false;
-    } else if (follows) {
-      channelAccess.value = next.includes("*") ? "everyone" : "selected";
-      groupInput.value = next.filter((id) => id !== "*").join(", ");
-      groupField.refreshNames();
-    }
-    inherited = next;
-  };
+  const personalUsers = () => personalAccess(dmPolicy.value, personalInput.value);
+  const follows = (users: readonly string[]) => inherits && sameUsers(channelUsers(), users);
+  let personal = personalUsers();
+  const accessHint = element("p", {
+    className: "hint",
+    id: "msteams-channel-access-hint",
+    role: "status",
+  });
   const updateAccess = () => {
-    inheritedHint.hidden = !following();
-    if (!inheritedHint.hidden) {
-      keptHint.hidden = true;
+    showList(groupField, groupInput, channelAccess.value !== "everyone");
+    showList(personalField, personalInput, ["allowlist", "pairing"].includes(dmPolicy.value));
+    if (follows(personalUsers())) {
+      accessHint.textContent = INHERITED_ACCESS;
+    } else if (accessHint.textContent === INHERITED_ACCESS) {
+      accessHint.textContent = "";
     }
-    groupField.hidden = channelAccess.value === "everyone";
-    groupInput.disabled = groupField.hidden;
-    personalField.hidden = dmPolicy.value !== "allowlist" && dmPolicy.value !== "pairing";
-    personalInput.disabled = personalField.hidden;
-    refresh();
   };
-  const followAndUpdate = () => {
-    followPersonalAccess();
+  // A restored draft replays its values without bubbling; only the reader's change ends inheritance.
+  const changeChannelAccess = (event: Event) => {
+    if (event.bubbles) {
+      inherits = false;
+    }
     updateAccess();
   };
-  // Registered first, so `updateAccess` sees the explicit choice.
-  channelAccess.addEventListener("change", markExplicit);
-  groupInput.addEventListener("input", markExplicit);
-  channelAccess.addEventListener("change", updateAccess);
-  groupInput.addEventListener("input", updateAccess);
-  dmPolicy.addEventListener("change", followAndUpdate);
-  personalInput.addEventListener("input", followAndUpdate);
-  updateAccess();
-  const binding = TEAMS_APP_PASSWORD_BINDING;
-  const picker = createInlineStaticCredentialSourcePicker(context, body, {
-    id: "msteams-source-app-password",
-    label: binding.label,
-    initial: passwordSource(
-      (context.draftSecretBindings ?? context.secretBindings)?.[binding.key],
-      context.namespaceId,
-    ),
-    inputClassName: "channel-field",
-    deliveryHint: "Teams delivery currently requires OCC TokenService and Kubernetes Compute.",
-    onChange(source) {
-      const next = { ...(context.draftSecretBindings ?? context.secretBindings ?? {}) };
-      if (source) {
-        next[binding.key] = { source, delivery: { type: "env" } };
+  const changePersonalAccess = () => {
+    const next = personalUsers();
+    if (follows(personal)) {
+      if (next.includes("*") && !personal.includes("*")) {
+        // Opening personal messages must not open the channels too.
+        inherits = false;
+        accessHint.textContent = SEPARATED_ACCESS;
       } else {
-        delete next[binding.key];
+        channelAccess.value = next.includes("*") ? "everyone" : "selected";
+        groupInput.value = next.filter((id) => id !== "*").join(", ");
+        groupInput.dispatchEvent(new Event("change"));
       }
-      context.draftSecretBindings = next;
-      // The binding is staged separately from ordinary fields.
-      body.dispatchEvent(new Event("change"));
-      refresh();
+    }
+    personal = next;
+    updateAccess();
+  };
+  channelAccess.addEventListener("change", changeChannelAccess);
+  groupInput.addEventListener("change", changeChannelAccess);
+  dmPolicy.addEventListener("change", changePersonalAccess);
+  personalInput.addEventListener("change", changePersonalAccess);
+  updateAccess();
+  editors.set(body, {
+    teamId() {
+      const reference = teamsReference(teamInput.value);
+      const found =
+        searched?.scope === JSON.stringify(lookupInput()) ? searched.nativeId : undefined;
+      return reference?.nativeId && found && found !== reference.nativeId
+        ? null
+        : (reference?.nativeId ?? found);
     },
-    onPending(pending) {
-      context.onEnrollmentPending?.(pending);
-      picker.setDisabled(pending);
-    },
+    inheritsAccess: () => follows(personalUsers()),
   });
-  picker.field.classList.add("channel-field", "channel-reference");
-  picker.control.classList.add("channel-select");
-  picker.control.dataset.channelBinding = "";
-  picker.setActive(true);
-  // Configuration save refuses an enabled Teams channel without its app password binding, so a
-  // drawer that saves names it under the picker first. Create Agent's drawer only stages settings.
-  const enabled = body.querySelector<HTMLInputElement>("#msteams-enabled");
-  const requirePassword = () => picker.setRequired(!context.creating && enabled?.checked !== false);
-  enabled?.addEventListener("change", requirePassword);
-  requirePassword();
+  const [passwordPicker] = createChannelCredentialPickers(teams, context, body, refreshNames);
   body.append(
     element("h2", {}, "Microsoft app"),
     field("App ID", appId),
     field("Tenant ID", tenantId),
-    picker.field,
+    passwordPicker!,
     element(
       "p",
       { className: "hint" },
@@ -341,8 +341,7 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
     channelField,
     field("Who can use the agent in these channels?", channelAccess),
     groupField,
-    inheritedHint,
-    keptHint,
+    accessHint,
     checkbox(
       "msteams-require-mention",
       "Require a mention",
@@ -380,15 +379,10 @@ export const teams = {
   setup:
     "Requires an Azure Bot app, an app password Credential Source, and operator-configured public callback routing.",
   secretBindings: TEAMS_SECRET_BINDINGS,
-  acceptsBinding: (source, namespaceId) =>
-    source?.kind === "credential_source" && source.namespaceId === namespaceId,
   listFields: ["msteams-channel-ids", "msteams-group-users", "msteams-dm-users"],
   support,
   appendFields,
   validate(body) {
-    if (body.querySelector(".credential-enrollment:not([hidden])")) {
-      return "Create the new credential or Cancel before saving channel settings.";
-    }
     if (!body.querySelector<HTMLInputElement>("#msteams-enabled")!.checked) {
       return null;
     }
@@ -409,11 +403,15 @@ export const teams = {
     if (team && !teamsReference(team)) {
       return "Enter a native Team ID, a group UUID, or a Teams Team link.";
     }
-    if (ids.length && !teamReferences.get(body)?.()) {
-      return "Search this Team to resolve its native ID, or paste its Team link or native ID before saving.";
-    }
-    if (Boolean(ids.length) && !team) {
+    if (ids.length && !team) {
       return "Provide both a team ID and at least one channel ID, or leave both empty for personal messages only.";
+    }
+    const teamId = editors.get(body)!.teamId();
+    if (teamId === null) {
+      return "This Team link names two different Teams. Copy the link from Teams again.";
+    }
+    if (ids.length && !teamId) {
+      return "Search this Team to resolve its native ID, or paste its Team link or native ID before saving.";
     }
     const users = uniqueList(
       body.querySelector<HTMLInputElement>("#msteams-group-users")!.value.split(","),
@@ -427,7 +425,7 @@ export const teams = {
       body.querySelector<HTMLInputElement>("#msteams-channel-access")!.value === "selected" &&
       !users.length
     ) {
-      return "Choose allowed channel users or Everyone in these channels.";
+      return "Choose specific people or select Everyone in these channels.";
     }
     const dmUsers = uniqueList(
       body.querySelector<HTMLInputElement>("#msteams-dm-users")!.value.split(","),
@@ -448,6 +446,7 @@ export const teams = {
     if (!supported.supported) {
       return values;
     }
+    const editor = editors.get(body)!;
     const config = structuredClone(supported.config);
     config.enabled = body.querySelector<HTMLInputElement>("#msteams-enabled")!.checked;
     config.appId = body.querySelector<HTMLInputElement>("#msteams-app-id")!.value.trim();
@@ -462,7 +461,7 @@ export const teams = {
     }
     config.appPassword = PASSWORD_REF;
     config.legacyWebhook = false;
-    const teamId = teamReferences.get(body)?.() ?? "";
+    const teamId = editor.teamId() ?? "";
     const ids = uniqueList(
       body.querySelector<HTMLInputElement>("#msteams-channel-ids")!.value.split(","),
     );
@@ -483,12 +482,6 @@ export const teams = {
       body.querySelector<HTMLInputElement>("#msteams-channels-enabled")!.checked && ids.length
         ? "allowlist"
         : "disabled";
-    const channelUsers =
-      body.querySelector<HTMLInputElement>("#msteams-channel-access")!.value === "everyone"
-        ? ["*"]
-        : uniqueList(
-            body.querySelector<HTMLInputElement>("#msteams-group-users")!.value.split(","),
-          );
     config.requireMention = mention;
     config.dmPolicy = body.querySelector<HTMLInputElement>("#msteams-dm-policy")!.value;
     config.allowFrom = personalAccess(
@@ -496,24 +489,23 @@ export const teams = {
       body.querySelector<HTMLInputElement>("#msteams-dm-users")!.value,
     );
     // Inherited channel access keeps following the personal list after save.
-    if (inheritedAccess.get(body)?.() === true) {
+    if (editor.inheritsAccess()) {
       delete config.groupAllowFrom;
     } else {
-      config.groupAllowFrom = channelUsers;
+      config.groupAllowFrom =
+        body.querySelector<HTMLInputElement>("#msteams-channel-access")!.value === "everyone"
+          ? ["*"]
+          : uniqueList(
+              body.querySelector<HTMLInputElement>("#msteams-group-users")!.value.split(","),
+            );
     }
     return withProvider(values, "msteams", config);
-  },
-  updatedSecretBindings(context) {
-    if (context.draftSecretBindings === undefined) {
-      return undefined;
-    }
-    return { secretBindings: context.draftSecretBindings };
   },
   summary(config) {
     const count = Object.values(config.teams ?? {}).reduce(
       (total, team) => total + Object.keys(team.channels ?? {}).length,
       0,
     );
-    return `${count} selected channels · Personal messages: ${config.dmPolicy ?? "pairing"}`;
+    return `${channelSummary(count)} · Personal messages: ${config.dmPolicy ?? "pairing"}`;
   },
 } satisfies ChannelProvider<TeamsConfig>;

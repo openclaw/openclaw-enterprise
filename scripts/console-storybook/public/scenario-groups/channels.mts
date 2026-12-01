@@ -144,7 +144,7 @@ export function channelsScenarios({
         {
           suffix: "/channel-directory/lookup",
           method: "POST",
-          status: 403,
+          status: 400,
           code: "CHANNEL_DIRECTORY_MISSING_SCOPE",
         },
       ],
@@ -154,7 +154,52 @@ export function channelsScenarios({
         { selector: "#msteams-channel-ids-search", focus: true },
       ],
       description:
-        "Missing Team-scoped consent preserves exact-ID entry and existing access rules.",
+        "Missing Team-scoped consent names the Microsoft permissions; saved selections and exact-ID entry remain.",
+    },
+    teamsDirectoryRefused: {
+      group: "Components/Channels",
+      name: "Teams directory access refused",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      rules: [
+        {
+          suffix: "/channel-directory/lookup",
+          method: "POST",
+          status: 403,
+          code: "FORBIDDEN",
+          message:
+            "Not authorized: this needs CredentialSource operate on CredentialSource cs_00000000-0000-4000-8000-000000000044. Ask an Installation administrator to grant it.",
+        },
+      ],
+      actions: [
+        click("Edit Microsoft Teams"),
+        { selector: "#msteams-team-id", value: "33333333-3333-4333-8333-333333333333" },
+        { selector: "#msteams-channel-ids-search", focus: true },
+      ],
+      description:
+        "OCC refuses the lookup and names the missing grant on the app password Credential Source; saved names show the same refusal and exact-ID entry remains.",
+    },
+    teamsDirectoryNotEnabled: {
+      group: "Components/Channels",
+      name: "Teams directory not enabled",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      rules: [
+        {
+          suffix: "/channel-directory/lookup",
+          method: "POST",
+          status: 501,
+          code: "NOT_IMPLEMENTED",
+          message: "Channel directory lookup is unavailable for this provider.",
+        },
+      ],
+      actions: [
+        click("Edit Microsoft Teams"),
+        { selector: "#msteams-team-id", value: "33333333-3333-4333-8333-333333333333" },
+        { selector: "#msteams-channel-ids-search", focus: true },
+      ],
+      description:
+        "Without a Teams Channel Driver, OCC answers 501: the editor says directory lookup is not enabled and offers exact-ID entry.",
     },
     teamsDirectoryRequestRejected: {
       group: "Components/Channels",
@@ -175,7 +220,7 @@ export function channelsScenarios({
         { selector: "#msteams-channel-ids-search", focus: true },
       ],
       description:
-        "The Teams Driver refuses lookup context before calling Microsoft; exact-ID entry stays available.",
+        "OCC refuses the lookup context before calling Microsoft; the message names the app ID, tenant ID and Team reference, and exact-ID entry stays available.",
     },
     teamsDirectoryLoading: {
       group: "Components/Channels",
@@ -188,7 +233,7 @@ export function channelsScenarios({
         { selector: "#msteams-team-id", value: "33333333-3333-4333-8333-333333333333" },
         { selector: "#msteams-channel-ids-search", focus: true },
       ],
-      description: "Pending Graph lookup announces loading; exact-ID entry remains available.",
+      description: "A pending lookup announces loading; exact-ID entry remains available.",
     },
     teamsDirectoryEmpty: {
       group: "Components/Channels",
@@ -210,7 +255,7 @@ export function channelsScenarios({
       teamsBindings: false,
       actions: [click("Edit Microsoft Teams")],
       description:
-        "Name search stays disabled until app, tenant, Team context and an app password Credential Source are selected.",
+        "Name search waits for app and tenant IDs, a Team link or group UUID, and an app password Credential Source; exact IDs can be added meanwhile.",
     },
     teamsSourcesLoading: {
       group: "Components/Channels",
@@ -426,7 +471,7 @@ export function channelsScenarios({
         },
         {
           selector:
-            '.slack-directory-field:has(#slack-channel-ids-search) .slack-directory-chip[data-value="CDEMO123"]:only-child',
+            '.channel-directory-field:has(#slack-channel-ids-search) .channel-directory-chip[data-value="CDEMO123"]:only-child',
         },
       ],
       description:

@@ -175,7 +175,7 @@ try {
       if (!hasValue(node)) {
         throw new Error(`Story action target has no editable value: ${JSON.stringify(action)}`);
       }
-      if (node.getAttribute("role") === "combobox" && !node.closest(".slack-directory-field")) {
+      if (node.getAttribute("role") === "combobox" && !node.closest(".channel-directory-field")) {
         node.focus();
         node.value = action.value === "__openclaw_create_secret__" ? "" : action.value;
         node.dispatchEvent(new Event("input", { bubbles: true }));

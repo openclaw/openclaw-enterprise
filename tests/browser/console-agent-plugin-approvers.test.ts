@@ -3263,7 +3263,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
   assert.equal(await source.count(), 1);
   await people.fill("UOTHER123");
   await people.press("Enter");
-  await page.locator('.slack-directory-chip[data-value="UOTHER123"]').waitFor();
+  await page.locator('.channel-directory-chip[data-value="UOTHER123"]').waitFor();
   await page.getByRole("button", { name: "Remove selected person 1 (name unavailable)" }).click();
   await page
     .getByLabel("Slack bot Credential Source for people search", { exact: true })
@@ -3283,7 +3283,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
   await people.press("Enter");
   // Hold name resolution at the first selected frame. The search result already identified this person.
   await within(lookupStarted.promise, "the held name lookup for the selected person");
-  const chip = page.locator(".slack-directory-chip");
+  const chip = page.locator(".channel-directory-chip");
   assert.equal(await chip.locator("span").innerText(), "Freeman Example (@freeman)");
   await chip
     .getByRole("button", { name: "Remove Freeman Example (@freeman)", exact: true })
@@ -3549,7 +3549,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   await result.click();
   await resolvedSelection;
   await picker
-    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+    .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
     .getByText("Alex (@alex)")
     .waitFor();
   const selectedPeopleNode = await people.elementHandle();
@@ -3560,7 +3560,9 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   await people.waitFor();
   assert.equal(await selectedPeopleNode.evaluate((node) => node.isConnected), true);
   assert.equal(
-    await picker.locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]').count(),
+    await picker
+      .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+      .count(),
     1,
   );
   await picker.getByRole("button", { name: "Remove Alex (@alex)", exact: true }).click();
@@ -3577,10 +3579,10 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   );
   directoryAvailable = false;
   await people.fill("UTEST999");
-  await picker.getByText("Slack directory lookup is unavailable.").waitFor();
+  await picker.getByText("Slack directory lookup is not enabled for this installation.").waitFor();
   await people.press("Enter");
   await picker
-    .locator('.slack-directory-chip[data-value="UTEST999"]')
+    .locator('.channel-directory-chip[data-value="UTEST999"]')
     .getByText("Name unavailable")
     .waitFor();
   await picker
@@ -3603,7 +3605,9 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   await people.fill("Alex");
   await picker.getByRole("option", { name: /Alex.*@alex/ }).click();
   assert.equal(
-    await picker.locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]').count(),
+    await picker
+      .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+      .count(),
     1,
   );
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -3627,7 +3631,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   });
   directoryAvailable = false;
   await toolPeople.fill("UTEST123");
-  await toolRow.getByText("Slack directory lookup is unavailable.").waitFor();
+  await toolRow.getByText("Slack directory lookup is not enabled for this installation.").waitFor();
   await toolPeople.press("Enter");
   assert.equal(await accessibleDescription(toolMode), "1 Slack approver selected.");
   await pluginDialog.getByRole("button", { name: "Done", exact: true }).click();
@@ -3667,7 +3671,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
 
   await page.goto(pluginsUrl.href);
   await page
-    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+    .locator('.channel-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
     .getByText("Alex")
     .waitFor();
   assert.ok(
@@ -4144,7 +4148,7 @@ test("No Slack approvers does not ask the operator to select hidden people", asy
     });
     globalThis.document.body.append(field);
     const helper = field.querySelector("p.hint");
-    const picker = field.querySelector<HTMLElement>(".slack-directory-field");
+    const picker = field.querySelector<HTMLElement>(".channel-directory-field");
     const select = field.querySelector("select");
     if (!helper || !picker || !select) {
       throw new Error("Expected approver field controls");

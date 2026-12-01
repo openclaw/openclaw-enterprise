@@ -560,7 +560,7 @@ test("repository rows and the Slack people search on Create Agent show an unclip
     await search.fill("free");
     await sourcePage.getByRole("option", { name: /Freeman Example/ }).waitFor();
     await search.press("ArrowDown");
-    const result = await focusedRing(sourcePage, ".slack-directory-result.active");
+    const result = await focusedRing(sourcePage, ".channel-directory-result.active");
     assert.ok(result, "ArrowDown activates a directory result");
     assert.match(result.name, /Freeman Example/, `${label}: ArrowDown activates a result`);
     assert.equal(result.ring, inset, `${label}: the active result draws the inset ring`);

@@ -319,12 +319,12 @@ button[aria-busy="true"] {
 .plugin-list-item:focus-visible,
 .repository-card-toggle:focus-visible,
 .repository-result:has(input:focus-visible),
-.slack-directory-result.active,
+.channel-directory-result.active,
 .version-item:focus-visible {
   outline: var(--focus-ring);
   outline-offset: var(--focus-offset-inset);
 }
-.slack-directory-input:has(input:focus-visible),
+.channel-directory-input:has(input:focus-visible),
 .resource-linked:has(.resource-name :focus-visible),
 .repository-option:has(:focus-visible),
 .repository-profile:has(:focus-visible) {
@@ -4099,14 +4099,14 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: var(--radius-md);
 }
 .slack-approver-field[hidden],
-.slack-directory-field[hidden],
-.slack-directory-panel[hidden],
-.slack-directory-pagination[hidden],
-.slack-directory-panel button[hidden] {
+.channel-directory-field[hidden],
+.channel-directory-panel[hidden],
+.channel-directory-pagination[hidden],
+.channel-directory-panel button[hidden] {
   display: none;
 }
 .slack-approver-field label,
-.slack-directory-field > label {
+.channel-directory-field > label {
   display: grid;
   gap: var(--space-2);
   font-weight: var(--weight-medium);
@@ -4117,23 +4117,23 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-weight: var(--weight-regular);
 }
 .slack-approver-field .hint,
-.slack-directory-field .hint,
-.slack-directory-field .status {
+.channel-directory-field .hint,
+.channel-directory-field .status {
   margin: 0;
 }
-.slack-directory-field {
+.channel-directory-field {
   position: relative;
   display: grid;
   gap: var(--space-2);
   margin-block: var(--space-4);
   min-width: 0;
 }
-.slack-directory-field p:empty,
-.slack-directory-workspace:empty,
-.slack-directory-chips:empty {
+.channel-directory-field p:empty,
+.channel-directory-workspace:empty,
+.channel-directory-chips:empty {
   display: none;
 }
-.slack-directory-input {
+.channel-directory-input {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -4143,7 +4143,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   border-radius: var(--radius-md);
   background: var(--surface);
 }
-.slack-directory-input input {
+.channel-directory-input input {
   flex: 1 1 15rem;
   width: auto;
   min-width: 0;
@@ -4153,10 +4153,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   outline: none;
   background: transparent;
 }
-.slack-directory-chips {
+.channel-directory-chips {
   display: contents;
 }
-.slack-directory-chip {
+.channel-directory-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -4167,14 +4167,14 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-weight: var(--weight-semibold);
   overflow-wrap: anywhere;
 }
-.slack-directory-chip button {
+.channel-directory-chip button {
   padding: 0 var(--space-1);
   border: 0;
   background: transparent;
   font-size: var(--text-lg);
   line-height: 1.2;
 }
-.slack-directory-panel {
+.channel-directory-panel {
   position: absolute;
   z-index: 20;
   inset: calc(100% + var(--space-1)) 0 auto;
@@ -4186,40 +4186,33 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding: var(--space-3);
   box-shadow: var(--shadow);
 }
-.slack-directory-pagination {
+.channel-directory-pagination {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
 }
-.slack-directory-results {
+.channel-directory-results {
   display: grid;
   gap: var(--space-1);
   max-height: 16rem;
   overflow: auto;
 }
-.teams-directory-field > [hidden] {
-  display: none;
-}
-.teams-directory-field .slack-directory-result small {
-  display: block;
-  overflow-wrap: anywhere;
-}
-.slack-directory-result {
+.channel-directory-result {
   width: 100%;
   text-align: left;
   border: 0;
 }
-.slack-directory-result.active {
+.channel-directory-result.active {
   background: var(--surface-muted);
 }
-.slack-directory-result span {
+.channel-directory-result span {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
 }
-.slack-directory-result code {
+.channel-directory-result code {
   margin-left: auto;
   font-size: var(--text-xs);
 }
