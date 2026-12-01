@@ -109,6 +109,8 @@ test(
       .split(/\n---\n/)
       .map(loadYaml)
       .filter((document) => document !== null && document !== undefined)
+      // loadYaml returns Kubernetes SDK model instances; compare plain manifest data.
+      .map((document): unknown => JSON.parse(JSON.stringify(document)))
       .map((document) => objectAt(document))
       .filter(
         (document) =>
