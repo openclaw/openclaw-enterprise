@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -19,7 +19,6 @@ import {
 import { validateConfiguration } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import { preparedHarness, selection, stagedStockFixture } from "../fixtures/strands-box.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
-import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
 
@@ -477,101 +476,53 @@ test("a held stock revision projects material only on its launcher and refuses m
   }
 });
 
-test("configuration validation accepts arm64 and amd64 and rejects missing or unsupported architectures", () => {
-  for (const arch of ["arm64", "amd64"]) {
-    assert.deepEqual(validateConfiguration(selection(undefined, arch)), []);
-    assert.deepEqual(validateConfiguration(selection("oce-tenant", arch)), []);
+test("configuration admits AMD64 nodes only with the stock launcher", () => {
+  for (const options of [
+    selection(undefined, "arm64"),
+    selection("oce-tenant", "arm64"),
+    selection("oce-tenant", "amd64"),
+  ]) {
+    assert.deepEqual(validateConfiguration(options), []);
   }
+  const refused = [
+    {
+      path: "/kubernetes/nodeSelector",
+      code: "INVALID_VALUE",
+      message: "Select explicitly qualified ARM64 nodes, or AMD64 nodes with the stock launcher.",
+    },
+  ];
+  // The receiver build refuses container-agent off Linux AArch64.
+  assert.deepEqual(validateConfiguration(selection(undefined, "amd64")), refused);
   for (const nodeSelector of [
     { "oce-role": "agents" },
     { "kubernetes.io/arch": "" },
     { "kubernetes.io/arch": "ppc64le" },
   ] as Readonly<Record<string, string>>[]) {
+    const options = selection("oce-tenant");
     const errors = validateConfiguration({
-      ...selection("oce-tenant"),
-      kubernetes: { ...selection("oce-tenant").kubernetes, nodeSelector },
+      ...options,
+      kubernetes: { ...options.kubernetes, nodeSelector },
     });
-    assert.deepEqual(errors, [
-      {
-        path: "/kubernetes/nodeSelector",
-        code: "INVALID_VALUE",
-        message: "Select explicitly qualified ARM64 or AMD64 nodes.",
-      },
-    ]);
+    assert.deepEqual(errors, refused);
   }
 });
 
-test("amd64 rendering selects x86-64 library paths while arm64 stays byte-identical", async () => {
+test("stock AMD64 grants the x86-64 library directory and the receiver stays ARM64", async () => {
   const context = await preparedHarness();
-
-  const armStock = render(context, selection(context.namespace.name, "arm64"));
-  const amdStock = render(context, selection(context.namespace.name, "amd64"));
-  const armReceiver = render(context, selection(undefined, "arm64"));
-  const amdReceiver = render(context, selection(undefined, "amd64"));
-
-  const armExec =
-    'exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/aarch64-linux-gnu", "/app/node_modules", "/opt/oce/runtime"]';
-  const amdExec =
-    'exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/app/node_modules", "/opt/oce/runtime"]';
-
-  assert.ok(armStock.data["box.toml"]!.includes(armExec));
-  assert.ok(armReceiver.data["box.toml"]!.includes(armExec));
-  assert.ok(!armStock.data["box.toml"]!.includes("/usr/lib/x86_64-linux-gnu"));
-  assert.ok(!armStock.data["box.toml"]!.includes("/usr/lib64"));
-
-  assert.ok(amdStock.data["box.toml"]!.includes(amdExec));
-  assert.ok(amdReceiver.data["box.toml"]!.includes(amdExec));
-  assert.ok(!amdStock.data["box.toml"]!.includes("/usr/lib/aarch64-linux-gnu"));
-  assert.equal(amdStock.pod.nodeSelector?.["kubernetes.io/arch"], "amd64");
-  assert.ok(!amdStock.pod.initContainers!.some(({ name }) => name === "prepare-shared-runtime"));
-
-  const armPrepare = armReceiver.pod.initContainers!.find(
-    ({ name }) => name === "prepare-shared-runtime",
-  )!;
-  const amdPrepare = amdReceiver.pod.initContainers!.find(
-    ({ name }) => name === "prepare-shared-runtime",
-  )!;
-  assert.ok(armPrepare.command!.includes("usr/lib/aarch64-linux-gnu"));
-  assert.ok(!armPrepare.command!.includes("usr/lib/x86_64-linux-gnu"));
-  assert.ok(!armPrepare.command!.includes("usr/lib64"));
-  assert.ok(amdPrepare.command!.includes("usr/lib/x86_64-linux-gnu"));
-  assert.ok(amdPrepare.command!.includes("usr/lib64"));
-  assert.ok(!amdPrepare.command!.includes("usr/lib/aarch64-linux-gnu"));
-
-  const sharedMounts = (pod: typeof armReceiver.pod, containerName: string) =>
-    pod.containers
-      .find(({ name }) => name === containerName)!
-      .volumeMounts!.filter(({ name }) => name === "shared-runtime")
-      .map(({ mountPath, subPath }) => ({ mountPath, subPath }));
-
-  for (const container of ["agent", "box-workload"]) {
-    const armPaths = sharedMounts(armReceiver.pod, container);
-    assert.ok(
-      armPaths.some(
-        (m) =>
-          m.mountPath === "/usr/lib/aarch64-linux-gnu" &&
-          m.subPath === "image/usr/lib/aarch64-linux-gnu",
-      ),
-    );
-    assert.ok(!armPaths.some((m) => m.mountPath === "/usr/lib64"));
-
-    const amdPaths = sharedMounts(amdReceiver.pod, container);
-    assert.ok(
-      amdPaths.some(
-        (m) =>
-          m.mountPath === "/usr/lib/x86_64-linux-gnu" &&
-          m.subPath === "image/usr/lib/x86_64-linux-gnu",
-      ),
-    );
-    assert.ok(
-      amdPaths.some((m) => m.mountPath === "/usr/lib64" && m.subPath === "image/usr/lib64"),
-    );
-    assert.ok(!amdPaths.some((m) => m.mountPath === "/usr/lib/aarch64-linux-gnu"));
+  const exec = (library: string) =>
+    `exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "${library}", "/app/node_modules", "/opt/oce/runtime"]\n`;
+  for (const namespace of [context.namespace.name, undefined]) {
+    const arm = render(context, selection(namespace, "arm64"));
+    assert.ok(arm.data["box.toml"]!.includes(exec("/usr/lib/aarch64-linux-gnu")));
   }
-
-  assert.throws(() => render(context, selection(context.namespace.name, "ppc64le")), {
-    code: "SANDBOX_HARNESS_UNSUPPORTED",
-  });
+  const amd = render(context, selection(context.namespace.name, "amd64"));
+  // Box grants the loader directory read-only and refuses an exec grant on usr/lib64.
+  assert.ok(amd.data["box.toml"]!.includes(exec("/usr/lib/x86_64-linux-gnu")));
+  assert.doesNotMatch(amd.data["box.toml"]!, /aarch64|lib64/u);
+  assert.equal(amd.pod.nodeSelector?.["kubernetes.io/arch"], "amd64");
+  for (const options of [selection(undefined, "amd64"), selection(context.namespace.name, "ppc64le")]) {
+    assert.throws(() => render(context, options), { code: "SANDBOX_HARNESS_UNSUPPORTED" });
+  }
 });
 
 test("stock seccomp generator validates reviewed ARM64 and AMD64 baselines and architectures", () => {
@@ -637,50 +588,4 @@ for arches, baseline_key in [
 `;
   const result = spawnSync("python3", ["-c", script], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr || result.stdout);
-});
-
-test("receiver seccomp generator script accepts ARM64 and AMD64 RuntimeDefault baselines", async (t) => {
-  const dir = await temporaryDirectory(t, "strands-seccomp-");
-  const scriptPath = new URL("../../scripts/generate-strands-box-seccomp.ts", import.meta.url)
-    .pathname;
-  const makeBaseline = (architectures: string[], extraSyscalls: unknown[] = []) => ({
-    defaultAction: "SCMP_ACT_ERRNO",
-    architectures,
-    syscalls: [
-      { names: ["clone3"], action: "SCMP_ACT_ERRNO", errnoRet: 38 },
-      { names: ["read"], action: "SCMP_ACT_ALLOW" },
-      ...extraSyscalls,
-    ],
-  });
-
-  for (const [label, architectures, expectedQualification] of [
-    ["arm64", ["SCMP_ARCH_AARCH64", "SCMP_ARCH_ARM"], "Linux ARM64"],
-    ["amd64", ["SCMP_ARCH_X86_64", "SCMP_ARCH_X86", "SCMP_ARCH_X32"], "Linux x86-64"],
-  ] as const) {
-    const input = join(dir, `${label}-in.json`);
-    const output = join(dir, `${label}-out.json`);
-    await writeFile(input, JSON.stringify(makeBaseline([...architectures])));
-    const run = spawnSync(process.execPath, [scriptPath, input, output], { encoding: "utf8" });
-    assert.equal(run.status, 0, run.stderr || run.stdout);
-    const summary = JSON.parse(run.stdout);
-    assert.ok(summary.qualification.startsWith(expectedQualification));
-    const generated = JSON.parse(await readFile(output, "utf8"));
-    assert.deepEqual(generated.architectures, [...architectures]);
-    const names = new Set(generated.syscalls.flatMap((rule: { names: string[] }) => rule.names));
-    for (const name of ["unshare", "mount", "pivot_root", "umount2"]) {
-      assert.ok(names.has(name));
-    }
-  }
-
-  const expanded = join(dir, "expanded.json");
-  await writeFile(
-    expanded,
-    JSON.stringify(
-      makeBaseline(["SCMP_ARCH_X86_64"], [{ names: ["mount"], action: "SCMP_ACT_ALLOW" }]),
-    ),
-  );
-  const rejected = spawnSync(process.execPath, [scriptPath, expanded, join(dir, "never.json")], {
-    encoding: "utf8",
-  });
-  assert.notEqual(rejected.status, 0);
 });

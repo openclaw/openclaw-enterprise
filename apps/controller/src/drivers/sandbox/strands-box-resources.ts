@@ -38,28 +38,26 @@ const PRIVATE = [
 ].map((part) => `/home/node/${part}`);
 export const STRANDS_STATUS_PORT = 18791;
 const ROOT = "/etc/strands-box";
-
-function architectureLibraryPaths(arch: string | undefined): readonly string[] {
+const SHARED_IMAGE_PATHS = [
+  "usr/local/bin/node",
+  "usr/bin/env",
+  "usr/bin/tini",
+  "usr/lib/aarch64-linux-gnu",
+  "app",
+  "opt/oce",
+  "etc/ssl/certs",
+  "usr/share/zoneinfo",
+];
+// The receiver build runs only on Linux AArch64. Box already grants the
+// loader's directory (usr/lib64 on x86-64) read-only and refuses an exec grant there.
+function libraryPath(arch: string | undefined, stock: boolean): string {
   if (arch === "arm64") {
-    return ["usr/lib/aarch64-linux-gnu"];
+    return "/usr/lib/aarch64-linux-gnu";
   }
-  if (arch === "amd64") {
-    return ["usr/lib/x86_64-linux-gnu", "usr/lib64"];
+  if (arch === "amd64" && stock) {
+    return "/usr/lib/x86_64-linux-gnu";
   }
   refuse();
-}
-
-function sharedImagePaths(libraryPaths: readonly string[]): readonly string[] {
-  return [
-    "usr/local/bin/node",
-    "usr/bin/env",
-    "usr/bin/tini",
-    ...libraryPaths,
-    "app",
-    "opt/oce",
-    "etc/ssl/certs",
-    "usr/share/zoneinfo",
-  ];
 }
 function absolute(path: string): void {
   if (!path.startsWith("/") || posix.normalize(path) !== path || path === "/") {
@@ -227,10 +225,10 @@ export function strandsBoxResources(
   endpointEgress: readonly ReturnType<typeof strandsBoxEndpointEgress>[],
 ): readonly KubernetesObject[] {
   const r = context.requirements;
-  const libraryPaths = architectureLibraryPaths(
+  const library = libraryPath(
     options.kubernetes.nodeSelector["kubernetes.io/arch"],
+    stock !== undefined,
   );
-  const sharedPaths = sharedImagePaths(libraryPaths);
   // Keep Compute's exact init options with the supervisor. Only the original
   // workload and its arguments cross the Box boundary.
   const workloadStart = RUNTIME_WRAPPER_COMMAND.indexOf("--") + 1;
@@ -551,7 +549,7 @@ export function strandsBoxResources(
         "/usr/bin/tini",
         "/usr/bin/env",
         "/usr/local/bin/node",
-        ...libraryPaths.map((path) => `/${path}`),
+        library,
         "/app/node_modules",
         "/opt/oce/runtime",
       ],
@@ -615,7 +613,7 @@ chmod g-s preparing
 tar -C / -cf - -- "$@" | tar -C preparing --no-same-owner --delay-directory-restore -xf -
 mv -T preparing image`,
         "prepare",
-        ...sharedPaths,
+        ...SHARED_IMAGE_PATHS,
       ],
       volumeMounts: [{ name: "shared-runtime", mountPath: "/shared-runtime" }],
     });
@@ -667,7 +665,7 @@ mv -T preparing image`,
     ...mounts.filter((mount) => !roles || mount.mountPath !== statePath),
     ...(stock
       ? [{ name: "stock-control", mountPath: "/run/strands-stock", readOnly: true }]
-      : sharedPaths.map((path) => ({
+      : SHARED_IMAGE_PATHS.map((path) => ({
           name: "shared-runtime",
           mountPath: `/${path}`,
           subPath: `image/${path}`,

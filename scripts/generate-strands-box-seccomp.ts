@@ -16,12 +16,7 @@ assert.ok(
 const captured: unknown = JSON.parse(await readFile(baselinePath, "utf8"));
 const baseline = extractSeccompProfile(captured);
 validateRuntimeDefaultSeccompProfile(baseline);
-const architecture = baseline.architectures.includes("SCMP_ARCH_X86_64")
-  ? "Linux x86-64"
-  : baseline.architectures.includes("SCMP_ARCH_AARCH64")
-    ? "Linux ARM64"
-    : undefined;
-assert.ok(architecture, "Only ARM64 and AMD64 are qualified.");
+assert.ok(baseline.architectures.includes("SCMP_ARCH_AARCH64"), "Only ARM64 is qualified.");
 assert.ok(
   !baseline.syscalls.some((rule) => rule.names.some((name) => ["mount", "unshare"].includes(name))),
   "Use the captured RuntimeDefault baseline, not another sandbox's expanded profile.",
@@ -71,6 +66,7 @@ process.stdout.write(
       value,
       purpose,
     })),
-    qualification: `${architecture}, default proc masks, separate PID namespaces, original Box remount arguments. Other mount variants require requalification. Workload seccomp still denies mount creation. This setup profile does not resolve native IPC compatibility.`,
+    qualification:
+      "Linux ARM64, default proc masks, separate PID namespaces, original Box remount arguments. Other mount variants require requalification. Workload seccomp still denies mount creation. This setup profile does not resolve native IPC compatibility.",
   }),
 );
