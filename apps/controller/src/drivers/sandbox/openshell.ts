@@ -77,7 +77,7 @@ import {
   managedCredentialBinding,
   managedMcpCredentialBinding,
   managedMcpInstalls,
-  managedInstalls,
+  managedInstallsForReleases,
 } from "../plugin/managed-catalog.ts";
 import { managedGoogleInstall } from "../plugin/google-workspace/install.ts";
 import { openShellLogDecisions } from "./openshell-log-decisions.ts";
@@ -4023,8 +4023,8 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       managedCredentialEnvironment,
       managedCredentialAliasesEnvironment,
       ...(!codex
-        ? managedInstalls.flatMap(({ credentials }) =>
-            Object.values(credentials).map((slot) => slot.delivery.env),
+        ? managedInstallsForReleases(context.revision.plugins?.importedReleases).flatMap(
+            ({ credentials }) => Object.values(credentials).map((slot) => slot.delivery.env),
           )
         : []),
       ...(context.requirements.loginMode === "chatgptAuthTokens" ? ["CODEX_ACCESS_TOKEN"] : []),

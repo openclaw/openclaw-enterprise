@@ -1,4 +1,5 @@
 import {
+  importedPluginDigest,
   pathCovered,
   validRequestPath,
   type DeploymentCredentialBinding,
@@ -9,7 +10,7 @@ import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { openShellProviderName } from "../../backends/openshell.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../plugin/hosted-catalog.ts";
-import { managedMcpInstalls } from "../plugin/managed-catalog.ts";
+import { importedMcpInstall, managedMcpInstalls } from "../plugin/managed-catalog.ts";
 import { managedMcpRule } from "./openshell-managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./openshell-sandbox-errors.ts";
 import { openShellNetworkRouteMayOverlap } from "./openshell-policy.ts";
@@ -345,13 +346,38 @@ export function compileOpenShellCredentialPolicy(
     injections.delete(binding.bindingRef);
     environments.add(environment);
     const provider = openShellBindingProviderName(binding, nativeSourceOwner);
+    const plugin = binding.consumer.kind === "plugin" ? binding.consumer : undefined;
+    const digest = plugin && importedPluginDigest(plugin.pluginId);
+    let importedInstall: ReturnType<typeof importedMcpInstall> | undefined;
     for (const request of requests) {
       requireExecutable(request);
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
-      const pluginId = binding.consumer.kind === "plugin" ? binding.consumer.pluginId : undefined;
+      // OCC has intersected each selected server's requests with its approved Template.
+      // An imported binding names exactly one server and one HTTPS transport endpoint.
+      // Derive its projection from the release and slot, never from a caller-supplied env.
+      if (digest && plugin) {
+        if (protocol !== "mcp" || plugin.connection !== "default") {
+          credentialPolicyFailure();
+        }
+        if (!importedInstall) {
+          try {
+            importedInstall = importedMcpInstall(
+              { digest },
+              {
+                name: plugin.requirement,
+                url: `https://${request.host}${port === 443 ? "" : `:${port}`}${path}`,
+              },
+            );
+          } catch {
+            credentialPolicyFailure();
+          }
+        }
+      }
       const install =
-        protocol === "mcp" ? managedMcpInstalls.find(({ id }) => id === pluginId) : undefined;
+        protocol === "mcp"
+          ? (importedInstall ?? managedMcpInstalls.find(({ id }) => id === plugin?.pluginId))
+          : undefined;
       if (protocol === "mcp") {
         if (
           !install ||
