@@ -282,7 +282,10 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       return check;
     }
     context.signal.throwIfAborted();
-    return this.verifyProjection === verify ? check : "binding-changed";
+    if (this.verifyProjection !== verify) {
+      return "binding-changed";
+    }
+    return check;
   }
 
   private async observedMaterial(
