@@ -253,8 +253,13 @@ export function createDriver({
 ```
 
 Only IAM factories receive `platformState`, the controller-owned state object.
-The bundled IAM Driver calls `platformState.loadNativeIAMState()` for each
-identity lookup and authorization decision; installed Drivers must do the same.
+The bundled IAM Driver calls `platformState.loadNativeIAMIdentityLookupState()`
+for identity lookups and `platformState.loadNativeIAMAuthorizationState()` for
+authorization decisions (with `PostgresPlatformState` delegating writable
+transactions to `loadNativeIAMState()`, which the Driver also calls for
+full-coverage checks); installed Drivers must read policy through
+`platformState` on every lookup and decision rather than caching it across
+units.
 The runtime cannot enforce installed package internals, so operators must
 review that behavior. Tenants and operator YAML cannot supply platform state.
 

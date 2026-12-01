@@ -91,22 +91,28 @@ disposal hook.
 
 ### Native IAM behavior
 
-The native Driver reads controller-owned IAM state once per PostgreSQL State unit
-of work, such as one list request, and validates and indexes it once there; a
-lookup or decision outside a unit opens its own. A later unit reads the policy
-again, so a revocation applies to the next request. The Driver accepts only an
-empty startup configuration. Lookup returns no identity for
-an absent or ambiguous match, invalid scope, or invalid policy. Authorization
-denies invalid requests or policy, unknown identities, cross-Namespace identity
-use, and requests without an applicable grant. A storage error propagates instead
-of becoming permission. Principal Group membership may contribute a grant.
+The native Driver loads controller-owned IAM state per PostgreSQL State unit of
+work: on **read-only** units it loads and validates only the caller's scoped IAM
+policy slice per distinct lookup or authorization domain (caching and
+deduplicating concurrent loads within that unit), while on **writable**
+transactions it reads and validates the full Installation snapshot; a lookup or
+decision outside a unit opens its own. A later unit reads the policy again, so a
+revocation applies to the next request. The Driver accepts only an empty startup
+configuration. Lookup returns no identity for an absent or ambiguous match,
+invalid scope, or invalid policy within the loaded slice. Authorization denies
+invalid requests, invalid policy within the loaded slice, unknown identities,
+cross-Namespace identity use, and requests without an applicable grant. A
+storage error propagates instead of becoming permission. Principal Group
+membership may contribute a grant.
 
 ## Limits
 
 ### Installed Driver boundary
 
 Installed factories receive the controller-owned `platformState` and must read
-current policy through `loadNativeIAMState()` for both methods. Tenants and
+current policy through its native IAM loader methods
+(`loadNativeIAMIdentityLookupState()`, `loadNativeIAMAuthorizationState()`, and
+`loadNativeIAMState()`) rather than caching policy across units. Tenants and
 Installation YAML cannot supply this object. Installed code runs with
 control-plane authority: startup can validate its identity and interface but
 cannot prove it honors persisted policy. The Installation operator must review

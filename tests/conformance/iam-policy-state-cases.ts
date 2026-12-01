@@ -5,6 +5,7 @@ import {
   evaluateAuthorization,
   NativeIAMDriver,
   type NativeIAMState,
+  inMemoryNativeIAMStateStore,
 } from "../../packages/iam/src/index.ts";
 import { agentResource } from "./iam-case-fixture.ts";
 
@@ -139,7 +140,7 @@ export function registerPolicyStateCases(state: NativeIAMState): void {
     for (const rawState of invalidStates) {
       // Neither the loader nor the test validates or repairs these inputs before IAM sees them.
       const invalidState = rawState as NativeIAMState;
-      const driver = new NativeIAMDriver({ loadNativeIAMState: async () => invalidState });
+      const driver = new NativeIAMDriver(inMemoryNativeIAMStateStore(async () => invalidState));
       assert.equal(
         await driver.lookupIdentity({
           issuer: "https://identity.example.com",
@@ -177,7 +178,7 @@ export function registerPolicyStateCases(state: NativeIAMState): void {
       bindings: snapshot.bindings.map((binding) => ({ ...binding })),
       identities: snapshot.identities.map((identity) => ({ ...identity })),
     };
-    const driver = new NativeIAMDriver({ loadNativeIAMState: async () => mutable });
+    const driver = new NativeIAMDriver(inMemoryNativeIAMStateStore(async () => mutable));
     const request: AuthorizationRequest = {
       principalId: "principal-reader-a",
       action: "read",
@@ -218,11 +219,11 @@ export function registerPolicyStateCases(state: NativeIAMState): void {
   });
 
   test("platform state failures surface as dependency failures", async () => {
-    const driver = new NativeIAMDriver({
-      async loadNativeIAMState() {
+    const driver = new NativeIAMDriver(
+      inMemoryNativeIAMStateStore(async () => {
         throw new Error("state unavailable");
-      },
-    });
+      }),
+    );
 
     await assert.rejects(
       () =>

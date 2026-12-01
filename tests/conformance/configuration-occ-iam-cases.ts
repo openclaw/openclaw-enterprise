@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import { administrator, fixture, deployOnly } from "./configuration-occ-fixture.ts";
 import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { AuthorizationDeniedError, NamespaceNotEmptyError } from "../../packages/occ/src/index.ts";
@@ -105,7 +105,7 @@ export function registerConfigurationIAMCases(): void {
       }
     }
     const iam = new PausedIAM(
-      { loadNativeIAMState: async () => iamState },
+      inMemoryNativeIAMStateStore(async () => iamState),
       { id: "paused-native" },
     );
     controller.registerDriver(iam);

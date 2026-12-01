@@ -40,7 +40,7 @@ import {
   assertExecutionAdmission,
 } from "../../packages/contracts/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import {
   InMemoryPlatformState,
   DriverConfigurationRegistry,
@@ -297,15 +297,15 @@ async function fixture(
   const auditSink = new InMemoryAuditSink();
   const state = new InMemoryPlatformState({ auditSink });
   let remainingIAMReads = Infinity;
-  const iam = new NativeIAMDriver({
-    async loadNativeIAMState() {
+  const iam = new NativeIAMDriver(
+    inMemoryNativeIAMStateStore(async () => {
       if (remainingIAMReads === 0) {
         throw new Error("IAM policy storage is unavailable.");
       }
       remainingIAMReads -= 1;
       return iamState;
-    },
-  });
+    }),
+  );
   const secretDriver = createTestSecretDriver();
   const backends = repositories
     ? [

@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../../apps/controller/src/composition/production-harness.ts";
-import { type NativeIAMState, NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import {
+  type NativeIAMState,
+  NativeIAMDriver,
+  inMemoryNativeIAMStateStore,
+} from "../../packages/iam/src/index.ts";
 import {
   AuthorizationDeniedError,
   OpenClawController,
@@ -56,7 +60,7 @@ async function createFixture() {
     },
   });
   const iam = new NativeIAMDriver(
-    { loadNativeIAMState: async () => iamState },
+    inMemoryNativeIAMStateStore(async () => iamState),
     { id: "iam-read-test" },
   );
   const controller = new OpenClawController(installation, {

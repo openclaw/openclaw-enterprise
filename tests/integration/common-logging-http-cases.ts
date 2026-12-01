@@ -10,7 +10,7 @@ import {
 import { createFastifyApp, type ControllerAppOptions } from "../../apps/controller/src/index.ts";
 import { emitOccLogEvent, type LoggingConfiguration } from "../../apps/controller/src/logging.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
@@ -39,18 +39,16 @@ async function withLoggingApp<Result>(
   });
   const app = createFastifyApp({
     iamDriver: new NativeIAMDriver(
-      {
-        async loadNativeIAMState() {
-          return {
-            identities: [],
-            groups: [],
-            memberships: [],
-            roles: [],
-            bindings: [],
-            restrictions: [],
-          };
-        },
-      },
+      inMemoryNativeIAMStateStore(async () => {
+        return {
+          identities: [],
+          groups: [],
+          memberships: [],
+          roles: [],
+          bindings: [],
+          restrictions: [],
+        };
+      }),
       { id: "native-iam" },
     ),
     computeDriver: createDevelopmentComputeDriver(),

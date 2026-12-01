@@ -30,7 +30,7 @@ import type { NativeIAMState } from "../../packages/iam/src/index.ts";
 import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
 import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { inMemoryNativeIAMStateStore, NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import {
   ResourceConflictError,
@@ -284,7 +284,7 @@ async function createSharedApp(implementation: string) {
   const auditSink = forwarder({}, () => running.auditSink);
   const platformState = new InMemoryPlatformState({ auditSink });
   const iamDriver = new NativeIAMDriver(
-    { loadNativeIAMState: async () => policy },
+    inMemoryNativeIAMStateStore(async () => policy),
     { id: "runtime-credential-iam" },
   );
   let controller: OpenClawController | undefined;

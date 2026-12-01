@@ -34,7 +34,7 @@ import {
   SecretResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import { NAME_MAX_CHARACTERS } from "../../packages/contracts/src/api/plain-text.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders, signInWithEmailPassword } from "./auth-session.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
@@ -403,47 +403,45 @@ export async function createConsoleAppFixture(t, options = {}) {
     });
   /** @type {import("../../packages/occ/src/index.ts").PlatformStateStore} */
   const platformState = options.wrapState?.(basePlatformState) ?? basePlatformState;
-  const iamState = {
-    async loadNativeIAMState() {
-      // The real evaluator reads Roles and bindings committed by the real policy APIs.
-      if (options.provisionedPeople === undefined && options.stateOwnedIAM !== true) {
-        return policy;
+  const iamState = inMemoryNativeIAMStateStore(async () => {
+    // The real evaluator reads Roles and bindings committed by the real policy APIs.
+    if (options.provisionedPeople === undefined && options.stateOwnedIAM !== true) {
+      return policy;
+    }
+    const readPolicy = async (view) => {
+      const namespaces = await view.namespaces.listNamespaces();
+      const roles = [];
+      const bindings = [];
+      const principals = [];
+      for (const namespace of namespaces) {
+        principals.push(...(await view.iamPolicy.listServicePrincipals(namespace.id)));
+        principals.push(
+          ...(await view.agents.listAgents(namespace.id)).map((agent) => ({
+            id: agent.servicePrincipalId,
+            namespaceId: agent.namespaceId,
+            agentId: agent.id,
+            kind: "service_principal",
+          })),
+        );
+        roles.push(...(await view.iamPolicy.listRoles(namespace.id)));
+        bindings.push(...(await view.iamPolicy.listAccessBindings(namespace.id)));
       }
-      const readPolicy = async (view) => {
-        const namespaces = await view.namespaces.listNamespaces();
-        const roles = [];
-        const bindings = [];
-        const principals = [];
-        for (const namespace of namespaces) {
-          principals.push(...(await view.iamPolicy.listServicePrincipals(namespace.id)));
-          principals.push(
-            ...(await view.agents.listAgents(namespace.id)).map((agent) => ({
-              id: agent.servicePrincipalId,
-              namespaceId: agent.namespaceId,
-              agentId: agent.id,
-              kind: "service_principal",
-            })),
-          );
-          roles.push(...(await view.iamPolicy.listRoles(namespace.id)));
-          bindings.push(...(await view.iamPolicy.listAccessBindings(namespace.id)));
-        }
-        return { roles, bindings, principals };
-      };
-      const unit = policyUnit.getStore();
-      const managed = await (unit ? readPolicy(unit) : platformState.read(readPolicy));
-      return {
-        ...policy,
-        identities: [
-          ...policy.identities,
-          ...managed.principals.filter(
-            (principal) => !policy.identities.some((identity) => identity.id === principal.id),
-          ),
-        ],
-        roles: [...policy.roles, ...managed.roles],
-        bindings: [...policy.bindings, ...managed.bindings],
-      };
-    },
-  };
+      return { roles, bindings, principals };
+    };
+    const unit = policyUnit.getStore();
+    const managed = await (unit ? readPolicy(unit) : platformState.read(readPolicy));
+    return {
+      ...policy,
+      identities: [
+        ...policy.identities,
+        ...managed.principals.filter(
+          (principal) => !policy.identities.some((identity) => identity.id === principal.id),
+        ),
+      ],
+      roles: [...policy.roles, ...managed.roles],
+      bindings: [...policy.bindings, ...managed.bindings],
+    };
+  });
   // Source admission delegates exact Agent grants through the selected IAM Driver. This
   // opt-in makes NativeIAM own the same State instance OCC uses and read its managed policy.
   const iamDriver = new NativeIAMDriver(

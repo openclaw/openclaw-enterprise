@@ -23,7 +23,7 @@ import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../
 import { createControllerApp } from "../../apps/controller/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { presetVariableTemplate } from "../helpers/configuration-preset-template.ts";
@@ -141,16 +141,16 @@ async function sharedApp(withCompute, withConfiguration, computeImplementation) 
   const identities = [];
   const roles = [];
   const bindings = [];
-  const iam = new NativeIAMDriver({
-    loadNativeIAMState: async () => ({
+  const iam = new NativeIAMDriver(
+    inMemoryNativeIAMStateStore(async () => ({
       identities,
       groups: [],
       memberships: [],
       roles,
       bindings,
       restrictions: [],
-    }),
-  });
+    })),
+  );
   const auditSink = forwarder({}, () => running.auditSink);
   const platformState = new InMemoryPlatformState({ auditSink });
   let controller;

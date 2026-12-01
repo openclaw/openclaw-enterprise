@@ -21,7 +21,7 @@ import {
   type Restriction,
   type Role,
 } from "../../packages/contracts/src/index.ts";
-import type { NativeIAMState } from "../../packages/iam/src/index.ts";
+import { inMemoryNativeIAMStateStore, type NativeIAMState } from "../../packages/iam/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { cookieHeaderFromSetCookie, createTestAuthPrincipal } from "../helpers/auth-session.ts";
@@ -265,12 +265,12 @@ async function authenticatedApplication(t: TestContext, drivers: InstallationRun
   };
   const auditSink = new InMemoryAuditSink();
   let iamLoadCount = 0;
-  const iamDriver = drivers.createIAMDriver({
-    async loadNativeIAMState() {
+  const iamDriver = drivers.createIAMDriver(
+    inMemoryNativeIAMStateStore(async () => {
       iamLoadCount += 1;
       return policy;
-    },
-  });
+    }),
+  );
   assert.equal(iamDriver.id, drivers.installation.drivers.iam.id);
   assert.equal(iamDriver.implementation, drivers.installation.drivers.iam.implementation);
   let controller: OpenClawController | undefined;
@@ -753,18 +753,16 @@ test("reviewed scoped Driver packages install, activate, and fail closed", async
 
     // A schema-valid selection must reach the deferred factory used by production consumers.
     const drivers = await load(owner, configuration, "production");
-    const state = {
-      async loadNativeIAMState(): Promise<NativeIAMState> {
-        return {
-          identities: [],
-          groups: [],
-          memberships: [],
-          roles: [],
-          bindings: [],
-          restrictions: [],
-        };
-      },
-    };
+    const state = inMemoryNativeIAMStateStore(async (): Promise<NativeIAMState> => {
+      return {
+        identities: [],
+        groups: [],
+        memberships: [],
+        roles: [],
+        bindings: [],
+        restrictions: [],
+      };
+    });
     assert.throws(() => drivers.createIAMDriver(state), {
       message: "drivers.iam factory returned an unselected Driver identity.",
     });

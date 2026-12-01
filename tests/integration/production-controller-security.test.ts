@@ -19,7 +19,7 @@ import {
   ObservabilityResponse,
   type Restriction,
 } from "../../packages/contracts/src/index.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import {
@@ -48,8 +48,8 @@ test("the singleton Namespace HTTP route enforces internal admission and exact I
   const principal = authFixture.seed.principal;
 
   // Give the admitted Principal access to exactly one tenant, not its neighboring Namespace.
-  const iam = new NativeIAMDriver({
-    loadNativeIAMState: async () => ({
+  const iam = new NativeIAMDriver(
+    inMemoryNativeIAMStateStore(async () => ({
       identities: [principal],
       groups: [],
       memberships: [],
@@ -70,8 +70,8 @@ test("the singleton Namespace HTTP route enforces internal admission and exact I
         },
       ],
       restrictions: [],
-    }),
-  });
+    })),
+  );
   const auditSink = new InMemoryAuditSink();
   const controller = new OpenClawController(
     {
@@ -183,16 +183,16 @@ test("IAM decision reasons must be strings before an installation-admin read", a
     baseURL: "https://console.oce.localhost",
   });
   let restrictions: Restriction[] = [];
-  const native = new NativeIAMDriver({
-    loadNativeIAMState: async () => ({
+  const native = new NativeIAMDriver(
+    inMemoryNativeIAMStateStore(async () => ({
       identities: [authFixture.seed.principal],
       groups: [],
       memberships: [],
       roles: authFixture.seed.roles,
       bindings: authFixture.seed.bindings,
       restrictions,
-    }),
-  });
+    })),
+  );
   let transform: (decision: AuthorizationDecision) => TestAuthorizationReply = (decision) =>
     decision;
   const iam: IAMDriver = {
@@ -348,8 +348,8 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
     };
 
     let heldFirst = false;
-    const iam = new NativeIAMDriver({
-      loadNativeIAMState: async () => {
+    const iam = new NativeIAMDriver(
+      inMemoryNativeIAMStateStore(async () => {
         if (
           !heldFirst &&
           holdFirstHandler !== undefined &&
@@ -381,8 +381,8 @@ test("graceful shutdown keeps State open for shutdown-503 and in-flight early-re
           ],
           restrictions: [],
         };
-      },
-    });
+      }),
+    );
     const controller = new OpenClawController(
       {
         id: installationId,

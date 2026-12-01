@@ -8,7 +8,11 @@ import { Check } from "typebox/value";
 
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
-import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
+import {
+  NativeIAMDriver,
+  type NativeIAMState,
+  inMemoryNativeIAMStateStore,
+} from "../../packages/iam/src/index.ts";
 import {
   InMemoryPlatformState,
   OpenClawController,
@@ -151,7 +155,7 @@ async function createFixture(options: FixtureOptions = {}) {
     restrictions: [],
   };
   const iamDriver = new NativeIAMDriver(
-    { loadNativeIAMState: async () => state },
+    inMemoryNativeIAMStateStore(async () => state),
     { id: "iam-secret-api" },
   );
   const auditSink = new InMemoryAuditSink();

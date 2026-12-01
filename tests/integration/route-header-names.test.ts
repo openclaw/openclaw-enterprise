@@ -5,7 +5,10 @@ import test from "node:test";
 import { createControllerAuth } from "../../apps/controller/src/auth/index.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import { createNativeIAMDriver } from "../../packages/iam/src/index.ts";
+import {
+  createNativeIAMDriver,
+  inMemoryNativeIAMStateStore,
+} from "../../packages/iam/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 
 function createApp() {
@@ -19,9 +22,9 @@ function createApp() {
       agentDomain: "agents.oce.localhost",
       secret: randomBytes(48).toString("base64url"),
     }),
-    iamDriver: createNativeIAMDriver({
-      loadNativeIAMState: async () => assert.fail("These routes do not read IAM state"),
-    }),
+    iamDriver: createNativeIAMDriver(
+      inMemoryNativeIAMStateStore(async () => assert.fail("These routes do not read IAM state")),
+    ),
     auditSink: new InMemoryAuditSink(),
     resolveHarness: () => undefined,
   });

@@ -4,7 +4,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
+import {
+  NativeIAMDriver,
+  type NativeIAMState,
+  inMemoryNativeIAMStateStore,
+} from "../../packages/iam/src/index.ts";
 import { validSandboxPolicyDecision } from "../../packages/contracts/src/index.ts";
 import type {
   AgentRevision,
@@ -446,7 +450,7 @@ export async function createRuntimeLogFixture(options: RuntimeLogFixtureOptions 
   };
   const auditSink = options.auditSink ?? new InMemoryAuditSink();
   const iamDriver = new NativeIAMDriver(
-    { loadNativeIAMState: async () => policy },
+    inMemoryNativeIAMStateStore(async () => policy),
     { id: "runtime-log-iam" },
   );
   const computeDriver = options.computeDriver ?? createRuntimeLogComputeDriver();

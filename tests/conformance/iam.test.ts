@@ -37,6 +37,7 @@ import {
   validateNativeIAMState,
   type AuthPrincipalSeedOptions,
   type NativeIAMState,
+  inMemoryNativeIAMStateStore,
 } from "../../packages/iam/src/index.ts";
 import { registerAuthorizationCases } from "./iam-authorization-cases.ts";
 import { createInstallationNamespaces } from "./iam-case-fixture.ts";
@@ -186,8 +187,8 @@ function managedNamespaceDriver(
   platform: InMemoryPlatformState,
   currentIdentities: () => readonly Identity[],
 ) {
-  return new NativeIAMDriver({
-    loadNativeIAMState: async () =>
+  return new NativeIAMDriver(
+    inMemoryNativeIAMStateStore(async () =>
       platform.read(async (unit) => ({
         identities: currentIdentities(),
         groups: [],
@@ -196,7 +197,8 @@ function managedNamespaceDriver(
         roles: await unit.iamPolicy.listRoles("namespace-a"),
         bindings: await unit.iamPolicy.listAccessBindings("namespace-a"),
       })),
-  });
+    ),
+  );
 }
 
 // The managed "namespace-reader" Role: Namespace read, scoped to namespace-a.
@@ -576,16 +578,16 @@ test("fresh bootstrap seed creates human and service administrators on one share
   assert.ok(seed.bindings.some((binding) => binding.subjectId === seed.principal.id));
   assert.ok(seed.bindings.some((binding) => binding.subjectId === seed.servicePrincipal.id));
 
-  const driver = new NativeIAMDriver({
-    loadNativeIAMState: async () => ({
+  const driver = new NativeIAMDriver(
+    inMemoryNativeIAMStateStore(async () => ({
       identities: [seed.principal, seed.servicePrincipal],
       groups: [],
       memberships: [],
       roles: seed.roles,
       bindings: seed.bindings,
       restrictions: [],
-    }),
-  });
+    })),
+  );
   for (const principalId of [seed.principal.id, seed.servicePrincipal.id]) {
     assert.equal(
       (
@@ -615,7 +617,7 @@ registerAuthorizationCases(state, createDriver);
 registerPolicyStateCases(state);
 
 function createDriver(overrides: Partial<NativeIAMState> = {}) {
-  return new NativeIAMDriver({ loadNativeIAMState: async () => ({ ...state, ...overrides }) });
+  return new NativeIAMDriver(inMemoryNativeIAMStateStore(async () => ({ ...state, ...overrides })));
 }
 
 type BindingScope = Pick<AccessBinding, "namespaceId" | "resourceKind" | "resourceId">;
@@ -694,7 +696,7 @@ test("identity access coverage requires every target grant at the same or a broa
     ],
     restrictions: [],
   };
-  const driver = new NativeIAMDriver({ loadNativeIAMState: async () => policy });
+  const driver = new NativeIAMDriver(inMemoryNativeIAMStateStore(async () => policy));
   const covers = (principalId: string, targetIdentityId: string) =>
     driver.coversIdentityAccess({ principalId, targetIdentityId });
 
@@ -794,7 +796,7 @@ test("identity access coverage counts Agent administer for a delegated read_logs
     ],
     restrictions: [],
   };
-  const driver = new NativeIAMDriver({ loadNativeIAMState: async () => policy });
+  const driver = new NativeIAMDriver(inMemoryNativeIAMStateStore(async () => policy));
   const covers = (principalId: string, targetIdentityId: string) =>
     driver.coversIdentityAccess({ principalId, targetIdentityId });
 
@@ -1476,8 +1478,8 @@ test("the indexed native IAM Driver decides exactly as a linear scan of the poli
     // PostgreSQL unit of work) is validated and indexed once for all of its decisions.
     const snapshot = immutableSnapshot(state);
     const drivers = [
-      new NativeIAMDriver({ loadNativeIAMState: async () => state }),
-      new NativeIAMDriver({ loadNativeIAMState: async () => snapshot }),
+      new NativeIAMDriver(inMemoryNativeIAMStateStore(async () => state)),
+      new NativeIAMDriver(inMemoryNativeIAMStateStore(async () => snapshot)),
     ];
     for (let call = 0; call < 40; call += 1) {
       const request = random.call(rawPolicy);

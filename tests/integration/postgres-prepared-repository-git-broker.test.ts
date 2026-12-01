@@ -19,7 +19,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { repositoryRemovalWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
 import {
@@ -1055,8 +1055,8 @@ async function withdrawRepositoryBinding(
   assert.ok(installation);
   const auth = await createTestAuthPrincipal({ installationId: installation.id });
   assert.notEqual(original.actorId, auth.seed.principal.id);
-  const iam = new NativeIAMDriver({
-    async loadNativeIAMState() {
+  const iam = new NativeIAMDriver(
+    inMemoryNativeIAMStateStore(async () => {
       return {
         identities: [auth.seed.principal],
         groups: [],
@@ -1065,8 +1065,8 @@ async function withdrawRepositoryBinding(
         bindings: [...auth.seed.bindings],
         restrictions: [],
       };
-    },
-  });
+    }),
+  );
   const controller = new OpenClawController(installation, { state });
   controller.registerDriver(iam);
   controller.selectDriver(iam.capability, iam.id);

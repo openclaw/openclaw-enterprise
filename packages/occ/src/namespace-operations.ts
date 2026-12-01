@@ -9,6 +9,7 @@ import {
   type ResourceRef,
 } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString, printableComputeFailureMessage } from "@openclaw-enterprise/utils";
+import { withNativeIAMListDomain } from "@openclaw-enterprise/iam";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
@@ -155,21 +156,23 @@ export function createNamespaceOperations({
 }: NamespaceDependencies) {
   async function listNamespaces(principalId: string): Promise<readonly Readonly<Namespace>[]> {
     authority.authorizationAuthority(principalId);
-    return transactions.read(async (state) => {
-      const readable: Readonly<Namespace>[] = [];
-      for (const namespace of await state.namespaces.listNamespaces()) {
-        if (
-          await authority.canRead(principalId, {
-            kind: "namespace",
-            id: namespace.id,
-            namespaceId: namespace.id,
-          })
-        ) {
-          readable.push(namespace);
+    return transactions.read(async (state) =>
+      withNativeIAMListDomain(async () => {
+        const readable: Readonly<Namespace>[] = [];
+        for (const namespace of await state.namespaces.listNamespaces()) {
+          if (
+            await authority.canRead(principalId, {
+              kind: "namespace",
+              id: namespace.id,
+              namespaceId: namespace.id,
+            })
+          ) {
+            readable.push(namespace);
+          }
         }
-      }
-      return Object.freeze(readable);
-    });
+        return Object.freeze(readable);
+      }),
+    );
   }
 
   async function getNamespace(

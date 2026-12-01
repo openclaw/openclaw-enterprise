@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { Check } from "typebox/value";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { NamespaceResponse } from "../../packages/contracts/src/index.ts";
-import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
+import {
+  NativeIAMDriver,
+  type NativeIAMState,
+  inMemoryNativeIAMStateStore,
+} from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
@@ -49,7 +53,7 @@ const state: NativeIAMState = {
   restrictions: [],
 };
 const iamDriver = new NativeIAMDriver(
-  { loadNativeIAMState: async () => state },
+  inMemoryNativeIAMStateStore(async () => state),
   { id: "iam-shipped-discovery" },
 );
 const auditSink = new InMemoryAuditSink();

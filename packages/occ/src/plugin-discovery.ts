@@ -1,3 +1,4 @@
+import { withNativeIAMListDomain } from "@openclaw-enterprise/iam";
 import { pluginOwner } from "./agent-plugin-validation.ts";
 import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import { driverOperation } from "./driver-operation.ts";
@@ -478,32 +479,35 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
     const sources: StoredCredentialSource[] = [];
     const templates = new Map<string, ConnectionTemplateVersion>();
-    for (const source of await state.credentialSources.listCredentialSources(namespaceId)) {
-      const ref = { kind: "credential_source" as const, namespaceId, id: source.id };
-      if (
-        source.ownerCapability !== "token_service" ||
-        source.state !== "ready" ||
-        !source.connectionTemplateId ||
-        !(await canRead(principalId, ref))
-      ) {
-        continue;
-      }
-      try {
-        const template = await dependencies.qualifyPluginCredentialSource(
-          state,
-          namespaceId,
-          source,
-        );
-        sources.push(source);
-        templates.set(source.id, template);
-      } catch (error) {
-        if (!(
-          error instanceof ResourceStateConflictError || error instanceof DependencyUnavailableError
-        )) {
-          throw error;
+    await withNativeIAMListDomain(async () => {
+      for (const source of await state.credentialSources.listCredentialSources(namespaceId)) {
+        const ref = { kind: "credential_source" as const, namespaceId, id: source.id };
+        if (
+          source.ownerCapability !== "token_service" ||
+          source.state !== "ready" ||
+          !source.connectionTemplateId ||
+          !(await canRead(principalId, ref))
+        ) {
+          continue;
+        }
+        try {
+          const template = await dependencies.qualifyPluginCredentialSource(
+            state,
+            namespaceId,
+            source,
+          );
+          sources.push(source);
+          templates.set(source.id, template);
+        } catch (error) {
+          if (!(
+            error instanceof ResourceStateConflictError ||
+            error instanceof DependencyUnavailableError
+          )) {
+            throw error;
+          }
         }
       }
-    }
+    });
     const releases =
       driver.inspectPackage &&
       (await canRead(principalId, { kind: "namespace", id: namespaceId, namespaceId }))
@@ -613,28 +617,37 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       const sources = new Map<string, StoredCredentialSource>();
       const templates = new Map<string, ConnectionTemplateVersion>();
       const bindings = release ? [accountsForSlot] : Object.values(selected);
-      for (const accounts of bindings) {
-        for (const sourceId of Object.values(accounts)) {
-          if (sources.has(sourceId)) {
-            continue;
+      const validSources = await withNativeIAMListDomain(async () => {
+        for (const accounts of bindings) {
+          for (const sourceId of Object.values(accounts)) {
+            if (sources.has(sourceId)) {
+              continue;
+            }
+            const ref = { kind: "credential_source" as const, namespaceId, id: sourceId };
+            if (
+              !(await authorizationDecision(agent.servicePrincipalId, "operate", ref)).decision
+                .allowed
+            ) {
+              return false;
+            }
+            const source = await state.credentialSources.findCredentialSource(
+              namespaceId,
+              sourceId,
+            );
+            if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
+              return false;
+            }
+            templates.set(
+              sourceId,
+              await dependencies.qualifyPluginCredentialSource(state, namespaceId, source),
+            );
+            sources.set(sourceId, source);
           }
-          const ref = { kind: "credential_source" as const, namespaceId, id: sourceId };
-          if (
-            !(await authorizationDecision(agent.servicePrincipalId, "operate", ref)).decision
-              .allowed
-          ) {
-            return undefined;
-          }
-          const source = await state.credentialSources.findCredentialSource(namespaceId, sourceId);
-          if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
-            return undefined;
-          }
-          templates.set(
-            sourceId,
-            await dependencies.qualifyPluginCredentialSource(state, namespaceId, source),
-          );
-          sources.set(sourceId, source);
         }
+        return true;
+      });
+      if (!validSources) {
+        return undefined;
       }
       const modelBinding = harnessAuthBinding(agent.harnessAuth);
       await credentials.validate(

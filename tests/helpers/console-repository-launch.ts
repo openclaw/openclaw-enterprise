@@ -9,7 +9,7 @@ import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/g
 import { KubernetesSecretDriver } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import { validateGitHubRepositoryRegistry } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
-import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { NativeIAMDriver, inMemoryNativeIAMStateStore } from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import { createConsoleAppFixture } from "./console-app.mjs";
 import { unexpectedNodeEnrollment } from "./kubernetes-compute.ts";
@@ -293,16 +293,14 @@ export async function createConsoleRepositoryLaunchFixture(
   // Read managed policy written through the actual IAM API. The adapter supplies
   // state only; NativeIAMDriver remains the authorization decision owner.
   const iam = new NativeIAMDriver(
-    {
-      async loadNativeIAMState() {
-        return {
-          ...fixture.policy,
-          identities: [...fixture.policy.identities, ...managedPolicy.identities],
-          roles: [...fixture.policy.roles, ...managedPolicy.roles],
-          bindings: [...fixture.policy.bindings, ...managedPolicy.bindings],
-        };
-      },
-    },
+    inMemoryNativeIAMStateStore(async () => {
+      return {
+        ...fixture.policy,
+        identities: [...fixture.policy.identities, ...managedPolicy.identities],
+        roles: [...fixture.policy.roles, ...managedPolicy.roles],
+        bindings: [...fixture.policy.bindings, ...managedPolicy.bindings],
+      };
+    }),
     { id: "console-launch-iam" },
   );
   fixture.controller.registerDriver(iam);

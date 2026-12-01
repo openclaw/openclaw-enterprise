@@ -3697,6 +3697,23 @@ function repositories(
           .map((agent) => Object.freeze({ id: agent.id, namespaceId: agent.namespaceId })),
       );
     },
+    findAgentReference: async (agentId) => {
+      let match: Readonly<{ id: string; namespaceId: string }> | undefined;
+      for (const agent of snapshot.agents.values()) {
+        if (agent.id !== agentId) {
+          continue;
+        }
+        const namespace = snapshot.namespaces.get(agent.namespaceId);
+        if (namespace === undefined || namespace.deletedAt !== undefined) {
+          continue;
+        }
+        if (match !== undefined) {
+          return undefined;
+        }
+        match = Object.freeze({ id: agent.id, namespaceId: agent.namespaceId });
+      }
+      return match;
+    },
     setSandboxPolicyEditing: async (namespaceId, agentId, enabled) => {
       const key = agentKey(namespaceId, agentId);
       const current = snapshot.agents.get(key);

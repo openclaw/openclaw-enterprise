@@ -1,3 +1,4 @@
+import { withNativeIAMListDomain } from "@openclaw-enterprise/iam";
 import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
 import {
   isName,
@@ -244,21 +245,23 @@ export function createSecretOperations(installationId: string, deps: SecretOpera
     namespaceId: string,
   ): Promise<readonly Readonly<SecretMetadata>[]> {
     const namespace = await deps.getNamespace(principalId, namespaceId);
-    return read(async (state) => {
-      const readable: Readonly<SecretMetadata>[] = [];
-      for (const secret of await state.secrets.listSecrets(namespace.id)) {
-        if (
-          await canRead(principalId, {
-            kind: "secret",
-            id: secret.id,
-            namespaceId: namespace.id,
-          })
-        ) {
-          readable.push(secretMetadata(secret));
+    return read(async (state) =>
+      withNativeIAMListDomain(async () => {
+        const readable: Readonly<SecretMetadata>[] = [];
+        for (const secret of await state.secrets.listSecrets(namespace.id)) {
+          if (
+            await canRead(principalId, {
+              kind: "secret",
+              id: secret.id,
+              namespaceId: namespace.id,
+            })
+          ) {
+            readable.push(secretMetadata(secret));
+          }
         }
-      }
-      return Object.freeze(readable);
-    });
+        return Object.freeze(readable);
+      }),
+    );
   }
 
   async function secretsOperateDenied(
@@ -267,26 +270,32 @@ export function createSecretOperations(installationId: string, deps: SecretOpera
     unreadableAmong: ReadonlySet<string>,
   ): Promise<{ readonly readable: readonly string[]; readonly unreadableCount: number }> {
     const namespace = await deps.getNamespace(principalId, namespaceId);
-    return read(async (state) => {
-      const readable: string[] = [];
-      let unreadableCount = 0;
-      for (const secret of await state.secrets.listSecrets(namespace.id)) {
-        const resource: ResourceRef = { kind: "secret", id: secret.id, namespaceId: namespace.id };
-        const mayRead = await canRead(principalId, resource);
-        if (!mayRead && !unreadableAmong.has(secret.id)) {
-          continue;
+    return read(async (state) =>
+      withNativeIAMListDomain(async () => {
+        const readable: string[] = [];
+        let unreadableCount = 0;
+        for (const secret of await state.secrets.listSecrets(namespace.id)) {
+          const resource: ResourceRef = {
+            kind: "secret",
+            id: secret.id,
+            namespaceId: namespace.id,
+          };
+          const mayRead = await canRead(principalId, resource);
+          if (!mayRead && !unreadableAmong.has(secret.id)) {
+            continue;
+          }
+          if ((await authorizationDecision(principalId, "operate", resource)).decision.allowed) {
+            continue;
+          }
+          if (mayRead) {
+            readable.push(secret.id);
+          } else {
+            unreadableCount += 1;
+          }
         }
-        if ((await authorizationDecision(principalId, "operate", resource)).decision.allowed) {
-          continue;
-        }
-        if (mayRead) {
-          readable.push(secret.id);
-        } else {
-          unreadableCount += 1;
-        }
-      }
-      return { readable: Object.freeze(readable.sort()), unreadableCount };
-    });
+        return { readable: Object.freeze(readable.sort()), unreadableCount };
+      }),
+    );
   }
 
   async function updateSecret(

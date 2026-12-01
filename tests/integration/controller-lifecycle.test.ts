@@ -10,7 +10,11 @@ import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
+import {
+  NativeIAMDriver,
+  type NativeIAMState,
+  inMemoryNativeIAMStateStore,
+} from "../../packages/iam/src/index.ts";
 import {
   PERMISSION_ACTIONS,
   isResourceKind,
@@ -149,7 +153,7 @@ function createIAMDriver({
     restrictions,
   };
   const iam = new NativeIAMDriver(
-    { loadNativeIAMState: async () => state },
+    inMemoryNativeIAMStateStore(async () => state),
     { id: "iam-native-a", implementation: "native" },
   );
   iamStates.set(iam, state);
