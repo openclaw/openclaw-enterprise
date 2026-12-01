@@ -512,12 +512,14 @@ If the reply is lost, [recover the original first-deployment receipt](../topics/
 with the same caller and recorded inputs. A missing receipt leaves the outcome
 unknown. Do not submit another deployment.
 
-Poll the receipt's `revisionId` until status is `succeeded` or
-[`failed`](../../reference/agents.md#deployment-status). On failure, follow
-`error.message`. If it requires a new deployment, use [Update and deploy](../topics/agent-revisions.md#update-and-deploy)
-and set `REVISION_ID` to the `id` from `occ agent deploy` before checking status.
-If denied, ask an Installation administrator for `read` on that
-`agent_revision`. After success, verify workspace access and a model reply.
+Poll `revisionId` until [`succeeded` or `failed`](../../reference/agents.md#deployment-status).
+On failure, follow `error.message`. If required,
+[update and deploy](../topics/agent-revisions.md#update-and-deploy); set
+`REVISION_ID` to the `id` from `occ agent deploy`. For denied status access,
+request `agent_revision` `read` from an Installation administrator.
+For OpenShift UID/GID admission failures,
+[authorize Agent runtime Pods](openshift.md#authorize-agent-runtime-pods).
+After success, verify workspace access and a model reply.
 
 ## Verify workspace access
 
