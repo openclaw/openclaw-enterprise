@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer as createTlsServer } from "node:tls";
 import { createServer, connect } from "node:net";
+import { stockStage } from "./stock-stage.mjs";
 import {
   channelId,
   framed,
@@ -11,6 +12,55 @@ import {
   PROBE_CHANNELS,
   CHUNK,
 } from "./transport.mjs";
+
+const HANDSHAKE_TIMEOUT_MS = 5000;
+const WORKSPACE_OUTCOME_CHECKS = new Set([
+  "workspace-baseline",
+  "state-migration",
+  "gateway-state-lock",
+]);
+
+export async function readWorkspaceOutcome(socketPath) {
+  const socket = connect(socketPath);
+  socket.setTimeout(3000, () => socket.destroy(new Error("Workspace outcome timed out")));
+  let body = "";
+  for await (const chunk of socket) {
+    body += chunk;
+    if (body.length > 1024) {
+      throw new Error("Invalid workspace outcome size");
+    }
+  }
+  const outcome = JSON.parse(body);
+  if (
+    outcome?.state === "failed" &&
+    outcome.runtimeFailure?.component === "agent" &&
+    WORKSPACE_OUTCOME_CHECKS.has(outcome.runtimeFailure.check) &&
+    outcome.runtimeFailure.code === "UNAVAILABLE" &&
+    Number.isFinite(Date.parse(outcome.runtimeFailure.checkedAt))
+  ) {
+    return outcome.runtimeFailure;
+  }
+  if (outcome?.state !== "ready") {
+    throw new Error("Invalid workspace outcome");
+  }
+  return undefined;
+}
+
+function connectionKey(socket) {
+  // The raw and TLS sockets expose the same TCP endpoints, including the listener.
+  return `${socket.localAddress}/${socket.localPort}/${socket.remoteAddress}/${socket.remotePort}`;
+}
+
+function finishReply(socket, response) {
+  if (socket.destroyed) {
+    return;
+  }
+  // end() alone leaves the paused readable half alive when the peer withholds FIN.
+  const deadline = setTimeout(() => socket.destroy(), 1000);
+  deadline.unref();
+  socket.once("close", () => clearTimeout(deadline));
+  socket.end(response, () => socket.destroy());
+}
 
 // The supervisor owns both directions of the bounded relay. The contained
 // process supplies bytes; only the prepared manifest selects Gateway routing.
@@ -24,8 +74,11 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
   ) {
     throw new Error("Invalid prepared transport configuration");
   }
+  const stage =
+    reader && manifest.stockStaged !== undefined ? stockStage(manifest.stockStaged) : undefined;
   const channels = new Map();
   const accepted = new Set();
+  const pending = new Map();
   const probes = new Set();
   let stopping = false;
   function stop() {
@@ -37,6 +90,10 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
     probeServer.close();
     diagnostics.close();
     for (const socket of [...channels.values(), ...accepted]) {
+      socket.destroy();
+    }
+    for (const { socket, cleanup } of [...pending.values()]) {
+      cleanup();
       socket.destroy();
     }
     terminate();
@@ -64,7 +121,11 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
           socket.setTimeout(30000, () => socket.destroy());
           socket.once("connect", () => {
             socket.setTimeout(0);
-            send({ id: message.id, type: "opened" });
+            try {
+              send({ id: message.id, type: "opened" });
+            } catch {
+              socket.destroy();
+            }
           });
           channels.set(message.id, socket);
           relay(socket, message.id, send, () => channels.delete(message.id));
@@ -76,6 +137,7 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
         }
       },
       stop,
+      stage?.consume,
     );
   const route = "/revisions/" + encodeURIComponent(manifest.revisionId) + "/readiness";
   function accept(socket, probe) {
@@ -85,16 +147,8 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
     }
     accepted.add(socket);
     socket.once("close", () => accepted.delete(socket));
-    const reject = (status) => {
-      // end() alone leaves the paused readable half alive. Bound flushing and
-      // destroy it even when the rejected client never sends FIN or reads.
-      const deadline = setTimeout(() => socket.destroy(), 1000);
-      deadline.unref();
-      socket.once("close", () => clearTimeout(deadline));
-      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () =>
-        socket.destroy(),
-      );
-    };
+    const reject = (status) =>
+      finishReply(socket, `HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     firstHeader(socket, (lines, bytes) => {
       if (stopping) {
         socket.destroy();
@@ -121,10 +175,11 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
         return;
       }
       if (!probe && path === route) {
-        status().then(
+        (stage ? stage.status(status) : status()).then(
           (result) => {
             const body = JSON.stringify(result);
-            socket.end(
+            finishReply(
+              socket,
               "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
                 Buffer.byteLength(body) +
                 "\r\n\r\n" +
@@ -135,7 +190,7 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
         );
         return;
       }
-      if (!send) {
+      if (!send || stage?.held) {
         reject("503 Service Unavailable");
         return;
       }
@@ -174,12 +229,46 @@ export function serveHarness(manifest, { reader, writer, terminate, tls, probePa
     });
   }
   const server = createTlsServer(
-    { ...tls, minVersion: "TLSv1.2", handshakeTimeout: 5000 },
-    (socket) => accept(socket, false),
+    { ...tls, minVersion: "TLSv1.2", handshakeTimeout: HANDSHAKE_TIMEOUT_MS },
+    (socket) => {
+      pending.get(connectionKey(socket))?.cleanup();
+      accept(socket, false);
+    },
   );
+  server.prependListener("connection", (socket) => {
+    if (stopping || socket.destroyed) {
+      socket.destroy();
+      return;
+    }
+    // Node's handshake timeout is based on socket activity. Bound total time
+    // from TCP acceptance even while a peer keeps the TLS record incomplete.
+    const key = connectionKey(socket);
+    let deadline;
+    const cleanup = () => {
+      clearTimeout(deadline);
+      socket.removeListener("close", cleanup);
+      if (pending.get(key)?.socket === socket) {
+        pending.delete(key);
+      }
+    };
+    deadline = setTimeout(() => {
+      cleanup();
+      socket.destroy();
+    }, HANDSHAKE_TIMEOUT_MS);
+    deadline.unref();
+    pending.set(key, { socket, cleanup });
+    socket.once("close", cleanup);
+  });
+  server.on("tlsClientError", (_error, socket) => socket.destroy());
   // Port-level NetworkPolicies keep the worker on its read-only route. Pass
   // those TCP sockets to the same TLS server; localPort survives the TLS wrap.
-  const diagnostics = createServer((socket) => server.emit("connection", socket));
+  const diagnostics = createServer((socket) => {
+    if (stopping || socket.destroyed) {
+      socket.destroy();
+      return;
+    }
+    server.emit("connection", socket);
+  });
   diagnostics.maxConnections = PROBE_CHANNELS;
   diagnostics.on("error", stop);
   diagnostics.listen(manifest.statusPort, "0.0.0.0");

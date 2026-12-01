@@ -5,6 +5,7 @@ import {
   type AgentRevision,
   type SandboxDriver,
   type SandboxNetworkGrant,
+  type SandboxNetworkPolicyScope,
   type SandboxPolicySnapshot,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -32,7 +33,7 @@ export function defaultDeploymentSandboxPolicy(
   version: number,
   protectedExecution: boolean,
   harness: Pick<AgentRevision["harness"], "id" | "mode">,
-  scope: { readonly repositoryCredentials: boolean },
+  scope: SandboxNetworkPolicyScope,
 ): SandboxPolicySnapshot | undefined {
   if (protectedExecution) {
     return harness.id === "codex" && harness.mode === "dedicated" && scope.repositoryCredentials
@@ -50,7 +51,7 @@ export function checkedSandboxPolicySnapshot(
   additions: readonly SandboxNetworkGrant[],
   version: number,
   defaults?: SandboxPolicySnapshot["defaults"],
-  scope?: { readonly repositoryCredentials: boolean },
+  scope?: SandboxNetworkPolicyScope,
   producer?: () => SandboxPolicySnapshot,
 ): SandboxPolicySnapshot {
   let returned: SandboxPolicySnapshot;

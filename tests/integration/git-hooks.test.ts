@@ -235,13 +235,14 @@ test("the native pre-push hook runs the pinned formatter and blocks formatting f
           `Expected ${relativePath} to block the push.\n${rejected.stdout}${rejected.stderr}`,
         );
         assert.ok(rejected.stderr.includes(relativePath), rejected.stderr);
+        assert.equal(await readFile(path, "utf8"), unformatted, "Rejected file was modified");
       } finally {
         await writeFile(path, formatted);
       }
-      const accepted = runHook();
-      assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
     });
   }
+  const accepted = runHook();
+  assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
   assert.equal(await readFile(generatedPath, "utf8"), generatedContent);
 
   // A real installed Bun must match the checkout's pin before it checks files.

@@ -14,6 +14,8 @@ export interface NamespaceDeleteResult extends Scope {
   readonly namespaceId: string;
   readonly namespaceDeleted: boolean;
   readonly failure?: NamespaceLifecycleFailure;
+  /** Sanitized operator explanation, at most 256 printable characters, scoped to this Namespace. */
+  readonly reason?: string;
 }
 
 export interface NamespaceLifecycleContext {
