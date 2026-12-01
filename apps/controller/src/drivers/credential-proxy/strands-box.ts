@@ -1,20 +1,25 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { V1ConfigMap, V1Secret } from "@kubernetes/client-node";
-import { CredentialSourceId } from "@openclaw-enterprise/contracts";
-import type {
-  CredentialDeploymentConfiguration,
-  CredentialDeploymentContext,
-  CredentialDeploymentReadiness,
-  CredentialDeploymentRef,
-  CredentialProjection,
-  CredentialProxyDriver,
-  CredentialSourceReference,
-  CredentialUpdateNotification,
-  DeploymentCredentialBinding,
-  Namespace,
-  ResolvedCredential,
-  TokenServiceSourceInstance,
+import {
+  PatchStrategy,
+  type V1ConfigMap,
+  type V1Pod,
+  type V1Secret,
+} from "@kubernetes/client-node";
+import {
+  CredentialSourceId,
+  type CredentialDeploymentConfiguration,
+  type CredentialDeploymentContext,
+  type CredentialDeploymentReadiness,
+  type CredentialDeploymentRef,
+  type CredentialProjection,
+  type CredentialProxyDriver,
+  type CredentialSourceReference,
+  type CredentialUpdateNotification,
+  type DeploymentCredentialBinding,
+  type Namespace,
+  type ResolvedCredential,
+  type TokenServiceSourceInstance,
 } from "@openclaw-enterprise/contracts";
 import {
   CredentialWithdrawalRefusedError,
@@ -27,15 +32,36 @@ import { withComputeAbortSignal } from "../compute/operation-context.ts";
 import type { StrandsBoxSandboxDriver } from "../sandbox/strands-box.ts";
 
 type Projection = { version: string; credential: string };
-type Material = Projection & { proofKey: string };
+type ProjectionFailure = { conflict: string } | { unavailable: string };
 type ProjectionCheck =
-  { version: "current" | "changed" } | { conflict: string } | { unavailable: string };
+  | { version: "current" | "changed"; checkSelection: () => { unavailable: string } | undefined }
+  | ProjectionFailure;
+type ProjectionStatus = { current: boolean; requireOwner: () => undefined };
 type VerifyProjection = (
   source: TokenServiceSourceInstance,
   projected: Projection,
   signal: AbortSignal,
 ) => Promise<ProjectionCheck>;
+type RenewalAuthorizer = (
+  sourceRef: CredentialSourceReference,
+  agentId: string,
+  revisionId: string,
+  signal: AbortSignal,
+) => Promise<boolean>;
 type Target = Awaited<ReturnType<StrandsBoxSandboxDriver["stagedTarget"]>>;
+
+interface DeliveryEntry {
+  readonly sourceId: string;
+  readonly version: string;
+  readonly value: string;
+  readonly expiresAt?: string;
+}
+
+interface RefreshTokenRecord {
+  readonly version: string;
+  readonly value: string;
+  readonly expiresAt: string;
+}
 
 function refuse(): never {
   throw new Error("Strands Box credential delivery does not match the admitted execution.");
@@ -44,21 +70,60 @@ function refuse(): never {
 function requireRetirement(): never {
   throw new CredentialWithdrawalRefusedError(
     "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT",
-    "Stop the Strands Box execution before changing its static model credential.",
+    "Stop the Strands Box execution before changing its static credential.",
   );
 }
 
-function resource(target: Pick<Target, "name" | "namespace">) {
+function isValidDigest(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+}
+
+function isValidVersion(value: unknown): value is string {
+  return typeof value === "string" && /^[a-zA-Z0-9_.:-]{1,256}$/u.test(value);
+}
+
+function isValidSecretValue(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[!-~]{16,4096}$/u.test(value) &&
+    !value.startsWith("strands_box_")
+  );
+}
+
+function isValidExpiry(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 64 &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
+function isRotatingSourceType(sourceType: string | undefined): boolean {
+  return sourceType === "github-app-installation";
+}
+
+function bindingSourceType(
+  context: CredentialDeploymentContext,
+  sourceId: string,
+): string | undefined {
+  return context.revision.credentialSources?.find((s) => s.sourceId === sourceId)?.sourceType;
+}
+
+function resource(target: Pick<Target, "name" | "namespace">, suffix: "-material" | "-refresh") {
   return {
     apiVersion: "v1",
     kind: "Secret",
-    metadata: { name: target.name + "-material", namespace: target.namespace },
+    metadata: { name: target.name + suffix, namespace: target.namespace },
   };
 }
 
-async function readMaterial(target: Pick<Target, "name" | "namespace" | "client">) {
+async function readSecret(
+  target: Pick<Target, "name" | "namespace" | "client">,
+  suffix: "-material" | "-refresh",
+) {
   try {
-    const secret = await target.client.read<V1Secret>(resource(target));
+    const secret = await target.client.read<V1Secret>(resource(target, suffix));
     if (secret) {
       return secret;
     }
@@ -70,35 +135,73 @@ async function readMaterial(target: Pick<Target, "name" | "namespace" | "client"
   throw new DependencyUnavailableError("Cannot inspect the Box credential projection.");
 }
 
-function parseMaterial(version: unknown, value: unknown, proofKey: unknown): Material | undefined {
-  if (
-    typeof proofKey !== "string" ||
-    !/^[a-f0-9]{64}$/u.test(proofKey) ||
-    typeof version !== "string" ||
-    !/^[a-zA-Z0-9_.:-]{1,256}$/u.test(version) ||
-    typeof value !== "string" ||
-    !/^[!-~]{16,4096}$/u.test(value) ||
-    value.startsWith("strands_box_")
-  ) {
-    return undefined;
+function readRefreshTokens(secret: V1Secret | undefined): Record<string, RefreshTokenRecord> {
+  if (!secret?.data?.["tokens.json"]) {
+    return {};
   }
-  return { version, credential: value, proofKey };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(secret.data["tokens.json"], "base64").toString("utf8"));
+  } catch {
+    refuse();
+  }
+  const tokens = asRecord(asRecord(parsed)?.tokens);
+  if (!tokens) {
+    refuse();
+  }
+  const out: Record<string, RefreshTokenRecord> = {};
+  for (const [sourceId, entry] of Object.entries(tokens)) {
+    const record = asRecord(entry);
+    if (
+      !isValidVersion(sourceId) ||
+      !isValidVersion(record?.version) ||
+      !isValidSecretValue(record?.value) ||
+      !isValidExpiry(record?.expiresAt)
+    ) {
+      refuse();
+    }
+    out[sourceId] = {
+      version: record.version,
+      value: record.value,
+      expiresAt: record.expiresAt,
+    };
+  }
+  return out;
 }
 
 function material(
   target: Target,
   expected: CredentialDeploymentConfiguration,
-  sourceId: string,
-  { version, credential: value, proofKey }: Material,
+  proofKey: string,
+  deliveries: readonly DeliveryEntry[],
 ) {
+  if (!isValidDigest(proofKey) || deliveries.length === 0) {
+    refuse();
+  }
+  const validated = deliveries.map(({ sourceId, version, value, expiresAt }) => {
+    if (
+      !isValidVersion(sourceId) ||
+      !isValidVersion(version) ||
+      !isValidSecretValue(value) ||
+      (expiresAt !== undefined && !isValidExpiry(expiresAt))
+    ) {
+      refuse();
+    }
+    return {
+      sourceId,
+      version,
+      value,
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    };
+  });
   const payload = {
     sandboxId: expected.targetRef.sandboxId,
     configurationId: expected.configurationId,
     podUid: target.podUid,
     proofKey,
-    deliveries: [{ sourceId, version, value }],
+    deliveries: validated,
   };
-  const ref = resource(target);
+  const ref = resource(target, "-material");
   return {
     ...ref,
     metadata: {
@@ -138,18 +241,21 @@ function matchesSecret(secret: V1Secret, desired: ReturnType<typeof material>) {
   );
 }
 
-// The launcher may have cached a different value before the Secret was restored.
+// The immutable Pod-owned Secret records the intended versions and a one-time
+// proof key. The launcher's HMAC proves it read this Secret's exact model value
+// for the current diagnostic challenge without exposing secret bytes on the wire.
 function matchesLauncher(
   status: NonNullable<Target["status"]>,
-  sourceId: string,
-  projected: Material,
+  versions: Record<string, string>,
+  proofKey: string,
+  modelCredential: string,
 ) {
-  if (status.versions[sourceId] !== projected.version) {
+  if (!isDeepStrictEqual(status.versions, versions)) {
     return false;
   }
-  const proof = createHmac("sha256", Buffer.from(projected.proofKey, "hex"))
+  const proof = createHmac("sha256", Buffer.from(proofKey, "hex"))
     .update(status.challenge)
-    .update(projected.credential)
+    .update(modelCredential)
     .digest();
   const reported = Buffer.from(status.materialProof, "hex");
   return proof.length === reported.length && timingSafeEqual(proof, reported);
@@ -162,7 +268,9 @@ function inspectMaterial(
   secret: V1Secret,
   sentData?: V1Secret["data"],
 ) {
-  const sourceId = context.revision.credentialDeployment!.bindings[0]!.sourceRef.id;
+  const expectedSourceIds = [
+    ...new Set(context.revision.credentialDeployment!.bindings.map((b) => b.sourceRef.id)),
+  ];
   let payload: Record<string, unknown> | undefined;
   try {
     payload = asRecord(
@@ -172,23 +280,60 @@ function inspectMaterial(
     // The parser's error can contain secret bytes.
     return undefined;
   }
-  const deliveries = payload?.deliveries;
-  const delivery = Array.isArray(deliveries) ? asRecord(deliveries[0]) : undefined;
-  const projected = parseMaterial(delivery?.version, delivery?.value, payload?.proofKey);
-  const uid = secret.metadata?.uid;
-  if (!projected || !uid || !matchesPodOwner(secret.metadata, target)) {
+  const proofKey = payload?.proofKey;
+  const rawDeliveries = payload?.deliveries;
+  if (
+    !isValidDigest(proofKey) ||
+    !Array.isArray(rawDeliveries) ||
+    rawDeliveries.length !== expectedSourceIds.length
+  ) {
     return undefined;
   }
-  if (!matchesSecret(secret, material(target, expected, sourceId, projected))) {
+  const deliveries: DeliveryEntry[] = [];
+  const versions: Record<string, string> = {};
+  for (let i = 0; i < expectedSourceIds.length; i += 1) {
+    const expectedSourceId = expectedSourceIds[i]!;
+    const entry = asRecord(rawDeliveries[i]);
+    if (
+      entry?.sourceId !== expectedSourceId ||
+      !isValidVersion(entry.version) ||
+      !isValidSecretValue(entry.value)
+    ) {
+      return undefined;
+    }
+    const rotating = isRotatingSourceType(bindingSourceType(context, expectedSourceId));
+    if (rotating ? !isValidExpiry(entry.expiresAt) : entry.expiresAt !== undefined) {
+      return undefined;
+    }
+    deliveries.push({
+      sourceId: expectedSourceId,
+      version: entry.version,
+      value: entry.value,
+      ...(entry.expiresAt !== undefined ? { expiresAt: entry.expiresAt as string } : {}),
+    });
+    versions[expectedSourceId] = entry.version;
+  }
+  const uid = secret.metadata?.uid;
+  if (!uid || !matchesPodOwner(secret.metadata, target)) {
+    return undefined;
+  }
+  if (!matchesSecret(secret, material(target, expected, proofKey, deliveries))) {
     return undefined;
   }
   if (sentData !== undefined && !isDeepStrictEqual(secret.data, sentData)) {
     return undefined;
   }
-  if (target.status && !matchesLauncher(target.status, sourceId, projected)) {
+  const modelSourceId = context.revision.credentialDeployment!.bindings.find(
+    ({ consumer }) => consumer.kind === "model",
+  )?.sourceRef.id;
+  const modelDelivery = deliveries.find((entry) => entry.sourceId === modelSourceId);
+  if (!modelDelivery) {
     return undefined;
   }
-  return { version: projected.version, credential: projected.credential, uid };
+  if (target.status && !matchesLauncher(target.status, versions, proofKey, modelDelivery.value)) {
+    return undefined;
+  }
+  return { uid, deliveries, versions };
 }
 
 // A lost reply can be reconciled by readback. A malformed success cannot.
@@ -198,8 +343,12 @@ async function createMaterial(
   expected: CredentialDeploymentConfiguration,
   target: Target,
   secret: ReturnType<typeof material>,
+  requireOwner: () => undefined,
 ) {
   let reply: V1Secret;
+  // Keep local refusals outside the lost-reply path. Nothing has been sent yet.
+  requireOwner();
+  context.signal.throwIfAborted();
   try {
     reply = await target.client.create(secret);
   } catch {
@@ -210,12 +359,12 @@ async function createMaterial(
 }
 
 // Adapt the check to the Sandbox observer and Credential Proxy contracts.
-function requireProjectionStatus(check: ProjectionCheck | "binding-changed") {
+function requireProjectionStatus(check: ProjectionStatus | ProjectionFailure | "binding-changed") {
   if (check === "binding-changed") {
     refuse();
   }
-  if ("version" in check) {
-    return check.version === "current";
+  if ("current" in check) {
+    return check;
   }
   if ("conflict" in check) {
     throw new ResourceStateConflictError(check.conflict);
@@ -233,20 +382,52 @@ export function stockCredentialProjection(
   };
 }
 
+interface ManifestStagedSource {
+  readonly sourceId: string;
+  readonly rotating: boolean;
+}
+
+function stagedSourcesFromManifest(raw: string): readonly ManifestStagedSource[] {
+  const staged = asRecord(asRecord(JSON.parse(raw))?.stockStaged);
+  if (!staged) {
+    refuse();
+  }
+  if (Array.isArray(staged.sources)) {
+    if (staged.sources.length === 0) {
+      refuse();
+    }
+    return staged.sources.flatMap((entry) => {
+      const record = asRecord(entry);
+      const sourceId = record?.sourceId;
+      if (!Check(CredentialSourceId, sourceId)) {
+        refuse();
+      }
+      return [{ sourceId, rotating: record?.rotating === true }];
+    });
+  }
+  const sourceId = staged.sourceId;
+  if (!Check(CredentialSourceId, sourceId)) {
+    refuse();
+  }
+  return [{ sourceId, rotating: false }];
+}
+
 /** Delivery only. Stock Box handles authorized provider requests inside the Pod. */
 export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
   readonly capability = "credential_proxy_delivery" as const;
   readonly id: string;
   readonly implementation: string;
   private readonly sandbox: StrandsBoxSandboxDriver;
+  private readonly isPaired: () => boolean;
   private verifyProjection?: VerifyProjection;
+  private renewalAuthorizer?: RenewalAuthorizer;
 
   constructor(sandbox: StrandsBoxSandboxDriver) {
     if (!sandbox.agentResponsesGrant) {
       refuse();
     }
     this.sandbox = sandbox;
-    sandbox.bindMaterialObserver((context, expected, target) =>
+    this.isPaired = sandbox.bindMaterialObserver((context, expected, target) =>
       this.observedMaterial(context, expected, target),
     );
     this.id = sandbox.id;
@@ -257,18 +438,30 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     this.verifyProjection = verify;
   }
 
+  bindRenewalAuthorizer(authorize: RenewalAuthorizer) {
+    this.renewalAuthorizer = authorize;
+  }
+
   private async checkProjection(
     context: CredentialDeploymentContext,
+    source: CredentialSourceReference,
     projected: Projection,
-  ): Promise<ProjectionCheck | "binding-changed"> {
+  ): Promise<ProjectionStatus | ProjectionFailure | "binding-changed"> {
     const verify = this.verifyProjection;
     const auth = context.revision.harnessAuth;
-    const source = context.revision.credentialDeployment!.bindings[0]!.sourceRef;
+    const modelSource = context.revision.credentialDeployment!.bindings.find(
+      ({ consumer }) => consumer.kind === "model",
+    )?.sourceRef;
+    const bindingExists = context.revision.credentialDeployment!.bindings.some(({ sourceRef }) =>
+      isDeepStrictEqual(sourceRef, source),
+    );
     if (
       !verify ||
       auth.method !== "credential_source" ||
       !auth.tokenServiceInstanceId ||
-      auth.sourceId !== source.id ||
+      !modelSource ||
+      auth.sourceId !== modelSource.id ||
+      !bindingExists ||
       source.namespaceId !== context.namespace.id
     ) {
       return { unavailable: "Strands Box needs the recorded TokenService and Source." };
@@ -282,10 +475,22 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       return check;
     }
     context.signal.throwIfAborted();
-    if (this.verifyProjection !== verify) {
+    const bound = () => this.verifyProjection === verify && this.isPaired();
+    if (!bound()) {
       return "binding-changed";
     }
-    return check;
+    return {
+      current: check.version === "current",
+      requireOwner: () => {
+        if (!bound()) {
+          refuse();
+        }
+        const changed = check.checkSelection();
+        if (changed) {
+          throw new DependencyUnavailableError(changed.unavailable);
+        }
+      },
+    };
   }
 
   private async observedMaterial(
@@ -294,7 +499,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     target: Target,
     sentData?: V1Secret["data"],
   ) {
-    const secret = await readMaterial(target);
+    const secret = await readSecret(target, "-material");
     context.signal.throwIfAborted();
     if (!secret) {
       return undefined;
@@ -303,9 +508,90 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     if (!projected) {
       refuse();
     }
+    const sourceById = new Map<string, CredentialSourceReference>();
+    for (const binding of context.revision.credentialDeployment!.bindings) {
+      if (!sourceById.has(binding.sourceRef.id)) {
+        sourceById.set(binding.sourceRef.id, binding.sourceRef);
+      }
+    }
+    let refreshTokens: Record<string, RefreshTokenRecord> | undefined;
+    const ownerChecks: (() => undefined)[] = [];
+    let current = true;
+    for (const delivery of projected.deliveries) {
+      const sourceRef = sourceById.get(delivery.sourceId);
+      if (!sourceRef) {
+        refuse();
+      }
+      const status = requireProjectionStatus(
+        await this.checkProjection(context, sourceRef, {
+          version: delivery.version,
+          credential: delivery.value,
+        }),
+      );
+      ownerChecks.push(status.requireOwner);
+      if (status.current) {
+        continue;
+      }
+      // Pre-release held-launcher readiness (`target.status?.released !== true`) must ONLY be
+      // satisfied by the pinned launcher receipt confirming the exact immutable `-material`
+      // version, so Compute can never release a held launcher on a stale v1 receipt while v2
+      // exists only in `-refresh`. Post-release, stock-credsd hot-reloads `/run/strands-refresh/tokens.json`
+      // for rotating Sources without restarting the Pod.
+      if (
+        target.status?.released === true &&
+        isRotatingSourceType(bindingSourceType(context, delivery.sourceId))
+      ) {
+        if (refreshTokens === undefined) {
+          const refreshSecret = await readSecret(target, "-refresh");
+          context.signal.throwIfAborted();
+          if (refreshSecret) {
+            const owner = refreshSecret.metadata?.ownerReferences?.[0];
+            const validOwner =
+              !refreshSecret.metadata?.ownerReferences?.length ||
+              (refreshSecret.metadata.ownerReferences.length === 1 &&
+                owner?.apiVersion === "v1" &&
+                owner.kind === "Pod" &&
+                owner.name === target.podName &&
+                owner.uid === target.podUid);
+            const labelsMatch = Object.entries(target.labels).every(
+              ([k, v]) => refreshSecret.metadata?.labels?.[k] === v,
+            );
+            if (
+              refreshSecret.type !== "Opaque" ||
+              refreshSecret.metadata?.deletionTimestamp ||
+              !labelsMatch ||
+              !validOwner
+            ) {
+              refuse();
+            }
+          }
+          refreshTokens = readRefreshTokens(refreshSecret);
+        }
+        const refreshed = refreshTokens[delivery.sourceId];
+        if (refreshed) {
+          const refreshStatus = requireProjectionStatus(
+            await this.checkProjection(context, sourceRef, {
+              version: refreshed.version,
+              credential: refreshed.value,
+            }),
+          );
+          ownerChecks.push(refreshStatus.requireOwner);
+          if (refreshStatus.current) {
+            continue;
+          }
+        }
+      }
+      current = false;
+    }
     return {
       uid: projected.uid,
-      current: requireProjectionStatus(await this.checkProjection(context, projected)),
+      current,
+      requireOwner: () => {
+        for (const check of ownerChecks) {
+          check();
+        }
+        return undefined;
+      },
     };
   }
 
@@ -346,18 +632,19 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     input: Parameters<CredentialProxyDriver["configureDeployment"]>[1],
   ) {
     const policy = context.revision.credentialDeployment;
-    const supplied = input.bindings[0];
     if (
       !policy ||
-      !supplied ||
-      input.bindings.length !== 1 ||
-      supplied.sharedProviderRef !== undefined ||
-      !isDeepStrictEqual(supplied.binding, policy.bindings[0]) ||
+      input.bindings.length === 0 ||
+      input.bindings.length !== policy.bindings.length ||
+      input.bindings.some(
+        (supplied, index) =>
+          supplied.sharedProviderRef !== undefined ||
+          !isDeepStrictEqual(supplied.binding, policy.bindings[index]),
+      ) ||
       !isDeepStrictEqual(input.injectionPolicies, policy.injectionPolicies)
     ) {
       refuse();
     }
-    const { binding } = supplied;
     const target = await this.sandbox.stagedTarget(context, input);
     const installed = await this.observedMaterial(context, input, target);
     if (installed && !installed.current) {
@@ -367,32 +654,58 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       if (target.status) {
         refuse();
       }
-      const resolved = await supplied.resolveCredential();
-      if (resolved.expiresAt !== undefined) {
-        refuse();
+      const seenSources = new Set<string>();
+      const deliveries: DeliveryEntry[] = [];
+      const sourceRefs: CredentialSourceReference[] = [];
+      for (const supplied of input.bindings) {
+        const sourceId = supplied.binding.sourceRef.id;
+        if (seenSources.has(sourceId)) {
+          continue;
+        }
+        seenSources.add(sourceId);
+        const resolved = await supplied.resolveCredential();
+        const rotating = isRotatingSourceType(bindingSourceType(context, sourceId));
+        if (
+          !isValidVersion(resolved.version) ||
+          !isValidSecretValue(resolved.credential) ||
+          (rotating ? !isValidExpiry(resolved.expiresAt) : resolved.expiresAt !== undefined)
+        ) {
+          refuse();
+        }
+        deliveries.push({
+          sourceId,
+          version: resolved.version,
+          value: resolved.credential,
+          ...(resolved.expiresAt !== undefined ? { expiresAt: resolved.expiresAt } : {}),
+        });
+        sourceRefs.push(supplied.binding.sourceRef);
       }
-      const projected = parseMaterial(
-        resolved.version,
-        resolved.credential,
-        randomBytes(32).toString("hex"),
-      );
-      if (!projected) {
-        refuse();
-      }
-      const secret = material(target, input, binding.sourceRef.id, projected);
+      const proofKey = randomBytes(32).toString("hex");
+      const secret = material(target, input, proofKey, deliveries);
       const current = await this.sandbox.stagedTarget(context, input);
       if (current.podUid !== target.podUid || current.status) {
         refuse();
       }
-      const check = await this.checkProjection(context, {
-        version: projected.version,
-        credential: projected.credential,
-      });
-      if (!requireProjectionStatus(check)) {
-        refuse();
+      const ownerChecks: (() => undefined)[] = [];
+      for (let i = 0; i < deliveries.length; i += 1) {
+        const delivery = deliveries[i]!;
+        const status = requireProjectionStatus(
+          await this.checkProjection(context, sourceRefs[i]!, {
+            version: delivery.version,
+            credential: delivery.value,
+          }),
+        );
+        if (!status.current) {
+          refuse();
+        }
+        ownerChecks.push(status.requireOwner);
       }
-      context.signal.throwIfAborted();
-      const acknowledged = await createMaterial(context, input, target, secret);
+      const acknowledged = await createMaterial(context, input, target, secret, () => {
+        for (const check of ownerChecks) {
+          check();
+        }
+        return undefined;
+      });
       if (acknowledged === "invalid") {
         refuse();
       }
@@ -405,7 +718,9 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         throw new DependencyUnavailableError("Cannot confirm the Box credential projection.");
       }
     }
-    return { credentialProjections: [stockCredentialProjection(binding)] };
+    return {
+      credentialProjections: policy.bindings.map((binding) => stockCredentialProjection(binding)),
+    };
   }
 
   async getDeploymentStatus(
@@ -438,11 +753,12 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       refuse();
     }
     if (input.bindingRefs !== undefined) {
+      const allowed = new Set(
+        context.revision.credentialDeployment!.bindings.map((b) => b.bindingRef),
+      );
       if (
-        !isDeepStrictEqual(
-          input.bindingRefs,
-          context.revision.credentialDeployment!.bindings.map((b) => b.bindingRef),
-        )
+        input.bindingRefs.length === 0 ||
+        input.bindingRefs.some((bindingRef) => !allowed.has(bindingRef))
       ) {
         refuse();
       }
@@ -453,7 +769,8 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     const scope = await this.sandbox.stagedScope(context.namespace.id);
     if (
       ref.namespaceName !== scope.namespace ||
-      (await readMaterial({ ...scope, name: ref.resourceName }))
+      (await readSecret({ ...scope, name: ref.resourceName }, "-material")) ||
+      (await readSecret({ ...scope, name: ref.resourceName }, "-refresh"))
     ) {
       refuse();
     }
@@ -470,22 +787,12 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     await this.requireSourceUnused(source, signal);
   }
 
-  async notifyCredentialUpdated(
-    notification: CredentialUpdateNotification,
-    _resolve: () => Promise<ResolvedCredential>,
-    signal: AbortSignal,
-  ) {
-    await this.requireSourceUnused(notification.sourceRef, signal);
-  }
-
-  async requireSourceUnused(source: CredentialSourceReference, signal: AbortSignal) {
+  private async listScopedCopies(source: CredentialSourceReference, signal: AbortSignal) {
     signal.throwIfAborted();
     if (source.kind !== "credential_source" || !source.id) {
       refuse();
     }
     const scope = await this.sandbox.stagedScope(source.namespaceId);
-    // Immutable workload inputs precede resolution and outlive delivery.
-    // Refuse updates even while a copy is being staged. No Secret list grant.
     const selector = Object.entries(scope.labels)
       .map(([k, v]) => k + "=" + v)
       .join(",");
@@ -506,6 +813,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       refuse();
     }
     const names = new Set(copies.items.map((item) => item.metadata?.name));
+    const bases: V1ConfigMap[] = [];
     for (const copy of copies.items) {
       const name = copy.metadata?.name;
       const base = name?.replace(/-(listener|release)$/u, "");
@@ -515,16 +823,207 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       if (name !== base) {
         continue;
       }
-      const manifest = copy.data?.["workload.json"];
-      if (!manifest) {
+      if (!copy.data?.["workload.json"]) {
         refuse();
       }
-      const staged = asRecord(JSON.parse(manifest))?.stockStaged;
-      const sourceId = asRecord(staged)?.sourceId;
-      if (!Check(CredentialSourceId, sourceId)) {
-        refuse();
+      bases.push(copy);
+    }
+    return { scope, bases };
+  }
+
+  private async assertRenewalAuthorized(
+    source: CredentialSourceReference,
+    targets: readonly V1ConfigMap[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!this.isPaired()) {
+      refuse();
+    }
+    if (!this.renewalAuthorizer) {
+      throw new DependencyUnavailableError("Strands Box needs a renewal authorizer.");
+    }
+    for (const copy of targets) {
+      const agentId = copy.metadata?.labels?.["openclaw.dev/agent"];
+      const revisionId = copy.metadata?.labels?.["openclaw.dev/revision"];
+      if (
+        !agentId ||
+        !revisionId ||
+        !(await this.renewalAuthorizer(source, agentId, revisionId, signal))
+      ) {
+        requireRetirement();
       }
-      if (sourceId === source.id) {
+    }
+  }
+
+  async notifyCredentialUpdated(
+    notification: CredentialUpdateNotification,
+    resolve: () => Promise<ResolvedCredential>,
+    signal: AbortSignal,
+  ) {
+    const source = notification.sourceRef;
+    const { scope, bases } = await this.listScopedCopies(source, signal);
+    const rotatingTargets: V1ConfigMap[] = [];
+    for (const copy of bases) {
+      const sources = stagedSourcesFromManifest(copy.data!["workload.json"]!);
+      for (const entry of sources) {
+        if (entry.sourceId !== source.id) {
+          continue;
+        }
+        if (!entry.rotating) {
+          requireRetirement();
+        }
+        rotatingTargets.push(copy);
+        break;
+      }
+    }
+    if (rotatingTargets.length === 0) {
+      return;
+    }
+    // Fail closed if any attached rotating target has pending withdrawal, Stop intent,
+    // or revoked IAM/grant access (including while the Worker is offline), before resolving
+    // or projecting fresh tokens.
+    await this.assertRenewalAuthorized(source, rotatingTargets, signal);
+    const resolved = await resolve();
+    signal.throwIfAborted();
+    if (
+      !isValidVersion(resolved.version) ||
+      !isValidSecretValue(resolved.credential) ||
+      !isValidExpiry(resolved.expiresAt)
+    ) {
+      refuse();
+    }
+    const maxRefreshWriteAttempts = 8;
+    for (const copy of rotatingTargets) {
+      const base = copy.metadata!.name!;
+      const labels = copy.metadata?.labels ?? scope.labels;
+      let written = false;
+      for (let attempt = 0; attempt < maxRefreshWriteAttempts; attempt += 1) {
+        // Re-authorize on every attempt so late completions or conflict retries cannot
+        // deliver fresh tokens after a Stop, withdrawal, or IAM revocation persisted in-flight.
+        await this.assertRenewalAuthorized(source, [copy], signal);
+        const existing = await readSecret({ ...scope, name: base }, "-refresh");
+        signal.throwIfAborted();
+        const tokens = {
+          ...readRefreshTokens(existing),
+          [source.id]: {
+            version: resolved.version,
+            value: resolved.credential,
+            expiresAt: resolved.expiresAt,
+          },
+        };
+        const encoded = Buffer.from(JSON.stringify({ tokens })).toString("base64");
+        if (existing) {
+          if (existing.metadata?.deletionTimestamp) {
+            throw new DependencyUnavailableError("The Box refresh Secret is terminating.");
+          }
+          const resourceVersion = existing.metadata?.resourceVersion;
+          if (!resourceVersion) {
+            throw new DependencyUnavailableError(
+              "The Box refresh Secret is missing its resourceVersion.",
+            );
+          }
+          await this.assertRenewalAuthorized(source, [copy], signal);
+          try {
+            await scope.client.patch(
+              {
+                apiVersion: "v1",
+                kind: "Secret",
+                metadata: {
+                  name: `${base}-refresh`,
+                  namespace: scope.namespace,
+                  ...(existing.metadata?.uid ? { uid: existing.metadata.uid } : {}),
+                  resourceVersion,
+                },
+                data: { "tokens.json": encoded },
+              },
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              PatchStrategy.MergePatch,
+            );
+            written = true;
+            break;
+          } catch (error) {
+            const status = numericErrorStatus(error);
+            if ((status === 409 || status === 404) && attempt + 1 < maxRefreshWriteAttempts) {
+              continue;
+            }
+            throw new DependencyUnavailableError(
+              "Cannot update the Box credential refresh Secret.",
+            );
+          }
+        } else {
+          let ownerReferences:
+            { apiVersion: string; kind: string; name: string; uid: string }[] | undefined;
+          try {
+            const listener = await scope.client.read<V1ConfigMap>({
+              apiVersion: "v1",
+              kind: "ConfigMap",
+              metadata: { name: `${base}-listener`, namespace: scope.namespace },
+            });
+            const podUid = listener.data?.podUid;
+            if (podUid) {
+              const podList = await scope.client.list<V1Pod>(
+                "v1",
+                "Pod",
+                scope.namespace,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                Object.entries(labels)
+                  .map(([k, v]) => `${k}=${v}`)
+                  .join(","),
+              );
+              const pod = podList.items.find((p) => p.metadata?.uid === podUid);
+              if (pod?.metadata?.name && pod.metadata.uid) {
+                ownerReferences = [
+                  { apiVersion: "v1", kind: "Pod", name: pod.metadata.name, uid: pod.metadata.uid },
+                ];
+              }
+            }
+          } catch {
+            // A target that has not pinned a Pod yet can still accept the revision-labeled refresh Secret.
+          }
+          signal.throwIfAborted();
+          await this.assertRenewalAuthorized(source, [copy], signal);
+          try {
+            await scope.client.create({
+              apiVersion: "v1",
+              kind: "Secret",
+              metadata: {
+                name: `${base}-refresh`,
+                namespace: scope.namespace,
+                labels,
+                ...(ownerReferences ? { ownerReferences } : {}),
+              },
+              type: "Opaque",
+              data: { "tokens.json": encoded },
+            });
+            written = true;
+            break;
+          } catch (error) {
+            if (numericErrorStatus(error) === 409 && attempt + 1 < maxRefreshWriteAttempts) {
+              // Another concurrent renewal created the refresh Secret first; re-read it,
+              // merge only this Source's entry, and patch with its current resourceVersion.
+              continue;
+            }
+            throw new DependencyUnavailableError("Cannot write the Box credential refresh Secret.");
+          }
+        }
+      }
+      if (!written) {
+        throw new DependencyUnavailableError("Cannot update the Box credential refresh Secret.");
+      }
+    }
+  }
+
+  async requireSourceUnused(source: CredentialSourceReference, signal: AbortSignal) {
+    const { bases } = await this.listScopedCopies(source, signal);
+    for (const copy of bases) {
+      const sources = stagedSourcesFromManifest(copy.data!["workload.json"]!);
+      if (sources.some((entry) => entry.sourceId === source.id)) {
         requireRetirement();
       }
     }

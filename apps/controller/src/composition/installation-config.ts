@@ -12,9 +12,11 @@ import {
   admitOpenShellRepositoryCredentials,
   openShellRepositorySourceCeiling,
   prepareOpenShellRepositorySource,
+  resolveOpenShellRepositoryBinding,
   supportsOpenShellCredentialDeployment,
 } from "./openshell-credential-admission.ts";
 import {
+  admitStrandsBoxRepositoryCredentials,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
 } from "./strands-box-credential-admission.ts";
@@ -115,7 +117,7 @@ import {
   PreprovisionedKubernetesNamespace,
   type KubernetesComputeDriverOptions,
 } from "../drivers/compute/kubernetes/index.ts";
-import type { StrandsBoxOptions } from "../drivers/sandbox/strands-box.ts";
+import { StrandsBoxSandboxDriver, type StrandsBoxOptions } from "../drivers/sandbox/strands-box.ts";
 import { ManagedOpenShellSandbox } from "../drivers/sandbox/openshell/managed.ts";
 import { refuseRewrittenIpv4Host, refuseWrittenUserinfo } from "../auth/configuration.ts";
 import {
@@ -253,6 +255,7 @@ export function installationControllerOptions(
   | "repositoryCredentialAdmission"
   | "stagedRepositoryCeiling"
   | "prepareStagedRepositorySource"
+  | "resolveStagedRepositoryBinding"
   | "supportsStagedRepositoryRecipient"
   | "supportsCredentialDeployment"
 > {
@@ -266,22 +269,36 @@ export function installationControllerOptions(
     modelCredentialSourcePresets,
     modelCredentialPreset: resolveModelCredentialPreset,
     repositoryCredentialAdmission: (input) =>
-      admitOpenShellRepositoryCredentials(repositoryRegistry, input),
+      input.sandbox instanceof StrandsBoxSandboxDriver
+        ? admitStrandsBoxRepositoryCredentials(repositoryRegistry, input)
+        : admitOpenShellRepositoryCredentials(repositoryRegistry, input),
     ...(repositoryRegistry && {
       stagedRepositoryCeiling: (input) =>
         openShellRepositorySourceCeiling(repositoryRegistry, input),
       prepareStagedRepositorySource: (input) =>
         prepareOpenShellRepositorySource(repositoryRegistry, input),
+      resolveStagedRepositoryBinding: (input) =>
+        resolveOpenShellRepositoryBinding(repositoryRegistry, input),
     }),
     supportsStagedRepositoryRecipient: ({ compute, sandbox, proxy, harness }) => {
-      if (
-        !(compute instanceof KubernetesComputeDriver) ||
-        !(sandbox instanceof OpenShellSandboxDriver) ||
-        !(proxy instanceof OpenShellCredentialProxyDriver) ||
-        sandbox.repositoryAccess !== undefined ||
-        proxy.id !== sandbox.id ||
-        proxy.implementation !== sandbox.implementation
-      ) {
+      if (!(compute instanceof KubernetesComputeDriver)) {
+        return false;
+      }
+      const openShellPair =
+        sandbox instanceof OpenShellSandboxDriver &&
+        proxy instanceof OpenShellCredentialProxyDriver &&
+        sandbox.repositoryAccess === undefined &&
+        proxy.id === sandbox.id &&
+        proxy.implementation === sandbox.implementation;
+      const strandsBoxPair =
+        sandbox instanceof StrandsBoxSandboxDriver &&
+        proxy instanceof StrandsBoxCredentialProxyDriver &&
+        sandbox.agentResponsesGrant?.allowRepositoryAccess === true &&
+        harness.id === "codex" &&
+        harness.mode === "dedicated" &&
+        proxy.id === sandbox.id &&
+        proxy.implementation === sandbox.implementation;
+      if (!openShellPair && !strandsBoxPair) {
         return false;
       }
       try {
@@ -1269,6 +1286,16 @@ async function composeInstallationConfiguration(
   );
   const sshCompute = computePackage === undefined && computeSelection.id === "compute-ssh";
   const kubernetesCompute = computePackage === undefined && !sshCompute;
+  const strandsBoxAgentGrants =
+    sandboxSelection?.id === "strands-box-sandbox" && sandboxSelection.package === undefined
+      ? asRecord(asRecord(sandboxSelection.configuration)?.kubernetes)?.stockLauncher
+      : undefined;
+  const strandsBoxRepositoryStaged =
+    asRecord(
+      Array.isArray(asRecord(strandsBoxAgentGrants)?.agentGrants)
+        ? (asRecord(strandsBoxAgentGrants)?.agentGrants as unknown[])[0]
+        : undefined,
+    )?.allowRepositoryAccess === true;
   const repositoryDeliveryMode = selectGitHubRepositoryDelivery(repositoryConfiguration, {
     externalProxy: packageProxyId !== undefined,
     bundledProxy: proxySelection !== undefined,
@@ -1278,12 +1305,12 @@ async function composeInstallationConfiguration(
     kubernetes: kubernetesCompute,
     stagedTokenService:
       asRecord(drivers.token_service)?.id === "occ" &&
-      openShellBackend !== undefined &&
       kubernetesCompute &&
       sandboxSelection !== undefined &&
       sandboxSelection.package === undefined &&
-      sandboxSelection.id !== "strands-box-sandbox" &&
-      options.createSandboxDriver === undefined,
+      options.createSandboxDriver === undefined &&
+      ((openShellBackend !== undefined && sandboxSelection.id !== "strands-box-sandbox") ||
+        strandsBoxRepositoryStaged),
   });
   const repositoryNetworkPolicyCeiling = loadRepositoryNetworkPolicyCeiling(
     configuration.repositoryNetworkPolicyCeiling,
@@ -1365,7 +1392,7 @@ async function composeInstallationConfiguration(
     (tokenServiceSelection?.implementation !== OCCTokenServiceDriver.implementation ||
       options.createSandboxDriver ||
       sandboxNetworkPolicyCeiling?.length ||
-      repositoryNetworkPolicyCeiling?.length)
+      (!launcher.agentGrants[0]?.allowRepositoryAccess && repositoryNetworkPolicyCeiling?.length))
   ) {
     throw new Error(
       "Staged Strands Box requires the bundled Sandbox, OCC TokenService and no additional network grants.",

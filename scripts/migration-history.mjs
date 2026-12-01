@@ -184,6 +184,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preNamespacePluginReleases";
   }
   if (count === 102 && completedCount > 102) {
+    return "preStrandsBoxAgentGitHubPr";
+  }
+  if (count === 103 && completedCount > 103) {
     return "preSandboxPolicyCapacity";
   }
   if (count === completedCount) {

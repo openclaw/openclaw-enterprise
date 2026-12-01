@@ -17,6 +17,8 @@ import { nodeProgramArguments } from "../compute/node-program.ts";
 import { resolverEgress } from "../kubernetes/network-policy.ts";
 import { boxConfigFiles } from "./strands-box-config.ts";
 import {
+  compileStockRoutes,
+  GITHUB_GIT_ENV,
   OPENAI_RESPONSES,
   STOCK_BOX_PROFILE,
   receiverEndpointPermits,
@@ -38,6 +40,7 @@ const PRIVATE = [
 ].map((part) => `/home/node/${part}`);
 export const STRANDS_STATUS_PORT = 18791;
 const ROOT = "/etc/strands-box";
+
 const SHARED_IMAGE_PATHS = [
   "usr/local/bin/node",
   "usr/bin/env",
@@ -48,6 +51,17 @@ const SHARED_IMAGE_PATHS = [
   "etc/ssl/certs",
   "usr/share/zoneinfo",
 ];
+// The receiver build runs only on Linux AArch64. Box already grants the
+// loader's directory (usr/lib64 on x86-64) read-only and refuses an exec grant there.
+function libraryPath(arch: string | undefined, stock: boolean): string {
+  if (arch === "arm64") {
+    return "/usr/lib/aarch64-linux-gnu";
+  }
+  if (arch === "amd64" && stock) {
+    return "/usr/lib/x86_64-linux-gnu";
+  }
+  refuse();
+}
 function absolute(path: string): void {
   if (!path.startsWith("/") || posix.normalize(path) !== path || path === "/") {
     refuse();
@@ -214,6 +228,10 @@ export function strandsBoxResources(
   endpointEgress: readonly ReturnType<typeof strandsBoxEndpointEgress>[],
 ): readonly KubernetesObject[] {
   const r = context.requirements;
+  const library = libraryPath(
+    options.kubernetes.nodeSelector["kubernetes.io/arch"],
+    stock !== undefined,
+  );
   // Keep Compute's exact init options with the supervisor. Only the original
   // workload and its arguments cross the Box boundary.
   const workloadStart = RUNTIME_WRAPPER_COMMAND.indexOf("--") + 1;
@@ -264,12 +282,20 @@ export function strandsBoxResources(
     refuse();
   }
   const staged = stock?.staged;
+  const stagedSources = staged?.sources;
+  const hasRepository = stagedSources?.some((s) => s.presentation === "github_repository") ?? false;
+  const hasRotating = stagedSources?.some((s) => s.rotating) ?? false;
   const material = `${name}-material`;
+  const refresh = `${name}-refresh`;
   if (
     staged &&
     (r.workspaceSetup?.secretKeyRef.name === material ||
+      r.workspaceSetup?.secretKeyRef.name === refresh ||
       r.environment.some(
-        (entry) => "valueFrom" in entry && entry.valueFrom.secretKeyRef.name === material,
+        (entry) =>
+          "valueFrom" in entry &&
+          (entry.valueFrom.secretKeyRef.name === material ||
+            entry.valueFrom.secretKeyRef.name === refresh),
       ))
   ) {
     refuse();
@@ -351,8 +377,28 @@ export function strandsBoxResources(
       { name: "stock-material", mountPath: "/run/strands-material", readOnly: true },
       { name: "stock-release", mountPath: "/run/strands-release", readOnly: true },
     );
+    if (hasRotating) {
+      volumes.push({
+        name: "stock-refresh",
+        secret: {
+          secretName: refresh,
+          optional: true,
+          items: [{ key: "tokens.json", path: "tokens.json" }],
+          defaultMode: 0o440,
+        },
+      });
+      mounts.push({ name: "stock-refresh", mountPath: "/run/strands-refresh", readOnly: true });
+    }
     data.transportRef = JSON.stringify(transport.valueFrom.secretKeyRef);
   }
+  const boxManagedEnvs = new Set<string>([
+    OPENAI_RESPONSES.key,
+    ...(stagedSources?.flatMap((source) =>
+      source.presentation === "github_repository"
+        ? [source.environment, GITHUB_GIT_ENV]
+        : [source.environment],
+    ) ?? []),
+  ]);
   const seen = new Set<string>();
   for (const [index, entry] of r.environment.entries()) {
     if (
@@ -363,7 +409,7 @@ export function strandsBoxResources(
       refuse();
     }
     seen.add(entry.name);
-    if (stock && entry.name === OPENAI_RESPONSES.key) {
+    if (stock && boxManagedEnvs.has(entry.name)) {
       // Box supplies the child environment entry through its credential proxy.
       continue;
     }
@@ -492,6 +538,21 @@ export function strandsBoxResources(
     mounts.push({ name: "workload-identity", mountPath: identity.token.mountPath, readOnly: true });
     read.push(identity.token.mountPath);
   }
+  if (hasRepository) {
+    if (seen.has("GIT_CONFIG_GLOBAL") || seen.has("GIT_TERMINAL_PROMPT")) {
+      refuse();
+    }
+    // inner.mjs writes /home/node/tmp/gitconfig with a phantom Basic extraHeader
+    // scoped to https://github.com/ so git 2.39+ sends the phantom preemptively
+    // on request #1 without /bin/sh or a credential helper binary.
+    environment.GIT_CONFIG_GLOBAL = "/home/node/tmp/gitconfig";
+    environment.GIT_TERMINAL_PROMPT = "0";
+    seen.add("GIT_CONFIG_GLOBAL");
+    seen.add("GIT_TERMINAL_PROMPT");
+  }
+  if (hasRepository) {
+    read.push("/usr/local/lib/oce", "/usr/share/git-core");
+  }
   const workspace = environment.OPENCLAW_WORKSPACE_DIR ?? "/home/node/workspace";
   if (!r.workspaceMounts.some((mount) => mount.mountPath === workspace && !mount.readOnly)) {
     refuse();
@@ -513,6 +574,24 @@ export function strandsBoxResources(
     privateDirectories: PRIVATE,
   };
   data["workload.json"] = JSON.stringify(manifest);
+  const stockRoutes =
+    stagedSources && context.revision.credentialDeployment
+      ? compileStockRoutes(
+          context.revision.credentialDeployment,
+          context.revision.credentialSources,
+        ).routes
+      : [responsesRoute()];
+  const extraExec = hasRepository
+    ? ["/usr/bin/git", "/usr/lib/git-core", "/usr/local/bin/gh", "/usr/bin/curl"]
+    : [];
+  const agentEnv: Record<string, string> | undefined = hasRepository
+    ? {
+        TMPDIR: "/home/node/tmp",
+        GH_CONFIG_DIR: "/home/node/tmp/gh",
+        GIT_CONFIG_GLOBAL: "/home/node/tmp/gitconfig",
+        GIT_TERMINAL_PROMPT: "0",
+      }
+    : undefined;
   // File subPath projections avoid the atomic symlink generation directory that
   // the Box config protection masks. Secret references remain private files.
   Object.assign(
@@ -534,12 +613,14 @@ export function strandsBoxResources(
         "/usr/bin/tini",
         "/usr/bin/env",
         "/usr/local/bin/node",
-        "/usr/lib/aarch64-linux-gnu",
+        library,
         "/app/node_modules",
         "/opt/oce/runtime",
+        ...extraExec,
       ],
+      ...(agentEnv ? { agentEnv } : {}),
       network: stock
-        ? { routes: [responsesRoute()] }
+        ? { routes: stockRoutes }
         : { receiver: receiverEndpointPermits(options.policy.network) },
     }),
   );

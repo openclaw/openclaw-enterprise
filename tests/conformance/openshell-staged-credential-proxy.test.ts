@@ -10,6 +10,17 @@ import {
 } from "../../apps/controller/src/backends/openshell.ts";
 import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
 import {
+  admitOpenShellRepositoryCredentials,
+  openShellRepositorySourceCeiling,
+  prepareOpenShellRepositorySource,
+  resolveOpenShellRepositoryBinding,
+} from "../../apps/controller/src/composition/openshell-credential-admission.ts";
+import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
+import {
+  resolveGitHubRepositoryBinding,
+  type GitHubRepositoryRegistry,
+} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
@@ -38,6 +49,7 @@ import type {
   DeploymentRequestMatch,
   CredentialDeploymentContext,
   CredentialSourceReference,
+  GitHubAppInstallationCredentialSource,
   SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
@@ -57,6 +69,7 @@ import {
   TokenServiceSourceInputError,
 } from "../../packages/occ/src/errors.ts";
 import { InstalledDriver } from "../../packages/occ/src/installed-driver.ts";
+import { repositoryAccessAuthorizesStagedRevision } from "../../packages/occ/src/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/state/platform-state.ts";
 
 type Wire = Record<string, unknown>;
@@ -3554,6 +3567,351 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   assert.equal(f.state.provider!.metadata.name, sharedProvider);
   assert.deepEqual(Object.keys(record(f.sandbox.spec.policy!.network_policies)), ["baseline"]);
   assert.equal(f.state.profileDeletes.length, 0);
+});
+
+test("OpenShell GitHub App Source admission requires exact repository sets and normalizes mixed-case scopes", () => {
+  const namespaceId = "ns_00000000-0000-4000-8000-000000000001";
+  const clientId = "ccr_00000000-0000-4000-8000-000000000001";
+  const otherClientId = "ccr_00000000-0000-4000-8000-000000000002";
+  const tokenServiceInstanceId = "tsi_00000000-0000-4000-8000-000000000001";
+  const permissions = {
+    metadata: "read",
+    contents: "write",
+    issues: "read",
+    pull_requests: "write",
+  } as const;
+  const registry: GitHubRepositoryRegistry = {
+    version: 1,
+    backendId: "github-backend",
+    providerInstanceId: "github-provider",
+    appId: "123456",
+    githubInstallationId: "789012",
+    maximumDurationSeconds: 600,
+    repositories: [
+      {
+        repositoryRef: "first",
+        repository: "fixture/first",
+        namespaces: [
+          {
+            namespaceId,
+            profiles: ["github-repository"],
+            nativeGit: "v1",
+            permissions,
+          },
+        ],
+      },
+      {
+        repositoryRef: "second",
+        repository: "fixture/second",
+        namespaces: [
+          {
+            namespaceId,
+            profiles: ["github-repository"],
+            nativeGit: "v1",
+            permissions,
+          },
+        ],
+      },
+    ],
+  };
+  const ceiling = [
+    { repository: "fixture/first", access: "read" as const },
+    { repository: "fixture/second", access: "write" as const },
+  ];
+  const firstBinding = resolveGitHubRepositoryBinding(registry, {
+    namespaceId,
+    repositoryRef: "first",
+    profile: "github-repository",
+  });
+  const secondBinding = resolveGitHubRepositoryBinding(registry, {
+    namespaceId,
+    repositoryRef: "second",
+    profile: "github-repository",
+  });
+
+  const makeSource = (
+    id: string,
+    repositories: readonly Readonly<{ repositoryId: string; repository: string }>[],
+  ): GitHubAppInstallationCredentialSource => ({
+    id,
+    namespaceId,
+    ownerCapability: "token_service",
+    tokenServiceInstanceId,
+    name: `Source ${id}`,
+    type: "github-app-installation",
+    clientId,
+    scope: {
+      appId: registry.appId,
+      installationId: registry.githubInstallationId,
+      repositories,
+      permissions,
+    },
+    state: "ready",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  // Mixed-case persisted Source repositories must match canonical lowercase grants consistently.
+  const twoRepoSource = makeSource("src_two", [
+    { repositoryId: "73", repository: "Fixture/First" },
+    { repositoryId: "74", repository: "Fixture/Second" },
+  ]);
+  const oneRepoSource = makeSource("src_one", [
+    { repositoryId: "74", repository: "Fixture/Second" },
+  ]);
+
+  const singleRepoPrep = prepareOpenShellRepositorySource(registry, {
+    namespaceId,
+    access: {
+      defaultProfile: "github-repository",
+      githubAppClientId: clientId,
+      repositories: [{ repositoryRef: "second", access: "write" }],
+    },
+    bindings: [secondBinding],
+    ceiling,
+  });
+  assert.ok(singleRepoPrep);
+  // A superset Source covering [first, second] must not be reused for an Agent requesting [second].
+  assert.equal(singleRepoPrep.resolveGrants(twoRepoSource), undefined);
+  // An exact [second] Source matches and normalizes the repository name to lowercase.
+  assert.deepEqual(singleRepoPrep.resolveGrants(oneRepoSource), [
+    { repository: "fixture/second", access: "write" },
+  ]);
+
+  // Exact-set matching is order-independent when both repositories are requested.
+  const twoRepoPrep = prepareOpenShellRepositorySource(registry, {
+    namespaceId,
+    access: {
+      defaultProfile: "github-repository",
+      githubAppClientId: clientId,
+      repositories: [
+        { repositoryRef: "second", access: "write" },
+        { repositoryRef: "first", access: "read" },
+      ],
+    },
+    bindings: [secondBinding, firstBinding],
+    ceiling,
+  });
+  assert.ok(twoRepoPrep);
+  assert.equal(twoRepoPrep.resolveGrants(oneRepoSource), undefined);
+  assert.deepEqual(twoRepoPrep.resolveGrants(twoRepoSource), [
+    { repository: "fixture/second", access: "write" },
+    { repository: "fixture/first", access: "read" },
+  ]);
+
+  assert.deepEqual(
+    openShellRepositorySourceCeiling(registry, {
+      namespaceId,
+      source: oneRepoSource,
+      bindings: [secondBinding],
+      ceiling,
+    }),
+    [{ repository: "fixture/second", access: "write" }],
+  );
+
+  // Mixed-case Source scope preserves PR publication when all Source repositories are granted.
+  const admittedExact = admitOpenShellRepositoryCredentials(registry, {
+    namespaceId,
+    source: oneRepoSource,
+    bindings: [secondBinding],
+    grants: [{ repository: "fixture/second", access: "write" }],
+    ceiling,
+  });
+  assert.ok(admittedExact);
+  assert.ok(
+    admittedExact.credentialRequests.some(
+      ({ host, requestPolicy }) =>
+        host === "api.github.com" &&
+        requestPolicy?.type === "http" &&
+        requestPolicy.method === "POST" &&
+        requestPolicy.path === "/repos/fixture/second/pulls",
+    ),
+  );
+
+  // Defense-in-depth: if a wider Source is ever evaluated directly, PR publication stays withheld.
+  const admittedSuperset = admitOpenShellRepositoryCredentials(registry, {
+    namespaceId,
+    source: twoRepoSource,
+    bindings: [secondBinding],
+    grants: [{ repository: "fixture/second", access: "write" }],
+    ceiling,
+  });
+  assert.ok(admittedSuperset);
+  assert.equal(
+    admittedSuperset.credentialRequests.some(({ host }) => host === "api.github.com"),
+    false,
+  );
+  assert.deepEqual(
+    restrictRepositoryPullRequestCreation(
+      [{ repository: "fixture/second", readIssues: true, createPullRequests: true }],
+      [{ repository: "Fixture/Second" }],
+      [{ repository: "fixture/second", access: "write" }],
+    ),
+    [{ repository: "fixture/second", readIssues: true, createPullRequests: true }],
+  );
+
+  // Active staged GitHub App Source authorization refuses Write->Read downgrades and Client changes,
+  // while permitting Read->Write draft upgrades and matching mixed-case Source scopes.
+  const writeGrants = [
+    { repository: "fixture/first", access: "read" as const },
+    { repository: "fixture/second", access: "write" as const },
+  ];
+  const stagedRevision = {
+    namespaceId,
+    harnessAuth: {
+      method: "credential_source" as const,
+      sourceId: "src_model",
+      sourceType: "static",
+      tokenServiceInstanceId,
+    },
+    credentialDeployment: {
+      driver: {
+        id: "openshell",
+        implementation: "openshell",
+        configurationId: "cfg_00000000-0000-4000-8000-000000000001",
+      },
+      proxyDriverId: "openshell",
+      bindings: [
+        {
+          sourceRef: {
+            kind: "credential_source" as const,
+            namespaceId,
+            id: twoRepoSource.id,
+          },
+          bindingRef: "repository",
+          consumer: { kind: "repository" as const },
+          projection: {
+            environment: "GITHUB_TOKEN",
+            presentation: "github_repository" as const,
+          },
+        },
+      ],
+      networkAccessPolicy: { allowed: [] },
+      injectionPolicies: [],
+    },
+    repositoryCredentials: {
+      authorization: "credential_source" as const,
+      driver: { id: "repo", implementation: "github" },
+      bindings: [firstBinding, secondBinding],
+    },
+    sandboxPolicy: {
+      driverId: "openshell",
+      implementation: "openshell",
+      version: 1,
+      defaults: {},
+      additions: [],
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(writeGrants, writeGrants)!,
+    },
+  };
+  const resolveBinding = (
+    input: Parameters<typeof resolveOpenShellRepositoryBinding>[1],
+  ): string | undefined => resolveOpenShellRepositoryBinding(registry, input);
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: clientId,
+        repositories: [
+          { repositoryRef: "first", access: "read" },
+          { repositoryRef: "second", access: "write" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      resolveBinding,
+    ),
+    true,
+  );
+  // Missing owning boundary resolver fails closed without interpreting opaque grant IDs in OCC.
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: clientId,
+        repositories: [
+          { repositoryRef: "first", access: "read" },
+          { repositoryRef: "second", access: "write" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      undefined,
+    ),
+    false,
+  );
+  // Changing the registry target for a ref fails closed when resolving the admitted binding.
+  const shiftedRegistry: GitHubRepositoryRegistry = {
+    ...registry,
+    repositories: registry.repositories.map((entry) =>
+      entry.repositoryRef === "second" ? { ...entry, repository: "fixture/other" } : entry,
+    ),
+  };
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: clientId,
+        repositories: [
+          { repositoryRef: "first", access: "read" },
+          { repositoryRef: "second", access: "write" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      (input) => resolveOpenShellRepositoryBinding(shiftedRegistry, input),
+    ),
+    false,
+  );
+  // Upgrading a Read grant to Write in the draft keeps the narrower running revision authorized.
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: clientId,
+        repositories: [
+          { repositoryRef: "first", access: "write" },
+          { repositoryRef: "second", access: "write" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      resolveBinding,
+    ),
+    true,
+  );
+  // Downgrading Write to Read must refuse the running revision.
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: clientId,
+        repositories: [
+          { repositoryRef: "first", access: "read" },
+          { repositoryRef: "second", access: "read" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      resolveBinding,
+    ),
+    false,
+  );
+  // Switching the GitHub App Client must refuse the running revision.
+  assert.equal(
+    repositoryAccessAuthorizesStagedRevision(
+      {
+        defaultProfile: "github-repository",
+        githubAppClientId: otherClientId,
+        repositories: [
+          { repositoryRef: "first", access: "read" },
+          { repositoryRef: "second", access: "write" },
+        ],
+      },
+      stagedRevision,
+      twoRepoSource,
+      resolveBinding,
+    ),
+    false,
+  );
 });
 
 test("OpenShell TokenService rejects static credentials containing CR, LF, or NUL before mutating state or the Gateway", async (t) => {
