@@ -22,6 +22,7 @@ import {
   waitFor,
   watchCluster,
 } from "../../scripts/ci/first-agent-smoke.ts";
+import { diagnostics } from "../../scripts/ci/first-agent-smoke/reader.ts";
 import { readyGateway, waitForDeployment } from "../../scripts/ci/first-agent-smoke/agents.ts";
 import {
   channelProxyDeploymentStep,
@@ -29,7 +30,7 @@ import {
   type ChannelProxyDeployment,
 } from "../../scripts/ci/first-agent-smoke/process.ts";
 import { withEnvironment } from "../helpers/environment.ts";
-import { commandPath } from "../helpers/fake-commands.ts";
+import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
 import {
   registerGitExpiryCase,
@@ -1608,6 +1609,107 @@ test("an observation that returns after its explicit deadline cannot report succ
     ),
     /Timed out waiting for late/,
   );
+});
+
+test("platform diagnostics identify a failed init stage even when bootstrap logs are unavailable", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-init-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeCommand(directory, "docker", "echo provider-ok");
+  // Reproduce kubectl returning partial stdout, then failing on the waiting bootstrap.
+  await writeCommand(
+    directory,
+    "kubectl",
+    `
+shift 4
+case "$*" in
+  "get pods -A -o wide") echo pods-ok ;;
+  "get events -A -o json") echo '{"items":[]}' ;;
+  "-n platform get pods -o jsonpath="*) echo "init-failed healthy" ;;
+  "-n platform get pods -o json")
+    if [ "$SMOKE_LIST" = fail ]; then echo private-sentinel >&2; exit 1; fi
+    printf '%s' "$SMOKE_LIST" ;;
+  "-n platform logs init-failed --all-containers --tail 200")
+    echo private-sentinel
+    echo "BadRequest: bootstrap is waiting to start: PodInitializing" >&2
+    exit 1 ;;
+  "-n platform logs healthy --all-containers --tail 200") echo app-ok ;;
+  *) exit 2 ;;
+esac
+`,
+  );
+  const stack = {
+    directory,
+    keyPath: "",
+    kubeconfig: "fixture",
+    context: "fixture",
+    origin: "http://127.0.0.1",
+    state: { keyPath: "", cluster: "fixture", apiPort: 0, platformNamespace: "platform" },
+    api: async () => assert.fail("unexpected API request"),
+  };
+  const collect = async (list: string) => {
+    const lines: string[] = [];
+    const capture = (chunk: string) => {
+      lines.push(chunk);
+      return true;
+    };
+    const stdout = t.mock.method(process.stdout, "write", capture);
+    const stderr = t.mock.method(process.stderr, "write", capture);
+    try {
+      await withEnvironment({ PATH: commandPath(directory), SMOKE_LIST: list }, () =>
+        diagnostics(stack),
+      );
+    } finally {
+      stdout.mock.restore();
+      stderr.mock.restore();
+    }
+    const output = lines.join("");
+    assert.doesNotMatch(output, /private-sentinel/);
+    return output;
+  };
+  const terminated = (exitCode: number | string, reason: string) => ({
+    terminated: { exitCode, reason, message: "private-sentinel" },
+  });
+  const initPod = (name: string, initContainerStatuses: unknown[]) => ({
+    metadata: { name, labels: { "app.kubernetes.io/component": "initialization" } },
+    spec: { containers: [{ args: ["private-sentinel"], env: [{ value: "private-sentinel" }] }] },
+    status: {
+      initContainerStatuses,
+      containerStatuses: [{ name: "bootstrap", state: { waiting: { reason: "PodInitializing" } } }],
+    },
+  });
+  for (const [stage, code, reason, shown] of [
+    ["migration", 17, "Error", "Error"],
+    ["installation-check", 137, "OOMKilled", "OOMKilled"],
+    ["migration", 2, "Error\n::error::private-sentinel", "unknown"],
+  ] as const) {
+    const output = await collect(
+      JSON.stringify({
+        items: [
+          initPod("init-failed", [{ name: stage, state: terminated(code, reason) }]),
+          initPod("pending", [
+            { name: "installation-check", state: terminated(0, "Completed") },
+            { name: "migration", state: { waiting: {} }, lastState: terminated(8, "Error") },
+          ]),
+          initPod("invalid", [
+            { name: "private-sentinel", state: terminated(9, "Error") },
+            { name: "migration", state: terminated("private-sentinel", "Error") },
+          ]),
+          { metadata: { name: "healthy" }, status: { phase: "Running" } },
+        ],
+      }),
+    );
+    assert.match(output, /bootstrap is waiting to start: PodInitializing/);
+    assert.match(output, /platform Pod healthy logs\napp-ok/);
+    assert.deepEqual(
+      output.split("\n").filter((line) => line.includes(" init stage=")),
+      [
+        `----- platform Pod init-failed init stage=${stage} state=terminated exitCode=${code} reason=${shown}`,
+      ],
+    );
+  }
+  for (const invalid of ["{private-sentinel", "fail"]) {
+    assert.match(await collect(invalid), /platform Pods unavailable/);
+  }
 });
 
 test("failed diagnostic reads return a fixed marker without exposing or throwing the error", async () => {
