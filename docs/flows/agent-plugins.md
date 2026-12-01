@@ -1,7 +1,7 @@
 ---
 created: 2026-09-08
-updated: 2026-11-25
-last_updated_session: authoring-run/e0f0437d-aacb-456e-800b-6f4a189cd799
+updated: 2026-11-30
+last_updated_session: authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008
 ---
 
 # Agent Plugin Deployment Flow
@@ -113,7 +113,7 @@ Worker checks Driver–Harness compatibility. Gateway and Worker verify Compute 
 
 - **CLI packages.** Gateway loads skills; Harness runs the pinned executable. OpenShell restricts staged Google injection by endpoint/method/path; Google enforces permissions. The [Sandbox](../../apps/controller/src/drivers/sandbox/openshell-plugin-policy.ts) verifies the [Plugin guard](../../apps/controller/src/plugin-request-guard.ts) version; the guard enforces Source scope and requests. It still uses [shared egress code](../../apps/controller/src/drivers/egress-proxy/openshell-online-authority.ts), which legacy removal must preserve or relocate. Unsigned WebSockets and timely frames naming another Sandbox return `PERMISSION_DENIED`; matching or live late frames return `http_only`. Signed silence waits up to 400 ms, unless the caller deadline expires first. Preflights, independent of HTTP, cap at 256 per Sandbox and 1,024 per guard.
 - **Hosted MCP packages.** Worker advertises selected tools. Gateway grants same-node execution. Hooks and cross-node calls return Code Mode results or denials. The credential Driver attaches the Source. Sandbox supplies its placeholder. OpenShell enforces tool names and rejects overlapping routes.
-- **Native runtime plugins.** Startup installs packages and verifies tool policy.
+- **Native runtime plugins.** [Codex](../../apps/controller/src/drivers/plugin/index.ts) resolves [selected hosted requests](../reference/drivers/codex-plugin.md#hosted-requests-with-a-managed-pat). Admission binds them to the model executable within the Installation ceiling. OpenShell denies `HEAD` on hosted reads and preserves fixed model policies for withdrawal. Codex enforces app and tool policy.
 
 Plugin withdrawal removes credential injection. Recovery preserves other attachments.
 
@@ -171,7 +171,7 @@ Dedicated Codex disables app and Plugin defaults in isolated `CODEX_HOME`. Only 
 <!-- Internal preparation threads one explicit RPC caller through these reads,
 writes, reviewer checks, and no-account disablement; ordinary transport is unchanged. -->
 
-Startup enables experimental APIs and resolves selected IDs through `plugin/search`.
+When every selection is disabled, startup applies default-off configuration and skips remote lookup. Otherwise startup enables experimental APIs and resolves selected IDs through `plugin/search`.
 `codex-plugin-stdio.ts:withCodexPluginStdio` retains fixed
 `nativeErrorType`/`nativeSubErrorType` values, discarding other stderr/RPC content
 and lines over 64 KiB while draining. RPC errors alone do not prove backend
@@ -300,11 +300,6 @@ OpenClaw model probes cap CPU-based deadlines at 600 s. CPU wait is max(PSI, thr
 
 ## Changelog
 
-- 2026-11-25 05:24: Trace MCP discovery ownership. (authoring-run/e0f0437d-aacb-456e-800b-6f4a189cd799 - 9f6ff4c897cb780a447b555abb03ccd054b414f2)
-- 2026-11-25 05:05: Trace Plugin-owned managed MCP discovery and deployable tool names. (authoring-run/b9f24e92-44b3-482b-9d41-92c36f1baa37 - d5172886e361468c5642dddb2c49c2aee1f15950)
-- 2026-11-24 05:34: Trace Plugin account connection, Source-scoped discovery, and saved binding recovery. (authoring-run/b4223689-a451-496c-b340-82c77ada247b - 1b597e9758cee83e2a084d5a54d81c6a5be088d3)
-- 2026-11-24 02:32: Trace Codex and Gateway discovery. (authoring-run/3020b1e1-86c1-4a99-bb6b-890205dab49b - 1f256635c37842e2d94846259303fa17cfe83be2)
-- 2026-11-23 09:56: Clarify current Template destinations. (authoring-run/dd61beab-f923-4970-a46a-5bfc34f8a38b - c0f1cf9e9)
-- 2026-11-23 08:39: Resolve current Plugin Templates. (authoring-run/82130fc5-2b62-4e13-b10f-9521fbd7b536 - 5dcfdf664)
+- 2026-11-30 16:10: Trace hosted plugin request admission and disabled-only startup. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - 2e29431fedf2bc72e2c15fb69591c80e6ec9e9d7)
 
 [Agent plugin deployment documentation history](agent-plugins/history.md) preserves the older dated entries.

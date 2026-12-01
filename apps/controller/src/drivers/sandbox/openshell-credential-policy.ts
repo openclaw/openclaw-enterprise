@@ -8,6 +8,7 @@ import {
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { openShellProviderName } from "../../backends/openshell.ts";
+import { CODEX_HOSTED_PLUGIN_API } from "../plugin/hosted-catalog.ts";
 import { managedMcpInstalls } from "../plugin/managed-catalog.ts";
 import { managedMcpRule } from "./openshell-managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./openshell-sandbox-errors.ts";
@@ -44,6 +45,23 @@ type McpCredentialRoute = OpenShellCredentialRouteBase & {
 };
 
 export type OpenShellCredentialRoute = RestCredentialRoute | McpCredentialRoute;
+
+/** OpenShell treats HEAD as GET. Deny it on hosted reads without changing retained model policies. */
+export function openShellHostedPluginMethodLimits(route: OpenShellCredentialRoute) {
+  if (
+    route.binding.consumer.kind === "model" &&
+    route.host === CODEX_HOSTED_PLUGIN_API.host &&
+    route.port === CODEX_HOSTED_PLUGIN_API.port &&
+    route.path.startsWith(CODEX_HOSTED_PLUGIN_API.pathPrefix) &&
+    route.protocol === "rest" &&
+    route.rules.some(({ allow }) => allow.method === "GET") &&
+    !route.rules.some(({ allow }) => allow.method === "HEAD")
+  ) {
+    return { deny_rules: requestPaths(route.path).map((path) => ({ method: "HEAD", path })) };
+  }
+  return {};
+}
+
 type MutableCredentialRoute =
   | (Omit<RestCredentialRoute, "rules"> & { rules: RestRule[] })
   | (Omit<McpCredentialRoute, "rules"> & { rules: McpRule[] });
