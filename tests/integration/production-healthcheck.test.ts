@@ -248,3 +248,21 @@ test("worker HTTP health listener preserves readiness and liveness freshness sem
     body: undefined,
   });
 });
+
+test("worker HTTP health listener names its settings when the port cannot be bound", async (t) => {
+  const tracker = createWorkerHealthTracker({
+    pollIntervalMs: 250,
+    leaseDurationMs: 5_000,
+    databaseTimeoutMs: 60_000,
+  });
+  const first = await startWorkerHealthListener(tracker, { host: "127.0.0.1", port: 0 });
+  t.after(() => first.close());
+  const port = Number(new URL(first.url).port);
+
+  await assert.rejects(startWorkerHealthListener(tracker, { host: "127.0.0.1", port }), (error) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /worker health listener could not bind/);
+    assert.equal((error.cause as NodeJS.ErrnoException).code, "EADDRINUSE");
+    return true;
+  });
+});

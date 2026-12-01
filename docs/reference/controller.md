@@ -259,7 +259,7 @@ A prepared repository App key that cannot sign stops the worker with
   see [gateway routing](gateway-routing.md#service-key-and-native-identity).
 - **`WORKER_HEALTH_CONFIGURATION_INVALID` at startup:** The worker refuses an
   incomplete `OCC_WORKER_HEALTH_HOST`/`OCC_WORKER_HEALTH_PORT` pair, a port that
-  collides with `OCC_METRICS_PORT`, a non-loopback address in development, or a
+  collides with `OCC_METRICS_PORT`, an address or port it cannot bind, a non-loopback address in development, or a
   wildcard/loopback address in production.
 - **`WORKER_READINESS_PATH_INVALID` or `WORKER_LIVENESS_PATH_INVALID` at startup:**
   The worker refuses an `OCC_WORKER_READINESS_PATH` or `OCC_WORKER_LIVENESS_PATH`

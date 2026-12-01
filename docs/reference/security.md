@@ -98,8 +98,10 @@ worker and initialization containers use the chart's explicit `resources`
 requests and limits, defaulting to `100m` CPU/`128Mi` memory requests and
 `500m` CPU/`512Mi` memory limits.
 
-The controller worker declares a writable `emptyDir` with a `1Mi` size limit for
-its readiness marker. Installation startup YAML, Better Auth signing material, and other
+The controller worker declares no writable volume for health: it answers kubelet
+`/healthz` and `/readyz` probes from an in-process HTTP listener on its Pod IP
+(`worker.healthPort`, default `8081`). No Service or NetworkPolicy ingress rule
+selects that port; the default-deny policy is its only protection. Installation startup YAML, Better Auth signing material, and other
 mounted controller Secret data remain read-only. On fresh installation, the bootstrap container reads the operator-supplied
 password and service key from a read-only Secret projection. Migration, API,
 worker, and tenant containers receive neither input. Bootstrap writes no

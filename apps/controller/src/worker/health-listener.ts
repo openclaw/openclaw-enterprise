@@ -294,9 +294,17 @@ export async function startWorkerHealthListener(
   server.setTimeout(5_000, (socket) => socket.destroy());
 
   await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
+    // The worker maps this message to WORKER_HEALTH_CONFIGURATION_INVALID; the address stays out of it.
+    const refuse = (cause: unknown) =>
+      reject(
+        new Error(
+          "The worker health listener could not bind OCC_WORKER_HEALTH_HOST and OCC_WORKER_HEALTH_PORT.",
+          { cause },
+        ),
+      );
+    server.once("error", refuse);
     server.listen(configuration.port, configuration.host, () => {
-      server.off("error", reject);
+      server.off("error", refuse);
       resolve();
     });
   });
