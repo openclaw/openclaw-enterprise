@@ -27,20 +27,35 @@ import {
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
 import { OpenShellCredentialDeliveryRefusedError } from "../../apps/controller/src/drivers/credential-proxy/openshell-pushed-provider.ts";
 import { openShellRepositoryCredentialRequests } from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
+import { openShellRepositoryDeploymentPolicy } from "../../apps/controller/src/drivers/credential-proxy/openshell-repository-policy.ts";
+import {
+  GITHUB_ACTIONS_DOWNLOADS_V1,
+  GITHUB_ACTIONS_DOWNLOAD_HOSTS,
+} from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
 import { isNativeStagedRepositoryRevision } from "../../packages/contracts/src/credential-deployment.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
+import {
+  projectUncredentialedEgressBundle,
+  uncredentialedEgressDisjointFromCredentials,
+  validateUncredentialedEgressBundle,
+} from "../../packages/contracts/src/uncredentialed-egress.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
-import { openShellProjectedCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
+import {
+  compileOpenShellCredentialPolicy,
+  openShellProjectedCredentialProviderName,
+} from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import {
   GrpcOpenShellGatewayClient,
   OpenShellAdmissionLimitError,
 } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { OpenShellGatewayFailure } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-errors.ts";
+import { OpenShellSandboxConfigurationFailure } from "../../apps/controller/src/drivers/sandbox/openshell-sandbox-errors.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell-staged-credential-policy.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell.ts";
@@ -4056,4 +4071,424 @@ test("staged OpenShell Proxy refuses pushed credentials containing CR, LF, or NU
     await assert.rejects(f.notify("source-v2"), OpenShellCredentialDeliveryRefusedError);
   }
   assert.equal(f.state.updates.length, 0);
+});
+
+test("uncredentialed egress bundle contract validates GITHUB_ACTIONS_DOWNLOADS_V1 and enforces credential disjointness", () => {
+  validateUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1);
+  assert.equal(GITHUB_ACTIONS_DOWNLOADS_V1.id, "github-actions-downloads-v1");
+  assert.equal(GITHUB_ACTIONS_DOWNLOADS_V1.purpose, "repository:actions-downloads");
+  assert.equal(GITHUB_ACTIONS_DOWNLOADS_V1.clientRole, "github-cli");
+  assert.deepEqual(GITHUB_ACTIONS_DOWNLOADS_V1.requestPolicy, {
+    type: "http",
+    methods: ["GET"],
+    path: "/**",
+  });
+  const expectedHosts = [
+    "results-receiver.actions.githubusercontent.com",
+    ...Array.from({ length: 20 }, (_, i) => `productionresultssa${i}.blob.core.windows.net`),
+    ...Array.from({ length: 20 }, (_, i) => `productionresultssa${30 + i}.blob.core.windows.net`),
+    ...Array.from({ length: 100 }, (_, i) => `productionresultssa${100 + i}.blob.core.windows.net`),
+  ];
+  assert.equal(expectedHosts.length, 141);
+  assert.deepEqual(
+    GITHUB_ACTIONS_DOWNLOADS_V1.destinations.map(({ host }) => host),
+    expectedHosts,
+  );
+  assert.equal(GITHUB_ACTIONS_DOWNLOAD_HOSTS.size, 141);
+  assert.ok(GITHUB_ACTIONS_DOWNLOADS_V1.destinations.every(({ port }) => port === 443));
+
+  for (const invalid of [
+    null,
+    { ...GITHUB_ACTIONS_DOWNLOADS_V1, id: "Bad_ID" },
+    { ...GITHUB_ACTIONS_DOWNLOADS_V1, purpose: "  " },
+    { ...GITHUB_ACTIONS_DOWNLOADS_V1, clientRole: "curl" },
+    {
+      ...GITHUB_ACTIONS_DOWNLOADS_V1,
+      requestPolicy: { type: "http", methods: ["POST"], path: "/**" },
+    },
+    {
+      ...GITHUB_ACTIONS_DOWNLOADS_V1,
+      requestPolicy: { type: "http", methods: ["GET", "GET"], path: "/**" },
+    },
+    {
+      ...GITHUB_ACTIONS_DOWNLOADS_V1,
+      requestPolicy: { type: "http", methods: ["GET"], path: "/../escape" },
+    },
+    { ...GITHUB_ACTIONS_DOWNLOADS_V1, destinations: [] },
+    {
+      ...GITHUB_ACTIONS_DOWNLOADS_V1,
+      destinations: [{ host: "*.blob.core.windows.net", port: 443 }],
+    },
+    { ...GITHUB_ACTIONS_DOWNLOADS_V1, destinations: [{ host: "192.0.2.1", port: 443 }] },
+    { ...GITHUB_ACTIONS_DOWNLOADS_V1, destinations: [{ host: "foo.123", port: 443 }] },
+    {
+      ...GITHUB_ACTIONS_DOWNLOADS_V1,
+      destinations: [{ host: "Results-Receiver.actions.githubusercontent.com", port: 443 }],
+    },
+    {
+      ...GITHUB_ACTIONS_DOWNLOADS_V1,
+      destinations: [
+        { host: "results-receiver.actions.githubusercontent.com", port: 443 },
+        { host: "results-receiver.actions.githubusercontent.com", port: 443 },
+      ],
+    },
+    {
+      ...GITHUB_ACTIONS_DOWNLOADS_V1,
+      destinations: [{ host: "results-receiver.actions.githubusercontent.com", port: 8443 }],
+    },
+    {
+      ...GITHUB_ACTIONS_DOWNLOADS_V1,
+      destinations: Array.from({ length: 257 }, (_, i) => ({
+        host: `shard-${i}.example.test`,
+        port: 443,
+      })),
+    },
+  ]) {
+    assert.throws(() => validateUncredentialedEgressBundle(invalid), {
+      name: "Error",
+      message: /uncredentialed egress/i,
+    });
+  }
+
+  const ghProjected = projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, {
+    binary: "/usr/local/bin/gh",
+  });
+  const agentProjected = projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, {
+    subject: "agent",
+  });
+  assert.equal(ghProjected.length, 141);
+  assert.equal(agentProjected.length, 141);
+  assert.deepEqual(ghProjected[0], {
+    binary: "/usr/local/bin/gh",
+    host: "results-receiver.actions.githubusercontent.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/**" },
+  });
+  assert.deepEqual(agentProjected[0], {
+    subject: "agent",
+    host: "results-receiver.actions.githubusercontent.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/**" },
+  });
+
+  const modelInjection = [{ bindingRef: "model", allowedRequests: [request] }];
+  assert.equal(uncredentialedEgressDisjointFromCredentials(ghProjected, modelInjection), true);
+  // Overlap on (host, port, path) must fail closed even when HTTP method and binary differ.
+  assert.equal(
+    uncredentialedEgressDisjointFromCredentials(
+      [
+        {
+          binary: "/usr/local/bin/gh",
+          host: "api.openai.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method: "GET", path: "/**" },
+        },
+      ],
+      modelInjection,
+    ),
+    false,
+  );
+});
+
+test("OpenShell admits GitHub Actions downloads by default for actions:read, groups them into one GET-only rule, supports opt-out, and removes them on repository withdrawal", async (t) => {
+  const f = await fixture(t);
+  const makeSandbox = (repositoryActionsDownloads?: boolean) =>
+    new OpenShellSandboxDriver(
+      {
+        gateway: {},
+        kubernetes: {
+          serviceAccount: { mode: "gatewayConfigured" },
+          sandboxDataMount: {
+            subPath: "workspace",
+            mountPath: "/sandbox/workspace",
+            readOnly: false,
+          },
+          userNamespaces: false,
+        },
+        policy: {
+          process: { runAsUser: "1000", runAsGroup: "1000" },
+          networkPolicies: [
+            {
+              name: "baseline",
+              binaries: [{ path: "/usr/bin/env" }],
+              endpoints: [
+                { host: "baseline.example.test", ports: [443], protocol: "tcp", tls: "skip" },
+              ],
+            },
+          ],
+          ...(repositoryActionsDownloads === undefined ? {} : { repositoryActionsDownloads }),
+        },
+      },
+      { id: "sandbox", backend: f.backend },
+    );
+  const defaultSandbox = makeSandbox();
+  const optOutSandbox = makeSandbox(false);
+
+  const makeRegistry = (permissions: Record<string, string>): GitHubRepositoryRegistry => ({
+    version: 1,
+    backendId: "github-backend",
+    providerInstanceId: "github-provider",
+    appId: "12345",
+    githubInstallationId: "67890",
+    maximumDurationSeconds: 600,
+    repositories: [
+      {
+        repositoryRef: "app",
+        repositoryId: "1001",
+        repository: "acme/app",
+        namespaces: [
+          {
+            namespaceId: namespace.id,
+            profiles: ["github-repository"],
+            nativeGit: "v1",
+            permissions,
+          },
+        ],
+      },
+    ],
+  });
+  const makeSource = (
+    permissions: Record<string, string>,
+  ): GitHubAppInstallationCredentialSource => ({
+    id: "cs_repo",
+    namespaceId: namespace.id,
+    name: "Repo Source",
+    type: "github-app-installation",
+    ownerCapability: "token_service",
+    tokenServiceInstanceId: "tokens",
+    clientId: "client-1",
+    state: "ready",
+    createdAt: "2026-11-20T00:00:00Z",
+    scope: {
+      appId: "12345",
+      installationId: "67890",
+      repositories: [{ repositoryId: "1001", repository: "acme/app" }],
+      permissions,
+    },
+  });
+  const grants = [{ repository: "acme/app", access: "read" as const }];
+  const ceiling = [{ repository: "acme/app", access: "read" as const }];
+
+  // Without actions permission, no uncredentialed Actions download bundle is admitted.
+  const noActionsPerms = { metadata: "read", contents: "read" };
+  const noActionsReg = makeRegistry(noActionsPerms);
+  const noActionsBinding = resolveGitHubRepositoryBinding(noActionsReg, {
+    namespaceId: namespace.id,
+    repositoryRef: "app",
+    profile: "github-repository",
+  });
+  const withoutActions = admitOpenShellRepositoryCredentials(noActionsReg, {
+    namespaceId: namespace.id,
+    source: makeSource(noActionsPerms),
+    bindings: [noActionsBinding],
+    grants,
+    ceiling,
+    sandbox: defaultSandbox,
+  });
+  assert.ok(withoutActions);
+  assert.equal(withoutActions.uncredentialedNetworkRequests, undefined);
+
+  // With actions: read, all 141 hosts are admitted by default (without sandboxNetworkPolicyCeiling).
+  const actionsPerms = { metadata: "read", contents: "read", actions: "read" };
+  const actionsReg = makeRegistry(actionsPerms);
+  const actionsBinding = resolveGitHubRepositoryBinding(actionsReg, {
+    namespaceId: namespace.id,
+    repositoryRef: "app",
+    profile: "github-repository",
+  });
+  const withActions = admitOpenShellRepositoryCredentials(actionsReg, {
+    namespaceId: namespace.id,
+    source: makeSource(actionsPerms),
+    bindings: [actionsBinding],
+    grants,
+    ceiling,
+    sandbox: defaultSandbox,
+  });
+  assert.ok(withActions);
+  assert.equal(withActions.uncredentialedNetworkRequests?.length, 141);
+
+  // Explicit opt-out on OpenShell SandboxDriver omits Actions download egress cleanly.
+  const optedOut = admitOpenShellRepositoryCredentials(actionsReg, {
+    namespaceId: namespace.id,
+    source: makeSource(actionsPerms),
+    bindings: [actionsBinding],
+    grants,
+    ceiling,
+    sandbox: optOutSandbox,
+  });
+  assert.ok(optedOut);
+  assert.equal(optedOut.uncredentialedNetworkRequests, undefined);
+
+  // OpenShell compiles all 141 hosts into ONE grouped oce-staged-http-* rule (GET-only + HEAD deny, omitted tls, no credential_binding).
+  const repoBinding = {
+    bindingRef: "repository",
+    sourceRef: { kind: "credential_source" as const, id: "cs_repo", namespaceId: namespace.id },
+    consumer: { kind: "repository" as const },
+    projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+  };
+  const deployment = {
+    ...f.context.revision.credentialDeployment!,
+    networkAccessPolicy: {
+      allowed: [
+        request,
+        ...withActions.credentialRequests,
+        ...withActions.uncredentialedNetworkRequests!,
+      ],
+    },
+    bindings: [binding, repoBinding],
+    injectionPolicies: [
+      injection,
+      { bindingRef: "repository", allowedRequests: withActions.credentialRequests },
+    ],
+  };
+  const baselineDefaults = defaultSandbox.admitNetworkPolicy([], 1).defaults;
+  const snapshot = {
+    driverId: "sandbox",
+    implementation: "openshell",
+    version: 1,
+    defaults: baselineDefaults,
+    additions: [],
+    repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, ceiling)!,
+  };
+  const repoRevision = {
+    ...f.context.revision,
+    sandboxPolicy: snapshot,
+    credentialSources: [
+      { sourceId: binding.sourceRef.id, sourceType: "static", tokenServiceInstanceId: "tokens" },
+      {
+        sourceId: "cs_repo",
+        sourceType: "github-app-installation",
+        tokenServiceInstanceId: "tokens",
+      },
+    ],
+    repositoryCredentials: {
+      authorization: "credential_source" as const,
+      driver: { id: "repo", implementation: "github" },
+      bindings: [actionsBinding],
+    },
+    credentialDeployment: deployment,
+  };
+  const baseline = { version: 1, network_policies: baselineDefaults };
+  const compiled = compileOpenShellCredentialPolicy(deployment, snapshot.defaults, false);
+  assert.equal(compiled.publicRoutes.length, 141);
+
+  const deployedPolicies = openShellRepositoryDeploymentPolicy(
+    repoRevision,
+    baseline,
+    compiled.credentialRoutes,
+  );
+  assert.equal(deployedPolicies.repositoryPublicRuleNames.size, 1);
+  const [groupRuleName] = [...deployedPolicies.repositoryPublicRuleNames];
+  assert.ok(groupRuleName?.startsWith("oce-staged-http-"));
+
+  // Absent from idle policy!
+  const idleNetworks = record(deployedPolicies.idle.network_policies);
+  assert.equal(Object.hasOwn(idleNetworks, groupRuleName!), false);
+
+  // Present as ONE grouped rule in combined policy with all 141 endpoints!
+  const combinedNetworks = record(deployedPolicies.combined.network_policies);
+  const groupRule = record(combinedNetworks[groupRuleName!]);
+  assert.deepEqual(groupRule.binaries, [{ path: "/usr/local/bin/gh" }]);
+  const endpoints = groupRule.endpoints as Wire[];
+  assert.equal(endpoints.length, 141);
+  for (const endpoint of endpoints) {
+    assert.deepEqual(endpoint.ports, [443]);
+    assert.equal(endpoint.path, "/**");
+    assert.equal(endpoint.protocol, "rest");
+    assert.equal(endpoint.enforcement, "NETWORK_ENFORCEMENT_MODE_ENFORCE");
+    assert.equal("tls" in endpoint, false);
+    assert.equal("credential_binding" in endpoint, false);
+    assert.deepEqual(endpoint.rules, [{ allow: { method: "GET", path: "/**" } }]);
+    assert.deepEqual(endpoint.deny_rules, [{ method: "HEAD", path: "/**" }]);
+  }
+
+  // Withdrawing "repository" excludes the grouped Actions download rule from admitted policies.
+  const afterRepoWithdrawal = stagedCredentialPolicies(
+    baseline,
+    repoRevision,
+    snapshot,
+    new Set(["model"]),
+    false,
+  );
+  const withdrawnNetworks = record(afterRepoWithdrawal.admitted.network_policies);
+  assert.equal(Object.hasOwn(withdrawnNetworks, groupRuleName!), false);
+
+  // Live proxy withdrawal of "repository" removes both repo credential routes AND the grouped Actions download rule!
+  const repoContext = { ...f.context, revision: repoRevision };
+  f.sandbox.spec.policy = structuredClone(deployedPolicies.idle) as Wire;
+  f.state.policyStatus = {
+    active_version: 1,
+    revision: {
+      version: 1,
+      status: "POLICY_STATUS_LOADED",
+      policy: structuredClone(deployedPolicies.idle),
+      policy_hash: "a".repeat(64),
+    },
+  };
+  await f.proxy.configureDeployment(repoContext, {
+    ...configuration,
+    bindings: [
+      f.suppliedBinding,
+      {
+        binding: repoBinding,
+        resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
+      },
+    ],
+    injectionPolicies: deployment.injectionPolicies,
+  });
+  const loadedBeforeWithdraw = record(
+    record(record(f.state.policyStatus!.revision).policy).network_policies,
+  );
+  assert.equal(Object.hasOwn(loadedBeforeWithdraw, groupRuleName!), true);
+  // Populate effective config for withdrawal readback verification.
+  const effectiveBefore = structuredClone(record(record(f.state.policyStatus!.revision).policy));
+  for (const rule of Object.values(record(effectiveBefore.network_policies))) {
+    for (const endpoint of record(rule).endpoints as Wire[]) {
+      if (endpoint.credential_binding) {
+        endpoint.provider_credentialed = true;
+      }
+    }
+  }
+  f.state.config = {
+    workspace: f.sandbox.metadata.workspace,
+    version: record(f.state.policyStatus!.revision).version,
+    configuration_admitted: true,
+    policy: effectiveBefore,
+  };
+  await f.proxy.removeDeployment(repoContext, {
+    targetRef: configuration.targetRef,
+    bindingRefs: ["repository"],
+  });
+  const loadedAfterWithdraw = record(
+    record(record(f.state.policyStatus!.revision).policy).network_policies,
+  );
+  assert.equal(Object.hasOwn(loadedAfterWithdraw, groupRuleName!), false);
+  // Idempotent retry of repository withdrawal succeeds cleanly.
+  await f.proxy.removeDeployment(repoContext, {
+    targetRef: configuration.targetRef,
+    bindingRefs: ["repository"],
+  });
+
+  // Overlapping wildcard L4 Agent addition targeting *.blob.core.windows.net fails admission closed.
+  assert.throws(
+    () =>
+      compileOpenShellCredentialPolicy(
+        {
+          ...deployment,
+          networkAccessPolicy: {
+            allowed: [
+              ...deployment.networkAccessPolicy.allowed,
+              {
+                binary: "/usr/local/bin/gh",
+                host: "*.blob.core.windows.net",
+                ports: [{ from: 443, to: 443 }],
+              },
+            ],
+          },
+        },
+        snapshot.defaults,
+        false,
+      ),
+    OpenShellSandboxConfigurationFailure,
+  );
 });

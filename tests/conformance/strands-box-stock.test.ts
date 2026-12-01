@@ -16,18 +16,27 @@ import type {
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import {
   boxConfigFiles,
+  compileStockRoutes,
   gitRoute,
   httpDestinations,
   responsesRoute,
   workspacePolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-config.ts";
-import { supportsStockPolicy } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
+import { GITHUB_ACTIONS_DOWNLOADS_V1 } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
 import {
+  STOCK_RESPONSES_MATCH,
+  supportsStockPolicy,
+} from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
+import {
+  STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT,
+  STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT,
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
+  strandsBoxPublicHttps443Egress,
   strandsBoxResources,
   strandsBoxResourceInputs,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
+import { projectUncredentialedEgressBundle } from "../../packages/contracts/src/uncredentialed-egress.ts";
 import {
   StrandsBoxSandboxDriver,
   validateConfiguration,
@@ -1323,4 +1332,249 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
     const receiver = render(context, selection());
     assert.match(receiver.data["box.toml"]!, /container-agent = true/u);
   }
+});
+
+test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-except egress, and compiles grouped GET-only Actions downloads without egress credential blocks", () => {
+  const base = selection("oce-tenant");
+  const stockWithRepo = {
+    ...base,
+    kubernetes: {
+      ...base.kubernetes,
+      stockLauncher: {
+        namespace: "oce-tenant",
+        agentGrants: [
+          {
+            profile: "openai-responses" as const,
+            agentId: "agent-1",
+            sourceId: "source-1",
+            allowRepositoryAccess: true,
+          },
+        ],
+      },
+    },
+    policy: {
+      network: {
+        endpoints: [
+          { host: "api.openai.com", ports: [443] },
+          { host: "github.com", ports: [443] },
+          { host: "api.github.com", ports: [443] },
+        ],
+        egressMode: "public-https-443" as const,
+        excludedCidrs: ["198.19.0.0/16", "2001:DB8:1::/48"],
+      },
+    },
+  };
+  assert.deepEqual(validateConfiguration(stockWithRepo), []);
+
+  // Invalid excludedCidrs, non-443 ports, and mismatched allowActionsDownloads are rejected.
+  assert.ok(
+    validateConfiguration({
+      ...stockWithRepo,
+      policy: {
+        network: {
+          endpoints: stockWithRepo.policy.network.endpoints,
+          egressMode: "pinned-endpoints",
+          excludedCidrs: ["198.19.0.0/16"],
+        },
+      },
+    }).length > 0,
+  );
+  for (const badCidr of [
+    "0.0.0.0/0",
+    "::/0",
+    "10.0.0.1/8",
+    "fc00::1/7",
+    "not-a-cidr",
+    "10.0.0.0/33",
+  ]) {
+    assert.ok(
+      validateConfiguration({
+        ...stockWithRepo,
+        policy: { network: { ...stockWithRepo.policy.network, excludedCidrs: [badCidr] } },
+      }).length > 0,
+      `expected ${badCidr} to fail validation`,
+    );
+  }
+  assert.ok(
+    validateConfiguration({
+      ...stockWithRepo,
+      policy: {
+        network: {
+          ...stockWithRepo.policy.network,
+          excludedCidrs: ["2001:db8:1::/48", "2001:DB8:1:0::/48"],
+        },
+      },
+    }).length > 0,
+  );
+  assert.ok(
+    validateConfiguration({
+      ...stockWithRepo,
+      kubernetes: {
+        ...stockWithRepo.kubernetes,
+        stockLauncher: {
+          namespace: "oce-tenant",
+          agentGrants: [
+            {
+              profile: "openai-responses",
+              agentId: "agent-1",
+              sourceId: "source-1",
+              allowRepositoryAccess: true,
+              allowActionsDownloads: true,
+            },
+          ],
+        },
+      },
+      policy: {
+        network: {
+          endpoints: stockWithRepo.policy.network.endpoints,
+          egressMode: "pinned-endpoints",
+        },
+      },
+    }).length > 0,
+  );
+
+  const publicEgress = strandsBoxPublicHttps443Egress([
+    "10.0.0.0/8",
+    "198.19.0.0/16",
+    "FC00::/7",
+    "2001:DB8:1::/48",
+  ]);
+  assert.deepEqual(publicEgress, [
+    {
+      to: [
+        {
+          ipBlock: {
+            cidr: "0.0.0.0/0",
+            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT, "198.19.0.0/16"],
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+    {
+      to: [
+        {
+          ipBlock: {
+            cidr: "::/0",
+            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT, "2001:db8:1::/48"],
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+  ]);
+
+  const actionsMatches = projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, {
+    subject: "agent",
+  });
+  const gitReadMatch = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET", path: "/acme/app.git/info/refs" },
+  };
+  const policy = {
+    networkAccessPolicy: {
+      allowed: [STOCK_RESPONSES_MATCH, gitReadMatch, ...actionsMatches],
+    },
+    bindings: [
+      {
+        bindingRef: "model",
+        sourceRef: { kind: "credential_source" as const, namespaceId: "ns-1", id: "source-1" },
+        consumer: { kind: "model" as const, providerId: "openai" },
+        projection: { environment: "OPENAI_API_KEY", presentation: "bearer" as const },
+      },
+      {
+        bindingRef: "repository",
+        sourceRef: { kind: "credential_source" as const, namespaceId: "ns-1", id: "repo-1" },
+        consumer: { kind: "repository" as const },
+        projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+      },
+    ],
+    injectionPolicies: [
+      { bindingRef: "model", allowedRequests: [STOCK_RESPONSES_MATCH] },
+      { bindingRef: "repository", allowedRequests: [gitReadMatch] },
+    ],
+  };
+
+  // Admitted by default under public-https-443, refused under pinned-endpoints or explicit opt-out.
+  assert.equal(
+    supportsStockPolicy(policy, {
+      endpoints: stockWithRepo.policy.network.endpoints,
+      allowRepositoryAccess: true,
+      egressMode: "public-https-443",
+    }),
+    true,
+  );
+  assert.equal(
+    supportsStockPolicy(policy, {
+      endpoints: stockWithRepo.policy.network.endpoints,
+      allowRepositoryAccess: true,
+      egressMode: "pinned-endpoints",
+    }),
+    false,
+  );
+  assert.equal(
+    supportsStockPolicy(policy, {
+      endpoints: stockWithRepo.policy.network.endpoints,
+      allowRepositoryAccess: true,
+      egressMode: "public-https-443",
+      allowActionsDownloads: false,
+    }),
+    false,
+  );
+  // Non-GET method on an Actions download host must be refused.
+  assert.equal(
+    supportsStockPolicy(
+      {
+        ...policy,
+        networkAccessPolicy: {
+          allowed: [
+            STOCK_RESPONSES_MATCH,
+            gitReadMatch,
+            {
+              subject: "agent",
+              host: "results-receiver.actions.githubusercontent.com",
+              ports: [{ from: 443, to: 443 }],
+              requestPolicy: { type: "http", method: "POST", path: "/**" },
+            },
+          ],
+        },
+      },
+      {
+        endpoints: stockWithRepo.policy.network.endpoints,
+        allowRepositoryAccess: true,
+        egressMode: "public-https-443",
+      },
+    ),
+    false,
+  );
+
+  // Cedar groups all 141 uncredentialed Actions download hosts into ONE compact .contains() GET-only rule with ZERO [egress.*] blocks!
+  const compiled = compileStockRoutes(policy);
+  const files = boxConfigFiles({
+    name: "actions-agent",
+    state: "/run/strands-box/state",
+    policyFile: "/etc/strands-box/policy.dw",
+    command: ["/opt/agent/entrypoint"],
+    workspace: "/home/node/workspace",
+    read: ["/home/node/workspace"],
+    write: ["/home/node/workspace"],
+    exec: ["/opt/agent/entrypoint", "/usr/bin/git", "/usr/local/bin/gh"],
+    network: { routes: compiled.routes },
+  });
+  const cedar = files["policy.dw"];
+  const toml = files["box.toml"];
+  assert.ok(cedar.includes(".contains(context.input.host) && context.input.port == 443"));
+  assert.ok(
+    cedar.includes(
+      'context.input.intercepted && context.input.method == "GET" && context.input.path like "/*"',
+    ),
+  );
+  assert.equal(
+    [...cedar.matchAll(/@id\("request_\d+_443"\)/gu)].length,
+    3,
+    "expected exactly 3 http:request rules (model, github.com, and 1 grouped Actions download rule)",
+  );
+  assert.doesNotMatch(toml, /results-receiver|blob\.core\.windows\.net/u);
 });

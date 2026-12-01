@@ -25,10 +25,12 @@ import {
   compileStockPolicy,
   validateStockRevision,
   validStockConfiguration,
+  validStrandsBoxNetworkMode,
 } from "./strands-box-model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
+  strandsBoxPublicHttps443Egress,
   type StrandsBoxGateway,
   strandsBoxResources,
   strandsBoxService,
@@ -93,6 +95,7 @@ export interface StrandsBoxOptions {
         readonly agentId: string;
         readonly sourceId: string;
         readonly allowRepositoryAccess?: boolean;
+        readonly allowActionsDownloads?: boolean;
       }[];
     };
     readonly nodeSelector: Readonly<Record<string, string>>;
@@ -104,6 +107,8 @@ export interface StrandsBoxOptions {
   readonly policy: {
     readonly network: {
       readonly endpoints: readonly { readonly host: string; readonly ports: readonly number[] }[];
+      readonly egressMode?: "pinned-endpoints" | "public-https-443";
+      readonly excludedCidrs?: readonly string[];
     };
   };
 }
@@ -137,6 +142,7 @@ export const configurationSchema = Object.freeze({
                   agentId: { type: "string", minLength: 1 },
                   sourceId: { type: "string", minLength: 1 },
                   allowRepositoryAccess: { type: "boolean" },
+                  allowActionsDownloads: { type: "boolean" },
                 },
               },
             },
@@ -197,6 +203,16 @@ export const configurationSchema = Object.freeze({
                 },
               },
             },
+            egressMode: {
+              type: "string",
+              enum: ["pinned-endpoints", "public-https-443"],
+            },
+            excludedCidrs: {
+              type: "array",
+              maxItems: 64,
+              uniqueItems: true,
+              items: { type: "string", minLength: 3, maxLength: 43 },
+            },
           },
         },
       },
@@ -206,6 +222,14 @@ export const configurationSchema = Object.freeze({
 
 export function validateConfiguration(input: Readonly<StrandsBoxOptions>): readonly ErrorDetail[] {
   const errors: ErrorDetail[] = [];
+  if (input.policy?.network && !validStrandsBoxNetworkMode(input.policy.network)) {
+    errors.push({
+      path: "/policy/network",
+      code: "INVALID_VALUE",
+      message:
+        "Use egressMode pinned-endpoints or public-https-443 (port 443 endpoints only) with valid unique canonical excludedCidrs only under public-https-443.",
+    });
+  }
   if (input.kubernetes?.stockLauncher !== undefined && !validStockConfiguration(input)) {
     errors.push({
       path: "/kubernetes/stockLauncher",
@@ -545,6 +569,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   >;
   readonly observeNetworkPolicy?: NonNullable<SandboxDriver["observeNetworkPolicy"]>;
 
+  get networkEgressMode(): "pinned-endpoints" | "public-https-443" {
+    return this.options.policy.network.egressMode ?? "pinned-endpoints";
+  }
+
   get agentResponsesGrant() {
     const launcher = this.options.kubernetes.stockLauncher;
     const grant = launcher?.agentGrants?.[0];
@@ -554,6 +582,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         agentId: grant.agentId,
         sourceId: grant.sourceId,
         allowRepositoryAccess: grant.allowRepositoryAccess === true,
+        allowActionsDownloads:
+          grant.allowRepositoryAccess === true &&
+          this.networkEgressMode === "public-https-443" &&
+          grant.allowActionsDownloads !== false,
       }
     );
   }
@@ -1186,9 +1218,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     }
     const transportHash = await this.transportVerifier(context);
     const gateway = await this.gatewayRoute(context);
-    const endpointEgress = (await this.endpointAddresses(context.signal)).map(
-      strandsBoxEndpointEgress,
-    );
+    const endpointEgress = await this.networkEndpointEgress(context.signal);
     const resolvedPolicy = {
       ...networkPolicy,
       egress: [...networkPolicy.egress, ...endpointEgress],
@@ -1240,6 +1270,13 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       }
     }
     return ref;
+  }
+
+  private async networkEndpointEgress(signal: AbortSignal) {
+    if (this.networkEgressMode === "public-https-443") {
+      return strandsBoxPublicHttps443Egress(this.options.policy.network.excludedCidrs);
+    }
+    return (await this.endpointAddresses(signal)).map(strandsBoxEndpointEgress);
   }
 
   private async endpointAddresses(signal: AbortSignal): Promise<{ cidr: string; port: number }[]> {
@@ -1319,10 +1356,15 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       throw new Error("Strands Box revision NetworkPolicy is not adoptable.");
     }
     const staticEgress = [];
+    const ipBlockEgress = [];
     for (const rule of spec.egress) {
       const to = asRecord(rule)?.to;
       if (!Array.isArray(to) || !to.some((peer) => asRecord(peer)?.ipBlock !== undefined)) {
         staticEgress.push(rule);
+        continue;
+      }
+      if (this.networkEgressMode === "public-https-443") {
+        ipBlockEgress.push(rule);
         continue;
       }
       const cidr = asRecord(asRecord(to[0])?.ipBlock)?.cidr;
@@ -1341,6 +1383,15 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       ) {
         throw new Error("Strands Box endpoint rule differs from an exact approved destination.");
       }
+    }
+    if (
+      this.networkEgressMode === "public-https-443" &&
+      !isDeepStrictEqual(
+        ipBlockEgress,
+        strandsBoxPublicHttps443Egress(this.options.policy.network.excludedCidrs),
+      )
+    ) {
+      throw new Error("Strands Box public-https-443 egress rules differ from the rendered policy.");
     }
     if (!isDeepStrictEqual({ ...spec, egress: staticEgress }, desired)) {
       throw new Error("Strands Box revision NetworkPolicy differs from the rendered policy.");
@@ -1370,9 +1421,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     }
     this.requireAdoptable(context, policy, hash);
     const current = this.checkEndpointPolicy(policy, networkPolicy);
-    const endpointEgress = (await this.endpointAddresses(context.signal)).map(
-      strandsBoxEndpointEgress,
-    );
+    const endpointEgress = await this.networkEndpointEgress(context.signal);
     await this.refreshEndpointPolicy(context, ref, hash, current, {
       ...networkPolicy,
       egress: [...networkPolicy.egress, ...endpointEgress],

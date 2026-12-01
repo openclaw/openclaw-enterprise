@@ -1,12 +1,14 @@
 import type { AgentRevision, SandboxPolicySnapshot } from "@openclaw-enterprise/contracts";
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
+import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "../repo/github/actions-downloads.ts";
 import {
   compileOpenShellCredentialPolicy,
   credentialPolicyFailure,
   openShellCredentialPathsOverlap,
   openShellHostedPluginMethodLimits,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
+  type OpenShellPublicRoute,
 } from "./openshell-credential-policy.ts";
 import { openShellRepositoryMetadataRequest } from "./openshell-git-network-policy.ts";
 import {
@@ -18,6 +20,23 @@ import {
 } from "./openshell-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./openshell-sandbox-errors.ts";
 
+function publicRouteDenyRules(
+  route: OpenShellPublicRoute,
+): readonly { readonly method: "HEAD"; readonly path: string }[] {
+  const allowsGet = route.rules.some(({ allow }) => allow.method === "GET");
+  const allowsHead = route.rules.some(({ allow }) => allow.method === "HEAD");
+  if (!allowsGet || allowsHead) {
+    return [];
+  }
+  const paths =
+    route.path === "/**"
+      ? ["/**"]
+      : route.path.endsWith("/**")
+        ? [route.path.slice(0, -3), route.path]
+        : [route.path];
+  return paths.map((path) => ({ method: "HEAD" as const, path }));
+}
+
 export function stagedCredentialPolicies(
   policy: Readonly<Record<string, unknown>>,
   revision: Readonly<AgentRevision>,
@@ -27,6 +46,7 @@ export function stagedCredentialPolicies(
 ): {
   readonly idle: Readonly<Record<string, unknown>>;
   readonly admitted: Readonly<Record<string, unknown>>;
+  readonly repositoryPublicRuleNames: ReadonlySet<string>;
 } {
   const deployment = revision.credentialDeployment;
   if (!deployment) {
@@ -113,10 +133,11 @@ export function stagedCredentialPolicies(
   }
   const idleNetworks = { ...trusted, ...desiredDefaults, ...additions };
   const admitted: Record<string, unknown> = { ...idleNetworks };
+  const repositoryPublicRuleNames = new Set<string>();
   const repositoryMetadata = (revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? []).map(
     ({ repository }) => openShellRepositoryMetadataRequest(repository),
   );
-  const metadataRoutes = new Set<(typeof publicRoutes)[number]>();
+  const metadataRoutes = new Set<OpenShellPublicRoute>();
   for (const metadata of repositoryMetadata) {
     if (
       !deployment.networkAccessPolicy.allowed.some((request) =>
@@ -150,10 +171,56 @@ export function stagedCredentialPolicies(
     }
     metadataRoutes.add(route);
   }
-  const compiled: readonly ((typeof routes)[number] | (typeof publicRoutes)[number])[] = [
+  const hasRepositoryBinding = deployment.bindings.some(
+    ({ consumer, bindingRef }) => consumer.kind === "repository" && bindingRef === "repository",
+  );
+  const actionsDownloadRoutes = new Set<OpenShellPublicRoute>();
+  if (hasRepositoryBinding) {
+    for (const route of publicRoutes) {
+      if (metadataRoutes.has(route)) {
+        continue;
+      }
+      if (
+        route.binary === "/usr/local/bin/gh" &&
+        GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(route.host.toLowerCase()) &&
+        route.port === 443 &&
+        route.path === "/**" &&
+        route.rules.length === 1 &&
+        route.rules[0]?.allow.method === "GET" &&
+        route.rules[0].allow.path === "/**"
+      ) {
+        if (
+          openShellNetworkRouteMayOverlap(idleNetworks, route) ||
+          publicRoutes.some(
+            (other) =>
+              other !== route &&
+              other.host.toLowerCase() === route.host.toLowerCase() &&
+              other.port === route.port &&
+              openShellCredentialPathsOverlap(other.path, route.path),
+          )
+        ) {
+          credentialPolicyFailure();
+        }
+        actionsDownloadRoutes.add(route);
+      }
+    }
+  }
+  const compiled: readonly ((typeof routes)[number] | OpenShellPublicRoute)[] = [
     ...routes,
     ...publicRoutes,
   ];
+  const groupedPublicRoutes = new Map<
+    string,
+    {
+      readonly repositoryScoped: boolean;
+      readonly binary: string;
+      readonly port: number;
+      readonly path: string;
+      readonly rules: OpenShellPublicRoute["rules"];
+      readonly denyRules: readonly { readonly method: "HEAD"; readonly path: string }[];
+      readonly entries: { readonly route: OpenShellPublicRoute; readonly index: number }[];
+    }
+  >();
   for (const [index, route] of compiled.entries()) {
     // Repository delivery is compiled by the selected Proxy with exact Git query rules.
     if ("provider" in route && route.binding.consumer.kind === "repository") {
@@ -164,6 +231,42 @@ export function stagedCredentialPolicies(
       activeBindingRefs !== undefined &&
       !activeBindingRefs.has(route.binding.bindingRef)
     ) {
+      continue;
+    }
+    const isPublic = !("provider" in route);
+    const metadata = isPublic && metadataRoutes.has(route);
+    if (isPublic && !metadata) {
+      const repositoryScoped = actionsDownloadRoutes.has(route);
+      if (
+        repositoryScoped &&
+        activeBindingRefs !== undefined &&
+        !activeBindingRefs.has("repository")
+      ) {
+        continue;
+      }
+      const denyRules = publicRouteDenyRules(route);
+      const groupKey = JSON.stringify([
+        repositoryScoped,
+        route.binary,
+        route.port,
+        route.path,
+        route.rules,
+        denyRules,
+      ]);
+      let group = groupedPublicRoutes.get(groupKey);
+      if (!group) {
+        group = {
+          repositoryScoped,
+          binary: route.binary,
+          port: route.port,
+          path: route.path,
+          rules: route.rules,
+          denyRules,
+          entries: [],
+        };
+        groupedPublicRoutes.set(groupKey, group);
+      }
+      group.entries.push({ route, index });
       continue;
     }
     const matching = snapshot.additions.filter(
@@ -194,7 +297,6 @@ export function stagedCredentialPolicies(
     if (Object.hasOwn(admitted, name)) {
       credentialPolicyFailure();
     }
-    const metadata = !("provider" in route) && metadataRoutes.has(route);
     const endpointPath = "provider" in route ? route.endpointPath : route.path;
     const rule = {
       name,
@@ -221,8 +323,73 @@ export function stagedCredentialPolicies(
       idleNetworks[name] = rule;
     }
   }
+  for (const group of groupedPublicRoutes.values()) {
+    let name: string;
+    if (group.entries.length === 1) {
+      const { route, index } = group.entries[0]!;
+      const matching = snapshot.additions.filter(
+        (grant) =>
+          grant.binary === route.binary &&
+          grant.host.toLowerCase() === route.host.toLowerCase() &&
+          grant.ports.some(({ from, to }) => from <= route.port && route.port <= to),
+      );
+      const originalName =
+        matching.length === 1 ? `${AGENT_POLICY_PREFIX}${matching[0]!.id}` : undefined;
+      const matchingRoutes =
+        originalName === undefined
+          ? []
+          : compiled.filter(
+              (candidate) =>
+                candidate.binary === route.binary &&
+                candidate.host.toLowerCase() === route.host.toLowerCase() &&
+                matching[0]!.ports.some(
+                  ({ from, to }) => from <= candidate.port && candidate.port <= to,
+                ),
+            );
+      name =
+        originalName !== undefined &&
+        matchingRoutes.length === 1 &&
+        Object.hasOwn(original, originalName)
+          ? originalName
+          : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "public", index]), 16)}`;
+    } else {
+      name = `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(
+        JSON.stringify([
+          "public-group",
+          group.repositoryScoped,
+          group.binary,
+          group.port,
+          group.path,
+          group.rules,
+          group.denyRules,
+          group.entries.map(({ route }) => route.host.toLowerCase()),
+        ]),
+        16,
+      )}`;
+    }
+    if (Object.hasOwn(admitted, name)) {
+      credentialPolicyFailure();
+    }
+    admitted[name] = {
+      name,
+      binaries: [{ path: group.binary }],
+      endpoints: group.entries.map(({ route }) => ({
+        host: route.host,
+        ports: [route.port],
+        path: route.path,
+        protocol: "rest",
+        enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+        rules: group.rules,
+        ...(group.denyRules.length > 0 ? { deny_rules: group.denyRules } : {}),
+      })),
+    };
+    if (group.repositoryScoped) {
+      repositoryPublicRuleNames.add(name);
+    }
+  }
   return {
     idle: { ...policy, network_policies: idleNetworks },
     admitted: { ...policy, network_policies: admitted },
+    repositoryPublicRuleNames,
   };
 }

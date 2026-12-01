@@ -1288,7 +1288,11 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
       throw new DependencyUnavailableError("The combined credential policy cannot be reduced.");
     }
-    const admitted = this.repositoryPolicies(context, target.sandbox, routes).combined;
+    const { combined: admitted, repositoryPublicRuleNames } = this.repositoryPolicies(
+      context,
+      target.sandbox,
+      routes,
+    );
     const admittedNetworks = asRecord(admitted.network_policies);
     const request = { workspace: target.workspace, sandbox: target.name };
     const current = await client.getPolicyStatus(request, context.signal);
@@ -1321,11 +1325,17 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         owned.set(name, route);
       }
     }
+    const withdrawingRepository = routes.some(
+      ({ binding }) => binding.bindingRef === bindingRef && binding.consumer.kind === "repository",
+    );
     if (
       owned.size !== routes.length ||
       !routes.some(({ binding }) => binding.bindingRef === bindingRef) ||
       Object.keys(admittedNetworks).some(
-        (name) => !Object.hasOwn(currentNetworks, name) && !owned.has(name),
+        (name) =>
+          !Object.hasOwn(currentNetworks, name) &&
+          !owned.has(name) &&
+          !repositoryPublicRuleNames.has(name),
       ) ||
       !sameOpenShellPolicy(current.policy, {
         ...admitted,
@@ -1342,7 +1352,9 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ...admitted,
       network_policies: Object.fromEntries(
         Object.entries(currentNetworks).filter(
-          ([name]) => owned.get(name)?.binding.bindingRef !== bindingRef,
+          ([name]) =>
+            owned.get(name)?.binding.bindingRef !== bindingRef &&
+            !(withdrawingRepository && repositoryPublicRuleNames.has(name)),
         ),
       ),
     };
@@ -1356,7 +1368,9 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           openShellNetworksOverlappingCredentialPath(networks, route.path),
           route,
         ),
-      );
+      ) ||
+      (withdrawingRepository &&
+        [...repositoryPublicRuleNames].some((name) => Object.hasOwn(networks, name)));
     if (overlaps(reduced.network_policies)) {
       throw new SandboxNetworkPolicyConflictError(
         "The reduced policy still permits the withdrawn credential path.",

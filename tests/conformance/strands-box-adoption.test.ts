@@ -3,6 +3,10 @@ import test from "node:test";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import {
+  STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT,
+  STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT,
+} from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
+import {
   KubernetesObjectApi,
   PatchStrategy,
   type KubernetesObject,
@@ -25,7 +29,13 @@ type Resource = KubernetesObject & {
 type Context = Parameters<StrandsBoxSandboxDriver["provisionHarness"]>[0];
 type Routing = ConstructorParameters<typeof StrandsBoxSandboxDriver>[1]["routing"];
 
-function harness(prepared?: Context, routing: Routing = gatewayRouting) {
+function harness(
+  prepared?: Context,
+  routing: Routing = gatewayRouting,
+  network: ConstructorParameters<typeof StrandsBoxSandboxDriver>[0]["policy"]["network"] = {
+    endpoints: [{ host: "127.0.0.2", ports: [31443] }],
+  },
+) {
   const driver = new StrandsBoxSandboxDriver(
     {
       kubernetes: {
@@ -33,7 +43,7 @@ function harness(prepared?: Context, routing: Routing = gatewayRouting) {
         nodeSelector: { "kubernetes.io/arch": "arm64" },
         controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
       },
-      policy: { network: { endpoints: [{ host: "127.0.0.2", ports: [31443] }] } },
+      policy: { network },
     },
     {
       id: prepared?.revision.sandboxDriverId ?? "strands",
@@ -559,4 +569,60 @@ test("Strands Box checks the ConfigMap found after a create conflict", async () 
   await assert.rejects(f.provision(), /ConfigMap differs/);
   assert.deepEqual(f.creates, [f.configMap]);
   assert.ok(!f.resources.has(f.deployment));
+});
+
+test("Strands Box public-https-443 provisions, adopts, and refuses tampered ipBlock.except rules without DNS lookups", async () => {
+  const f = harness(undefined, gatewayRouting, {
+    endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
+    egressMode: "public-https-443",
+    excludedCidrs: ["198.19.0.0/16"],
+  });
+
+  // Provisioning with an unresolvable host succeeds because public-https-443 skips DNS lookup().
+  await f.provision();
+  const storedPolicy = f.resources.get(f.policy);
+  assert.ok(storedPolicy?.spec?.egress);
+  const ipRules = storedPolicy.spec.egress.filter(
+    (rule) =>
+      Array.isArray((rule as { to?: unknown[] }).to) &&
+      (rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+  );
+  assert.deepEqual(ipRules, [
+    {
+      to: [
+        {
+          ipBlock: {
+            cidr: "0.0.0.0/0",
+            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT, "198.19.0.0/16"],
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+    {
+      to: [
+        {
+          ipBlock: {
+            cidr: "::/0",
+            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT],
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+  ]);
+
+  // Adoption of retained deployment succeeds cleanly with zero patches.
+  await f.provision();
+  assert.deepEqual(f.patches, []);
+
+  // Tampering with ipBlock.except fails adoption closed!
+  const tampered = structuredClone(storedPolicy);
+  const ipv4Rule = tampered.spec!.egress!.find(
+    (rule) =>
+      (rule as { to?: { ipBlock?: { cidr?: string } }[] }).to?.[0]?.ipBlock?.cidr === "0.0.0.0/0",
+  ) as { to: [{ ipBlock: { except: string[] } }] };
+  ipv4Rule.to[0].ipBlock.except = ["10.0.0.0/8"];
+  f.resources.set(f.policy, tampered);
+  await assert.rejects(f.provision(), /public-https-443 egress rules differ/);
 });

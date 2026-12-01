@@ -6,6 +6,7 @@ import {
   supportsStrandsBoxCredentialDeployment,
 } from "./composition/strands-box-credential-admission.ts";
 import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
+import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "./drivers/repo/github/actions-downloads.ts";
 import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -6836,7 +6837,7 @@ export class ControllerWorker {
         ceiling: this.tokenServiceDrivers?.installation.repositoryNetworkPolicyCeiling ?? [],
         sandbox: this.sandbox,
       };
-      const matches = (
+      const admittedRepository =
         this.sandbox instanceof StrandsBoxSandboxDriver
           ? admitStrandsBoxRepositoryCredentials(
               this.tokenServiceDrivers?.repositoryRegistry,
@@ -6845,8 +6846,8 @@ export class ControllerWorker {
           : admitOpenShellRepositoryCredentials(
               this.tokenServiceDrivers?.repositoryRegistry,
               repositoryInput,
-            )
-      )?.credentialRequests;
+            );
+      const matches = admittedRepository?.credentialRequests;
       const injections = policy.injectionPolicies.filter(
         ({ bindingRef }) => bindingRef === repositoryBinding.bindingRef,
       );
@@ -6859,11 +6860,19 @@ export class ControllerWorker {
         isGit(request) || frozen.some((saved) => isDeepStrictEqual(saved, request));
       const approved = matches?.filter(isRepositoryRequest);
       const network = policy.networkAccessPolicy.allowed.filter(isRepositoryRequest);
+      const savedActionsDownloads = policy.networkAccessPolicy.allowed.filter((request) =>
+        GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(request.host.toLowerCase()),
+      );
+      const approvedActionsDownloads = admittedRepository?.uncredentialedNetworkRequests ?? [];
       if (
         injections.length !== 1 ||
         !matches?.some(isGit) ||
         !isDeepStrictEqual(frozen, approved) ||
-        !isDeepStrictEqual(network, frozen)
+        !isDeepStrictEqual(network, frozen) ||
+        (savedActionsDownloads.length > 0 &&
+          !savedActionsDownloads.every((saved) =>
+            approvedActionsDownloads.some((allowed) => isDeepStrictEqual(saved, allowed)),
+          ))
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }

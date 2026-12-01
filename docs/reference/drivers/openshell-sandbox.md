@@ -114,24 +114,23 @@ not satisfy the per-Agent production requirement below.
 ### Protected Codex artifact rules
 
 List [approved artifact rules](../../snippets/openshell-quickstart/plugin-network-policy.yaml)
-in `policy.codexArtifactRuleNames`, for example
-`codexArtifactRuleNames: [codex-plugin-artifacts]`. Each name must identify
-exactly one `policy.networkPolicies` rule.
+in `policy.codexArtifactRuleNames`, each matching one `policy.networkPolicies` rule.
+Require bundled Codex paths, exact DNS hosts, port 443, `protocol: rest`,
+`enforcement: enforce`, `access: read_only`, and omitted `tls`. Admission rejects
+explicit TLS modes, wildcards, IPs, GitHub hosts, reserved names, and credential
+or Provider fields. Protected dedicated Codex freezes only declared rules with empty
+additions; changing them requires a new revision. Standalone Codex omits declared
+rules when no plugin is enabled and keeps package downloads credential-free.
 
-Require bundled Codex executable paths, exact DNS hosts, port 443,
-`protocol: rest`, `enforcement: enforce` and `access: read_only`.
-Omit `tls` for verified REST TLS inspection. Admission rejects explicit TLS
-modes, wildcards, IP addresses, GitHub repository hosts, reserved names,
-credential fields and Provider fields.
+### GitHub Actions download egress
 
-Protected dedicated Codex repository execution freezes only the declared rules
-with empty Agent additions. Without a declaration it grants no artifact access.
-Preparation and replay use the saved rules. Live apply is unavailable. Changing
-them requires a new revision.
-
-For standalone dedicated Codex Agents, OpenShell removes the declared rules when
-no plugin is enabled. With a hosted plugin and a staged PAT, package downloads
-use the admitted executable and carry no PAT. Other defaults keep their scope.
+For staged GitHub App revisions with `actions: read` or `actions: write`,
+OpenShell compiles the 141-host
+[Actions download bundle](../repository-credentials/access-levels.md#github-actions-download-egress)
+into one grouped L7 `GET`-only `oce-staged-http-*` rule for `/usr/local/bin/gh`
+(omitted `tls`, explicit `HEAD` denial, no `credential_binding`). The rule is
+omitted when idle and removed on `repository` withdrawal. Overlapping baseline or
+Agent grants fail admission. Set `policy.repositoryActionsDownloads: false` to opt out.
 
 ### Gateway readiness and workspace
 

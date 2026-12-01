@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   isCanonicalRepositoryGrantList,
+  projectUncredentialedEgressBundle,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type AgentRevision,
   type DeploymentRequestMatch,
@@ -10,6 +11,7 @@ import { ResourceStateConflictError, type ControllerOptions } from "@openclaw-en
 
 import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
+import { GITHUB_ACTIONS_DOWNLOADS_V1 } from "../drivers/repo/github/actions-downloads.ts";
 import type { GitHubRepositoryRegistry } from "../drivers/repo/github/access/registry.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
 import {
@@ -117,7 +119,15 @@ export function admitStrandsBoxRepositoryCredentials(
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];
-    return { credentialRequests: [...gitRequests, ...publication], publicNetworkRequests };
+    const uncredentialedNetworkRequests =
+      eligibility.actionsDownloadsEligible && sandbox.agentResponsesGrant.allowActionsDownloads
+        ? projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, { subject: "agent" })
+        : [];
+    return {
+      credentialRequests: [...gitRequests, ...publication],
+      publicNetworkRequests,
+      ...(uncredentialedNetworkRequests.length > 0 && { uncredentialedNetworkRequests }),
+    };
   } catch {
     return undefined;
   }
@@ -148,6 +158,9 @@ export function strandsBoxAgentModelGrant({
           endpoints:
             sandbox instanceof StrandsBoxSandboxDriver ? sandbox.configuredNetworkEndpoints : [],
           allowRepositoryAccess: grant.allowRepositoryAccess,
+          allowActionsDownloads: grant.allowActionsDownloads,
+          egressMode:
+            sandbox instanceof StrandsBoxSandboxDriver ? sandbox.networkEgressMode : undefined,
         }).sourceId === grant.sourceId
       );
     } catch {
@@ -218,6 +231,8 @@ export const supportsStrandsBoxCredentialDeployment: NonNullable<
     supportsStockPolicy(policy, {
       endpoints: sandbox.configuredNetworkEndpoints,
       allowRepositoryAccess: grant.allowRepositoryAccess,
+      allowActionsDownloads: grant.allowActionsDownloads,
+      egressMode: sandbox.networkEgressMode,
     })
   );
 };

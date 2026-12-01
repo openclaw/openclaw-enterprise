@@ -134,6 +134,33 @@ The rule uses the Repository grants saved with the Agent revision. Withdrawing
 the Git Source leaves this public rule in place. Deploy a revision without the
 grant to remove the rule.
 
+### GitHub Actions download egress
+
+When both the GitHub App Source and the Namespace repository registry grant
+`actions: read` or `actions: write` for an admitted repository, OCC admits the
+sandbox-agnostic uncredentialed bundle (`github-actions-downloads-v1`) by default.
+The bundle permits HTTPS `GET /**` with no credentials to 141 exact hosts on
+port `443`: `results-receiver.actions.githubusercontent.com` and Azure Blob
+result shards `productionresultssa{0..19, 30..49, 100..199}.blob.core.windows.net`.
+
+Admission verifies that uncredentialed bundle hosts are disjoint from every
+credentialed `(host, port, path)` route before saving the revision, preventing
+credential injection on redirect targets. Operators do not copy these 141 hosts
+into `sandboxNetworkPolicyCeiling`.
+
+- **OpenShell:** Compiles the 141 hosts into one grouped L7 `GET`-only
+  `oce-staged-http-*` rule for `/usr/local/bin/gh` with automatic TLS inspection,
+  explicit `HEAD` denial, and no `credential_binding`. The rule stays absent from
+  idle policy and is removed when the `repository` binding is withdrawn. Set
+  `policy.repositoryActionsDownloads: false` to opt out; see
+  [OpenShell SandboxDriver](../drivers/openshell-sandbox.md#github-actions-download-egress).
+- **Strands Box:** Admits the 141 hosts under `subject: "agent"` as one grouped
+  Cedar `GET`-only rule with zero `[egress.*]` credential blocks when
+  `allowRepositoryAccess: true` and `policy.network.egressMode: public-https-443`
+  are configured. Set `allowActionsDownloads: false` to opt out. Under default
+  `pinned-endpoints` mode, Actions download egress is omitted; see
+  [In-Pod Strands Box](../drivers/strands-box.md#opt-in-github-repository-access).
+
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>
 <a id="issue-creation"></a>
