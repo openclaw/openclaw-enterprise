@@ -55,10 +55,17 @@ Set `server.workspaceStorageClass` in the OpenShell Helm values to select the
 StorageClass for Sandbox workspace volumes. When the workspace StorageClass is
 unset, Kubernetes uses the cluster default.
 
-In a fresh Dedicated OpenClaw Sandbox, run `stat -c '%a %n' /sandbox` after
-Kubernetes applies `fsGroup`. Mode `2777` fails the
-[worker's storage permissions check](#lifecycle-and-retained-files) because it lacks
-the sticky bit.
+For Dedicated OpenClaw, run `stat -c '%a %u:%g %n' /sandbox` inside a fresh
+Sandbox and repeat after Pod replacement. Check the mode **after** Kubernetes
+applies `fsGroup`. A workload-owned `0700` mount works. If the provisioner
+owns the root and relies on group write access, preserve the sticky bit
+(for example, `3770` with a trusted owner and the workload's group).
+
+The native bootstrap refuses a group- or world-writable root without the
+sticky bit (for example, `0777` or `2777`) before preparing retained state.
+Configure the provisioner for the selected StorageClass. Changing only
+`/sandbox/oce` leaves its parent writable. The sticky bit does not isolate
+processes that share the same UID.
 
 For an OpenShell-managed namespace, allow its supervisor Pods to reach both
 the OpenShell gateway (TCP 8080) and the Envoy HTTPS listener (default target

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -92,7 +92,7 @@ export function registerManagedStartupNativeReplacementCases(): void {
           env: environment,
         },
       );
-      assert.equal(result.status, 0, result.stderr);
+      return result;
     };
     let phase: ManagedSandboxPhase = "SANDBOX_PHASE_READY";
     let service: OpenShellServiceResponse | undefined;
@@ -187,7 +187,13 @@ export function registerManagedStartupNativeReplacementCases(): void {
         { encoding: "utf8", timeout: 30000 },
       );
     }
-    launchBootstrap();
+    await chmod(root, 0o777);
+    const refused = launchBootstrap();
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /writable without sticky protection/);
+    await chmod(root, 0o1777);
+    const initial = launchBootstrap();
+    assert.equal(initial.status, 0, initial.stderr);
     await writeFile(join(runtimeRoot, "home/workspace/USER.md"), "retained native workspace");
     // Enrollment removes the first revision's diagnostic route while it runs.
     await driver.withdrawHarnessExposure({ ...context, revision, workspaceNodeEnrolled: true });
@@ -217,7 +223,8 @@ export function registerManagedStartupNativeReplacementCases(): void {
     await driver.provisionHarness(next);
     assert.equal(starts, 1);
     await rm(runtimeRoot, { recursive: true });
-    launchBootstrap();
+    const replacement = launchBootstrap();
+    assert.equal(replacement.status, 0, replacement.stderr);
     assert.equal(
       await readFile(join(runtimeRoot, "home/workspace/USER.md"), "utf8"),
       "retained native workspace",

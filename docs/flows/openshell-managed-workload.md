@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-11-30"
-last_updated_session: authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13
+updated: "2026-12-01"
+last_updated_session: authoring-run/942bb12c-8003-45f6-b891-b08dc1da7611
 ---
 
 # Managed OpenShell workload flow
@@ -199,7 +199,12 @@ credential helper for the exact repository. OpenShell substitutes the
 installation token only on the admitted request. This path
 requires an OpenClaw worker build that supports node-owned execution settings.
 
-`deploy/runtime/openshell-bootstrap.cjs:prepareManaged` creates the private
+For Dedicated OpenClaw, `deploy/runtime/openshell-bootstrap.cjs:prepareManaged`
+checks the mode of `/sandbox` before touching retained state. If the root is
+group- or world-writable without the sticky bit, it stops and reports the mode.
+The storage provider owns the mount and its permissions.
+
+The bootstrap creates the private
 home at `/opt/oce/managed/private/home` and links retained workspace, generated images
 and Codex sessions from `/sandbox/oce`. The node state variable points to a real
 directory on that volume. OpenClaw checks the node state directory's ancestors
@@ -273,6 +278,8 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-01 11:36: Trace native workspace root admission before retained state preparation. (authoring-run/942bb12c-8003-45f6-b891-b08dc1da7611 - 31fc7480f)
 
 - 2026-11-30 17:43: Remove the obsolete native Git release-pin requirement. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - bb80049225cc00b968c723d8bf25726ec157db72)
 
