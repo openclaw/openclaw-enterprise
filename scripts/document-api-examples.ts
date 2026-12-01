@@ -22,6 +22,8 @@ const rateLimitCodes: Record<string, string | undefined> = {
   updateConfiguration: "RATE_LIMITED",
   signInEmail: "RATE_LIMITED",
   completeNamespaceConnection: "RATE_LIMITED",
+  previewPluginRelease: "RATE_LIMITED",
+  publishPluginRelease: "RATE_LIMITED",
   getAgentSandboxRecommendations: "RUNTIME_LOGS_RATE_LIMITED",
   validateAgentSandboxPolicy: "SANDBOX_POLICY_RATE_LIMITED",
   updateAgentSandboxPolicy: "SANDBOX_POLICY_RATE_LIMITED",

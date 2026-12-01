@@ -206,11 +206,14 @@ export function disjointRequests(
   );
 }
 
-function conflictingAllowances(a: DeploymentRequestMatch, b: DeploymentRequestMatch): boolean {
+export function conflictingAllowances(
+  a: DeploymentRequestMatch,
+  b: DeploymentRequestMatch,
+): boolean {
   // Same-kind allowances retain their own ports and requests. Mixing selector kinds on
   // the same traffic can leave an HTTP or MCP restriction unenforced.
   return (
-    a.binary === b.binary &&
+    sameSubject(a, b) &&
     a.requestPolicy?.type !== b.requestPolicy?.type &&
     destinationsOverlap(a, b) &&
     !disjointRequests(a.requestPolicy, b.requestPolicy)

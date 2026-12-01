@@ -2407,8 +2407,6 @@ async function createNativeModelConsoleFixture(
     sandboxNetworkPolicyCeiling: [...grants],
     runtime: { nativeWorkerSupport: "custom-image" },
   };
-  Reflect.deleteProperty(installation.drivers, "credential_gateway");
-  Reflect.deleteProperty(installation.backend[0]?.drivers ?? {}, "credential_gateway");
   const core = new FakeSecretCoreV1Api();
   const runtime = await loadSelectedOpenShellAgentInstallation(t, {
     installation,

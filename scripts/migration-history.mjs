@@ -181,6 +181,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preAgentDeploymentSubjects";
   }
   if (count === 101 && completedCount > 101) {
+    return "preNamespacePluginReleases";
+  }
+  if (count === 102 && completedCount > 102) {
     return "preSandboxPolicyCapacity";
   }
   if (count === completedCount) {

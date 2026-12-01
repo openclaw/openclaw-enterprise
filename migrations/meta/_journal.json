@@ -713,7 +713,14 @@
       "idx": 102,
       "version": "7",
       "when": 1787000000102,
-      "tag": "0102_sandbox_policy_capacity",
+      "tag": "0102_namespace_plugin_releases",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1787000000103,
+      "tag": "0103_sandbox_policy_capacity",
       "breakpoints": true
     }
   ]

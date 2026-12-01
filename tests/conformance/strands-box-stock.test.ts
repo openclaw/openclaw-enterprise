@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
+import {
+  admitRepositoryNetworkPolicy,
+  type RepositoryNetworkGrant,
+} from "../../packages/contracts/src/repository-network-policy.ts";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -10,6 +13,12 @@ import type {
   V1Deployment,
   V1NetworkPolicy,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
+import {
+  boxConfigFiles,
+  gitRoute,
+  responsesRoute,
+  workspacePolicy,
+} from "../../apps/controller/src/drivers/sandbox/strands-box-config.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
@@ -275,6 +284,131 @@ test("standalone stock Git renders only admitted repositories and refuses execut
     const rejected = await renderFiles({ ...policy, ...change }, delegation(grants));
     assert.equal(rejected.status, 1, rejected.stderr);
     assert.equal(rejected.stdout, "");
+  }
+  const defaultNone = await renderFiles(
+    {
+      ...policy,
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(
+        [{ ...grants[0], apiLimits: { default: "none" } }],
+        grants,
+      )!,
+    },
+    delegation(grants),
+  );
+  assert.equal(defaultNone.status, 0, defaultNone.stderr);
+});
+
+test("boxConfigFiles assigns unique Cedar @id annotations across combined model and Git routes", () => {
+  const grants = admitRepositoryNetworkPolicy(
+    [
+      { repository: "example/read", access: "read", apiLimits: { default: "none" } },
+      { repository: "example/write", access: "write" },
+    ],
+    [
+      { repository: "example/read", access: "read" },
+      { repository: "example/write", access: "write" },
+    ],
+  )!.grants;
+  const files = boxConfigFiles({
+    name: "combined-agent",
+    state: "/run/strands-box/state",
+    policyFile: "/etc/strands-box/policy.dw",
+    command: ["/opt/agent/entrypoint"],
+    workspace: "/workspace",
+    read: ["/workspace"],
+    write: ["/workspace"],
+    exec: ["/opt/agent/entrypoint", "/usr/bin/git"],
+    network: { routes: [responsesRoute(), gitRoute(grants)] },
+  });
+  const policyIds = [...files["policy.dw"].matchAll(/^@id\("([^"]+)"\)/gmu)].map(([, id]) => id);
+  assert.equal(policyIds.length, new Set(policyIds).size);
+  assert.deepEqual(policyIds, [
+    "connect_0_443",
+    "request_0_443",
+    "connect_1_443",
+    "request_1_443",
+    "workspace_shell",
+    "workspace_files",
+    "dev_null",
+  ]);
+  assert.match(
+    files["policy.dw"],
+    /@id\("request_0_443"\)[\s\S]*?api\.openai\.com[\s\S]*?\/v1\/responses/u,
+  );
+  assert.match(
+    files["policy.dw"],
+    /@id\("request_1_443"\)[\s\S]*?github\.com[\s\S]*?\/example\/read\.git\/info\/refs[\s\S]*?\/example\/write\.git\/git-receive-pack/u,
+  );
+  const toml = files["box.toml"];
+  assert.ok(toml.includes("[experimental-features]\nsecret-sources = true\n"));
+  assert.ok(
+    toml.includes(
+      '[egress.model]\ndestinations = ["api.openai.com:443/v1/responses"]\nsecret.ref = "env://OPENAI_API_KEY"\nsecret.inject = "phantom"\n',
+    ),
+  );
+  assert.ok(
+    toml.includes(
+      '[egress.git]\ndestinations = ["github.com:443/example/read.git/info/refs","github.com:443/example/read.git/git-upload-pack","github.com:443/example/write.git/info/refs","github.com:443/example/write.git/git-upload-pack","github.com:443/example/write.git/git-receive-pack"]\nsecret.ref = "credsd://github"\nsecret.type = "token"\nsecret.env = "GITHUB_TOKEN"\nsecret.placement = "basic_auth"\nsecret.inject = "phantom"\n',
+    ),
+  );
+  // Duplicate @id annotations passed directly to workspacePolicy must fail closed.
+  assert.throws(
+    () => workspacePolicy([responsesRoute().policy, gitRoute(grants).policy], "/workspace"),
+    /Duplicate Cedar policy @id: connect_0_443/u,
+  );
+});
+
+test("gitRoute validates canonical repository grants and permits only none apiLimits", () => {
+  for (const apiLimits of [
+    undefined,
+    { default: "none" as const },
+    { issues: "none" as const },
+    { pull_requests: "none" as const },
+    { default: "none" as const, issues: "none" as const, pull_requests: "none" as const },
+  ]) {
+    const grant: RepositoryNetworkGrant = {
+      repository: "example/read",
+      access: "read",
+      ...(apiLimits !== undefined && { apiLimits }),
+    };
+    const route = gitRoute([grant]);
+    assert.match(route.policy, /\/example\/read\.git\/info\/refs/u);
+    assert.match(route.egress, /\[egress\.git\]/u);
+  }
+  for (const apiLimits of [
+    { issues: "read" as const },
+    { issues: "write" as const },
+    { pull_requests: "read" as const },
+    { pull_requests: "write" as const },
+    { default: "none" as const, issues: "read" as const },
+    { default: "none" as const, pull_requests: "write" as const },
+  ]) {
+    assert.throws(
+      () => gitRoute([{ repository: "example/read", access: "read", apiLimits }]),
+      /Git transport does not support API grants/u,
+    );
+  }
+  assert.throws(() => gitRoute([]), /Git transport requires a repository grant/u);
+  for (const invalid of [
+    [{ repository: "../evil", access: "read" }],
+    [{ repository: "owner/../evil", access: "read" }],
+    [{ repository: "owner/repo.git", access: "read" }],
+    [{ repository: "", access: "read" }],
+    [{ repository: "Owner/Repo", access: "read" }],
+    [{ repository: "owner/repo?foo=bar", access: "read" }],
+    [
+      { repository: "example/read", access: "read" },
+      { repository: "example/read", access: "write" },
+    ],
+    [
+      { repository: "example/write", access: "write" },
+      { repository: "example/read", access: "read" },
+    ],
+  ]) {
+    assert.throws(
+      () => gitRoute(invalid as unknown as RepositoryNetworkGrant[]),
+      /Git transport requires canonical repository grants/u,
+    );
   }
 });
 

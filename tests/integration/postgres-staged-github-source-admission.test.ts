@@ -22,7 +22,6 @@ import {
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { inspectedWorkspaceBuild } from "../../apps/controller/src/drivers/sandbox/inspected-workspace-release.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
@@ -51,7 +50,7 @@ import {
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
-import { fixtureRelease, selectFixtureRelease } from "../helpers/inspected-workspace-release.ts";
+import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
@@ -240,8 +239,6 @@ test(
     sandboxConfiguration.integrationMode = "service";
     sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
-    Reflect.deleteProperty(installation.drivers, "credential_gateway");
-    Reflect.deleteProperty(installation.backend[0]!.drivers, "credential_gateway");
     Object.assign(installation.drivers, {
       token_service: { id: "occ", configuration: {} },
     });
@@ -570,8 +567,6 @@ test(
       url: string,
       body?: unknown,
     ) => inject(method, url, body, app);
-    // Controlled metadata exercises the image-pin checks without qualifying a real runtime.
-    selectFixtureRelease(t);
     const catalog = await request("GET", `${base}/agents/repository-options`);
     assert.equal(catalog.statusCode, 200, catalog.body);
     assert.deepEqual(
@@ -2128,17 +2123,7 @@ test(
       },
     };
     const mintsBeforeOpenClaw = github.issuesOfTokens.length;
-    const unqualified = await request("POST", `${base}/agents`, openClawDraft);
-    assert.equal(unqualified.statusCode, 409, unqualified.body);
-    assert.match(
-      unqualified.json().error.message,
-      /repository credentials to this Harness topology/i,
-    );
-    // Select only the controlled build digest. Compute and the installed Sandbox/Proxy pair
-    // still perform their production eligibility checks at save and deploy.
-    t.mock.getter(inspectedWorkspaceBuild, "openClawRelease", () => ({
-      gatewayDigest: fixtureRelease.gateway.split("@")[1]!,
-    }));
+    // The regular Agent API accepts Dedicated OpenClaw without compiled image approval.
     const openClaw = await request("POST", `${base}/agents`, openClawDraft);
     assert.equal(openClaw.statusCode, 201, openClaw.body);
     const deployment = await request(
@@ -2462,8 +2447,6 @@ test(
     sandboxConfiguration.integrationMode = "service";
     sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
-    Reflect.deleteProperty(installation.drivers, "credential_gateway");
-    Reflect.deleteProperty(installation.backend[0]!.drivers, "credential_gateway");
     Object.assign(installation.drivers, {
       token_service: { id: "occ", configuration: {} },
     });
@@ -2559,7 +2542,6 @@ test(
       url: string,
       body?: unknown,
     ) => inject(method, url, body, app);
-    selectFixtureRelease(t);
 
     const appKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     const client = await request("POST", "/credential-clients", {

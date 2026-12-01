@@ -39,10 +39,8 @@ export {
   repositoryApprovalFingerprint,
 } from "./repository-approval.ts";
 export {
-  postgresPreparedGitHubProof,
   preparedGitHubLive,
   preparedGitHubRejectedMaterialMatch,
-  readPreparedGitHubMetadata,
 } from "./state/prepared-github-state.ts";
 export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-state.ts";
 export type {
@@ -160,12 +158,10 @@ export {
   NetworkProxyEnforcementUnavailableError,
   ConfigurationSizeError,
   configurationSettingMessage,
-  CredentialGatewayNotConfiguredError,
   CredentialProxyAdmissionError,
   CredentialProxyRepositoryOnlyError,
   CredentialSourceConfigError,
   CredentialSourceDriverError,
-  CredentialSourceRegistrationConfigError,
   CredentialSourceRevisionError,
   CredentialSourceTypeNotOfferedError,
   CredentialSourceUnprotectedError,
