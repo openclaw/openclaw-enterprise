@@ -23,16 +23,16 @@ import {
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
-import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.mjs";
+import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { grantRole } from "../helpers/iam-grants.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
-import { credentialGatewayOverProviders } from "../integration/sandbox-driver-credential-fixture.ts";
+import { openShellProviderStoreClient } from "../integration/sandbox-driver-credential-fixture.ts";
 import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
 } from "../integration/sandbox-driver-installation-fixture.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   AGENT_READ,
   deploymentStatusResponse,
@@ -2415,7 +2415,7 @@ async function createNativeModelConsoleFixture(
     computeId: "console-native-compute",
     tokenServiceId: "occ",
     core,
-    gatewayClient: completeOpenShellGatewayClient(credentialGatewayOverProviders().client),
+    gatewayClient: completeOpenShellGatewayClient(openShellProviderStoreClient()),
   });
   // Kubernetes API is controlled; the actual selected Drivers and admission route are used.
   assert.ok(Reflect.set(runtime.secretDriver, "client", Promise.resolve(core)));

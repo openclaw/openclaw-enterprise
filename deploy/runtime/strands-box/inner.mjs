@@ -10,8 +10,8 @@ import {
   firstHeader,
   MAX_CHANNELS,
   PROBE_CHANNELS,
-  CHUNK,
-  write,
+  openGatewayChannel,
+  pipePolicyChannel,
 } from "./transport.mjs";
 
 const manifest = JSON.parse(readFileSync(process.argv[2], "utf8"));
@@ -142,20 +142,7 @@ const proxy = createServer((socket) => {
         pendingGateway.delete(id);
         channels.delete(id);
       });
-      pendingGateway.set(id, () => {
-        if (!plainGateway) {
-          write(socket, Buffer.from("HTTP/1.1 200 Connection Established\r\n\r\n"));
-        }
-        const head = plainGateway ?? bytes.subarray(bytes.indexOf("\r\n\r\n") + 4);
-        for (let offset = 0; offset < head.length; offset += CHUNK) {
-          send({
-            id,
-            type: "data",
-            data: head.subarray(offset, offset + CHUNK).toString("base64"),
-          });
-        }
-        socket.resume();
-      });
+      pendingGateway.set(id, () => openGatewayChannel(socket, id, send, plainGateway, bytes));
       send({ id, type: "open" });
       return;
     }
@@ -176,12 +163,7 @@ const proxy = createServer((socket) => {
     });
     upstream.on("error", () => socket.destroy());
     socket.once("close", () => upstream.destroy());
-    upstream.once("connect", () => {
-      write(upstream, bytes);
-      socket.pipe(upstream);
-      upstream.pipe(socket);
-      socket.resume();
-    });
+    upstream.once("connect", () => pipePolicyChannel(socket, upstream, bytes));
   });
 });
 proxy.maxConnections = MAX_CHANNELS;
