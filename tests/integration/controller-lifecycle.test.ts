@@ -48,6 +48,8 @@ import { requestFailure } from "../../apps/controller/src/http/errors.ts";
 import { agentPrincipalDenied } from "../helpers/refusal-text.mjs";
 import { servedAs } from "../helpers/agent-identity.ts";
 import { admittedConfiguration } from "../helpers/admitted-configuration.ts";
+import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 
 const installation = {
   id: "installation-a",
@@ -1127,6 +1129,190 @@ async function createDedicatedAgentForSandboxAdmission(
   await bindHarnessAuth(controller, agent);
   return { namespaceId, agentId: agent.id };
 }
+
+test("Strands admission binds Dedicated Codex to the revision listener", async () => {
+  const { controller } = createController();
+  const sandbox = new StrandsBoxSandboxDriver(
+    {
+      kubernetes: {
+        seccompProfile: "strands.json",
+        nodeSelector: { "kubernetes.io/arch": "arm64" },
+        controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
+      },
+      policy: { network: { endpoints: [] } },
+    },
+    {
+      id: "strands",
+      authentication: { mode: "inCluster" },
+      dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+      routing: gatewayRouting,
+    },
+  );
+  controller.registerDriver(sandbox);
+  controller.selectDriver("sandbox", sandbox.id);
+
+  // Test a missing preset, a custom app server, an openai/<model> configuration,
+  // and a disabled codex entry. The saved Configuration belongs to the caller.
+  // Only the revision gets the listener credentials by reference.
+  const custom = {
+    transport: "stdio",
+    url: "wss://other.example.test",
+    authToken: "${APP_SERVER_URL}",
+    headers: { Host: "other.example.test" },
+    networkProxy: { enabled: true },
+    sandbox: "workspace-write",
+    approvalsReviewer: "auto_review",
+    mode: "yolo",
+    approvalPolicy: "on-request",
+  };
+  const implicitMode = {
+    transport: "websocket",
+    url: "${APP_SERVER_URL}",
+    authToken: "${APP_SERVER_TOKEN}",
+  };
+  const openaiModelValues: OpenClawConfigurationDocument = {
+    agents: {
+      defaults: {
+        model: "openai/gpt-5.1",
+        models: { "openai/gpt-5.1": { agentRuntime: { id: "codex" } } },
+      },
+    },
+    plugins: {
+      entries: {
+        codex: {
+          enabled: true,
+          config: {
+            appServer: {
+              transport: "websocket",
+              url: "wss://other.example.test",
+              headers: { Host: "other.example.test" },
+              sandbox: "workspace-write",
+              approvalsReviewer: "auto_review",
+            },
+          },
+        },
+      },
+    },
+  };
+  const disabledPluginValues: OpenClawConfigurationDocument = {
+    ...codexSandboxConfiguration(),
+    plugins: {
+      entries: {
+        codex: {
+          enabled: false,
+          config: {
+            appServer: {
+              sandbox: "workspace-write",
+              approvalPolicy: "on-request",
+            },
+          },
+        },
+      },
+    },
+  };
+  for (const [name, values, expectedMode, expectedApprovalPolicy] of [
+    ["No preset", codexSandboxConfiguration(), "guardian", undefined],
+    [
+      "Custom transport",
+      {
+        ...codexSandboxConfiguration(),
+        plugins: { entries: { codex: { config: { appServer: custom } } } },
+      },
+      custom.mode,
+      custom.approvalPolicy,
+    ],
+    [
+      "Implicit mode",
+      {
+        ...codexSandboxConfiguration(),
+        plugins: { entries: { codex: { config: { appServer: implicitMode } } } },
+      },
+      "guardian",
+      undefined,
+    ],
+    ["OpenAI model", openaiModelValues, "guardian", undefined],
+    ["Disabled plugin", disabledPluginValues, "guardian", "on-request"],
+    // The runtime reads this variable only when appServer.mode is unset, so the
+    // generated mode takes precedence over it on the next deployment.
+    [
+      "Environment mode",
+      { ...codexSandboxConfiguration(), env: { vars: { OPENCLAW_CODEX_APP_SERVER_MODE: "yolo" } } },
+      "guardian",
+      undefined,
+    ],
+  ] as const) {
+    const target = await createDedicatedAgentForSandboxAdmission(
+      controller,
+      name,
+      "Dedicated Codex",
+      values,
+    );
+    const revision = await controller.deployAgent(
+      "principal-admin",
+      target,
+      resolveApprovedDevelopmentHarness,
+    );
+    const codexEntry = nested(revision.configuration, "plugins", "entries", "codex");
+    assert.equal(codexEntry.enabled, true);
+    const config = nested(codexEntry, "config");
+    const server = nested(config, "appServer");
+    assert.equal(server.transport, "websocket");
+    assert.equal(server.url, "${APP_SERVER_URL}");
+    assert.equal(server.authToken, "${APP_SERVER_TOKEN}");
+    assert.equal(server.tlsPeerCertificate, "${OPENCLAW_HARNESS_TLS_PEER_CERTIFICATE}");
+    assert.equal(server.sandbox, "danger-full-access");
+    assert.equal(server.approvalsReviewer, "user");
+    assert.equal(Object.hasOwn(server, "headers"), false);
+    assert.equal(Object.hasOwn(server, "networkProxy"), false);
+    assert.equal(server.mode, expectedMode);
+    assert.equal(server.approvalPolicy, expectedApprovalPolicy);
+    assert.deepEqual(revision.configuration.env, "env" in values ? values.env : undefined);
+    const saved = await controller.getConfiguration(
+      "principal-admin",
+      target.namespaceId,
+      revision.configurationId,
+    );
+    assert.deepEqual(saved.values, values);
+  }
+
+  const dedicatedCodex = {
+    id: "codex",
+    version: "1.0.0",
+    mode: "dedicated" as const,
+  };
+  const explicitUndefinedMode = sandbox.configureAgent(
+    {
+      ...codexSandboxConfiguration(),
+      plugins: {
+        entries: {
+          codex: {
+            config: {
+              appServer: { mode: undefined },
+            },
+          },
+        },
+      },
+    } as unknown as OpenClawConfigurationDocument,
+    dedicatedCodex,
+  );
+  assert.equal(
+    nested(explicitUndefinedMode, "plugins", "entries", "codex", "config", "appServer").mode,
+    "guardian",
+  );
+  for (const appServer of [null, "websocket", []]) {
+    assert.throws(
+      () =>
+        sandbox.configureAgent(
+          {
+            ...codexSandboxConfiguration(),
+            plugins: { entries: { codex: { config: { appServer } } } },
+          } as unknown as OpenClawConfigurationDocument,
+          dedicatedCodex,
+        ),
+      { code: "SANDBOX_HARNESS_UNSUPPORTED" },
+    );
+  }
+});
 
 test("Sandbox admission applies provider-owned Agent configuration before freezing its revision", async () => {
   const iam = createIAMDriver({

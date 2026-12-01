@@ -504,7 +504,6 @@ function dedicatedFirstDeployFixture({
   standaloneWebSearch,
   sandboxDriver,
   openShellGit,
-  credentialGatewayDriver,
   credentialDeliveryRegistration,
   images,
   servicePrincipalCredentials,
@@ -548,7 +547,6 @@ function dedicatedFirstDeployFixture({
     {
       sandboxDriver,
       ...(openShellGit === undefined ? {} : { openShellGit }),
-      credentialGatewayDriver,
       credentialDeliveryRegistration,
       nodeEnrollment,
     },
@@ -4427,8 +4425,8 @@ test("non-model credential sources resolved at dispatch must match the revision'
     facets: ["networking", "filesystem", "process"],
     provisionHarness() {},
   };
-  const credentialGatewayDriver = { id: "credential-gateway", capability: "credential_gateway" };
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver, credentialGatewayDriver });
+  const credentialGatewayId = "credential-gateway";
+  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
   const source = (id) => ({
     id,
     namespaceId: tenant.id,
@@ -4437,7 +4435,7 @@ test("non-model credential sources resolved at dispatch must match the revision'
     config: {},
     secrets: {},
     ownerCapability: "credential_gateway",
-    driverId: credentialGatewayDriver.id,
+    driverId: credentialGatewayId,
     state: "ready",
     createdAt: "2026-09-26T00:00:00.000Z",
   });
@@ -4448,7 +4446,7 @@ test("non-model credential sources resolved at dispatch must match the revision'
     namespaceId: tenant.id,
     credentialSources: [first, second].map(({ id }) => ({
       sourceId: id,
-      credentialGatewayId: credentialGatewayDriver.id,
+      credentialGatewayId,
       sourceType: "bearer-token",
     })),
   };
@@ -6978,23 +6976,11 @@ test("stop and retirement end credential-source access through Sandbox cleanup",
       }
     },
   };
-  const unexpected = (method) => async () => {
-    assert.fail(`stop and retirement must not call Credential Gateway ${method}`);
-  };
-  const credentialGatewayDriver = {
-    id: "credential-gateway-stop",
-    implementation: "test/credential-gateway",
-    capability: "credential_gateway",
-    attachForRevision: unexpected("attachForRevision"),
-    attachmentStatus: unexpected("attachmentStatus"),
-    withdraw: unexpected("withdraw"),
-    removeSource: unexpected("removeSource"),
-  };
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver, credentialGatewayDriver });
+  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
   const harnessAuth = {
     method: "credential_source",
     sourceId: "cs_00000000-0000-4000-8000-000000000146",
-    credentialGatewayId: credentialGatewayDriver.id,
+    credentialGatewayId: "credential-gateway-stop",
     sourceType: "openai",
     loginMode: "api_key",
   };

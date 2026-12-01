@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
+import {
+  admitRepositoryNetworkPolicy,
+  type RepositoryNetworkGrant,
+} from "../../packages/contracts/src/repository-network-policy.ts";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -11,14 +14,32 @@ import type {
   V1NetworkPolicy,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import {
+  boxConfigFiles,
+  gitRoute,
+  responsesRoute,
+  workspacePolicy,
+} from "../../apps/controller/src/drivers/sandbox/strands-box-config.ts";
+import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
   strandsBoxResources,
   strandsBoxResourceInputs,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
-import { validateConfiguration } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
-import { preparedHarness, selection, stagedStockFixture } from "../fixtures/strands-box.ts";
-import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
+import {
+  StrandsBoxSandboxDriver,
+  validateConfiguration,
+} from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
+import {
+  preparedHarness,
+  preparedHarnessFixture,
+  selection,
+  stagedStockFixture,
+} from "../fixtures/strands-box.ts";
+import {
+  gatewayRouting,
+  routedGatewayConfiguration,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
 
@@ -275,6 +296,131 @@ test("standalone stock Git renders only admitted repositories and refuses execut
     const rejected = await renderFiles({ ...policy, ...change }, delegation(grants));
     assert.equal(rejected.status, 1, rejected.stderr);
     assert.equal(rejected.stdout, "");
+  }
+  const defaultNone = await renderFiles(
+    {
+      ...policy,
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(
+        [{ ...grants[0], apiLimits: { default: "none" } }],
+        grants,
+      )!,
+    },
+    delegation(grants),
+  );
+  assert.equal(defaultNone.status, 0, defaultNone.stderr);
+});
+
+test("boxConfigFiles assigns unique Cedar @id annotations across combined model and Git routes", () => {
+  const grants = admitRepositoryNetworkPolicy(
+    [
+      { repository: "example/read", access: "read", apiLimits: { default: "none" } },
+      { repository: "example/write", access: "write" },
+    ],
+    [
+      { repository: "example/read", access: "read" },
+      { repository: "example/write", access: "write" },
+    ],
+  )!.grants;
+  const files = boxConfigFiles({
+    name: "combined-agent",
+    state: "/run/strands-box/state",
+    policyFile: "/etc/strands-box/policy.dw",
+    command: ["/opt/agent/entrypoint"],
+    workspace: "/workspace",
+    read: ["/workspace"],
+    write: ["/workspace"],
+    exec: ["/opt/agent/entrypoint", "/usr/bin/git"],
+    network: { routes: [responsesRoute(), gitRoute(grants)] },
+  });
+  const policyIds = [...files["policy.dw"].matchAll(/^@id\("([^"]+)"\)/gmu)].map(([, id]) => id);
+  assert.equal(policyIds.length, new Set(policyIds).size);
+  assert.deepEqual(policyIds, [
+    "connect_0_443",
+    "request_0_443",
+    "connect_1_443",
+    "request_1_443",
+    "workspace_shell",
+    "workspace_files",
+    "dev_null",
+  ]);
+  assert.match(
+    files["policy.dw"],
+    /@id\("request_0_443"\)[\s\S]*?api\.openai\.com[\s\S]*?\/v1\/responses/u,
+  );
+  assert.match(
+    files["policy.dw"],
+    /@id\("request_1_443"\)[\s\S]*?github\.com[\s\S]*?\/example\/read\.git\/info\/refs[\s\S]*?\/example\/write\.git\/git-receive-pack/u,
+  );
+  const toml = files["box.toml"];
+  assert.ok(toml.includes("[experimental-features]\nsecret-sources = true\n"));
+  assert.ok(
+    toml.includes(
+      '[egress.model]\ndestinations = ["api.openai.com:443/v1/responses"]\nsecret.ref = "env://OPENAI_API_KEY"\nsecret.inject = "phantom"\n',
+    ),
+  );
+  assert.ok(
+    toml.includes(
+      '[egress.git]\ndestinations = ["github.com:443/example/read.git/info/refs","github.com:443/example/read.git/git-upload-pack","github.com:443/example/write.git/info/refs","github.com:443/example/write.git/git-upload-pack","github.com:443/example/write.git/git-receive-pack"]\nsecret.ref = "credsd://github"\nsecret.type = "token"\nsecret.env = "GITHUB_TOKEN"\nsecret.placement = "basic_auth"\nsecret.inject = "phantom"\n',
+    ),
+  );
+  // Duplicate @id annotations passed directly to workspacePolicy must fail closed.
+  assert.throws(
+    () => workspacePolicy([responsesRoute().policy, gitRoute(grants).policy], "/workspace"),
+    /Duplicate Cedar policy @id: connect_0_443/u,
+  );
+});
+
+test("gitRoute validates canonical repository grants and permits only none apiLimits", () => {
+  for (const apiLimits of [
+    undefined,
+    { default: "none" as const },
+    { issues: "none" as const },
+    { pull_requests: "none" as const },
+    { default: "none" as const, issues: "none" as const, pull_requests: "none" as const },
+  ]) {
+    const grant: RepositoryNetworkGrant = {
+      repository: "example/read",
+      access: "read",
+      ...(apiLimits !== undefined && { apiLimits }),
+    };
+    const route = gitRoute([grant]);
+    assert.match(route.policy, /\/example\/read\.git\/info\/refs/u);
+    assert.match(route.egress, /\[egress\.git\]/u);
+  }
+  for (const apiLimits of [
+    { issues: "read" as const },
+    { issues: "write" as const },
+    { pull_requests: "read" as const },
+    { pull_requests: "write" as const },
+    { default: "none" as const, issues: "read" as const },
+    { default: "none" as const, pull_requests: "write" as const },
+  ]) {
+    assert.throws(
+      () => gitRoute([{ repository: "example/read", access: "read", apiLimits }]),
+      /Git transport does not support API grants/u,
+    );
+  }
+  assert.throws(() => gitRoute([]), /Git transport requires a repository grant/u);
+  for (const invalid of [
+    [{ repository: "../evil", access: "read" }],
+    [{ repository: "owner/../evil", access: "read" }],
+    [{ repository: "owner/repo.git", access: "read" }],
+    [{ repository: "", access: "read" }],
+    [{ repository: "Owner/Repo", access: "read" }],
+    [{ repository: "owner/repo?foo=bar", access: "read" }],
+    [
+      { repository: "example/read", access: "read" },
+      { repository: "example/read", access: "write" },
+    ],
+    [
+      { repository: "example/write", access: "write" },
+      { repository: "example/read", access: "read" },
+    ],
+  ]) {
+    assert.throws(
+      () => gitRoute(invalid as unknown as RepositoryNetworkGrant[]),
+      /Git transport requires canonical repository grants/u,
+    );
   }
 });
 
@@ -591,4 +737,101 @@ for arches, baseline_key in [
 `;
   const result = spawnSync("python3", ["-c", script], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr || result.stdout);
+});
+
+test("custom Dedicated Codex configurations reach the revision listener in stock and receiver modes", async () => {
+  const driver = new StrandsBoxSandboxDriver(selection("oce-tenant"), {
+    id: "strands",
+    authentication: { mode: "inCluster" },
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    routing: gatewayRouting,
+  });
+  const baseGateway = { ...routedGatewayConfiguration(), controlUi: { enabled: false } };
+  const cases: readonly [string, OpenClawConfigurationDocument, string | undefined][] = [
+    [
+      "codex model without plugin block",
+      {
+        agents: {
+          defaults: {
+            model: "codex/gpt-5.1",
+            models: { "codex/gpt-5.1": { agentRuntime: { id: "codex" } } },
+          },
+        },
+        gateway: baseGateway,
+      },
+      undefined,
+    ],
+    [
+      "openai model with custom appServer and approvalPolicy",
+      {
+        agents: {
+          defaults: {
+            model: "openai/gpt-5.1",
+            models: { "openai/gpt-5.1": { agentRuntime: { id: "codex" } } },
+          },
+        },
+        gateway: baseGateway,
+        plugins: {
+          entries: {
+            codex: {
+              enabled: true,
+              config: {
+                appServer: {
+                  transport: "websocket",
+                  url: "wss://other.example.test",
+                  authToken: "${APP_SERVER_URL}",
+                  headers: { Host: "other.example.test" },
+                  approvalPolicy: "on-request",
+                },
+              },
+            },
+          },
+        },
+      },
+      'approval_policy = "on-request"',
+    ],
+  ];
+
+  for (const [, raw, expectedApprovalLine] of cases) {
+    const { context, objects } = await preparedHarnessFixture(raw, driver);
+    // Compute renders the Gateway's document from the revision: only references to the
+    // listener, its token and its certificate, and no caller header on that connection.
+    const gatewayDocument = [...objects.values()].find(
+      (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+    );
+    assert.ok(gatewayDocument);
+    const { codex } = JSON.parse(gatewayDocument.data["openclaw.json"]).plugins.entries;
+    // Compute adds its own native hook relay to the same block.
+    const { nativeHookRelay: _relay, ...appServer } = codex.config.appServer;
+    assert.deepEqual(
+      [codex.enabled, appServer],
+      [
+        true,
+        {
+          ...(expectedApprovalLine !== undefined && { approvalPolicy: "on-request" }),
+          mode: "guardian",
+          transport: "websocket",
+          url: "${APP_SERVER_URL}",
+          authToken: "${APP_SERVER_TOKEN}",
+          tlsPeerCertificate: "${OPENCLAW_HARNESS_TLS_PEER_CERTIFICATE}",
+          sandbox: "danger-full-access",
+          approvalsReviewer: "user",
+        },
+      ],
+    );
+    const configToml = context.requirements.files.find((file) => file.name === "config.toml");
+    assert.ok(configToml);
+    if (expectedApprovalLine === undefined) {
+      assert.doesNotMatch(configToml.content, /approval_policy/u);
+    } else {
+      assert.match(configToml.content, new RegExp(expectedApprovalLine, "u"));
+    }
+
+    const stock = render(context, selection(context.namespace.name));
+    assert.equal(stock.workload.stockTransport, true);
+    assert.match(stock.data["box.toml"]!, /secret\.inject = "phantom"/u);
+
+    const receiver = render(context, selection());
+    assert.match(receiver.data["box.toml"]!, /container-agent = true/u);
+  }
 });
