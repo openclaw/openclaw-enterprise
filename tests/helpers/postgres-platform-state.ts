@@ -491,7 +491,7 @@ async function createDurableController(pool: Pool) {
     import("../../packages/iam/src/index.ts"),
     import("../../packages/occ/src/index.ts"),
     import("../../packages/occ/src/state/postgres-state.ts"),
-    import("../helpers/development.mjs"),
+    import("../helpers/development.ts"),
     import("../../apps/controller/src/composition/production-harness.ts"),
   ]);
   const state = new PostgresPlatformState(pool);
