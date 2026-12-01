@@ -28,11 +28,12 @@ const SAFE_PATH = /^\/[ -~]{0,1023}$/;
 // or `ASIA` for a temporary one), or a Google OAuth access token (`ya29.`) or API key (`AIza`).
 const SECRET_VALUE =
   /\bBearer\s+[A-Za-z0-9._~-]+|\bsk-(?:proj-)?[A-Za-z0-9_-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[oprsu]|github_pat)_[A-Za-z0-9_]{12,}|\bglpat-[A-Za-z0-9_-]{20,}|\bxox[abeoprs]-[A-Za-z0-9-]{10,}|\bA[KS]IA[0-9A-Z]{16}\b|\bya29\.[A-Za-z0-9_-]{20,}|\bAIza[A-Za-z0-9_-]{35}/i;
-// Case-sensitive token shapes. A JWT (`eyJ` header and payload). A basic credential: a base64
-// token of 8 or more characters with a digit, `+` or `=`, or with two uppercase letters after
-// its first character, so prose ("Basic authentication", "basic OpenShell") passes.
-const CASE_SENSITIVE_TOKEN =
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.|\b(?:Basic|basic|BASIC)\s+(?=[A-Za-z0-9+/]{8})(?:[A-Za-z0-9+/]*[0-9+=]|[A-Za-z0-9+/][a-z/]*[A-Z][a-z/]*[A-Z])/;
+// Case-sensitive token shapes. A basic credential: a base64 token of 8 or more characters with
+// a digit, `+` or `=`, or with two uppercase letters after its first character, so prose
+// ("Basic authentication", "basic OpenShell") passes. JWTs (`eyJ` header and payload) are
+// matched in `hasJwtToken` in linear time so `-eyJa-eyJa-...` cannot backtrack quadratically.
+const BASIC_TOKEN =
+  /\b(?:Basic|basic|BASIC)\s+(?=[A-Za-z0-9+/]{8})(?:[A-Za-z0-9+/]*[0-9+=]|[A-Za-z0-9+/][a-z/]*[A-Z][a-z/]*[A-Z])/;
 const ALLOWED_ATTEMPT_FIELDS = new Set([
   "authAccountId",
   "installationId",
@@ -173,22 +174,118 @@ function safeString(value: string): string | undefined {
 // `refresh_token`, `X-Amz-Signature`, `AccountKey`, `SharedAccessKey`, `x-api-key`.
 const CREDENTIAL_NAME =
   "(?:access[-_]?key|account[-_]?key|api[-_]?key|authorization|cookie|passw(?:or)?d|private[-_]?key|pwd|secret|sig|signature|token)";
-// A credential behind a name: a URL with user information (`postgres://user:pa/ss@host`; a
-// password may hold an unescaped `/`; the scheme is not matched, `://` anchors the search); a
-// query parameter that carries a credential only in a URL; a named credential with a value, as
-// `name=value` (query, form body, connection string; one space may follow `=`, where a newline or
-// format character collapsed) or as a JSON or dictionary pair (`"name": "value"`, quotes possibly
-// escaped); or an HTTP header: Authorization with any scheme and a value with a digit or `=`, a
-// cookie pair (a cookie name has no `:`), or an API key or session token.
+// A credential behind a name: a query parameter that carries a credential only in a URL; a named
+// credential with a value, as `name=value` (query, form body, connection string; one space may
+// follow `=`, where a newline or format character collapsed) or as a JSON or dictionary pair
+// (`"name": "value"`, quotes possibly escaped); or an HTTP header: Authorization with any scheme
+// and a value with a digit or `=`, a cookie pair (a cookie name has no `:`), or an API key or
+// session token. URL userinfo (`postgres://user:pa/ss@host`) is checked linearly in
+// `hasUrlUserinfo` so repeated `://:` / `://a:b` without `@` cannot backtrack quadratically.
 const NAMED_CREDENTIAL = new RegExp(
   [
-    String.raw`:\/\/[^\s/?#@:]*(?::[^\s?#@]*)?@`,
     String.raw`[?&](?:code|key|x-amz-credential)=`,
     String.raw`${CREDENTIAL_NAME}(?:=\s?[^\s&;]|\\?["']\s*:\s*\\?["'][^"'\\])`,
     String.raw`\b(?:authorization:\s*[\w-]+\s+[\w.~+/-]*[0-9=]|cookie:\s*[^\s=;:]+=[^\s;]|(?:api-key|x-amz-security-token):\s*[\w.~+/-]*[0-9])`,
   ].join("|"),
   "i",
 );
+
+function isJwtSegmentChar(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    code === 0x5f ||
+    code === 0x2d
+  );
+}
+
+/** Linear-time equivalent of `/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\./`. */
+function hasJwtToken(text: string): boolean {
+  if (!text.includes("eyJ") || !text.includes(".")) {
+    return false;
+  }
+  let segStart = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (isJwtSegmentChar(code)) {
+      continue;
+    }
+    if (code === 0x2e && index - segStart >= 11) {
+      let foundHeader = false;
+      let cursor = segStart;
+      while (cursor <= index - 11) {
+        const hit = text.indexOf("eyJ", cursor);
+        if (hit === -1 || hit > index - 11) {
+          break;
+        }
+        if (hit === segStart || text.charCodeAt(hit - 1) === 0x2d) {
+          foundHeader = true;
+          break;
+        }
+        cursor = hit + 1;
+      }
+      if (foundHeader) {
+        let payloadEnd = index + 1;
+        while (payloadEnd < text.length && isJwtSegmentChar(text.charCodeAt(payloadEnd))) {
+          payloadEnd += 1;
+        }
+        if (
+          payloadEnd - (index + 1) >= 8 &&
+          payloadEnd < text.length &&
+          text.charCodeAt(payloadEnd) === 0x2e
+        ) {
+          return true;
+        }
+      }
+    }
+    segStart = index + 1;
+  }
+  return false;
+}
+
+/** Linear-time equivalent of `/:\/\/[^\s/?#@:]*(?::[^\s?#@]*)?@/`. */
+function hasUrlUserinfo(text: string): boolean {
+  if (!text.includes("://") || !text.includes("@")) {
+    return false;
+  }
+  let pos = 0;
+  while (pos < text.length) {
+    const at = text.indexOf("@", pos);
+    if (at === -1) {
+      return false;
+    }
+    let segStart = at;
+    while (segStart > pos) {
+      const ch = text[segStart - 1]!;
+      if (ch === "?" || ch === "#" || /\s/.test(ch)) {
+        break;
+      }
+      segStart -= 1;
+    }
+    let cursor = segStart;
+    while (cursor + 3 <= at) {
+      const schemeSep = text.indexOf("://", cursor);
+      if (schemeSep === -1 || schemeSep + 3 > at) {
+        break;
+      }
+      let scan = schemeSep + 3;
+      while (scan < at) {
+        const ch = text.charCodeAt(scan);
+        if (ch === 0x3a || ch === 0x2f) {
+          break;
+        }
+        scan += 1;
+      }
+      if (scan === at || text.charCodeAt(scan) === 0x3a) {
+        return true;
+      }
+      cursor = scan + 1;
+    }
+    pos = at + 1;
+  }
+  return false;
+}
 export const WITHHELD_ERROR_TEXT = "The message was withheld because it resembles a credential.";
 const LOGGED_ERROR_TEXT_CHARACTERS = 512;
 // How much of the collapsed error text is checked: the logged cut (at most 1024 code units) plus
@@ -197,15 +294,15 @@ const CHECKED_ERROR_TEXT_UNITS = 4 * LOGGED_ERROR_TEXT_CHARACTERS;
 
 /**
  * Whether text resembles a credential (a bearer, basic or API token, a JWT, a private key, a URL,
- * query, form, JSON or connection-string secret, or a credential header). Its cost grows with the
- * text, so bound long text first.
+ * query, form, JSON or connection-string secret, or a credential header). Its cost grows linearly
+ * with the text.
  */
 export function resemblesCredential(text: string): boolean {
-  return resemblesToken(text) || NAMED_CREDENTIAL.test(text);
+  return resemblesToken(text) || hasUrlUserinfo(text) || NAMED_CREDENTIAL.test(text);
 }
 
 function resemblesToken(text: string): boolean {
-  return SECRET_VALUE.test(text) || CASE_SENSITIVE_TOKEN.test(text);
+  return SECRET_VALUE.test(text) || BASIC_TOKEN.test(text) || hasJwtToken(text);
 }
 
 /**
