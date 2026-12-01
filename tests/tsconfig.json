@@ -203,6 +203,7 @@
     "../scripts/console/record-walkthrough.ts",
     "../packages/contracts/prepack.ts",
     "../packages/utils/prepack.ts",
+    "helpers/child-processes.ts",
     "helpers/temporary-directory.ts",
     "helpers/production-chart-quantity-cases.ts",
     "helpers/production-chart-renderer-refusal-cases.ts",
