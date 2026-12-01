@@ -9,13 +9,13 @@ import { createModelProbeCertificates } from "./runtime-model-probe-certificates
 // Shared by the launcher case and FirstAgentSmoke; callers own resources,
 // subprocess policy, image selection, and cleanup.
 /**
- * @param {{directory: string, caName: string, run: (command: string, args: string[]) => Promise<unknown>, slackStandIn?: boolean}} options
+ * @param {{directory: string, caName: string, run: (command: string, args: string[]) => Promise<unknown>, channelStandIn?: boolean}} options
  */
-export async function createModelProviderFiles({ directory, caName, run, slackStandIn = false }) {
+export async function createModelProviderFiles({ directory, caName, run, channelStandIn = false }) {
   await mkdir(directory, { recursive: true });
   /** @param {string} name */
   const file = (name) => join(directory, name);
-  await createModelProbeCertificates({ directory, caName, run, slackStandIn });
+  await createModelProbeCertificates({ directory, caName, run, channelStandIn });
   await copyFile(
     new URL("../fixtures/runtime-model-probe-endpoint.mjs", import.meta.url),
     file("endpoint.mjs"),

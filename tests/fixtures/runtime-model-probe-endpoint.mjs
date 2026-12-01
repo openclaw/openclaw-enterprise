@@ -27,7 +27,8 @@ const echoPattern =
 const observing = process.env.PROBE_OBSERVE_NATIVE_PORT !== undefined;
 const workspaceHistory = process.env.PROBE_ENDPOINT_WORKSPACE_HISTORY === "1";
 const publicReadJourney = process.env.PROBE_PUBLIC_READ_JOURNEY === "1";
-const slackStandIn = process.env.PROBE_SLACK_STANDIN === "1";
+// Stands in for the Slack Web API and Socket Mode and for Microsoft OAuth (Teams credential check).
+const channelStandIn = process.env.PROBE_CHANNEL_STANDIN === "1";
 const skipperFixture =
   process.env.PROBE_SKIPPER_PREPARED_COMPUTE === "1"
     ? (await import("./skipper-prepared-compute-model.mjs")).createSkipperPreparedComputeEvents(
@@ -346,7 +347,7 @@ function turn(transport, model, request, respond, closed, caller) {
 }
 
 function slackRequest(request, response) {
-  if (!slackStandIn || request.headers.host?.split(":")[0] !== "slack.com") {
+  if (!channelStandIn || request.headers.host?.split(":")[0] !== "slack.com") {
     return false;
   }
   const method = new URL(request.url, "https://slack.com").pathname.replace(/^\/api\//, "");
@@ -395,7 +396,7 @@ function slackRequest(request, response) {
 
 // Microsoft OAuth for Teams credential validation: only smoke app passwords are accepted.
 function microsoftRequest(request, response) {
-  if (!slackStandIn || request.headers.host?.split(":")[0] !== "login.microsoftonline.com") {
+  if (!channelStandIn || request.headers.host?.split(":")[0] !== "login.microsoftonline.com") {
     return false;
   }
   let body = "";
@@ -500,7 +501,7 @@ server.on("tlsClientError", (error) => emit({ event: "tls-error", code: error.co
 const sockets = new WebSocketServer({ noServer: true });
 server.on("upgrade", (request, socket, head) => {
   if (
-    slackStandIn &&
+    channelStandIn &&
     request.headers.host?.split(":")[0] === "wss-primary.slack.com" &&
     request.url?.startsWith("/socket/")
   ) {

@@ -457,6 +457,10 @@ export const CHANNELS_NEED_DEDICATED =
 // configuration-rules.ts). `setting` is channels.<name>.
 export const unsupportedChannelRefusal = (setting) =>
   `Configuration setting ${setting} is not a supported channel: use slack, or set its enabled to false.`;
+// Kubernetes Compute's Configuration rule for channel proxy environment, at Configuration and
+// Preset save and at deployment (same module). `setting` is env.<NAME> or env.vars.<NAME>.
+export const channelProxyEnvironmentRefusal = (setting) =>
+  `Configuration setting ${setting} must not be set: Kubernetes Compute owns channel proxy transport and guarded-fetch trust.`;
 // The Slack card's setup step, shown until both token Sources are bound (finding 2438), and never
 // on an Embedded Agent, which cannot have channels (finding D708).
 export const SLACK_SETUP_HINT =

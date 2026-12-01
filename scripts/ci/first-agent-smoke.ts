@@ -137,7 +137,7 @@ async function smoke() {
           modelDirectory,
           process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
             process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
-          { credentialDigests, slackStandIn: true },
+          { credentialDigests, channelStandIn: true },
         ),
       ),
     ]);

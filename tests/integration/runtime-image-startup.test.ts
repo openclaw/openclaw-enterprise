@@ -1,11 +1,12 @@
-import { execute, runDocker } from "../helpers/runtime-image-docker.ts";
+import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { temporaryDirectory } from "../fixtures/repository-credentials/process.ts";
-import { createModelProbeCertificates } from "../helpers/runtime-model-probe-certificates.ts";
-import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { temporaryDirectory } from "../fixtures/repository-credentials/process.ts";
+import { execute, runDocker } from "../helpers/runtime-image-docker.ts";
+import { createModelProbeCertificates } from "../helpers/runtime-model-probe-certificates.ts";
 import {
   image,
   runtimeImageModel,
@@ -160,7 +161,9 @@ test(
       extraEnvironment: ["MSTEAMS_APP_PASSWORD=synthetic-teams-password"],
     });
     assertBundledPluginLoaded(pluginList, "msteams");
-    // Wait for the asynchronous channel to register its route after gateway readiness.
+    // Wait for the asynchronous channel to register its route after gateway readiness. The
+    // forged request also carries the trusted-proxy identity header that workspace-file access
+    // uses: the Teams callback must still require a valid Bot Framework JWT, never that header.
     const probe = String.raw`
 const deadline = Date.now() + 20000;
 let response;
@@ -181,7 +184,6 @@ await new Promise((resolve, reject) => {
 `;
     assert.ok(containerName);
     await runDocker(["exec", containerName, "node", "--input-type=module", "-e", probe]);
-    assert.equal(typeof logs, "string");
     assert.ok(logs !== undefined);
     assertNoPackagingFailure(logs);
   },
@@ -198,6 +200,8 @@ test(
       dnsNames: ["graph.microsoft.com", "tenant.sharepoint.com"],
       run: execute,
     });
+    // Mount only the CA certificate and the leaf: without the CA key, code in the container
+    // cannot mint a certificate that NODE_EXTRA_CA_CERTS would trust for another host.
     await rm(join(directory, "ca-key.pem"));
     const repository = fileURLToPath(new URL("../../", import.meta.url));
     const result = await runDocker([

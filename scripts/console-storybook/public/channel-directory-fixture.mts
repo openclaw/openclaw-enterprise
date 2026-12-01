@@ -11,14 +11,53 @@ interface DirectoryEvidence {
 // Source IDs belong to the preview map. Optional owner IDs retain their wire forms.
 // eslint-disable-next-line no-control-regex -- directory IDs must exclude ASCII control characters.
 const idControls = /[\u0000-\u001f\u007f]/;
+const contextKey = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
 const ownerId = /^(?:agt|cfg)_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const commonFields = ["provider", "context", "kind", "sourceId", "agentId", "configurationId"];
 const lookupFields = [...commonFields, "query", "cursor"];
 const hydrationFields = [...commonFields, "ids"];
+// Each Channel Driver declares its lookup context: Teams needs exactly these UUIDs, Slack none.
+const teamsContextFields = ["appId", "tenantId", "teamId"];
+const uuid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+// The request schema admits up to 8 named nonsecret strings; the provider's Driver decides which.
+function isContext(context: unknown): context is Record<string, string> {
+  return (
+    typeof context === "object" &&
+    context !== null &&
+    !Array.isArray(context) &&
+    Object.keys(context).length <= 8 &&
+    Object.entries(context).every(
+      ([key, value]) =>
+        contextKey.test(key) &&
+        typeof value === "string" &&
+        value.length >= 1 &&
+        [...value].length <= 200 &&
+        !idControls.test(value),
+    )
+  );
+}
+
+// The API answers a context the provider's Driver refuses with field paths and codes only:
+// missing fields, then malformed ones, then one entry for any undeclared keys, which it never echoes.
+function refusedContext(provider: string | undefined, context: Record<string, string> = {}) {
+  const allowed = provider === "msteams" ? teamsContextFields : [];
+  return [
+    ...allowed
+      .filter((key) => context[key] === undefined)
+      .map((key) => ({ path: `/context/${key}`, code: "REQUIRED" })),
+    ...allowed
+      .filter((key) => context[key] !== undefined && !uuid.test(context[key]))
+      .map((key) => ({ path: `/context/${key}`, code: "INVALID_FORMAT" })),
+    ...(Object.keys(context).some((key) => !allowed.includes(key))
+      ? [{ path: "/context", code: "UNKNOWN_FIELD" }]
+      : []),
+  ];
+}
 
 function isLookupBody(body: unknown): body is {
   provider?: string;
-  context?: Record<string, unknown>;
+  context?: Record<string, string>;
   kind: "users" | "channels";
   sourceId: string;
   agentId?: string;
@@ -40,6 +79,7 @@ function isLookupBody(body: unknown): body is {
     !body.sourceId ||
     [...body.sourceId].length > 200 ||
     body.sourceId.includes("\0") ||
+    ("context" in body && !isContext(body.context)) ||
     ("agentId" in body && "configurationId" in body)
   ) {
     return false;
@@ -100,6 +140,17 @@ export function serveChannelDirectory(
       400,
       "INVALID_REQUEST",
       "The simulated Credential Source is not in this preview.",
+    );
+  }
+  const refused = refusedContext(body.provider, body.context);
+  if (refused.length > 0) {
+    return fixtureResponse(
+      null,
+      400,
+      "INVALID_REQUEST",
+      {},
+      "The directory request does not match this channel provider. Check its settings and retry.",
+      refused,
     );
   }
   if (body.provider === "msteams") {

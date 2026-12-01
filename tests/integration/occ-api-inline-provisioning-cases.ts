@@ -30,6 +30,7 @@ import {
   unboundReferenceRefusal,
   unsubstitutedReferenceRefusal,
   unsupportedChannelRefusal,
+  channelProxyEnvironmentRefusal,
 } from "../helpers/refusal-text.mjs";
 import {
   bindHarnessKey,
@@ -371,7 +372,7 @@ export async function verifyInlineConfigurationRefusals(state: InlineProvisionin
   for (const [values, message] of [
     [
       { ...model, env: { vars: { OPENCLAW_PROXY_ACTIVE: "1" } } },
-      "Configuration setting env.vars.OPENCLAW_PROXY_ACTIVE must not be set: Kubernetes Compute owns channel proxy transport and guarded-fetch trust.",
+      channelProxyEnvironmentRefusal("env.vars.OPENCLAW_PROXY_ACTIVE"),
     ],
     [
       { ...model, channels: { discord: { enabled: true } } },

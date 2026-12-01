@@ -307,7 +307,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     ref: secretRef(id),
   });
   for (const secret of [
-    secretMetadata("sec_demo_teams_password", "Teams app password (simulated)"),
     secretMetadata("sec_demo_model", "Demo model API key (simulated)"),
     secretMetadata("sec_demo_service_account", "Demo Service Accounts token (simulated)"),
     secretMetadata("sec_demo_model_backup", "Backup model key (simulated)"),

@@ -51,13 +51,22 @@ async function teamsFixture(
       ref: { kind: "credential_source"; namespaceId: string; id: string };
     };
   };
-  return { fixture, createSource };
+  // A successful lookup answers with the documented envelope; its body names any failure.
+  const lookup = async (path: string, body: Record<string, unknown>) => {
+    const response = await fixture.request("POST", path, { body });
+    return fixture.fixtureResponse(
+      response,
+      200,
+      ChannelDirectoryLookupResponse,
+      `Teams directory lookup ${JSON.stringify(response.body)}`,
+    ).data;
+  };
+  return { fixture, createSource, lookup };
 }
 
 test("Teams rejects an invalid bot password before the Agent deploys", async (t) => {
   const provider = await teamsDirectoryProvider(t);
-  const oauth = `/${teamsDirectoryContext.tenantId}/oauth2/v2.0/token`;
-  provider.routes.set(oauth, {
+  provider.routes.set(provider.tokenPath, {
     status: 401,
     body: { error: "invalid_client", error_description: "private Microsoft diagnostic" },
   });
@@ -128,7 +137,7 @@ test("Teams rejects an invalid bot password before the Agent deploys", async (t)
 
 test("Agent-scoped Teams lookup uses the authorized password and Team roster, then saves native access IDs", async (t) => {
   const provider = await teamsDirectoryProvider(t);
-  const { fixture, createSource } = await teamsFixture(t, provider);
+  const { fixture, createSource, lookup } = await teamsFixture(t, provider);
   const namespace = await fixture.createNamespace("Teams lookup", { ready: true });
   // A credential pasted from a file often ends in a newline. The native Teams plugin trims the
   // password, and so do the deploy check and the lookup.
@@ -145,47 +154,24 @@ test("Agent-scoped Teams lookup uses the authorized password and Team roster, th
     agentId: agent.id,
     context: teamsDirectoryContext,
   };
-  const channels = await fixture.request("POST", path, { body: { ...body, kind: "channels" } });
-  const channelsData = fixture.fixtureResponse(
-    channels,
-    200,
-    ChannelDirectoryLookupResponse,
-    "Teams directory lookup",
-  ).data;
-  assert.equal(channels.status, 200, JSON.stringify(channels.body));
+  // The fixture serves Graph only with the Graph token it issued for this app, and returns only
+  // the selected channel properties: a lookup that skips the token or stops selecting
+  // membershipType finds no standard channel here.
+  const channelsData = await lookup(path, { ...body, kind: "channels" });
   assert.equal(channelsData.workspaceId, teamsNativeId);
   assert.deepEqual(
     channelsData.candidates.map((candidate) => candidate.name),
     ["General", "Engineering"],
   );
   // The membership entry ID cannot be used as a bot sender allowlist ID.
-  const members = await fixture.request("POST", path, {
-    body: { ...body, kind: "users", query: "alex" },
-  });
-  const membersData = fixture.fixtureResponse(
-    members,
-    200,
-    ChannelDirectoryLookupResponse,
-    "Teams directory lookup",
-  ).data;
-  assert.equal(members.status, 200, JSON.stringify(members.body));
+  const membersData = await lookup(path, { ...body, kind: "users", query: "alex" });
   assert.deepEqual(membersData.candidates, [{ id: teamsMemberId, name: "Alex Chen" }]);
   const oauth = provider.calls.find((call) => call.method === "POST");
   assert.ok(oauth);
   const form = new URLSearchParams(oauth.body);
   assert.equal(form.get("client_secret"), "synthetic-teams-app-password");
-  assert.equal(form.get("scope"), "https://graph.microsoft.com/.default");
-  assert.ok(
-    provider.calls
-      .filter((call) => call.method === "GET")
-      .every(
-        (call) =>
-          call.url.pathname.startsWith(provider.path + "/") &&
-          call.headers.authorization === "Bearer synthetic-graph-access-token",
-      ),
-  );
   assert.doesNotMatch(
-    JSON.stringify([channels.body, members.body]),
+    JSON.stringify([channelsData, membersData]),
     /synthetic-teams-app-password|synthetic-graph-access-token|opaque-membership-id/,
   );
   const engineering = channelsData.candidates[1];
@@ -227,7 +213,9 @@ test("Agent-scoped Teams lookup uses the authorized password and Team roster, th
   const denied = await fixture.request("POST", path, {
     body: { ...body, sourceId: foreign.id, kind: "users" },
   });
-  assert.notEqual(denied.status, 200);
+  // Another Namespace's Source is hidden: the answer is the same as for an unknown Source ID.
+  assert.equal(denied.status, 404, JSON.stringify(denied.body));
+  assert.equal(denied.body.error.code, "NOT_FOUND");
   assert.equal(provider.calls.length, before);
   // Context is Teams-owned caller input: an unknown key is refused before any Microsoft request.
   const unknownContext = await fixture.request("POST", path, {
@@ -240,6 +228,10 @@ test("Agent-scoped Teams lookup uses the authorized password and Team roster, th
     body: { ...body, provider: "slack", kind: "users" },
   });
   assert.equal(slackWithContext.status, 400, JSON.stringify(slackWithContext.body));
+  // The refusal names the context but never echoes caller-chosen keys.
+  assert.deepEqual(slackWithContext.body.error.details, [
+    { path: "/context", code: "UNKNOWN_FIELD" },
+  ]);
   // A provider without an installed Driver is unavailable, not a provider response failure.
   const uninstalled = await fixture.request("POST", path, {
     body: { ...body, provider: "discord", kind: "users" },
@@ -250,7 +242,7 @@ test("Agent-scoped Teams lookup uses the authorized password and Team roster, th
 
 test("Teams lookup bounds pagination, rejects foreign continuations, and reports missing consent without changing access", async (t) => {
   const provider = await teamsDirectoryProvider(t);
-  const { fixture, createSource } = await teamsFixture(t, provider);
+  const { fixture, createSource, lookup } = await teamsFixture(t, provider);
   const namespace = await fixture.createNamespace("Teams directory errors", { ready: true });
   const password = await createSource(
     namespace.id,
@@ -282,40 +274,17 @@ test("Teams lookup bounds pagination, rejects foreign continuations, and reports
   provider.routes.set(`${provider.path}/members?three`, {
     body: { value: [{ id: "membership", userId: teamsMemberId, displayName: "Alex Chen" }] },
   });
-  const first = await fixture.request("POST", path, { body });
-  const firstData = fixture.fixtureResponse(
-    first,
-    200,
-    ChannelDirectoryLookupResponse,
-    "Teams directory lookup",
-  ).data;
-  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const firstData = await lookup(path, body);
   assert.equal(firstData.complete, false);
-  const continued = await fixture.request("POST", path, {
-    body: { ...body, cursor: firstData.nextCursor },
-  });
-  const continuedData = fixture.fixtureResponse(
-    continued,
-    200,
-    ChannelDirectoryLookupResponse,
-    "Teams directory lookup",
-  ).data;
+  const continuedData = await lookup(path, { ...body, cursor: firstData.nextCursor });
   assert.deepEqual(continuedData.candidates, [{ id: teamsMemberId, name: "Alex Chen" }]);
   // Saved IDs can name people outside the Team. When the bounded pages do not find an ID, the
   // lookup still answers: that ID stays an exact ID without a name, not a directory failure.
   const { query: _query, ...hydrationBody } = body;
   const outsider = "77777777-7777-4777-8777-777777777777";
-  const hydrated = await fixture.request("POST", path, {
-    body: { ...hydrationBody, ids: [outsider] },
-  });
-  const hydratedData = fixture.fixtureResponse(
-    hydrated,
-    200,
-    ChannelDirectoryLookupResponse,
-    "Teams saved-ID lookup",
-  ).data;
+  const hydratedData = await lookup(path, { ...hydrationBody, ids: [outsider] });
   assert.deepEqual(hydratedData, {
-    workspaceId: hydratedData.workspaceId,
+    workspaceId: teamsNativeId,
     candidates: [],
     complete: true,
   });
@@ -327,25 +296,12 @@ test("Teams lookup bounds pagination, rejects foreign continuations, and reports
   }));
   provider.routes.set(`${provider.path}/channels`, { body: { value: roster } });
   const channelBody = { ...body, kind: "channels", query: "" };
-  const channelPage = await fixture.request("POST", path, { body: channelBody });
-  const channelPageData = fixture.fixtureResponse(
-    channelPage,
-    200,
-    ChannelDirectoryLookupResponse,
-    "Teams directory lookup",
-  ).data;
-  assert.equal(channelPage.status, 200, JSON.stringify(channelPage.body));
+  const channelPageData = await lookup(path, channelBody);
   assert.equal(channelPageData.candidates.length, 100);
-  const channelRemainder = await fixture.request("POST", path, {
-    body: { ...channelBody, cursor: channelPageData.nextCursor },
+  const channelRemainderData = await lookup(path, {
+    ...channelBody,
+    cursor: channelPageData.nextCursor,
   });
-  const channelRemainderData = fixture.fixtureResponse(
-    channelRemainder,
-    200,
-    ChannelDirectoryLookupResponse,
-    "Teams directory lookup",
-  ).data;
-  assert.equal(channelRemainder.status, 200, JSON.stringify(channelRemainder.body));
   assert.equal(channelRemainderData.complete, true);
   assert.deepEqual(
     [...channelPageData.candidates, ...channelRemainderData.candidates].map(

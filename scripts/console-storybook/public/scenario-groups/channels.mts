@@ -84,7 +84,7 @@ export function channelsScenarios({
       },
       actions: [click("Edit Microsoft Teams")],
       description:
-        "App and tenant IDs, app password Secret, channel access, optional outgoing-file storage with sharing information, and personal-message policies.",
+        "App and tenant IDs, app password Credential Source, channel access, optional outgoing-file storage with sharing information, and personal-message policies.",
     },
     teamsInheritedChannelAccess: {
       group: "Components/Channels",

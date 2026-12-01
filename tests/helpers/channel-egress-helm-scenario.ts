@@ -44,6 +44,17 @@ function array(value: unknown): Record<string, unknown>[] {
   assert.ok(Array.isArray(value));
   return value.map(object);
 }
+function podWithRole(pods: unknown[] | undefined, role: "gateway" | "agent") {
+  return pods
+    ?.map(object)
+    .find((pod) => object(object(pod.metadata).labels)["openclaw.dev/workload-role"] === role);
+}
+function containerEnv(pod: Record<string, unknown>) {
+  return array(array(object(pod.spec).containers)[0]!.env);
+}
+function httpsProxy(env: Record<string, unknown>[]) {
+  return string(env.find((entry) => entry.name === "HTTPS_PROXY")?.value);
+}
 
 export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgrade: boolean }) {
   const { context } = boundedTeardown(t, { label: "Helm channel proof cleanup" });
@@ -575,6 +586,18 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
     );
     return object(result.body.data);
   };
+  // The serving pointer is committed before all activation work finishes. Wait for the public
+  // deployment outcome, including workspace-node reload; a failed deployment stops the scenario.
+  const waitForDeployment = (description: string, path: string, revisionId: string) =>
+    waitFor(
+      description,
+      async () => {
+        const deployment = await api("GET", `${path}/deployments/${revisionId}`);
+        assert.notEqual(deployment.status, "failed", JSON.stringify(deployment.error));
+        return deployment.status === "succeeded";
+      },
+      480_000,
+    );
   assert.equal((await request("GET", "/installation")).status, 200);
   const space = await api("POST", "/namespaces", { name: `channel-proof-${suffix}` }, 201);
   const namespaceId = string(space.id);
@@ -720,14 +743,10 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
     const freePath = `/namespaces/${namespaceId}/agents/${String(channelFreeAgent.id)}`;
     await api("POST", `${freePath}/runtime-credentials`, {});
     const freeRevision = await api("POST", `${freePath}/deploy`, undefined, 202);
-    await waitFor(
+    await waitForDeployment(
       "the original channel-free Agent deployment",
-      async () => {
-        const state = await api("GET", `${freePath}/deployments/${String(freeRevision.id)}`);
-        assert.notEqual(state.status, "failed", JSON.stringify(state.error));
-        return state.status === "succeeded";
-      },
-      480_000,
+      freePath,
+      String(freeRevision.id),
     );
     await api("PUT", `${freePath}/workspace/files/USER.md`, { content: workspaceMarker });
   }
@@ -1175,13 +1194,9 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
         `openclaw.dev/agent=${transitionAgentId},openclaw.dev/revision=${String(accepted.id)}`,
       );
       assert.ok(freePods);
-      const freeGateway = freePods
-        .map(object)
-        .find(
-          (pod) => object(object(pod.metadata).labels)["openclaw.dev/workload-role"] === "gateway",
-        );
+      const freeGateway = podWithRole(freePods, "gateway");
       assert.ok(freeGateway);
-      const freeEnv = array(array(object(freeGateway.spec).containers)[0]!.env);
+      const freeEnv = containerEnv(freeGateway);
       assert.ok(
         !freeEnv.some((entry) =>
           ["HTTPS_PROXY", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"].includes(string(entry.name)),
@@ -1230,17 +1245,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       async () => (await api("GET", agentPath)).activeRevisionId === revision.id,
       480_000,
     );
-    // The serving pointer is committed before all activation work finishes.
-    // Wait for the public deployment outcome, including workspace-node reload.
-    await waitFor(
-      "the complete deployment outcome",
-      async () => {
-        const deployment = await api("GET", `${agentPath}/deployments/${String(revision.id)}`);
-        assert.notEqual(deployment.status, "failed", JSON.stringify(deployment.error));
-        return deployment.status === "succeeded";
-      },
-      480_000,
-    );
+    await waitForDeployment("the complete deployment outcome", agentPath, String(revision.id));
     const pods = await resources(
       "pods",
       tenant,
@@ -1248,17 +1253,11 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       `openclaw.dev/agent=${agentId},openclaw.dev/revision=${String(revision.id)}`,
     );
     assert.ok(pods);
-    gatewayPod = pods
-      .map(object)
-      .find(
-        (pod) => object(object(pod.metadata).labels)["openclaw.dev/workload-role"] === "gateway",
-      );
-    const harnessPod = pods
-      .map(object)
-      .find((pod) => object(object(pod.metadata).labels)["openclaw.dev/workload-role"] === "agent");
+    gatewayPod = podWithRole(pods, "gateway");
+    const harnessPod = podWithRole(pods, "agent");
     assert.ok(gatewayPod && harnessPod);
-    const gatewayEnv = array(array(object(gatewayPod.spec).containers)[0]!.env);
-    const harnessEnv = array(array(object(harnessPod.spec).containers)[0]!.env);
+    const gatewayEnv = containerEnv(gatewayPod);
+    const harnessEnv = containerEnv(harnessPod);
     assert.ok(!gatewayEnv.some((entry) => entry.name === "OPENAI_API_KEY"));
     if (!upgrade) {
       const stagedName = `gateway-secrets-${kubernetesHash(agentId)}-${kubernetesHash(string(revision.id))}`;
@@ -1296,7 +1295,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
         ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "HTTPS_PROXY"].includes(string(entry.name)),
       ),
     );
-    const proxy = string(gatewayEnv.find((entry) => entry.name === "HTTPS_PROXY")?.value);
+    const proxy = httpsProxy(gatewayEnv);
     const gatewayName = string(object(gatewayPod.metadata).name);
     assert.deepEqual(await probeChannelConnect(tenant, gatewayName, proxy, "slack.com"), {
       status: 200,
@@ -1427,14 +1426,10 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
     const teamsPath = `/namespaces/${namespaceId}/agents/${teamsAgentId}`;
     await api("POST", `${teamsPath}/runtime-credentials`, {});
     const teamsRevision = await api("POST", `${teamsPath}/deploy`, undefined, 202);
-    await waitFor(
+    await waitForDeployment(
       "the Teams revision to finish activation",
-      async () => {
-        const deployment = await api("GET", `${teamsPath}/deployments/${string(teamsRevision.id)}`);
-        assert.notEqual(deployment.status, "failed", JSON.stringify(deployment.error));
-        return deployment.status === "succeeded";
-      },
-      480_000,
+      teamsPath,
+      string(teamsRevision.id),
     );
     const teamsPods = await resources(
       "pods",
@@ -1442,14 +1437,10 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       "-l",
       `openclaw.dev/agent=${string(teamsAgent.id)},openclaw.dev/revision=${string(teamsRevision.id)}`,
     );
-    const teamsGateway = teamsPods
-      ?.map(object)
-      .find(
-        (pod) => object(object(pod.metadata).labels)["openclaw.dev/workload-role"] === "gateway",
-      );
+    const teamsGateway = podWithRole(teamsPods, "gateway");
     assert.ok(teamsGateway);
-    const teamsEnv = array(array(object(teamsGateway.spec).containers)[0]!.env);
-    const teamsProxy = string(teamsEnv.find((entry) => entry.name === "HTTPS_PROXY")?.value);
+    const teamsEnv = containerEnv(teamsGateway);
+    const teamsProxy = httpsProxy(teamsEnv);
     const teamsPod = string(object(teamsGateway.metadata).name);
     assert.equal(teamsEnv.find((entry) => entry.name === "OPENCLAW_PROXY_ACTIVE")?.value, "1");
     // The Harness route bypasses the process-wide proxy; Envoy would refuse it.
@@ -1479,11 +1470,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
     }
     assert.ok(gatewayPod);
     const slackPod = string(object(gatewayPod.metadata).name);
-    const slackProxy = string(
-      array(array(object(gatewayPod.spec).containers)[0]!.env).find(
-        (entry) => entry.name === "HTTPS_PROXY",
-      )?.value,
-    );
+    const slackProxy = httpsProxy(containerEnv(gatewayPod));
     for (const [pod, otherProxy, host] of [
       [slackPod, teamsProxy, teamsFileHost],
       [teamsPod, slackProxy, "slack.com"],
@@ -1494,9 +1481,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
         "a Gateway cannot use another Agent's listener",
       );
     }
-    const teamsHarness = teamsPods
-      ?.map(object)
-      .find((pod) => object(object(pod.metadata).labels)["openclaw.dev/workload-role"] === "agent");
+    const teamsHarness = podWithRole(teamsPods, "agent");
     assert.ok(teamsHarness);
     assert.notEqual(
       (
@@ -1525,14 +1510,10 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       },
     );
     const combined = await api("POST", `${teamsPath}/deploy`, undefined, 202);
-    await waitFor(
+    await waitForDeployment(
       "the combined channel revision to finish activation",
-      async () => {
-        const deployment = await api("GET", `${teamsPath}/deployments/${string(combined.id)}`);
-        assert.notEqual(deployment.status, "failed", JSON.stringify(deployment.error));
-        return deployment.status === "succeeded";
-      },
-      480_000,
+      teamsPath,
+      string(combined.id),
     );
     const combinedPods = await resources(
       "pods",
@@ -1540,18 +1521,10 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       "-l",
       `openclaw.dev/agent=${teamsAgentId},openclaw.dev/revision=${string(combined.id)}`,
     );
-    const combinedGateway = combinedPods
-      ?.map(object)
-      .find(
-        (pod) => object(object(pod.metadata).labels)["openclaw.dev/workload-role"] === "gateway",
-      );
+    const combinedGateway = podWithRole(combinedPods, "gateway");
     assert.ok(combinedGateway);
     const combinedPod = string(object(combinedGateway.metadata).name);
-    const combinedProxy = string(
-      array(array(object(combinedGateway.spec).containers)[0]!.env).find(
-        (entry) => entry.name === "HTTPS_PROXY",
-      )?.value,
-    );
+    const combinedProxy = httpsProxy(containerEnv(combinedGateway));
     for (const host of ["slack.com", "graph.microsoft.com", teamsFileHost]) {
       assert.deepEqual(
         await probeChannelConnect(tenant, combinedPod, combinedProxy, host),

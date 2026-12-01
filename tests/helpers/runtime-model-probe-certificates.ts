@@ -6,7 +6,7 @@ interface ModelProbeCertificateOptions {
   caName: string;
   dnsNames?: string[];
   run?: OpenSslRunner | undefined;
-  slackStandIn?: boolean;
+  channelStandIn?: boolean;
 }
 
 // Callers own subprocess policy and cleanup. The CA and leaf each reuse their
@@ -16,7 +16,7 @@ export async function createModelProbeCertificates({
   caName,
   run,
   dnsNames = ["api.openai.com"],
-  slackStandIn = false,
+  channelStandIn = false,
 }: ModelProbeCertificateOptions): Promise<void> {
   const caKeyPem: unknown = sharedRsaPrivateKeyPem("model-probe-ca");
   const leafKeyPem: unknown = sharedRsaPrivateKeyPem("model-probe-leaf");
@@ -28,7 +28,9 @@ export async function createModelProbeCertificates({
     commonName: dnsNames[0],
     subjectAltName: [
       ...dnsNames,
-      ...(slackStandIn ? ["slack.com", "wss-primary.slack.com", "login.microsoftonline.com"] : []),
+      ...(channelStandIn
+        ? ["slack.com", "wss-primary.slack.com", "login.microsoftonline.com"]
+        : []),
     ]
       .map((name) => `DNS:${name}`)
       .join(","),

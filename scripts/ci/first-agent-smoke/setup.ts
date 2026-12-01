@@ -320,12 +320,12 @@ export async function routeModelProvider(
     journey = "PROBE_PUBLIC_READ_JOURNEY",
     cleanup = [],
     credentialDigests,
-    slackStandIn = false,
+    channelStandIn = false,
   }: {
     journey?: string;
     cleanup?: (() => Promise<unknown>)[];
     credentialDigests?: Record<string, string>;
-    slackStandIn?: boolean;
+    channelStandIn?: boolean;
   } = {},
 ) {
   await run("docker", ["network", "create", "--subnet", modelNetwork.subnet, modelNetwork.name]);
@@ -368,7 +368,7 @@ export async function routeModelProvider(
     `PROBE_ENDPOINT_ECHO_PATTERN=${noncePattern}`,
     "--env",
     `${journey}=1`,
-    ...(slackStandIn ? ["--env", "PROBE_SLACK_STANDIN=1"] : []),
+    ...(channelStandIn ? ["--env", "PROBE_CHANNEL_STANDIN=1"] : []),
     // With digests, the stand-in answers only these credentials and names each caller.
     ...(credentialDigests === undefined ? [] : ["--env", "PROBE_ENDPOINT_CREDENTIAL_DIGESTS"]),
     "--entrypoint",
@@ -396,7 +396,7 @@ export async function routeModelProvider(
     modelAddress,
     platformNamespace: stack.state.platformNamespace,
     serverFile: "oce-first-agent-smoke.server",
-    additionalHosts: slackStandIn
+    additionalHosts: channelStandIn
       ? ["slack.com", "wss-primary.slack.com", "login.microsoftonline.com"]
       : [],
   });

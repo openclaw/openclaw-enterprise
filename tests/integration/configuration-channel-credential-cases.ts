@@ -39,6 +39,7 @@ import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/sr
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { channelProxyEnvironmentRefusal } from "../helpers/refusal-text.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const schemaContext = {
@@ -317,10 +318,7 @@ export function registerConfigurationChannelCredentialCases(
         ] satisfies [string, string, string][]
       ).map(([parent, name, value]): [OpenClawConfigurationDocument, string] => [
         { ...valid, env: parent === "env" ? { [name]: value } : { vars: { [name]: value } } },
-        setting(
-          `${parent}.${name}`,
-          "must not be set: Kubernetes Compute owns channel proxy transport and guarded-fetch trust",
-        ),
+        channelProxyEnvironmentRefusal(`${parent}.${name}`),
       ]),
       [
         { ...valid, channels: { discord: { enabled: true } } },

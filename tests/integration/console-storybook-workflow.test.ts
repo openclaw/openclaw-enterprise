@@ -319,6 +319,16 @@ test("directory preview uses Credential Sources and rejects malformed lookups", 
     { id: "GDEMO124", name: "incident-private" },
   ]);
   assert.deepEqual((await lookup({ query: "😀".repeat(200) })).candidates, []);
+  // Teams lookups carry exactly the app, tenant and Team UUIDs its Channel Driver declares.
+  const teamsContext = {
+    appId: "11111111-1111-4111-8111-111111111111",
+    tenantId: "22222222-2222-4222-8222-222222222222",
+    teamId: "33333333-3333-4333-8333-333333333333",
+  };
+  assert.deepEqual(
+    (await lookup({ provider: "msteams", context: teamsContext, query: "sam" })).candidates,
+    [{ id: "55555555-5555-4555-8555-555555555555", name: "Sam Rivers" }],
+  );
 
   const count = evidence.directoryResponses.length;
   async function rejected(body: unknown, message: string) {
@@ -353,6 +363,17 @@ test("directory preview uses Credential Sources and rejects malformed lookups", 
     { ...base, cursor: "unknown-preview-page" },
     "The preview cursor is not recognized.",
   );
+  // Like the API, context a provider's Driver does not declare is refused: Slack declares none.
+  for (const body of [
+    { ...base, context: teamsContext },
+    { ...base, provider: "msteams" },
+    { ...base, provider: "msteams", context: { ...teamsContext, tenant: "extra" } },
+  ]) {
+    await rejected(
+      body,
+      "The directory request does not match this channel provider. Check its settings and retry.",
+    );
+  }
   await assert.rejects(fixture(url, { method: "POST", body: "{" }), SyntaxError);
 });
 
