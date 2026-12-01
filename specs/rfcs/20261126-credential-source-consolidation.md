@@ -16,7 +16,7 @@ Move Secret Driver out of the top-level credential resource model:
 
 - **Operators manage Credential Sources** for credentials selected by Agents or authorized service operations.
 - **Administrators manage Credential Clients** for OAuth client secrets and GitHub App signing keys used to issue or renew Source credentials.
-- **OCC TokenService uses Secret Driver privately** to store Source and Client material. Secret Driver remains an Installation-selected Driver, but no longer exposes a separate user-managed Secret resource. Other TokenService implementations own their storage.
+- **OCC TokenService uses Secret Driver for storage.** OCC owns Source and Client metadata and checks permissions on their APIs. Secret Driver remains an Installation-selected backend, and other TokenService implementations continue to own their storage.
 
 **Breaking changes:** After consumers switch, discard pre-1.0 Namespace Secrets and their values. Users recreate credentials as Sources and update their bindings. Dedicated Codex without a Sandbox and Credential Proxy is deferred from 1.0. This includes its direct API-key and imported PAT startup paths.
 
@@ -25,11 +25,11 @@ Move Secret Driver out of the top-level credential resource model:
 ## Public resources and private storage
 
 - **Public Namespace Secret, removed:** A top-level OCC resource with its own ID, IAM, and CRUD API. Reads return metadata only.
-- **Private Secret, retained:** Storage used by OCC TokenService through `SecretDriver.privateSecrets`. Users manage its Source or Client, not a separate Secret resource.
+- **Private credential material, retained:** OCC TokenService stores Source values and Client keys through the top-level Secret Driver methods. The Console lists authorized Source and Client records from OCC. The storage backend has no separate user-facing inventory.
 - **Delivery copies, retained:** Compute owns workload copies; Credential Proxy owns its delivery copies. An OpenShell-owned Source can use its authoritative Provider directly instead of a copy.
 - **Platform secrets, retained:** Operators provision database, OCC signing, and TLS credentials separately. Kubernetes Deployments keep references to those Secrets across Pod restarts.
 
-Public and private Secrets can both use Kubernetes Secrets as their physical storage. Delivery copies may be shared or remain until cleanup succeeds.
+Kubernetes Secrets can store both credential material and delivery copies. Compute and Credential Proxy manage their copies separately from the Source or Client that owns the stored material.
 
 ## Consumers and recipients
 
@@ -124,7 +124,7 @@ Use Source IAM and existing target permissions. Remove the public Secret IAM cat
 
 - **Channel:** Change `ChannelCredentialReader` from a Secret Driver callback to transient TokenService Source use. Recheck target, Source, and owner around provider I/O, outside the write transaction.
 - **Compute:** Use Gateway startup delivery for admitted embedded credentials. Keep the credential input expected by the embedded runtime. For the upstream proxy, pin the Source ID and TokenService instance in the revision. Worker supplies `authorize(signal): Promise<void>` and `resolve(signal): Promise<{ value: string; version: string }>` in Compute's revision context. Compute authorizes before reuse and resolves only for Envoy. Remove `secretEnvironment` after its callers have replacements.
-- **Secret:** Retain `SecretDriver.privateSecrets`. After public material is discarded and private storage and cleanup are qualified, remove the Namespace Secret methods.
+- **Secret:** Keep the existing top-level storage operations and remove `SecretDriver.privateSecrets`. The Driver uses the stable Installation and owner identity to address material and verifies exact ownership before use or deletion. It replaces an exact value atomically for OAuth rotation. After an interrupted create, cleanup uses the same address and requires proof of ownership. Keep existing Source and Client material at its current address. Any selected backend, including Vault when integrated, uses this contract. Use the original Driver to discard old public material before removing the legacy records.
 
 ## Delivery order
 
@@ -149,4 +149,5 @@ Hiding the Secret page while retaining its API would still leave duplicate crede
 - **Real callers:** Register regular Agent workflow integration for PostgreSQL Worker/Compute, Gateway Slack startup, model Proxy admission, authenticated channel egress, repair, and Namespace teardown.
 - **Embedded model:** On Kubernetes, run an embedded OpenClaw turn using a directly delivered Source. Verify the runtime receives the expected credential input and uses its configured endpoint. Verify a managed redeploy picks up a replacement, Stop clears the old copy, and another Agent can still use the Source.
 - **Lifecycle:** Verify redeploy, revocation, Stop, retirement, abandonment, and Pod-before-Secret cleanup. Distinguish fixtures or process-environment proof from native provider use; live Slack messages require separate authorization.
+- **Custody:** Exercise Source and Client storage through TokenService. Verify existing material remains readable, a stale OAuth replacement cannot overwrite the current value, and an owner mismatch blocks reads and deletion. Qualify each selected Driver against these behaviors.
 - **Removal:** The Console Credentials tab has one inventory and one create action for Credential Sources. Verify no supported caller or new work uses public Secret CRUD, references, IAM, or persistence. A backend identity mismatch prevents deletion. Uncertain cleanup retains the record and blocks schema removal. Private Source and Client custody and Compute copies remain intact.
