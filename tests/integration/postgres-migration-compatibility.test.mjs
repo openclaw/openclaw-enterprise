@@ -43,6 +43,7 @@ import { migrateWithHistory } from "../../scripts/migration-history.mjs";
 import { createPostgresPool } from "../../packages/occ/src/state/postgres-pool.ts";
 import { PostgresWorkQueue } from "../../packages/occ/src/index.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { withPool } from "../helpers/postgres-database.mjs";
 import {
   assertReleasedControllerCompatibility,
   assertReleasedControllerIAMCompatibility,
@@ -2460,86 +2461,90 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
   const application = new URL(db.migrationUrl);
   application.username = "occ_app";
   application.password = "occ-app-local";
-  const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
-  try {
-    const state = new PostgresPlatformState(pool);
-    const loadedAgent = await state.read((view) =>
-      view.agents.findAgent(namespaceId, original.agent_id),
-    );
-    assert.equal(loadedAgent?.id, original.agent_id);
-    const preRevisions = await state.read((view) =>
-      view.revisions.listRevisions(namespaceId, original.agent_id),
-    );
-    assert.deepEqual(
-      preRevisions.map((rev) => rev.revision).sort((a, b) => a - b),
-      [1, 2, 3],
-      "All pre-0103 revisions must decode cleanly after migration 0103",
-    );
+  // The history fixture drops this database when the subtest ends. Wait for all
+  // pooled sessions to close before teardown can terminate a still-closing client.
+  await withPool(
+    application.toString(),
+    async (pool) => {
+      const state = new PostgresPlatformState(pool);
+      const loadedAgent = await state.read((view) =>
+        view.agents.findAgent(namespaceId, original.agent_id),
+      );
+      assert.equal(loadedAgent?.id, original.agent_id);
+      const preRevisions = await state.read((view) =>
+        view.revisions.listRevisions(namespaceId, original.agent_id),
+      );
+      assert.deepEqual(
+        preRevisions.map((rev) => rev.revision).sort((a, b) => a - b),
+        [1, 2, 3],
+        "All pre-0103 revisions must decode cleanly after migration 0103",
+      );
 
-    const agentPrSpec = makeGitHubPrSpec({ subjectKind: "agent", version: policyVersion });
-    const refused = (candidate, number = 6) =>
-      assert.rejects(insert(candidate, number), {
-        code: "23514",
-        constraint: "agent_revisions_execution_admission",
-      });
+      const agentPrSpec = makeGitHubPrSpec({ subjectKind: "agent", version: policyVersion });
+      const refused = (candidate, number = 6) =>
+        assert.rejects(insert(candidate, number), {
+          code: "23514",
+          constraint: "agent_revisions_execution_admission",
+        });
 
-    // Executable-subject GitHub PR revision continues to work after migration 0103.
-    await insert(makeGitHubPrSpec({ subjectKind: "binary", version: policyVersion }), 4);
+      // Executable-subject GitHub PR revision continues to work after migration 0103.
+      await insert(makeGitHubPrSpec({ subjectKind: "binary", version: policyVersion }), 4);
 
-    // After migration 0103, Agent-subject GitHub PR publication persists and loads cleanly.
-    const inserted = await db.app.query(
-      `INSERT INTO occ.agent_revisions
+      // After migration 0103, Agent-subject GitHub PR publication persists and loads cleanly.
+      const inserted = await db.app.query(
+        `INSERT INTO occ.agent_revisions
        (id,namespace_id,agent_id,revision_number,backend_id,admitted_spec,admitted_at)
        SELECT $1,namespace_id,agent_id,5,backend_id,$2::jsonb,now()
        FROM occ.agent_revisions WHERE id=$3
        RETURNING id`,
-      [`rev_${randomUUID()}`, JSON.stringify(agentPrSpec), original.id],
-    );
-    const newRevisionId = inserted.rows[0].id;
-    const loadedNew = await state.read((view) =>
-      view.revisions.findRevision(namespaceId, original.agent_id, newRevisionId),
-    );
-    assert.equal(loadedNew?.id, newRevisionId);
-    assert.equal(loadedNew.revision, 5);
-    assert.ok(
-      loadedNew.credentialDeployment?.injectionPolicies
-        .find((p) => p.bindingRef === "repository")
-        ?.allowedRequests.some(
-          (r) =>
-            r.subject === "agent" &&
-            r.host === "api.github.com" &&
-            r.requestPolicy?.type === "http" &&
-            r.requestPolicy.method === "POST" &&
-            r.requestPolicy.path === "/repos/acme/app/pulls",
-        ),
-    );
+        [`rev_${randomUUID()}`, JSON.stringify(agentPrSpec), original.id],
+      );
+      const newRevisionId = inserted.rows[0].id;
+      const loadedNew = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, original.agent_id, newRevisionId),
+      );
+      assert.equal(loadedNew?.id, newRevisionId);
+      assert.equal(loadedNew.revision, 5);
+      assert.ok(
+        loadedNew.credentialDeployment?.injectionPolicies
+          .find((p) => p.bindingRef === "repository")
+          ?.allowedRequests.some(
+            (r) =>
+              r.subject === "agent" &&
+              r.host === "api.github.com" &&
+              r.requestPolicy?.type === "http" &&
+              r.requestPolicy.method === "POST" &&
+              r.requestPolicy.path === "/repos/acme/app/pulls",
+          ),
+      );
 
-    // Migration 0103 must still reject mixed subjects, non-POST /pulls, and read-only PR publication.
-    const mixedSubject = structuredClone(agentPrSpec);
-    mixedSubject.credential_deployment.injectionPolicies[1].allowedRequests[3] = {
-      binary: "/usr/local/bin/gh",
-      host: "api.github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "POST", path: "/repos/acme/app/pulls" },
-    };
-    await refused(mixedSubject, 6);
+      // Migration 0103 must still reject mixed subjects, non-POST /pulls, and read-only PR publication.
+      const mixedSubject = structuredClone(agentPrSpec);
+      mixedSubject.credential_deployment.injectionPolicies[1].allowedRequests[3] = {
+        binary: "/usr/local/bin/gh",
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http", method: "POST", path: "/repos/acme/app/pulls" },
+      };
+      await refused(mixedSubject, 6);
 
-    const nonPostPulls = structuredClone(agentPrSpec);
-    nonPostPulls.credential_deployment.networkAccessPolicy.allowed[4].requestPolicy.method = "GET";
-    nonPostPulls.credential_deployment.injectionPolicies[1].allowedRequests[3].requestPolicy.method =
-      "GET";
-    await refused(nonPostPulls, 6);
+      const nonPostPulls = structuredClone(agentPrSpec);
+      nonPostPulls.credential_deployment.networkAccessPolicy.allowed[4].requestPolicy.method =
+        "GET";
+      nonPostPulls.credential_deployment.injectionPolicies[1].allowedRequests[3].requestPolicy.method =
+        "GET";
+      await refused(nonPostPulls, 6);
 
-    const readPolicyVersion = await setSandboxPolicyGrants([
-      { repository: "acme/app", access: "read" },
-    ]);
-    await refused(
-      makeGitHubPrSpec({ subjectKind: "agent", access: "read", version: readPolicyVersion }),
-      6,
-    );
-  } finally {
-    await pool.end();
-  }
+      const readPolicyVersion = await setSandboxPolicyGrants([
+        { repository: "acme/app", access: "read" },
+      ]);
+      await refused(
+        makeGitHubPrSpec({ subjectKind: "agent", access: "read", version: readPolicyVersion }),
+        6,
+      );
+    },
+    { max: 1 },
+  );
 }
 
 test(
