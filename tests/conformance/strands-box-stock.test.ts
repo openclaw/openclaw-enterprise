@@ -27,10 +27,22 @@ import {
   strandsBoxResources,
   strandsBoxResourceInputs,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
-import { validateConfiguration } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import {
+  StrandsBoxSandboxDriver,
+  validateConfiguration,
+} from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
-import { preparedHarness, selection, stagedStockFixture } from "../fixtures/strands-box.ts";
-import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
+import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
+import {
+  preparedHarness,
+  preparedHarnessFixture,
+  selection,
+  stagedStockFixture,
+} from "../fixtures/strands-box.ts";
+import {
+  gatewayRouting,
+  routedGatewayConfiguration,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
@@ -1294,4 +1306,101 @@ test("admission policy renderer restricts stock-refresh Secret exclusively to st
   assert.ok(rendered.includes("stock-refresh"));
   assert.ok(rendered.includes("/run/strands-refresh"));
   assert.ok(rendered.includes("tokens.json"));
+});
+
+test("custom Dedicated Codex configurations reach the revision listener in stock and receiver modes", async () => {
+  const driver = new StrandsBoxSandboxDriver(selection("oce-tenant"), {
+    id: "strands",
+    authentication: { mode: "inCluster" },
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    routing: gatewayRouting,
+  });
+  const baseGateway = { ...routedGatewayConfiguration(), controlUi: { enabled: false } };
+  const cases: readonly [string, OpenClawConfigurationDocument, string | undefined][] = [
+    [
+      "codex model without plugin block",
+      {
+        agents: {
+          defaults: {
+            model: "codex/gpt-5.1",
+            models: { "codex/gpt-5.1": { agentRuntime: { id: "codex" } } },
+          },
+        },
+        gateway: baseGateway,
+      },
+      undefined,
+    ],
+    [
+      "openai model with custom appServer and approvalPolicy",
+      {
+        agents: {
+          defaults: {
+            model: "openai/gpt-5.1",
+            models: { "openai/gpt-5.1": { agentRuntime: { id: "codex" } } },
+          },
+        },
+        gateway: baseGateway,
+        plugins: {
+          entries: {
+            codex: {
+              enabled: true,
+              config: {
+                appServer: {
+                  transport: "websocket",
+                  url: "wss://other.example.test",
+                  authToken: "${APP_SERVER_URL}",
+                  headers: { Host: "other.example.test" },
+                  approvalPolicy: "on-request",
+                },
+              },
+            },
+          },
+        },
+      },
+      'approval_policy = "on-request"',
+    ],
+  ];
+
+  for (const [, raw, expectedApprovalLine] of cases) {
+    const { context, objects } = await preparedHarnessFixture(raw, driver);
+    // Compute renders the Gateway's document from the revision: only references to the
+    // listener, its token and its certificate, and no caller header on that connection.
+    const gatewayDocument = [...objects.values()].find(
+      (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+    );
+    assert.ok(gatewayDocument);
+    const { codex } = JSON.parse(gatewayDocument.data["openclaw.json"]).plugins.entries;
+    // Compute adds its own native hook relay to the same block.
+    const { nativeHookRelay: _relay, ...appServer } = codex.config.appServer;
+    assert.deepEqual(
+      [codex.enabled, appServer],
+      [
+        true,
+        {
+          ...(expectedApprovalLine !== undefined && { approvalPolicy: "on-request" }),
+          mode: "guardian",
+          transport: "websocket",
+          url: "${APP_SERVER_URL}",
+          authToken: "${APP_SERVER_TOKEN}",
+          tlsPeerCertificate: "${OPENCLAW_HARNESS_TLS_PEER_CERTIFICATE}",
+          sandbox: "danger-full-access",
+          approvalsReviewer: "user",
+        },
+      ],
+    );
+    const configToml = context.requirements.files.find((file) => file.name === "config.toml");
+    assert.ok(configToml);
+    if (expectedApprovalLine === undefined) {
+      assert.doesNotMatch(configToml.content, /approval_policy/u);
+    } else {
+      assert.match(configToml.content, new RegExp(expectedApprovalLine, "u"));
+    }
+
+    const stock = render(context, selection(context.namespace.name));
+    assert.equal(stock.workload.stockTransport, true);
+    assert.match(stock.data["box.toml"]!, /secret\.inject = "phantom"/u);
+
+    const receiver = render(context, selection());
+    assert.match(receiver.data["box.toml"]!, /container-agent = true/u);
+  }
 });

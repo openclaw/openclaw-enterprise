@@ -53,6 +53,7 @@ import type {
   CredentialProjection,
   ErrorDetail,
   OpenClawConfigurationDocument,
+  OpenClawConfigurationValue,
   RepositoryNetworkPolicy,
   RevisionHarnessDescriptor,
   SandboxDriver,
@@ -627,7 +628,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     harness: Readonly<RevisionHarnessDescriptor>,
   ): OpenClawConfigurationDocument {
     this.requireHarness(harness);
-    function object(value: unknown): Record<string, unknown> {
+    function object(value: unknown): Record<string, OpenClawConfigurationValue> {
       if (value === undefined) {
         return {};
       }
@@ -638,13 +639,20 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           "Strands Box requires object-shaped Codex configuration.",
         );
       }
-      return record;
+      return record as Record<string, OpenClawConfigurationValue>;
     }
     const plugins = object(configuration.plugins);
     const entries = object(plugins.entries);
     const codex = object(entries.codex);
     const config = object(codex.config);
-    const { networkProxy: _networkProxy, ...appServer } = object(config.appServer);
+    // The Gateway authenticates directly to the Strands listener. Custom headers
+    // can change the TLS hostname or override its Authorization header.
+    const {
+      networkProxy: _networkProxy,
+      headers: _headers,
+      mode,
+      ...appServer
+    } = object(config.appServer);
     // Box owns process, filesystem and network isolation. A native proxy or
     // workspace-write profile would require a second, unavailable sandbox.
     // Preserve the admitted approval policy and keep its reviewer human-owned.
@@ -661,6 +669,13 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
               ...config,
               appServer: {
                 ...appServer,
+                // Match the Dedicated Codex preset when the caller omits its mode.
+                mode: mode === undefined ? "guardian" : mode,
+                // Use the Agent’s transport token only with the listener and
+                // certificate that Compute supplies for this revision.
+                transport: "websocket",
+                url: "${APP_SERVER_URL}",
+                authToken: "${APP_SERVER_TOKEN}",
                 tlsPeerCertificate: "${OPENCLAW_HARNESS_TLS_PEER_CERTIFICATE}",
                 sandbox: "danger-full-access",
                 approvalsReviewer: "user",
