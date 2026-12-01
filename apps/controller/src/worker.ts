@@ -1813,8 +1813,8 @@ export class ControllerWorker {
     }
     this.closing = true;
     await this.stopLoop();
-    // A failed protected Driver close must not leave the database pool open.
-    await closeResources(this.protectedDriver, this.state);
+    // A failed Sandbox registration close must not leave the database pool open.
+    await closeResources(this.protectedDriver ?? this.credentialDeliveryRegistration, this.state);
     this.emit({ event: "worker.stopped" });
   }
 
@@ -2110,7 +2110,8 @@ export class ControllerWorker {
     if (this.configuration?.computeLifecycleHooks !== undefined) {
       lifecycleDrivers.push(this.configuration);
     }
-    const lifecycle = this.protectedDriver ? this.protectedDriver.lifecycleDriver : this.sandbox;
+    const owner = this.protectedDriver ?? this.credentialDeliveryRegistration;
+    const lifecycle = owner ? owner.lifecycleDriver : this.sandbox;
     if (lifecycle?.computeLifecycleHooks !== undefined) {
       lifecycleDrivers.push(lifecycle);
     }
@@ -6661,6 +6662,7 @@ export class ControllerWorker {
           source,
           bindings: repository.bindings,
           grants,
+          ceiling: this.tokenServiceDrivers?.installation.repositoryNetworkPolicyCeiling ?? [],
         },
       )?.credentialRequests;
       const injections = policy.injectionPolicies.filter(
@@ -6933,6 +6935,7 @@ export class ControllerWorker {
     // Readiness callbacks must not delay Compute or the next claim renewal.
     // health() serializes its own updates and reports failures separately.
     void this.health(false);
+    let outcome: { ok: true; value: T } | { ok: false; error: unknown };
     try {
       // The worker is serial: Compute may end an optional in-pass wait early
       // when other Work could be claimed, instead of holding it back (D221).
@@ -6941,21 +6944,30 @@ export class ControllerWorker {
       // superseded version's own yielded stop, whose next pass just rechecks its drain; a
       // deployment whose predecessor's drain ended deploys next. Every wait that asks is optional and bounded, so this only lets it
       // run to its own end (findings 1093, 1090, 1108).
-      return await withComputeAbortSignal(operation.signal, () =>
+      const value = await withComputeAbortSignal(operation.signal, () =>
         withComputeWorkWaiting(
           (wait) => this.queue.claimableWorkWaiting({ except: this.stopYields.waiting(wait) }),
           () => effect(operation.signal),
         ),
       );
+      outcome = { ok: true, value };
+    } catch (error) {
+      outcome = { ok: false, error };
     } finally {
       clearInterval(heartbeat);
       this.abort.signal.removeEventListener("abort", stopping);
       await pending.catch(() => {});
       clearTimeout(lapse);
-      if (lost !== undefined) {
-        throw new ClaimLeaseLostError(lost);
-      }
     }
+    // A lost claim lease supersedes the effect outcome (whether it returned or
+    // failed/aborted after the lease lapsed).
+    if (lost !== undefined) {
+      throw new ClaimLeaseLostError(lost);
+    }
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+    return outcome.value;
   }
 
   /**

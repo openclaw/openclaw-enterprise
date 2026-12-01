@@ -21,11 +21,11 @@ import {
   grantMember,
   memberRole,
 } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { bindRole, grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
 import {
@@ -2337,8 +2337,7 @@ test("deployment delivers a Channel Source only through the captured validator",
     },
   });
   channel.validateCredentials = validate;
-  controller.registerDriver(channel);
-  controller.selectDriver("channel", channel.id);
+  controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
 
   const first = await fixture.request("POST", `${path}/deploy-first`, {
@@ -3058,8 +3057,7 @@ test("deploy checks repository policy authority and freezes the selected Sandbox
           throw error;
         }
       };
-      controller.registerDriver(channel);
-      controller.selectDriver("channel", channel.id);
+      controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
       const deployBound = (guarded: boolean) =>
         guarded
           ? fixture.request("POST", boundPath + "/deploy-first", { body: intent })

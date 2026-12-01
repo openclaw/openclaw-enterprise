@@ -67,6 +67,13 @@ export interface ApproverFieldOptions {
   lazyNames?: boolean;
 }
 
+type ApproverField = HTMLElement & {
+  refreshNames?(): void;
+  pauseNames?(): void;
+  isCurrent?(): boolean;
+  setLabel?(value: string): void;
+};
+
 export interface PluginFieldsOptions {
   input: HTMLTextAreaElement;
   catalog?: PluginFieldCatalog | null;
@@ -85,10 +92,7 @@ export interface PluginFieldsOptions {
     stage: (sourceId: string) => boolean,
   ) => HTMLElement | null;
   saveHint?: string;
-  createApproverField?: (options: ApproverFieldOptions) => HTMLElement & {
-    refreshNames?(): void;
-    pauseNames?(): void;
-  };
+  createApproverField?: (options: ApproverFieldOptions) => ApproverField;
 }
 
 // The editor changes a freshly parsed copy; API contracts remain read-only.
@@ -253,6 +257,7 @@ export function createPluginFields({
   const tabs = [newTabState(), newTabState()] as const;
   let renderedTab: PluginTabState | null = null;
   let renderedPlugin: string | null = null;
+  let renderedApprovers: { field: ApproverField; draft: string } | undefined;
 
   function newTabState(): PluginTabState {
     return { activeId: null, query: "", toolQuery: "", expanded: new Set() };
@@ -667,6 +672,7 @@ export function createPluginFields({
     options: readonly Choice<Value>[],
     onChange: (value: Value) => void,
     supported = true,
+    toolPolicy?: keyof PluginToolPolicy,
     unsupportedLabel = "Not supported",
   ) {
     const choices: readonly Choice<Value>[] =
@@ -684,6 +690,9 @@ export function createPluginFields({
     );
     if (!choices.some(([key]) => key === value)) {
       control.append(element("option", { value, disabled: true }, `${value} (unsupported)`));
+    }
+    if (toolPolicy) {
+      control.dataset.toolControl = toolPolicy;
     }
     control.dataset.policyUnsupported = String(!supported);
     control.value = value;
@@ -720,6 +729,7 @@ export function createPluginFields({
       ],
       onChange,
       modes.length > 0,
+      scope === "tools" ? "approval" : undefined,
     );
     field.querySelector("select")?.setAttribute("aria-label", `${name} require approval for`);
     return field;
@@ -777,6 +787,7 @@ export function createPluginFields({
       ],
       (value) => writePolicy("reviewer", value || undefined),
       Boolean(capabilities) && canSelectReviewer,
+      defaults ? undefined : "reviewer",
       options.reviewerDisabledLabel,
     );
     if (!canSelectReviewer && options.reviewerDisabledReason) {
@@ -811,6 +822,7 @@ export function createPluginFields({
           ],
           (value) => writePolicy("enabled", value === "" ? undefined : value === "true"),
           supported?.enabled === true,
+          defaults ? undefined : "enabled",
         ),
         approval,
         reviewer,
@@ -822,10 +834,14 @@ export function createPluginFields({
     };
   }
 
-  function updateDetailDisabled(invalidSelection: boolean) {
+  function updateDetailDisabled(invalidSelection: boolean, retainedApprovers?: HTMLElement) {
     for (const node of detail.querySelectorAll<
       HTMLInputElement | HTMLSelectElement | HTMLButtonElement
     >("input, select, button")) {
+      // The live directory owns its paging buttons, including while a lookup is pending.
+      if (retainedApprovers?.contains(node)) {
+        continue;
+      }
       node.disabled =
         disabled ||
         (invalidSelection && node.dataset.discovery !== "true") ||
@@ -968,8 +984,7 @@ export function createPluginFields({
     } else {
       badgeText = "Inherits defaults";
     }
-    // Keep the pressed text connected. The checkbox and policy fields need new
-    // handlers bound to the latest selection and permissions.
+    // Keep the pressed control connected and bind its handlers to the current policy.
     const summary = retained?.querySelector(":scope > summary") ?? element("summary");
     const heading =
       retained?.querySelector(".plugin-tool-heading") ??
@@ -978,7 +993,6 @@ export function createPluginFields({
       retained?.querySelector(".plugin-tool-actions") ??
       element("span", { className: "plugin-tool-actions" });
     if (retained) {
-      actions.querySelector("input")?.remove();
       for (const hint of summary.querySelectorAll(".plugin-id, .plugin-tool-description")) {
         hint.remove();
       }
@@ -989,12 +1003,22 @@ export function createPluginFields({
       element("strong", {}, tool.name),
       badgeText === null ? null : element("span", { className: "badge" }, badgeText),
     ]);
+    const enabledOverride =
+      savedPolicy === null
+        ? null
+        : (retained?.querySelector<HTMLInputElement>("input.plugin-tool-switch") ??
+          element("input", {
+            type: "checkbox",
+            className: "plugin-tool-switch",
+            "data-tool-control": "switch",
+          }));
     patchChildren(actions, [
       element(
         "span",
         { className: "button button--sm plugin-tool-policy-action" },
         savedPolicy === null ? "Details" : "Tool policy",
       ),
+      enabledOverride,
     ]);
     if (tool.name !== tool.id) {
       actions.before(element("code", { className: "hint plugin-id" }, tool.id));
@@ -1032,7 +1056,7 @@ export function createPluginFields({
     toolDetails.append(row);
     toolDetails.open = expanded;
     toolDetails.ontoggle = null;
-    if (savedPolicy === null) {
+    if (savedPolicy === null || !enabledOverride) {
       return toolDetails;
     }
 
@@ -1115,21 +1139,19 @@ export function createPluginFields({
         ),
       );
     }
-    const enabledOverride = element("input", {
-      type: "checkbox",
-      className: "plugin-tool-switch",
-      "aria-label": `${tool.name} enabled override`,
-      title: managed ? "Enable this tool" : "Tool enabled override: a dash inherits plugin policy",
-      checked: policy.enabled === true,
-    });
+    enabledOverride.setAttribute("aria-label", `${tool.name} enabled override`);
+    enabledOverride.title = managed
+      ? "Enable this tool"
+      : "Tool enabled override: a dash inherits plugin policy";
+    enabledOverride.defaultChecked = policy.enabled === true;
+    enabledOverride.checked = policy.enabled === true;
     enabledOverride.indeterminate = !managed && policy.enabled === undefined;
     enabledOverride.dataset.policyUnsupported = String(
       !selected?.enabled ||
         (managed ? !supported?.enabled : tool.available === false || !supported?.enabled),
     );
-    enabledOverride.addEventListener("click", (event) => event.stopPropagation());
-    enabledOverride.addEventListener("change", () => writeTool("enabled", enabledOverride.checked));
-    actions.append(enabledOverride);
+    enabledOverride.onclick = (event) => event.stopPropagation();
+    enabledOverride.onchange = () => writeTool("enabled", enabledOverride.checked);
     toolDetails.ontoggle = () => {
       if (toolDetails.open) {
         toolApprovers?.refreshNames?.();
@@ -1171,6 +1193,12 @@ export function createPluginFields({
     const focusedHeading = active?.matches(".plugin-detail h3");
     const focusedBack = active?.matches(".plugin-back");
     const focusedToolDisclosure = active?.matches(".plugin-tool-row > summary");
+    const focusedToolControl = active?.getAttribute("data-tool-control");
+    const focusedToolSwitch = focusedToolControl === "switch";
+    const pressedSwitchTop =
+      focusedToolSwitch && active?.matches(":active:hover")
+        ? active.getBoundingClientRect().top
+        : undefined;
     const diagnostic = jsonObjectDiagnostic(input.value);
     const values = selections(diagnostic);
     const catalogLoading = !configuredOnly && catalog?.status === "loading";
@@ -1225,6 +1253,13 @@ export function createPluginFields({
       clearDetails(tabs[1]);
     }
     const samePlugin = renderedTab === tabState() && renderedPlugin === tabState().activeId;
+    const currentCard = samePlugin
+      ? detail.querySelector<HTMLDivElement>(":scope > .plugin-card")
+      : null;
+    const previousApprovers = renderedApprovers;
+    renderedApprovers = undefined;
+    let retainedApprovers: ApproverField | undefined;
+    let approverSlot: HTMLElement | undefined;
     renderedTab = tabState();
     renderedPlugin = renderedTab.activeId;
     const open = renderedTab.expanded;
@@ -1543,9 +1578,41 @@ export function createPluginFields({
           createApproverField &&
           capabilities?.approvers?.plugin === true
         ) {
-          details.append(
-            createApproverField({
-              label: `${entry.name} plugin approvers`,
+          const label = `${entry.name} plugin approvers`;
+          const eligible =
+            savedAgent &&
+            dialog.open &&
+            !disabled &&
+            !focusRefusal &&
+            catalog?.canLoad &&
+            (catalog.status === "loading" || catalog.status === "ready") &&
+            !catalog.access &&
+            !catalog.checkingCapabilities &&
+            !reloadRequired &&
+            selected.enabled &&
+            entry.available !== false &&
+            !entry.toolError;
+          // Only discovery redrew the same saved draft. Leave its directory connected so
+          // the lookup, selection and native edit continue under their original owner.
+          if (
+            eligible &&
+            previousCatalog &&
+            previousApprovers &&
+            previousApprovers.draft === input.value &&
+            previousApprovers.field.parentElement === currentCard &&
+            previousApprovers.field.isConnected &&
+            !previousApprovers.field.closest("[inert]") &&
+            previousApprovers.field.isCurrent?.() &&
+            previousApprovers.field.setLabel
+          ) {
+            previousApprovers.field.setLabel(label);
+            retainedApprovers = previousApprovers.field;
+            renderedApprovers = previousApprovers;
+            approverSlot = element("div");
+            details.append(approverSlot);
+          } else {
+            const field = createApproverField({
+              label,
               getValue: () => selections()?.[entry.id]?.approvers,
               onChange: (approvers) =>
                 updateSelection(entry.id, (selection) => {
@@ -1556,8 +1623,12 @@ export function createPluginFields({
                   }
                 }),
               inheritedLabel: "Inherit Agent default approvers",
-            }),
-          );
+            });
+            details.append(field);
+            if (eligible) {
+              renderedApprovers = { field, draft: input.value };
+            }
+          }
         }
         const driverFields: HTMLElement[] = [];
         const properties = capabilities?.driverPolicySchema.properties;
@@ -1821,10 +1892,7 @@ export function createPluginFields({
       const sameEntry = previousEntry === entry;
       const finishedLoading =
         previousEntry?.toolStatus === "loading" && entry.toolStatus === "loaded";
-      const card =
-        samePlugin &&
-        focusedToolDisclosure &&
-        focusedPlugin === entry.id &&
+      const pressCard =
         (sameEntry || finishedLoading) &&
         !entry.toolError &&
         entry.available !== false &&
@@ -1833,15 +1901,22 @@ export function createPluginFields({
         !focusRefusal &&
         !catalog?.access &&
         !reloadRequired
-          ? detail.querySelector<HTMLDivElement>(":scope > .plugin-card")
+          ? currentCard
           : null;
       const pressed =
-        card?.contains(active) && active?.matches(":active")
+        (focusedToolDisclosure ||
+          (focusedToolSwitch &&
+            active?.matches(":enabled") &&
+            selected?.enabled &&
+            capabilities?.tools.enabled)) &&
+        focusedPlugin === entry.id &&
+        pressCard?.contains(active) &&
+        active?.matches(":active")
           ? active.closest<HTMLDetailsElement>(
               ".plugin-tool-row:not([hidden], [data-tool-unavailable])",
             )
           : null;
-      // Chromium cancels the click if the pressed summary leaves the document.
+      // Chromium cancels the click if the pressed control leaves the document.
       const pressedTool = pressed && focusedTool ? tools.get(focusedTool) : undefined;
       const retained =
         pressedTool &&
@@ -1850,15 +1925,55 @@ export function createPluginFields({
         matchesTool(pressedTool, tabState().toolQuery.toLowerCase())
           ? pressed
           : null;
-      if (retained && card) {
-        for (const child of [...card.children]) {
-          if (child !== retained) {
+      // Pressing the label text need not focus its checkbox. Keep both connected
+      // only while the same enabled control still edits the same plugin.
+      const pressedEnable =
+        !retained &&
+        dialog.open &&
+        credentialSlots.length === 0 &&
+        catalog?.status === "ready" &&
+        catalog.canLoad !== false &&
+        previousCatalog?.status === "ready" &&
+        previousCatalog.canLoad !== false &&
+        !previousCatalog.access &&
+        !previousCatalog.reloadRequired &&
+        previousEntry?.available !== false &&
+        !previousEntry?.toolError &&
+        pressCard?.dataset.plugin === entry.id
+          ? pressCard.querySelector<HTMLInputElement>(
+              ":scope > .plugin-controls > .plugin-toggle:active > input:enabled",
+            )
+          : null;
+      const pressedControls =
+        pressedEnable &&
+        pressedEnable.checked === selected?.enabled &&
+        !pressedEnable.closest("[hidden], [inert]") &&
+        pressedEnable.checkVisibility({ visibilityProperty: true })
+          ? pressedEnable.closest<HTMLElement>(".plugin-controls")
+          : null;
+      const nextControls =
+        pressedControls && details.querySelector(":scope > .plugin-controls:has(> .plugin-toggle)");
+      const kept = retained ?? (nextControls && pressedControls);
+      if ((kept || retainedApprovers) && currentCard) {
+        for (const child of [...currentCard.children]) {
+          if (child !== kept && child !== retainedApprovers) {
             child.remove();
           }
         }
-        card.prepend(...details.children);
-        card.style.minBlockSize = "";
-        details = card;
+        let before = currentCard.firstElementChild;
+        for (const child of [...details.children]) {
+          if (child === nextControls && kept) {
+            // Both actions read the current selection by plugin ID.
+            patchChildren(kept, [...child.childNodes]);
+            before = kept.nextElementSibling;
+          } else if (child === approverSlot && retainedApprovers) {
+            before = retainedApprovers.nextElementSibling;
+          } else {
+            currentCard.insertBefore(child, before);
+          }
+        }
+        currentCard.style.minBlockSize = "";
+        details = currentCard;
       }
       let insertBefore = retained;
       for (const tool of tools.values()) {
@@ -1883,7 +1998,7 @@ export function createPluginFields({
         }
       }
       filterTools();
-      if (!retained) {
+      if (details !== currentCard) {
         detail.replaceChildren(details);
       }
     } else if (configuredOnly && values === null) {
@@ -1897,7 +2012,10 @@ export function createPluginFields({
         ),
       );
     }
-    updateDetailDisabled(values === null);
+    if (previousApprovers && !retainedApprovers) {
+      previousApprovers.field.pauseNames?.();
+    }
+    updateDetailDisabled(values === null, retainedApprovers);
     if (active?.hasAttribute("data-recheck-accounts") && catalog?.access === "checking") {
       recheckAccess.focus();
     } else if (active === recheckAccess && accessActions.hidden && !focusRefusal) {
@@ -1919,17 +2037,30 @@ export function createPluginFields({
       }
     } else if ((focusedHeading || focusedBack) && focusedPlugin === tabState().activeId) {
       detail.querySelector<HTMLElement>(focusedBack ? ".plugin-back" : "h3")?.focus();
-    } else if (focused || focusedToolDisclosure) {
-      // Details can supply a tool's name after its disclosure already has focus.
+    } else if (
+      (focused || focusedToolDisclosure || focusedToolControl) &&
+      !retainedApprovers?.contains(active)
+    ) {
+      // Discovery can change a tool's name while one of its controls has focus.
       const selector = focusedToolDisclosure
         ? ".plugin-tool-row:not([hidden]) > summary"
-        : "[aria-label]";
+        : focusedToolControl
+          ? "input.plugin-tool-switch:enabled, .plugin-tool-row[open] select[data-tool-control]:enabled"
+          : "[aria-label]";
       const control = [...detail.querySelectorAll<HTMLElement>(selector)].find(
         (node) =>
-          (focusedToolDisclosure || node.getAttribute("aria-label") === focused) &&
           node.closest<HTMLElement>(".plugin-card")?.dataset.plugin === focusedPlugin &&
-          node.closest<HTMLElement>("[data-tool]")?.dataset.tool === focusedTool,
+          node.closest<HTMLElement>("[data-tool]")?.dataset.tool === focusedTool &&
+          (focusedToolControl
+            ? node.dataset.toolControl === focusedToolControl &&
+              !node.closest("[hidden], [inert]") &&
+              node.checkVisibility({ visibilityProperty: true })
+            : focusedToolDisclosure || node.getAttribute("aria-label") === focused),
       );
+      // A changed row height can move the pressed switch out from under the pointer.
+      if (pressedSwitchTop !== undefined && control && control === active) {
+        detail.scrollTop += control.getBoundingClientRect().top - pressedSwitchTop;
+      }
       control?.focus();
       if (focusedSelection && control instanceof HTMLInputElement && control.type === "search") {
         control.setSelectionRange(...focusedSelection);
@@ -1962,6 +2093,10 @@ export function createPluginFields({
     refresh: () => render(),
     setDisabled(value: boolean) {
       disabled = value;
+      if (value) {
+        renderedApprovers?.field.pauseNames?.();
+        renderedApprovers = undefined;
+      }
       // The selections JSON stays readable, focusable and copyable; the rest goes inert.
       for (const child of section.children) {
         if (child !== json) {
