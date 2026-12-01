@@ -1,4 +1,5 @@
 import type { AgentRevision, SandboxPolicySnapshot } from "@openclaw-enterprise/contracts";
+import { SandboxNetworkPolicyConflictError } from "@openclaw-enterprise/occ";
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import {
@@ -17,6 +18,44 @@ import {
   sameOpenShellPolicy,
 } from "./openshell-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./openshell-sandbox-errors.ts";
+
+function stagedHttpRuleName(
+  route: {
+    readonly binary: string;
+    readonly host: string;
+    readonly port: number;
+    readonly path: string;
+    readonly provider?: string;
+  },
+  index: number,
+): string {
+  return `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, route.provider ?? "public", index]), 16)}`;
+}
+
+export function stagedAdmittedHttpRuleNames(
+  revision: Readonly<AgentRevision>,
+  defaults: SandboxPolicySnapshot["defaults"],
+  nativeSourceOwner = false,
+): ReadonlySet<string> {
+  const deployment = revision.credentialDeployment;
+  if (!deployment) {
+    return new Set();
+  }
+  const { credentialRoutes, publicRoutes } = compileOpenShellCredentialPolicy(
+    deployment,
+    defaults,
+    nativeSourceOwner,
+  );
+  const compiled = [...credentialRoutes, ...publicRoutes];
+  const names = new Set<string>();
+  for (const [index, route] of compiled.entries()) {
+    if ("provider" in route && route.binding.consumer.kind === "repository") {
+      continue;
+    }
+    names.add(stagedHttpRuleName(route, index));
+  }
+  return names;
+}
 
 export function stagedCredentialPolicies(
   policy: Readonly<Record<string, unknown>>,
@@ -97,6 +136,40 @@ export function stagedCredentialPolicies(
   );
   const additions = openShellAgentNetworkRules(snapshot.additions) as Record<string, unknown>;
   const original = { ...additions };
+  for (const grant of snapshot.additions) {
+    const name = `${AGENT_POLICY_PREFIX}${grant.id}`;
+    const rule = original[name];
+    for (const route of httpDestinations) {
+      if (!openShellNetworkRouteMayOverlap({ [name]: rule }, route)) {
+        continue;
+      }
+      const model = routes.find(
+        (candidate) =>
+          candidate.binding.consumer.kind === "model" &&
+          candidate.binary === grant.binary &&
+          candidate.host.toLowerCase() === grant.host.toLowerCase() &&
+          candidate.port === route.port,
+      );
+      if (
+        !model ||
+        (route.binary === grant.binary &&
+          (!("binding" in route) || route.binding.bindingRef !== model.binding.bindingRef)) ||
+        snapshot.additions.filter((candidate) =>
+          openShellNetworkRouteMayOverlap(
+            {
+              [`${AGENT_POLICY_PREFIX}${candidate.id}`]:
+                original[`${AGENT_POLICY_PREFIX}${candidate.id}`],
+            },
+            model,
+          ),
+        ).length !== 1
+      ) {
+        throw new SandboxNetworkPolicyConflictError(
+          "The requested network additions overlap a staged credential route.",
+        );
+      }
+    }
+  }
   for (const [name, rule] of Object.entries(additions)) {
     const desired = withoutHttpRoutes(rule);
     if (sameOpenShellPolicy(rule, desired)) {
@@ -190,7 +263,7 @@ export function stagedCredentialPolicies(
       matchingRoutes.length === 1 &&
       Object.hasOwn(original, originalName)
         ? originalName
-        : `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(JSON.stringify([route.binary, route.host.toLowerCase(), route.port, route.path, "provider" in route ? route.provider : "public", index]), 16)}`;
+        : stagedHttpRuleName(route, index);
     if (Object.hasOwn(admitted, name)) {
       credentialPolicyFailure();
     }

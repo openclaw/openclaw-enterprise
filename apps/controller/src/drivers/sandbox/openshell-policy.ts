@@ -144,8 +144,17 @@ export function sameOpenShellPolicy(left: unknown, right: unknown): boolean {
 /** Bind fixed policy while Agent grants and Proxy-owned credential routes are reconciled. */
 export function openShellPolicyBaselineDigest(
   policy: Readonly<Record<string, unknown>>,
-  stagedRepository = false,
+  options:
+    | boolean
+    | {
+        readonly stagedRepository?: boolean;
+        readonly allowedStagedHttpRules?: ReadonlySet<string>;
+      } = false,
 ): string {
+  const stagedRepository =
+    typeof options === "boolean" ? options : options.stagedRepository === true;
+  const allowedStagedHttpRules =
+    typeof options === "boolean" ? undefined : options.allowedStagedHttpRules;
   const network = asRecord(policy.network_policies) ?? {};
   const baseline = canonical({
     ...policy,
@@ -153,6 +162,7 @@ export function openShellPolicyBaselineDigest(
       Object.entries(network).filter(
         ([name]) =>
           !name.startsWith(AGENT_POLICY_PREFIX) &&
+          !(allowedStagedHttpRules?.has(name) ?? false) &&
           (!stagedRepository ||
             (!name.startsWith(OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX) &&
               !name.startsWith(OPEN_SHELL_STAGED_HTTP_RULE_PREFIX))),

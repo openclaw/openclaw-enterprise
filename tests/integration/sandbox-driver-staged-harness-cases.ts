@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -233,6 +234,95 @@ export async function verifyStagedModelPolicyObservation(
   });
   assert.deepEqual(loaded, retained, "new model-only policy keeps the same canonical shape");
   assert.equal((await driver.observeNetworkPolicy(context, revision.sandboxPolicy!)).matches, true);
+
+  // Live policy application on a running staged-model Sandbox preserves the staged model
+  // credential route while merging disjoint Agent additions, and refuses overlapping routes.
+  const extraGrant = {
+    id: "extra-api",
+    binary: "/usr/bin/curl",
+    host: "extra.example.test",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const updatedSnapshot = driver.admitNetworkPolicy(
+    [grant, extraGrant],
+    2,
+    revision.sandboxPolicy!.defaults,
+  );
+  await driver.applyNetworkPolicy(context, {
+    snapshot: updatedSnapshot,
+    expectedProviderVersion: "1",
+    operationId: randomUUID(),
+  });
+  const updatedNetworks = (loaded as { network_policies: Record<string, unknown> })
+    .network_policies;
+  assert.deepEqual(
+    updatedNetworks["oce-agent-model"],
+    retained.network_policies["oce-agent-model"],
+  );
+  assert.ok(updatedNetworks["oce-agent-extra-api"]);
+  assert.equal((await driver.observeNetworkPolicy(context, updatedSnapshot)).matches, true);
+
+  // Overlapping wildcard or alternate-binary additions must fail closed before UpdateConfig.
+  let updateCallsDuringRefusal = 0;
+  const previousUpdatePolicy = gateway.updatePolicy;
+  gateway.updatePolicy = async (input, signal) => {
+    updateCallsDuringRefusal++;
+    await previousUpdatePolicy(input, signal);
+  };
+  for (const overlapping of [
+    {
+      id: "wildcard-model",
+      binary: "/usr/bin/curl",
+      host: "*.openai.com",
+      ports: [{ from: 443, to: 443 }],
+    },
+    {
+      id: "other-binary-model",
+      binary: "/usr/bin/curl",
+      host: "api.openai.com",
+      ports: [{ from: 443, to: 443 }],
+    },
+  ]) {
+    const overlappingSnapshot = driver.admitNetworkPolicy(
+      [grant, overlapping],
+      3,
+      revision.sandboxPolicy!.defaults,
+    );
+    await assert.rejects(
+      driver.applyNetworkPolicy(context, {
+        snapshot: overlappingSnapshot,
+        expectedProviderVersion: "1",
+        operationId: randomUUID(),
+      }),
+      /overlap a staged credential route/,
+    );
+  }
+  assert.equal(updateCallsDuringRefusal, 0);
+  gateway.updatePolicy = previousUpdatePolicy;
+
+  // Clearing back to empty additions keeps the staged model credential route under its
+  // oce-staged-http-* name and still passes managed baseline verification on subsequent reads.
+  const clearedSnapshot = driver.admitNetworkPolicy([], 3, revision.sandboxPolicy!.defaults);
+  await driver.applyNetworkPolicy(context, {
+    snapshot: clearedSnapshot,
+    expectedProviderVersion: "1",
+    operationId: randomUUID(),
+  });
+  const clearedNetworks = (loaded as { network_policies: Record<string, unknown> })
+    .network_policies;
+  const stagedModelRule = Object.entries(clearedNetworks).find(([name]) =>
+    name.startsWith("oce-staged-http-"),
+  );
+  assert.ok(stagedModelRule, "clearing additions must preserve the staged model credential rule");
+  assert.equal(clearedNetworks["oce-agent-extra-api"], undefined);
+  assert.equal((await driver.observeNetworkPolicy(context, clearedSnapshot)).matches, true);
+  // Restoring the original snapshot returns to the retained canonical policy for the next check.
+  await driver.applyNetworkPolicy(context, {
+    snapshot: revision.sandboxPolicy!,
+    expectedProviderVersion: "1",
+    operationId: revision.id,
+  });
+  assert.deepEqual(loaded, retained);
 
   // A new revision combines the model with native Git. The Proxy, rather than the
   // generic Sandbox compiler, owns Git's exact service-query authorization.
@@ -1760,8 +1850,27 @@ ${NATIVE_WORKER_ENTRYPOINT}
   await driver.prepareStagedHarness(context, projections);
   await driver.activateStagedHarness(context);
 
-  // Revocation leaves the model and credential-free discovery routes active. Replay
-  // must avoid another UpdateConfig.
+  // Live-applied disjoint Agent additions coexist with staged credential withdrawal.
+  const extraGrant = {
+    id: "live-extra",
+    binary: "/usr/bin/curl",
+    host: "live-extra.example.test",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const liveSnapshot = driver.admitNetworkPolicy(
+    [...revision.sandboxPolicy!.additions, extraGrant],
+    2,
+    revision.sandboxPolicy!.defaults,
+  );
+  await driver.applyNetworkPolicy(context, {
+    snapshot: liveSnapshot,
+    expectedProviderVersion: gateway.sandboxes.get(sandbox.name)!.resourceVersion!,
+    operationId: randomUUID(),
+  });
+  assert.ok(policyRevision.network_policies["oce-agent-live-extra"]);
+
+  // Revocation leaves the model, live-applied Agent rule, and credential-free discovery routes
+  // active. Replay must avoid another UpdateConfig.
   const activePolicy = structuredClone(policyRevision);
   const retainedNetworks = Object.fromEntries(
     Object.entries(activePolicy.network_policies).filter(([, { endpoints }]) =>
@@ -1775,6 +1884,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
   await driver.withdrawStagedCredentialRoute(context, target.sandboxId, pluginBinding.bindingRef);
   assert.equal(policyVersion, activeVersion + 1, "a retry must observe the already reduced policy");
 
+  // Restore the revision's original additions before checking recovery against revision.sandboxPolicy.
+  const baseRetainedNetworks = Object.fromEntries(
+    Object.entries(retainedNetworks).filter(([name]) => name !== "oce-agent-live-extra"),
+  );
   // The selected Proxy removes the withdrawn Provider. Recovery must keep the model and
   // independent public discovery without recreating the Plugin's injection or exclusive route.
   gateway.sandboxes.set(sandbox.name, {
@@ -1782,13 +1895,13 @@ ${NATIVE_WORKER_ENTRYPOINT}
     spec: { ...gateway.sandboxes.get(sandbox.name)!.spec!, providers: [provider] },
     resourceVersion: "3",
   });
-  assert.equal((await driver.observeNetworkPolicy(context, revision.sandboxPolicy!)).matches, true);
+  assert.equal((await driver.observeNetworkPolicy(context, liveSnapshot)).matches, true);
   await driver.applyNetworkPolicy(context, {
     snapshot: revision.sandboxPolicy!,
     expectedProviderVersion: "3",
     operationId: revision.id,
   });
-  assert.deepEqual(policyRevision.network_policies, retainedNetworks);
+  assert.deepEqual(policyRevision.network_policies, baseRetainedNetworks);
   await driver.prepareStagedHarness(context, [projections[0]!]);
 
   // An absent required model blocks policy application even when optional Plugins were removed.

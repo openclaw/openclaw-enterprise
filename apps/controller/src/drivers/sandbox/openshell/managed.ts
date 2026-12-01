@@ -42,6 +42,7 @@ import {
 import type { openShellManagedMcpPolicies } from "../openshell-managed-mcp-policy.ts";
 import type { openShellPluginPolicy } from "../openshell-plugin-policy.ts";
 import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "../openshell-policy.ts";
+import { stagedAdmittedHttpRuleNames } from "../openshell-staged-credential-policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 import {
   deleteRetiredGitProviders,
@@ -802,20 +803,33 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       throw new Error("Managed Sandbox requires current policy observation.");
     }
     const { policy } = await client.getPolicyStatus(request, signal);
-    const stagedRepository =
+    const staged =
       revision.executionAdmission.mode === "standalone" &&
       revision.executionAdmission.version === 8 &&
       revision.sandboxDriverId === this.id &&
-      revision.credentialDeployment?.proxyDriverId === this.id &&
-      revision.credentialDeployment.bindings.some(
+      revision.credentialDeployment?.proxyDriverId === this.id;
+    const stagedRepository =
+      staged &&
+      revision.credentialDeployment!.bindings.some(
         (binding) =>
           binding.consumer.kind === "repository" &&
           binding.projection.presentation === "github_repository" &&
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
+    const baselineOptions = stagedRepository
+      ? true
+      : staged && revision.sandboxPolicy !== undefined
+        ? {
+            allowedStagedHttpRules: stagedAdmittedHttpRuleNames(
+              revision,
+              revision.sandboxPolicy.defaults,
+              this.nativeSourceOwner,
+            ),
+          }
+        : false;
     if (
       sandbox.annotations[POLICY_BASELINE] !==
-      openShellPolicyBaselineDigest(policy, stagedRepository)
+      openShellPolicyBaselineDigest(policy, baselineOptions)
     ) {
       throw new SandboxNetworkPolicyConflictError(
         "Live Sandbox policy differs from its admitted baseline.",

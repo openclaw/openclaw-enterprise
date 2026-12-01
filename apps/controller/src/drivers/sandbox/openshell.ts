@@ -3301,7 +3301,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   protected readonly openShellGit: OpenShellGitRuntime | undefined;
   readonly repositoryAccess?: NonNullable<SandboxDriver["repositoryAccess"]>;
 
-  private get nativeSourceOwner(): boolean {
+  protected get nativeSourceOwner(): boolean {
     return this.backend.drivers.token_service !== undefined;
   }
 
@@ -5605,12 +5605,48 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         "The admitted staged credential routes differ from the revision.",
       );
     }
-    const retained = Object.fromEntries(
-      Object.entries(admittedNetworks).filter(([name]) => Object.hasOwn(currentNetworks, name)),
-    );
+    const isAgentAddition = (name: string, value: unknown): boolean => {
+      if (
+        removable.has(name) ||
+        (!name.startsWith(AGENT_POLICY_PREFIX) && !name.startsWith("oce-staged-extra-"))
+      ) {
+        return false;
+      }
+      const rule = asRecord(value);
+      const endpoints = rule?.endpoints;
+      if (!rule || !Array.isArray(endpoints) || endpoints.length === 0) {
+        return false;
+      }
+      return endpoints.every((entry) => {
+        const endpoint = asRecord(entry);
+        return (
+          endpoint !== undefined &&
+          endpoint.credential_binding === undefined &&
+          endpoint.rules === undefined &&
+          endpoint.mcp === undefined &&
+          endpoint.tls === "NETWORK_TLS_MODE_SKIP"
+        );
+      });
+    };
+    const retained = Object.fromEntries([
+      ...Object.entries(admittedNetworks)
+        .filter(([name]) => Object.hasOwn(currentNetworks, name))
+        .map(([name, value]) => [
+          name,
+          isAgentAddition(name, value) && isAgentAddition(name, currentNetworks[name])
+            ? currentNetworks[name]
+            : value,
+        ]),
+      ...Object.entries(currentNetworks).filter(
+        ([name, value]) => !Object.hasOwn(admittedNetworks, name) && isAgentAddition(name, value),
+      ),
+    ]);
     if (
       Object.keys(admittedNetworks).some(
-        (name) => !Object.hasOwn(currentNetworks, name) && !removable.has(name),
+        (name) =>
+          !Object.hasOwn(currentNetworks, name) &&
+          !removable.has(name) &&
+          !isAgentAddition(name, admittedNetworks[name]),
       ) ||
       !sameOpenShellPolicy(current.policy, { ...admitted, network_policies: retained })
     ) {
@@ -5763,7 +5799,10 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     }
     if (
       context.revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
-      input.snapshot.repositoryNetworkPolicy !== undefined
+      input.snapshot.repositoryNetworkPolicy !== undefined ||
+      context.revision.credentialDeployment?.bindings.some(
+        ({ consumer }) => consumer.kind === "repository",
+      )
     ) {
       throw new Error("Deploy a new revision to change repository network policy.");
     }
