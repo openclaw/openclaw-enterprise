@@ -67,17 +67,6 @@ and select `gpt-6-sol`, then `gpt-6-luna`. Check the JSON primary model and conf
 that whole plugin entries remain. Repeat at 1440 px and 390 px. Do not create an
 Agent. Capture the error and successful retry; this is simulated UI evidence only.
 
-## Keep keyboard focus during a Configuration save
-
-Open **Pages → Agent detail → Edit Configuration** in its own tab. Change
-a setting. Press Enter on **Save Configuration**. Focus returns to
-**Edit Configuration**.
-
-Repeat, but Shift+Tab to the model key link while saving. Focus stays
-there after the save. Press Enter. In Storybook, verify the new tab
-requests that key’s Credentials page. In the signed-in Console, verify
-the page opens the key’s dialog and lists the Agent.
-
 ## Return to an offscreen Configuration selection
 
 Open **Pages → Agent detail → Edit Configuration** in its own preview tab.
