@@ -4,7 +4,10 @@ import {
   platformPod,
   validatePlatformRuntime,
 } from "./platform-runtime.ts";
-import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
+import {
+  isNativeStagedRepositoryRevision,
+  PlatformCheckpointError,
+} from "@openclaw-enterprise/contracts";
 import { admitsRepositoryWorkspace } from "../../sandbox/repository-workspace.ts";
 import { enabledChannelEntries } from "@openclaw-enterprise/occ";
 import { resolveChannelRouting } from "../../channel/routing.ts";
@@ -7165,6 +7168,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
   ): Promise<ComputeReadiness> {
     if (revision.platform?.length) {
       this.admitPlatform(revision);
+      if (!context?.verifyPlatformAuthority) {
+        throw new PlatformCheckpointError("unavailable");
+      }
     }
     this.validateHarnessStorage(revision);
     const execution = this.validateExecutionOrWithdrawPublicGithubRead(revision, context);
@@ -8515,7 +8521,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         }
         return ready();
       }
-      await this.preparePlatformResources(revision, namespace);
+      await this.preparePlatformResources(revision, namespace, context);
       const agentDeployment = this.deployment({
         platform: revision.platform,
         name: revisionName,
@@ -8544,6 +8550,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
         } else {
           this.addNativeWorker(agentDeployment, node.name, node.ca, workspaceSetup);
         }
+      }
+      if (revision.platform?.length) {
+        await context!.verifyPlatformAuthority!(this.operationSignal());
       }
       const workloadState = await harnessRuntime.prepare({ revision, namespace }, agentDeployment);
       if (workloadState === "missing") {
@@ -18181,11 +18190,17 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   private async preparePlatformResources(
     revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,
+    context: ComputeRevisionContext | undefined,
   ): Promise<void> {
     if (!revision.platform?.length) {
       return;
     }
     this.admitPlatform(revision);
+    const verify = context?.verifyPlatformAuthority;
+    if (!verify) {
+      throw new PlatformCheckpointError("unavailable");
+    }
+    await verify(this.operationSignal());
     const owner = this.pluginRuntimeOwnership(revision);
     const sources = await this.controlNamespace(revision.namespaceId);
     const clients = await this.clients(namespace.plane);
@@ -18193,7 +18208,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       const existing = await this.getOwned("Secret", name, namespace, owner);
       if (existing && immutable) {
         if (existing.immutable !== true || !isDeepStrictEqual(existing.data, data)) {
-          throw new OwnershipFailure("The revision credential does not match its approved input.");
+          throw new PlatformCheckpointError("withdrawn");
         }
         return;
       }
@@ -18213,6 +18228,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             : {}),
         },
       };
+      // Check after the Kubernetes read, immediately before minting or renewing the lease.
+      if (!immutable) {
+        await verify(this.operationSignal());
+      }
       await this.request(
         () =>
           existing
@@ -18226,7 +18245,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         for (const { source, volume, file } of runtime.secrets) {
           const ref = source.backend;
           if (ref.namespaceName !== sources.name || source.namespaceId !== revision.namespaceId) {
-            throw new OwnershipFailure("Platform input is outside the admitted Namespace.");
+            throw new PlatformCheckpointError("withdrawn");
           }
           const raw = await this.get("Secret", ref.name, sources);
           if (
@@ -18236,7 +18255,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             raw.metadata.namespace !== sources.name ||
             raw.metadata.deletionTimestamp
           ) {
-            throw new OwnershipFailure("Platform input ownership or version changed.");
+            throw new PlatformCheckpointError("withdrawn");
           }
           const encoded = Buffer.from(
             required(raw.data?.[ref.key], "Secret data"),
@@ -18249,7 +18268,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
               bytes.toString("base64") !== encoded ||
               createHash("sha256").update(bytes).digest("hex") !== source.digest
             ) {
-              throw new OwnershipFailure("Platform input is not the approved binary version.");
+              throw new PlatformCheckpointError("withdrawn");
             }
           } finally {
             bytes.fill(0);
@@ -18286,6 +18305,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       );
     } catch (error) {
       this.operationSignal()?.throwIfAborted();
+      if (error instanceof PlatformCheckpointError) {
+        throw error;
+      }
       throw privateWriteFailure("Platform runtime preparation failed.", error);
     }
   }

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-01
-last_updated_session: authoring-run/547eb5ed-be98-4a4e-ada9-7b48874308ec
+last_updated_session: authoring-run/dac5a822-f728-4ed2-adc8-37f5093230e6
 ---
 
 # Controller Worker Flow
@@ -148,10 +148,10 @@ rechecks each managed credential's frozen Backend binding; the
 [Backend-managed credential delivery flow](service-account-driver-credential-delivery.md#bind-the-source-and-deploy)
 owns these checks.
 
-For [Platform Drivers](../reference/drivers/platform.md), `ControllerWorker.checkPlatform`
-rechecks IAM, approval, and Secret versions before preparation and activation.
-Compute gates the Harness on a ticket and lease. `ControllerWorker.withdrawPlatform`
-records withdrawal, stops that revision, and retries cleanup without the actor’s grant.
+For [Platform Drivers](../reference/drivers/platform.md), `checkPlatform` verifies
+operator approval, pinned Secrets, and ordinary IAM. Unavailable checks block
+starts and renewals until retry. `withdrawPlatform` records refusal, retires
+only that revision, and preserves newer deployments.
 
 For a deployment with an explicit [repository network policy](../reference/sandbox-policies.md#repository-network-policy),
 including `[]`, the worker also rechecks the original actor’s `read` and `update`
@@ -433,6 +433,6 @@ a failed retry keeps the active runtime) or whose predecessor stop yielded
 
 ## Changelog
 
-- 2026-12-01 20:18: Combine Platform cleanup and Namespace claim ordering. (authoring-run/547eb5ed-be98-4a4e-ada9-7b48874308ec - 67d5a2af3cf94017df00549128f987720cec2e4b)
+- 2026-12-01 23:19: Describe privileged Platform reads, retry, and withdrawal of a single revision. (authoring-run/dac5a822-f728-4ed2-adc8-37f5093230e6 - 1b0efbc266bdc102e50824d3b0953e1e0430f486)
 
 [Controller worker documentation history](controller-worker/history.md) preserves the older dated entries.

@@ -65,6 +65,8 @@ export type AgentChatCompletionsResolution =
   | { readonly status: "unsupported" };
 
 export interface ComputeRevisionContext {
+  /** Required for Platform workloads. Verify before issuing a lease or starting a Harness. */
+  readonly verifyPlatformAuthority?: (signal: AbortSignal) => Promise<void>;
   readonly loadImportedPluginReleases?: () => Promise<
     Readonly<Record<string, InspectedPluginPackage>> | undefined
   >;

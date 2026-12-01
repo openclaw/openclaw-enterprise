@@ -96,6 +96,8 @@ export interface CredentialReadLifetime {
 /** Trusted Resolver-only input; values never become workload projections. */
 export interface CredentialInputRead {
   readonly secret: Readonly<Secret>;
+  /** For pinned inputs, authoritative absence or version change invalidates the saved binding. */
+  readonly expectedVersion?: string;
   readonly lifetime: CredentialReadLifetime;
   readonly retention: "none";
 }

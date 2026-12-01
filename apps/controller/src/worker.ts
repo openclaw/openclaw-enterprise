@@ -1,5 +1,5 @@
 import { revisionPlatformDrivers, resolvePlatformSecret } from "@openclaw-enterprise/occ";
-import type { PlatformDriver } from "@openclaw-enterprise/contracts";
+import { PlatformCheckpointError, type PlatformDriver } from "@openclaw-enterprise/contracts";
 import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
 import {
@@ -41,6 +41,8 @@ import {
 } from "@openclaw-enterprise/occ";
 import { reconcileSandboxPolicy, failAbandonedSandboxPolicies } from "./worker/sandbox-policy.ts";
 import { timerDelayMs } from "./worker/timer-settings.ts";
+import { settlePlatformWithdrawal } from "./worker/platform-withdrawal.ts";
+import { retiredPlatformCleanup, revisionPlatformCleanup } from "./drivers/platform/cleanup.ts";
 import {
   isSecretHarnessAuth,
   isServiceAccountHarnessAuth,
@@ -739,6 +741,15 @@ interface RevisionDispatchResult extends DispatchResult {
   readonly supersededBy?: Readonly<AgentRevision>;
   readonly expectedActiveRevisionId?: string;
   readonly context?: ComputeRevisionContext;
+}
+
+class PlatformGrantRefusal extends PlatformCheckpointError {
+  readonly denial: RevisionDispatchResult;
+
+  constructor(denial: RevisionDispatchResult) {
+    super("withdrawn");
+    this.denial = denial;
+  }
 }
 
 class CredentialDeploymentAuthorizationError extends Error {
@@ -2612,23 +2623,59 @@ export class ControllerWorker {
     signal: AbortSignal,
     prepare = false,
   ): Promise<void> {
+    try {
+      await this.verifyPlatform(claim, revision, signal, prepare);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof WorkClaimLostError || error instanceof PlatformCheckpointError) {
+        throw error;
+      }
+      throw new PlatformCheckpointError(
+        error instanceof ScopeViolationError ? "withdrawn" : "unavailable",
+      );
+    }
+  }
+
+  private async verifyPlatform(
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+    signal: AbortSignal,
+    prepare = false,
+  ): Promise<void> {
     signal.throwIfAborted();
-    if (!this.compute.admitPlatform || (await this.queue.platformWithdrawn(revision))) {
-      throw new Error("Platform execution is unavailable.");
+    if (await this.queue.platformWithdrawn(revision)) {
+      throw new PlatformCheckpointError("withdrawn");
+    }
+    const missing = revision.platform?.filter(
+      (snapshot) =>
+        !this.platformDrivers.some(
+          (driver) =>
+            driver.id === snapshot.id && driver.implementation === snapshot.implementation,
+        ),
+    );
+    if (missing?.some((snapshot) => retiredPlatformCleanup(snapshot.implementation))) {
+      throw new PlatformCheckpointError("withdrawn");
+    }
+    if (!this.compute.admitPlatform || missing?.length) {
+      throw new PlatformCheckpointError("unavailable");
     }
     this.compute.admitPlatform(revision);
     const { namespace, agent } = await this.state.read(async (view) => ({
       namespace: await view.namespaces.findNamespace(revision.namespaceId),
       agent: await view.agents.findAgent(revision.namespaceId, revision.agentId),
     }));
-    if (
-      !namespace ||
-      !agent ||
-      namespace.status !== "ready" ||
-      agent.servicePrincipalId !== revision.servicePrincipalId ||
-      (await this.authorizeRevision(claim, agent, revision, "reconcile"))
-    ) {
-      throw new Error("Platform execution authority is unavailable.");
+    if (!namespace || !agent || agent.servicePrincipalId !== revision.servicePrincipalId) {
+      throw new PlatformCheckpointError("withdrawn");
+    }
+    if (namespace.status !== "ready" || agent.desiredRuntimeState !== "running") {
+      throw new PlatformCheckpointError("unavailable");
+    }
+    const refusal = await this.authorizeRevision(claim, agent, revision, "reconcile");
+    if (refusal) {
+      if (refusal.outcome === "permanent") {
+        throw new PlatformGrantRefusal(refusal);
+      }
+      throw new PlatformCheckpointError("unavailable");
     }
     const entries = revisionPlatformDrivers(revision, this.platformDrivers);
     const attempted: typeof entries = [];
@@ -2636,20 +2683,40 @@ export class ControllerWorker {
       for (const entry of entries) {
         const { driver, snapshot } = entry;
         signal.throwIfAborted();
-        await driver.authorize(snapshot);
+        const decision = await driver.authorize(snapshot);
+        if (decision !== "allowed") {
+          throw new PlatformCheckpointError(decision === "withdrawn" ? "withdrawn" : "unavailable");
+        }
         for (const { source } of snapshot.runtime.secrets) {
           const secret = await this.state.read((view) =>
             view.secrets.findSecret(revision.namespaceId, source.id),
           );
           if (
             !secret ||
-            !this.secretDriver ||
+            secret.namespaceId !== revision.namespaceId ||
+            source.namespaceId !== revision.namespaceId ||
+            secret.id !== source.id ||
+            secret.driverId !== source.driverId ||
+            !isDeepStrictEqual(secret.backendRef, source.backend)
+          ) {
+            throw new PlatformCheckpointError("withdrawn");
+          }
+          if (!this.secretDriver?.readCredentialInput || this.secretDriver.id !== source.driverId) {
+            throw new PlatformCheckpointError("unavailable");
+          }
+          if (
             !isDeepStrictEqual(
-              await resolvePlatformSecret(secret, this.secretDriver, source.digest, signal),
+              await resolvePlatformSecret(
+                secret,
+                this.secretDriver,
+                source.digest,
+                signal,
+                source.version,
+              ),
               source,
             )
           ) {
-            throw new Error("Platform credential authority is unavailable.");
+            throw new PlatformCheckpointError("withdrawn");
           }
         }
         if (prepare) {
@@ -2670,6 +2737,14 @@ export class ControllerWorker {
       }
       signal.throwIfAborted();
     } catch (error) {
+      // A refusal must be recorded before attempting cleanup, even if cleanup fails
+      // or the worker restarts. The withdrawal path releases all saved contributions.
+      if (
+        (error instanceof PlatformCheckpointError && error.outcome === "withdrawn") ||
+        error instanceof ScopeViolationError
+      ) {
+        throw error;
+      }
       for (const { driver, snapshot } of attempted.reverse()) {
         await driver.cleanup(
           { namespaceId: revision.namespaceId, agentId: revision.agentId, revisionId: revision.id },
@@ -2686,12 +2761,21 @@ export class ControllerWorker {
     namespace: Readonly<Namespace>,
     agent: Readonly<Agent>,
     revision: Readonly<AgentRevision>,
+    denial?: RevisionDispatchResult,
   ): Promise<void> {
     // Record the irreversible refusal before any external effects. Cleanup must survive
     // a crash and cannot be turned back into authorization by a subsequent grant.
     await this.state.transactWithQueue(async (unit, queue) => {
       await this.lockClaimScope(unit, claim);
       requireClaimRenewal(await queue.heartbeat(claim));
+      if (
+        denial &&
+        (denial.decision !== undefined ||
+          (denial.code === "ACTOR_REVOKED" && denial.authorization !== undefined)) &&
+        !(await queue.platformWithdrawn(revision))
+      ) {
+        await this.appendRevisionDenial(unit, claim, denial);
+      }
       await queue.markPlatformWithdrawn(revision);
     }, this.queueOptions);
     try {
@@ -2713,19 +2797,7 @@ export class ControllerWorker {
     await this.state.transactWithQueue(async (unit, queue) => {
       await this.lockClaimScope(unit, claim);
       requireClaimRenewal(await queue.heartbeat(claim));
-      const cleared = await unit.agents.compareAndClearActiveRevision(
-        revision.namespaceId,
-        revision.agentId,
-        revision.id,
-      );
-      if (cleared) {
-        await unit.agents.transitionAgentDesiredRuntimeState(
-          revision.namespaceId,
-          revision.agentId,
-          "running",
-          "stopped",
-        );
-      }
+      await settlePlatformWithdrawal(unit, revision);
       await queue.fail(claim, { code: "PLATFORM_AUTHORITY_WITHDRAWN" });
     }, this.queueOptions);
     this.passOutcome = "permanent";
@@ -2776,6 +2848,15 @@ export class ControllerWorker {
       await this.withClaimHeartbeat(claim, async (signal) => {
         await this.checkPlatform(claim, revision, signal, true);
       });
+      prepared = {
+        ...prepared,
+        verifyPlatformAuthority: async (signal) => {
+          if (!(await this.renewClaim(claim))) {
+            throw new WorkClaimLostError();
+          }
+          await this.checkPlatform(claim, revision, signal);
+        },
+      };
     }
     this.preparedThisPass = revision.id;
     let observation = await this.withRevisionDispatch(claim, revision, () =>
@@ -4063,11 +4144,11 @@ export class ControllerWorker {
   ): Promise<void> {
     if (revision.platform?.length) {
       await this.withClaimHeartbeat(claim, async (signal) => {
-        for (const { driver, snapshot } of revisionPlatformDrivers(
+        for (const { cleanup, snapshot } of revisionPlatformCleanup(
           revision,
           this.platformDrivers,
         ).reverse()) {
-          await driver.cleanup(
+          await cleanup(
             {
               namespaceId: revision.namespaceId,
               agentId: revision.agentId,
@@ -5353,6 +5434,45 @@ export class ControllerWorker {
   }
 
   private async processRevision(claim: ClaimedWork): Promise<void> {
+    try {
+      await this.processRevisionPass(claim);
+    } catch (error) {
+      if (!(error instanceof PlatformCheckpointError)) {
+        throw error;
+      }
+      if (error.outcome === "unavailable") {
+        // Keep the claim alive across an outage without consuming retries or revoking intent.
+        await this.queue.defer(
+          claim,
+          { code: "PLATFORM_AUTHORITY_UNAVAILABLE" },
+          { delayMs: 2000 },
+        );
+        this.passOutcome = "pending";
+        return;
+      }
+      const { namespace, agent, revision } = await this.state.read(async (view) => ({
+        namespace: await view.namespaces.findNamespace(claim.namespaceId),
+        agent: await view.agents.findAgent(claim.namespaceId, claim.agentId!),
+        revision: await view.revisions.findRevision(
+          claim.namespaceId,
+          claim.agentId!,
+          claim.revisionId!,
+        ),
+      }));
+      if (!namespace || !agent || !revision?.platform?.length) {
+        throw new WorkClaimLostError();
+      }
+      await this.withdrawPlatform(
+        claim,
+        namespace,
+        agent,
+        revision,
+        error instanceof PlatformGrantRefusal ? error.denial : undefined,
+      );
+    }
+  }
+
+  private async processRevisionPass(claim: ClaimedWork): Promise<void> {
     // Maintenance, cleanup and stop work are not deployments.
     if (claim.idempotencyKey === `agent_revision:${claim.revisionId}:reconcile`) {
       this.deployTimings.beginPass(claim.idempotencyKey);
@@ -5456,23 +5576,15 @@ export class ControllerWorker {
         `agent_revision:${revision.id}:maintenance:`,
       );
       if (revision.platform?.length) {
-        const revoked = await this.queue.platformWithdrawn(revision);
-        let permitted = !revoked;
-        if (permitted) {
-          try {
-            await this.withClaimHeartbeat(claim, (signal) =>
-              this.checkPlatform(claim, revision, signal),
-            );
-          } catch (error) {
-            if (error instanceof WorkClaimLostError) {
-              throw error;
-            }
-            permitted = false;
-          }
-        }
-        if (!permitted) {
+        // A prior refusal always finishes cleanup, even when the verifier is offline.
+        if (await this.queue.platformWithdrawn(revision)) {
           await this.withdrawPlatform(claim, namespace, agent, revision);
           return;
+        }
+        if (agent.desiredRuntimeState !== "stopped") {
+          await this.withClaimHeartbeat(claim, (signal) =>
+            this.checkPlatform(claim, revision, signal),
+          );
         }
       }
       const repositoryWithdrawal =
@@ -5536,8 +5648,8 @@ export class ControllerWorker {
       if (!withdrawnExecutionWork) {
         const denied = await this.authorizeRevision(claim, agent, revision, "reconcile");
         if (denied !== undefined) {
-          if (revision.platform?.length) {
-            await this.withdrawPlatform(claim, namespace, agent, revision);
+          if (revision.platform?.length && denied.outcome === "permanent") {
+            await this.withdrawPlatform(claim, namespace, agent, revision, denied);
             return;
           }
           await refuseAdmission(denied);
@@ -5719,7 +5831,7 @@ export class ControllerWorker {
         context,
       );
     } catch (error) {
-      if (error instanceof WorkClaimLostError) {
+      if (error instanceof WorkClaimLostError || error instanceof PlatformCheckpointError) {
         throw error;
       }
       if (error instanceof RepositorySessionWithdrawnError) {
@@ -5989,6 +6101,7 @@ export class ControllerWorker {
     } catch (error) {
       // A yielded predecessor stop ends the pass pending below, like a candidate's.
       if (
+        error instanceof PlatformCheckpointError ||
         error instanceof WorkClaimLostError ||
         error instanceof RepositoryCredentialAuthorityError ||
         error instanceof CredentialDeploymentAuthorizationError ||
@@ -6344,14 +6457,6 @@ export class ControllerWorker {
       return secretBindings.result;
     }
     const refs = uniqueSecretRefs(secretBindings.bindings);
-    for (const entry of revision.platform ?? []) {
-      for (const { source } of entry.runtime.secrets) {
-        if (source.namespaceId !== revision.namespaceId) {
-          return { outcome: "permanent", code: "INVALID_ADMITTED_REVISION" };
-        }
-        refs.push({ kind: "secret", namespaceId: revision.namespaceId, id: source.id });
-      }
-    }
     const proxySecretId = revision.networkProxy?.credentialSecretId;
     if (
       proxySecretId !== undefined &&
@@ -7553,6 +7658,10 @@ export class ControllerWorker {
         ...(await this.finishYieldedPredecessorStops(claim, "wait")),
       };
     }
+    if (resolved.outcome === "success" && resolved.revision?.platform?.length) {
+      const revision = resolved.revision;
+      await this.withClaimHeartbeat(claim, (signal) => this.checkPlatform(claim, revision, signal));
+    }
     const transition = await this.commitRevisionTransition(claim, resolved, refusedStopRecheckMs);
     await this.finishRevisionTransition(claim, transition, resolved, outcome, failureLogFields);
   }
@@ -7644,7 +7753,7 @@ export class ControllerWorker {
         await this.assertRepositoryGitMaterial(claim, activated);
         await this.retireEarlierRevisions(claim, activated);
       } catch (error) {
-        if (error instanceof WorkClaimLostError) {
+        if (error instanceof WorkClaimLostError || error instanceof PlatformCheckpointError) {
           throw error;
         }
         if (error instanceof CredentialDeploymentAuthorizationError) {
@@ -8234,6 +8343,9 @@ export class ControllerWorker {
     const revision = result.revision;
     if (revision === undefined) {
       throw new Error("The activated Agent revision is unavailable.");
+    }
+    if (revision.platform?.length) {
+      await this.withClaimHeartbeat(claim, (signal) => this.checkPlatform(claim, revision, signal));
     }
     const transition = await this.state.transactWithQueue(async (unit, queue) => {
       requireClaimRenewal(await queue.heartbeat(claim));

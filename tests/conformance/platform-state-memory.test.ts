@@ -1,4 +1,5 @@
 import test from "node:test";
+import { verifyPlatformWithdrawal } from "../helpers/platform-withdrawal.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/state/platform-state.ts";
 import {
   completeAgentDeletion,
@@ -27,3 +28,7 @@ test(
   "memory state refuses an Agent backendId outside the API's Backend ID rule",
   refuseInvalidBackendIds,
 );
+
+test("platform withdrawal preserves later deployment and stop decisions", async () => {
+  await verifyPlatformWithdrawal(new InMemoryPlatformState());
+});

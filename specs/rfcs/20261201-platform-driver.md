@@ -16,7 +16,7 @@ An Installation operator selects trusted Platform Drivers. An Agent owner select
 specific Driver IDs for that Agent. Each deployment saves the authorized settings
 in an immutable Agent revision. Kerberos is the first integration. A dedicated
 Codex Harness needs a ticket to call a protected service. It must never receive
-the keytab that can mint more tickets.
+the keytab or a ticket-granting ticket (TGT). Either could obtain tickets for other services.
 
 ## Proposal
 
@@ -31,10 +31,10 @@ The proposed connections below show the two credential boundaries.
 
 ```mermaid
 flowchart TB
-  Operator["Operator"] -.->|Installation credential and grants| Driver["Platform Driver"]
+  Operator["Operator"] -.->|Installation credential and signed bindings| Driver["Platform Driver"]
   Driver -.->|typed contributions| Compute["Kubernetes Compute"]
   Compute -.->|keytab from exact Namespace Secret| Companion["Ticket companion"]
-  Companion -.->|private ticket cache| Harness["Dedicated Codex Harness"]
+  Companion -.->|one approved service ticket| Harness["Dedicated Codex Harness"]
   Harness -.->|service ticket| Service["Protected service"]
 ```
 
@@ -45,8 +45,10 @@ them in the Agent revision or workload. Save realm, Key Distribution Center
 authority before materialization and during operation. Refuse mismatched or
 missing inputs. An edit never redirects an existing revision to a new KDC or keytab.
 
-The companion obtains a ticket before the Harness can execute. It renews the
-ticket or obtains another one with the keytab. The Harness must stop execution
+The companion uses a private volume for the TGT and ticket staging. It
+publishes only the approved service ticket to a read-only Harness mount.
+It renews the TGT or obtains another one with the keytab. Full TGT delegation
+would require a separate authorization decision and is outside this proposal. The Harness must stop execution
 if the ticket or authority expires. A readiness probe alone cannot enforce this.
 Use an enforceable Sandbox and a dedicated Kubernetes Harness. Reject embedded,
 OpenShell, and any layout without the required containment. Only the companion
@@ -55,8 +57,12 @@ the keytab nor the cache.
 
 Use durable maintenance to recheck authorization at least once per 60 seconds
 under healthy operation. Queue a check immediately for known withdrawals.
-On refusal, the controller stops and cleans up only the affected revision,
-even if the deploying actor lost permission. Retry incomplete cleanup after
+At each checkpoint, an `allowed` result permits the operation. A `withdrawn`
+result is final for that revision. Record withdrawal before cleanup. An
+`unavailable` result blocks new starts and lease renewal, then schedules a
+retry. An unreadable or invalidly signed policy is unavailable. A verified
+policy that omits the binding withdraws access. When withdrawing a revision,
+preserve a newer deployment or explicit stop in the same transaction. Retry incomplete cleanup after
 restart. Never use cleanup authority to start a workload or issue credentials.
 
 ## Interface changes
@@ -69,10 +75,13 @@ projection returns the saved IDs. It omits private references and credentials.
 
 ### IAM
 
-Require the existing Agent permissions and exact Secret operate grants. Retain
-the deploying actor's identity for rechecks. Operator approval binds only one
-Agent to the principal and keytab version. A grant for another Agent cannot
-authorize deployment. Controller cleanup is scoped to the saved revision.
+Platform Drivers are trusted Installation code with privileged Secret access.
+The deploying actor and the Agent need no `operate` grant on the keytab for
+the Driver to read it. Ordinary Agent deployment, Secret bindings, and their
+IAM denial audit records retain the existing rules. Only the signed operator
+binding can select the Kerberos principal and keytab for an Agent. Reject
+cross-Namespace references and pin the Secret identity, version, and digest.
+Controller cleanup is scoped to the saved revision.
 
 ### Database entities
 
@@ -88,6 +97,23 @@ references, ephemeral volumes, mounts, environment, companion processes, executi
 conditions, and allowed destinations. Compute validates the target and renders the
 workload. The Sandbox must enforce the required containment or refuse the revision.
 
+When a revision rechecks a pinned Secret, its `CredentialInputRead` supplies
+`expectedVersion`. An authoritative lookup can then distinguish a removed or
+replaced keytab from a timeout before it decodes any new bytes.
+
+For example, Kerberos contributes an `input` Secret volume for the companion,
+a `private` memory volume for its TGT, a `cache` memory volume for the service
+ticket and realm configuration, and a `status` volume for freshness. Only
+`cache` is tool-readable. The Harness mounts `cache` and `status` read-only.
+The companion writes both. The Gateway receives no mounts. Compute renders
+these entries from [PlatformRuntime](../../packages/contracts/src/drivers/platform/index.ts).
+No Harness code selects volumes by Driver name.
+
+The [uninstall hook and API](https://github.com/openclaw/openclaw-enterprise/issues/7811)
+are separate work. Current Kerberos retirement can validate ownership and
+release Compute resources after the configuration entry is removed. This
+cleanup path cannot authorize a new start or clean up an unknown Driver.
+
 ## Simplifications
 
 A static Pod sidecar cannot verify the Agent's approval or stop execution after
@@ -97,14 +123,14 @@ revision identity. Keep Kerberos configuration and ticket operations in its Driv
 ## Acceptance Criteria
 
 - **AC-1** Deploy a selected Agent in a new Namespace and in an existing one.
-  Reject unknown IDs, cross-Agent grants, wrong versions, and unsupported layouts.
+  Reject unknown IDs, cross-Agent bindings, wrong versions, and unsupported layouts.
   Confirm an unselected Agent receives no integration material.
 - **AC-2** In a disposable cluster, use the production Codex Harness and an
   authorized model to call a real Kerberos service. Verify the principal at the
   service. Confirm the Gateway cannot read either credential and the Harness
-  cannot read the keytab. Check allowed and denied network destinations.
+  can read only the approved service ticket. Check allowed and denied network destinations.
 - **AC-3** Prove initial failure blocks execution, renewal and reacquisition
   restore usable tickets, and loss of a required condition stops the running
   process. Prove that a worker restart preserves scheduled maintenance.
-- **AC-4** Withdraw a grant or Secret. Check detection time, exact workload
+- **AC-4** Withdraw the signed binding or replace the Secret. Check detection time, exact workload
   removal, and cleanup retries. Confirm the replacement and other Agents survive.

@@ -8,6 +8,8 @@ This record preserves the dated changes to the controller worker flow. See the [
 
 ## Changelog
 
+- 2026-12-01 20:18: Combine Platform cleanup and Namespace claim ordering. (authoring-run/547eb5ed-be98-4a4e-ada9-7b48874308ec - 67d5a2af3cf94017df00549128f987720cec2e4b)
+
 - 2026-12-01 08:55: Record claim ordering for Namespace setup and deletion. (authoring-run/b537699b-7b53-4ee5-8730-d322298004fc - b883c37c810f3ba5451e937add04da7a6864d441)
 
 - 2026-12-01 08:15: Trace Platform authorization and cleanup in the accompanying change. (authoring-run/07f5268a-69f9-400a-9b67-51a3e3703ccd - 36aa0a0e42c7f3f93797efc2671720581c84d8de)

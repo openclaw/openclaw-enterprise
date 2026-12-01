@@ -4,12 +4,14 @@ import { isIPv4 } from "node:net";
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type {
+  PlatformCheckpoint,
   PlatformDriver,
   PlatformScope,
   PlatformSecret,
   PlatformSnapshot,
 } from "@openclaw-enterprise/contracts";
-import { ScopeViolationError } from "@openclaw-enterprise/occ";
+import { PlatformCheckpointError } from "@openclaw-enterprise/contracts";
+import { DependencyUnavailableError, ScopeViolationError } from "@openclaw-enterprise/occ";
 import { asRecord, immutableCopy } from "@openclaw-enterprise/utils";
 
 interface Configuration {
@@ -141,15 +143,31 @@ async function approvals(config: Configuration): Promise<readonly Approval[]> {
       key.fill(0);
     }
   } catch {
-    return denied();
+    // Without an authenticated policy we cannot infer that a binding was removed.
+    throw new DependencyUnavailableError("The Kerberos approval policy cannot be verified.");
   }
 }
+
+// Compute owns the Pod, Secret copy, and cache. This check needs no operator
+// settings, so it remains available after the installed Driver is removed.
+export const cleanupKerberos: PlatformDriver["cleanup"] = async (scope, saved, signal) => {
+  signal.throwIfAborted();
+  if (
+    saved.implementation !== "kerberos" ||
+    scope.namespaceId !== saved.namespaceId ||
+    scope.agentId !== saved.agentId ||
+    scope.revisionId !== saved.revisionId
+  ) {
+    denied();
+  }
+};
 
 function kerberosDriver(id: string, config: Configuration): PlatformDriver {
   const implementation = "kerberos";
   const root = `/run/oce-platform/${id}`;
   const cache = `${root}/cache`;
   const status = `${root}/status`;
+  const privateCache = `${root}/private`;
   const keytab = `${root}/input`;
   const lookup = async (scope: PlatformScope) => {
     const binding = (await approvals(config)).find(
@@ -179,11 +197,13 @@ function kerberosDriver(id: string, config: Configuration): PlatformDriver {
         secrets: [{ source: secret, volume: "input", file: "keytab" }],
         ephemeral: [
           { name: "cache", maxMiB: 2 },
+          { name: "private", maxMiB: 2 },
           { name: "status", maxMiB: 1 },
         ],
         mounts: [
           { target: "companion", volume: "input", path: keytab, readOnly: true },
           { target: "companion", volume: "cache", path: cache, readOnly: false },
+          { target: "companion", volume: "private", path: privateCache, readOnly: false },
           { target: "harness", volume: "cache", path: cache, readOnly: true, toolReadable: true },
           { target: "companion", volume: "status", path: status, readOnly: false },
           { target: "harness", volume: "status", path: status, readOnly: true },
@@ -196,6 +216,7 @@ function kerberosDriver(id: string, config: Configuration): PlatformDriver {
           { target: "companion", name: "OCE_PRINCIPAL", value: principal },
           { target: "companion", name: "OCE_SERVICE", value: `HTTP/${serviceAddress}@${realm}` },
           { target: "companion", name: "OCE_KEYTAB", value: `${keytab}/keytab` },
+          { target: "companion", name: "OCE_PRIVATE", value: privateCache },
           { target: "companion", name: "OCE_CONDITION", value: `${status}/valid` },
         ],
         companion: { image: companionImage, command: ["/usr/local/bin/oce-ticket"] },
@@ -207,8 +228,13 @@ function kerberosDriver(id: string, config: Configuration): PlatformDriver {
       },
     });
   }
-  const authorize = async (saved: PlatformSnapshot) => {
-    const binding = await lookup(saved);
+  const authorize = async (saved: PlatformSnapshot): Promise<PlatformCheckpoint> => {
+    let binding: Approval;
+    try {
+      binding = await lookup(saved);
+    } catch (error) {
+      return error instanceof ScopeViolationError ? "withdrawn" : "unavailable";
+    }
     const secret = saved.runtime.secrets[0]?.source;
     if (
       !secret ||
@@ -217,8 +243,9 @@ function kerberosDriver(id: string, config: Configuration): PlatformDriver {
       secret.digest !== binding.keytabSha256 ||
       !isDeepStrictEqual(saved, snapshot(saved, binding, secret))
     ) {
-      denied();
+      return "withdrawn";
     }
+    return "allowed";
   };
   return Object.freeze({
     id,
@@ -242,19 +269,12 @@ function kerberosDriver(id: string, config: Configuration): PlatformDriver {
       if (namespace.id !== saved.namespaceId) {
         denied();
       }
-      await authorize(saved);
-    },
-    async cleanup(scope, saved, signal) {
-      signal.throwIfAborted();
-      if (
-        scope.namespaceId !== saved.namespaceId ||
-        scope.agentId !== saved.agentId ||
-        scope.revisionId !== saved.revisionId
-      ) {
-        denied();
+      const decision = await authorize(saved);
+      if (decision !== "allowed") {
+        throw new PlatformCheckpointError(decision);
       }
-      // Compute owns the Pod, Secret copy, and cache. No external principal is created.
     },
+    cleanup: cleanupKerberos,
   } satisfies PlatformDriver);
 }
 
@@ -275,7 +295,8 @@ export async function loadPlatformDrivers(raw: unknown): Promise<readonly Platfo
     }
     ids.add(id);
     const config = configuration(fields.configuration);
-    await approvals(config);
+    // A restart must still load cleanup handlers when the verifier is offline.
+    // Admission, setup, and each execution checkpoint read the policy independently.
     drivers.push(kerberosDriver(id, config));
   }
   return Object.freeze(drivers);

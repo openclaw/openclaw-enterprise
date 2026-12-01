@@ -4,7 +4,7 @@ import {
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { GitHubNativeRepositorySender } from "../../apps/controller/src/drivers/repo/github/driver.ts";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { createResourceScope } from "../fixtures/repository-credentials/resources.ts";
@@ -1728,6 +1728,264 @@ test(
       effects.join(","),
     );
     assert.equal((await fixture.currentAgent(owner)).activeRevisionId, undefined);
+  },
+);
+
+revisionTest(
+  "removed Kerberos withdraws an active revision without restarting it or ignoring unknown cleanup",
+  async (fixture) => {
+    const snapshot = (implementation) => (scope) => [
+      {
+        ...scope,
+        id: "tickets",
+        implementation,
+        settings: {},
+        runtime: {
+          secrets: [],
+          ephemeral: [],
+          mounts: [],
+          environment: [],
+          egress: [],
+          companion: { image: "fixture", command: ["fixture"] },
+          condition: { path: "/ready", maxAgeSeconds: 10 },
+        },
+      },
+    ];
+    const owner = await fixture.agent("removed-kerberos", { executionMode: "dedicated" });
+    const old = await fixture.revision(owner, 1, { platform: snapshot("kerberos") });
+    // Recover the original deployment after publication, with the operator entry removed.
+    await fixture.state.transact((unit) =>
+      unit.agents.compareAndSetActiveRevision(fixture.namespace.id, owner.id, undefined, old.id),
+    );
+    const starts = [];
+    const stopped = [];
+    const compute = {
+      ...fixture.compute,
+      admitPlatform() {},
+      async prepareRevision(revision) {
+        starts.push(revision.id);
+        return fixture.compute.prepareRevision(revision);
+      },
+      async stopRevision(revision) {
+        stopped.push(revision.id);
+      },
+    };
+    await fixture.start(compute);
+    await fixture.work(old, "failed_permanent");
+    assert.equal(
+      (await fixture.workResult(old)).rows[0].reason_code,
+      "PLATFORM_AUTHORITY_WITHDRAWN",
+    );
+    assert.deepEqual(stopped, [old.id]);
+    assert.equal((await fixture.currentAgent(owner)).activeRevisionId, undefined);
+    assert.equal((await fixture.currentAgent(owner)).desiredRuntimeState, "stopped");
+
+    const unknownOwner = await fixture.agent("unknown-platform", { executionMode: "dedicated" });
+    await fixture.stop();
+    const unknown = await fixture.revision(unknownOwner, 1, { platform: snapshot("unknown") });
+    await fixture.state.transactWithQueue(async (_unit, queue) => {
+      await queue.markPlatformWithdrawn(unknown);
+    });
+    await fixture.start(compute);
+    await waitFor("unknown cleanup stays pending after Compute stops", async () => {
+      const { rows } = await fixture.observerPool.query(
+        "SELECT state, available_at > clock_timestamp() AS delayed FROM occ.controller_work WHERE idempotency_key = $1",
+        [unknown.idempotencyKey],
+      );
+      return stopped.includes(unknown.id) && rows[0]?.state === "queued" && rows[0].delayed
+        ? true
+        : undefined;
+    });
+    assert.ok(stopped.includes(unknown.id));
+    assert.deepEqual(starts, []);
+  },
+);
+
+revisionTest(
+  "Platform worker retries verifier outages, records late refusal and resumes cleanup after restart",
+  async (fixture) => {
+    const owner = await fixture.agent("platform-recovery", { executionMode: "dedicated" });
+    // The operator authorizes this input. Neither the actor nor the Agent can use it
+    // as a normal Secret, even though both can operate on the Harness model Secret.
+    const identity = {
+      namespaceId: fixture.namespace.id,
+      id: `sec_${randomUUID()}`,
+      name: `input-${randomUUID()}`,
+    };
+    const bytes = Buffer.from("fixture-only-input");
+    const value = bytes.toString("base64");
+    const backend = await fixture.secretDriver.create(identity, value);
+    const source = {
+      namespaceId: identity.namespaceId,
+      id: identity.id,
+      driverId: fixture.secretDriver.id,
+      backend,
+      version: "1",
+      digest: createHash("sha256").update(bytes).digest("hex"),
+    };
+    await fixture.state.transact((unit) =>
+      unit.secrets.createSecret({
+        ...identity,
+        driverId: source.driverId,
+        backendRef: backend,
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    await fixture.observerPool.query(
+      "INSERT INTO occ.iam_restrictions (id, namespace_id, action, resource_kind, resource_id, effect) VALUES ($1, $2, 'operate', 'secret', $3, 'deny')",
+      [`restriction-${randomUUID()}`, fixture.namespace.id, identity.id],
+    );
+    const snapshot = (scope) => [
+      {
+        ...scope,
+        id: "tickets",
+        implementation: "fixture",
+        settings: {},
+        runtime: {
+          secrets: [{ source, volume: "input", file: "keytab" }],
+          ephemeral: [],
+          mounts: [],
+          environment: [],
+          egress: [],
+          companion: { image: "fixture", command: ["fixture"] },
+          condition: { path: "/ready", maxAgeSeconds: 10 },
+        },
+      },
+    ];
+    const candidate = await fixture.revision(owner, 1, { platform: snapshot });
+    let decision = "unavailable";
+    let cleanupBlocked = true;
+    let permittedStarts = 0;
+    let prepared = 0;
+    let stopped = 0;
+    const driver = {
+      id: "tickets",
+      implementation: "fixture",
+      capability: "platform",
+      async admit(scope) {
+        return snapshot(scope)[0];
+      },
+      namespaceLifecycleHooks: {
+        async ensureNamespace({ namespace }) {
+          return { namespaceId: namespace.id, namespaceReady: true };
+        },
+      },
+      async authorize() {
+        return decision;
+      },
+      async prepare() {},
+      async cleanup() {},
+    };
+    const compute = {
+      ...fixture.compute,
+      admitPlatform() {},
+      async prepareRevision(revision, context) {
+        prepared++;
+        if (prepared === 1) {
+          // The verifier failed after preparation began and before the lease was issued.
+          decision = "unavailable";
+        }
+        await context.verifyPlatformAuthority(AbortSignal.timeout(1000));
+        permittedStarts++;
+        // Signed removal arrives after workload preparation but before pointer publication.
+        decision = "withdrawn";
+        return fixture.compute.prepareRevision(revision, context);
+      },
+      async stopRevision() {
+        stopped++;
+        if (cleanupBlocked) {
+          throw new Error("simulated temporary cleanup outage");
+        }
+      },
+    };
+    const start = () =>
+      fixture.start(compute, {
+        transformDrivers: (drivers) => ({
+          ...drivers,
+          platformDrivers: [driver],
+          secretDriver: {
+            ...drivers.secretDriver,
+            async readCredentialInput({ secret }) {
+              assert.equal(secret.id, identity.id);
+              return { value, version: source.version };
+            },
+          },
+        }),
+      });
+    const expedite = async () =>
+      fixture.observerPool.query(
+        "UPDATE occ.controller_work SET available_at = clock_timestamp() WHERE idempotency_key = $1 AND state = 'queued'",
+        [candidate.idempotencyKey],
+      );
+    const withdrawalCount = async () =>
+      (
+        await fixture.observerPool.query(
+          "SELECT 1 FROM occ.platform_withdrawals WHERE revision_id = $1",
+          [candidate.id],
+        )
+      ).rowCount;
+    await start();
+    await waitFor("verifier outage deferred without spending retries", async () => {
+      const { rows } = await fixture.observerPool.query(
+        "SELECT state, attempt_count, available_at > clock_timestamp() AS delayed FROM occ.controller_work WHERE idempotency_key = $1",
+        [candidate.idempotencyKey],
+      );
+      return rows[0]?.state === "queued" && rows[0].delayed && rows[0].attempt_count === 0
+        ? true
+        : undefined;
+    });
+    assert.equal(prepared, 0);
+    assert.equal(await withdrawalCount(), 0);
+    assert.equal((await fixture.currentAgent(owner)).desiredRuntimeState, "running");
+    decision = "allowed";
+    await expedite();
+    await waitFor("lease checkpoint deferred before workload start", async () => {
+      if (prepared !== 1) {
+        return undefined;
+      }
+      const { rows } = await fixture.observerPool.query(
+        "SELECT state, attempt_count FROM occ.controller_work WHERE idempotency_key = $1",
+        [candidate.idempotencyKey],
+      );
+      return rows[0]?.state === "queued" && rows[0].attempt_count === 0 ? true : undefined;
+    });
+    assert.equal(permittedStarts, 0);
+    assert.equal(await withdrawalCount(), 0);
+    decision = "allowed";
+    await expedite();
+    await waitFor("withdrawal persisted before failed cleanup", async () =>
+      stopped > 0 && (await withdrawalCount()) === 1 ? true : undefined,
+    );
+    await fixture.stop();
+    assert.equal((await fixture.currentAgent(owner)).activeRevisionId, undefined);
+    cleanupBlocked = false;
+    decision = "allowed";
+    await expedite();
+    await start();
+    await fixture.work(candidate, "failed_permanent");
+    assert.equal(
+      (await fixture.workResult(candidate)).rows[0].reason_code,
+      "PLATFORM_AUTHORITY_WITHDRAWN",
+    );
+    assert.equal(prepared, 2);
+    assert.equal(permittedStarts, 1);
+    assert.ok(stopped >= 2);
+    assert.equal(await withdrawalCount(), 1);
+
+    // The operator binding cannot bypass Agent permissions on ordinary Harness Secrets.
+    const deniedOwner = await fixture.agent("ordinary-denied", {
+      executionMode: "dedicated",
+      grantHarnessSecret: false,
+    });
+    const denied = await fixture.revision(deniedOwner, 1, { platform: snapshot });
+    await fixture.work(denied, "failed_permanent");
+    assert.equal(prepared, 2);
+    assert.equal(permittedStarts, 1);
+    const audit = await fixture.observerPool.query(
+      "SELECT resource_id FROM occ.audit_events WHERE kind = 'authorization_denial' AND resource_id = ANY($1::text[])",
+      [[owner.id, deniedOwner.id]],
+    );
+    assert.deepEqual(audit.rows, [{ resource_id: deniedOwner.id }]);
   },
 );
 

@@ -596,10 +596,18 @@ export class KubernetesSecretDriver implements SecretDriver {
     }
     // Namespace verification, Secret GET and retries share the effective enclosing lifetime.
     return withComputeOperationDeadline(input.lifetime, async (lifetime) => {
-      const { observed } = await this.readOwnedSecret(input.secret);
+      const { observed } = await this.readOwnedSecret(
+        input.secret,
+        input.expectedVersion === undefined
+          ? undefined
+          : { version: input.expectedVersion, deadline: lifetime.deadline },
+      );
       lifetime.signal.throwIfAborted();
+      if (lifetime.deadline <= Date.now()) {
+        throw new SecretBackendUnavailableError("The credential read deadline elapsed.");
+      }
       const version = observed.metadata?.resourceVersion;
-      if (!isNonEmptyString(version) || lifetime.deadline <= Date.now()) {
+      if (!isNonEmptyString(version)) {
         throw new SecretOwnershipError("Versioned credential material is unavailable.");
       }
       return {
@@ -617,6 +625,7 @@ export class KubernetesSecretDriver implements SecretDriver {
 
   private async readOwnedSecret(
     secret: Secret,
+    pin?: { readonly version: string; readonly deadline: number },
   ): Promise<{ observed: V1Secret; reference: SecretBackendRef }> {
     validateIdentity(secret);
     validateBackendRef(secret.backendRef);
@@ -628,10 +637,28 @@ export class KubernetesSecretDriver implements SecretDriver {
     if (secret.backendRef.namespaceName !== namespace) {
       throw new SecretOwnershipError("Secret backend namespace no longer matches placement.");
     }
-    const observed = await this.request(
-      () => client.readNamespacedSecret({ namespace, name: secret.backendRef.name }),
-      "read",
-    );
+    let observed: V1Secret;
+    try {
+      observed = await this.request(
+        () => client.readNamespacedSecret({ namespace, name: secret.backendRef.name }),
+        "read",
+      );
+    } catch (error) {
+      // Only this GET targets the pinned object. Namespace and transport failures are retryable.
+      if (pin && error instanceof SecretBackendMissingError && Date.now() < pin.deadline) {
+        throw new SecretOwnershipError("The pinned Secret no longer exists.");
+      }
+      throw error;
+    }
+    if (pin) {
+      if (Date.now() >= pin.deadline) {
+        throw new SecretBackendUnavailableError("The credential read deadline elapsed.");
+      }
+      // A rotated object can have an unreadable payload. Verify the version before decoding.
+      if (observed.metadata?.resourceVersion !== pin.version) {
+        throw new SecretOwnershipError("The pinned Secret version changed.");
+      }
+    }
     const reference = this.checkedBackendRef(observed, secret, namespace, secret.backendRef);
     return { observed, reference };
   }

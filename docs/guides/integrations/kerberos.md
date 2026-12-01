@@ -38,12 +38,11 @@ platform:
 
 ## Bind an Agent
 
-1. Create a dedicated Codex Agent and record its ID and `servicePrincipalId`.
+1. Create a dedicated Codex Agent and record its Namespace ID and Agent ID.
    Create a Namespace Secret whose value is the canonical base64 encoding of
    the binary keytab, with no line breaks. Keep the keytab separate from the
    model Secret and Gateway bindings.
-2. Grant the Agent ServicePrincipal and deploying actor `operate` on that exact
-   Secret. Add an operator binding with `namespaceId`, `agentId`, `principal`,
+2. Add an operator binding with `namespaceId`, `agentId`, `principal`,
    `secretId`, and `keytabSha256`. Compute the digest over the original binary
    bytes. Sign the complete list and replace the operator approval file.
 3. Send `PATCH /namespaces/{namespaceId}/agents/{agentId}` with
@@ -51,11 +50,15 @@ platform:
    to succeed. Ask the Agent to contact the service with HTTP Negotiate.
    Confirm the principal in the service's authentication record.
 
-If admission fails, check both IAM grants, the signed binding, and the keytab
-digest. If startup waits for tickets, check TCP port 88 to the KDC, the HTTP
+The Driver uses its own privileged access to read the keytab. The deploying
+actor and Agent need no keytab `operate` grant. Restrict ordinary Secret
+bindings separately. The Harness receives only the HTTP service ticket.
+
+If admission fails, check the Agent deployment permission, the signed binding,
+and the keytab digest. If startup waits for tickets, check TCP port 88 to the KDC, the HTTP
 service principal, and clock synchronization. Do not print the keytab or cache.
 
-For withdrawal, remove the exact Secret grant or remove and re-sign the
-binding. Verify that the affected Harness and its Platform Secrets disappear.
-For recovery, restore a valid binding and grants, then deploy a new revision.
+For withdrawal, remove the binding from the list and sign the updated list.
+Revoking a keytab `operate` grant does not withdraw Platform access. Verify that the affected Harness and its Platform Secrets disappear.
+For recovery, restore a valid binding, then deploy a new revision.
 An old revision with a recorded withdrawal cannot start again.

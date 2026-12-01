@@ -548,26 +548,7 @@ export async function runPlatformKerberos(t: TestContext) {
   });
   assert.ok(embedded.status && embedded.status >= 400 && embedded.status < 500);
   await api("PATCH", path, { platformDrivers: ["tickets"] });
-  const role = await api(
-    "POST",
-    `${base}/iam/roles`,
-    { name: "ticket-use", permissions: [{ action: "operate", resourceKind: "secret" }] },
-    201,
-  );
-  const grantTicketUse = () =>
-    api(
-      "POST",
-      `${base}/iam/access-bindings`,
-      {
-        subjectKind: "identity",
-        subjectId: agent.servicePrincipalId,
-        roleId: role.id,
-        resourceKind: "secret",
-        resourceId: keytabSecret.id,
-      },
-      201,
-    );
-  let grant = await grantTicketUse();
+  // The installation operator owns the keytab. The Agent gets no Secret operate grant.
   const approved = {
     namespaceId,
     agentId,
@@ -581,38 +562,42 @@ export async function runPlatformKerberos(t: TestContext) {
     unapproved.status && unapproved.status >= 400 && unapproved.status < 500,
     "an unsigned Agent cannot deploy",
   );
-  await writeApprovals([approved]);
-  await kubectl(
-    "-n",
-    namespace,
-    "annotate",
-    "pods",
-    "-l",
-    `app.kubernetes.io/instance=${release}`,
-    "proof.openclaw.dev/approval-refresh=1",
-    "--overwrite",
-  );
-  // Kubelet refreshes projected operator files asynchronously. Wait for both
-  // controller processes to observe the new approval before admitting a revision.
-  for (const component of ["api", "worker"]) {
-    await waitFor(
-      "operator approval projection",
-      async () => {
-        const result = await kubectl(
-          "-n",
-          namespace,
-          "exec",
-          `deployment/openclaw-enterprise-${component}`,
-          "--",
-          "node",
-          "-e",
-          "const f=require('node:fs');console.log(JSON.parse(f.readFileSync('/etc/openclaw/platform/approvals.json','utf8')).bindings.length)",
-        );
-        return result.trim() === "1";
-      },
-      150000,
+  let projection = 0;
+  const projectApproval = async (allowed: boolean) => {
+    await writeApprovals(allowed ? [approved] : []);
+    await kubectl(
+      "-n",
+      namespace,
+      "annotate",
+      "pods",
+      "-l",
+      `app.kubernetes.io/instance=${release}`,
+      `proof.openclaw.dev/approval-refresh=${++projection}`,
+      "--overwrite",
     );
-  }
+    // Kubelet refreshes projected operator files asynchronously. Wait for both
+    // controller processes to observe the new approval before admitting a revision.
+    for (const component of ["api", "worker"]) {
+      await waitFor(
+        "operator approval projection",
+        async () => {
+          const result = await kubectl(
+            "-n",
+            namespace,
+            "exec",
+            `deployment/openclaw-enterprise-${component}`,
+            "--",
+            "node",
+            "-e",
+            "const f=require('node:fs');console.log(JSON.parse(f.readFileSync('/etc/openclaw/platform/approvals.json','utf8')).bindings.length)",
+          );
+          return result.trim() === (allowed ? "1" : "0");
+        },
+        150000,
+      );
+    }
+  };
+  await projectApproval(true);
   await api("PATCH", otherPath, { platformDrivers: ["tickets"] });
   await api("POST", `${otherPath}/runtime-credentials`, {});
   const wrongAgent = await request("POST", `${otherPath}/deploy`);
@@ -683,15 +668,11 @@ export async function runPlatformKerberos(t: TestContext) {
     },
     240000,
   );
-  // Withdraw while the first revision is waiting for its ticket. Regranting the
-  // Secret must allow a new revision without reviving the withdrawn workload.
+  // Withdraw the signed binding while the first revision waits for its ticket.
+  // Reapproval permits a new revision without reviving the withdrawn workload.
   const blockedRevisionId = revisionId;
+  await projectApproval(false);
   const withdrawalStart = Date.now();
-  const firstWithdrawal = await request(
-    "DELETE",
-    `${base}/iam/access-bindings/${string(grant.id)}`,
-  );
-  assert.equal(firstWithdrawal.status, 204);
   await waitFor(
     "withdrawn candidate termination",
     async () => (await pods("agent")).length === 0,
@@ -709,8 +690,10 @@ export async function runPlatformKerberos(t: TestContext) {
     },
     90000,
   );
-  t.diagnostic(`Revoked pending revision stopped in ${elapsed} ms and its cleanup settled.`);
-  grant = await grantTicketUse();
+  t.diagnostic(
+    `Revoked pending revision stopped within ${elapsed} ms of approval projection and its cleanup settled.`,
+  );
+  await projectApproval(true);
   const next = await api("POST", `${path}/deploy`, undefined, 202);
   revisionId = string(next.id);
   assert.notEqual(revisionId, blockedRevisionId);
@@ -734,6 +717,15 @@ export async function runPlatformKerberos(t: TestContext) {
     array(container.volumeMounts ?? []).map((mount) => mount.mountPath);
   assert.ok(mountPaths(helper).includes("/run/oce-platform/tickets/input"));
   assert.ok(!mountPaths(main).includes("/run/oce-platform/tickets/input"));
+  assert.ok(mountPaths(helper).includes("/run/oce-platform/tickets/private"));
+  assert.ok(!mountPaths(main).includes("/run/oce-platform/tickets/private"));
+  const sharedCacheMount = (container: Record<string, unknown>) =>
+    array(container.volumeMounts).find(
+      (mount) => mount.mountPath === "/run/oce-platform/tickets/cache",
+    );
+  const harnessCache = sharedCacheMount(main);
+  assert.ok(harnessCache && harnessCache.readOnly === true);
+  assert.equal(harnessCache.name, sharedCacheMount(helper)?.name);
   assert.ok(!mountPaths(helper).some((name) => String(name).includes("harness-secrets")));
   const blocked = await exec(
     "agent",
@@ -783,14 +775,34 @@ export async function runPlatformKerberos(t: TestContext) {
       (c) => !mountPaths(c).some((p) => String(p).startsWith("/run/oce-platform")),
     ),
   );
-  const missingKeytab = await exec(
-    "agent",
-    "agent",
-    "sh",
-    "-c",
-    "test ! -e /run/oce-platform/tickets/input/keytab && echo isolated",
-  );
-  assert.equal(missingKeytab.trim(), "isolated");
+  const assertServiceOnly = async () => {
+    // klist is available in the companion. Inspect the same file mounted read-only
+    // in the Harness. Only return the principal names, never ticket material.
+    const listed = await exec(
+      "agent",
+      "platform-tickets",
+      "env",
+      "LC_ALL=C",
+      "klist",
+      "-c",
+      "FILE:/run/oce-platform/tickets/cache/tickets",
+    );
+    const principals = listed.split("\n").flatMap((line) => {
+      const fields = line.trim().split(/\s+/);
+      return /^\d+\//.test(fields[0] ?? "") ? [fields[4]] : [];
+    });
+    assert.deepEqual(principals, [`HTTP/${address}@EXAMPLE.TEST`]);
+    assert.ok(!listed.includes("krbtgt/"));
+    const isolation = await exec(
+      "agent",
+      "agent",
+      "sh",
+      "-ec",
+      "test ! -e /run/oce-platform/tickets/input && test ! -e /run/oce-platform/tickets/private && echo isolated",
+    );
+    assert.equal(isolation.trim(), "isolated");
+  };
+  await assertServiceOnly();
   // The Gateway never receives the special egress rule, even though the
   // Harness can reach this exact service port.
   const denied = await exec(
@@ -834,6 +846,7 @@ export async function runPlatformKerberos(t: TestContext) {
     },
     90000,
   );
+  await assertServiceOnly();
   // Erase only the disposable ticket cache. The companion must acquire another
   // ticket through the KDC before it can authenticate again.
   await exec("agent", "platform-tickets", "rm", "-f", "/run/oce-platform/tickets/cache/tickets");
@@ -853,7 +866,10 @@ export async function runPlatformKerberos(t: TestContext) {
     30000,
   );
   assert.match(await requestTicket(), /^[a-f0-9]{48}$/);
-  t.diagnostic("Renewal and reacquisition succeeded with a live KDC.");
+  await assertServiceOnly();
+  t.diagnostic(
+    "Renewal and reacquisition exported only the approved HTTP ticket. No TGT or private mount was exposed.",
+  );
   let turnError: unknown;
   try {
     await waitFor(
@@ -975,6 +991,7 @@ export async function runPlatformKerberos(t: TestContext) {
     },
     60000,
   );
+  await assertServiceOnly();
   t.diagnostic(
     "Missing initial tickets blocked startup. Stale conditions terminated the Harness and live tickets restored access.",
   );
@@ -988,9 +1005,8 @@ export async function runPlatformKerberos(t: TestContext) {
     "deployment/openclaw-enterprise-worker",
     "--timeout=120s",
   );
+  await projectApproval(false);
   const start = Date.now();
-  const revoked = await request("DELETE", `${base}/iam/access-bindings/${string(grant.id)}`);
-  assert.ok(revoked.status === 200 || revoked.status === 204);
   await waitFor(
     "the withdrawn Harness to stop",
     async () => (await pods("agent")).length === 0,
@@ -1028,7 +1044,7 @@ export async function runPlatformKerberos(t: TestContext) {
   );
   assert.equal((await api("GET", otherPath)).id, other.id);
   t.diagnostic(
-    `Worker restart, withdrawal and revision cleanup passed. Harness removal took ${latency} ms.`,
+    `Worker restart, withdrawal and revision cleanup passed. Harness removal took at most ${latency} ms after approval projection.`,
   );
   if (turnError) {
     throw turnError;

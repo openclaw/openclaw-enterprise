@@ -51,6 +51,12 @@ optional `expiresAt`. Read each value from the authoritative store without
 caching it. Kubernetes verifies the stored UID and returns the object's
 `resourceVersion` as the version.
 
+For a pinned Platform input, OCC also supplies `expectedVersion`. Kubernetes
+checks that version before it decodes the value. A confirmed missing Secret
+or a changed version withdraws the revision. A timeout or transport
+failure prevents lease renewal and triggers a retry. Without a pin, ordinary
+Secret reads keep their existing error handling.
+
 The optional `privateSecrets` store holds [TokenService Sources](../credential-sources.md) and [credential client secrets](../connection-templates.md). OCC supplies the Installation ID and an opaque address for the resource and its owner. The Driver creates, replaces, reads and deletes that value. Compare-and-swap fences OAuth grant replacement. An absent value counts as deleted, so the Worker can finish an interrupted retirement. Namespace Secret APIs and workload projections cannot access this material.
 
 ## IAM

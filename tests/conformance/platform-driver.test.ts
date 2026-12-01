@@ -59,23 +59,45 @@ test("Kerberos rejects a changed grant, a replay under a different Agent, and an
     backend: { namespaceName: "tenant", name: "source", uid: randomUUID(), key: "value" },
   };
   const saved = await driver.admit(scope, async () => source);
-  await driver.authorize(saved);
+  assert.equal(await driver.authorize(saved), "allowed");
   assert.equal(JSON.stringify(saved).includes(signingKeyPath), false);
-  await assert.rejects(
-    driver.authorize({ ...saved, agentId: `agt_${randomUUID()}` }),
-    /Kerberos approval for this Agent or keytab version is unavailable/,
-  );
+  assert.equal(await driver.authorize({ ...saved, agentId: `agt_${randomUUID()}` }), "withdrawn");
+  const exposedPrivate = {
+    ...saved,
+    runtime: {
+      ...saved.runtime,
+      mounts: [
+        ...saved.runtime.mounts,
+        {
+          target: "harness" as const,
+          volume: "private",
+          path: "/run/oce-platform/tickets/stolen",
+          readOnly: true,
+        },
+      ],
+    },
+  };
+  assert.equal(await driver.authorize(exposedPrivate), "withdrawn");
   await sign([{ ...binding, principal: "replacement@EXAMPLE.TEST" }]);
-  await assert.rejects(
-    driver.authorize(saved),
-    /Kerberos approval for this Agent or keytab version is unavailable/,
-  );
+  assert.equal(await driver.authorize(saved), "withdrawn");
   await sign([binding], randomBytes(32));
+  assert.equal(await driver.authorize(saved), "unavailable");
+  await writeFile(approvalsPath, "{", { mode: 0o600 });
+  assert.equal(await driver.authorize(saved), "unavailable");
+  await rm(approvalsPath);
+  assert.equal(await driver.authorize(saved), "unavailable");
   await assert.rejects(
-    driver.authorize(saved),
-    /Kerberos approval for this Agent or keytab version is unavailable/,
+    driver.admit(scope, async () => source),
+    /cannot be verified/,
   );
+  const [restarted] = await loadPlatformDrivers([
+    { id: "tickets", implementation: "kerberos", configuration },
+  ]);
+  assert.ok(restarted);
+  assert.equal(await restarted.authorize(saved), "unavailable");
+  await restarted.cleanup(scope, saved, AbortSignal.timeout(1000));
   await sign([binding]);
+  assert.equal(await driver.authorize(saved), "allowed");
   const [changed] = await loadPlatformDrivers([
     {
       id: "tickets",
@@ -84,15 +106,9 @@ test("Kerberos rejects a changed grant, a replay under a different Agent, and an
     },
   ]);
   assert.ok(changed);
-  await assert.rejects(
-    changed.authorize(saved),
-    /Kerberos approval for this Agent or keytab version is unavailable/,
-  );
+  assert.equal(await changed.authorize(saved), "withdrawn");
   await sign([]);
-  await assert.rejects(
-    driver.authorize(saved),
-    /Kerberos approval for this Agent or keytab version is unavailable/,
-  );
+  assert.equal(await driver.authorize(saved), "withdrawn");
   // Cleanup must remain possible after withdrawal and must never apply to a different revision.
   await driver.cleanup(scope, saved, AbortSignal.timeout(1000));
   await assert.rejects(
@@ -121,6 +137,8 @@ test("Kerberos rejects a changed grant, a replay under a different Agent, and an
     platform: [saved],
   };
   compute.admitPlatform(revision);
+  // Compute must refuse a platform workload before touching Kubernetes when no verifier is installed.
+  await assert.rejects(compute.prepareRevision(revision), { outcome: "unavailable" });
   assert.throws(
     () =>
       compute.admitPlatform({ ...revision, harness: { ...revision.harness, mode: "embedded" } }),

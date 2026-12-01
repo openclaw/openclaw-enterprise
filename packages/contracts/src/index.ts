@@ -2080,7 +2080,9 @@ export type {
 export { admitRepositoryNetworkPolicy } from "./repository-network-policy.ts";
 export { admitSandboxRepositoryNetworkPolicy } from "./sandbox-policy.ts";
 
+export { PlatformCheckpointError } from "./drivers/platform/index.ts";
 export type {
+  PlatformCheckpoint,
   PlatformScope,
   PlatformDriver,
   PlatformRuntime,

@@ -54,6 +54,18 @@ export interface PlatformSnapshot extends PlatformScope {
   readonly settings: Readonly<Record<string, string>>;
 }
 
+/** Only authoritative refusals permanently withdraw a saved revision. */
+export type PlatformCheckpoint = "allowed" | "withdrawn" | "unavailable";
+
+export class PlatformCheckpointError extends Error {
+  readonly outcome: Exclude<PlatformCheckpoint, "allowed">;
+
+  constructor(outcome: Exclude<PlatformCheckpoint, "allowed">) {
+    super("Platform execution authority is " + outcome + ".");
+    this.outcome = outcome;
+  }
+}
+
 export interface PlatformDriver extends Driver {
   readonly capability: "platform";
   readonly namespaceLifecycleHooks: NamespaceLifecycleHooks;
@@ -61,7 +73,7 @@ export interface PlatformDriver extends Driver {
     scope: PlatformScope,
     resolve: (id: string, digest: string) => Promise<PlatformSecret>,
   ): Promise<PlatformSnapshot>;
-  authorize(snapshot: Readonly<PlatformSnapshot>): Promise<void>;
+  authorize(snapshot: Readonly<PlatformSnapshot>): Promise<PlatformCheckpoint>;
   prepare(
     namespace: Readonly<Namespace>,
     snapshot: Readonly<PlatformSnapshot>,

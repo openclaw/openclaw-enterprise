@@ -1643,8 +1643,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         dependencies.platformDrivers,
         compute,
         state,
-        principalId,
-        dependencies.authority,
         dependencies.secretDriver,
       );
       const revisionDraft: AgentRevision = {

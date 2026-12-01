@@ -7,8 +7,11 @@ An empty list clears the draft. Each list has at most eight distinct IDs.
 
 ## Admission and ownership
 
-At deployment, OpenClaw Control Plane (OCC) requires the deploying actor and
-the Agent ServicePrincipal to have `operate` on each exact Namespace Secret.
+An installed Platform Driver is privileged. It can resolve Secrets without
+a Secret `operate` grant for the deploying actor or Agent ServicePrincipal.
+Only install Drivers that you trust with Secret access. This privilege belongs
+to the Driver. It gives the Agent no direct read access to the Secret. Ordinary
+Agent Secret bindings still require the usual IAM grants.
 The Kerberos Driver checks a signed operator binding for the Namespace ID,
 Agent ID, principal, Secret ID, and SHA-256 of the binary keytab. A missing
 binding or a changed version prevents deployment. The snapshot includes realm,
@@ -32,26 +35,41 @@ The operator must verify that NetworkPolicies take effect and the Codex
 sandbox works on eligible nodes. Kubernetes policy applies to the Pod. It
 cannot distinguish two processes in that Pod.
 
-Only the companion mounts the binary keytab. The Harness mounts the ticket
-cache and realm configuration read-only. The Gateway receives neither. Compute adds the approved service address and
+Only the companion mounts the binary keytab and the private ticket-granting
+ticket (TGT) cache. A TGT can request tickets for other services. The companion
+exports just the approved HTTP service ticket and checks its principal and
+ticket count before publishing it. The Harness mounts the service cache and
+realm configuration read-only. The Gateway receives neither. Compute adds the
+approved service address and
 read-only cache directory to the Codex tool profile. It excludes the keytab
 and status directories. An explicit service deny, a disabled proxy, or
 `danger-full-access` prevents admission.
-The companion requests a five-minute renewable ticket and obtains an HTTP
-service ticket. Every 30 seconds it tries renewal, then acquisition if renewal
-fails. It publishes complete caches by atomic rename. If the cache is missing
+The companion requests a five-minute renewable TGT and obtains an HTTP
+service ticket. Every 30 seconds it tries TGT renewal, then acquisition if
+renewal fails. It publishes each complete service cache by atomic rename. If the cache is missing
 or unusable, it retries acquisition. The Harness supervisor waits for a fresh
 condition and an unexpired worker lease. It stops execution if the condition
 is more than eight seconds old or the lease expires.
 
 The worker schedules checks every 20 seconds under healthy operation. It
-checks IAM, the signed binding, Secret identity, and version. Known IAM
-binding removal and Secret changes accelerate queued checks. Kubernetes can
+checks ordinary IAM permissions, the signed binding, Secret identity, and
+version. A verified mismatch withdraws the revision. An unavailable verifier
+blocks new starts and lease renewals until a retry succeeds. Known IAM binding
+removal and Secret changes accelerate queued checks. Kubernetes can
 delay projection of operator file updates. The 150-second workload lease
 limits execution when the worker stops refreshing it. This lease is separate
 from the healthy check interval. Revocation stops the affected workload and
-releases revision-owned material. A failed candidate also releases its companion and keytab when OCC records terminal failure. It cannot invalidate tickets copied outside
-the Pod. Restrict service access and ticket lifetime at the KDC.
+releases revision-owned material. A failed candidate also releases its
+companion and keytab when OCC records terminal failure. Stopping a Pod cannot
+invalidate a service ticket copied outside it. Restrict service access and ticket lifetime at the KDC.
+
+Before removing a Driver, stop or replace its dependent Agents. If a worker
+restarts after Kerberos has already been removed, it can still retire saved
+Kerberos revisions. Compute owns their Pod, Secret copies, and cache. A
+cleanup-only handler checks the saved owner and cannot start a workload.
+An unknown implementation still requires its own cleanup handler. An
+[uninstall API and lifecycle hook](https://github.com/openclaw/openclaw-enterprise/issues/7811)
+for all dependent Agents and Namespaces remain follow-up work.
 
 See [Kerberos setup](../../guides/integrations/kerberos.md) and the
 [worker flow](../../flows/controller-worker.md).

@@ -13,7 +13,6 @@ import type {
   SecretDriver,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
-import type { ControllerAuthority } from "./controller-authority.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { ConfigurationHarnessError, ScopeViolationError } from "./errors.ts";
 
@@ -46,6 +45,7 @@ export async function resolvePlatformSecret(
   driver: SecretDriver,
   digest: string,
   signal: AbortSignal,
+  expectedVersion?: string,
 ): Promise<PlatformSecret> {
   if (
     driver.id !== secret.driverId ||
@@ -58,6 +58,7 @@ export async function resolvePlatformSecret(
     driver.readCredentialInput!({
       secret,
       retention: "none",
+      ...(expectedVersion === undefined ? {} : { expectedVersion }),
       lifetime: {
         signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
         deadlineAt: new Date(Date.now() + 10000).toISOString(),
@@ -68,6 +69,7 @@ export async function resolvePlatformSecret(
   try {
     if (
       !version ||
+      (expectedVersion !== undefined && version !== expectedVersion) ||
       !bytes.length ||
       bytes.toString("base64") !== value ||
       createHash("sha256").update(bytes).digest("hex") !== digest
@@ -93,8 +95,6 @@ export async function admitPlatformDrivers(
   drivers: readonly PlatformDriver[],
   compute: ComputeDriver,
   state: PlatformUnitOfWork,
-  actorId: string,
-  authority: Pick<ControllerAuthority, "authorize" | "authorizeAgentPrincipal">,
   secretDriver: () => SecretDriver,
 ): Promise<readonly PlatformSnapshot[]> {
   const scope = { namespaceId: agent.namespaceId, agentId: agent.id, revisionId };
@@ -107,9 +107,8 @@ export async function admitPlatformDrivers(
   )) {
     const resolved: PlatformSecret[] = [];
     const snapshot = await driver.admit(scope, async (id, digest) => {
-      const ref = { kind: "secret", namespaceId: agent.namespaceId, id } as const;
-      await authority.authorize(actorId, "operate", ref);
-      await authority.authorizeAgentPrincipal(actorId, agent, "operate", ref);
+      // The installed Driver selects the input under operator policy. Ordinary Agent
+      // bindings still require their own Secret grants, even for this same Secret.
       const secret = await state.secrets.lockSecret(agent.namespaceId, id);
       if (!secret || secret.namespaceId !== agent.namespaceId || secret.id !== id) {
         throw new ScopeViolationError("The Platform Secret is unavailable in this Namespace.");
