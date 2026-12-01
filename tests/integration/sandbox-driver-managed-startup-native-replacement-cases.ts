@@ -161,7 +161,7 @@ export function registerManagedStartupNativeReplacementCases(): void {
       const { HOME: home, NODE_COMPILE_CACHE: cache } = currentRequest().spec.environment;
       assert.ok(home && cache);
       const line = bootstrapLine();
-      const runImage = (mount: string, program: string) =>
+      const runImage = (mount: string, program: string, user = "10001:10001") =>
         runDocker(
           [
             "run",
@@ -172,7 +172,7 @@ export function registerManagedStartupNativeReplacementCases(): void {
             "--cap-drop",
             "ALL",
             "--user",
-            "10001:10001",
+            user,
             "--tmpfs",
             mount,
             "--env",
@@ -192,6 +192,22 @@ export function registerManagedStartupNativeReplacementCases(): void {
         `const assert = require("node:assert/strict");
          assert.throws(() => { ${line} }, /has owner UID 10002/);
          assert.equal(require("node:fs").existsSync("/sandbox/oce"), false);`,
+      );
+      // Even with a complete process UID map, a mount can report an unmapped
+      // owner under the same overflow UID as the workload.
+      const overflow = (
+        await runImage(
+          "/sandbox:mode=1777",
+          'process.stdout.write(require("node:fs").readFileSync("/proc/sys/kernel/overflowuid"))',
+        )
+      ).stdout.trim();
+      assert.match(overflow, /^\d+$/);
+      await runImage(
+        `/sandbox:uid=${overflow},gid=10001,mode=1777`,
+        `const assert = require("node:assert/strict");
+         assert.throws(() => { ${line} }, /ambiguous owner UID/);
+         assert.equal(require("node:fs").existsSync("/sandbox/oce"), false);`,
+        `${overflow}:10001`,
       );
       await runImage(
         "/sandbox:mode=1777",

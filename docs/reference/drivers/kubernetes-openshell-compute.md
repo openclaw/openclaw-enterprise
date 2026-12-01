@@ -58,8 +58,8 @@ unset, Kubernetes uses the cluster default.
 For Dedicated OpenClaw, run `stat -c '%a %u:%g %n' /sandbox` inside a fresh
 Sandbox and repeat after Pod replacement. Check the mode **after** Kubernetes
 applies `fsGroup`. Inside the workload, the owner must be UID 0 or the
-workload's effective UID. In a user namespace with a partial UID
-map, the owner must also differ from the kernel's overflow UID. Linux reports
+workload's effective UID. On Linux, the owner must also differ from the
+kernel's overflow UID. Linux reports
 that UID for unmapped owners, so the bootstrap cannot verify who owns the mount.
 
 A workload-owned `0700` mount works. For a root-owned mount that relies on group write access, preserve the sticky bit
