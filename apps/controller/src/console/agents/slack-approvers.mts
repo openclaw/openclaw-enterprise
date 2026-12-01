@@ -1,7 +1,7 @@
 import type { PluginApprovers } from "@openclaw-enterprise/contracts";
 import { element } from "../dom.mjs";
 import { createChannelDirectoryField, type ChannelDirectoryContext } from "./channel-directory.mjs";
-import { SLACK_DIRECTORY } from "./slack-directory.mjs";
+import { SLACK_DIRECTORY } from "./slack-directory-provider.mjs";
 
 export function createSlackApproverField({
   context,

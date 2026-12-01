@@ -1,7 +1,7 @@
 import { element } from "../dom.mjs";
 import { credentialSourceForBinding, SLACK_SECRET_BINDINGS } from "../agents/credentials.mjs";
 import { createChannelDirectoryField } from "../agents/channel-directory.mjs";
-import { isSlackConfigTarget, SLACK_DIRECTORY } from "../agents/slack-directory.mjs";
+import { isSlackConfigTarget, SLACK_DIRECTORY } from "../agents/slack-directory-provider.mjs";
 import {
   environmentReferenceNames,
   secretInputShorthandName,

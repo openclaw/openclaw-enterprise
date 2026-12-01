@@ -79,7 +79,7 @@ const CONSOLE_ASSETS = new Map([
       "agents/plugin-connection.mts",
       "agents/plugin-discovery.mts",
       "agents/channel-directory.mts",
-      "agents/slack-directory.mts",
+      "agents/slack-directory-provider.mts",
       "agents/slack-approvers.mts",
       "agents/plugin-fields.mts",
       "agents/plugins.mts",

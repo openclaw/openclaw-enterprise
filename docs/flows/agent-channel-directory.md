@@ -116,7 +116,7 @@ the read and returns `invalid_response`. It adds no automatic retry.
 `apps/controller/src/console/agents/channel-directory.mts:createChannelDirectoryField`
 
 The Slack and Teams editors use one directory field. Each provider supplies
-only its wording and exact-ID rules: `agents/slack-directory.mts:SLACK_DIRECTORY`
+only its wording and exact-ID rules: `agents/slack-directory-provider.mts:SLACK_DIRECTORY`
 and the Teams definition in `channels/teams.mts`. The editor presents credential
 selection before channel access. The field waits 300 ms after typing and shows
 each candidate's name and exact ID. Its result panel overlays the form, as the
