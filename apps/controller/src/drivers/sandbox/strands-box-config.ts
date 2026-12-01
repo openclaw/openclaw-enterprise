@@ -113,6 +113,16 @@ function grantRoots(paths: readonly string[]): string[] {
   );
 }
 
+export function workspacePolicy(permits: readonly string[], workspace: string): string {
+  const shellWorkspace = workspace.replace(/^\/home\/node(?=\/)/u, "~");
+  return [
+    ...permits,
+    '@id("workspace_shell")\npermit (principal, action == Box::Action::"shell:exec", resource);',
+    `@id("workspace_files")\npermit (principal, action in [Box::Action::"fs:read", Box::Action::"fs:write", Box::Action::"fs:delete"], resource)\nwhen { context.input.path == ${JSON.stringify(shellWorkspace)} || context.input.path like ${JSON.stringify(`${shellWorkspace}/*`)} };`,
+    '@id("dev_null")\npermit (principal, action in [Box::Action::"fs:read", Box::Action::"fs:write"], resource)\nwhen { context.input.path == "/dev/null" };',
+  ].join("\n");
+}
+
 /** The two nonsecret ConfigMap files consumed by the Box launcher. */
 export function boxConfigFiles({
   name,
@@ -138,13 +148,7 @@ export function boxConfigFiles({
     | { receiver: string[] };
 }) {
   const stock = "routes" in network;
-  const policy = stock ? network.routes.map((route) => route.policy) : [...network.receiver];
-  const shellWorkspace = workspace.replace(/^\/home\/node(?=\/)/u, "~");
-  policy.push(
-    '@id("workspace_shell")\npermit (principal, action == Box::Action::"shell:exec", resource);',
-    `@id("workspace_files")\npermit (principal, action in [Box::Action::"fs:read", Box::Action::"fs:write", Box::Action::"fs:delete"], resource)\nwhen { context.input.path == ${JSON.stringify(shellWorkspace)} || context.input.path like ${JSON.stringify(`${shellWorkspace}/*`)} };`,
-    '@id("dev_null")\npermit (principal, action in [Box::Action::"fs:read", Box::Action::"fs:write"], resource)\nwhen { context.input.path == "/dev/null" };',
-  );
+  const permits = stock ? network.routes.map((route) => route.policy) : network.receiver;
   // Keep the original spaced TOML arrays for the production launcher.
   const array = (values: readonly string[]) =>
     `[${values.map((v) => JSON.stringify(v)).join(", ")}]`;
@@ -155,7 +159,7 @@ export function boxConfigFiles({
   const launchMode = stock ? features : "[experimental-features]\ncontainer-agent = true\n";
   const toml = `name = "${name.slice(0, 32)}"\nbox_dir = ${JSON.stringify(state)}\npolicy = ${JSON.stringify(policyFile)}\n${launchMode}[agent]\ncommand = ${array(command)}\nworkspace = ${JSON.stringify(workspace)}\n[agent.filesystem]\nread = ${JSON.stringify(grantRoots(read))}\nwrite = ${JSON.stringify(grantRoots(write))}\nexec = ${array(exec)}\n`;
   return {
-    "policy.dw": policy.join("\n"),
+    "policy.dw": workspacePolicy(permits, workspace),
     "box.toml": toml + (stock ? network.routes.map((route) => route.egress).join("") : ""),
   };
 }

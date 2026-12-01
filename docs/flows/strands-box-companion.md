@@ -131,6 +131,22 @@ the connection. In both cases it exits without launching Box. After launch,
 it forwards shutdown to Box.
 The key remains a startup snapshot.
 
+### Managed Source startup
+
+The [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source)
+keeps the workload stopped while the Worker authenticates the idle launcher
+and projects the selected Source. Only the trusted launcher mounts the
+credential. Through the pinned diagnostic listener, it reports the Source
+version, a fresh challenge and hashes of the input files `policy.dw` and
+`box.toml`. Verify the effective procfs masks separately.
+
+The Worker rechecks authority. Compute asks the Credential Proxy to check
+the retained target and compare the staged version with TokenService. The
+Sandbox then checks the live launcher and material before writing the release.
+These are separate checks. A replacement launcher may mount the existing
+Secret but cannot reuse the release. Retirement must confirm the Pod and
+credential copy are gone before settling withdrawal.
+
 ## Kubernetes startup convergence
 
 Before you deploy a controller that reports `gateway-state-lock` from

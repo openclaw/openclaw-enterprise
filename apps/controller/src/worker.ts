@@ -1,5 +1,9 @@
 import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
+import {
+  strandsBoxAgentModelGrant,
+  supportsStrandsBoxCredentialDeployment,
+} from "./composition/strands-box-credential-admission.ts";
 import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -2610,6 +2614,16 @@ export class ControllerWorker {
     }
     await this.recheckRevokedCredentialSources(claim, revision);
     if (revision.credentialDeployment !== undefined) {
+      // Retained Box maintenance can update DNS grants but never configures
+      // credentials. Authorize even if the execution proves unready.
+      if (
+        context.existingHarnessOnly &&
+        revision.credentialDeployment.driver.implementation === "strands-box"
+      ) {
+        await this.withClaimHeartbeat(claim, (signal) =>
+          this.authorizedCredentialDeployment(claim, revision, signal),
+        );
+      }
       prepared = {
         ...prepared,
         configureCredentialDeployment: (expected, signal) =>
@@ -3831,6 +3845,54 @@ export class ControllerWorker {
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
   ): Promise<void> {
+    // Box cannot detach its static model key. A withdrawal remains pending
+    // until Compute confirms shutdown of the exact Pod and its projection.
+    const deployment = revision.credentialDeployment;
+    if (deployment?.driver.implementation === "strands-box") {
+      const binding = deployment.bindings[0];
+      if (
+        revision.executionAdmission.version !== 8 ||
+        deployment.bindings.length !== 1 ||
+        binding?.consumer.kind !== "model" ||
+        binding.sourceRef.namespaceId !== revision.namespaceId
+      ) {
+        throw new Error("Unexpected credential scope for a retired Box execution.");
+      }
+      const sourceId = binding.sourceRef.id;
+      await this.state.transactWithQueue(async (unit, queue) => {
+        await this.lockClaimScope(unit, claim);
+        requireClaimRenewal(await queue.heartbeat(claim));
+        const at = new Date().toISOString();
+        const code = "WITHDRAWAL_REVISION_RETIRED";
+        const recorded = await unit.credentialSources.recordCredentialWithdrawalAttempt(
+          revision.namespaceId,
+          revision.id,
+          sourceId,
+          { reason: code, at },
+        );
+        if (recorded === undefined) {
+          return;
+        }
+        await unit.credentialSources.markCredentialWithdrawalRevoked(
+          revision.namespaceId,
+          revision.id,
+          sourceId,
+          at,
+        );
+        // Attribute retirement to the actor whose lifecycle operation stopped
+        // this execution, even if someone else requested withdrawal.
+        await this.appendCredentialWithdrawalAudit(
+          unit,
+          { ...claim, revisionId: revision.id },
+          {
+            actorId: claim.actorId,
+            outcome: "success",
+            code,
+            credentialSourceIds: [sourceId],
+          },
+        );
+      }, this.queueOptions);
+    }
     const gatewaySources = gatewaySourceIds(revision);
     if (revision.egressPlan !== undefined) {
       // Preserve the existing enrollment-retirement transaction for revisions without
@@ -6638,6 +6700,33 @@ export class ControllerWorker {
       sources.set(source.id, source);
     }
     signal.throwIfAborted();
+    const modelBinding = policy.bindings.find(({ consumer }) => consumer.kind === "model");
+    const model = modelBinding && sources.get(modelBinding.sourceRef.id);
+    const agentGrant = strandsBoxAgentModelGrant({
+      agent: current,
+      sandbox: this.sandbox,
+      harness: current.harness,
+      source: model?.ownerCapability === "token_service" ? model : undefined,
+    });
+    const usesAgentSubject =
+      policy.networkAccessPolicy.allowed.some(({ subject }) => subject === "agent") ||
+      policy.injectionPolicies.some(({ allowedRequests }) =>
+        allowedRequests.some(({ subject }) => subject === "agent"),
+      );
+    if (
+      (agentGrant || usesAgentSubject) &&
+      (!agentGrant ||
+        !isDeepStrictEqual(current, revision) ||
+        !this.sandbox ||
+        !this.credentialDeploymentProxy ||
+        !supportsStrandsBoxCredentialDeployment({
+          sandbox: this.sandbox,
+          proxy: this.credentialDeploymentProxy,
+          policy,
+        }))
+    ) {
+      throw new DependencyUnavailableError("The whole-Agent model grant is no longer approved.");
+    }
     const bindings = policy.bindings.filter(({ sourceRef }) => sources.has(sourceRef.id));
     const repositoryBinding = bindings.find(({ consumer }) => consumer.kind === "repository");
     if (repositoryBinding) {

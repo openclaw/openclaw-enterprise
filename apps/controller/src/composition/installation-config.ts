@@ -15,6 +15,11 @@ import {
   resolveOpenShellRepositoryBinding,
   supportsOpenShellCredentialDeployment,
 } from "./openshell-credential-admission.ts";
+import {
+  strandsBoxAgentModelGrant,
+  supportsStrandsBoxCredentialDeployment,
+} from "./strands-box-credential-admission.ts";
+import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
 import type { NamespaceLifecycleBinding } from "@openclaw-enterprise/occ";
 import {
@@ -57,6 +62,7 @@ import {
   PERMISSION_ACTIONS,
   RepositoryNetworkPolicyAdmissionError,
   RESOURCE_KINDS,
+  SandboxNetworkPolicyConfiguration,
   validateSandboxNetworkGrants,
 } from "@openclaw-enterprise/contracts";
 import type {
@@ -240,6 +246,7 @@ export function installationControllerOptions(
   | "nativeWorkerSupport"
   | "credentialProxyCapacity"
   | "modelCredentialSourcePresets"
+  | "agentModelGrant"
   | "modelCredentialPreset"
   | "repositoryCredentialAdmission"
   | "stagedRepositoryCeiling"
@@ -285,7 +292,9 @@ export function installationControllerOptions(
         return false;
       }
     },
-    supportsCredentialDeployment: supportsOpenShellCredentialDeployment,
+    agentModelGrant: strandsBoxAgentModelGrant,
+    supportsCredentialDeployment: (input) =>
+      supportsOpenShellCredentialDeployment(input) || supportsStrandsBoxCredentialDeployment(input),
     driverConfigurations: installationDriverConfigurations(installation),
     sandboxNetworkPolicyCeiling: installation?.sandboxNetworkPolicyCeiling ?? [],
     repositoryNetworkPolicyCeiling: installation?.repositoryNetworkPolicyCeiling ?? [],
@@ -354,7 +363,11 @@ export function credentialSourceDeliveryBinding(
   }
   return async (proxy, namespace, source, signal) => {
     const compute = drivers.computeDriver;
-    if (!(proxy instanceof OpenShellCredentialProxyDriver) || !compute.resolveSandboxNamespace) {
+    if (
+      (!(proxy instanceof OpenShellCredentialProxyDriver) &&
+        !(proxy instanceof StrandsBoxCredentialProxyDriver)) ||
+      !compute.resolveSandboxNamespace
+    ) {
       throw new DependencyUnavailableError(
         "The selected credential delivery Proxy cannot retire this Source.",
       );
@@ -939,6 +952,7 @@ export async function readPublicCaBundle(path: string): Promise<string> {
   return certificates.map((certificate) => new X509Certificate(certificate).toString()).join("\n");
 }
 
+const STRANDS_STAGED_MODEL_ID = "strands-box-sandbox-stock-model-source-v1";
 const STRANDS_STOCK_MODEL_ID = "strands-box-sandbox-stock-model-credential-preview-v1";
 
 export async function loadInstallationConfiguration(options: {
@@ -1118,7 +1132,10 @@ async function composeInstallationConfiguration(
   let repositoryTransportConfiguration = repositoryConfiguration?.transport;
   const sandboxSelection =
     drivers.sandbox === undefined ? undefined : object(drivers.sandbox, "drivers.sandbox");
-  if (sandboxSelection?.id === STRANDS_STOCK_MODEL_ID) {
+  if (
+    sandboxSelection?.id === STRANDS_STOCK_MODEL_ID ||
+    sandboxSelection?.id === STRANDS_STAGED_MODEL_ID
+  ) {
     throw new InstallationFieldError([
       {
         path: "/drivers/sandbox/id",
@@ -1305,13 +1322,22 @@ async function composeInstallationConfiguration(
           sandboxPackage?.implementation ?? (boxPackage ? "strands-box" : "openshell"),
           sandboxPackage?.module ?? boxPackage ?? bundledSandboxPackage!,
         );
-  if (
-    boxPackage &&
-    sandbox &&
-    (sandbox.configuration as unknown as StrandsBoxOptions).kubernetes.stockLauncher
-  ) {
+  const launcher =
+    boxPackage && sandbox
+      ? (sandbox.configuration as unknown as StrandsBoxOptions).kubernetes.stockLauncher
+      : undefined;
+  if (launcher && sandbox) {
     // Pin the saved revision to this credential boundary before a worker can prepare it.
-    sandbox = Object.freeze({ ...sandbox, id: STRANDS_STOCK_MODEL_ID });
+    sandbox = Object.freeze({
+      ...sandbox,
+      id: launcher.agentGrants ? STRANDS_STAGED_MODEL_ID : STRANDS_STOCK_MODEL_ID,
+      ...(launcher.agentGrants && {
+        definition: {
+          ...sandbox.definition,
+          configurationContributions: [SandboxNetworkPolicyConfiguration],
+        },
+      }),
+    });
   }
   let tokenServiceSelection: SelectedDriverConfiguration | undefined;
   if (drivers.token_service !== undefined) {
@@ -1334,6 +1360,17 @@ async function composeInstallationConfiguration(
     } else {
       throw new Error("drivers.token_service.id must select occ, or openshell in development.");
     }
+  }
+  if (
+    launcher?.agentGrants &&
+    (tokenServiceSelection?.implementation !== OCCTokenServiceDriver.implementation ||
+      options.createSandboxDriver ||
+      sandboxNetworkPolicyCeiling?.length ||
+      repositoryNetworkPolicyCeiling?.length)
+  ) {
+    throw new Error(
+      "Staged Strands Box requires the bundled Sandbox, OCC TokenService and no additional network grants.",
+    );
   }
   const openShellServiceIntegration =
     kubernetesCompute &&
@@ -1794,6 +1831,17 @@ async function composeInstallationConfiguration(
       { capabilities: { sandbox: sandboxDriver, credential_proxy_delivery: deliveryProxy } },
     );
   }
+  if (
+    boxPackage &&
+    sandbox &&
+    sandboxDriver instanceof boxPackage.StrandsBoxSandboxDriver &&
+    sandboxDriver.agentResponsesGrant
+  ) {
+    const deliveryProxy = new StrandsBoxCredentialProxyDriver(sandboxDriver);
+    credentialDeliveryRegistration = new InstalledDriver(sandbox, {
+      capabilities: { sandbox: sandboxDriver, credential_proxy_delivery: deliveryProxy },
+    });
+  }
   const selectsOpenShellTokenService =
     tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;
   if (
@@ -1879,7 +1927,8 @@ async function composeInstallationConfiguration(
       selection,
     );
   }
-  const sandboxOwner = credentialDeliveryRegistration ?? protectedDriver ?? sandboxDriver;
+  const sandboxOwner: InstalledDriver | SandboxDriver | undefined =
+    credentialDeliveryRegistration ?? protectedDriver ?? sandboxDriver;
   const namespaceLifecycleBindings =
     sandboxDriver === undefined || sandboxOwner?.namespaceLifecycleHooks !== undefined
       ? []

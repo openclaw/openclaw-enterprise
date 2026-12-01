@@ -66,6 +66,8 @@
     "tests/integration/profile-public-github-read.test.ts",
     "tests/integration/profile-preflight-chart-parity.test.ts",
     "tests/conformance/runtime-logs-content.test.ts",
+    "tests/conformance/log-redaction-redos-budget.test.ts",
+    "tests/conformance/github-acl-property-fuzz.test.ts",
     "tests/conformance/runtime-logs-container-wire.test.ts",
     "tests/conformance/node-enrollment-client.test.ts",
     "tests/integration/startup-ipv6-loopback.test.ts",
@@ -99,6 +101,7 @@
     "tests/conformance/strands-box-adoption.test.ts",
     "tests/conformance/strands-box-status.test.ts",
     "tests/conformance/strands-box-stock.test.ts",
+    "tests/conformance/strands-box-staged-lifecycle.test.ts",
     "tests/integration/secret-driver-startup.test.ts",
     "tests/conformance/kubernetes-configuration.test.ts",
     "tests/conformance/occ-read.test.ts",
@@ -351,6 +354,12 @@
       "path": "tests/conformance/runtime-logs-content.test.ts"
     },
     {
+      "path": "tests/conformance/log-redaction-redos-budget.test.ts"
+    },
+    {
+      "path": "tests/conformance/github-acl-property-fuzz.test.ts"
+    },
+    {
       "path": "tests/conformance/runtime-logs-container-wire.test.ts"
     },
     {
@@ -418,7 +427,14 @@
         "only the stock supervisor receives the API key and unmasked procfs",
         "standalone stock Git renders only admitted repositories and refuses executable grants",
         "stock configuration rejects overlapping destinations and foreign profiles",
-        "stock rendering refuses credential aliases, extra authorities and another tenant"
+        "stock rendering refuses credential aliases, extra authorities and another tenant",
+        "a held stock revision projects material only on its launcher and refuses mismatched policies"
+      ]
+    },
+    {
+      "path": "tests/conformance/strands-box-staged-lifecycle.test.ts",
+      "expectedTests": [
+        "Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears"
       ]
     },
     {

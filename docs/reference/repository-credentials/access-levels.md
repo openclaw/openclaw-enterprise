@@ -88,10 +88,11 @@ Use a Dedicated Agent with a supported TokenService model Source, Kubernetes
 Compute, and the paired OpenShell Sandbox and Credential Proxy.
 [Installation and Agent setup](../../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
-Dedicated Codex requires inspected Gateway and Agent images. Dedicated OpenClaw
-requires service mode and an inspected Gateway image qualified for model turns
-and scoped Git in the worker role. An unset image pin disables that placement.
-[Controller image qualification](../../guides/deploy/production-installation-preparation.md#build-a-controller-for-native-git)
+Dedicated Codex and Dedicated OpenClaw use the configured runtime images without
+build-time image approval. Dedicated OpenClaw requires service mode. The
+administrator is responsible for trusting those images. OCC still checks the
+managed Workspace route, the selected Sandbox and Credential Proxy, the saved
+runtime images, and each repository grant.
 
 In the Namespace registry, select `nativeGit: "v1"` with the
 `github-repository` profile for each selected repository. Register the GitHub
