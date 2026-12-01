@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { get as httpGet } from "node:http";
-import { request as httpsRequest } from "node:https";
 import { connect, createServer, isIP, type Socket } from "node:net";
 import { join } from "node:path";
 import { createServer as createTlsServer, type Server as TlsServer } from "node:tls";
@@ -673,6 +670,7 @@ async function callbackStatuses(
   agentId: string,
   ca: string,
 ): Promise<{ post: number; get: number }> {
+  const namespace = stack.state.platformNamespace;
   const { stdout: service } = await kubectl(stack, [
     "-n",
     String(routing.envoyNamespace),
@@ -685,7 +683,7 @@ async function callbackStatuses(
   ]);
   const { stdout: image } = await kubectl(stack, [
     "-n",
-    stack.state.platformNamespace,
+    namespace,
     "get",
     "deployment/openclaw-enterprise-api",
     "-o",
@@ -693,7 +691,8 @@ async function callbackStatuses(
   ]);
   // The chart's default channels listener port.
   const target = `https://${service.trim()}.${String(routing.envoyNamespace)}.svc:8444/namespaces/${stack.namespaceId}/agents/${agentId}/channels/msteams`;
-  const script = String.raw`const h=require('node:https');const send=(method)=>new Promise((ok,fail)=>{const r=h.request(process.env.TARGET,{method,servername:process.env.CALLBACK_HOST,headers:{host:process.env.CALLBACK_HOST,'content-type':'application/json'},ca:process.env.CA,timeout:10000},(res)=>{res.resume();ok(res.statusCode)});r.on('timeout',()=>r.destroy(new Error('timeout')));r.on('error',fail);r.end(method==='POST'?'{}':undefined)});(async()=>console.log(JSON.stringify({post:await send('POST'),get:await send('GET')})))().catch((e)=>{console.error(e.message);process.exitCode=1});`;
+  // Prints both statuses, or the code of the connection error.
+  const script = String.raw`const h=require('node:https');const send=(method)=>new Promise((ok,fail)=>{const r=h.request(process.env.TARGET,{method,servername:process.env.CALLBACK_HOST,headers:{host:process.env.CALLBACK_HOST,'content-type':'application/json'},ca:process.env.CA,timeout:10000},(res)=>{res.resume();ok(res.statusCode)});r.on('timeout',()=>r.destroy(new Error('timeout')));r.on('error',fail);r.end(method==='POST'?'{}':undefined)});(async()=>({post:await send('POST'),get:await send('GET')}))().catch((e)=>({error:e.code||e.message})).then((result)=>console.log(JSON.stringify(result)));`;
   const name = `teams-callback-probe-${randomUUID().slice(0, 8)}`;
   const overrides = {
     spec: {
@@ -706,7 +705,8 @@ async function callbackStatuses(
         {
           name,
           image: image.trim(),
-          command: ["node", "-e", script],
+          // Stay up so that each request runs through `kubectl exec`.
+          command: ["node", "-e", "setInterval(() => {}, 60_000)"],
           env: [
             { name: "TARGET", value: target },
             { name: "CALLBACK_HOST", value: TEAMS_CALLBACK_HOSTNAME },
@@ -717,32 +717,71 @@ async function callbackStatuses(
       ],
     },
   };
-  let stdout: string;
   try {
-    ({ stdout } = await kubectl(
-      stack,
-      [
-        "-n",
-        stack.state.platformNamespace,
-        "run",
-        name,
-        "--rm",
-        "-i",
-        "--quiet",
-        "--restart=Never",
-        `--image=${image.trim()}`,
-        `--overrides=${JSON.stringify(overrides)}`,
-      ],
-      { timeout: 2 * minute },
-    ));
+    await kubectl(stack, [
+      "-n",
+      namespace,
+      "run",
+      name,
+      "--restart=Never",
+      `--image=${image.trim()}`,
+      `--overrides=${JSON.stringify(overrides)}`,
+    ]);
+    await kubectl(stack, [
+      "-n",
+      namespace,
+      "wait",
+      "--for=condition=Ready",
+      `pod/${name}`,
+      "--timeout=90s",
+    ]);
+    // k3s adds a new Pod's address to the listener's NetworkPolicy shortly after the Pod starts,
+    // and rejects its connections until then. A rejected connection is a refused one, so only
+    // that error is tried again.
+    let refused = 0;
+    const statuses = await waitFor<{ post: number; get: number }>(
+      "the channels listener to admit the Teams callback probe",
+      async () => {
+        const { stdout } = await kubectl(
+          stack,
+          ["-n", namespace, "exec", name, "--", "node", "-e", script],
+          { timeout: minute },
+        );
+        const result = JSON.parse(stdout.trim()) as
+          { post: number; get: number } | { error: string };
+        if (!("error" in result)) {
+          log(`Teams callback probe answered after ${String(refused)} refused attempts`);
+          return { done: true, value: result };
+        }
+        assert.equal(
+          result.error,
+          "ECONNREFUSED",
+          `the Teams callback probe failed: ${result.error}`,
+        );
+        refused += 1;
+        return { state: result };
+      },
+      minute,
+    );
+    assert(statuses);
+    return statuses;
   } catch (error) {
     // Name what the listener path looked like when the request failed.
     throw new Error(
-      `${error instanceof Error ? error.message : String(error)}\n${await callbackRouteState(stack, routing, service.trim(), image.trim(), ca)}`,
+      `${error instanceof Error ? error.message : String(error)}\n${await callbackRouteState(stack, routing, service.trim())}`,
       { cause: error },
     );
+  } finally {
+    await kubectl(stack, [
+      "-n",
+      namespace,
+      "delete",
+      "pod",
+      name,
+      "--ignore-not-found=true",
+      "--now",
+    ]);
   }
-  return JSON.parse(stdout.trim()) as { post: number; get: number };
 }
 
 // The Gateway listener, Teams routes, Envoy Service and NetworkPolicies behind the callback URL.
@@ -750,8 +789,6 @@ async function callbackRouteState(
   stack: SmokeStack,
   routing: Record<string, unknown>,
   service: string,
-  image: string,
-  ca: string,
 ): Promise<string> {
   const envoyNamespace = String(routing.envoyNamespace);
   const reads: [string, string[]][] = [
@@ -816,154 +853,7 @@ async function callbackRouteState(
       );
     }
   }
-  lines.push(...(await callbackPathChecks(stack, routing, image, ca)));
   return lines.join("\n");
-}
-
-// Separate Envoy from the Service and NetworkPolicy path: connect to the Envoy Pod directly from
-// the platform namespace, then through a port-forward that bypasses NetworkPolicy, and read the
-// listeners Envoy has applied from its admin endpoint.
-async function callbackPathChecks(
-  stack: SmokeStack,
-  routing: Record<string, unknown>,
-  image: string,
-  ca: string,
-): Promise<string[]> {
-  const envoyNamespace = String(routing.envoyNamespace);
-  const lines: string[] = [];
-  let pod: string;
-  let podIp: string;
-  try {
-    const { stdout } = await kubectl(stack, [
-      "-n",
-      envoyNamespace,
-      "get",
-      "pod",
-      "-l",
-      `gateway.envoyproxy.io/owning-gateway-namespace=${String(routing.gatewayNamespace)},gateway.envoyproxy.io/owning-gateway-name=${String(routing.gatewayName)}`,
-      "-o",
-      "jsonpath={.items[0].metadata.name} {.items[0].status.podIP}",
-    ]);
-    [pod = "", podIp = ""] = stdout.trim().split(" ");
-    lines.push(`Envoy Pod: ${pod} ${podIp}`);
-  } catch (error) {
-    return [`Envoy Pod: unavailable (${error instanceof Error ? error.message : String(error)})`];
-  }
-  // A TCP connect from the probe's namespace straight to the Pod IP skips the Service.
-  const script = String.raw`const s=require('node:net').connect(8444,process.env.POD_IP);s.setTimeout(10000);s.on('connect',()=>{console.log('connected');s.destroy()});s.on('timeout',()=>{console.log('timeout');s.destroy()});s.on('error',(e)=>console.log(e.code||e.message));`;
-  const name = `teams-callback-pod-ip-${randomUUID().slice(0, 8)}`;
-  try {
-    const { stdout } = await kubectl(
-      stack,
-      [
-        "-n",
-        stack.state.platformNamespace,
-        "run",
-        name,
-        "--rm",
-        "-i",
-        "--quiet",
-        "--restart=Never",
-        `--image=${image}`,
-        `--overrides=${JSON.stringify({
-          spec: {
-            securityContext: {
-              runAsNonRoot: true,
-              runAsUser: 1000,
-              seccompProfile: { type: "RuntimeDefault" },
-            },
-            containers: [
-              {
-                name,
-                image,
-                command: ["node", "-e", script],
-                env: [{ name: "POD_IP", value: podIp }],
-                securityContext: {
-                  allowPrivilegeEscalation: false,
-                  capabilities: { drop: ["ALL"] },
-                },
-              },
-            ],
-          },
-        })}`,
-      ],
-      { timeout: minute },
-    );
-    lines.push(`Pod IP ${podIp}:8444 from ${stack.state.platformNamespace}: ${stdout.trim()}`);
-  } catch (error) {
-    lines.push(
-      `Pod IP check: unavailable (${error instanceof Error ? error.message : String(error)})`,
-    );
-  }
-  // A port-forward reaches the Pod's own network namespace, so NetworkPolicy does not apply.
-  const forward = spawn(
-    "kubectl",
-    [
-      "--kubeconfig",
-      stack.kubeconfig,
-      "--context",
-      stack.context,
-      "-n",
-      envoyNamespace,
-      "port-forward",
-      `pod/${pod}`,
-      "18444:8444",
-      "19100:19000",
-    ],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
-  try {
-    await new Promise<void>((ready, fail) => {
-      const timer = setTimeout(() => fail(new Error("port-forward did not start")), 15_000);
-      forward.stdout.on("data", (chunk: Buffer) => {
-        if (chunk.toString().includes("19100")) {
-          clearTimeout(timer);
-          ready();
-        }
-      });
-      forward.on("exit", (code) => {
-        clearTimeout(timer);
-        fail(new Error(`port-forward exited ${String(code)}`));
-      });
-    });
-    const status = await new Promise<string>((done) => {
-      const request = httpsRequest(
-        "https://127.0.0.1:18444/",
-        {
-          method: "POST",
-          servername: TEAMS_CALLBACK_HOSTNAME,
-          headers: { host: TEAMS_CALLBACK_HOSTNAME, "content-type": "application/json" },
-          ca,
-          timeout: 10_000,
-        },
-        (response) => {
-          response.resume();
-          done(String(response.statusCode));
-        },
-      );
-      request.on("timeout", () => request.destroy(new Error("timeout")));
-      request.on("error", (error: NodeJS.ErrnoException) => done(error.code ?? error.message));
-      request.end("{}");
-    });
-    lines.push(`Port-forward to Envoy 8444, POST /: ${status}`);
-    const listeners = await new Promise<string>((done) => {
-      httpGet("http://127.0.0.1:19100/listeners", { timeout: 10_000 }, (response) => {
-        let body = "";
-        response.on("data", (chunk: Buffer) => {
-          body += chunk.toString();
-        });
-        response.on("end", () => done(body.trim().replaceAll("\n", "; ")));
-      }).on("error", (error: NodeJS.ErrnoException) => done(error.code ?? error.message));
-    });
-    lines.push(`Envoy admin listeners: ${listeners}`);
-  } catch (error) {
-    lines.push(
-      `Port-forward checks: unavailable (${error instanceof Error ? error.message : String(error)})`,
-    );
-  } finally {
-    forward.kill();
-  }
-  return lines;
 }
 
 async function rawConnect(
