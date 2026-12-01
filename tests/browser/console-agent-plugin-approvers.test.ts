@@ -1006,7 +1006,11 @@ test("Back keeps focus when saved plugin tools finish loading", async (t) => {
   await ui.checkDraft();
 });
 
-async function heldSavedPluginTools(t: TestContext, result: "same" | "insert" | "omit" | "refuse") {
+async function heldSavedPluginTools(
+  t: TestContext,
+  result: "same" | "insert" | "omit" | "refuse",
+  description?: string,
+) {
   const { fixture, namespace, agent, driver, page, path, catalogUrl } =
     await savedCodexPluginFixture(t);
   const entry = {
@@ -1015,7 +1019,12 @@ async function heldSavedPluginTools(t: TestContext, result: "same" | "insert" | 
     name: "Alpha",
     tools: null,
   };
-  const tool = { id: "app_hosted/search", name: "Search Alpha", ownerId: "app_hosted" };
+  const tool = {
+    id: "app_hosted/search",
+    name: "Search Alpha",
+    ownerId: "app_hosted",
+    ...(description && { description }),
+  };
   const other = { id: "app_hosted/list", name: "List Alpha", ownerId: "app_hosted" };
   driver.discoverCatalog = async () => ({ plugins: [entry], nextCursor: null });
   const tools = { same: [tool], insert: [other, tool], omit: [], refuse: [tool] };
@@ -1066,9 +1075,16 @@ async function heldSavedPluginTools(t: TestContext, result: "same" | "insert" | 
 
 test("Tool policy keeps keyboard focus when saved plugin tools finish loading", async (t) => {
   // The saved tool acquires a name and is no longer the first row.
+  const start = "Find messages in Alpha.";
+  const description =
+    start +
+    " Search across conversations by author, channel, and date. Results include the message," +
+    " its surrounding thread, and a link back to the original conversation. Archived channels" +
+    " are included only when explicitly requested.";
   const { page, dialog, row, summary, tool, detailsUrl, held } = await heldSavedPluginTools(
     t,
     "insert",
+    description,
   );
   await dialog.getByRole("searchbox", { name: "Filter tools" }).press("Tab");
   const focused = (node: Element) => node === node.ownerDocument.activeElement;
@@ -1078,8 +1094,45 @@ test("Tool policy keeps keyboard focus when saved plugin tools finish loading", 
   await discoveryResponse(page, detailsUrl, async () => held.release());
   await summary.getByText(tool.name, { exact: true }).waitFor();
   assert.equal(await summary.evaluate(focused), true, "Tool policy keeps focus");
+  const copy = row.getByText(start).and(page.locator(":visible"));
+  assert.equal(await copy.count(), 1, "The closed tool previews its description once");
   await page.keyboard.press("Enter");
   assert.equal(await row.getAttribute("open"), "", "Enter opens the same tool's policy");
+
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await nextFrames(page);
+    assert.equal(await copy.count(), 1, "Opening the tool shows the description once");
+    assert.equal(await copy.innerText(), description);
+    // A clamped preview still has the full text. Its last line must be reachable.
+    assert.ok(
+      await copy.evaluate((node) => {
+        node.scrollIntoView({ block: "end" });
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const last = Array.from(range.getClientRects()).at(-1);
+        return (
+          last &&
+          node.scrollHeight <= node.clientHeight &&
+          node.contains(
+            document.elementFromPoint(last.x + last.width / 2, last.y + last.height / 2),
+          )
+        );
+      }),
+      `The last line is readable at ${width}px`,
+    );
+    assert.ok(
+      await row.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      `The tool fits without horizontal scrolling at ${width}px`,
+    );
+  }
+  await page.keyboard.press("Tab");
+  assert.ok(
+    await row
+      .getByRole("checkbox", { name: `${tool.name} enabled override`, exact: true })
+      .evaluate(hasVisibleFocus),
+    "Tab reaches the visible, named switch at phone width",
+  );
 });
 
 function hasVisibleFocus(node: Element) {
