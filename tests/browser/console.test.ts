@@ -3597,6 +3597,24 @@ test("a native Agent link offers the launch when the Namespace is unreadable", a
   await page.goto(`${fixture.origin}/console/#native-agent=${key}`);
   await page.getByRole("heading", { name: "Namespace unavailable" }).waitFor();
   assert.equal(await page.getByRole("link", { name: "Open Agent UI" }).count(), 0);
+
+  // The refusal is cached for the session. After access is restored, the fresh native link
+  // must ask again instead of reusing it.
+  await page.unroute(statusPath);
+  await page.route(statusPath, (route) =>
+    route.fulfill(
+      envelope({
+        status: "available",
+        mode: "admin",
+        host,
+        origin: `https://${host}`,
+        url: `https://${host}/`,
+      }),
+    ),
+  );
+  await page.goto(`${fixture.origin}/console/#native-agent=${key}`);
+  await page.getByRole("heading", { name: "Open this Agent" }).waitFor();
+  await page.getByRole("link", { name: "Open Agent UI", exact: true }).waitFor();
 });
 
 test("a refused provider exchange discards its pending login destination", async (t) => {

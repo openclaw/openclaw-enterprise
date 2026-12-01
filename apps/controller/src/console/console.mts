@@ -2533,6 +2533,12 @@ async function loadPage({
           owner && typeof resolved?.agentId === "string" && typeof resolved.namespaceId === "string"
             ? { owner, agentId: resolved.agentId, namespaceId: resolved.namespaceId }
             : null;
+        // The return check just allowed this Agent, so a cached status denial is stale.
+        if (nativeReturn) {
+          deniedReadsFor(owner).forget(
+            `/namespaces/${encodeURIComponent(nativeReturn.namespaceId)}/agents/${encodeURIComponent(nativeReturn.agentId)}/native-admin`,
+          );
+        }
         replaceUrl(intentUrl(target) ?? "/console/agents");
       } catch (error) {
         if (!lifetime.isCurrent(active)) {
