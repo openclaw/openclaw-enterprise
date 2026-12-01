@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import {
+  explicitK3dSelection,
+  kubectlArguments,
+  validateExplicitK3dLoopbackContext,
+} from "./kubernetes-real.ts";
+import { nativeWorkerHistoryEvidence } from "./native-worker-history-proof.ts";
 import { readFile } from "node:fs/promises";
 import type { TestContext } from "node:test";
 
@@ -573,7 +580,7 @@ export async function verifyNativeGitAgent(
     "The loaded credential policy must admit only the selected repository.",
   );
 
-  async function chat(agentId: string, message: string): Promise<string> {
+  async function completion(agentId: string, message: string) {
     const response = await request(
       "POST",
       `/agents/${agentId}/chat`,
@@ -582,17 +589,88 @@ export async function verifyNativeGitAgent(
       8 * 60_000,
     );
     const result = (await response.json()) as {
+      id?: string;
       choices?: { message?: { role?: string; content?: string } }[];
     };
     assert.ok(result.choices?.[0]?.message?.role === "assistant");
-    return result.choices[0].message.content?.trim() ?? "";
+    return { runId: result.id, text: result.choices[0].message.content?.trim() ?? "" };
   }
 
-  // The Harness runs the probes in its native shell. Management exec stages
-  // the script and checks its exit marker without supplying a token.
+  async function chat(agentId: string, message: string): Promise<string> {
+    return (await completion(agentId, message)).text;
+  }
+
+  // Keep transcript contents inside the test Agent's Gateway. The model sees
+  // the command, so its final reply alone cannot prove which steps ran.
+  async function verifyWorkerExec(
+    runtime: typeof reader,
+    runId: string,
+    command: string,
+    line: string,
+  ) {
+    const selection = explicitK3dSelection();
+    await validateExplicitK3dLoopbackContext(selection);
+    const kubectl = (args: string[], input?: string) => {
+      const result = spawnSync("kubectl", kubectlArguments(selection, ["-n", workspace, ...args]), {
+        input,
+        encoding: "utf8",
+        timeout: 90_000,
+      });
+      assert.equal(result.status, 0, "Could not verify the selected Gateway transcript");
+      return result.stdout.trim();
+    };
+    const selector = `openclaw.dev/agent=${runtime.agentId},openclaw.dev/revision=${runtime.revision.id},openclaw.dev/workload-role=gateway`;
+    const pod = kubectl([
+      "get",
+      "pods",
+      "-l",
+      selector,
+      "--field-selector=status.phase=Running",
+      "-o",
+      "jsonpath={.items[*].metadata.name}",
+    ]);
+    assert.match(pod, /^[a-z0-9-]+$/);
+    const check = `
+const { execFileSync } = require("node:child_process");
+const evidence = (${nativeWorkerHistoryEvidence.toString()});
+function rpc(method, params) {
+  const output = execFileSync(process.execPath, [
+    "/app/openclaw.mjs", "gateway", "call", method,
+    "--params", JSON.stringify(params), "--json",
+  ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
+  return JSON.parse(output);
+}
+const runId = ${JSON.stringify(runId)};
+const command = ${JSON.stringify(command)};
+const line = ${JSON.stringify(line)};
+let matches = 0;
+for (const { key } of rpc("sessions.list", { limit: 10 }).sessions) {
+  const { messages } = rpc("chat.history", { sessionKey: key, limit: 50 });
+  const turn = messages.filter(m => m.__openclaw?.runId === runId);
+  const calls = turn
+    .filter(m => m.role === "assistant")
+    .flatMap(m => Array.isArray(m.content) ? m.content : [])
+    .filter(c => c.type === "toolCall" && c.name === "exec" && c.arguments?.command === command && c.id);
+  if (calls.length !== 1) { continue; }
+  const result = turn.findLast(m =>
+    m.role === "toolResult" && m.toolName === "exec" && m.toolCallId === calls[0].id
+  );
+  if (!result) { continue; }
+  const observed = evidence({ messages: [result], runId, toolPrefix: line, marker: line });
+  if (observed.tool && observed.output.split(/\\r?\\n/).includes(line)) { matches++; }
+}
+if (matches !== 1) { process.exitCode = 1; }`;
+    kubectl(["exec", "-i", pod, "--", "node", "-"], check);
+  }
+
+  // Management exec can write the retained parent. Only the model's local exec
+  // runs Git and the confinement probes inside the assigned session workspace.
   async function runInHarness(runtime: typeof reader, script: string) {
-    const file = `${runtime.workspacePath}/.occ-git-${randomUUID()}`;
     const nonce = randomUUID();
+    const file = openClaw
+      ? `/sandbox/oce/.occ-git-${nonce}`
+      : `${runtime.workspacePath}/.occ-git-${nonce}`;
+    const markerFile = openClaw ? `.occ-git-${nonce}.ok` : `${file}.ok`;
     const exec = (command: string[], stdin = "") =>
       gateway.execSandbox(
         {
@@ -606,15 +684,40 @@ export async function verifyNativeGitAgent(
         rpc(),
       );
     const marker = openClaw
-      ? `printf '%s %s %s %s' '${nonce}' "$(command -v git)" "$(readlink -f "$(git --exec-path)/git-remote-https")" "$(git --version)" > "${file}.ok"\ncat "${file}.ok"`
-      : `printf '%s' '${nonce}' > "${file}.ok"`;
-    const input = `set -eu\n(\n${script}\n)\n${marker}\n`;
-    assert.equal(await exec(["sh", "-ceu", 'cat > "$1" && chmod 0444 "$1"', "sh", file], input), 0);
+      ? `printf '%s %s %s %s' '${nonce}' "$(command -v git)" "$(readlink -f "$(git --exec-path)/git-remote-https")" "$(git --version)" > "${markerFile}"\ncat "${markerFile}"`
+      : `printf '%s' '${nonce}' > "${markerFile}"`;
+    const confinement = openClaw
+      ? `node -e 'const fs = require("node:fs"), assert = require("node:assert/strict");
+assert.throws(() => fs.writeFileSync("${file}", "changed"), {code: "EACCES"});
+assert.throws(() => fs.renameSync("${file}", "${file}.moved"), {code: "EACCES"});'
+yarn --version >/dev/null\n`
+      : "";
+    const input = `set -eu\n(\n${confinement}${script}\n)\n${marker}\n`;
+    if (openClaw) {
+      // Verify the outer Sandbox user can perform both operations on this canary.
+      assert.equal(
+        await exec([
+          "sh",
+          "-ceu",
+          'printf original > "$1"; mv "$1" "$1.moved"; mv "$1.moved" "$1"',
+          "sh",
+          file,
+        ]),
+        0,
+      );
+    } else {
+      assert.equal(
+        await exec(["sh", "-ceu", 'cat > "$1" && chmod 0444 "$1"', "sh", file], input),
+        0,
+      );
+    }
     try {
-      const reply = await chat(
+      // A confined session cannot read a script staged in the retained parent.
+      const command = `sh -c '${input.replaceAll("'", "'\\''")}'`;
+      const { text: reply, runId } = await completion(
         runtime.agentId,
         openClaw
-          ? `Use your native exec tool to run sh ${file} exactly once. Reply with only its final output line.`
+          ? `Use your native exec tool to run this command exactly once. Reply with only its final output line.\n${command}`
           : `Use your native shell tool to run sh ${file} exactly once. Reply when the command finishes.`,
       );
       // Compare the bounded version and paths in the reply with the exec output in the
@@ -629,15 +732,20 @@ export async function verifyNativeGitAgent(
           evidence && evidence[1] === nonce,
           "Expected the worker's Git result from the native Agent turn.",
         );
+        assert.ok(runId);
+        await verifyWorkerExec(runtime, runId, command, evidence[0]);
       }
       assert.equal(
         await exec([
           "sh",
           "-ceu",
-          'test "$(cat "$1.ok")" = "$2"',
+          openClaw
+            ? 'test "$(cat "$1")" = original; marker=$(find /sandbox/oce -type f -name "$3"); test "$(cat "$marker")" = "$2"; rm "$marker"'
+            : 'test "$(cat "$1.ok")" = "$2"',
           "sh",
           file,
           evidence ? evidence[0] : nonce,
+          markerFile,
         ]),
         0,
         "The Harness command must complete successfully.",
@@ -648,7 +756,7 @@ export async function verifyNativeGitAgent(
         );
       }
     } finally {
-      await exec(["sh", "-ceu", 'rm -f "$1" "$1.ok"', "sh", file]);
+      await exec(["sh", "-ceu", 'rm -f "$1" "$1.ok" "$1.moved"', "sh", file]);
     }
   }
   async function expectNativeDecisions(

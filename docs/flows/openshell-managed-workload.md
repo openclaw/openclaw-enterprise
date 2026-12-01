@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-11-30"
-last_updated_session: authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13
+updated: "2026-12-01"
+last_updated_session: authoring-run/0e8c169d-0127-427d-8893-063b1da2dbe3
 ---
 
 # Managed OpenShell workload flow
@@ -169,35 +169,29 @@ its service for the app-server transport.
 
 ### 3. Select storage paths and connect the node
 
-For a saved native Git grant, OCC checks the selected Sandbox and Credential Proxy, then asks Kubernetes Compute to validate the Dedicated Harness. Compute freezes the configured immutable image and the Agent's Gateway node URL. `repositoryRuntimeInputs` admits staged
-version 8 for Dedicated Codex or OpenClaw when the selected managed Sandbox,
-Credential Proxy, canonical Repository binding, immutable image and managed
-Workspace route agree. A changed image or route blocks deployment. OpenClaw also
-requires service mode. The Sandbox verifies the node setup
-against that URL and checks the exact Workspace rule during policy readback.
-For staged Repository delivery, its creation digest binds the fixed baseline
-while excluding Proxy-owned dynamic rules; observation separately verifies the
-complete configured and loaded credential policy. While OpenShell loads an
-approved Repository policy, the Credential Proxy leaves activation pending.
-The Worker rechecks the same Sandbox. Credential delivery requires an active,
-approved policy, and Harness release requires the combined policy and ready Providers.
-The Worker revalidates the
-saved Repository binding before preparation and activation. A shared Source may cover other repositories. Only the Agent's admitted grants enter its Sandbox policy. Withdrawal removes
-that Agent's effective Repository binding without retiring a shared Source.
-The generated Gateway pairs the node identified by the revision's binding.
-If an installed binding disappears, becomes invalid, or changes, the Gateway
-drops its acknowledgment and stops the process that holds the old File Transfer
-policy. The restart reads the current binding and rebuilds the policy from the
-admitted configuration. A changed image or route blocks startup.
+For staged native Git, `repositoryRuntimeInputs` admits version 8 when the
+Sandbox, Credential Proxy, Repository binding, pinned image and Workspace
+route agree. Dedicated OpenClaw requires service mode. Compute freezes the
+image and Gateway node URL. A change blocks deployment. The Sandbox checks
+node setup against the URL and reads back the exact Workspace rule.
 
-For a Dedicated OpenClaw Agent with an OCC TokenService Git Source, the staged
-Sandbox launcher selects the Runner's read-only Git configuration and passes
-the worker its admitted repository paths and the attached Provider's stable
-`GITHUB_TOKEN` placeholder. Stock Git verifies
-HTTPS with the managed Supervisor's mounted CA bundle and asks the image's
-credential helper for the exact repository. OpenShell substitutes the
-installation token only on the admitted request. This path
-requires an OpenClaw worker build that supports node-owned execution settings.
+The creation digest covers the fixed baseline. Observation checks the complete
+configured and loaded policy, including dynamic Proxy rules. The Worker
+rechecks the same Sandbox until the approved policy is active and Providers
+are ready. It revalidates the Repository binding before preparation and
+activation. Only admitted grants enter the Agent policy. Withdrawal leaves
+shared Sources intact.
+
+The Gateway pairs the bound node. If the binding disappears, changes or
+becomes invalid, the Gateway drops its acknowledgment and stops the process
+that holds the old File Transfer policy. Restart rebuilds policy from the
+current binding and admitted configuration.
+
+For an OCC TokenService Git Source, the Dedicated OpenClaw launcher passes
+the read-only Git configuration, admitted paths and Provider placeholder to
+the worker. Git verifies HTTPS with the Supervisor CA. The credential helper
+matches the repository. OpenShell substitutes the installation token on the
+admitted request.
 
 `deploy/runtime/openshell-bootstrap.cjs:prepareManaged` creates the private
 home at `/opt/oce/managed/private/home` and links retained workspace, generated images
@@ -205,6 +199,10 @@ and Codex sessions from `/sandbox/oce`. The node state variable points to a real
 directory on that volume. OpenClaw checks the node state directory's ancestors
 before starting its native worker. See the
 [storage requirements](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files).
+
+`KubernetesComputeDriver.nativeWorkerEntrypoint` selects filesystem isolation
+before `connect`. The node applies [Landlock](../reference/security/runtime-isolation.md#agent-runtime-isolation)
+when it launches each session worker. A failed launch fails the turn.
 
 `KubernetesComputeDriver.prepareWorkspaceNode` supplies the
 [Envoy node URL](../reference/gateway-routing.md#native-node-endpoint).
@@ -273,6 +271,8 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-01 20:13: Trace the managed Dedicated OpenClaw worker filesystem launch. (authoring-run/0e8c169d-0127-427d-8893-063b1da2dbe3 - 31fc7480fd7f7a6d378938f41959ef417135a58e)
 
 - 2026-11-30 17:43: Remove the obsolete native Git release-pin requirement. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - bb80049225cc00b968c723d8bf25726ec157db72)
 
