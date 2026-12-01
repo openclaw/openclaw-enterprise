@@ -147,16 +147,16 @@ The [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-sourc
 keeps the workload stopped while the Worker authenticates the idle launcher
 and projects the selected Source. Only the trusted launcher mounts the
 credential. Through the pinned diagnostic listener, it reports the Source
-version, a fresh challenge and hashes of the input files `policy.dw` and
-`box.toml`. It also computes an HMAC over the challenge and the key it will
-pass to Box. The HMAC uses a fresh random key delivered in the same Secret.
+versions, a fresh challenge and hashes of the input files `policy.dw` and
+`box.toml`. It also computes an HMAC over the challenge and the model key it
+will pass to Box. The HMAC uses a fresh random key delivered in the same Secret.
 The Worker verifies the HMAC through the pinned listener. Neither the proof
 nor its key appears in the release ConfigMap. Verify the procfs masks separately.
 
 The Credential Proxy checks a successful create reply and reads the stored
 Secret even if the reply was lost. On adoption it reads the existing Secret
-without replacing it. TokenService checks the projected value against its
-own copy at the same Source version. The Worker rechecks authority. Compute
+without replacing it. TokenService checks projected values against its own
+copies at the same Source versions. The Worker rechecks authority. Compute
 checks readiness, and the Sandbox repeats the material check before creating
 or accepting the release.
 
@@ -169,7 +169,7 @@ check does not lock the Source during the write or revoke material already
 delivered.
 
 A replacement launcher may mount the existing Secret but cannot reuse the
-release. Retirement must confirm the Pod and credential copy are gone before
+release. Retirement must confirm the Pod and credential copies are gone before
 settling withdrawal.
 
 ## Kubernetes startup convergence
@@ -200,8 +200,9 @@ If a Deployment already exists, the Driver checks its metadata, refreshes the po
 
 ## Inspect standalone Git routes
 
-The installed stock launcher still refuses Git grants. To inspect the Box files
-for a standalone workload, run
+Installed stock Agents require `allowRepositoryAccess: true` in `agentGrants`
+(dedicated-key mode continues to refuse Git grants). To inspect the Box files
+for a standalone workload without deploying an Agent, run
 [`render-strands-box-git.ts`](../../scripts/render-strands-box-git.ts) from the repository root.
 
 ```sh

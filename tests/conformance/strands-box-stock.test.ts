@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
 import {
   admitRepositoryNetworkPolicy,
   type RepositoryNetworkGrant,
 } from "../../packages/contracts/src/repository-network-policy.ts";
-import test from "node:test";
-import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type {
   V1ConfigMap,
   V1Deployment,
@@ -16,9 +17,11 @@ import type {
 import {
   boxConfigFiles,
   gitRoute,
+  httpDestinations,
   responsesRoute,
   workspacePolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-config.ts";
+import { supportsStockPolicy } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
@@ -29,6 +32,7 @@ import {
   StrandsBoxSandboxDriver,
   validateConfiguration,
 } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import {
   preparedHarness,
@@ -40,6 +44,7 @@ import {
   gatewayRouting,
   routedGatewayConfiguration,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
 
@@ -622,7 +627,7 @@ test("a held stock revision projects material only on its launcher and refuses m
   }
 });
 
-test("configuration admits AMD64 nodes only with the stock launcher", () => {
+test("configuration validation accepts arm64, restricts amd64 to stockLauncher, and rejects unsupported architectures", () => {
   for (const options of [
     selection(undefined, "arm64"),
     selection("oce-tenant", "arm64"),
@@ -666,6 +671,7 @@ test("stock AMD64 grants the x86-64 library directory and the receiver stays ARM
   assert.ok(amd.data["box.toml"]!.includes(exec("/usr/lib/x86_64-linux-gnu")));
   assert.doesNotMatch(amd.data["box.toml"]!, /aarch64|lib64/u);
   assert.equal(amd.pod.nodeSelector?.["kubernetes.io/arch"], "amd64");
+  assert.ok(!amd.pod.initContainers!.some(({ name }) => name === "prepare-shared-runtime"));
   for (const options of [
     selection(undefined, "amd64"),
     selection(context.namespace.name, "ppc64le"),
@@ -737,6 +743,474 @@ for arches, baseline_key in [
 `;
   const result = spawnSync("python3", ["-c", script], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr || result.stdout);
+});
+
+test("receiver seccomp generator script accepts ARM64 and AMD64 RuntimeDefault baselines", async (t) => {
+  const dir = await temporaryDirectory(t, "strands-seccomp-");
+  const scriptPath = new URL("../../scripts/generate-strands-box-seccomp.ts", import.meta.url)
+    .pathname;
+  const makeBaseline = (architectures: string[], extraSyscalls: unknown[] = []) => ({
+    defaultAction: "SCMP_ACT_ERRNO",
+    architectures,
+    syscalls: [
+      { names: ["clone3"], action: "SCMP_ACT_ERRNO", errnoRet: 38 },
+      { names: ["read"], action: "SCMP_ACT_ALLOW" },
+      ...extraSyscalls,
+    ],
+  });
+
+  for (const [label, architectures, expectedQualification] of [
+    ["arm64", ["SCMP_ARCH_AARCH64", "SCMP_ARCH_ARM"], "Linux ARM64"],
+    ["amd64", ["SCMP_ARCH_X86_64", "SCMP_ARCH_X86", "SCMP_ARCH_X32"], "Linux x86-64"],
+  ] as const) {
+    const input = join(dir, `${label}-in.json`);
+    const output = join(dir, `${label}-out.json`);
+    await writeFile(input, JSON.stringify(makeBaseline([...architectures])));
+    const run = spawnSync(process.execPath, [scriptPath, input, output], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    const summary = JSON.parse(run.stdout);
+    assert.ok(summary.qualification.startsWith(expectedQualification));
+    const generated = JSON.parse(await readFile(output, "utf8"));
+    assert.deepEqual(generated.architectures, [...architectures]);
+    const names = new Set(generated.syscalls.flatMap((rule: { names: string[] }) => rule.names));
+    for (const name of ["unshare", "mount", "pivot_root", "umount2"]) {
+      assert.ok(names.has(name));
+    }
+  }
+
+  const expanded = join(dir, "expanded.json");
+  await writeFile(
+    expanded,
+    JSON.stringify(
+      makeBaseline(["SCMP_ARCH_X86_64"], [{ names: ["mount"], action: "SCMP_ACT_ALLOW" }]),
+    ),
+  );
+  const rejected = spawnSync(process.execPath, [scriptPath, expanded, join(dir, "never.json")], {
+    encoding: "utf8",
+  });
+  assert.notEqual(rejected.status, 0);
+});
+
+test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfig, and refresh Secret while refusing plugin bindings", async () => {
+  const { staged, stagedOptions, route, deployment, sourceId, configurationId } =
+    await stagedStockFixture();
+  const repoSourceId = "src-github-app-1";
+  const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
+  const repoOptions = {
+    ...stagedOptions,
+    kubernetes: {
+      ...stagedOptions.kubernetes,
+      stockLauncher: {
+        ...stagedOptions.kubernetes.stockLauncher!,
+        agentGrants: [
+          {
+            ...grant,
+            allowRepositoryAccess: true,
+          },
+        ],
+      },
+    },
+    policy: {
+      ...stagedOptions.policy,
+      network: {
+        endpoints: [
+          { host: "api.openai.com", ports: [443] },
+          { host: "github.com", ports: [443] },
+          { host: "api.github.com", ports: [443] },
+        ],
+      },
+    },
+  };
+  assert.deepEqual(validateConfiguration(repoOptions), []);
+
+  const gitInfo = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "GET" as const,
+      path: "/acme/app.git/info/refs",
+    },
+  };
+  const gitUpload = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "POST" as const,
+      path: "/acme/app.git/git-upload-pack",
+    },
+  };
+  const gitReceive = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "POST" as const,
+      path: "/acme/app.git/git-receive-pack",
+    },
+  };
+  const ghPrCreate = {
+    subject: "agent" as const,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "POST" as const,
+      path: "/repos/acme/app/pulls",
+    },
+  };
+  const ghPublicMeta = {
+    subject: "agent" as const,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/repos/acme/app" },
+  };
+
+  const namespaceId = staged.revision.namespaceId;
+  const repoDeployment = {
+    ...deployment,
+    bindings: [
+      deployment.bindings[0]!,
+      {
+        bindingRef: "repository",
+        sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
+        consumer: { kind: "repository" as const },
+        projection: {
+          environment: "GITHUB_TOKEN",
+          presentation: "github_repository" as const,
+        },
+      },
+    ],
+    injectionPolicies: [
+      deployment.injectionPolicies[0]!,
+      { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload, gitReceive, ghPrCreate] },
+    ],
+    networkAccessPolicy: {
+      allowed: [
+        { ...route, subject: "agent" as const },
+        gitInfo,
+        gitUpload,
+        gitReceive,
+        ghPrCreate,
+        ghPublicMeta,
+      ],
+    },
+  };
+
+  assert.equal(staged.revision.harnessAuth?.method, "credential_source");
+  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const repoContext: Context = {
+    ...staged,
+    revision: {
+      ...staged.revision,
+      credentialDeployment: repoDeployment,
+      credentialSources: [
+        { sourceId, sourceType: "static", tokenServiceInstanceId },
+        { sourceId: repoSourceId, sourceType: "github-app-installation", tokenServiceInstanceId },
+      ],
+    },
+    requirements: {
+      ...staged.requirements,
+      environment: [
+        ...staged.requirements.environment,
+        { name: "GITHUB_TOKEN", value: "should-be-stripped" },
+      ],
+    },
+  };
+
+  const { pod, workload, data } = render(repoContext, repoOptions);
+  const toml = data["box.toml"]!;
+  const policy = data["policy.dw"]!;
+
+  assert.ok(toml.includes("[egress.model]"));
+  assert.ok(toml.includes("[egress.github_git]"));
+  assert.ok(toml.includes('secret.ref = "credsd://github_git"'));
+  assert.ok(toml.includes('secret.env = "OCE_GITHUB_GIT_AUTH"'));
+  assert.ok(toml.includes('secret.placement = "basic_auth"'));
+  assert.ok(toml.includes("[egress.github_api]"));
+  assert.ok(toml.includes('secret.ref = "credsd://github_api"'));
+  assert.ok(toml.includes('secret.env = "GITHUB_TOKEN"'));
+  assert.ok(toml.includes('"/usr/bin/git"'));
+  assert.ok(toml.includes('"/usr/local/bin/gh"'));
+  assert.ok(toml.includes('"/usr/bin/curl"'));
+  assert.ok(toml.includes('secret.prefix = "token "'));
+  assert.ok(toml.includes("[agent.env]"));
+  assert.ok(toml.includes('GIT_CONFIG_GLOBAL = "/home/node/tmp/gitconfig"'));
+  assert.ok(toml.includes('GH_CONFIG_DIR = "/home/node/tmp/gh"'));
+  assert.ok(toml.includes('TMPDIR = "/home/node/tmp"'));
+  assert.doesNotMatch(toml, /strands-material|strands-release|strands-refresh/u);
+
+  // Policy includes exact routes, public GET /repos/acme/app, admitted host tool spawns
+  // (git/gh/curl), and read-only OCE skills.
+  assert.ok(
+    policy.includes(
+      'context.input.method == "POST" && context.input.path == "/repos/acme/app/pulls"',
+    ),
+  );
+  assert.ok(
+    policy.includes('context.input.method == "GET" && context.input.path == "/repos/acme/app"'),
+  );
+  assert.ok(policy.includes('@id("admitted_tools")'));
+  assert.ok(policy.includes('action == Box::Action::"shell:spawn"'));
+  assert.ok(policy.includes('context.input.program_path == "/usr/bin/git"'));
+  assert.ok(policy.includes('context.input.program_path == "/usr/local/bin/gh"'));
+  assert.ok(policy.includes('context.input.program_path == "/usr/bin/curl"'));
+  assert.ok(policy.includes('@id("oce_skills")'));
+  assert.ok(policy.includes('context.input.path like "/usr/local/lib/oce/skills/*"'));
+
+  // inner.mjs writes /home/node/tmp/gitconfig with phantom Basic extraHeader (no /bin/sh).
+  assert.equal(workload.environment.GIT_CONFIG_GLOBAL, "/home/node/tmp/gitconfig");
+  assert.equal(workload.environment.GIT_TERMINAL_PROMPT, "0");
+  assert.ok(toml.includes('GIT_TERMINAL_PROMPT = "0"'));
+  assert.equal(workload.environment.GITHUB_TOKEN, undefined);
+  assert.deepEqual(workload.secretEnvironment, {});
+  assert.deepEqual(workload.stockStaged, {
+    sourceId,
+    configurationId,
+    sources: [
+      {
+        sourceId,
+        bindingRef: "model",
+        environment: "OPENAI_API_KEY",
+        presentation: "bearer",
+        rotating: false,
+      },
+      {
+        sourceId: repoSourceId,
+        bindingRef: "repository",
+        environment: "GITHUB_TOKEN",
+        presentation: "github_repository",
+        rotating: true,
+        credsd: ["github_git", "github_api"],
+      },
+    ],
+  });
+
+  // stock-refresh volume exists and is mounted RO ONLY on box-workload.
+  const refreshVolume = pod.volumes!.find((v) => v.name === "stock-refresh")!;
+  assert.equal(refreshVolume.secret?.secretName, "box-refresh");
+  assert.equal(refreshVolume.secret?.optional, true);
+  assert.equal(refreshVolume.secret?.defaultMode, 0o440);
+  const refreshMounts = [...pod.containers, ...pod.initContainers!].flatMap((c) =>
+    (c.volumeMounts ?? [])
+      .filter((m) => m.name === "stock-refresh")
+      .map((m) => [c.name, m.mountPath, m.readOnly, m.subPath]),
+  );
+  assert.deepEqual(refreshMounts, [["box-workload", "/run/strands-refresh", true, undefined]]);
+
+  // Plugin-bound managed API Sources are refused by stock Strands Box.
+  const vendorRequest = {
+    subject: "agent" as const,
+    host: "api.vendor.example",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/items" },
+  };
+  const pluginDeployment = {
+    ...repoDeployment,
+    bindings: [
+      ...repoDeployment.bindings,
+      {
+        bindingRef: "plugin:vendor:api-key",
+        sourceRef: { kind: "credential_source" as const, namespaceId, id: "src-static-api-1" },
+        consumer: {
+          kind: "plugin" as const,
+          pluginId: "vendor",
+          requirement: "api-key",
+          connection: "default",
+        },
+        projection: { environment: "VENDOR_API_KEY", presentation: "bearer" as const },
+      },
+    ],
+    injectionPolicies: [
+      ...repoDeployment.injectionPolicies,
+      { bindingRef: "plugin:vendor:api-key", allowedRequests: [vendorRequest] },
+    ],
+    networkAccessPolicy: {
+      allowed: [...repoDeployment.networkAccessPolicy.allowed, vendorRequest],
+    },
+  };
+  assert.equal(
+    supportsStockPolicy(pluginDeployment, {
+      endpoints: [
+        ...repoOptions.policy.network.endpoints,
+        { host: "api.vendor.example", ports: [443] },
+      ],
+      allowRepositoryAccess: true,
+    }),
+    false,
+  );
+});
+
+test("stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json", async (t) => {
+  const dir = await temporaryDirectory(t, "strands-credsd-");
+  const socketPath = join(dir, "credsd.sock");
+  const refreshPath = join(dir, "tokens.json");
+  let nowMs = Date.parse("2026-12-01T00:00:00.000Z");
+  const server = await startStockCredsd({
+    socketPath,
+    refreshPath,
+    now: () => nowMs,
+    credentials: [
+      {
+        credential: "github_git",
+        sourceId: "src-gh",
+        format: "github_basic",
+        initial: {
+          version: "v1",
+          value: "ghs_initialtoken1234567890",
+          expiresAt: "2026-12-01T01:00:00.000Z",
+        },
+      },
+      {
+        credential: "github_api",
+        sourceId: "src-gh",
+        format: "bearer",
+        initial: {
+          version: "v1",
+          value: "ghs_initialtoken1234567890",
+          expiresAt: "2026-12-01T01:00:00.000Z",
+        },
+      },
+    ],
+  });
+
+  const rpc = (payload: Record<string, unknown>) =>
+    new Promise<Record<string, unknown>>((resolve, reject) => {
+      const client = createConnection(socketPath);
+      let buf = "";
+      client.setEncoding("utf8");
+      client.on("error", reject);
+      client.on("data", (chunk) => {
+        buf += chunk;
+        const idx = buf.indexOf("\n");
+        if (idx !== -1) {
+          client.end();
+          resolve(JSON.parse(buf.slice(0, idx)));
+        }
+      });
+      client.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, ...payload })}\n`);
+    });
+
+  try {
+    assert.deepEqual((await rpc({ method: "system/health" })).result, { protocol: 1 });
+    assert.deepEqual((await rpc({ method: "credential/list" })).result, {
+      credentials: [
+        { credential: "github_git", kind: "access_token" },
+        { credential: "github_api", kind: "access_token" },
+      ],
+    });
+    assert.deepEqual(
+      (await rpc({ method: "credential/get", params: { credential: "github_git" } })).result,
+      {
+        material: {
+          type: "access_token",
+          token: "x-access-token:ghs_initialtoken1234567890",
+          token_type: "Bearer",
+        },
+        expires_at: "2026-12-01T01:00:00.000Z",
+      },
+    );
+    assert.deepEqual(
+      (await rpc({ method: "credential/get", params: { credential: "github_api" } })).result,
+      {
+        material: {
+          type: "access_token",
+          token: "ghs_initialtoken1234567890",
+          token_type: "Bearer",
+        },
+        expires_at: "2026-12-01T01:00:00.000Z",
+      },
+    );
+
+    // Renewed token written to tokens.json is immediately picked up.
+    await writeFile(
+      refreshPath,
+      JSON.stringify({
+        tokens: {
+          "src-gh": {
+            version: "v2",
+            value: "ghs_renewedtoken0987654321",
+            expiresAt: "2026-12-01T02:00:00.000Z",
+          },
+        },
+      }),
+    );
+    assert.deepEqual(
+      (await rpc({ method: "credential/get", params: { credential: "github_git" } })).result,
+      {
+        material: {
+          type: "access_token",
+          token: "x-access-token:ghs_renewedtoken0987654321",
+          token_type: "Bearer",
+        },
+        expires_at: "2026-12-01T02:00:00.000Z",
+      },
+    );
+
+    // Unknown credential returns CREDENTIAL_NOT_FOUND.
+    const missing = await rpc({ method: "credential/get", params: { credential: "nope" } });
+    assert.equal(
+      (missing.error as { data?: { code?: string } }).data?.code,
+      "CREDENTIAL_NOT_FOUND",
+    );
+
+    // Expired credential returns REAUTH_REQUIRED.
+    nowMs = Date.parse("2026-12-01T02:00:01.000Z");
+    const expired = await rpc({ method: "credential/get", params: { credential: "github_api" } });
+    assert.equal((expired.error as { data?: { code?: string } }).data?.code, "REAUTH_REQUIRED");
+  } finally {
+    server.close();
+  }
+});
+
+test("httpDestinations deduplicates trailing-slash equivalent paths and retains the broader path in both orderings", () => {
+  const getItems = {
+    subject: "agent" as const,
+    host: "api.vendor.test",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/items" },
+  };
+  const postItemsSlash = {
+    subject: "agent" as const,
+    host: "api.vendor.test",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST" as const, path: "/v1/items/" },
+  };
+  const postItemsChild = {
+    subject: "agent" as const,
+    host: "api.vendor.test",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST" as const, path: "/v1/items/create" },
+  };
+  for (const matches of [
+    [getItems, postItemsSlash, postItemsChild],
+    [postItemsSlash, getItems, postItemsChild],
+  ]) {
+    assert.deepEqual(httpDestinations(matches), ["api.vendor.test:443/v1/items"]);
+  }
+});
+
+test("admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload", () => {
+  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/render.mjs");
+  const run = spawnSync(
+    process.execPath,
+    [
+      script,
+      "oce-tenant",
+      `registry.example/strands-box@sha256:${"a".repeat(64)}`,
+      "system:serviceaccount:oce-system:occ-worker",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const rendered = run.stdout;
+  assert.ok(rendered.includes("stock-refresh"));
+  assert.ok(rendered.includes("/run/strands-refresh"));
+  assert.ok(rendered.includes("tokens.json"));
 });
 
 test("custom Dedicated Codex configurations reach the revision listener in stock and receiver modes", async () => {

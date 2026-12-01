@@ -233,8 +233,8 @@ Agent can use this route. The caller chooses the model, body and hosted tools.
 Set spending limits on the dedicated provider project.
 
 The dedicated-key revision uses a distinct Sandbox identity and ordinary
-`unprotected` admission. Git, GitHub App issuance, additional endpoints,
-standalone search and managed plugins are unavailable in either stock mode.
+`unprotected` admission. In dedicated-key mode, Git, GitHub App issuance,
+additional endpoints, standalone search and managed plugins remain unavailable.
 Before switching launchers, stop the old Agent and confirm retirement with the
 original Worker. Keep that Worker available for cleanup, which can revisit
 earlier revisions, including previews that used the ordinary Driver ID. Use a
@@ -248,18 +248,17 @@ Revocation affects everyone who uses that key. Omit `stockLauncher` to keep the 
 ### Use a managed OpenAI Source
 
 If you already use a managed Source, keep the original API, Worker, grant and
-companion in place. Stop the Agent and verify that its Pod and credential copy
+companion in place. Stop the Agent and verify that its Pod and credential copies
 are gone before upgrading. The new launcher requires a proof key in the
 material Secret, and the new Worker requires a proof from the launcher.
 
 For a new installation or after retirement, use an OCE-managed Namespace
-and the `occ` TokenService. Apply migration 0101 after approval if needed.
+and the `occ` TokenService. Apply migration 0103 after approval if needed.
 Upgrade all API and Worker instances together. Rebuild the matching companion
 and pin its image digest in the installation and admission policy before
 enabling the grant.
-
 Save a dedicated Codex Agent with one static OpenAI Source. Keep it stopped.
-The deployer and Agent each need `credential_source:operate` on the Source.
+The deployer and Agent each need `credential_source:operate` on each attached Source.
 
 Add one grant under `kubernetes.stockLauncher`, using the saved IDs.
 
@@ -268,20 +267,42 @@ agentGrants:
   - agentId: <saved Agent ID>
     sourceId: <OpenAI Source ID>
     profile: openai-responses
+    allowRepositoryAccess: true # optional: GitHub App Git + PR publication
 ```
 
 Configure the API and Worker identically, then deploy. Only the named Agent
 can use this Source and Responses endpoint under v8 `standalone` admission
-and staged delivery. Leave other network and repository ceilings empty.
-Executable-specific rules cannot authorize a whole Agent.
+and staged delivery. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins
+remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 
-Withdrawal blocks new OCE HTTP chats. Running processes can still send new
-requests until an authorized operator stops the Agent. Keep the original API,
-Worker and grant until Stop confirms retirement. Removing the pair disables
-its checks for retained copies.
+#### Opt-in GitHub repository access
 
-After retirement, rotate the key by updating the Source and deploying a new
-revision under the same registration. To end access, keep the Agent stopped
-or remove the grant before redeploying. When changing registrations, plan
-to use a new Agent. Deployment and Stop revisit earlier revisions and can
-fail if their registration differs.
+- **Repository access (`allowRepositoryAccess: true`):** Attach a ready GitHub
+  App Source and canonical repository grants within `repositoryNetworkPolicyCeiling`.
+  Add `github.com:443` to `policy.network.endpoints`. To enable pull request
+  creation (`POST /repos/{owner}/{repo}/pulls`) and repository metadata reads
+  (`GET /repos/{owner}/{repo}`), also add `api.github.com:443` and opt in via
+  `githubApiPublication` on the Agent's repository configuration. Without
+  `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
+- **Node seccomp profile:** Regenerate the node seccomp profile with
+  [`seccomp.py`](../../../deploy/runtime/strands-box/profiles/seccomp.py) or
+  [`generate-strands-box-seccomp.ts`](../../../scripts/generate-strands-box-seccomp.ts)
+  so `mount` permits flags `0x1026` (`4134`, `MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV`)
+  required by `LeafBox` `shell:spawn` when running admitted tools (`git`, `gh`, `curl`).
+
+#### Rotation and retirement limits
+
+- **Live rotation (`credsd://`):** Rotating GitHub App Sources refresh in-place
+  through the revision `-refresh` Secret and in-Pod `credsd` socket without
+  restarting the Pod. Static model keys remain startup snapshots; rotate them by
+  updating the Source after retirement and deploying a new revision under the
+  same registration.
+- **Withdrawal and Stop:** Withdrawing a Source, requesting Stop, or revoking
+  IAM/grant access blocks new OCE HTTP chats and immediately blocks token
+  issuance, renewal, and `-refresh` delivery — even while the Worker is offline.
+  Running processes can still use already-projected static keys or already-cached
+  short-lived rotating tokens (until natural expiry) until an authorized operator
+  stops the Agent and confirms retirement. Keep the original API, Worker and
+  grant until cleanup finishes. Removing the pair disables its checks for
+  retained copies. When changing registrations, plan to use a new Agent because
+  deployment and Stop revisit earlier revisions.

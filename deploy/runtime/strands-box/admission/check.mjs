@@ -59,6 +59,25 @@ if (approved.spec.containers[1].env[0].name === "OCE_STRANDS_POD_UID") {
   check("foreign release", (_, s) => {
     s.volumes.find((v) => v.name === "stock-release").configMap.name = "other-release";
   });
+  check("refresh on sibling", (_, s) => {
+    const inputs = s.volumes.find((v) => v.name === "inputs").configMap.name;
+    if (!s.volumes.some((v) => v.name === "stock-refresh")) {
+      s.volumes.push({
+        name: "stock-refresh",
+        secret: {
+          secretName: `${inputs}-refresh`,
+          optional: true,
+          defaultMode: 288,
+          items: [{ key: "tokens.json", path: "tokens.json" }],
+        },
+      });
+    }
+    s.containers[0].volumeMounts.push({
+      name: "stock-refresh",
+      mountPath: "/run/strands-refresh",
+      readOnly: true,
+    });
+  });
 }
 check("missing AppArmor", (c) => delete c.securityContext.appArmorProfile);
 check("wrong seccomp", (c) => (c.securityContext.seccompProfile = { type: "RuntimeDefault" }));

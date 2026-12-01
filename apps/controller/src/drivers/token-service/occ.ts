@@ -692,6 +692,78 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     }
   }
 
+  /** Confirm a projected Source version without returning credential material to its observer. */
+  async currentSourceVersion(
+    source: TokenServiceSourceInstance,
+    signal: AbortSignal,
+  ): Promise<string> {
+    signal.throwIfAborted();
+    const ref = this.ownedRef(source);
+    const found = this.ownedSource(
+      await this.state.read(({ credentialSources }) =>
+        credentialSources.findCredentialSource(ref.namespaceId, ref.id),
+      ),
+    );
+    if (found?.state !== "ready") {
+      throw new ResourceStateConflictError("The credential source is unavailable.");
+    }
+    if (found.type === "github-app-installation") {
+      await this.assertCurrentGitHubAppSourceScope(found);
+      return withComputeAbortSignal(signal, () =>
+        this.store.withValue(
+          this.storageRef(ref),
+          async (value) => decodeGitHubAppSourceCredential(value).version,
+        ),
+      );
+    }
+    return withComputeAbortSignal(signal, () =>
+      this.store.withValue(this.storageRef(ref), async (value) => decodeCredential(value).version),
+    );
+  }
+
+  /** Confirm a projected Source (static or GitHub App) without returning credential bytes. */
+  async verifySourceProjection(
+    source: TokenServiceSourceInstance,
+    projected: { version: string; credential: string },
+    signal: AbortSignal,
+  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+    signal.throwIfAborted();
+    const ref = this.ownedRef(source);
+    const found = this.ownedSource(
+      await this.state.read(({ credentialSources }) =>
+        credentialSources.findCredentialSource(ref.namespaceId, ref.id),
+      ),
+    );
+    if (found?.state !== "ready") {
+      return { conflict: "The credential source is unavailable." };
+    }
+    if (found.type === "static") {
+      return this.verifyStaticProjection(source, projected, signal);
+    }
+    if (found.type === "github-app-installation") {
+      try {
+        await this.assertCurrentGitHubAppSourceScope(found);
+      } catch {
+        return { conflict: "The GitHub App credential source scope is unavailable." };
+      }
+      return withComputeAbortSignal(signal, () =>
+        this.store.withValue(this.storageRef(ref), async (value) => {
+          const { credential, version } = decodeGitHubAppSourceCredential(value);
+          if (projected.version !== version) {
+            return { version: "changed" as const };
+          }
+          const actual = Buffer.from(credential);
+          const candidate = Buffer.from(projected.credential);
+          if (actual.length !== candidate.length || !timingSafeEqual(actual, candidate)) {
+            return { conflict: "The projected GitHub credential does not match its Source." };
+          }
+          return { version: "current" as const };
+        }),
+      );
+    }
+    return { conflict: "The credential source type is unsupported for projection verification." };
+  }
+
   /** Confirm an immutable projection without returning credential material to its observer. */
   async verifyStaticProjection(
     source: TokenServiceSourceInstance,
