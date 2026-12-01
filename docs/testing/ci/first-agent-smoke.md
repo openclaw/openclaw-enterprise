@@ -98,6 +98,12 @@ poll that sees a signal. Signals include `deployment-succeeded`, `active-revisio
 and selected previous-attempt codes. The selected codes are
 `PREDECESSOR_STOP_YIELDED`, `REVISION_INCOMPLETE`, `WORKSPACE_NODE_PENDING`, and
 `WORKSPACE_NODE_BINDING_PENDING`. `elapsedMs` is the time since the wait started.
+
+If either GET loses its socket before receiving response headers (`UND_ERR_SOCKET`),
+the wait logs which GET was lost and retries that GET once. Both reads share one
+retry for the entire wait. The original deadline still applies. HTTP errors,
+invalid bodies, and writes do not get this retry.
+
 Each poll reads the deployment and Agent separately, so the responses are not an
 atomic snapshot. The wait completes when the same poll reports deployment status
 `succeeded` and the intended revision in the Agent's `activeRevisionId`. A
