@@ -166,140 +166,7 @@ test("only the stock supervisor receives the API key and unmasked procfs", async
   assert.match(receiver.workload.secretEnvironment.OPENAI_API_KEY, /^\/run\/strands-secrets\//u);
 });
 
-test("stock configuration rejects overlapping destinations and foreign profiles", () => {
-  const options = selection("oce-tenant");
-  assert.deepEqual(validateConfiguration(options), []);
-  const endpoint = options.policy.network.endpoints[0]!;
-  for (const endpoints of [
-    [],
-    [endpoint, endpoint],
-    [endpoint, { host: "github.com", ports: [443] }],
-    [{ host: "*.openai.com", ports: [443] }],
-    [{ ...endpoint, ports: [443, 80] }],
-  ]) {
-    assert.ok(validateConfiguration({ ...options, policy: { network: { endpoints } } }).length);
-  }
-  assert.ok(
-    validateConfiguration({
-      ...options,
-      kubernetes: { ...options.kubernetes, seccompProfile: "other.json" },
-    }).length,
-  );
-  for (const namespace of ["", "*", "control-plane"]) {
-    assert.ok(validateConfiguration(selection(namespace)).length);
-  }
-});
-
-test("stock rendering refuses credential aliases, extra authorities and another tenant", async () => {
-  const { context, routing } = await preparedHarness();
-  const { environment, files } = context.requirements;
-  const model = environment.find((item) => item.name === "OPENAI_API_KEY");
-  assert.ok(model && "valueFrom" in model);
-  const unsupported = { code: "SANDBOX_HARNESS_UNSUPPORTED" };
-  const withRequirements = (overrides: Partial<Context["requirements"]>) =>
-    render({ ...context, requirements: { ...context.requirements, ...overrides } }, routing);
-  const withoutKey = environment.filter((item) => item !== model);
-  for (const replacement of [
-    withoutKey,
-    [...withoutKey, { name: model.name, value: "literal" }],
-    ...[{ name: "foreign" }, { key: "other" }].map((changes) => [
-      ...withoutKey,
-      {
-        name: model.name,
-        valueFrom: { secretKeyRef: { ...model.valueFrom.secretKeyRef, ...changes } },
-      },
-    ]),
-    [...environment, model],
-    [...environment, { name: "CUSTOM_KEY", valueFrom: model.valueFrom }],
-    ...["APP_SERVER_TOKEN", "OPENCLAW_NODE_SETUP_CODE"].map((alias) =>
-      environment.map((item) => (item.name === alias ? { ...model, name: alias } : item)),
-    ),
-  ]) {
-    assert.throws(() => withRequirements({ environment: replacement }), unsupported);
-  }
-  assert.throws(
-    () =>
-      withRequirements({
-        workspaceSetup: { id: "test", secretKeyRef: model.valueFrom.secretKeyRef },
-      }),
-    unsupported,
-  );
-  assert.throws(() => withRequirements({ loginMode: "codex_pat" }), unsupported);
-  assert.throws(
-    () => withRequirements({ files: files.map((file) => ({ ...file, content: "different" })) }),
-    unsupported,
-  );
-  assert.throws(() => withRequirements({ files: [files[0]!, files[0]!] }), unsupported);
-  assert.throws(() => render(context, routing, selection("another-tenant")), unsupported);
-  const repositoryCredentials = {
-    authorization: "credential_source" as const,
-    driver: { id: "github", implementation: "github" },
-    bindings: [
-      {
-        repositoryRef: "example/repo",
-        backendId: "github",
-        profile: "read",
-        grant: { providerInstanceId: "github", repositoryId: "repo", grantId: "grant" },
-      },
-    ],
-  };
-  assert.throws(
-    () => render({ ...context, revision: { ...context.revision, repositoryCredentials } }, routing),
-    unsupported,
-  );
-  const grant = [{ repository: "example/repo", access: "read" }];
-  const sandboxPolicy = {
-    driverId: "sandbox-provider",
-    implementation: "strands-box",
-    version: 1,
-    defaults: {},
-    additions: [],
-    repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grant, grant)!,
-  };
-  assert.throws(
-    () => render({ ...context, revision: { ...context.revision, sandboxPolicy } }, routing),
-    unsupported,
-  );
-  // The transport fixture can describe both repositories. A saved executable
-  // grant and a repository binding still must not become whole-Agent authority.
-  const both = [
-    { repository: "owner/contributor", access: "write" },
-    { repository: "owner/read", access: "read" },
-  ];
-  const revision = {
-    ...context.revision,
-    repositoryCredentials: {
-      ...repositoryCredentials,
-      bindings: both.map(({ repository }) => ({
-        repositoryRef: repository,
-        backendId: "github",
-        profile: "github-repository",
-        grant: {
-          providerInstanceId: "github",
-          repositoryId: repository,
-          grantId: `grant-${repository}`,
-        },
-      })),
-    },
-    sandboxPolicy: {
-      ...sandboxPolicy,
-      additions: [
-        {
-          id: "git",
-          binary: "/usr/lib/git-core/git-remote-https",
-          host: "github.com",
-          ports: [{ from: 443, to: 443 }],
-        },
-      ],
-      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(both, both)!,
-    },
-  };
-  assert.throws(() => render({ ...context, revision }, routing), unsupported);
-});
-
-test("standalone stock Git renders only admitted repositories and refuses executable grants", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "box-render-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+function standaloneGitPolicy() {
   const grants = [
     { repository: "example/read", access: "read" },
     { repository: "example/write", access: "write" },
@@ -312,6 +179,13 @@ test("standalone stock Git renders only admitted repositories and refuses execut
     additions: [],
     repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants)!,
   };
+  return { grants, policy };
+}
+
+test("standalone stock Git renders only admitted repositories and refuses executable grants", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "box-render-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { grants, policy } = standaloneGitPolicy();
   const layout = {
     name: "git-agent",
     command: ["/opt/agent/entrypoint"],
@@ -436,9 +310,146 @@ test("standalone stock Git renders only admitted repositories and refuses execut
     assert.equal(rejected.status, 1, rejected.stderr);
     assert.equal(rejected.stdout, "");
   }
-  const { context, routing } = await preparedHarness();
-  assert.throws(
-    () => render({ ...context, revision: { ...context.revision, sandboxPolicy: policy } }, routing),
-    { code: "SANDBOX_HARNESS_UNSUPPORTED" },
+});
+
+test("stock configuration rejects overlapping destinations and foreign profiles", () => {
+  const options = selection("oce-tenant");
+  assert.deepEqual(validateConfiguration(options), []);
+  const endpoint = options.policy.network.endpoints[0]!;
+  for (const endpoints of [
+    [],
+    [endpoint, endpoint],
+    [endpoint, { host: "github.com", ports: [443] }],
+    [{ host: "*.openai.com", ports: [443] }],
+    [{ ...endpoint, ports: [443, 80] }],
+  ]) {
+    assert.ok(validateConfiguration({ ...options, policy: { network: { endpoints } } }).length);
+  }
+  assert.ok(
+    validateConfiguration({
+      ...options,
+      kubernetes: { ...options.kubernetes, seccompProfile: "other.json" },
+    }).length,
   );
+  for (const namespace of ["", "*", "control-plane"]) {
+    assert.ok(validateConfiguration(selection(namespace)).length);
+  }
+});
+
+test("stock rendering refuses credential aliases, extra authorities and another tenant", async () => {
+  const { context, routing } = await preparedHarness();
+  const { environment, files } = context.requirements;
+  const model = environment.find((item) => item.name === "OPENAI_API_KEY");
+  assert.ok(model && "valueFrom" in model);
+  const unsupported = { code: "SANDBOX_HARNESS_UNSUPPORTED" };
+  const withRequirements = (overrides: Partial<Context["requirements"]>) =>
+    render({ ...context, requirements: { ...context.requirements, ...overrides } }, routing);
+  const withoutKey = environment.filter((item) => item !== model);
+
+  // The installed stock launcher still refuses the exact policy the standalone CLI accepts.
+  const original = context.revision;
+  try {
+    Object.assign(context, {
+      revision: { ...original, sandboxPolicy: standaloneGitPolicy().policy },
+    });
+    assert.throws(() => withRequirements({}), unsupported);
+  } finally {
+    Object.assign(context, { revision: original });
+  }
+  for (const replacement of [
+    withoutKey,
+    [...withoutKey, { name: model.name, value: "literal" }],
+    ...[{ name: "foreign" }, { key: "other" }].map((changes) => [
+      ...withoutKey,
+      {
+        name: model.name,
+        valueFrom: { secretKeyRef: { ...model.valueFrom.secretKeyRef, ...changes } },
+      },
+    ]),
+    [...environment, model],
+    [...environment, { name: "CUSTOM_KEY", valueFrom: model.valueFrom }],
+    ...["APP_SERVER_TOKEN", "OPENCLAW_NODE_SETUP_CODE"].map((alias) =>
+      environment.map((item) => (item.name === alias ? { ...model, name: alias } : item)),
+    ),
+  ]) {
+    assert.throws(() => withRequirements({ environment: replacement }), unsupported);
+  }
+  assert.throws(
+    () =>
+      withRequirements({
+        workspaceSetup: { id: "test", secretKeyRef: model.valueFrom.secretKeyRef },
+      }),
+    unsupported,
+  );
+  assert.throws(() => withRequirements({ loginMode: "codex_pat" }), unsupported);
+  assert.throws(
+    () => withRequirements({ files: files.map((file) => ({ ...file, content: "different" })) }),
+    unsupported,
+  );
+  assert.throws(() => withRequirements({ files: [files[0]!, files[0]!] }), unsupported);
+  assert.throws(() => render(context, routing, selection("another-tenant")), unsupported);
+  const repositoryCredentials = {
+    authorization: "credential_source" as const,
+    driver: { id: "github", implementation: "github" },
+    bindings: [
+      {
+        repositoryRef: "example/repo",
+        backendId: "github",
+        profile: "read",
+        grant: { providerInstanceId: "github", repositoryId: "repo", grantId: "grant" },
+      },
+    ],
+  };
+  assert.throws(
+    () => render({ ...context, revision: { ...context.revision, repositoryCredentials } }, routing),
+    unsupported,
+  );
+  const grant = [{ repository: "example/repo", access: "read" }];
+  const sandboxPolicy = {
+    driverId: "sandbox-provider",
+    implementation: "strands-box",
+    version: 1,
+    defaults: {},
+    additions: [],
+    repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grant, grant)!,
+  };
+  assert.throws(
+    () => render({ ...context, revision: { ...context.revision, sandboxPolicy } }, routing),
+    unsupported,
+  );
+  // The transport fixture can describe both repositories. A saved executable
+  // grant and a repository binding still must not become whole-Agent authority.
+  const both = [
+    { repository: "owner/contributor", access: "write" },
+    { repository: "owner/read", access: "read" },
+  ];
+  const revision = {
+    ...context.revision,
+    repositoryCredentials: {
+      ...repositoryCredentials,
+      bindings: both.map(({ repository }) => ({
+        repositoryRef: repository,
+        backendId: "github",
+        profile: "github-repository",
+        grant: {
+          providerInstanceId: "github",
+          repositoryId: repository,
+          grantId: `grant-${repository}`,
+        },
+      })),
+    },
+    sandboxPolicy: {
+      ...sandboxPolicy,
+      additions: [
+        {
+          id: "git",
+          binary: "/usr/lib/git-core/git-remote-https",
+          host: "github.com",
+          ports: [{ from: 443, to: 443 }],
+        },
+      ],
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(both, both)!,
+    },
+  };
+  assert.throws(() => render({ ...context, revision }, routing), unsupported);
 });

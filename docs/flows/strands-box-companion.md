@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-01"
-last_updated_session: "authoring-run/1ae7df3d-6aeb-43c1-811b-31004738748f"
+last_updated_session: "authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6"
 ---
 
 # Run the Strands Box companion
@@ -131,6 +131,32 @@ the connection. In both cases it exits without launching Box. After launch,
 it forwards shutdown to Box.
 The key remains a startup snapshot.
 
+## Kubernetes startup convergence
+
+Before you deploy a controller that reports `gateway-state-lock` from
+`workspace-node`, rebuild the companion with the matching bridge modules.
+Pin its digest in `drivers.compute.configuration.images.agent` before or with
+the controller update, then redeploy affected Agents. An older companion
+rejects this check before it opens the diagnostic listener.
+
+[Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) requests the Harness endpoint, then reads its status. The [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box.ts) records the Deployment UID, Pod UID and pinned certificate in an owned, immutable listener receipt. Endpoint discovery keeps the original certificate pinned across Pod replacement.
+
+Compute reports `running` only when the recorded Pod is the sole match and has one `Ready=True` condition. The TLS supervisor (`agent`) must be running on its first start. If the Pod has a separate Box launcher (`box-workload`), that container must also be running on its first start. A missing pinned Pod, a replacement Deployment or a confirmed exit of either process means the execution is `lost`. Compute checks for exit even during `Pending`. Failed reads and ambiguous observations return `unknown`. If the [Sandbox observer](../../apps/controller/src/drivers/sandbox/strands-box.ts) cannot initialize its Kubernetes client, the next observation retries setup. Successful setup reuses the client.
+
+Before the first receipt exists, startup is pending only for an empty Pod list or one revision-labelled Pod with a valid UID, no deletion request and a verified controller chain through its ReplicaSet to the expected Deployment. Its phase must be absent, `Pending` or `Running`. The initializer must be absent, running, or waiting with no reason, `ContainerCreating` or `PodInitializing`. A terminal Pod cannot establish the first pin. Neither can a Pod whose supervisor or separate Box launcher has exited or restarted. After initializer success, discovery can pin the certificate while these containers are waiting to start or before their statuses appear.
+
+Pending startup raises `TransientDependencyError` without creating a receipt or granting readiness. A successful initializer must provide a certificate matching the Pod UID and both Service hostnames, with a valid self-signature and non-CA status. Ownership, state and certificate failures refuse discovery. Endpoint preparation spends an attempt on these refusals. The later status read also treats `DependencyUnavailableError` as transient.
+
+The [Worker](../../apps/controller/src/worker.ts) defers pending startup, and the [PostgreSQL queue](../../packages/occ/src/state/postgres-work-queue.ts) restores the attempt. The [deadline](../reference/controller/reconciliation.md#deferred-namespace-and-agent-convergence) defaults to 15 minutes from operation creation. Startup still pending at the deadline fails with `SANDBOX_GATEWAY_UNAVAILABLE`. The [status tests](../../tests/conformance/strands-box-status.test.ts) cover refusals.
+
+## Resource adoption and endpoint refresh
+
+Before it creates a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box.ts) checks the resource names. For each rendered resource it reads or creates, it matches the returned kind, namespace and name to the request. It also checks the owner, Agent, revision, input hash and deletion state. If a create fails and the object exists, the Driver checks that object too. The input ConfigMap must be immutable, match the rendered files and contain no extra binary data.
+
+The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts). Its selector, policy types, ingress and static egress must match the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box-resources.ts). Endpoint rules must use IPv4 `/32` or IPv6 `/128` addresses and approved TCP ports. The Driver replaces stale endpoint rules using the policy UID and `resourceVersion`. It checks the full policy spec returned after a create or patch. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
+
+If a Deployment already exists, the Driver checks its metadata, refreshes the policy and checks the exact identity of the diagnostic Service it reads or creates. It does not render the ConfigMap again or compare the full Deployment template. The checks run on separate API responses. Another writer can change resources between checks. A refusal leaves stored mutations and existing workloads in place. Other policies can also grant traffic.
+
 ## Inspect standalone Git routes
 
 The installed stock launcher still refuses Git grants. To inspect the Box files
@@ -163,32 +189,6 @@ the Git service, but the Box rule matches the path. Read permits the
 that repository uses the same endpoint regardless of which refs it updates.
 Configure branch and repository rules at the Git host.
 
-## Kubernetes startup convergence
-
-Before you deploy a controller that reports `gateway-state-lock` from
-`workspace-node`, rebuild the companion with the matching bridge modules.
-Pin its digest in `drivers.compute.configuration.images.agent` before or with
-the controller update, then redeploy affected Agents. An older companion
-rejects this check before it opens the diagnostic listener.
-
-[Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) requests the Harness endpoint, then reads its status. The [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box.ts) records the Deployment UID, Pod UID and pinned certificate in an owned, immutable listener receipt. Endpoint discovery keeps the original certificate pinned across Pod replacement.
-
-Compute reports `running` only when the recorded Pod is the sole match and has one `Ready=True` condition. The TLS supervisor (`agent`) must be running on its first start. If the Pod has a separate Box launcher (`box-workload`), that container must also be running on its first start. A missing pinned Pod, a replacement Deployment or a confirmed exit of either process means the execution is `lost`. Compute checks for exit even during `Pending`. Failed reads and ambiguous observations return `unknown`. If the [Sandbox observer](../../apps/controller/src/drivers/sandbox/strands-box.ts) cannot initialize its Kubernetes client, the next observation retries setup. Successful setup reuses the client.
-
-Before the first receipt exists, startup is pending only for an empty Pod list or one revision-labelled Pod with a valid UID, no deletion request and a verified controller chain through its ReplicaSet to the expected Deployment. Its phase must be absent, `Pending` or `Running`. The initializer must be absent, running, or waiting with no reason, `ContainerCreating` or `PodInitializing`. A terminal Pod cannot establish the first pin. Neither can a Pod whose supervisor or separate Box launcher has exited or restarted. After initializer success, discovery can pin the certificate while these containers are waiting to start or before their statuses appear.
-
-Pending startup raises `TransientDependencyError` without creating a receipt or granting readiness. A successful initializer must provide a certificate matching the Pod UID and both Service hostnames, with a valid self-signature and non-CA status. Ownership, state and certificate failures refuse discovery. Endpoint preparation spends an attempt on these refusals. The later status read also treats `DependencyUnavailableError` as transient.
-
-The [Worker](../../apps/controller/src/worker.ts) defers pending startup, and the [PostgreSQL queue](../../packages/occ/src/state/postgres-work-queue.ts) restores the attempt. The [deadline](../reference/controller/reconciliation.md#deferred-namespace-and-agent-convergence) defaults to 15 minutes from operation creation. Startup still pending at the deadline fails with `SANDBOX_GATEWAY_UNAVAILABLE`. The [status tests](../../tests/conformance/strands-box-status.test.ts) cover refusals.
-
-## Resource adoption and endpoint refresh
-
-Before it creates a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box.ts) checks the resource names. For each rendered resource it reads or creates, it matches the returned kind, namespace and name to the request. It also checks the owner, Agent, revision, input hash and deletion state. If a create fails and the object exists, the Driver checks that object too. The input ConfigMap must be immutable, match the rendered files and contain no extra binary data.
-
-The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts). Its selector, policy types, ingress and static egress must match the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box-resources.ts). Endpoint rules must use IPv4 `/32` or IPv6 `/128` addresses and approved TCP ports. The Driver replaces stale endpoint rules using the policy UID and `resourceVersion`. It checks the full policy spec returned after a create or patch. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
-
-If a Deployment already exists, the Driver checks its metadata, refreshes the policy and checks the exact identity of the diagnostic Service it reads or creates. It does not render the ConfigMap again or compare the full Deployment template. The checks run on separate API responses. Another writer can change resources between checks. A refusal leaves stored mutations and existing workloads in place. Other policies can also grant traffic.
-
 ## Debugging and Verification
 
 Run `node --test tests/conformance/strands-box-transport.test.ts` for channel limits, proxy handling and shutdown. When startup stalls, check for a refused native handshake, a failed child, or missing projected files. An HTTP 401 on the native listener indicates missing or invalid transport credentials. Inspect revision and Pod status without logging bearer headers or Secret values.
@@ -204,5 +204,6 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-01 00:42: Group standalone Git inspection with operational checks, separate from launcher startup (authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6 - 413964d4ea554a104839de4b63ab8ca6e251974c)
 - 2026-12-01 00:28: Document standalone Git rendering, discovery and provider ref rules (authoring-run/1ae7df3d-6aeb-43c1-811b-31004738748f - 9d2501a79232db02708dca0ba50a6d4631f5aa67)
 - 2026-11-30 21:29: Organized the companion startup trace, diagrammed listener discovery and linked the configuration and Harness flows (authoring-run/48531768-fa15-4722-a9a0-d22e9da72392 - 599515e2e0b9da76c6aea17a04a8922dec267e5b)

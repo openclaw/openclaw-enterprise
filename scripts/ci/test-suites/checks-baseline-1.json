@@ -418,9 +418,9 @@
       "path": "tests/conformance/strands-box-stock.test.ts",
       "expectedTests": [
         "only the stock supervisor receives the API key and unmasked procfs",
+        "standalone stock Git renders only admitted repositories and refuses executable grants",
         "stock configuration rejects overlapping destinations and foreign profiles",
-        "stock rendering refuses credential aliases, extra authorities and another tenant",
-        "standalone stock Git renders only admitted repositories and refuses executable grants"
+        "stock rendering refuses credential aliases, extra authorities and another tenant"
       ]
     },
     {
