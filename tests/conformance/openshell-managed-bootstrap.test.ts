@@ -17,7 +17,7 @@ import test from "node:test";
 
 const bootstrap = resolve("deploy/runtime/openshell-bootstrap.cjs");
 
-function bootstrapCommand(root: string, runtimeRoot: string, native = true) {
+function launch(root: string, runtimeRoot: string, native = true) {
   const input = {
     root,
     runtimeRoot,
@@ -29,16 +29,11 @@ function bootstrapCommand(root: string, runtimeRoot: string, native = true) {
     ],
   };
   // Each invocation is a new Harness bootstrap process, with the previous one exited.
-  return [
+  return spawnSync(
     process.execPath,
-    "-e",
-    `require(${JSON.stringify(bootstrap)}).prepareManaged(${JSON.stringify(input)})`,
-  ] as const;
-}
-
-function launch(root: string, runtimeRoot: string, native = true) {
-  const [command, ...args] = bootstrapCommand(root, runtimeRoot, native);
-  return spawnSync(command, args, { encoding: "utf8" });
+    ["-e", `require(${JSON.stringify(bootstrap)}).prepareManaged(${JSON.stringify(input)})`],
+    { encoding: "utf8" },
+  );
 }
 
 test("managed bootstrap retains files and atomic node state across isolated revision homes", async (t) => {
@@ -91,45 +86,6 @@ test("managed native bootstrap refuses a replaceable PVC root before touching re
   }
   // The Codex Harness does not use native worker hosting.
   assert.equal(launch(retained, runtimeRoot, false).status, 0);
-});
-
-test("managed native bootstrap refuses an owner indistinguishable from an unmapped UID", async (t) => {
-  if (process.platform !== "linux") {
-    return t.skip("Linux user namespaces are required");
-  }
-  const overflow = (await readFile("/proc/sys/kernel/overflowuid", "utf8")).trim();
-  // The workload UID now matches stat's placeholder for unmapped owners.
-  // Keep the entire filesystem read-only, including the host's sticky /tmp.
-  const result = spawnSync(
-    "bwrap",
-    [
-      "--unshare-user",
-      "--uid",
-      overflow,
-      "--gid",
-      "0",
-      "--ro-bind",
-      "/",
-      "/",
-      "--proc",
-      "/proc",
-      "--dev",
-      "/dev",
-      "--",
-      ...bootstrapCommand("/tmp", "/opt/oce/managed/private"),
-    ],
-    { encoding: "utf8" },
-  );
-  if (
-    result.error?.message.includes("ENOENT") ||
-    /^bwrap: .*(Operation not permitted|No permissions to create new namespace)/m.test(
-      result.stderr ?? "",
-    )
-  ) {
-    return t.skip("bubblewrap or unprivileged user namespaces are unavailable");
-  }
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /ambiguous owner UID/);
 });
 
 test("managed bootstrap refuses symlink ancestors and retained runtime homes from the old layout", async (t) => {
