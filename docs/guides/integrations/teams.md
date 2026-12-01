@@ -6,8 +6,8 @@ IDs, channel sender restrictions, mentions, and separate personal-message
 policies. The native Teams plugin handles messages and replies.
 
 This integration currently targets Microsoft Public cloud with an app password.
-Live channel delivery, attachments, SSO, federated
-credentials, sovereign clouds, and Teams approval workflows are not qualified.
+Live SharePoint and OneDrive attachment downloads, SSO, federated credentials,
+sovereign clouds, and Teams approval workflows are not qualified.
 See [Teams verification](../../testing/teams.md) before using it beyond testing.
 
 ## Prepare the operator prerequisites
@@ -118,6 +118,20 @@ attachment downloads use message references and have separate permissions and
 network requirements. Live outgoing file delivery remains unqualified.
 
 ## Prepare attachment downloads
+
+For images embedded in a channel message, add the application permission
+`ChannelMessage.Read.Group` to the Teams app manifest. Have a Team owner
+consent to it in the Team that contains the channel. This permission lets the
+bot read channel messages in that Team, including messages without a mention.
+Set `channels.msteams.graphMediaFallback` to `true` to recover media through
+Graph when the callback does not provide a downloadable attachment.
+[Microsoft Graph documents the scope for Teams-hosted images](https://learn.microsoft.com/en-us/graph/api/chatmessagehostedcontent-get?view=graph-rest-1.0).
+
+For a file reference in SharePoint or OneDrive, the bot also needs application
+read access to the referenced file. Microsoft lists `Files.Read.All` for the
+[app-only download endpoint](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0).
+That permission grants read access to files across the tenant. Live
+SharePoint and OneDrive file downloads still require separate verification.
 
 For a controlled trial, review the actual attachment and redirect hostnames
 without recording signed URLs. Set the required hosts in the Installation's
