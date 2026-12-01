@@ -27,6 +27,7 @@ const STORAGE_HOST =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:sharepoint(?:-df)?\.com|1drv\.com|onedrive\.com|blob\.core\.windows\.net)$/;
 const UUID_PATTERN =
   "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
+const GUID = new RegExp(UUID_PATTERN);
 
 /** Teams lookups need the bot's app and tenant and the Entra group UUID of one Team. */
 const TEAMS_DIRECTORY_CONTEXT_SCHEMA: JSONSchema = deepFreeze({
@@ -51,7 +52,6 @@ export function teamsDirectoryDestinations(): readonly NetworkDestinationRule[] 
   return httpsDestinations(DIRECTORY_HOSTS);
 }
 
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CHANNEL = /^19:[^\s]{1,170}@thread\.(?:tacv2|skype)$/;
 const MAX_PAGES = 3;
 
@@ -102,20 +102,23 @@ export class TeamsChannelDriver implements ChannelDriver {
     configuration: Readonly<TeamsChannelConfiguration>,
   ): readonly ErrorDetail[] {
     const hosts = configuration.fileHosts ?? [];
-    return hosts.flatMap((host, index): ErrorDetail[] =>
-      !STORAGE_HOST.test(host)
-        ? [
-            {
-              path: `/fileHosts/${index}`,
-              code: "INVALID_VALUE",
-              message:
-                "must be an exact lowercase subdomain of sharepoint.com, sharepoint-df.com, 1drv.com, onedrive.com or blob.core.windows.net",
-            },
-          ]
-        : hosts.indexOf(host) !== index
-          ? [{ path: `/fileHosts/${index}`, code: "INVALID_VALUE", message: "must be unique" }]
-          : [],
-    );
+    return hosts.flatMap((host, index): ErrorDetail[] => {
+      const path = `/fileHosts/${index}`;
+      if (!STORAGE_HOST.test(host)) {
+        return [
+          {
+            path,
+            code: "INVALID_VALUE",
+            message:
+              "must be an exact lowercase subdomain of sharepoint.com, sharepoint-df.com, 1drv.com, onedrive.com or blob.core.windows.net",
+          },
+        ];
+      }
+      if (hosts.indexOf(host) !== index) {
+        return [{ path, code: "INVALID_VALUE", message: "must be unique" }];
+      }
+      return [];
+    });
   }
 
   private readonly request: ChannelRequest;
@@ -123,7 +126,7 @@ export class TeamsChannelDriver implements ChannelDriver {
   private readonly fileHosts: readonly string[];
 
   constructor(
-    configuration: Readonly<TeamsChannelConfiguration> = {},
+    configuration: Readonly<Record<string, unknown>> = {},
     options: TeamsChannelDriverOptions = {},
   ) {
     this.fileHosts = Object.freeze([
@@ -299,13 +302,7 @@ export class TeamsChannelDriver implements ChannelDriver {
       ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
       : AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     // The native Teams plugin trims the password, as the deploy check does.
-    const token = await this.accessToken(
-      tenantId!,
-      appId!,
-      input.token.trim(),
-      GRAPH,
-      boundedSignal,
-    );
+    const token = await this.accessToken(tenantId, appId, input.token.trim(), GRAPH, boundedSignal);
     const options = {
       signal: boundedSignal,
       headers: { authorization: `Bearer ${token}` },
@@ -407,10 +404,6 @@ export class TeamsChannelDriver implements ChannelDriver {
       // Saved-ID names are best effort: an ID outside the Team, or beyond the pages read,
       // stays an exact ID without a name.
       return { workspaceId, candidates: [...candidates.values()], complete: true };
-    }
-    if (candidates.size > 100) {
-      // A provider batch cannot be partially consumed without losing matches on continuation.
-      throw new ChannelDirectoryError("invalid_response");
     }
     return {
       workspaceId,

@@ -1,13 +1,14 @@
 import type { ChannelDirectoryResult } from "@openclaw-enterprise/contracts";
 import type { ChannelDrawerContext } from "../channels/shared-ui.mjs";
 import { requestFailure } from "../api-client.mjs";
+import { button, element } from "../dom.mjs";
+import { notIncluded } from "./access-reasons.mjs";
+import { namedRefusal, namespacePath } from "./list.mjs";
 
 type Candidate = ChannelDirectoryResult["candidates"][number];
 type Lookup = { sourceId: string; context: { appId: string; tenantId: string; teamId: string } };
-import { button, element } from "../dom.mjs";
-import { namespacePath } from "./list.mjs";
 
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NATIVE_TEAM = /^19:[^\s]{1,170}@thread\.(?:tacv2|skype)$/;
 
 export function teamsReference(value: string) {
@@ -39,28 +40,40 @@ export function teamsReference(value: string) {
   return null;
 }
 
+const LOOKUP_REASONS: Readonly<Record<string, string>> = {
+  CHANNEL_DIRECTORY_MISSING_SCOPE:
+    "Directory consent is missing. Reinstall the app in this Team with ChannelSettings.Read.Group and TeamMember.Read.Group, or enter exact IDs.",
+  CHANNEL_DIRECTORY_CREDENTIALS_REJECTED:
+    "Microsoft rejected the app credentials. Check the app, tenant and selected app password Credential Source.",
+  CHANNEL_DIRECTORY_RATE_LIMITED: "Microsoft rate limited the directory. Try again shortly.",
+  CHANNEL_DIRECTORY_INVALID_RESPONSE:
+    "Check the Team reference. Microsoft returned an unexpected directory response.",
+  CHANNEL_DIRECTORY_UNAVAILABLE: "Teams directory is unavailable. Try again or enter exact IDs.",
+  // The Teams Driver refused the app, tenant or Team context before calling Microsoft.
+  INVALID_REQUEST: "Check the app ID, tenant ID and Team reference, then search again.",
+};
+
 function lookupError(error: unknown) {
   const failure = requestFailure(error);
-  return (
-    (
-      {
-        CHANNEL_DIRECTORY_MISSING_SCOPE:
-          "Directory consent is missing. Reinstall the app in this Team with ChannelSettings.Read.Group and TeamMember.Read.Group, or enter exact IDs.",
-        CHANNEL_DIRECTORY_CREDENTIALS_REJECTED:
-          "Microsoft rejected the app credentials. Check the app, tenant and selected app password Credential Source.",
-        CHANNEL_DIRECTORY_RATE_LIMITED: "Microsoft rate limited the directory. Try again shortly.",
-        CHANNEL_DIRECTORY_INVALID_RESPONSE:
-          "Check the Team reference. Microsoft returned an unexpected directory response.",
-        CHANNEL_DIRECTORY_UNAVAILABLE:
-          "Teams directory is unavailable. Try again or enter exact IDs.",
-        // The Teams Driver refused the app, tenant or Team context before calling Microsoft.
-        INVALID_REQUEST: "Check the app ID, tenant ID and Team reference, then search again.",
-      } as Record<string, string>
-    )[failure.code ?? ""] ??
-    (failure.status === 403
-      ? "You need permission to edit this configuration and use its app password Credential Source."
-      : "Teams directory is unavailable. Enter exact IDs or ask your operator to check directory egress.")
-  );
+  const reason = failure.code === undefined ? undefined : LOOKUP_REASONS[failure.code];
+  if (reason !== undefined) {
+    return reason;
+  }
+  if (failure.status === 403) {
+    // The API checks Source operate and the target Agent or Configuration grant, so show its
+    // exact named denial when available.
+    return (
+      namedRefusal("Teams lookup", error) ??
+      notIncluded(
+        "looking up Teams members and channels with the selected app password Credential Source",
+        "Credential Source operate on it",
+      )
+    );
+  }
+  if (failure.status === 501) {
+    return "Teams directory lookup is unavailable. Ask your operator to configure the API channel directory proxy, or enter exact IDs.";
+  }
+  return "Teams directory is unavailable. Enter exact IDs or ask your operator to check directory egress.";
 }
 
 /** Names are transient; the regular Configuration save owns only exact selected IDs. */
@@ -191,10 +204,9 @@ export function createTeamsDirectoryField({
         return;
       }
       if (onWorkspace(page.workspaceId) === false) {
-        const error = Object.assign(new Error("Mismatched Team identity"), {
+        throw Object.assign(new Error("Mismatched Team identity"), {
           code: "CHANNEL_DIRECTORY_INVALID_RESPONSE",
         });
-        throw error;
       }
       for (const candidate of page.candidates) {
         names.set(candidate.id, candidate);
@@ -226,13 +238,15 @@ export function createTeamsDirectoryField({
         nextCursor = page.nextCursor;
         more.hidden = !nextCursor;
       }
-      status.textContent = hydrate
-        ? "Names resolved for selected Team members and channels."
-        : candidates.length
-          ? "Select a result; only its exact ID will be saved."
-          : page.complete
-            ? "No matching results in this Team."
-            : "No matches in this page. Load more to continue.";
+      if (hydrate) {
+        status.textContent = "Names resolved for selected Team members and channels.";
+      } else if (candidates.length) {
+        status.textContent = "Select a result; only its exact ID will be saved.";
+      } else if (page.complete) {
+        status.textContent = "No matching results in this Team.";
+      } else {
+        status.textContent = "No matches in this page. Load more to continue.";
+      }
     } catch (error) {
       if (!current(generation, key)) {
         return;

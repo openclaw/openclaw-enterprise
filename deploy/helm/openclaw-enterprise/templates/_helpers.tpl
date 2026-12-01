@@ -627,8 +627,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $routing := .Values.gatewayRouting -}}
 {{- if $routing.channels.enabled -}}
 {{- if not (regexMatch "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\\.[a-z0-9-]+$" $routing.channels.hostname) -}}{{- fail "gatewayRouting.channels.hostname must be a DNS hostname" -}}{{- end -}}
-{{- $privateHostname := default (printf "%s.%s.svc" (include "openclaw.gatewayRouting.serviceName" .) $routing.envoyNamespace) $routing.hostname -}}
-{{- if eq $routing.channels.hostname $privateHostname -}}{{- fail "channel callbacks must use a hostname separate from gateway administration" -}}{{- end -}}
+{{- if eq $routing.channels.hostname (include "openclaw.gatewayRouting.hostname" .) -}}{{- fail "channel callbacks must use a hostname separate from gateway administration" -}}{{- end -}}
 {{- if not $routing.channels.tlsSecretName -}}{{- fail "gatewayRouting.channels.tlsSecretName must reference a public HTTPS certificate Secret" -}}{{- end -}}
 {{- if or (lt (int $routing.channels.listenerPort) 1024) (gt (int $routing.channels.listenerPort) 65535) (eq (int $routing.channels.listenerPort) (int $routing.envoyHttpsTargetPort)) (eq (int $routing.channels.listenerPort) 443) (and $routing.sandbox.enabled (eq (int $routing.channels.listenerPort) (int $routing.sandbox.listenerPort))) -}}{{- fail "channel listener must use an unprivileged port separate from private HTTPS and sandbox listeners" -}}{{- end -}}
 {{- if not $routing.channels.ingressPeers -}}{{- fail "gatewayRouting.channels.ingressPeers must explicitly select public ingress sources" -}}{{- end -}}

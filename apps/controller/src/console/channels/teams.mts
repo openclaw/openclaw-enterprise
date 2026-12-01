@@ -1,8 +1,8 @@
 import type { ChannelDirectoryLookupInput, SecretBinding } from "@openclaw-enterprise/contracts";
-import { createTeamsDirectoryField, teamsReference } from "../agents/teams-directory.mjs";
+import { GUID, createTeamsDirectoryField, teamsReference } from "../agents/teams-directory.mjs";
 import { element } from "../dom.mjs";
 import { createInlineStaticCredentialSourcePicker } from "../credential-source-picker.mjs";
-import { TEAMS_SECRET_BINDINGS } from "../agents/credentials.mjs";
+import { TEAMS_APP_PASSWORD_BINDING, TEAMS_SECRET_BINDINGS } from "../agents/credentials.mjs";
 import {
   type ChannelValues,
   type ChannelSupport,
@@ -19,8 +19,7 @@ import {
   arrayOfStrings,
 } from "./shared-ui.mjs";
 
-const PASSWORD_REF = { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" };
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PASSWORD_REF = { source: "env", provider: "default", id: TEAMS_APP_PASSWORD_BINDING.key };
 type TeamsChannel = { requireMention?: boolean };
 type TeamsTeam = { channels?: Record<string, TeamsChannel>; requireMention?: boolean };
 type TeamsConfig = ChannelValues & {
@@ -53,14 +52,13 @@ function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
   if (config === undefined) {
     return { supported: true, config: { dmPolicy: "disabled" } };
   }
-  const entries = Object.entries(config?.teams ?? {});
+  const entries = Object.entries(config.teams ?? {});
   const mentions = entries.flatMap(([, team]) =>
     Object.values(team?.channels ?? {}).map(
       (channel) => channel?.requireMention ?? team?.requireMention ?? config.requireMention ?? true,
     ),
   );
   const supported =
-    isRecord(config) &&
     (config.appPassword === undefined || refsEqual(config.appPassword, PASSWORD_REF)) &&
     (config.cloud === undefined || config.cloud === "Public") &&
     (config.authType === undefined || config.authType === "secret") &&
@@ -138,7 +136,7 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
   const directoryFields: ReturnType<typeof createTeamsDirectoryField>[] = [];
   const getLookup = () => {
     const source = passwordSource(
-      (context.draftSecretBindings ?? context.secretBindings)?.MSTEAMS_APP_PASSWORD,
+      (context.draftSecretBindings ?? context.secretBindings)?.[TEAMS_APP_PASSWORD_BINDING.key],
       context.namespaceId,
     );
     const reference = teamsReference(teamInput.value);
@@ -196,19 +194,16 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
     input("msteams-channel-ids", Object.keys(team.channels ?? {}).join(", ")),
     "Channels",
   );
-  const groupField = directory(
-    "users",
-    input(
-      "msteams-group-users",
-      (config.groupAllowFrom ?? config.allowFrom ?? []).filter((id) => id !== "*").join(", "),
-    ),
-    "Allowed people in these channels",
+  const groupInput = input(
+    "msteams-group-users",
+    (config.groupAllowFrom ?? config.allowFrom ?? []).filter((id) => id !== "*").join(", "),
   );
-  const personalField = directory(
-    "users",
-    input("msteams-dm-users", (config.allowFrom ?? []).filter((id) => id !== "*").join(", ")),
-    "Allowed people in personal messages",
+  const groupField = directory("users", groupInput, "Allowed people in these channels");
+  const personalInput = input(
+    "msteams-dm-users",
+    (config.allowFrom ?? []).filter((id) => id !== "*").join(", "),
   );
+  const personalField = directory("users", personalInput, "Allowed people in personal messages");
   const channelAccess = select(
     "msteams-channel-access",
     [
@@ -224,8 +219,6 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
   );
   // Native Teams applies `allowFrom` to channel senders while `groupAllowFrom` is absent.
   // Channel access stays inherited until the user changes it and while it equals that list.
-  const groupInput = groupField.querySelector<HTMLInputElement>("#msteams-group-users")!;
-  const personalInput = personalField.querySelector<HTMLInputElement>("#msteams-dm-users")!;
   const inheritable = config.groupAllowFrom === undefined;
   const channelUsers = () =>
     channelAccess.value === "everyone" ? ["*"] : uniqueList(groupInput.value.split(","));
@@ -287,7 +280,7 @@ function appendFields(body: HTMLFormElement, config: TeamsConfig, context: Chann
   dmPolicy.addEventListener("change", followAndUpdate);
   personalInput.addEventListener("input", followAndUpdate);
   updateAccess();
-  const binding = TEAMS_SECRET_BINDINGS[0]!;
+  const binding = TEAMS_APP_PASSWORD_BINDING;
   const picker = createInlineStaticCredentialSourcePicker(context, body, {
     id: "msteams-source-app-password",
     label: binding.label,

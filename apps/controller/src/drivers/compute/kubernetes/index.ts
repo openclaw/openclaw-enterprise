@@ -1354,6 +1354,7 @@ const COMPUTE_PRIVATE_STATUS_ENVIRONMENT = new Set([
 ]);
 const AGENT_REVISION_ANNOTATION = "openclaw.dev/agent-revision";
 const AGENT_REVISION_ID_ANNOTATION = "openclaw.dev/agent-revision-id";
+const TEAMS_WEBHOOK_ANNOTATION = "openclaw.dev/msteams-webhook";
 const GATEWAY_SOURCE_VERSION_ANNOTATION = "openclaw.dev/gateway-source-versions";
 const APPLY_CONTENT_TYPE = "application/apply-patch+yaml";
 const MERGE_PATCH_CONTENT_TYPE = "application/merge-patch+json";
@@ -4309,10 +4310,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
             "Channel callback hostname",
             "/gatewayRouting/channels/hostname",
           );
-          const privateHostname =
-            routing.hostname ||
-            `occ-gateway-${sha256Hex(`${routing.gatewayNamespace}/${routing.gatewayName}`, 12)}.${routing.envoyNamespace}.svc`;
-          if (routing.channels.hostname === privateHostname) {
+          if (routing.channels.hostname === gatewayRoutingHostname(routing)) {
             throw configurationConstraintFailure(
               "Channel callbacks require a hostname separate from gateway administration.",
               "/gatewayRouting/channels/hostname",
@@ -15435,7 +15433,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     // Without channel routing no callback can be served, so a stale one is removed instead
     // of blocking every redeploy; admission refuses new Teams revisions in that state.
     if (
-      gateway.metadata.annotations?.["openclaw.dev/msteams-webhook"] !== "true" ||
+      gateway.metadata.annotations?.[TEAMS_WEBHOOK_ANNOTATION] !== "true" ||
       routing.channels === undefined
     ) {
       for (const kind of ["HTTPRoute", "SecurityPolicy"] as const) {
@@ -15453,7 +15451,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       }
       return;
     }
-    const channels = routing.channels;
     const route = this.manifest(GATEWAY_API_VERSION, "HTTPRoute", name, ownership, namespace);
     const metadata = {
       ...route.metadata,
@@ -15494,7 +15491,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         ...route,
         metadata,
         spec: {
-          hostnames: [channels.hostname],
+          hostnames: [routing.channels.hostname],
           parentRefs: [
             {
               group: "gateway.networking.k8s.io",
@@ -16758,7 +16755,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   private requireTeamsCallback(
     configuration: Readonly<OpenClawConfigurationDocument>,
     providers: readonly string[],
-    createError: typeof callerSettingError | typeof preparationSettingError,
+    createError: (setting: string, requirement: string) => Error,
   ): void {
     if (!providers.includes("msteams")) {
       return;
@@ -18223,7 +18220,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             ...configuration.annotations,
             [AGENT_REVISION_ANNOTATION]: String(configuration.revision),
             [AGENT_REVISION_ID_ANNOTATION]: configuration.revisionId,
-            "openclaw.dev/msteams-webhook": String(
+            [TEAMS_WEBHOOK_ANNOTATION]: String(
               enabledChannels?.providers.includes("msteams") === true,
             ),
           }

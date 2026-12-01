@@ -59,12 +59,12 @@ export function channelProxyAgent(
 /** Route a provider request through the operator-selected OCC egress listener. */
 export function channelRequest(
   request: ChannelRequest = globalThis.fetch,
-  proxyUrl?: string,
-  options: { readonly managedProxyHosts?: readonly string[] } = {},
+  proxyUrl: string | undefined,
+  options: { readonly managedProxyHosts?: readonly string[]; readonly label: string },
 ): ChannelRequest {
   if (proxyUrl === undefined) {
     return request;
   }
-  const proxy = channelProxyAgent(proxyUrl, { ...options, label: "Teams directory proxy" });
+  const proxy = channelProxyAgent(proxyUrl, options);
   return (url, init) => undiciFetch(url, { ...init, dispatcher: proxy });
 }
