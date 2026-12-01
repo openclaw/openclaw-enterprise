@@ -917,6 +917,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 // a rarer longer run fails this attempt, and OpenShell's delete keeps going regardless of
 // the client, so the retry sees ACCEPTED or NOT_FOUND.
 const DEFAULT_SANDBOX_DELETE_TIMEOUT_MS = 120_000;
+const SANDBOX_DELETE_POLL_INITIAL_MS = 100;
 const SANDBOX_DELETE_POLL_INTERVAL_MS = 500;
 
 function nonempty(value: unknown, description: string): string {
@@ -2251,6 +2252,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     // targeted Sandbox ID when OpenShell names it, so a same-name replacement does not hold
     // this wait open.
     const sandboxId = isNonEmptyString(response.sandbox_id) ? response.sandbox_id : undefined;
+    let pollIntervalMs = SANDBOX_DELETE_POLL_INITIAL_MS;
     for (;;) {
       const current = await this.getSandbox(request, signal);
       if (
@@ -2259,7 +2261,8 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       ) {
         return;
       }
-      if (Date.now() + SANDBOX_DELETE_POLL_INTERVAL_MS >= deadlineAt) {
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs <= 0) {
         throw new DependencyUnavailableError(
           `OpenShell accepted deletion of Sandbox ${request.name} but did not finish it within ${Math.round(
             this.sandboxDeleteTimeoutMs / 1000,
@@ -2267,10 +2270,11 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         );
       }
       try {
-        await sleep(SANDBOX_DELETE_POLL_INTERVAL_MS, undefined, { signal });
+        await sleep(Math.min(pollIntervalMs, remainingMs), undefined, { signal });
       } catch (error) {
         throw signal.aborted ? (signal.reason ?? error) : error;
       }
+      pollIntervalMs = Math.min(pollIntervalMs * 2, SANDBOX_DELETE_POLL_INTERVAL_MS);
     }
   }
 

@@ -131,7 +131,7 @@ revision to change artifact authority. Live Agent policy apply remains unavailab
 
 ### Gateway readiness and workspace
 
-Optional readiness observes an OCC-namespace Service/Pods; paired Gateways normally use Backend `endpoint`. Require positive `timeoutMs` and `pollIntervalMs` ≤ `2147483647` (default 1000). Development uses Harness readiness without `startupDelayMs`.
+Optional readiness checks an OCC-namespace Service/Pods; paired Gateways use Backend `endpoint`. Require positive `timeoutMs` and `pollIntervalMs` ≤ `2147483647` (default backoff 100–1000 ms). Development omits `startupDelayMs`; when set, it bounds Codex readiness polling.
 
 Install OpenShell separately. `integrationMode` selects `legacy` (default) or
 [`service`](kubernetes-openshell-compute.md), independently of OpenShell's workspace mode. OCE rejects `gateway.workspaceMode`.

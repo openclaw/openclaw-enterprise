@@ -39,6 +39,7 @@ import { registerSandboxDriverWorkspaceRenewalCases } from "./sandbox-driver-wor
 import { registerSandboxDriverWorkspaceExpiryCases } from "./sandbox-driver-workspace-expiry-cases.ts";
 import { registerSandboxDriverHookProbeCases } from "./sandbox-driver-hook-probe-cases.ts";
 import { registerSandboxDriverScratchStorageCase } from "./sandbox-driver-scratch-storage-case.ts";
+import { registerSandboxDriverStartupWaitCases } from "./sandbox-driver-startup-wait-cases.ts";
 import {
   KubernetesObjectApi,
   harnessService,
@@ -165,3 +166,5 @@ registerSandboxDriverNamespaceGatewayCleanupCases({
 });
 
 registerManagedOpenShellStartupCases();
+
+registerSandboxDriverStartupWaitCases();

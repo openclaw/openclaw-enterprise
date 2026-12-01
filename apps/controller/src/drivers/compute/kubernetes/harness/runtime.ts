@@ -12,6 +12,7 @@ import type {
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import {
   OpenShellSandboxDriver,
+  withOpenShellHarnessTransportToken,
   type OpenShellHarnessStatusContext,
 } from "../../../sandbox/openshell.ts";
 import { ManagedOpenShellSandbox } from "../../../sandbox/openshell/managed.ts";
@@ -24,7 +25,8 @@ import { ConfigurationFailure, OwnershipFailure } from "../failures.ts";
 
 /** How long a stop waits for a revision's workload Pods to end, and for its Harness to start. */
 export const WORKLOAD_TERMINATION_TIMEOUT_MS = 120_000;
-const HARNESS_STARTUP_POLL_MS = 1_000;
+const HARNESS_STARTUP_POLL_INITIAL_MS = 100;
+const HARNESS_STARTUP_POLL_MAX_MS = 1_000;
 
 export interface HarnessNamespace {
   readonly name: string;
@@ -59,6 +61,11 @@ export interface HarnessResources<Workload> {
   readonly harnessStatusContext: (
     context: HarnessContext,
   ) => Promise<OpenShellHarnessStatusContext>;
+  /** Reads the revision's Agent transport token bounded by `signal` for OpenShell startup waits. */
+  readonly readHarnessTransportToken?: (
+    revision: AgentRevision,
+    signal: AbortSignal,
+  ) => Promise<string>;
 }
 
 /** Kubernetes owns retained storage unless the Sandbox explicitly owns it. */
@@ -175,7 +182,17 @@ export class SandboxHarnessRuntime<Workload> {
     if (this.sandbox.provisionHarness === undefined) {
       throw new ConfigurationFailure("The selected Sandbox no longer provisions its Harness.");
     }
-    const resource = await this.sandbox.provisionHarness(context);
+    const readToken = this.resources.readHarnessTransportToken;
+    const resource =
+      readToken !== undefined &&
+      context.revision.harness.id === "codex" &&
+      this.sandbox.workspaceStorage !== "provider" &&
+      this.sandbox instanceof OpenShellSandboxDriver
+        ? await withOpenShellHarnessTransportToken(
+            (signal) => readToken(context.revision, signal),
+            () => this.sandbox.provisionHarness!(context),
+          )
+        : await this.sandbox.provisionHarness(context);
     verifySandboxResourceRef(resource, context.revision, context.namespace);
     return resource;
   }
@@ -229,6 +246,7 @@ export class SandboxHarnessRuntime<Workload> {
       return;
     }
     const key = context.revision.id;
+    let pollIntervalMs = HARNESS_STARTUP_POLL_INITIAL_MS;
     for (;;) {
       let state: string | undefined;
       try {
@@ -241,7 +259,8 @@ export class SandboxHarnessRuntime<Workload> {
       }
       const now = Date.now();
       const since = this.startingSince.get(key) ?? now;
-      if (state !== "starting" || now - since >= WORKLOAD_TERMINATION_TIMEOUT_MS) {
+      const remainingMs = WORKLOAD_TERMINATION_TIMEOUT_MS - (now - since);
+      if (state !== "starting" || remainingMs <= 0) {
         this.startingSince.delete(key);
         return;
       }
@@ -251,7 +270,10 @@ export class SandboxHarnessRuntime<Workload> {
           "The AgentRevision Harness is still starting; other work is waiting.",
         );
       }
-      await new Promise<void>((resolve) => setTimeout(resolve, HARNESS_STARTUP_POLL_MS));
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, Math.min(pollIntervalMs, remainingMs)),
+      );
+      pollIntervalMs = Math.min(pollIntervalMs * 2, HARNESS_STARTUP_POLL_MAX_MS);
     }
   }
 }
