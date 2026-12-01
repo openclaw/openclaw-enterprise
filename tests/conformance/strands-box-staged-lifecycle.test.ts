@@ -1350,6 +1350,49 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   configMap.data!["workload.json"] = originalWorkloadJson;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
 
+  // A manual delivery retry can resolve the old Git token before a rotation finishes,
+  // then resume after the rotation has already delivered the new token.
+  const sourceRef = multiDeployment.bindings[1]!.sourceRef;
+  resources.delete(refreshKey);
+  for (const stage of ["create", "patch"]) {
+    const older = {
+      credential: "ghs_older_github_token_1234",
+      version: randomUUID(),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    };
+    const newer = {
+      credential: "ghs_newer_github_token_5678",
+      version: randomUUID(),
+      expiresAt: new Date(Date.now() + 1_800_000).toISOString(),
+    };
+    currentVersions[repoSourceId] = older.version;
+    const resolveCurrent = async () => {
+      if (currentVersions[repoSourceId] === older.version) {
+        // Finish the competing rotation while this resolver holds the previous material.
+        repoVer = newer.version;
+        currentVersions[repoSourceId] = repoVer;
+        await proxy.notifyCredentialUpdated(
+          { sourceRef, version: newer.version },
+          async () => newer,
+          context.signal,
+        );
+        return older;
+      }
+      return newer;
+    };
+    await proxy.notifyCredentialUpdated({ sourceRef }, resolveCurrent, context.signal);
+    const winner = resources.get(refreshKey) as V1Secret;
+    const { tokens } = JSON.parse(
+      Buffer.from(winner.data!["tokens.json"]!, "base64").toString("utf8"),
+    );
+    assert.deepEqual(
+      tokens[repoSourceId],
+      { version: newer.version, value: newer.credential, expiresAt: newer.expiresAt },
+      `A late ${stage} must not restore the older Git token`,
+    );
+    assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  }
+
   // Static Source update STILL requires runtime retirement and never calls resolve.
   await assert.rejects(
     proxy.notifyCredentialUpdated(

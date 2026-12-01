@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-11-30
-last_updated_session: authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008
+updated: 2026-12-01
+last_updated_session: authoring-run/685d52de-58e8-4b75-977e-456313902fb5
 ---
 
 # Credential source lifecycle flow
@@ -139,11 +139,9 @@ OCC checks permission on the exact Source and dispatches static credential repla
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell.ts:notifyCredentialUpdated`
 
-For OCC custody, Proxy uses trusted Namespace placement. TokenService sends the
-Source, committed version, and instance-bound resolver. Proxy resolves the
-credential once for existing Providers, updates copies as needed, and checks
-active Sandbox receipts. A versioned retry checks serving readiness for matching copies
-without rewriting them.
+With OCC custody, OpenShell Proxy uses trusted Namespace placement and the TokenService instance’s resolver. It resolves the Source once, updates existing Providers as needed and checks active Sandbox receipts. Retries verify serving copies at the committed version without rewriting them.
+
+The [Box Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box.ts) reads the refresh Secret before resolving the token. On conflict it rechecks authority and reads both again.
 
 With OpenShell custody, TokenService updates the authoritative Workspace Provider. Proxy checks its resource version after the update. OpenShell propagates the change to attached Sandboxes.
 
@@ -198,6 +196,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 18:51: Trace Box renewal conflicts. (authoring-run/685d52de-58e8-4b75-977e-456313902fb5 - 31fc7480fd7f7a6d378938f41959ef417135a58e)
 
 - 2026-11-30 16:10: Link selected hosted plugin requests to their deployment flow. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - a65a873c4208b6a452b9f58d51b219e920dc4bd7)
 

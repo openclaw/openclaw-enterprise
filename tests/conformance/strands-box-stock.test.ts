@@ -1045,6 +1045,139 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   );
 });
 
+function credsdClient(socketPath: string) {
+  return (payload: Record<string, unknown>) =>
+    new Promise<Record<string, unknown>>((resolve, reject) => {
+      const client = createConnection(socketPath);
+      let buf = "";
+      client.setEncoding("utf8");
+      client.on("error", reject);
+      client.on("data", (chunk) => {
+        buf += chunk;
+        const idx = buf.indexOf("\n");
+        if (idx !== -1) {
+          client.end();
+          resolve(JSON.parse(buf.slice(0, idx)));
+        }
+      });
+      client.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, ...payload })}\n`);
+    });
+}
+
+test("stock-credsd never restores a superseded token across Git and draft lookups", async (t) => {
+  const dir = await temporaryDirectory(t, "strands-expiry-");
+  const socketPath = join(dir, "credsd.sock");
+  const refreshPath = join(dir, "tokens.json");
+  let now = Date.parse("2026-12-01T00:00:00Z");
+  const initial = { version: "seed", value: "seed-token", expiresAt: "2026-12-01T02:00:00Z" };
+  const replacement = { version: "alpha", value: "short-token", expiresAt: "2026-12-01T01:00:00Z" };
+  const server = await startStockCredsd({
+    socketPath,
+    refreshPath,
+    now: () => now,
+    credentials: [
+      { credential: "github_git", sourceId: "repo", format: "github_basic", initial },
+      { credential: "github_api", sourceId: "repo", format: "bearer", initial },
+      { credential: "other", sourceId: "other", format: "bearer", initial },
+    ],
+  });
+  t.after(() => server.close());
+  const rpc = credsdClient(socketPath);
+  const get = (credential: string) => rpc({ method: "credential/get", params: { credential } });
+  const project = (token: typeof initial) =>
+    writeFile(refreshPath, JSON.stringify({ tokens: { repo: token } }));
+  const refused = async (credential: string) => {
+    const reply = await get(credential);
+    assert.equal(reply.result, undefined);
+    assert.deepEqual(reply.error, {
+      code: -32000,
+      message: "Credential expired",
+      data: { code: "REAUTH_REQUIRED" },
+    });
+  };
+  const expectToken = async (credential: string, token: string, expiresAt: string) => {
+    assert.deepEqual((await get(credential)).result, {
+      material: { type: "access_token", token, token_type: "Bearer" },
+      expires_at: expiresAt,
+    });
+  };
+
+  // A same-version projection with an earlier deadline cannot displace the admitted copy.
+  await project({ ...initial, expiresAt: replacement.expiresAt });
+  await expectToken("github_git", "x-access-token:seed-token", initial.expiresAt);
+  await project(replacement);
+  await expectToken("github_git", "x-access-token:short-token", replacement.expiresAt);
+
+  // The draft alias has never seen the replacement. Losing the projection must still close it.
+  await rm(refreshPath);
+  await refused("github_api");
+  await project(replacement);
+  // Neither alias may fall back to the unexpired seed at the exact expiry boundary.
+  now = Date.parse(replacement.expiresAt);
+  await refused("github_api");
+  await refused("github_git");
+  await expectToken("other", initial.value, initial.expiresAt);
+  const next = { version: "later", value: "third-token", expiresAt: "2026-12-01T03:00:00Z" };
+  await project(next);
+  await expectToken("github_api", next.value, next.expiresAt);
+  const extended = { ...next, expiresAt: "2026-12-01T04:00:00Z" };
+  await project(extended);
+  await expectToken("github_api", extended.value, extended.expiresAt);
+  await project(next);
+  await refused("github_git");
+
+  // Losing the live projection or seeing a retired version cannot re-enable an old credential.
+  await rm(refreshPath);
+  await refused("github_git");
+  await writeFile(refreshPath, "{");
+  await refused("github_api");
+  await writeFile(refreshPath, JSON.stringify({ tokens: { repo: { version: "incomplete" } } }));
+  await refused("github_git");
+  await project(initial);
+  await refused("github_api");
+  await project(extended);
+  await expectToken("github_git", "x-access-token:third-token", extended.expiresAt);
+});
+
+test("stock-credsd checks the projected version on the first lookup, even when already expired", async (t) => {
+  const dir = await temporaryDirectory(t, "strands-first-");
+  const socketPath = join(dir, "credsd.sock");
+  const refreshPath = join(dir, "tokens.json");
+  const initial = { version: "seed", value: "seed-token", expiresAt: "2026-12-01T02:00:00Z" };
+  const fresh = { version: "different", value: "fresh-token", expiresAt: "2026-12-01T01:30:00Z" };
+  await writeFile(
+    refreshPath,
+    JSON.stringify({
+      tokens: { live: fresh, expired: { ...fresh, expiresAt: "2026-12-01T00:59:59Z" } },
+    }),
+  );
+  const server = await startStockCredsd({
+    socketPath,
+    refreshPath,
+    now: () => Date.parse("2026-12-01T01:00:00Z"),
+    credentials: [
+      { credential: "live", sourceId: "live", format: "bearer", initial },
+      { credential: "expired", sourceId: "expired", format: "bearer", initial },
+    ],
+  });
+  t.after(() => server.close());
+  const rpc = credsdClient(socketPath);
+  assert.deepEqual(
+    (await rpc({ method: "credential/get", params: { credential: "live" } })).result,
+    {
+      material: { type: "access_token", token: fresh.value, token_type: "Bearer" },
+      expires_at: fresh.expiresAt,
+    },
+  );
+  const refused = await rpc({ method: "credential/get", params: { credential: "expired" } });
+  assert.equal(refused.result, undefined);
+  assert.deepEqual(refused.error, {
+    code: -32000,
+    message: "Credential expired",
+    data: { code: "REAUTH_REQUIRED" },
+  });
+});
+
 test("stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json", async (t) => {
   const dir = await temporaryDirectory(t, "strands-credsd-");
   const socketPath = join(dir, "credsd.sock");
@@ -1078,22 +1211,7 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
     ],
   });
 
-  const rpc = (payload: Record<string, unknown>) =>
-    new Promise<Record<string, unknown>>((resolve, reject) => {
-      const client = createConnection(socketPath);
-      let buf = "";
-      client.setEncoding("utf8");
-      client.on("error", reject);
-      client.on("data", (chunk) => {
-        buf += chunk;
-        const idx = buf.indexOf("\n");
-        if (idx !== -1) {
-          client.end();
-          resolve(JSON.parse(buf.slice(0, idx)));
-        }
-      });
-      client.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, ...payload })}\n`);
-    });
+  const rpc = credsdClient(socketPath);
 
   try {
     assert.deepEqual((await rpc({ method: "system/health" })).result, { protocol: 1 });
