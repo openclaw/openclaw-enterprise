@@ -19,6 +19,7 @@ import type {
   PrivateSecretRef,
   PrivateSecretStore,
   JSONSchema,
+  RepositoryNetworkPolicyCeiling,
   ResolvedCredential,
   SourceLifecycleConfig,
   SourceRefreshOperation,
@@ -36,7 +37,7 @@ import {
   ScopeViolationError,
   TokenServiceSourceInputError,
 } from "@openclaw-enterprise/occ";
-import type { PlatformStateStore } from "@openclaw-enterprise/occ";
+import type { PlatformReadView, PlatformStateStore } from "@openclaw-enterprise/occ";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import type { OAuthAccountTokens } from "../../backends/token-service/oauth-connection.ts";
@@ -59,6 +60,7 @@ import {
   admitGitHubAppSourceScope,
   decodeGitHubAppSourceCredential,
   isGitHubAppSourceScopeCurrent,
+  qualifyGitHubAppSourceScopeWithCeiling,
   resolveGitHubAppSourceCredential,
 } from "./github-app-source.ts";
 
@@ -69,6 +71,7 @@ const githubAppRenewalLeadMs = 45_000;
 
 interface GitHubAppEnrollment {
   readonly registry: GitHubRepositoryRegistry;
+  readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
 }
 
 function checkLifecycle(config: SourceLifecycleConfig): void {
@@ -96,7 +99,7 @@ function encodeCredential(value: string): {
   return { stored: encoded, version };
 }
 
-function decodeCredential(value: string): ResolvedCredential {
+function decodeCredential(value: string) {
   let record: Record<string, unknown> | undefined;
   try {
     record = asRecord(JSON.parse(value));
@@ -151,6 +154,12 @@ function sourceMaintenanceResult(
   };
 }
 
+type StaticUpdateGuard = (
+  ref: CredentialSourceReference,
+  agents: PlatformReadView["agents"],
+  signal: AbortSignal,
+) => Promise<void>;
+
 export class OCCTokenServiceDriver implements TokenServiceDriver {
   static readonly implementation = "occ/token-service";
   static readonly configurationSchema: JSONSchema = Object.freeze({
@@ -178,6 +187,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   private readonly githubApp: GitHubAppEnrollment | undefined;
   private readonly githubAppIssuer: GitHubAppSourceIssuer;
   private readonly renewingGitSources = new Map<string, Promise<boolean>>();
+  private staticUpdateGuard?: StaticUpdateGuard;
   private readonly credentialProxy:
     Pick<CredentialProxyDriver, "notifyCredentialUpdated"> | undefined;
 
@@ -439,7 +449,11 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       source.tokenServiceInstanceId !== this.tokenServiceInstanceId ||
       source.state !== "ready" ||
       this.githubApp === undefined ||
-      !isGitHubAppSourceScopeCurrent(source, this.githubApp.registry)
+      !isGitHubAppSourceScopeCurrent(
+        source,
+        this.githubApp.registry,
+        this.githubApp.repositoryNetworkPolicyCeiling,
+      )
     ) {
       throw new ResourceStateConflictError("The GitHub App Source scope is no longer approved.");
     }
@@ -466,7 +480,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (githubApp === undefined) {
       throw new ResourceStateConflictError("GitHub App Source enrollment is unavailable.");
     }
-    const scope = admitGitHubAppSourceScope(input, githubApp.registry);
+    const scope = qualifyGitHubAppSourceScopeWithCeiling(
+      admitGitHubAppSourceScope(input, githubApp.registry),
+      githubApp.repositoryNetworkPolicyCeiling,
+    );
     const client = await this.state.read(async ({ namespaces, credentialClients }) => {
       const namespace = await namespaces.findNamespace(ref.namespaceId);
       if (namespace?.status !== "ready") {
@@ -494,6 +511,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       createdAt: new Date().toISOString(),
     };
     try {
+      this.assertCurrentGitHubAppRegistryScope(source);
       return await this.state.transact(async (state) => {
         const namespace = await state.namespaces.lockNamespace(ref.namespaceId);
         if (namespace?.status !== "ready") {
@@ -602,6 +620,11 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     return oauth.registerSource(this.oauthAccount(ref), source, input.grant, signal);
   }
 
+  /** Bundled recipients with immutable projections require a stopped Agent before rotation. */
+  bindStaticUpdateGuard(check: StaticUpdateGuard) {
+    this.staticUpdateGuard = check;
+  }
+
   async updateSource(
     source: TokenServiceSourceInstance,
     update: SourceUpdate,
@@ -613,7 +636,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       checkLifecycle(update.lifecycleConfig);
     }
     let version: string | undefined;
-    const updated = await this.state.transact(async ({ namespaces, credentialSources }) => {
+    const updated = await this.state.transact(async ({ namespaces, credentialSources, agents }) => {
       const namespace = await namespaces.lockNamespace(ref.namespaceId);
       if (namespace?.status !== "ready") {
         throw new ResourceStateConflictError("The credential source Namespace is not ready.");
@@ -625,6 +648,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         throw new ResourceStateConflictError("Only a ready static Source can be updated.");
       }
       if (update.secret) {
+        // Admission locks this Namespace and Source before requesting execution.
+        await this.staticUpdateGuard?.(ref, agents, signal);
         const stored = encodeCredential(update.secret);
         await withComputeAbortSignal(signal, () =>
           this.store.update(this.storageRef(ref), stored.stored),
@@ -665,6 +690,26 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     } catch {
       throw new CredentialDeliveryFailedError();
     }
+  }
+
+  /** Confirm an immutable projection without returning credential material to its observer. */
+  async currentStaticVersion(
+    source: TokenServiceSourceInstance,
+    signal: AbortSignal,
+  ): Promise<string> {
+    signal.throwIfAborted();
+    const ref = this.ownedRef(source);
+    const found = this.ownedSource(
+      await this.state.read(({ credentialSources }) =>
+        credentialSources.findCredentialSource(ref.namespaceId, ref.id),
+      ),
+    );
+    if (found?.state !== "ready" || found.type !== "static") {
+      throw new ResourceStateConflictError("The static credential source is unavailable.");
+    }
+    return withComputeAbortSignal(signal, () =>
+      this.store.withValue(this.storageRef(ref), async (value) => decodeCredential(value).version),
+    );
   }
 
   async resolveCredential(

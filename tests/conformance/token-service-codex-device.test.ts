@@ -15,7 +15,7 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   pollCodexDeviceAuthorization,
   startCodexDeviceAuthorization,

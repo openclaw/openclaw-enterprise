@@ -1,4 +1,4 @@
-import { decideAdmission, type PreviousFull } from "./full-integration-admission.ts";
+import { cooldownUntil, decideAdmission, type PreviousFull } from "./full-integration-admission.ts";
 
 const repositoryId = 1350208775;
 const workflowId = 351990468;
@@ -440,17 +440,24 @@ async function readUnmarkedClock(
     : { status: "finished", startedAt: latestStart, finishedAt: latestFinish };
 }
 
-async function readActiveFromShortPages(
+async function readSkipFromShortPages(
   request: ReadGithub,
   marker: Marker | undefined,
   now: number,
-): Promise<{ status: "active" }> {
-  async function stillActive(marker: Marker) {
-    const run = await officialAttempt(request, marker);
-    return run?.event === "schedule" && run.status === "in_progress" && run.conclusion === null;
+): Promise<{ status: "active" } | { status: "cooldown-bound"; until: number }> {
+  if (!marker) {
+    throw new HistoryError("incomplete-artifact-list");
   }
-
-  if (!marker || !(await stillActive(marker))) {
+  const run = await officialAttempt(request, marker);
+  const active = run?.status === "in_progress" && run.conclusion === null;
+  const completed = (row: Json) =>
+    row.status === "completed" && (row.conclusion === "success" || row.conclusion === "failure");
+  if (run?.event !== "schedule" || (!active && !completed(run))) {
+    throw new HistoryError("incomplete-artifact-list");
+  }
+  const finishedAt = active ? now : timestamp(run.updated_at);
+  // Even a start as late as completion cannot keep an old attempt in cooldown.
+  if (!active && (finishedAt > now || now >= cooldownUntil(finishedAt, finishedAt))) {
     throw new HistoryError("incomplete-artifact-list");
   }
   const jobs = await attemptJobs(request, marker);
@@ -473,9 +480,10 @@ async function readActiveFromShortPages(
   // Require the actual lane step, not just an allocated runner or a cache warmer.
   const running = (row: Json) =>
     row.status === "in_progress" && row.conclusion === null && row.completed_at === null;
+  const matchesState = active ? running : completed;
   const occupied = jobs.some((job) => {
     if (
-      !running(job) ||
+      !matchesState(job) ||
       typeof job.name !== "string" ||
       !job.name.startsWith(executionPrefix) ||
       !executionJobName(job).trim() ||
@@ -488,19 +496,58 @@ async function readActiveFromShortPages(
       .map(record)
       .filter((step) => step.name === "Run ./.github/actions/run-ci-lane");
     const [step] = steps;
-    if (steps.length !== 1 || !step || !running(step)) {
+    if (steps.length !== 1 || !step || !matchesState(step)) {
       return false;
     }
     const startedAt = timestamp(job.started_at);
     const laneStartedAt = timestamp(step.started_at);
-    return admissionFinishedAt <= startedAt && startedAt <= laneStartedAt && laneStartedAt <= now;
+    if (!(admissionFinishedAt <= startedAt && startedAt <= laneStartedAt && laneStartedAt <= now)) {
+      return false;
+    }
+    if (active) {
+      return true;
+    }
+    const laneFinishedAt = timestamp(step.completed_at);
+    const jobFinishedAt = timestamp(job.completed_at);
+    return (
+      laneStartedAt < laneFinishedAt &&
+      laneFinishedAt <= jobFinishedAt &&
+      jobFinishedAt <= finishedAt
+    );
   });
   // An incomplete list only proves a skip, and the attempt may have finished
   // while GitHub returned the jobs. This read must bypass the history cache.
-  if (!occupied || !(await stillActive(marker))) {
+  if (!occupied) {
     throw new HistoryError("incomplete-artifact-list");
   }
-  return { status: "active" };
+  const fresh = await officialAttempt(request, marker);
+  if (
+    fresh?.event !== "schedule" ||
+    fresh.status !== run.status ||
+    fresh.conclusion !== run.conclusion
+  ) {
+    throw new HistoryError("incomplete-artifact-list");
+  }
+  if (active) {
+    return { status: "active" };
+  }
+  requireValid(
+    fresh.updated_at === run.updated_at &&
+      jobs.every(
+        (job) =>
+          job.status === "completed" &&
+          typeof job.conclusion === "string" &&
+          timestamp(job.started_at) <= timestamp(job.completed_at) &&
+          timestamp(job.completed_at) <= finishedAt,
+      ),
+  );
+  // The full clock starts no earlier than admission. Using the verified lane's
+  // own start could overstate the wait if another suite job started first.
+  const until = cooldownUntil(admittedAt, finishedAt);
+  if (now >= until) {
+    throw new HistoryError("incomplete-artifact-list");
+  }
+  return { status: "cooldown-bound", until };
 }
 
 async function readPrevious(
@@ -636,9 +683,17 @@ export async function readScheduleHistory(
     operation = "admission-markers";
     const markedManualRuns = new Set<number>();
     const admission = await readMarkers(admissionName);
-    const marked = admission.complete
-      ? await readPrevious(readHistory, admission.markers, currentRunId, markedManualRuns)
-      : await readActiveFromShortPages(request, admission.candidate, now);
+    if (!admission.complete) {
+      const previousFull = await readSkipFromShortPages(request, admission.candidate, now);
+      operation = "main-ref";
+      return { previousFull, mainSha: await readMain(), lastExercisedSha: null };
+    }
+    const marked = await readPrevious(
+      readHistory,
+      admission.markers,
+      currentRunId,
+      markedManualRuns,
+    );
     // Receipt-only deployment was best effort. An older marker cannot hide a
     // more recent legacy push that executed with no admission marker.
     operation = "push-history";

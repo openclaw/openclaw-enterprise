@@ -24,11 +24,11 @@ Set publication environment variables and secrets under
 
 ## Build settings
 
-| Repository variable         | Requirement                                                                                                                                                                                                                                                                        |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CONTAINER_NODE_BASE_IMAGE` | Required for Enterprise Containers preparation/publication and CI native checks. Full Node 24 `image@sha256:...` matching the packaging manifest and runtime Dockerfile; no approved default. Repository or organization scope is required because preparation has no environment. |
-| `CONTAINER_AMD64_RUNNER`    | Optional; defaults to `blacksmith-16vcpu-ubuntu-2404`.                                                                                                                                                                                                                             |
-| `CONTAINER_ARM64_RUNNER`    | Optional; defaults to `blacksmith-8vcpu-ubuntu-2404-arm`.                                                                                                                                                                                                                          |
+| Repository variable         | Requirement                                                                                                                                                                                                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CONTAINER_NODE_BASE_IMAGE` | Required for Publish OCE images, Enterprise Containers, and CI native checks. Full Node 24 `image@sha256:...` matching the packaging manifest and runtime Dockerfile; no approved default. Repository or organization scope is required because preparation has no environment. |
+| `CONTAINER_AMD64_RUNNER`    | Optional; defaults to `blacksmith-16vcpu-ubuntu-2404`.                                                                                                                                                                                                                          |
+| `CONTAINER_ARM64_RUNNER`    | Optional; defaults to `blacksmith-8vcpu-ubuntu-2404-arm`.                                                                                                                                                                                                                       |
 
 Runner overrides must select native Linux runners of the correct architecture
 with at least four CPUs, 12 GiB RAM, and sufficient disk. Runtime smoke uses a

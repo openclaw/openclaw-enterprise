@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: "2026-11-30"
-last_updated_session: "authoring-run/4d640ef4-035a-4d1c-9e62-dff32c82a0dc"
+last_updated_session: "authoring-run/dc4bd35e-5a35-48dc-9eef-37b8e241ed04"
 ---
 
 # Production Startup Flow
@@ -84,9 +84,11 @@ Queries reconnect.
 [checks prerequisites](../guides/deploy/prerequisite-diagnosis.md).
 It pins kubeconfig and any selected `KUBERC` policy.
 `--require-kuberc` rejects a missing policy. Without one, exec requires
-an explicit opt-out. Each read connects to the private proxy, rechecks
-policy and sends one GET without redirects or retries. Service checks compare
-NetworkPolicy egress grants.
+an explicit opt-out. Each read retries the local proxy connection only on
+`ENOENT` or `ECONNREFUSED` during startup. If the proxy exits or the deadline
+expires while connecting, the report says no GET was sent for that read.
+Once connected, the tool rechecks policy and sends one GET without following
+redirects or replaying the request. Service checks compare NetworkPolicy egress grants.
 [EKS inventory](../guides/deploy/prerequisite-diagnosis.md#collect-eks-addresses)
 verifies account, ARN, endpoint and CA before reading Service and EndpointSlice addresses.
 
@@ -176,14 +178,14 @@ roles, catalogs and grants against native or reviewed restore digests before DDL
 Unfinished managed TokenService registrations block check and apply on 0085
 (`MIGRATION_REGISTRATION_PENDING`, enforced in SQL).
 
-[Upgrade preflight](coordinated-production-upgrade.md) checks before shutdown.
-Unexpired, unfinished Codex device logins block [0095](../../migrations/0095_credential_cutover.sql)
-(`MIGRATION_DEVICE_LOGIN_PENDING`). On 0095–0096, `checkMigration0097` checks retained
-consent (even consumed or expired) and template-backed OAuth Sources
-(`MIGRATION_OAUTH_CONNECTIONS_PENDING`) before confidential Clients
-(`MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED`), matching [0097](../../migrations/0097_oauth_endpoint_authority.sql).
-Both migrations recheck.
-Apply skips Drizzle only for completed history with `transaction_read_only` off.
+[Upgrade preflight](coordinated-production-upgrade.md) runs before shutdown.
+Before 0095, `checkMigration0095` guards [0095](../../migrations/0095_credential_cutover.sql)
+(`MIGRATION_CREDENTIAL_CUTOVER_BLOCKED`: legacy PATs, OAuth custody/Clients/consent,
+standalone v8 Repository revisions, active Gateway delivery/work;
+`MIGRATION_DEVICE_LOGIN_PENDING`: pending Codex logins). On 0095–0096,
+`checkMigration0097` guards OAuth consent/Sources (`MIGRATION_OAUTH_CONNECTIONS_PENDING`)
+before confidential Clients (`MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED`).
+Apply rechecks; completed history skips Drizzle with `transaction_read_only` off.
 
 `scripts/lib/bootstrap-configuration.ts:bootstrapConfiguration` requires an HTTPS
 Console origin before database access, including during `--verify-existing`.
@@ -362,6 +364,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 22:48: Explain which local connection failures retry and when a read may have reached the API. (authoring-run/dc4bd35e-5a35-48dc-9eef-37b8e241ed04 - 4b69877a1d49efc9518d1b556954b270eac8c3d6)
 
 - 2026-11-30 10:03: Reconcile prerequisite policy and upgrade checks. (authoring-run/4d640ef4-035a-4d1c-9e62-dff32c82a0dc - 700bdb7e2111fc142b089bbf99a6023991640498)
 

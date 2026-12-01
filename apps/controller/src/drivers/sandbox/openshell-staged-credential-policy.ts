@@ -5,6 +5,7 @@ import {
   compileOpenShellCredentialPolicy,
   credentialPolicyFailure,
   openShellCredentialPathsOverlap,
+  openShellHostedPluginMethodLimits,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
 } from "./openshell-credential-policy.ts";
 import { openShellRepositoryMetadataRequest } from "./openshell-git-network-policy.ts";
@@ -207,6 +208,7 @@ export function stagedCredentialPolicies(
           ...("provider" in route && route.protocol === "mcp" ? { mcp: route.mcp } : {}),
           enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
           rules: route.rules,
+          ...("provider" in route ? openShellHostedPluginMethodLimits(route) : {}),
           // OpenShell treats HEAD as a GET match unless an explicit deny takes precedence.
           ...(metadata ? { deny_rules: [{ method: "HEAD", path: route.path }] } : {}),
           ...("provider" in route ? { credential_binding: { provider: route.provider } } : {}),

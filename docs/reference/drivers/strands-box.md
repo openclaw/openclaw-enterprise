@@ -155,27 +155,66 @@ deletion steps.
 
 ## Stock launcher preview
 
-Use a separate, operator-controlled installation for this preview. In the
-`strands-box-sandbox` Driver configuration, keep the node selector and
-control-plane peer. Set these fields, replacing `team-test` with the exact
-Kubernetes tenant name.
+Use a separate, operator-controlled installation for this preview. The stock
+launcher binds one Kubernetes namespace and refuses revisions in any other
+namespace (`SANDBOX_HARNESS_UNSUPPORTED`).
+
+1. Establish the exact Kubernetes namespace name before configuring the stock
+   launcher:
+   - For an OCE-managed Namespace, [look up the generated Kubernetes namespace
+     name](../../guides/deploy/production-agents.md#use-a-driver-managed-kubernetes-namespace)
+     (`oce-<15-hex>`).
+   - To use an existing Kubernetes namespace, [prepare it for Kubernetes
+     Compute](kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation)
+     with the external ownership annotation, all three Restricted labels, and
+     the tenant RoleBindings. Then register it with
+     [`existingNamespace`](../namespaces.md#ownership-and-supported-operations).
+
+   Do not enter the OCE Namespace display name (for example, `team-test`) or
+   `controlPlanePeer.namespace`.
+
+2. Render and install the
+   [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher)
+   for that exact Kubernetes namespace name before adding the RuntimeClass
+   exemption.
+3. Configure `drivers.compute.configuration` and the `strands-box-sandbox`
+   Driver in the Installation. Keep the required Compute settings, the
+   `network.providerHarness` supervisor route above, the node selector, and the
+   control-plane peer. Replace `oce-0123456789abcde` with your exact Kubernetes
+   namespace name:
 
 ```yaml
-kubernetes:
-  stockLauncher:
-    namespace: team-test
-  seccompProfile: oce-strands-box-v0.3.1.json
-policy:
-  network:
-    endpoints:
-      - host: api.openai.com
-        ports: [443]
+drivers:
+  compute:
+    configuration:
+      servicePrincipalCredentials: { mode: disabled }
+      runtime:
+        modelProvider:
+          protocol: openai-responses
+          baseUrl: https://api.openai.com/v1
+          supportsStandaloneWebSearch: false
+  sandbox:
+    id: strands-box-sandbox
+    configuration:
+      kubernetes:
+        stockLauncher:
+          namespace: oce-0123456789abcde
+        seccompProfile: oce-strands-box-v0.3.1.json
+      policy:
+        network:
+          endpoints:
+            - host: api.openai.com
+              ports: [443]
 ```
 
-This installation refuses other tenants. Select a dedicated Codex Agent with
-a static, dedicated OpenAI API key and the Responses endpoint. The preview
-targets unmodified Box 0.3.3. Before enabling it, verify the release distribution
-and requalify the profiles in the
+Disable workload identity projection as shown above. The stock launcher refuses
+a projected service account token. Omit `runtime.modelProvider` to use the
+OpenAI defaults, or use the values shown above. The custom `baseUrl` in the
+default receiver example is incompatible with the stock launcher.
+
+Select a dedicated Codex Agent with a static, dedicated OpenAI API key and the
+Responses endpoint. The preview targets unmodified Box 0.3.3. Before enabling
+it, verify the release distribution and requalify the profiles in the
 [deployment and isolation requirements](../../flows/strands-box-companion.md#stock-launcher).
 
 The trusted launcher reads the key from the revision Secret and passes it to
@@ -186,11 +225,9 @@ the Agent a placeholder and substitutes the key only for HTTPS
 Agent can use this route. The caller chooses the model, body and hosted tools.
 Set spending limits on the dedicated provider project.
 
-The saved revision uses a distinct Sandbox identity and ordinary
-`unprotected` admission. Git, GitHub App issuance, staged Sources, additional
-endpoints, standalone search and managed plugins are unavailable. The preview
-has no managed credential issuer or per-Agent grant to withdraw.
-
+The dedicated-key revision uses a distinct Sandbox identity and ordinary
+`unprotected` admission. Git, GitHub App issuance, additional endpoints,
+standalone search and managed plugins are unavailable in either stock mode.
 Before switching launchers, stop the old Agent and confirm retirement with the
 original Worker. Keep that Worker available for cleanup, which can revisit
 earlier revisions, including previews that used the ordinary Driver ID. Use a
@@ -199,4 +236,36 @@ fresh Agent and key for the stock preview. Revoke any previously exposed key.
 Stop ends that Agent’s execution. Prevent redeployment with the same key if
 you intend to end its access. To rotate the key, replace it after retirement
 and deploy a new revision. For immediate cutoff, revoke the key at OpenAI.
-Revocation affects everyone who uses that key.
+Revocation affects everyone who uses that key. Omit `stockLauncher` to keep the receiver.
+
+### Use a managed OpenAI Source
+
+Use an OCE-managed Namespace and the `occ` TokenService. After approval,
+apply migration 0101 and upgrade every API and Worker before enabling grants.
+Save a dedicated Codex Agent with one static OpenAI Source. Keep it stopped.
+The deployer and Agent each need `credential_source:operate` on the Source.
+
+Add one grant under `kubernetes.stockLauncher`, using the saved IDs.
+
+```yaml
+agentGrants:
+  - agentId: <saved Agent ID>
+    sourceId: <OpenAI Source ID>
+    profile: openai-responses
+```
+
+Configure the API and Worker identically, then deploy. Only the named Agent
+can use this Source and Responses endpoint under v8 `standalone` admission
+and staged delivery. Leave other network and repository ceilings empty.
+Executable-specific rules cannot authorize a whole Agent.
+
+Withdrawal blocks new OCE HTTP chats. Running processes can still send new
+requests until an authorized operator stops the Agent. Keep the original API,
+Worker and grant until Stop confirms retirement. Removing the pair disables
+its checks for retained copies.
+
+After retirement, rotate the key by updating the Source and deploying a new
+revision under the same registration. To end access, keep the Agent stopped
+or remove the grant before redeploying. When changing registrations, plan
+to use a new Agent. Deployment and Stop revisit earlier revisions and can
+fail if their registration differs.

@@ -129,16 +129,18 @@ async function smoke() {
     const initialized = Object.assign(setup, { namespaceId });
     assert.ok(initialized.namespaceId, "Local Setup created no default Namespace");
     const stack = initialized as SmokeStack;
-    const reader = await smokeStep("install-reader", () => enablePublicReader(stack));
-    await smokeStep("route-model", () =>
-      routeModelProvider(
-        stack,
-        modelDirectory,
-        process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
-          process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
-        { credentialDigests, slackStandIn: true },
+    const [reader] = await Promise.all([
+      smokeStep("install-reader", () => enablePublicReader(stack)),
+      smokeStep("route-model", () =>
+        routeModelProvider(
+          stack,
+          modelDirectory,
+          process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
+            process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
+          { credentialDigests, slackStandIn: true },
+        ),
       ),
-    );
+    ]);
     const [embedded, codex, control] = await initialAdmissions({
       embedded: () => runFirstAgent(stack, modelCredentials.embedded),
       codex: () => createCodexAgent(stack, reader, "codex", modelCredentials.codex),
@@ -150,11 +152,13 @@ async function smoke() {
     const retiredRevision = await smokeStep("reader-retirement", () =>
       proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
     );
-    await smokeStep("agent-logs", async () => {
-      await readLogs(stack, embedded.agent, "gateway");
-      await readLogs(stack, codex.agent, "gateway");
-      await readLogs(stack, codex.agent, "agent");
-    });
+    await smokeStep("agent-logs", () =>
+      Promise.all([
+        readLogs(stack, embedded.agent, "gateway"),
+        readLogs(stack, codex.agent, "gateway"),
+        readLogs(stack, codex.agent, "agent"),
+      ]),
+    );
     const workspaceBeforeStop = `<!-- First Agent Smoke before stop ${randomUUID()} -->\n`;
     await step("write and read Codex workspace before stop", () =>
       checkCodexWorkspaceFile(stack, codex.agent, workspaceBeforeStop, { write: true }),
@@ -183,6 +187,7 @@ async function smoke() {
     );
     assert.ok(modelDirectory, "First Agent smoke has no controlled provider directory");
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;
+    const controlWorkspaceDuringMove = `<!-- First Agent Smoke during peer move ${randomUUID()} -->\n`;
     await step("write and read the control Agent's workspace before channel setup", () =>
       checkCodexWorkspaceFile(stack, control.agent, controlWorkspace, { write: true }),
     );
@@ -190,7 +195,11 @@ async function smoke() {
       smokeStep,
       stack,
       { agent: codex.agent, savedEdit: workspaceAfterStart },
-      { agent: control.agent, savedEdit: controlWorkspace },
+      {
+        agent: control.agent,
+        savedEdit: controlWorkspace,
+        replacementEdit: controlWorkspaceDuringMove,
+      },
     );
     await smokeStep("controlled-channel-proxy", async () => {
       await proveControlledChannelProxy(

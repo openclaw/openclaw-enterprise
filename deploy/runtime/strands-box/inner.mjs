@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, mkdirSync } from "node:fs";
+import { lstatSync, readFileSync, mkdirSync } from "node:fs";
 import { createServer, connect } from "node:net";
 import { spawn } from "node:child_process";
 import {
@@ -10,8 +10,8 @@ import {
   firstHeader,
   MAX_CHANNELS,
   PROBE_CHANNELS,
-  CHUNK,
-  write,
+  openGatewayChannel,
+  pipePolicyChannel,
 } from "./transport.mjs";
 
 const manifest = JSON.parse(readFileSync(process.argv[2], "utf8"));
@@ -29,6 +29,14 @@ if (manifest.stockTransport !== undefined) {
   const { requireStockProfile, requireStockMasks } = await import("./stock-guard.mjs");
   requireStockProfile();
   requireStockMasks();
+  if (
+    manifest.stockStaged !== undefined &&
+    ["/run/strands-material", "/run/strands-release", "/run/strands-stock"].some((path) =>
+      lstatSync(path, { throwIfNoEntry: false }),
+    )
+  ) {
+    throw new Error("Exposed stock Strands Box launch files");
+  }
 }
 const boxProxy = new URL(process.env.HTTPS_PROXY);
 if (boxProxy.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(boxProxy.hostname)) {
@@ -142,20 +150,7 @@ const proxy = createServer((socket) => {
         pendingGateway.delete(id);
         channels.delete(id);
       });
-      pendingGateway.set(id, () => {
-        if (!plainGateway) {
-          write(socket, Buffer.from("HTTP/1.1 200 Connection Established\r\n\r\n"));
-        }
-        const head = plainGateway ?? bytes.subarray(bytes.indexOf("\r\n\r\n") + 4);
-        for (let offset = 0; offset < head.length; offset += CHUNK) {
-          send({
-            id,
-            type: "data",
-            data: head.subarray(offset, offset + CHUNK).toString("base64"),
-          });
-        }
-        socket.resume();
-      });
+      pendingGateway.set(id, () => openGatewayChannel(socket, id, send, plainGateway, bytes));
       send({ id, type: "open" });
       return;
     }
@@ -176,12 +171,7 @@ const proxy = createServer((socket) => {
     });
     upstream.on("error", () => socket.destroy());
     socket.once("close", () => upstream.destroy());
-    upstream.once("connect", () => {
-      write(upstream, bytes);
-      socket.pipe(upstream);
-      upstream.pipe(socket);
-      socket.resume();
-    });
+    upstream.once("connect", () => pipePolicyChannel(socket, upstream, bytes));
   });
 });
 proxy.maxConnections = MAX_CHANNELS;

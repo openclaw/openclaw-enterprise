@@ -13,7 +13,7 @@ before transfer. Missing or inaccessible metadata fails closed.
 ## Promote
 
 1. Record the full source SHA, publication run ID, and exact attempt from a
-   successful full Release OCE or standalone Enterprise Containers publication.
+   successful full **Release OCE**, **Publish OCE images**, or **Enterprise Containers** publication.
    Its receipt must still be retained. Image-only Release OCE runs, including
    image-only recovery runs, are not eligible. For a completed full Release OCE recovery, select
    the successful recovery run; its final alias job and original preparation

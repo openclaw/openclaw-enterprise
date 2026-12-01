@@ -175,11 +175,12 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
     return owner;
   }
 
-  async function createManagedCredentialSource(
+  async function enrollManagedCredentialSource(
     principalId: string,
     namespaceId: string,
     input: CreateManagedCredentialSourceInput,
     audit: (resource: CredentialSourceReference, phase?: "registration_started") => AuditEvent,
+    acceptGitHubAppSource?: (source: Readonly<GitHubAppInstallationCredentialSource>) => boolean,
   ): Promise<Readonly<CredentialSourceMetadata>> {
     dependencies.transactions.requireIndependentMutation("Credential source creation");
     namespaceIdentity(namespaceId);
@@ -292,6 +293,34 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       created.type === "github-app-installation" &&
       created.clientId === registration.clientId
     ) {
+      if (acceptGitHubAppSource !== undefined && !acceptGitHubAppSource(created)) {
+        const ref = credentialSourceRef(created);
+        await dependencies.transactions
+          .transact(async (state) => {
+            await lockNamespace(state, namespaceId);
+            const locked = await state.credentialSources.lockCredentialSource(
+              namespaceId,
+              created.id,
+            );
+            if (
+              isManagedTokenServiceSource(locked) &&
+              locked.state === "ready" &&
+              !(await state.credentialSources.findBlockingReference(namespaceId, locked.id))
+            ) {
+              await state.credentialSources.markCredentialSourceDeleting(namespaceId, locked.id);
+            }
+          })
+          .catch(() => undefined);
+        await owner
+          .removeSource(
+            { sourceRef: ref, tokenServiceInstanceId: created.tokenServiceInstanceId },
+            AbortSignal.timeout(dependencies.tokenServiceTimeoutMs),
+          )
+          .catch(() => undefined);
+        throw new ResourceStateConflictError(
+          "The approved GitHub installation does not cover the saved repository access. Review the selected App and repositories.",
+        );
+      }
       metadata = githubAppCredentialSourceMetadata(created);
     } else {
       throw new ResourceStateConflictError(
@@ -312,6 +341,15 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
       );
       return metadata;
     });
+  }
+
+  async function createManagedCredentialSource(
+    principalId: string,
+    namespaceId: string,
+    input: CreateManagedCredentialSourceInput,
+    audit: (resource: CredentialSourceReference, phase?: "registration_started") => AuditEvent,
+  ): Promise<Readonly<CredentialSourceMetadata>> {
+    return enrollManagedCredentialSource(principalId, namespaceId, input, audit);
   }
 
   async function validateDeploymentGitHubAppClient(
@@ -371,7 +409,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         return source.id;
       }
     }
-    const source = await createManagedCredentialSource(
+    const source = await enrollManagedCredentialSource(
       principalId,
       namespaceId,
       {
@@ -393,6 +431,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         outcome: "success",
         ...(phase === undefined ? {} : { details: { phase } }),
       }),
+      input.matches,
     );
     return source.id;
   }

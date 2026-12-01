@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { defaultAgentModel } from "../../../apps/controller/src/console/agents/starter-model.mts";
-import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.ts";
 import {
   channelProxyDeploymentStep,
   isChannelProxyDeployment,
@@ -571,8 +571,8 @@ export async function readCodexWorkspaceFile(
 }
 
 export async function checkCodexWorkspaceFile(
-  stack: SmokeStack,
-  agent: SmokeAgent,
+  stack: Pick<SmokeStack, "api" | "namespaceId">,
+  agent: Pick<SmokeAgent, "id">,
   content: string,
   { write = false } = {},
 ) {
@@ -817,10 +817,6 @@ export async function createCodexAgent(
   modelCredential: string,
 ): Promise<CodexAdmission> {
   const base = `/namespaces/${stack.namespaceId}`;
-  const secret = await stack.api("POST", `${base}/secrets`, {
-    name: `smoke-codex-${randomUUID()}`,
-    value: modelCredential,
-  });
   const configurationValues: unknown = createHarnessConfiguration("codex", defaultAgentModel);
   const values = configurationValues as CodexValues;
   if (reader) {
@@ -831,10 +827,20 @@ export async function createCodexAgent(
       domains: { [reader.peer.address]: "allow" },
     };
   }
-  const configuration = await stack.api("POST", `${base}/configurations`, {
-    kind: "agent",
-    values,
-  });
+  const [secret, configuration, role] = await Promise.all([
+    stack.api("POST", `${base}/secrets`, {
+      name: `smoke-codex-${randomUUID()}`,
+      value: modelCredential,
+    }),
+    stack.api("POST", `${base}/configurations`, {
+      kind: "agent",
+      values,
+    }),
+    stack.api("POST", `${base}/iam/roles`, {
+      name: `Smoke ${label} Secret operate`,
+      permissions: [{ action: "operate", resourceKind: "secret" }],
+    }),
+  ]);
   const configurationId = wireField(configuration, "id") as string;
   const created = await stack.api("POST", `${base}/agents`, {
     name: `smoke-${label}`,
@@ -842,22 +848,21 @@ export async function createCodexAgent(
     executionMode: "dedicated",
     harnessAuth: { method: "api_key", source: wireField(secret, "ref") },
   });
-  const role = await stack.api("POST", `${base}/iam/roles`, {
-    name: `Smoke ${label} Secret operate`,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
-  });
-  await stack.api("POST", `${base}/iam/access-bindings`, {
-    subjectKind: "identity",
-    subjectId: wireField(created, "servicePrincipalId"),
-    roleId: wireField(role, "id"),
-    resourceKind: "secret",
-    resourceId: wireField(secret, "id"),
-  });
   const agentId = wireField(created, "id") as string;
-  const credentials = await stack.api("GET", `${base}/agents/${agentId}/runtime-credentials`);
-  if (!wireField(credentials, "transportConfigured")) {
-    await stack.api("POST", `${base}/agents/${agentId}/runtime-credentials`, {});
-  }
+  await Promise.all([
+    stack.api("POST", `${base}/iam/access-bindings`, {
+      subjectKind: "identity",
+      subjectId: wireField(created, "servicePrincipalId"),
+      roleId: wireField(role, "id"),
+      resourceKind: "secret",
+      resourceId: wireField(secret, "id"),
+    }),
+    stack.api("GET", `${base}/agents/${agentId}/runtime-credentials`).then(async (credentials) => {
+      if (!wireField(credentials, "transportConfigured")) {
+        await stack.api("POST", `${base}/agents/${agentId}/runtime-credentials`, {});
+      }
+    }),
+  ]);
   const agent = { label, id: agentId };
   stack.agents.push(agent);
   const revisionId = await deployAgent(stack, agent);
