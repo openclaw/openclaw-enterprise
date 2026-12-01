@@ -145,8 +145,7 @@ func Down(ctx context.Context, opts Options) error {
 				if pathErr != nil {
 					err = errors.Join(err, fmt.Errorf("resolve checkout for cleanup retry: %w", pathErr))
 				} else {
-					err = fmt.Errorf("%w\nSet TMPDIR to the absolute path of a writable directory with no %q in the path. Then retry.\n  %s",
-						err, os.PathListSeparator, kubernetesDownCommand(directory, state.SandboxDriver, repository))
+					err = fmt.Errorf("%w\n  %s", err, kubernetesDownCommand(directory, state.SandboxDriver, repository))
 				}
 			}
 			return fmt.Errorf("cleanup incomplete; preserving %s for recovery: %w", directory, err)
@@ -297,6 +296,10 @@ func podmanComposeArgs(args []string, files, separator string) ([]string, error)
 // k3dDeleteSetupError marks failures before k3d starts that can require a
 // different TMPDIR. It keeps the underlying error available to callers.
 type k3dDeleteSetupError struct{ error }
+
+func (e k3dDeleteSetupError) Error() string {
+	return fmt.Sprintf("%v\nSet TMPDIR to the absolute path of a writable directory with no %q in the path. Then retry cleanup.", e.error, os.PathListSeparator)
+}
 
 func (e k3dDeleteSetupError) Unwrap() error { return e.error }
 

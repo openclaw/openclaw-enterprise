@@ -188,6 +188,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 		"refused",
 		"invalid result",
 		"cleanup failure",
+		"unsafe rollback TMPDIR",
 		"cancelled",
 		"accepted",
 		"kubeconfig failure",
@@ -353,6 +354,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				"git": `"rev-parse --verify HEAD") echo 0123456789abcdef0123456789abcdef01234567 ;;`,
 				"docker": `"version --format {{json .Server}}") echo '{"Platform":{"Name":"Docker"}}' ;;
 "info") ;;
+"volume ls --filter label=k3d.cluster=occ-dev-order --format {{.Name}}") ;;
 "image inspect --format {{ index .Config.Labels "*) echo 0123456789abcdef0123456789abcdef01234567 ;;
 "exec k3d-occ-dev-order-server-0 nslookup registry-1.docker.io") ;;
 "image inspect ` + runtimeImage + `") ;;
@@ -399,6 +401,13 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 					}
 				}()
 			}
+			if scenario == "unsafe rollback TMPDIR" {
+				unsafeDir := filepath.Join(root, "temp"+string(os.PathListSeparator)+"list")
+				if err := os.Mkdir(unsafeDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("TMPDIR", unsafeDir)
+			}
 			var output, diagnostic bytes.Buffer
 			err := upK3d(ctx, Options{Repository: root, Out: &output, Err: &diagnostic}, driver, nil, nil)
 			calls := commands()
@@ -417,9 +426,9 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				primary = "network-verification"
 			case "network check fails during runtime import with staging cleanup failure":
 				primary, cleanupFailed = "network-verification", true
-			case "refused", "invalid result", "keep on failure", "cleanup failure":
+			case "refused", "invalid result", "keep on failure", "cleanup failure", "unsafe rollback TMPDIR":
 				primary = "codex-sandbox-preparation"
-				cleanupFailed = scenario == "cleanup failure"
+				cleanupFailed = scenario == "cleanup failure" || scenario == "unsafe rollback TMPDIR"
 			}
 			wantMeasurement := fmt.Sprintf("[occ-dev-startup] primary_stage=%s cleanup_failed=%t parent_context_done=%t", primary, cleanupFailed, scenario == "cancelled")
 			if primary == "routing" {
@@ -535,7 +544,7 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 					t.Fatal("runtime work preceded its prerequisite")
 				}
 			}
-			if scenario != "keep on failure" {
+			if scenario != "keep on failure" && scenario != "unsafe rollback TMPDIR" {
 				stages = append(stages, "k3d cluster delete occ-dev-order")
 			}
 			for _, stage := range stages {
@@ -578,8 +587,36 @@ func TestK3dCodexPreflightOrdering(t *testing.T) {
 				if !strings.Contains(output.String(), "OCC_DEVELOPMENT_KEEP_ON_FAILURE is set") {
 					t.Fatalf("keep-on-failure hid the cleanup hint: %s", &output)
 				}
+			} else if scenario == "unsafe rollback TMPDIR" {
+				wantCommand := kubernetesDownCommand(state, driver, root)
+				if strings.Count(err.Error(), "Set TMPDIR") != 1 || !strings.Contains(err.Error(), wantCommand) ||
+					!strings.Contains(err.Error(), "OCC_DEVELOPMENT_STATE_DIRECTORY="+shellQuote(state)) {
+					t.Fatalf("missing TMPDIR prerequisite or original cleanup command: %v", err)
+				}
+				if index("k3d cluster delete ") >= 0 || index("docker volume ls ") >= 0 {
+					t.Fatalf("cleanup ran with unsafe TMPDIR: %v", calls)
+				}
+				if _, err := readState(state); err != nil {
+					t.Fatalf("lost recovery state: %v", err)
+				}
+				t.Setenv("TMPDIR", root)
+				t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "kubernetes")
+				t.Setenv("OCC_DEVELOPMENT_SANDBOX_DRIVER", "none")
+				t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", state)
+				if err := Down(context.Background(), Options{Repository: root, Out: &output, Err: &diagnostic}); err != nil {
+					t.Fatalf("retry with safe TMPDIR failed: %v", err)
+				}
+				retryCalls := commands()[len(calls):]
+				if countCalls(retryCalls, "k3d cluster delete occ-dev-order") != 1 ||
+					countCalls(retryCalls, "docker volume ls --filter label=k3d.cluster=occ-dev-order ") != 1 {
+					t.Fatalf("unexpected recovery commands: %v", retryCalls)
+				}
+				if _, err := os.Stat(state); !os.IsNotExist(err) {
+					t.Fatalf("state remains after retry: %v", err)
+				}
+				checkKubeconfigs()
 			} else if scenario == "cleanup failure" || scenario == "routing and rollback failure" {
-				if !strings.Contains(err.Error(), "rollback incomplete") || !strings.Contains(err.Error(), "exit status 43") {
+				if strings.Contains(err.Error(), "Set TMPDIR") || !strings.Contains(err.Error(), "rollback incomplete") || !strings.Contains(err.Error(), "exit status 43") {
 					t.Fatalf("lost cleanup failure: %v", err)
 				}
 				if err := privateOwned(state, true); err != nil {

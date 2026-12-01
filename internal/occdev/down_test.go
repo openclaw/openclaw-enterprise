@@ -198,6 +198,7 @@ func TestDownRetriesOriginalDefaultStateAfterUnsafeDeleteTempDirectory(t *testin
 	err = Down(context.Background(), opts)
 	if err == nil || !strings.Contains(err.Error(), "cleanup incomplete; preserving "+state.directory) ||
 		!strings.Contains(err.Error(), "kubeconfig path list separator") ||
+		strings.Count(err.Error(), "Set TMPDIR") != 1 ||
 		!strings.Contains(err.Error(), "Set TMPDIR to the absolute path of a writable directory with no "+fmt.Sprintf("%q", os.PathListSeparator)) {
 		t.Fatalf("expected retry advice for the unsafe temporary path, got %v", err)
 	}
