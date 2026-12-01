@@ -223,6 +223,7 @@ export async function composeProduction(
         ),
         credentialSourceDelivery: credentialSourceDeliveryBinding(config.drivers),
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(config.drivers),
+        platformDrivers: config.drivers.platformDrivers ?? [],
         namespaceLifecycleBindings: config.drivers.namespaceLifecycleBindings,
         state,
         ...(auditEnabled ? { agentAuditState: postgresAgentAuditState(state) } : {}),

@@ -44,6 +44,8 @@ installation:
   name: openclaw-enterprise
   secretName: occ-installation-startup
   key: installation.yaml
+  # Operator-owned bundle. Only startup validation, API and worker mount these files.
+  platformSecretName: ""
 
 auth:
   baseUrl: ""

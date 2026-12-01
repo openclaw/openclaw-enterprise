@@ -2596,6 +2596,11 @@ function repositories(
           agent.namespaceId === namespaceId &&
           (harnessSecretReference(agent.harnessAuth, namespaceId, secretId) ||
             agent.networkProxy?.credentialSecretId === secretId ||
+            activeRevision?.platform?.some((entry) =>
+              entry.runtime.secrets.some(
+                ({ source }) => source.namespaceId === namespaceId && source.id === secretId,
+              ),
+            ) ||
             activeRevision?.networkProxy?.credentialSecretId === secretId ||
             harnessSecretReference(activeRevision?.harnessAuth, namespaceId, secretId) ||
             secretBindingsReference(activeRevision?.secretBindings, namespaceId, secretId))
@@ -2616,6 +2621,11 @@ function repositories(
         if (
           revision !== undefined &&
           (secretBindingsReference(revision.secretBindings, namespaceId, secretId) ||
+            revision.platform?.some((entry) =>
+              entry.runtime.secrets.some(
+                ({ source }) => source.namespaceId === namespaceId && source.id === secretId,
+              ),
+            ) ||
             revision.networkProxy?.credentialSecretId === secretId ||
             harnessSecretReference(revision.harnessAuth, namespaceId, secretId))
         ) {
@@ -3859,6 +3869,7 @@ function repositories(
       gatewayManagedMode,
       nextPluginDriver,
       nextNetworkProxy,
+      nextPlatformDrivers,
     ) => {
       const current = await agents.findAgent(namespaceId, agentId);
       if (!current) {
@@ -3922,12 +3933,15 @@ function repositories(
         pluginApprovers: _currentPluginApprovers,
         credentialSources: _currentCredentialSources,
         networkProxy: _currentNetworkProxy,
+        platformDrivers: _currentPlatformDrivers,
         ...withoutPlugins
       } = current;
+      const platformDrivers = nextPlatformDrivers ?? current.platformDrivers;
       const proxy = nextNetworkProxy === undefined ? current.networkProxy : nextNetworkProxy;
       const networkProxy = proxy == null ? undefined : normalizeAgentNetworkProxy(proxy);
       const updated = immutableCopy({
         ...withoutPlugins,
+        ...(platformDrivers?.length ? { platformDrivers } : {}),
         configurationId,
         backendId: nextBackendId,
         executionMode: executionMode ?? current.executionMode,
@@ -4700,6 +4714,7 @@ function repositories(
       retryFailedAgentDeletion: async () => false,
       retryFailedNamespaceDeletion: async () => false,
       expediteCredentialWithdrawalWork: async () => false,
+      expeditePlatformChecks: async () => {},
       findWorkAttempt: async () => undefined,
       hasRepositoryExecutionRedeployRequired: async () => false,
       // Recorded work never executes here, so every recorded withdrawal stays outstanding.

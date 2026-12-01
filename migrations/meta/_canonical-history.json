@@ -833,6 +833,14 @@
       "tag": "0104_namespace_participants_ran",
       "breakpoints": true,
       "sha256": "7932a5b4429bee30d8e5907bfca200c12ad866c70801950554bf707ad787c8dd"
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1787000000105,
+      "tag": "0105_platform_drivers",
+      "breakpoints": true,
+      "sha256": "318be2f4998b05ae166cda78258378b176005bc0a7a1902523d39dd2934d6c01"
     }
   ],
   "initialSchemaStates": {
@@ -855,6 +863,15 @@
     }
   },
   "logicalRestoreCatalogs": {
+    "9140c38f4ba768191b7efc16a65803e79c93aee40ba799ff32faebba4843758c": [
+      "56a9b31d63f562d006ce0433bad37f2d36a3fbbdb08fe52941a4d16dc4ccf097",
+      "59eb5303d46aea13a39b88e2cab5e53710ebee38afc544b93a3ee8e1e184c028",
+      "9a630d638188a35f33a6e0b5c9764770fe0209a4b769a7059b876ef62941ff9b",
+      "bf53a2745f635c1b6253beab9f407fb813b481c60856a9c0fadfccf72a23d275",
+      "b7661f575f25189bc9e1dc148245df8c3e09eb8e7fd1f6c38eba5ea84ca2234f",
+      "5e9830743df857a1b6040e71d198eac921fb1828c3e343c111b4120befcb7e7b",
+      "8c716edbfc982725df5f899f7b0db32a4e794f4a48ba79b1f43a5a3e239b1981"
+    ],
     "eb024f6c9697e8796d9633de0400495f41a2ad2378a2d8d6512feb7b99db9e73": [
       "890302ea4befd5ca8a1aa9d49e1c2b5ae124379cacb4fa74a377e6da210d2428"
     ],
@@ -1143,7 +1160,7 @@
     ]
   },
   "catalogs": {
-    "completed": "10569c224075c7c8c236bc628880ac64a058fbc4162cfb7694c552e8737e17ec",
+    "completed": "9140c38f4ba768191b7efc16a65803e79c93aee40ba799ff32faebba4843758c",
     "empty": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "prePresetsMain": "7fe2e7ccc13ce974d03137b5117752ff03e7c001d2916d50c300ddbdf826207a",
     "main": "bd490d16dd23ec1ea722bb370155e9454fb52187bd2b16cd8a0fe277e3e41bde",
@@ -1222,7 +1239,8 @@
     "preAgentDeploymentSubjects": "27515391035c1b59d678970feca31da0abd9a64921c0cf1f4cd3cec9c85fea47",
     "preNamespacePluginReleases": "0182c02fcbbcd561a9164ee759524b2d8c1ba82968189e738a1ed14368ae4598",
     "preStrandsBoxAgentGitHubPr": "2ddc68159a19cfdd56d9eb38c00ecac67d5e43b012170fcfc472d40d6ea2d7b7",
-    "preNamespaceParticipantsRan": "5225ad4e6c277e494e28a85f02bc664427a92634c312c8d3140f5b62c2863a83"
+    "preNamespaceParticipantsRan": "5225ad4e6c277e494e28a85f02bc664427a92634c312c8d3140f5b62c2863a83",
+    "prePlatformDrivers": "10569c224075c7c8c236bc628880ac64a058fbc4162cfb7694c552e8737e17ec"
   },
   "ledgerCatalogs": {
     "initialized": "62946da6b1fc2b06df09e97dda4cf1831f170a2f3d5ff35a9f107af206c425dc",

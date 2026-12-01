@@ -189,6 +189,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 103 && completedCount > 103) {
     return "preNamespaceParticipantsRan";
   }
+  if (count === 104 && completedCount > 104) {
+    return "prePlatformDrivers";
+  }
   if (count === completedCount) {
     return "completed";
   }

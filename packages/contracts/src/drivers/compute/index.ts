@@ -277,6 +277,8 @@ export interface ProtectedRepositoryNetworkPolicySaveContext {
 }
 
 export interface ComputeDriver extends Driver {
+  /** Refuse contributions unless Compute can enforce isolation and the execution condition. */
+  admitPlatform?(revision: Readonly<AgentRevision>): void;
   /** Read existing owner evidence without adopting, refreshing, or verifying a live execution. */
   repositoryWorkerRestartDisposition?(
     revision: Readonly<AgentRevision>,

@@ -163,6 +163,7 @@ import { createConfigurationOperations } from "./configuration-operations.ts";
 import { createServiceAccountOperations } from "./service-account-operations.ts";
 
 export interface ControllerOptions {
+  readonly platformDrivers?: readonly import("@openclaw-enterprise/contracts").PlatformDriver[];
   readonly oauthIssuer?: OAuthIssuerOperations;
   /** Key material for sealed authentication-state payloads (device-login challenge and handle). */
   readonly authenticationStateEncryptionSecret?: string;
@@ -386,6 +387,7 @@ function initializeInstallationDrivers(
   installation: Installation,
   options: Pick<
     ControllerOptions,
+    | "platformDrivers"
     | "namespaceLifecycleBindings"
     | "repositoryNetworkPolicyCeiling"
     | "sandboxNetworkPolicyCeiling"
@@ -397,6 +399,7 @@ function initializeInstallationDrivers(
   const drivers = new DriverRegistry({
     configurations,
     namespaceLifecycleBindings: options.namespaceLifecycleBindings ?? [],
+    platformDrivers: options.platformDrivers ?? [],
     hasBuiltInRepositoryPolicy,
   });
   const admittedInstallation = validatedInstallation(installation);
@@ -1060,6 +1063,7 @@ export function createControllerComposition(
       renderAgentRuntimeConfiguration(values, harness, compute, sandbox),
   });
   const agentDrafts = createAgentDraftOperations({
+    platformDrivers: options.platformDrivers ?? [],
     authority,
     transactions,
     harnessAuth: harnessAuthOperations,
@@ -1144,6 +1148,7 @@ export function createControllerComposition(
     repositoryPolicy,
     prepareGitHubAppSource: managedCredentialSources.prepareDeploymentGitHubAppSource,
     sandboxPolicy: sandboxPolicyOperations,
+    platformDrivers: options.platformDrivers ?? [],
     plugins: agentPlugins,
     enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
     pluginDriver: (harnessId, forConfiguration) =>

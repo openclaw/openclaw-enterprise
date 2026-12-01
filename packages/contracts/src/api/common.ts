@@ -407,6 +407,11 @@ export const HarnessAuthBindingSchema = Type.Union([
 
 export const MAX_AGENT_CREDENTIAL_SOURCES = 64;
 
+export const PlatformSelectionSchema = Type.Array(
+  Type.String({ pattern: "^[a-z][a-z0-9-]{0,39}$" }),
+  { uniqueItems: true, maxItems: 8 },
+);
+
 export const AgentCredentialSourcesSchema = Type.Array(
   Type.Object({ sourceId: CredentialSourceId }, { additionalProperties: false }),
   {
@@ -827,6 +832,7 @@ export const CreateAgentBody = Type.Object(
     expectedConfigurationGeneration: Type.Optional(ConfigurationGeneration),
     backendId: Type.Optional(Type.Union([BackendId, Type.Null()])),
     harnessAuth: Type.Optional(Type.Union([HarnessAuthBindingSchema, Type.Null()])),
+    platformDrivers: Type.Optional(PlatformSelectionSchema),
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
     gatewayManagedMode: Type.Optional(GatewayManagedModeSchema),
@@ -964,6 +970,7 @@ export const UpdateAgentBody = Type.Object(
     configurationId: Type.Optional(ConfigurationId),
     backendId: Type.Optional(Type.Union([BackendId, Type.Null()])),
     harnessAuth: Type.Optional(Type.Union([HarnessAuthBindingSchema, Type.Null()])),
+    platformDrivers: Type.Optional(PlatformSelectionSchema),
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
     gatewayManagedMode: Type.Optional(GatewayManagedModeSchema),
@@ -978,6 +985,7 @@ export const UpdateAgentBody = Type.Object(
       { required: ["configurationId"] },
       { required: ["gatewayManagedMode"] },
       { required: ["networkProxy"] },
+      { required: ["platformDrivers"] },
       { required: ["modelProviderId"] },
     ],
   },

@@ -17,7 +17,7 @@ images; individual Agents cannot choose implementations.
    supplied on those hosts, start with [SSH Compute](ssh-compute.md) instead.
 2. Select the required Configuration, IAM, Compute, and Secret implementations.
    The table lists each capability and its allowed choices. Omit optional
-   Sandbox, TokenService, ServiceAccount, Plugin, and Repo selections
+   Sandbox, Platform, TokenService, ServiceAccount, Plugin, and Repo selections
    unless you need them. For managed Agent credentials, select TokenService
    with a Sandbox registration that provides native Credential Proxy delivery.
 3. Set `OCC_CONFIG_PATH` to the absolute path of that trusted YAML and select
@@ -48,6 +48,7 @@ in either mode.
 
 | Capability                  | Shared contract                                                             | Selection boundary                                                                                                                                                                                     |
 | --------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `platform`                  | [PlatformDriver](platform.md)                                               | Optional collection. The Kerberos integration requires a dedicated Kubernetes Codex Harness.                                                                                                           |
 | `configuration`             | [ConfigurationDriver](configuration.md)                                     | Required in Installation YAML; bundled Kubernetes or installed package.                                                                                                                                |
 | `channel`                   | [ChannelDriver](channel.md)                                                 | Optional bundled `slack-channel`; see [Channel Driver selection](channel.md#installation-selection).                                                                                                   |
 | `iam`                       | [IAMDriver](iam.md)                                                         | Required in Installation YAML; bundled native IAM or installed package.                                                                                                                                |

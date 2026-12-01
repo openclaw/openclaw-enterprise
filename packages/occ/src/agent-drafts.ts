@@ -1,3 +1,4 @@
+import { selectedPlatformDrivers } from "./platform-drivers.ts";
 import {
   describePluginBindings,
   selectedPluginBindings,
@@ -104,6 +105,7 @@ export interface AgentConfigurationPreparation {
 }
 
 interface AgentDraftDependencies {
+  readonly platformDrivers: readonly import("@openclaw-enterprise/contracts").PlatformDriver[];
   readonly authority: Pick<ControllerAuthority, "authorize" | "holdAuthority">;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly harnessAuth: Pick<
@@ -180,6 +182,7 @@ interface AgentDraftDependencies {
 }
 
 export interface CreateAgentInput {
+  readonly platformDrivers?: readonly string[];
   readonly initialWorkspaceFiles?: InitialWorkspaceFiles;
   readonly workspaceDefaultsId?: string;
   readonly namespaceId: string;
@@ -224,6 +227,7 @@ export interface ValidateAgentCreateInput {
 }
 
 export interface UpdateAgentInput {
+  readonly platformDrivers?: readonly string[];
   readonly repositoryStandingApproval?: RepositoryStandingApprovalChange;
   readonly namespaceId: string;
   readonly agentId: string;
@@ -438,6 +442,12 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
     if (!validExecutionMode(executionMode)) {
       throw new ScopeViolationError("The Agent Harness execution mode is invalid.");
     }
+    const platformDrivers = selectedPlatformDrivers(
+      input.platformDrivers,
+      dependencies.platformDrivers,
+      executionMode,
+      dependencies.selectedCompute(),
+    ).map(({ id }) => id);
     const gatewayManagedMode = normalizeGatewayManagedMode(
       input.gatewayManagedMode,
       gatewayManagedModeSupported(),
@@ -565,6 +575,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       const agent = await state.agents.createAgent({
         id: agentId,
         namespaceId: namespace.id,
+        ...(platformDrivers.length ? { platformDrivers } : {}),
         name: input.name,
         configurationId: configuration.id,
         backendId,
@@ -762,10 +773,11 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
     if (
       input.configurationId === undefined &&
       input.gatewayManagedMode === undefined &&
-      input.networkProxy === undefined
+      input.networkProxy === undefined &&
+      input.platformDrivers === undefined
     ) {
       throw new ScopeViolationError(
-        "An Agent update must name a Configuration, Gateway managed mode, or Network proxy.",
+        "An Agent update must name a Configuration, Gateway managed mode, Network proxy, or Platform Drivers.",
       );
     }
     const requestedAuth =
@@ -802,6 +814,12 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       if (agent.status !== "active") {
         throw new AgentDeletingError();
       }
+      selectedPlatformDrivers(
+        input.platformDrivers ?? agent.platformDrivers,
+        dependencies.platformDrivers,
+        input.executionMode ?? agent.executionMode,
+        dependencies.selectedCompute(),
+      );
       const configurationId = input.configurationId ?? agent.configurationId;
       if (gatewayManagedMode !== undefined) {
         await authorizeGatewayManagedModeChange(
@@ -1046,6 +1064,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
             ? pluginOwner(driver, agent)
             : null,
         requestedProxy,
+        input.platformDrivers,
       );
       if (!updated) {
         throw new ResourceStateConflictError("The Agent Configuration changed during its update.");

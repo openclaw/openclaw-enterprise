@@ -43,6 +43,7 @@ export interface RegisteredDriver {
 export type DriverFor<Capability extends DriverCapability> = DriverByCapability[Capability];
 
 interface DriverRegistryDependencies {
+  readonly platformDrivers?: readonly import("@openclaw-enterprise/contracts").PlatformDriver[];
   readonly configurations: Pick<DriverConfigurationRegistry, "resolve">;
   readonly namespaceLifecycleBindings: readonly NamespaceLifecycleBinding[];
   readonly hasBuiltInRepositoryPolicy: () => boolean;
@@ -93,6 +94,9 @@ export class DriverRegistry {
 
   constructor(dependencies: DriverRegistryDependencies) {
     this.dependencies = dependencies;
+    for (const driver of dependencies.platformDrivers ?? []) {
+      this.registerDriver(driver);
+    }
   }
 
   /** Read the exact selection record, for callers that recheck identity after external work. */
@@ -293,6 +297,9 @@ export class DriverRegistry {
         "The Driver capability or implementation identity is invalid.",
       );
     }
+    if (selectedCapability === "platform") {
+      throw new DriverSelectionError("Install Platform Drivers as an Installation collection.");
+    }
     if (selectedCapability === "channel") {
       throw new DriverSelectionError("Install Channel Drivers per provider.");
     }
@@ -391,7 +398,7 @@ export class DriverRegistry {
     return {
       compute,
       participants: selectedNamespaceLifecycle(
-        owners,
+        [...owners, ...(this.dependencies.platformDrivers ?? [])],
         this.dependencies.namespaceLifecycleBindings,
       ),
     };
@@ -450,7 +457,10 @@ export class DriverRegistry {
     listed: readonly RegisteredDriver[],
   ): void {
     const namespaceParticipants = selectedNamespaceLifecycle(
-      [...proposed.values(), ...listed].map((entry) => entry.owner ?? entry.driver),
+      [
+        ...[...proposed.values(), ...listed].map((entry) => entry.owner ?? entry.driver),
+        ...(this.dependencies.platformDrivers ?? []),
+      ],
       this.dependencies.namespaceLifecycleBindings,
     );
     const lifecycleDrivers = this.lifecycleDrivers(proposed, listed);

@@ -53,6 +53,12 @@ spec:
       {{- end }}
       volumes:
         # The installation-check container reads what API startup reads from these.
+        {{- if .Values.installation.platformSecretName }}
+        - name: platform-bootstrap
+          secret:
+            secretName: {{ .Values.installation.platformSecretName | quote }}
+            defaultMode: 0440
+        {{- end }}
         - name: installation-startup
           secret:
             secretName: {{ .Values.installation.secretName | quote }}
@@ -122,6 +128,11 @@ spec:
               value: /etc/openclaw/console-theme
             {{- end }}
           volumeMounts:
+            {{- if .Values.installation.platformSecretName }}
+            - name: platform-bootstrap
+              mountPath: /etc/openclaw/platform
+              readOnly: true
+            {{- end }}
             - name: installation-startup
               mountPath: /etc/openclaw/installation
               readOnly: true

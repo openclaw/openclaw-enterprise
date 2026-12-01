@@ -315,6 +315,7 @@ export function createSecretOperations(installationId: string, deps: SecretOpera
       );
       // No prior value is read or retained for rollback. Success means stored, not delivered.
       await secretOperation(() => driver.update(secret, input.value));
+      await state.operations.expeditePlatformChecks(namespace.id, secret.id);
       return secretMetadata(secret);
     });
   }
@@ -348,6 +349,7 @@ export function createSecretOperations(installationId: string, deps: SecretOpera
         () => new SecretStorageDriverError("delete"),
       );
       await secretOperation(() => driver.delete(secret));
+      await state.operations.expeditePlatformChecks(namespace.id, secret.id);
       if (!(await state.secrets.deleteSecret(namespace.id, secret.id))) {
         throw new ResourceStateConflictError("The Secret changed during deletion.");
       }

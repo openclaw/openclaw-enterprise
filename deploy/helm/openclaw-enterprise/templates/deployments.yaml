@@ -217,6 +217,12 @@ spec:
         {{- end }}
         {{- end }}
         {{- end }}
+        {{- if $.Values.installation.platformSecretName }}
+        - name: platform-bootstrap
+          secret:
+            secretName: {{ $.Values.installation.platformSecretName | quote }}
+            defaultMode: 0440
+        {{- end }}
         - name: installation-startup
           secret:
             secretName: {{ $.Values.installation.secretName | quote }}
@@ -531,6 +537,11 @@ spec:
               mountPath: /run/openclaw/repository-control
             {{- end }}
             {{- end }}
+            {{- end }}
+            {{- if $.Values.installation.platformSecretName }}
+            - name: platform-bootstrap
+              mountPath: /etc/openclaw/platform
+              readOnly: true
             {{- end }}
             - name: installation-startup
               mountPath: /etc/openclaw/installation

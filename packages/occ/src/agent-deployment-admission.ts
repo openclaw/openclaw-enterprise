@@ -1,3 +1,4 @@
+import { admitPlatformDrivers } from "./platform-drivers.ts";
 import { pluginCredentialRequests, selectedPluginBindings } from "./plugin-credential-bindings.ts";
 import { assertAgentConfiguration } from "./deployment-policy.ts";
 import { unchangedDriver, type RegisteredDriver } from "./driver-registry.ts";
@@ -170,6 +171,7 @@ interface PreparedModelCredentialDeployment {
 }
 
 export interface DeploymentAdmissionDependencies {
+  readonly platformDrivers: readonly import("@openclaw-enterprise/contracts").PlatformDriver[];
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly authority: Pick<
     ControllerAuthority,
@@ -1635,7 +1637,18 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         lockedAgent.executionMode,
         configuration.values,
       );
+      const platform = await admitPlatformDrivers(
+        lockedAgent,
+        revisionId,
+        dependencies.platformDrivers,
+        compute,
+        state,
+        principalId,
+        dependencies.authority,
+        dependencies.secretDriver,
+      );
       const revisionDraft: AgentRevision = {
+        ...(platform.length ? { platform } : {}),
         id: revisionId,
         ...execution,
         namespaceId: namespace.id,
@@ -1677,6 +1690,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         servicePrincipalId: lockedAgent.servicePrincipalId,
         createdAt,
       };
+      if (platform.length) {
+        compute.admitPlatform!(revisionDraft);
+      }
       if (
         revisionDraft.gatewayManagedMode === true &&
         compute.supportsGatewayManagedMode !== true

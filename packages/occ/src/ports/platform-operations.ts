@@ -72,4 +72,5 @@ export interface PlatformOperationRepository extends PlatformOperationReadReposi
    * scheduled time. Claimed work is left alone. True when any queued work was waiting.
    */
   expediteCredentialWithdrawalWork(namespaceId: string, revisionId: string): Promise<boolean>;
+  expeditePlatformChecks(namespaceId: string, secretId: string): Promise<void>;
 }
