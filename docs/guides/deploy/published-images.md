@@ -82,9 +82,10 @@ Each alias identifies the last publication to that channel. The two channels can
 
 ## Check publication and source
 
-Open the [Release OCE runs](https://github.com/openclaw/openclaw-enterprise/actions/workflows/release-oce.yml)
-or the standalone [Enterprise Containers runs](https://github.com/openclaw/openclaw-enterprise/actions/workflows/container-publish.yml)
-and find the successful publication for the printed source commit. Compare
+Find the successful publication for the printed source commit in
+[Publish OCE images](https://github.com/openclaw/openclaw-enterprise/actions/workflows/publish-oce-images.yml),
+[Release OCE](https://github.com/openclaw/openclaw-enterprise/actions/workflows/release-oce.yml),
+or [Enterprise Containers](https://github.com/openclaw/openclaw-enterprise/actions/workflows/container-publish.yml). Compare
 both resolved image references with its publication summary or receipt. Matching
 labels establish consistency; the publication record establishes which bytes
 passed the image checks. If the record is missing or either reference differs,
@@ -193,17 +194,22 @@ Use Node.js 24.22.1 or newer, Python 3, and Docker with the containerd image
 store and `--platform` support for `docker image inspect` and `docker image save`.
 Download the `container-publication-<run-id>-<attempt>` artifact from the
 successful protected [image publication run](#check-publication-and-source).
-It contains `publication.json`. From the matching release checkout, pull the
-receipt's runtime index by digest for the target platform with
-`docker pull --platform`.
+It contains `publication.json`. Set `receipt_dir` to the absolute path of the
+extracted artifact. Pull the receipt's runtime index by digest for the target
+platform with `docker pull --platform`.
 
 Export `SOURCE_SHA` (the full OCE source commit), `PUBLICATION_RUN_ID`,
 `PUBLICATION_ATTEMPT`, `NODE_BASE_IMAGE` (the approved build base with digest),
 and `GHCR_RUNTIME_IMAGE` (the runtime repository without a tag or digest) from
-that publication. Run this for the architecture where the Agent will run.
+that publication. In the shell with these settings, change to a checkout at the
+workflow commit shown on the publication run. Use it for both commands below. If
+the publisher built an older source commit, the checkout must contain the Git
+history back to `SOURCE_SHA`. Use the image source checkout for installation.
+
+Run the verifier for the architecture where the Agent will run.
 
 ```bash
-node scripts/ci/runtime-download-client-projection.ts publication.json linux/amd64
+node scripts/ci/runtime-download-client-projection.ts "${receipt_dir:?}/publication.json" linux/amd64
 ```
 
 Use `linux/arm64` for ARM64. The command checks the local runtime index,
@@ -229,7 +235,7 @@ must have succeeded, including the chart job when one was requested. Set
 archive is retained for one day.
 
 ```bash
-node scripts/ci/runtime-download-client-projection.ts publication.json linux/amd64 --native-selection
+node scripts/ci/runtime-download-client-projection.ts "${receipt_dir:?}/publication.json" linux/amd64 --native-selection
 ```
 
 The command checks the original publication attempt and its successful AMD64

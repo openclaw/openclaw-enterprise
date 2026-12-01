@@ -13,7 +13,7 @@ import {
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import type { CredentialSourceWire } from "../../packages/contracts/src/api/resources.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 
 const selection = "OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT";

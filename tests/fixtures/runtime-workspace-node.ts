@@ -343,8 +343,13 @@ async function waitForTransportObservation<T>(observe: () => T | undefined, step
   return result;
 }
 function readSavedNodeCredentials(): SavedNodeCredentials {
-  const db = new DatabaseSync(`${state}/client/credentials.sqlite`, { readOnly: true });
+  // Reconnect can hold the write lock. Read all credential fields from one snapshot.
+  const db = new DatabaseSync(`${state}/client/credentials.sqlite`, {
+    readOnly: true,
+    timeout: Math.min(5_000, remainingMs("saved node credentials")),
+  });
   try {
+    db.exec("BEGIN");
     const tokenRow = db
       .prepare("SELECT token FROM device_auth_tokens WHERE role = 'node'")
       .get() as { token: string } | undefined;

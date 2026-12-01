@@ -68,6 +68,7 @@ import type {
   Identity,
   Installation,
   Namespace,
+  InspectedPluginPackage,
   PluginDesiredState,
   PluginDriverIdentity,
   PluginApprovers,
@@ -127,6 +128,7 @@ import type { ConfigurationOwnership, ConfigurationRepository } from "../ports/c
 import type { InstallationRepository } from "../ports/installations.ts";
 import type { IAMPolicyRepository } from "@openclaw-enterprise/contracts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
+import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
 import type { PlatformOperation } from "../ports/platform-operations.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
@@ -162,7 +164,7 @@ import {
   credentialSourcesMatch,
   validCredentialSourceSnapshots,
   validStandaloneCredentialDeployment,
-  namespaceRoleGrantsBeyondRead,
+  namespaceRoleGrantsLifecycleAccess,
   assertBindingSubjectNotEmail,
   validHarnessAuthSnapshot,
 } from "./platform-state.ts";
@@ -2223,13 +2225,13 @@ export class PostgresPlatformState implements PlatformStateStore {
     const lifetime = new RepositoryTransactionLifetime();
     let started = false;
     let committing = false;
-    let acknowledged = false;
-    let failed = false;
     let discard = false;
+    let cleanupFailed = false;
     // A statement the client abandoned (query_timeout) may still run on this connection;
     // a ROLLBACK would only queue behind it, so the connection is discarded instead.
     let abandoned = false;
     let unit: PlatformUnitOfWork | undefined;
+    let result: T;
     try {
       try {
         client.on?.("error", onTransportError);
@@ -2299,7 +2301,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         this.contexts.set(activeUnit, context);
         run = () => transaction.work(activeUnit, context);
       }
-      const result = await this.currentTransaction.run(context, run);
+      const committedResult = await this.currentTransaction.run(context, run);
       await lifetime.finish();
       if (transportError) {
         throw transportError;
@@ -2329,12 +2331,10 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (command !== "COMMIT") {
         throw new PostgresCommitOutcomeUnknownError();
       }
-      acknowledged = true;
       committing = false;
       started = false;
-      return result;
+      result = committedResult;
     } catch (error) {
-      failed = true;
       discard ||= committing || transportError !== undefined || abandoned;
       await lifetime.finish();
       // An uncertain COMMIT, broken transport or abandoned statement must not be queried again.
@@ -2362,7 +2362,6 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (unit !== undefined) {
         this.contexts.delete(unit);
       }
-      let cleanupFailed = false;
       try {
         client.release(discard || transportError !== undefined);
       } catch {
@@ -2373,12 +2372,13 @@ export class PostgresPlatformState implements PlatformStateStore {
       } catch {
         cleanupFailed = true;
       }
-      // Preserve the original failure. A failure after acknowledged COMMIT can
-      // never be reported as definite rollback or authorize an automatic replay.
-      if (!failed && (cleanupFailed || transportError !== undefined) && acknowledged) {
-        throw new PostgresCommitOutcomeUnknownError();
-      }
     }
+    // A failure after acknowledged COMMIT can never be reported as definite
+    // rollback or authorize an automatic replay.
+    if (cleanupFailed || transportError !== undefined) {
+      throw new PostgresCommitOutcomeUnknownError();
+    }
+    return result;
   }
 
   private async currentInstallation(
@@ -2720,6 +2720,41 @@ export class PostgresPlatformState implements PlatformStateStore {
       )[0];
       return found === undefined ? undefined : presetFromRow(found);
     };
+    const pluginReleases: PluginReleaseRepository = {
+      find: async (namespaceId, digest) => {
+        const result = await client.query(
+          "SELECT document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
+          [namespaceId, digest],
+        );
+        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+      },
+      list: async (namespaceId) =>
+        decodeQueryRows(
+          await client.query(
+            `SELECT jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
+          'description', document->'description', 'digest', digest, 'mcpServers',document->'mcpServers')) AS summary FROM occ.plugin_releases
+          WHERE namespace_id = $1 ORDER BY document->>'name', digest`,
+            [namespaceId],
+          ),
+        ).map(
+          (row) =>
+            row.summary as Pick<
+              InspectedPluginPackage,
+              "name" | "description" | "digest" | "version" | "mcpServers"
+            >,
+        ),
+      publish: async (namespaceId, actorId, release) => {
+        await client.query(
+          `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)
+           ON CONFLICT (namespace_id, digest) DO NOTHING`,
+          [namespaceId, release.digest, actorId, JSON.stringify(release)],
+        );
+      },
+      purgeNamespace: async (namespaceId) => {
+        await client.query("SELECT occ.purge_namespace_plugin_releases($1)", [namespaceId]);
+      },
+    };
+
     const presets: PresetRepository = {
       findPreset,
       listPresetSummaries: async (namespaceId) =>
@@ -4759,8 +4794,10 @@ export class PostgresPlatformState implements PlatformStateStore {
         ) {
           throw new ScopeViolationError("The IAM Role must belong to an available Namespace.");
         }
-        if (namespaceRoleGrantsBeyondRead(role)) {
-          throw new ScopeViolationError("Namespace IAM Roles support only Namespace read.");
+        if (namespaceRoleGrantsLifecycleAccess(role)) {
+          throw new ScopeViolationError(
+            "Namespace IAM Roles can read the Namespace or publish plugins in it.",
+          );
         }
         await client.query(
           "INSERT INTO occ.iam_roles (id, namespace_id, name, permissions) VALUES ($1, $2, $3, $4::jsonb)",
@@ -4880,10 +4917,10 @@ export class PostgresPlatformState implements PlatformStateStore {
             "The IAM AccessBinding Role does not exist in this Namespace.",
           );
         }
-        if (binding.resourceKind === "namespace" && namespaceRoleGrantsBeyondRead(role)) {
+        if (binding.resourceKind === "namespace" && namespaceRoleGrantsLifecycleAccess(role)) {
           throw new IAMPolicyValidationError(
             "/roleId",
-            "Namespace IAM Roles support only Namespace read.",
+            "Namespace IAM Roles can read the Namespace or publish plugins in it.",
           );
         }
         if (!(await lockTarget(namespace.id, binding.resourceKind, binding.resourceId))) {
@@ -5127,6 +5164,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       ),
       credentialClients: postgresCredentialClients(client, () => this.requireInitialized(context)),
       presets,
+      pluginReleases,
       authenticationStates: postgresAuthenticationStates(client, () =>
         this.requireInitialized(context),
       ),

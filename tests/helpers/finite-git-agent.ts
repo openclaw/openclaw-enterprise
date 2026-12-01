@@ -7,7 +7,7 @@ import {
   type OpenShellGitSandboxVerifier,
 } from "../../apps/controller/src/drivers/egress-proxy/openshell-repository-policy-readback.ts";
 import { verifyExistingSandbox } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { wirePolicy } from "../../apps/controller/src/drivers/egress-proxy/openshell-wire-policy.ts";
+import { wirePolicy } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-wire-policy.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxCreateRequest,

@@ -37,7 +37,7 @@
     "tests/conformance/kubernetes-compute.test.mjs",
     "tests/conformance/external-sandbox-registration.test.ts",
     "tests/conformance/kubernetes-provider-harness.test.mjs",
-    "tests/conformance/kubernetes-harness-workspace-volume.test.mjs",
+    "tests/conformance/kubernetes-harness-workspace-volume.test.ts",
     "tests/conformance/workspace-node-supervisor.test.ts",
     "tests/integration/presets-controller.test.ts",
     "tests/integration/plugin-discovery-api.test.ts",
@@ -63,40 +63,45 @@
     "tests/integration/profile-renderer.test.ts",
     "tests/integration/production-keycloak-profile.test.ts",
     "tests/integration/database-snapshot-ordering.test.ts",
-    "tests/integration/profile-public-github-read.test.mjs",
+    "tests/integration/profile-public-github-read.test.ts",
     "tests/integration/profile-preflight-chart-parity.test.ts",
     "tests/conformance/runtime-logs-content.test.ts",
+    "tests/conformance/log-redaction-redos-budget.test.ts",
+    "tests/conformance/github-acl-property-fuzz.test.ts",
     "tests/conformance/runtime-logs-container-wire.test.ts",
-    "tests/conformance/node-enrollment-client.test.mjs",
+    "tests/conformance/node-enrollment-client.test.ts",
     "tests/integration/startup-ipv6-loopback.test.ts",
     "tests/docs/generated-api-reference.test.ts",
     "tests/integration/service-api-keys.test.ts",
     "tests/integration/driver-plugin-installation.test.ts",
     "tests/conformance/workspace-files-configuration.test.ts",
     "tests/integration/common-logging.test.ts",
-    "tests/docs/docs-length.test.mjs",
+    "tests/docs/docs-length.test.ts",
     "tests/integration/eks-address-inventory.test.ts",
     "tests/integration/production-image-upgrade.test.ts",
     "tests/integration/production-upgrade-chart-inputs.test.ts",
+    "tests/conformance/record-walkthrough.test.ts",
     "tests/conformance/test-files.test.ts",
+    "tests/conformance/local-first-agent-profile.test.ts",
     "tests/conformance/update-contributors.test.ts",
     "tests/conformance/socket-directory.test.ts",
-    "tests/conformance/temporary-directory.test.mjs",
+    "tests/conformance/temporary-directory.test.ts",
+    "tests/conformance/postgres-backend-state.test.ts",
     "tests/integration/production-controller-security.test.ts",
     "tests/conformance/kubernetes-runtime-credentials.test.ts",
     "tests/conformance/openshell-gateway-wire.test.ts",
     "tests/conformance/openshell-staged-credential-proxy.test.ts",
     "tests/conformance/openshell-git-callback-observer.test.ts",
     "tests/conformance/openshell-provider-profile-wire.test.ts",
-    "tests/conformance/oauth-connection.test.mjs",
+    "tests/conformance/oauth-connection.test.ts",
     "tests/conformance/openshell-managed-bootstrap.test.ts",
-    "tests/conformance/openshell-oauth-wire.test.mjs",
-    "tests/conformance/openshell-codex-device.test.mjs",
-    "tests/conformance/token-service-codex-device.test.mjs",
-    "tests/conformance/openshell-harness-status.test.mjs",
+    "tests/conformance/token-service-codex-device.test.ts",
+    "tests/conformance/openshell-harness-status.test.ts",
+    "tests/integration/strands-box-git.test.ts",
     "tests/conformance/strands-box-adoption.test.ts",
     "tests/conformance/strands-box-status.test.ts",
     "tests/conformance/strands-box-stock.test.ts",
+    "tests/conformance/strands-box-staged-lifecycle.test.ts",
     "tests/integration/secret-driver-startup.test.ts",
     "tests/conformance/kubernetes-configuration.test.ts",
     "tests/conformance/occ-read.test.ts",
@@ -109,7 +114,7 @@
     "tests/conformance/http-errors.test.ts",
     "tests/conformance/http-error-details.test.ts",
     "tests/conformance/docker-compute.test.ts",
-    "tests/conformance/secret-gateway-delivery.test.mjs",
+    "tests/conformance/secret-gateway-delivery.test.ts",
     "tests/conformance/runtime-logs-replay.test.ts",
     "tests/conformance/codex-seccomp-profile.test.ts",
     "tests/conformance/kubernetes-ownership.test.ts",
@@ -160,10 +165,10 @@
     "tests/integration/openshell-observed-request-hook.test.ts",
     "tests/integration/credential-free-metadata-grant.test.ts",
     "tests/integration/agent-grant-rehearsal.test.ts",
-    "tests/integration/egress-enrollment.test.mjs",
+    "tests/integration/egress-enrollment.test.ts",
     "tests/integration/protected-driver-registration.test.ts",
     "tests/integration/credential-policy-recovery.test.ts",
-    "tests/conformance/kubernetes-prepared-repository.test.mjs",
+    "tests/conformance/kubernetes-prepared-repository.test.ts",
     "tests/integration/egress-installation-exchange.test.ts",
     "tests/integration/protected-source-refusals.test.ts",
     "tests/integration/refusal-answers.test.ts",
@@ -214,7 +219,7 @@
       "path": "tests/conformance/update-contributors.test.ts"
     },
     {
-      "path": "tests/docs/docs-length.test.mjs"
+      "path": "tests/docs/docs-length.test.ts"
     },
     {
       "path": "tests/docs/docs-server.test.ts"
@@ -284,10 +289,10 @@
       ]
     },
     {
-      "path": "tests/conformance/kubernetes-harness-workspace-volume.test.mjs"
+      "path": "tests/conformance/kubernetes-harness-workspace-volume.test.ts"
     },
     {
-      "path": "tests/conformance/node-enrollment-client.test.mjs"
+      "path": "tests/conformance/node-enrollment-client.test.ts"
     },
     {
       "path": "tests/conformance/kubernetes-preflight.test.ts"
@@ -296,7 +301,7 @@
       "path": "tests/conformance/kubernetes-client.test.ts"
     },
     {
-      "path": "tests/conformance/kubernetes-network-policy.test.mjs"
+      "path": "tests/conformance/kubernetes-network-policy.test.ts"
     },
     {
       "path": "tests/conformance/kubernetes-real-kubectl.test.ts"
@@ -349,6 +354,12 @@
       "path": "tests/conformance/runtime-logs-content.test.ts"
     },
     {
+      "path": "tests/conformance/log-redaction-redos-budget.test.ts"
+    },
+    {
+      "path": "tests/conformance/github-acl-property-fuzz.test.ts"
+    },
+    {
       "path": "tests/conformance/runtime-logs-container-wire.test.ts"
     },
     {
@@ -384,22 +395,22 @@
       ]
     },
     {
-      "path": "tests/conformance/oauth-connection.test.mjs"
+      "path": "tests/conformance/oauth-connection.test.ts"
     },
     {
       "path": "tests/conformance/openshell-managed-bootstrap.test.ts"
     },
     {
-      "path": "tests/conformance/openshell-oauth-wire.test.mjs"
+      "path": "tests/conformance/token-service-codex-device.test.ts"
     },
     {
-      "path": "tests/conformance/openshell-codex-device.test.mjs"
+      "path": "tests/conformance/openshell-harness-status.test.ts"
     },
     {
-      "path": "tests/conformance/token-service-codex-device.test.mjs"
-    },
-    {
-      "path": "tests/conformance/openshell-harness-status.test.mjs"
+      "path": "tests/integration/strands-box-git.test.ts",
+      "expectedTests": [
+        "stock Git destinations match real smart HTTP and the remote decides which refs may change"
+      ]
     },
     {
       "path": "tests/conformance/strands-box-adoption.test.ts"
@@ -411,8 +422,16 @@
       "path": "tests/conformance/strands-box-stock.test.ts",
       "expectedTests": [
         "only the stock supervisor receives the API key and unmasked procfs",
+        "standalone stock Git renders only admitted repositories and refuses executable grants",
         "stock configuration rejects overlapping destinations and foreign profiles",
-        "stock rendering refuses credential aliases, extra authorities and another tenant"
+        "stock rendering refuses credential aliases, extra authorities and another tenant",
+        "a held stock revision projects material only on its launcher and refuses mismatched policies"
+      ]
+    },
+    {
+      "path": "tests/conformance/strands-box-staged-lifecycle.test.ts",
+      "expectedTests": [
+        "Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears"
       ]
     },
     {
@@ -429,7 +448,7 @@
       "path": "tests/conformance/presets.test.ts"
     },
     {
-      "path": "tests/conformance/secret-gateway-delivery.test.mjs"
+      "path": "tests/conformance/secret-gateway-delivery.test.ts"
     },
     {
       "path": "tests/conformance/secret-occ.test.ts"
@@ -447,13 +466,31 @@
       "path": "tests/conformance/service-account-driver.test.ts"
     },
     {
+      "path": "tests/conformance/record-walkthrough.test.ts"
+    },
+    {
       "path": "tests/conformance/test-files.test.ts"
+    },
+    {
+      "path": "tests/conformance/local-first-agent-profile.test.ts",
+      "expectedTests": [
+        "first-Agent Pod timing reports only relative milestones and aggregate restarts",
+        "first-Agent Pod timing distinguishes absent containers from missing start times",
+        "first-Agent capacity finish reports one aggregate across initial, interval and final samples"
+      ]
     },
     {
       "path": "tests/conformance/socket-directory.test.ts"
     },
     {
-      "path": "tests/conformance/temporary-directory.test.mjs"
+      "path": "tests/conformance/temporary-directory.test.ts"
+    },
+    {
+      "path": "tests/conformance/postgres-backend-state.test.ts",
+      "expectedTests": [
+        "Backend cleanup releases its client and preserves the write failure when rollback also fails",
+        "Backend binding fault applies once across leases and never to a direct pool query"
+      ]
     },
     {
       "path": "tests/conformance/utils.test.ts"
@@ -494,8 +531,9 @@
       ]
     },
     {
-      "path": "tests/integration/profile-public-github-read.test.mjs",
+      "path": "tests/integration/profile-public-github-read.test.ts",
       "expectedTests": [
+        "Codex profile admits the public GitHub reader only when selected",
         "Codex profile pairs tokenless public GitHub reader and the revision's exact network peer"
       ]
     },
@@ -603,6 +641,7 @@
       "path": "tests/integration/occ-api-channel-directory.test.ts",
       "expectedTests": [
         "Channel directory accepts Slack's null terminal cursor without losing prior matches",
+        "Channel directory lookup reaches only the named provider's Driver",
         "Slack directory refuses a non-bot Source before sending its value to Slack",
         "Channel directory lookup checks the exact edit target and Source before and after resolution"
       ]
@@ -791,7 +830,7 @@
         "Codex runtime cannot report installation success when its deadline expires before the first attempt",
         "Codex selected-plugin search stops before writes or continuation when its budget expires",
         "Codex runtime helper keeps pre-install native uncertainty generic",
-        "Codex runtime keeps disabled selected plugins default-denied while preserving install identity",
+        "Codex keeps disabled selections default-denied without remote plugin requests",
         "Codex runtime installs and reports only enabled selections in mixed plugin sets",
         "Codex runtime helper fails before readiness when catalog identity is absent",
         "Codex runtime helper rejects catalog drift before app grants and readiness",
@@ -1064,10 +1103,10 @@
       ]
     },
     {
-      "path": "tests/integration/egress-enrollment.test.mjs"
+      "path": "tests/integration/egress-enrollment.test.ts"
     },
     {
-      "path": "tests/conformance/kubernetes-prepared-repository.test.mjs"
+      "path": "tests/conformance/kubernetes-prepared-repository.test.ts"
     },
     {
       "path": "tests/integration/credential-proxy-stream-exchange.test.ts",
