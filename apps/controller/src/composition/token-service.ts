@@ -225,18 +225,28 @@ export async function installTokenServiceDriver(
         throw error;
       }
     });
-    delivery.bindCurrentVersion(async (sourceRef, signal) => {
-      if (
-        controller.selectedDriver("credential_proxy_delivery") !== delivery ||
-        controller.selectedDriver("token_service") !== owner
-      ) {
-        throw new DependencyUnavailableError("The selected delivery pair or TokenService changed.");
+    delivery.bindProjectionVerifier(async (source, projected, signal) => {
+      const checkSelection = () =>
+        source.tokenServiceInstanceId === instanceId &&
+        controller.selectedDriver("sandbox") === sandbox &&
+        controller.selectedDriver("credential_proxy_delivery") === delivery &&
+        controller.selectedDriver("token_service") === owner
+          ? undefined
+          : { unavailable: "The selected delivery pair or TokenService changed." };
+      const changed = checkSelection();
+      if (changed) {
+        return changed;
       }
-      return owner.currentSourceVersion({ sourceRef, tokenServiceInstanceId: instanceId }, signal);
+      const check = await owner.verifySourceProjection(source, projected, signal);
+      if (!("version" in check)) {
+        return check;
+      }
+      return checkSelection() ?? { ...check, checkSelection };
     });
     delivery.bindRenewalAuthorizer(async (sourceRef, agentId, revisionId, signal) => {
       signal.throwIfAborted();
       if (
+        controller.selectedDriver("sandbox") !== sandbox ||
         controller.selectedDriver("credential_proxy_delivery") !== delivery ||
         controller.selectedDriver("token_service") !== owner ||
         grant.agentId !== agentId ||

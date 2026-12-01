@@ -133,7 +133,8 @@ Fixture lanes verify NetworkPolicy enforcement.
 Only the native IAM barrier test receives its migrated PostgreSQL database and application and migrator connection details. The CLI excludes them from `GITHUB_ENV`. The unregistered supplier stays in this disposable database. Production writers still require separate barrier verification.
 
 `runtime-artifact` supplies CI `image-lanes`, Full Integration's `image-lanes-same-sha`
-and Docker Model Runtime, and First Agent Smoke. Aggregates check producer and consumers.
+and Docker Model Runtime, and [First Agent Smoke](../testing/ci/first-agent-smoke.md).
+Aggregates check producer and consumers.
 
 [run-ci-lane](../../.github/actions/run-ci-lane/action.yml) prepares and cleans resources, runs tests, and uploads sanitized results. Callers set source, credentials, environment and timeout; tests stop five minutes early.
 

@@ -713,7 +713,14 @@
       "idx": 102,
       "version": "7",
       "when": 1787000000102,
-      "tag": "0102_strands_box_agent_github_pr",
+      "tag": "0102_namespace_plugin_releases",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1787000000103,
+      "tag": "0103_strands_box_agent_github_pr",
       "breakpoints": true
     }
   ]

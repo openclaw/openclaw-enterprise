@@ -1272,6 +1272,7 @@ async function assertCompletedHistory(db, previous = [], selectedRepositories = 
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
+      ["occ.purge_namespace_plugin_releases(text)", true],
       ["occ.record_repository_standing_execution(text,text,text,text,text)", true],
       ["occ.remove_sandbox_policy_access()", false, "search_path=pg_catalog, occ"],
       ["occ.retry_failed_agent_deletion(text,text,text,text)", true],
@@ -1818,7 +1819,8 @@ test(
       [98, "preGatewayStartupCredentials"],
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
-      [101, "preStrandsBoxAgentGitHubPr"],
+      [101, "preNamespacePluginReleases"],
+      [102, "preStrandsBoxAgentGitHubPr"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2277,7 +2279,7 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
     original.agent_id,
   ]);
 
-  // Seed pre-0102 Agent-subject model-only revision (valid under 0101).
+  // Seed pre-0103 Agent-subject model-only revision (valid under 0102).
   const preAgentModel = structuredClone(baseSpec);
   preAgentModel.credential_deployment.driver.implementation = "strands-box";
   preAgentModel.credential_deployment.networkAccessPolicy.allowed = [
@@ -2420,7 +2422,7 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
     return candidate;
   };
 
-  // Before migration 0102, binary-subject GitHub PR is accepted while Agent-subject GitHub PR is rejected.
+  // Before migration 0103, binary-subject GitHub PR is accepted while Agent-subject GitHub PR is rejected.
   const preCheckBinary = await db.app.query(
     "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
     [JSON.stringify(makeGitHubPrSpec({ subjectKind: "binary" })), namespaceId],
@@ -2432,7 +2434,7 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
   );
   assert.equal(preCheckAgent.rows[0].valid, false);
 
-  // Apply migration 0102 over the populated pre-0102 database (with pre-0102 revisions 1, 2, 3).
+  // Apply migration 0103 over the populated pre-0103 database (with pre-0103 revisions 1, 2, 3).
   await upgrade();
 
   const setSandboxPolicyGrants = async (grants) => {
@@ -2452,7 +2454,7 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
   };
   const policyVersion = await setSandboxPolicyGrants([{ repository: "acme/app", access: "write" }]);
 
-  // Verify ALL existing pre-0102 rows still load cleanly via OCC state reads.
+  // Verify ALL existing pre-0103 rows still load cleanly via OCC state reads.
   const application = new URL(db.migrationUrl);
   application.username = "occ_app";
   application.password = "occ-app-local";
@@ -2469,7 +2471,7 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
     assert.deepEqual(
       preRevisions.map((rev) => rev.revision).sort((a, b) => a - b),
       [1, 2, 3],
-      "All pre-0102 revisions must decode cleanly after migration 0102",
+      "All pre-0103 revisions must decode cleanly after migration 0103",
     );
 
     const agentPrSpec = makeGitHubPrSpec({ subjectKind: "agent", version: policyVersion });
@@ -2479,10 +2481,10 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
         constraint: "agent_revisions_execution_admission",
       });
 
-    // Executable-subject GitHub PR revision continues to work after migration 0102.
+    // Executable-subject GitHub PR revision continues to work after migration 0103.
     await insert(makeGitHubPrSpec({ subjectKind: "binary", version: policyVersion }), 4);
 
-    // After migration 0102, Agent-subject GitHub PR publication persists and loads cleanly.
+    // After migration 0103, Agent-subject GitHub PR publication persists and loads cleanly.
     const inserted = await db.app.query(
       `INSERT INTO occ.agent_revisions
        (id,namespace_id,agent_id,revision_number,backend_id,admitted_spec,admitted_at)
@@ -2510,7 +2512,7 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
         ),
     );
 
-    // Migration 0102 must still reject mixed subjects, non-POST /pulls, and read-only PR publication.
+    // Migration 0103 must still reject mixed subjects, non-POST /pulls, and read-only PR publication.
     const mixedSubject = structuredClone(agentPrSpec);
     mixedSubject.credential_deployment.injectionPolicies[1].allowedRequests[3] = {
       binary: "/usr/local/bin/gh",
@@ -2618,7 +2620,8 @@ test(
       [98, "preGatewayStartupCredentials"],
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
-      [101, "preStrandsBoxAgentGitHubPr"],
+      [101, "preNamespacePluginReleases"],
+      [102, "preStrandsBoxAgentGitHubPr"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -2653,6 +2656,68 @@ test(
       );
       subtests.push(subtest);
     }
+    subtests.push(
+      context.test(
+        "Namespace publication upgrades only unmodified administrator Roles",
+        async (child) => {
+          const db = await historyDatabase(child, fixture, "publisher_roles", { prefix: 101 });
+          // Freeze the pre-0102 seed. Editing any grant must opt a Role out of the new authority.
+          const permissions = [
+            ["installation", ["administer", "read"]],
+            ["namespace", ["create", "read", "delete"]],
+            ...["configuration", "service_account", "secret", "preset"].map((kind) => [
+              kind,
+              ["create", "read", "update", "delete"],
+            ]),
+            ["sandbox_policy", ["read", "update"]],
+            ["secret", ["operate"]],
+            ["credential_source", ["create", "read", "update", "delete", "operate"]],
+            [
+              "agent",
+              [
+                "create",
+                "read",
+                "update",
+                "delete",
+                "deploy",
+                "operate",
+                "administer",
+                "manage_policy",
+              ],
+            ],
+            ["agent_revision", ["read"]],
+          ].flatMap(([resourceKind, actions]) =>
+            actions.map((action) => ({ resourceKind, action })),
+          );
+          const custom = permissions.filter((item) => item.action !== "delete");
+          const standardId = `role_admin_${randomUUID()}`;
+          const customId = `role_admin_${randomUUID()}`;
+          await db.app.query(
+            `INSERT INTO occ.iam_roles (id, name, permissions)
+           VALUES ($1, 'Installation administrator', $2::jsonb),
+                  ($3, 'Installation administrator', $4::jsonb)`,
+            [standardId, JSON.stringify(permissions), customId, JSON.stringify(custom)],
+          );
+          assert.deepEqual(await runHistoryMigration(db, "production"), {
+            ok: true,
+            history: "preNamespacePluginReleases",
+          });
+          const roles = new Map(
+            (
+              await db.app.query("SELECT id, permissions FROM occ.iam_roles WHERE id IN ($1, $2)", [
+                standardId,
+                customId,
+              ])
+            ).rows.map(({ id, permissions: grants }) => [id, grants]),
+          );
+          assert.deepEqual(roles.get(standardId), [
+            ...permissions,
+            { resourceKind: "namespace", action: "publish_plugins" },
+          ]);
+          assert.deepEqual(roles.get(customId), custom);
+        },
+      ),
+    );
     for (const [prefix, history] of histories) {
       const subtest = context.test(`populated canonical ${history}`, async (child) => {
         const db = await historyDatabase(child, fixture, "main", { prefix });
@@ -4385,7 +4450,8 @@ test(
       [98, "preGatewayStartupCredentials"],
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
-      [101, "preStrandsBoxAgentGitHubPr"],
+      [101, "preNamespacePluginReleases"],
+      [102, "preStrandsBoxAgentGitHubPr"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -4532,7 +4598,8 @@ test(
       [98, "preGatewayStartupCredentials"],
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
-      [101, "preStrandsBoxAgentGitHubPr"],
+      [101, "preNamespacePluginReleases"],
+      [102, "preStrandsBoxAgentGitHubPr"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -4717,7 +4784,8 @@ test(
       [98, "preGatewayStartupCredentials"],
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
-      [101, "preStrandsBoxAgentGitHubPr"],
+      [101, "preNamespacePluginReleases"],
+      [102, "preStrandsBoxAgentGitHubPr"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -4746,6 +4814,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [102, "CREATE FUNCTION"],
+                [101, "ALTER TABLE"],
                 [95, "CREATE FUNCTION"],
                 [94, "ALTER TABLE"],
                 [93, "CREATE TRIGGER"],
@@ -4785,6 +4855,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (prefix === 101) {
+          // Abort 0102 after creating the release table and restricted purge function.
+          failAt = "IF to_regclass('occ.plugin_releases') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 100) {
           // Reject the second replacement after the request validator accepts Agent subjects.
           failAt = `IF NOT occ.deployment_request_matches_have_valid_shape(

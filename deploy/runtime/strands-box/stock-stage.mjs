@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -121,9 +121,11 @@ export async function holdStockCredentials(
     const material = await projection(control, materialPath, signal);
     const sandboxId = material?.sandboxId;
     const rawDeliveries = material?.deliveries;
+    const proofKey = material?.proofKey;
     if (
       !id(sandboxId) ||
       !id(podUid) ||
+      !digest(proofKey) ||
       !Array.isArray(rawDeliveries) ||
       rawDeliveries.length !== expectedSourceIds.length
     ) {
@@ -156,16 +158,23 @@ export async function holdStockCredentials(
       versions[sourceId] = version;
       resolvedBySource.set(sourceId, entry);
     }
-    if (!isDeepStrictEqual(material, { ...owner, deliveries: validatedDeliveries })) {
+    if (!isDeepStrictEqual(material, { ...owner, proofKey, deliveries: validatedDeliveries })) {
       throw new Error("Invalid stock Strands Box delivery");
     }
+    const modelDelivery = resolvedBySource.get(target.sourceId);
     const receipt = {
       versions,
       challenge: randomBytes(32).toString("hex"),
       configHash: createHash("sha256").update(config).digest("hex"),
       policyHash: createHash("sha256").update(policy).digest("hex"),
     };
-    control.write(JSON.stringify(receipt) + "\n");
+    // Only the pinned diagnostic channel needs this proof. Keep it out of the
+    // ConfigMap and never expose the one-time proof key outside the Secret.
+    const materialProof = createHmac("sha256", Buffer.from(proofKey, "hex"))
+      .update(receipt.challenge)
+      .update(modelDelivery.value)
+      .digest("hex");
+    control.write(JSON.stringify({ ...receipt, materialProof }) + "\n");
     const release = await projection(control, releasePath, signal);
     if (control.destroyed || !isDeepStrictEqual(release, { ...owner, ...receipt })) {
       throw new Error("Invalid stock Strands Box release");
@@ -241,7 +250,7 @@ export function stockStage(target) {
         if (message !== "released") throw new Error("Invalid stock Strands Box release record");
         staged = { ...staged, released: true };
       } else {
-        const { challenge, configHash, policyHash, versions } = message ?? {};
+        const { challenge, configHash, policyHash, versions, materialProof } = message ?? {};
         const validatedVersions = {};
         const validVersions =
           versions &&
@@ -257,10 +266,12 @@ export function stockStage(target) {
         if (
           !validVersions ||
           !digest(challenge) ||
+          !digest(materialProof) ||
           !digest(configHash) ||
           !digest(policyHash) ||
           !isDeepStrictEqual(message, {
             challenge,
+            materialProof,
             configHash,
             policyHash,
             versions: validatedVersions,

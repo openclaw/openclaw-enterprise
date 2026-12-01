@@ -11,10 +11,7 @@ import {
   type Readiness,
   verifyExecutionRelease,
 } from "./strands-box-release.ts";
-import {
-  observedMaterialVersion,
-  stockCredentialProjection,
-} from "../credential-proxy/strands-box.ts";
+import { stockCredentialProjection } from "../credential-proxy/strands-box.ts";
 import { X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
 import { checkServerIdentity } from "node:tls";
@@ -503,7 +500,20 @@ function owned(resource: KubernetesObject, namespaceId: string, driverId: string
   }
 }
 
+type MaterialObserver = (
+  context: CredentialDeploymentContext,
+  expected: CredentialDeploymentConfiguration,
+  target: Awaited<ReturnType<StrandsBoxSandboxDriver["stagedTarget"]>>,
+) => Promise<{ current: boolean; requireOwner: () => undefined } | undefined>;
+
 export class StrandsBoxSandboxDriver implements SandboxDriver {
+  private observeMaterial?: MaterialObserver;
+
+  bindMaterialObserver(observe: MaterialObserver) {
+    this.observeMaterial = observe;
+    return () => this.observeMaterial === observe;
+  }
+
   static readonly configurationSchema = configurationSchema;
   static readonly validateConfiguration = validateConfiguration;
   readonly capability = "sandbox" as const;
@@ -1048,7 +1058,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   ) {
     const target = await this.inspectLauncher(context, retained);
     const expected = target.configuration;
-    if (!target.status || !(await observedMaterialVersion(context, expected, target))) {
+    if (!target.status) {
       awaitingLauncher();
     }
     const resource = executionRelease(target, target.status);
@@ -1059,7 +1069,19 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     } else if (target.status.released) {
       throw new Error("Strands Box is missing its execution release.");
     }
-    return { target, resource, existing };
+    // Re-read both the projection and its owner after inspecting the release,
+    // including recovery when an earlier CREATE may have succeeded.
+    if (!this.observeMaterial) {
+      throw new Error("Strands Box requires its paired credential delivery driver.");
+    }
+    const observed = await this.observeMaterial(context, expected, target);
+    if (!observed) {
+      awaitingLauncher();
+    }
+    if (!observed.current) {
+      throw new Error("The projected Box credential version changed.");
+    }
+    return { target, resource, existing, requireOwner: observed.requireOwner };
   }
 
   /** Maintenance may refresh DNS on the owned policy. It cannot create resources or release a held launcher. */
@@ -1107,9 +1129,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   }
 
   async activateStagedHarness(context: ExecutionContext): Promise<void> {
-    const { resource, existing } = await this.preparedRelease(context);
+    const { resource, existing, requireOwner } = await this.preparedRelease(context);
     if (!existing) {
       // Create only. A lost reply is reconciled by the next activation pass.
+      requireOwner();
       await api(context).create(resource);
     }
   }

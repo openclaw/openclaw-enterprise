@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 
 import { isName, SecretValue } from "@openclaw-enterprise/contracts";
 import type {
@@ -728,11 +728,62 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     );
   }
 
-  /** Confirm an immutable static projection without returning credential material to its observer. */
-  async currentStaticVersion(
+  /** Confirm a projected Source (static, GitHub App, or OAuth2) without returning credential bytes. */
+  async verifySourceProjection(
     source: TokenServiceSourceInstance,
+    projected: { version: string; credential: string },
     signal: AbortSignal,
-  ): Promise<string> {
+  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+    signal.throwIfAborted();
+    const ref = this.ownedRef(source);
+    const found = this.ownedSource(
+      await this.state.read(({ credentialSources }) =>
+        credentialSources.findCredentialSource(ref.namespaceId, ref.id),
+      ),
+    );
+    if (found?.state !== "ready") {
+      return { conflict: "The credential source is unavailable." };
+    }
+    if (found.type === "static") {
+      return this.verifyStaticProjection(source, projected, signal);
+    }
+    if (found.type === "github-app-installation") {
+      try {
+        await this.assertCurrentGitHubAppSourceScope(found);
+      } catch {
+        return { conflict: "The GitHub App credential source scope is unavailable." };
+      }
+      return withComputeAbortSignal(signal, () =>
+        this.store.withValue(this.storageRef(ref), async (value) => {
+          const { credential, version } = decodeGitHubAppSourceCredential(value);
+          if (projected.version !== version) {
+            return { version: "changed" as const };
+          }
+          const actual = Buffer.from(credential);
+          const candidate = Buffer.from(projected.credential);
+          if (actual.length !== candidate.length || !timingSafeEqual(actual, candidate)) {
+            return { conflict: "The projected GitHub credential does not match its Source." };
+          }
+          return { version: "current" as const };
+        }),
+      );
+    }
+    if (found.type === "oauth2-refresh-token") {
+      const version = await this.oauth?.currentVersion(this.oauthAccount(ref), signal);
+      if (!version) {
+        return { conflict: "The OAuth credential source is unavailable." };
+      }
+      return { version: projected.version === version ? "current" : "changed" };
+    }
+    return { conflict: "The credential source type is unsupported for projection verification." };
+  }
+
+  /** Confirm an immutable projection without returning credential material to its observer. */
+  async verifyStaticProjection(
+    source: TokenServiceSourceInstance,
+    projected: { version: string; credential: string },
+    signal: AbortSignal,
+  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
     const found = this.ownedSource(
@@ -741,10 +792,21 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       ),
     );
     if (found?.state !== "ready" || found.type !== "static") {
-      throw new ResourceStateConflictError("The static credential source is unavailable.");
+      return { conflict: "The static credential source is unavailable." };
     }
     return withComputeAbortSignal(signal, () =>
-      this.store.withValue(this.storageRef(ref), async (value) => decodeCredential(value).version),
+      this.store.withValue(this.storageRef(ref), async (value) => {
+        const { credential, version } = decodeCredential(value);
+        if (projected.version !== version) {
+          return { version: "changed" as const };
+        }
+        const actual = Buffer.from(credential);
+        const candidate = Buffer.from(projected.credential);
+        if (actual.length !== candidate.length || !timingSafeEqual(actual, candidate)) {
+          return { conflict: "The projected static credential does not match its Source." };
+        }
+        return { version: "current" as const };
+      }),
     );
   }
 

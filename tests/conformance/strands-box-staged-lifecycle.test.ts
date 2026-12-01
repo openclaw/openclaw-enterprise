@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createHmac, randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import test from "node:test";
+import { Duplex } from "node:stream";
+import { holdStockKey } from "../../deploy/runtime/strands-box/stock-stage.mjs";
 
 import {
   KubernetesObjectApi,
@@ -15,16 +17,54 @@ import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import { SandboxNetworkPolicyConfiguration } from "../../packages/contracts/src/index.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
+import {
+  DependencyUnavailableError,
+  InMemoryPlatformState,
+  InstalledDriver,
+  OpenClawController,
+  ResourceStateConflictError,
+} from "../../packages/occ/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import { stagedStockFixture } from "../fixtures/strands-box.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { listen } from "../helpers/listen.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 test("Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears", async (t) => {
+  const modelKey = randomUUID();
+  const installationId = "ins_" + randomUUID();
+  const installation = {
+    id: installationId,
+    name: "Box test",
+    createdAt: new Date().toISOString(),
+  };
+  const store = new InMemoryPlatformState();
+  await store.transact((unit) => unit.installations.createInstallation(installation));
+  const secretDriver = createTestSecretDriver();
+  const { privateSecrets } = secretDriver;
+  const base = createInstallationDriverConfiguration();
+  const drivers = await loadInstallationFile(t, {
+    ...base,
+    drivers: { ...base.drivers, token_service: { id: "occ", configuration: {} } },
+  });
+  assert.ok(drivers);
+  const runtime = { ...drivers, secretDriver };
+  const bootstrap = new OpenClawController(installation, { state: store });
+  await installTokenServiceDriver(bootstrap, runtime, store);
+  const owner = bootstrap.selectedDriver("token_service");
+  const instanceId = bootstrap.currentTokenServiceInstanceId();
+  const creation = t.mock.method(privateSecrets, "create");
+  const observerBinding = t.mock.method(StrandsBoxSandboxDriver.prototype, "bindMaterialObserver");
   const {
     staged,
+    stagedOptions,
     sandbox: driver,
     proxy,
     fixture,
@@ -32,10 +72,48 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     sourceId,
     configurationId,
     deployment,
-  } = await stagedStockFixture();
+  } = await stagedStockFixture({
+    instanceId,
+    registerSource: async (namespace) => {
+      await store.transact((unit) => unit.namespaces.createNamespace(namespace));
+      const source = await owner.createSource(
+        {
+          type: "static",
+          namespaceId: namespace.id,
+          name: "Box model",
+          secret: modelKey,
+          config: { provider_preset: "openai" },
+          lifecycleConfig: { settings: {} },
+        },
+        t.signal,
+      );
+      return source.id;
+    },
+  });
   const { resourceName: name, namespaceName: namespace } = driver.harnessResource(staged);
-  const transportToken = "synthetic-transport";
-  const version = randomUUID();
+  const transportToken = randomUUID();
+  const sourceInstance = {
+    sourceRef: deployment.bindings[0]!.sourceRef,
+    tokenServiceInstanceId: instanceId,
+  };
+  const { version } = await owner.resolveCredential(sourceInstance, t.signal);
+  assert.ok(version);
+  const [observer] = observerBinding.mock.calls[0]!.arguments;
+  observerBinding.mock.restore();
+  assert.equal(creation.mock.callCount(), 1);
+  const [sourceStorage, initialMaterial] = creation.mock.calls[0]!.arguments;
+  creation.mock.restore();
+  // Change only the authoritative version, with the same model key. Restore the
+  // original test store after checking the held launcher's refusal.
+  async function withSimulatedVersionDrift(check: () => Promise<void>) {
+    await owner.updateSource(sourceInstance, { secret: modelKey }, t.signal);
+    try {
+      assert.notEqual((await owner.resolveCredential(sourceInstance, t.signal)).version, version);
+      await check();
+    } finally {
+      await privateSecrets.update(sourceStorage, initialMaterial);
+    }
+  }
   const podUid = randomUUID();
   const directory = await temporaryDirectory(t, "oce-box-activation-");
   execFileSync(
@@ -176,8 +254,9 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   assert.equal(target.status, undefined);
   await assert.rejects(driver.activateStagedHarness(context), pending);
   const data = (resources.get("ConfigMap/" + name) as V1ConfigMap).data!;
-  const report = {
+  let report = {
     challenge: "a".repeat(64),
+    materialProof: "0".repeat(64),
     released: false,
     versions: { [sourceId]: version },
     policyHash: sha256Hex(data["policy.dw"]!),
@@ -189,8 +268,41 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await assert.rejects(driver.activateStagedHarness(context), pending);
   receipt = undefined;
 
-  let latestVersion: string = version;
-  proxy.bindCurrentVersion(async () => latestVersion);
+  // Use production composition for both initial binding and recovery.
+  function pair(sandbox: StrandsBoxSandboxDriver, delivery: StrandsBoxCredentialProxyDriver) {
+    return new InstalledDriver(
+      { id: sandbox.id, implementation: sandbox.implementation, configuration: stagedOptions },
+      { capabilities: { sandbox, credential_proxy_delivery: delivery } },
+    );
+  }
+  const registration = pair(driver, proxy);
+  async function startController() {
+    const controller = new OpenClawController(installation, {
+      state: store,
+      driverConfigurations: [driver.id, "other-delivery"].map((driverId) => ({
+        capability: "sandbox" as const,
+        driverId,
+        implementation: "strands-box",
+        definition: {
+          configurationSchema: StrandsBoxSandboxDriver.configurationSchema,
+          validateConfiguration: StrandsBoxSandboxDriver.validateConfiguration,
+          configurationContributions: [SandboxNetworkPolicyConfiguration],
+        },
+      })),
+    });
+    controller.installDriver(registration, ["sandbox", "credential_proxy_delivery"]);
+    await installTokenServiceDriver(
+      controller,
+      { ...runtime, credentialDeliveryRegistration: registration },
+      store,
+    );
+    assert.equal(controller.currentTokenServiceInstanceId(), instanceId);
+    return controller;
+  }
+  const verifierBinding = t.mock.method(proxy, "bindProjectionVerifier");
+  const controller = await startController();
+  const [verify] = verifierBinding.mock.calls[0]!.arguments;
+  verifierBinding.mock.restore();
   let resolved = 0;
   const push = {
     ...expected,
@@ -200,7 +312,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         binding: deployment.bindings[0]!,
         resolveCredential: async () => {
           resolved += 1;
-          return { credential: "synthetic-model-key", version };
+          return { credential: modelKey, version };
         },
       },
     ],
@@ -225,7 +337,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         {
           binding: deployment.bindings[0]!,
           resolveCredential: async () => ({
-            credential: "synthetic-model-key",
+            credential: modelKey,
             version,
             expiresAt: new Date(0).toISOString(),
           }),
@@ -234,18 +346,336 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     }),
     invalidDelivery,
   );
+  const materialKey = "Secret/" + name + "-material";
+  const releaseKey = "ConfigMap/" + name + "-release";
+  function substitute(secret: V1Secret, field: "credential" | "proofKey" = "credential") {
+    const changed = structuredClone(secret);
+    const payload: { proofKey: string; deliveries: [{ version: string; value: string }] } =
+      JSON.parse(Buffer.from(changed.data!["material.json"]!, "base64").toString());
+    assert.equal(payload.deliveries[0].version, version);
+    if (field === "proofKey") {
+      payload.proofKey = payload.proofKey === "a".repeat(64) ? "b".repeat(64) : "a".repeat(64);
+    } else {
+      payload.deliveries[0].value = randomUUID();
+    }
+    changed.data!["material.json"] = Buffer.from(JSON.stringify(payload)).toString("base64");
+    return changed;
+  }
+  await assert.rejects(
+    proxy.configureDeployment(context, {
+      ...push,
+      bindings: [
+        {
+          binding: deployment.bindings[0]!,
+          resolveCredential: async () => ({ credential: randomUUID(), version }),
+        },
+      ],
+    }),
+    {
+      name: "ResourceStateConflictError",
+      message: "The projected static credential does not match its Source.",
+    },
+  );
+  assert.equal(resources.has(materialKey), false);
+  const replacement = new OCCTokenServiceDriver(
+    "other-owner",
+    installationId,
+    privateSecrets,
+    randomUUID(),
+    store,
+  );
+  const otherSandbox = new StrandsBoxSandboxDriver(stagedOptions, {
+    id: "other-delivery",
+    authentication: { mode: "inCluster" },
+    routing: gatewayRouting,
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+  });
+  const otherProxy = new StrandsBoxCredentialProxyDriver(otherSandbox);
+  controller.registerDriver(pair(otherSandbox, otherProxy));
+  controller.registerDriver(replacement);
+  async function checkDispatch(
+    resourceKey: string,
+    dispatch: (signal: AbortSignal) => Promise<unknown>,
+  ) {
+    for (const { action, change, error, late } of [
+      {
+        action: "sandbox only",
+        change: () => {
+          const tokenService = controller.selectedDriver("token_service");
+          controller.selectDriver("sandbox", otherSandbox.id);
+          assert.equal(controller.selectedDriver("sandbox"), otherSandbox);
+          assert.equal(controller.selectedDriver("credential_proxy_delivery"), proxy);
+          assert.equal(controller.selectedDriver("token_service"), tokenService);
+        },
+        error: DependencyUnavailableError,
+      },
+      {
+        action: "owner change",
+        change: () => controller.selectDriver("token_service", replacement.id),
+        error: DependencyUnavailableError,
+      },
+      {
+        action: "delivery change",
+        change: () => controller.selectDriver("credential_proxy_delivery", otherProxy.id),
+        error: DependencyUnavailableError,
+      },
+      {
+        action: "verifier rebind",
+        change: () => proxy.bindProjectionVerifier((...args) => verify(...args)),
+        error: invalidDelivery,
+        late: true,
+      },
+      {
+        action: "observer rebind",
+        change: () => driver.bindMaterialObserver((...args) => observer(...args)),
+        error: invalidDelivery,
+        late: true,
+      },
+      { action: "unchanged selection", change: () => {}, error: undefined },
+      {
+        action: "cancellation",
+        change: (abort: AbortController) => abort.abort(),
+        error: { name: "AbortError" },
+      },
+    ]) {
+      await t.test(`${resourceKey.split("/")[0]} CREATE after queued ${action}`, async (t) => {
+        const abort = new AbortController();
+        t.after(() => {
+          controller.selectDriver("sandbox", driver.id);
+          controller.selectDriver("token_service", owner.id);
+          controller.selectDriver("credential_proxy_delivery", proxy.id);
+          proxy.bindProjectionVerifier(verify);
+          driver.bindMaterialObserver(observer);
+          resources.delete(resourceKey);
+        });
+        // Queue after the real post-read selection check. For rebinding, also
+        // let the proxy finish its own identity check before changing the binding.
+        const select = controller.selectedDriver.bind(controller);
+        let checks = 0;
+        let ran = false;
+        const apply = () => {
+          change(abort);
+          ran = true;
+        };
+        t.mock.method(controller, "selectedDriver", (capability: Parameters<typeof select>[0]) => {
+          const selected = select(capability);
+          if (capability === "token_service" && ++checks === 2) {
+            queueMicrotask(late ? () => queueMicrotask(apply) : apply);
+          }
+          return selected;
+        });
+        let writes = 0;
+        t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+          writes++;
+          assert.ok(ran);
+          assert.equal(key(ref), resourceKey);
+          return create(ref);
+        });
+        const result = dispatch(abort.signal);
+        if (error) {
+          await assert.rejects(result, error);
+        } else {
+          await result;
+        }
+        assert.ok(ran);
+        assert.equal(writes, error ? 0 : 1);
+        assert.equal(resources.has(resourceKey), !error);
+      });
+    }
+  }
+  await checkDispatch(materialKey, (signal) =>
+    proxy.configureDeployment({ ...context, signal }, push),
+  );
+  for (const { reply, stored, error } of [
+    { reply: "changed", stored: "changed", error: invalidDelivery },
+    { reply: "lost", stored: "changed", error: invalidDelivery },
+    { reply: "changed", stored: "original", error: invalidDelivery },
+    { reply: "original", stored: "changed", error: invalidDelivery },
+    { reply: "empty", stored: "original", error: invalidDelivery },
+    {
+      reply: "different UID",
+      stored: "original",
+      error: {
+        name: "DependencyUnavailableError",
+        message: "Cannot confirm the Box credential projection.",
+      },
+    },
+    { reply: "original", stored: "original", error: undefined },
+  ]) {
+    await t.test(`checks create and adoption (reply ${reply}, stored ${stored})`, async (t) => {
+      t.after(() => {
+        resources.delete(materialKey);
+        receipt = undefined;
+      });
+      let writes = 0;
+      // Vary the admitted Secret independently of the response to the writer.
+      t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+        assert.equal(key(ref), materialKey);
+        writes++;
+        const original = create(ref);
+        const changed = substitute(original as V1Secret);
+        if (stored === "changed") {
+          resources.set(materialKey, changed);
+        }
+        if (reply === "lost") {
+          throw new Error("Reply lost after commit");
+        }
+        if (reply === "empty") {
+          return undefined;
+        }
+        if (reply === "different UID") {
+          return { ...original, metadata: { ...original.metadata, uid: randomUUID() } };
+        }
+        return reply === "changed" ? changed : original;
+      });
+      const before = resolved;
+      if (!error) {
+        await proxy.configureDeployment(context, push);
+      } else {
+        await assert.rejects(proxy.configureDeployment(context, push), error);
+      }
+      const retained = resources.get(materialKey);
+      assert.ok(retained?.metadata?.uid);
+      if (stored === "original") {
+        await proxy.configureDeployment(context, push);
+      } else {
+        await assert.rejects(proxy.configureDeployment(context, push), /does not match its Source/);
+        receipt = await heldReceipt(retained as V1Secret);
+        await assert.rejects(
+          proxy.getDeploymentStatus(context, expected),
+          /does not match its Source/,
+        );
+        await assert.rejects(driver.activateStagedHarness(context), /does not match its Source/);
+      }
+      assert.equal(resources.get(materialKey), retained);
+      assert.equal(resolved, before + 1);
+      assert.equal(writes, 1);
+      assert.equal(resources.has(releaseKey), false);
+    });
+  }
+  resolved = 0;
+  const lost = t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+    create(ref);
+    throw new Error("Reply lost after commit");
+  });
   const { credentialProjections } = await proxy.configureDeployment(context, push);
+  lost.mock.restore();
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "pending");
+  async function heldReceipt(secret: V1Secret) {
+    const materialPath = directory + "/material.json";
+    writeFileSync(materialPath, Buffer.from(secret.data!["material.json"]!, "base64"));
+    const sent = Promise.withResolvers<typeof report>();
+    const socket = new Duplex({
+      read() {},
+      write(chunk, _encoding, done) {
+        sent.resolve({ ...JSON.parse(chunk.toString()), released: false });
+        done();
+      },
+    });
+    const abort = new AbortController();
+    const pending = holdStockKey(
+      socket,
+      { sourceId, configurationId },
+      podUid,
+      data["box.toml"]!,
+      data["policy.dw"]!,
+      materialPath,
+      directory + "/absent-release",
+      abort.signal,
+    );
+    try {
+      return await Promise.race([
+        sent.promise,
+        pending.then(() => assert.fail("unexpected release")),
+      ]);
+    } finally {
+      abort.abort();
+      socket.destroy();
+      await assert.rejects(pending, { name: "AbortError" });
+    }
+  }
+  // A launcher may already have read a different value before the correct
+  // Secret is restored. A fresh read of Kubernetes and a version match both pass.
+  const retainedMaterial = resources.get(materialKey) as V1Secret;
+  for (const field of ["credential", "proofKey"] as const) {
+    receipt = await heldReceipt(substitute(retainedMaterial, field));
+    await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
+    assert.equal(resources.has(releaseKey), false);
+  }
+  report = await heldReceipt(retainedMaterial);
+  receipt = { ...report, materialProof: undefined };
+  await assert.rejects(driver.activateStagedHarness(context), /attest/);
+  receipt = { ...report, challenge: "c".repeat(64) };
+  await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
+  assert.equal(resources.has(releaseKey), false);
   receipt = { ...report, versions: { [sourceId]: "wrong-version" } };
   await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
   receipt = report;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
-  latestVersion = randomUUID();
-  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), {
-    state: "failed",
-    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+  await checkDispatch(releaseKey, (signal) => driver.activateStagedHarness({ ...context, signal }));
+  await t.test("an owner change during verification blocks release", async (t) => {
+    const replacement = new OCCTokenServiceDriver(
+      "replacement",
+      installationId,
+      privateSecrets,
+      randomUUID(),
+      store,
+    );
+    controller.registerDriver(replacement);
+    t.after(() => {
+      controller.selectDriver("token_service", owner.id);
+    });
+    const read = privateSecrets.withValue.bind(privateSecrets);
+    const changeSelection: typeof read = async (ref, use) => {
+      const result = await read(ref, use);
+      controller.selectDriver("token_service", replacement.id);
+      return result;
+    };
+    const reads = t.mock.method(privateSecrets, "withValue", changeSelection);
+    await assert.rejects(driver.activateStagedHarness(context), DependencyUnavailableError);
+    assert.equal(controller.selectedDriver("token_service"), replacement);
+    assert.equal(resources.has(releaseKey), false);
+    await assert.rejects(proxy.getDeploymentStatus(context, expected), DependencyUnavailableError);
+    assert.equal(reads.mock.callCount(), 1);
   });
-  latestVersion = version;
+  await t.test("rebinding the same Source during verification blocks release", async (t) => {
+    const read = privateSecrets.withValue.bind(privateSecrets);
+    const rebind: typeof read = async (ref, use) => {
+      const value = await read(ref, use);
+      await startController();
+      return value;
+    };
+    t.mock.method(privateSecrets, "withValue", rebind, { times: 1 });
+    await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
+    assert.equal(resources.has(releaseKey), false);
+  });
+  await t.test("invalid Source bytes stay private", async (t) => {
+    t.after(() => privateSecrets.update(sourceStorage, initialMaterial));
+    await privateSecrets.update(sourceStorage, "{" + randomUUID());
+    const conflict = {
+      name: "ResourceStateConflictError",
+      message: "The stored TokenService credential is invalid.",
+    };
+    await assert.rejects(owner.resolveCredential(sourceInstance, t.signal), conflict);
+    await assert.rejects(driver.activateStagedHarness(context), conflict);
+    assert.equal(resources.has(releaseKey), false);
+  });
+  await t.test("a valid proof cannot authorize another Pod's Secret", async (t) => {
+    t.after(() => {
+      resources.set(materialKey, retainedMaterial);
+    });
+    const changed = structuredClone(retainedMaterial);
+    changed.metadata!.ownerReferences![0]!.uid = randomUUID();
+    resources.set(materialKey, changed);
+    await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
+    assert.equal(resources.has(releaseKey), false);
+  });
+  await withSimulatedVersionDrift(async () => {
+    assert.deepEqual(await proxy.getDeploymentStatus(context, expected), {
+      state: "failed",
+      code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+    });
+  });
   await proxy.configureDeployment(context, push);
   assert.equal(resolved, 1);
   const requiresRetirement = { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" };
@@ -314,11 +744,46 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     /placeholder/,
   );
   await driver.prepareStagedHarness(context, credentialProjections);
-  const releaseKey = "ConfigMap/" + name + "-release";
+  await withSimulatedVersionDrift(async () => {
+    await assert.rejects(driver.activateStagedHarness(context), /credential version changed/);
+    assert.equal(resources.has(releaseKey), false);
+  });
+  // The target was ready when checked. A same-version change must still stop release.
+  const original = resources.get(materialKey)!;
+  resources.set(materialKey, substitute(original as V1Secret));
+  await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
+  resources.set(materialKey, original);
   assert.equal(resources.has(releaseKey), false);
-  await driver.activateStagedHarness(context);
+  // Simulate a committed release with a lost acknowledgement. Recovery must
+  // check the material too, even though it need not write a second release.
+  const lostRelease = t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+    assert.equal(key(ref), releaseKey);
+    create(ref);
+    throw new Error("Release reply lost");
+  });
+  await assert.rejects(driver.activateStagedHarness(context), /Release reply lost/);
+  lostRelease.mock.restore();
   receipt = { ...report, released: true };
+  // A fresh TokenService can verify the held material from durable inputs.
+  // Recovery must not depend on remembering the key used during creation.
+  const recovered = await startController();
+  const recoveredOwner = recovered.selectedDriver("token_service");
+  assert.ok(recoveredOwner instanceof OCCTokenServiceDriver);
+  const recoveryChecks = t.mock.method(recoveredOwner, "verifyStaticProjection");
+  const committed = resources.get(releaseKey);
+  assert.ok(committed);
+  await withSimulatedVersionDrift(async () => {
+    await assert.rejects(driver.activateStagedHarness(context), /credential version changed/);
+    assert.equal(recoveryChecks.mock.callCount(), 1);
+    assert.equal(resources.get(releaseKey), committed);
+  });
+  resources.set(materialKey, substitute(original as V1Secret));
+  await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
+  assert.equal(resources.get(releaseKey), committed);
+  resources.set(materialKey, original);
   await driver.activateStagedHarness(context);
+  assert.equal(resources.get(releaseKey), committed);
+  assert.equal(resolved, 1);
   const release = resources.get(releaseKey) as V1ConfigMap;
   assert.equal(release.immutable, true);
   assert.deepEqual(JSON.parse(release.data!.release!), {
@@ -384,6 +849,15 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       assert.equal(fixture.writes.length, writes);
     },
   );
+  await t.test("a retiring Source blocks an otherwise valid release", async () => {
+    const deleting = await store.transact(({ credentialSources }) =>
+      credentialSources.markCredentialSourceDeleting(staged.namespace.id, sourceId),
+    );
+    assert.equal(deleting?.state, "deleting");
+    await assert.rejects(proxy.getDeploymentStatus(context, expected), ResourceStateConflictError);
+    await assert.rejects(driver.activateStagedHarness(context), ResourceStateConflictError);
+    assert.equal(resources.get(releaseKey), release);
+  });
   receipt = { ...report, challenge: "b".repeat(64) };
   await assert.rejects(driver.activateStagedHarness(context), /release differs/);
   pod.metadata.uid = randomUUID();
@@ -696,7 +1170,10 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
     [repoSourceId]: repoVer,
     [oauthSourceId]: oauthVer,
   };
-  proxy.bindCurrentVersion(async (ref) => currentVersions[ref.id]!);
+  proxy.bindProjectionVerifier(async (source, projected) => ({
+    version: currentVersions[source.sourceRef.id] === projected.version ? "current" : "changed",
+    checkSelection: () => undefined,
+  }));
 
   const { credentialProjections } = await proxy.configureDeployment(context, {
     ...expected,
@@ -729,8 +1206,17 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
   });
 
   const data = (resources.get("ConfigMap/" + name) as V1ConfigMap).data!;
+  const materialSecret = resources.get("Secret/" + name + "-material") as V1Secret;
+  const materialPayload = JSON.parse(
+    Buffer.from(materialSecret.data!["material.json"]!, "base64").toString("utf8"),
+  );
+  const challenge = "c".repeat(64);
   const report = {
-    challenge: "c".repeat(64),
+    challenge,
+    materialProof: createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
+      .update(challenge)
+      .update("sk-synthetic-model-key-1234")
+      .digest("hex"),
     released: false,
     versions: { [sourceId]: modelVer, [repoSourceId]: repoVer, [oauthSourceId]: oauthVer },
     policyHash: sha256Hex(data["policy.dw"]!),
