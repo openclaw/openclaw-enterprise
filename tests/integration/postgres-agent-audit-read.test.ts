@@ -4,7 +4,7 @@ import pg from "pg";
 import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
 
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.mjs";
+import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
