@@ -99,12 +99,6 @@ export type {
   TokenResolveOptions,
   TokenService,
 } from "./prepared-token.ts";
-export {
-  preparedGitHubType,
-  preparedGitHubProviderRef,
-  preparedGitHubSourceFromRoute,
-  githubMetadataGrant,
-} from "./prepared-github-egress.ts";
 export type {
   GitHubMetadataGrant,
   PreparedGitHubEgressSource,
@@ -556,7 +550,7 @@ export interface SecretDetail extends SecretMetadata {
 }
 
 export interface SecretBinding {
-  readonly source: SecretReference;
+  readonly source: SecretReference | CredentialSourceReference;
   readonly delivery?: { readonly type: "env" };
 }
 
@@ -1395,6 +1389,8 @@ export interface AgentRevision extends Scope {
   readonly sandboxPolicy?: SandboxPolicySnapshot;
   readonly secretDriverId?: string;
   readonly secretBindings?: SecretBindings;
+  /** Private selected owner for this revision's Gateway Source bindings. */
+  readonly gatewayTokenServiceInstanceId?: string;
   readonly plugins?: PluginRevisionState;
   readonly pluginApprovers?: PluginApprovers;
   readonly repositoryCredentials?: RepositoryRevisionState | SourceBackedRepositoryRevisionState;
@@ -1792,6 +1788,7 @@ export type {
   ChannelDirectoryLookupInput,
   ChannelDirectoryResult,
   ChannelCredentialReader,
+  ChannelProviderDriver,
 } from "./drivers/channel/index.ts";
 export type {
   RepositoryWorkerRestartDisposition,

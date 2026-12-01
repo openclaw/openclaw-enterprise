@@ -1,4 +1,3 @@
-import { credentialReplacementDiagnostic } from "./openshell-progress.mjs";
 import type { nativeFirstAgentProofDiagnostic } from "./reporter.ts";
 import { skipperOperationDiagnostic } from "./skipper-release.ts";
 import { isRecord } from "./records.ts";
@@ -428,9 +427,6 @@ export function projectFailureDiagnostic(
       diagnostic.worker,
       diagnostic.modelPhase,
     );
-  }
-  if (diagnostic.kind === "openshell-credential-replacement") {
-    return credentialReplacementDiagnostic(diagnostic.stage);
   }
   if (diagnostic.kind === "runtime-model-probe") {
     if (

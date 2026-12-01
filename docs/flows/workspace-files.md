@@ -1,23 +1,18 @@
 ---
 created: 2026-08-31
-updated: 2026-11-23
-last_updated_session: authoring-run/49bec6dd-1c1d-4c16-932a-ea8c0ccfdae0
+updated: 2026-11-29
+last_updated_session: authoring-run/df0338fb-82b4-4046-bb41-db73b1341680
 ---
 
 # Agent Workspace Files Flow
 
 ## Overview
 
-OCC stages authenticated files privately: `AGENTS.md`, `SOUL.md`, `IDENTITY.md`,
-and `USER.md`. Compute prepares storage. The execution provider initializes it
-before activation.
-
-File operations authorize the exact active Agent through its
-private Compute-resolved Envoy endpoint.
-
-See [dedicated Codex and OpenClaw workspace initialization](../reference/drivers/kubernetes-compute/storage-and-credentials.md#shared-contracts-and-the-codex-implementation).
-
-See [two-cluster transport](../testing/kubernetes.md#two-cluster-validation) for CP/DP routing.
+OCC privately stages `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md`.
+Compute prepares storage. The execution provider
+[initializes it before activation](../reference/drivers/kubernetes-compute/storage-and-credentials.md#shared-contracts-and-the-codex-implementation).
+OCC authorizes live access for the exact active Agent through its private
+Envoy endpoint. See [two-cluster routing](../testing/kubernetes.md#two-cluster-validation).
 
 ## Entry Points
 
@@ -28,11 +23,9 @@ See [two-cluster transport](../testing/kubernetes.md#two-cluster-validation) for
   `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment` rechecks even completed
   setup before each revision.
 
-Live access requires a private HTTPRoute and native gateway. Configure
-Envoy Gateway, trust, and network restrictions through
-[deployment](../guides/deploy/workspace-routing.md#agent-workspace-files); the
-[routing contract](../reference/gateway-routing.md) covers credentials, hostnames,
-and CAs.
+Live access requires a private HTTPRoute and native Gateway.
+[Configure Envoy, trust and network restrictions](../guides/deploy/workspace-routing.md#agent-workspace-files).
+The [routing contract](../reference/gateway-routing.md) defines credentials, hostnames and CAs.
 
 ## Flow
 
@@ -174,23 +167,20 @@ OCC resolves the selected AgentRevision before Compute endpoint resolution. Afte
 Agent with no running version (stopped, never deployed, or still activating)
 gets `409 RESOURCE_CONFLICT` naming the Agent and the next step.
 
-Names, the `PUT` body, and content and body limits follow the
-[live file contract](../reference/agents.md#live-file-access). The deadline and
-disconnect signal cover admission and native access.
+The [live file contract](../reference/agents.md#live-file-access) defines names, `PUT` bodies and size limits.
+The deadline and disconnect signal cover admission and native access.
 
 ### 6. Compute resolves a route and OCC loads the current key
 
 `apps/controller/src/composition/workspace-files.ts:createWorkspaceFilesAccess`
 uses `ComputeDriver.getGatewayEndpoint(revision)` to resolve
 `wss://<hostname>[:<endpointPort>]/namespaces/<namespaceId>/agents/<agentId>`.
-Hostname defaults to Helm's Service DNS, port to `443`; resolution does not
-prove readiness.
+The default is Helm Service DNS on port `443`. Check readiness separately.
 
 `kubernetes/index.ts:reconcileGatewayRoute` provisions operator routing plus an
 exact `/node` HTTPRoute and SecurityPolicy for dedicated runtimes.
-Only operator routes allow admin UI subpaths; both strip authorization and cookies.
-The [node endpoint contract](../reference/gateway-routing.md#native-node-endpoint)
-owns route ownership across preparation, activation, stop and retirement.
+Only operator routes allow admin UI subpaths. Both strip authorization and cookies.
+See [route ownership throughout the lifecycle](../reference/gateway-routing.md#native-node-endpoint).
 
 `prepareWorkspaceNode` calls
 `gateway/node-enrollment-client.ts:createGatewayNodeEnrollment` after Gateway
@@ -208,37 +198,39 @@ recovering its receipt (readiness TODO).
 [Harness storage](../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage)
 owns recovery. Native provisioning requires Sandbox; expired unpaired setup awaits Gateway.
 
-- Gateway admits the seven file and workspace commands before pairing,
-  preserving explicit denies.
-- `addNodeEnrollmentState` retains Agent-scoped identity until Agent deletion in
-  the Harness PVC's `/home/node/.openclaw-node` (`0700`, nonroot initializer).
-- `AGENT_WITH_NODE_ENTRYPOINT` runs `setup --baseline` with admitted options,
-  preserving edits, then supervises Codex and node under `tini`. Setup failure
-  holds; stop waits for setup. Codex starts on managed PATH; node awaits complete
-  setup. Neither receives OCC's key.
-- Both supervisors poll setup files. Validated changes replace only the node
-  group after exit; malformed inputs preserve it. Operator stop cancels renewal.
-  [Harness storage](../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage)
-  defines timing and validation.
-- Before credential verification, the renewal bridge returns bounded
-  `NODE_NOT_READY` so the Gateway can retry.
-- With the status proxy, the Codex Gateway hot-loads `file-transfer` from
-  the Agent's ConfigMap. Activation polls `plugins.list` for an active
-  plugin (eight-second timeout). The SDK uses local backend `operator.read`
-  with the managed password and port. If either is absent, it uses the
-  existing client. Fixed auth refusal reports `GATEWAY_UNAUTHORIZED` and
-  fails activation with `AGENT_GATEWAY_UNAUTHORIZED`. Rate limits and pairing
-  still wait. Without the proxy, startup sets the node ID and losing it fails.
-- The Gateway's own `/home/node/workspace` stays empty. Through
-  `codexDynamicToolsExclude` (keeping owner entries) Codex loses OpenClaw tools
-  acting in the Gateway Pod (`ls`, `read`, `write`, `edit`, `apply_patch`,
-  `exec`, `process`, `gateway_exec`, `gateway_process`, `terminal`, `portal`) or
-  change the Gateway with operator authority (`openclaw`, `plugins`, `gateway`
-  self-update). Stream schedules and trigger scripts run in the Gateway, so
-  `cron.triggers.enabled` is `false`; timed automations still run Codex turns.
-  The memory flush run gets Gateway-local `read` and `write`, so
-  `agents.defaults.compaction.memoryFlush.enabled` is `false`. Codex's native
-  tools act in the Harness; file-transfer reaches it through the node.
+- Before pairing, the Gateway admits the seven workspace and file commands,
+  subject to explicit denies. `addNodeEnrollmentState` preserves
+  Agent identity in the Harness PVC's `/home/node/.openclaw-node` until Agent
+  deletion (mode `0700`, nonroot initializer).
+- `AGENT_WITH_NODE_ENTRYPOINT` runs `setup --baseline` with admitted options
+  and preserves edits. Failure holds startup. Stop waits for setup.
+  Under `tini`, Codex uses the managed PATH and node waits for complete setup.
+  Neither receives OCC's key.
+- Both supervisors watch setup files. A validated change replaces the node
+  group after exit. Malformed input leaves it running. Operator stop cancels
+  [renewal](../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage).
+  Until credential verification, the bridge returns bounded `NODE_NOT_READY`
+  and the Gateway can retry.
+- With private status, the Gateway hot-loads `file-transfer` from the Agent's
+  ConfigMap. Activation polls `plugins.list` for an active plugin with an
+  eight-second timeout. The SDK uses local backend `operator.read` with the
+  managed password and port, or the existing client if either is absent.
+  `GATEWAY_UNAUTHORIZED` fails activation with `AGENT_GATEWAY_UNAUTHORIZED`.
+  Pairing and rate limits keep activation pending. Without the proxy,
+  startup sets the node ID and fails if it loses it.
+- Even without private status, `deploy/runtime/workspace-gateway.mts` declares
+  the dedicated Codex workspace remote before startup. Reads and saves fail
+  until the Harness node connects. Before replacing an older
+  Gateway, [verify edits on the volume](../guides/deploy/upgrade-baseline.md#record-agent-data).
+  Keep the old Pod if verification fails.
+- `codexDynamicToolsExclude` preserves owner exclusions and blocks Gateway
+  Pod tools (`ls`, `read`, `write`, `edit`, `apply_patch`, `exec`, `process`,
+  `gateway_exec`, `gateway_process`, `terminal`, `portal`) and operator tools
+  (`openclaw`, `plugins`, `gateway` self-update). `cron.triggers.enabled=false`
+  blocks Gateway stream schedules and trigger scripts. Timed Codex turns
+  continue. `agents.defaults.compaction.memoryFlush.enabled=false` prevents
+  local reads and writes during memory flush. Codex tools run in the Harness,
+  which file-transfer reaches through the node.
 - For a Codex workspace-node Gateway’s `codex` and `openai` rows,
   `pinCodexProviderTransport` drops request overrides and replaces authored transports (always for `codex`) with
   `http://127.0.0.1:9`, blocking Gateway-local model access.
@@ -372,6 +364,7 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-11-29 00:48: Document Codex workspace startup. (authoring-run/df0338fb-82b4-4046-bb41-db73b1341680 - 838bb8d67c3dd765727a1a47a0f68a9458e7ebd5)
 - 2026-11-23 00:59: Clarify browser checks. (authoring-run/49bec6dd-1c1d-4c16-932a-ea8c0ccfdae0 - fc352442c5ac75f023ec877deeb93636e238dd33)
 - 2026-11-22 09:27: Explain bounded reply policy selection. (authoring-run/50df6805-135e-42e6-a549-2a24c9b17fb8 - 1a8d9d9f46da702b830d50cc53215317d602ab4c)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)

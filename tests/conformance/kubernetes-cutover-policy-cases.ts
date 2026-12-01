@@ -13,7 +13,7 @@ import type {
 import { ActivationFailedError, TransientDependencyError } from "../../packages/occ/src/index.ts";
 import { supervisorPeerLabels } from "../fixtures/kubernetes-provider-readiness.mjs";
 import { assertCleanupFailure } from "../helpers/compute-cleanup-failure.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   openShellPolicyOptions,
   openShellPolicySandbox,
@@ -591,6 +591,7 @@ export function checkGatewayToolPolicyAdmission() {
     // The pinned OpenClaw fails every turn's tool assembly for an action-bearing tool
     // allowed without actions (finding 2679), so save refuses it.
     [{ allow: ["dashboard"] }, /actions.dashboard must list/],
+    [{ allow: ["session_project"] }, /actions.session_project must list/],
     [null, /must be an object/],
   ];
   const acceptedPolicies: readonly (OpenClawConfigurationValue | undefined)[] = [

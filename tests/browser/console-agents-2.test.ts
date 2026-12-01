@@ -38,7 +38,7 @@ import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture as createBaseConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { within } from "../helpers/wait-for.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   persistedDeploymentError,
   apiRequests,
@@ -51,6 +51,7 @@ import {
   recordLayoutShifts,
   secretOptionLabel,
   secretPostRequests,
+  selectSecret,
   takeLayoutShifts,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
@@ -1747,12 +1748,17 @@ test("Agent creation offers mainline Anthropic models before credentials and sav
   });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Anthropic authoring", { ready: true });
+  const discardedPat = await fixture.createSecret(
+    namespace.id,
+    "Discarded Codex PAT",
+    "at-discarded-codex-pat",
+  );
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Start with default Preset" }).click();
   await page.getByLabel("Authentication method", { exact: true }).selectOption("codex_pat");
-  await page.getByLabel("Service account token", { exact: true }).fill("at-discarded-codex-pat");
+  await selectSecret(page, "Service account token Secret", discardedPat);
   await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "openclaw");
   assert.deepEqual(
@@ -1823,7 +1829,7 @@ test("Agent creation offers mainline Anthropic models before credentials and sav
     secretPostRequests(requests, namespace.id).map((request) => request.body),
     [{ name: "Anthropic Agent model credential", value: "test-anthropic-api-key" }],
   );
-  assert.equal(secretDriver.calls.filter((call) => call.operation === "create").length, 1);
+  assert.equal(secretDriver.calls.filter((call) => call.operation === "create").length, 2);
   assert.equal(JSON.stringify(audit.events).includes("test-anthropic-api-key"), false);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/models`).length,
@@ -1974,6 +1980,9 @@ for (const width of [1440, 390]) {
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
     const requests = apiRequests(page, fixture.origin);
     await page.getByRole("button", { name: "Start without Preset", exact: true }).click();
+    const name = page.getByLabel("Agent name", { exact: true });
+    const draftName = "Model JSON correction Agent";
+    await name.pressSequentially(draftName);
     await openAdvancedSettings(page);
     const configuration = page.getByLabel("Configuration JSON", { exact: true });
     const choice = page.getByLabel("Model", { exact: true });
@@ -1983,6 +1992,59 @@ for (const width of [1440, 390]) {
       exact: true,
     });
     const template = await configuration.inputValue();
+
+    const reset = page.getByRole("button", { name: "Reset template", exact: true });
+    const resetTemplate = async (decision: "dismiss" | "accept") => {
+      const confirmation = page.waitForEvent("dialog").then(async (dialog) => {
+        const prompt = [dialog.type(), dialog.message()];
+        await dialog[decision]();
+        assert.deepEqual(prompt, ["confirm", "Discard your edited launch settings?"]);
+      });
+      await Promise.all([confirmation, reset.press("Space")]);
+    };
+    const assertReplacedDraft = async (expected: string) => {
+      for (const key of ["ControlOrMeta+z", "ControlOrMeta+Shift+z"]) {
+        await page.keyboard.press(key);
+        assert.equal(await configuration.inputValue(), expected, `${key} must keep the new draft`);
+        assert.equal(await name.inputValue(), draftName, `${key} must preserve the Agent name`);
+        assert.equal(
+          await configuration.evaluate((input) => input.ownerDocument.activeElement === input),
+          true,
+        );
+      }
+    };
+
+    // Cancelling a reset and confirming one that changes no text must keep native history.
+    assert.ok(template.endsWith("}"));
+    await configuration.focus();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.press("Backspace");
+    assert.equal(await configuration.inputValue(), template.slice(0, -1));
+    await resetTemplate("dismiss");
+    assert.equal(await configuration.inputValue(), template.slice(0, -1));
+    await configuration.press("ControlOrMeta+z");
+    assert.equal(await configuration.inputValue(), template);
+    await resetTemplate("accept");
+    await configuration.press("ControlOrMeta+Shift+z");
+    assert.equal(await configuration.inputValue(), template.slice(0, -1));
+
+    // A reset that actually replaces the draft must discard the now-stale edit.
+    await resetTemplate("accept");
+    assert.equal(await configuration.inputValue(), template);
+    await configuration.focus();
+    await assertReplacedDraft(template);
+
+    await page.keyboard.press("Control+End");
+    await page.keyboard.press("Space");
+    assert.equal(await configuration.inputValue(), template + " ");
+    await page.keyboard.press("ControlOrMeta+z");
+    assert.equal(await configuration.inputValue(), template);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    assert.equal(await configuration.inputValue(), template + " ");
+    await page.keyboard.press("ControlOrMeta+z");
+    assert.equal(await configuration.inputValue(), template);
+    assert.deepEqual(nonAuthWriteRequests(requests), []);
+
     const record = (value: unknown): Record<string, unknown> => {
       assert.ok(value && typeof value === "object" && !Array.isArray(value));
       return Object.fromEntries(Object.entries(value));
@@ -2137,8 +2199,7 @@ for (const width of [1440, 390]) {
 
     // Authentication owns its picker even when the model reset refuses the malformed draft.
     const keySecret = page.getByLabel("API key Secret", { exact: true });
-    const directKey = page.getByLabel("API key", { exact: true });
-    const patToken = page.getByLabel("Service account token", { exact: true });
+    const patSecret = page.getByLabel("Service account token Secret", { exact: true });
     const authDraft = await editAllow("codex");
     const authModel = await manual.inputValue();
     const authMode = await mode.inputValue();
@@ -2146,15 +2207,14 @@ for (const width of [1440, 390]) {
     await assertBlocked(authDraft);
     assert.equal(await authMethod.inputValue(), "codex_pat");
     assert.equal(await keySecret.isVisible(), false);
-    assert.equal(await patToken.isVisible(), true);
+    assert.equal(await patSecret.isVisible(), true);
     assert.equal(await manual.inputValue(), authModel);
     assert.equal(await manual.isVisible(), true);
     assert.equal(await mode.inputValue(), authMode);
     await editAllow([]);
     await authMethod.selectOption("api_key");
-    assert.equal(await directKey.isVisible(), true);
-    assert.equal(await keySecret.isVisible(), false);
-    assert.equal(await patToken.isVisible(), false);
+    assert.equal(await keySecret.isVisible(), true);
+    assert.equal(await patSecret.isVisible(), false);
     assert.equal(await choice.inputValue(), "");
     assert.equal(await configuration.getAttribute("aria-invalid"), null);
     await choice.selectOption("gpt-6-sol");
@@ -2176,7 +2236,7 @@ for (const width of [1440, 390]) {
     assert.equal(await manual.inputValue(), harnessModel);
     assert.equal(await manual.isVisible(), true);
     assert.equal(await keySecret.isVisible(), true);
-    assert.equal(await patToken.isVisible(), false);
+    assert.equal(await patSecret.isVisible(), false);
     await editAllow([]);
     await harness.selectOption("codex");
     assert.equal(await harness.inputValue(), "codex");
@@ -2186,6 +2246,79 @@ for (const width of [1440, 390]) {
     assert.equal(primary(await readValues()), "codex/gpt-6-sol");
     assert.deepEqual(record((await readValues()).plugins).allow, []);
     assert.equal(await configuration.getAttribute("aria-invalid"), null);
+
+    // Switching to Codex adds transport to an explicitly disabled native plugin.
+    await harness.selectOption("openclaw");
+    const native = { enabled: false };
+    const openClaw = { ...(await readValues()), plugins: { entries: { codex: native } } };
+    const nativeDraft = JSON.stringify(openClaw, null, 2);
+    await configuration.press("ControlOrMeta+a");
+    await page.keyboard.insertText(nativeDraft);
+    assert.equal(primary(await readValues()), "openai/gpt-6-sol");
+    await harness.selectOption("codex");
+    const projected = await readValues();
+    assert.equal(primary(projected), "codex/gpt-6-sol");
+    const projectedEntry = record(record(record(projected.plugins).entries).codex);
+    assert.equal(projectedEntry.enabled, false);
+    assert.ok(record(projectedEntry.config).appServer);
+
+    // Return in one trusted edit so the input handler restores the native entry on that edit.
+    const replacement = JSON.stringify({ ...openClaw, plugins: projected.plugins }, null, 2);
+    await configuration.press("ControlOrMeta+a");
+    await page.keyboard.insertText(replacement);
+    assert.equal(await harness.inputValue(), "openclaw");
+    assert.equal(await configuration.inputValue(), nativeDraft);
+    await assertReplacedDraft(nativeDraft);
+
+    // Applying channel settings must keep the unrelated edit and retire its stale history.
+    const edited = JSON.stringify({ ...openClaw, browser: { enabled: false } }, null, 2);
+    await configuration.press("ControlOrMeta+a");
+    await page.keyboard.insertText(edited);
+    await page.keyboard.press("Tab");
+    assert.equal(await configuration.inputValue(), edited);
+    const configureSlack = page.getByRole("button", { name: "Configure Slack", exact: true });
+    await waitForEnabled(configureSlack);
+    await configureSlack.press("Enter");
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("checkbox", { name: "Enable Slack", exact: true }).uncheck();
+    await dialog.getByLabel("Direct-message policy", { exact: true }).selectOption("disabled");
+    await dialog
+      .getByRole("button", { name: "Apply channel settings", exact: true })
+      .press("Space");
+    await dialog.waitFor({ state: "hidden" });
+    const applied = await configuration.inputValue();
+    const values = record(JSON.parse(applied));
+    const slack = record(record(values.channels).slack);
+    assert.equal(slack.enabled, false);
+    assert.equal(slack.dmPolicy, "disabled");
+    assert.deepEqual(values.browser, { enabled: false });
+    const edit = page.getByRole("button", { name: "Edit Slack", exact: true });
+    const status = page.getByRole("heading", { name: /Slack.*Disabled/ });
+    const focused = (target: Locator) =>
+      target.evaluate((node) => node.ownerDocument.activeElement === node);
+    assert.equal(await focused(edit), true, "Apply returns focus to Edit Slack");
+    const statusId = await status.getAttribute("id");
+    assert.ok(
+      statusId && (await edit.getAttribute("aria-describedby"))?.split(/\s+/).includes(statusId),
+      "Edit Slack describes the updated channel status",
+    );
+    await page.keyboard.press("Enter");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).press("Space");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await focused(edit), true, "Cancel returns focus to Edit Slack");
+    await configuration.focus();
+    await assertReplacedDraft(applied);
+
+    // In Embedded mode, Disable makes Edit unavailable. The updated status takes focus instead.
+    await provider.selectOption("anthropic");
+    assert.equal(await mode.inputValue(), "embedded");
+    const embedded = await readValues();
+    const channels = { ...record(embedded.channels), slack: { ...slack, enabled: true } };
+    await configuration.fill(JSON.stringify({ ...embedded, channels }, null, 2));
+    await page.getByRole("button", { name: "Disable Slack", exact: true }).press("Space");
+    assert.equal(await focused(status), true, "Disable focuses the updated Slack status");
+    assert.equal(await edit.getAttribute("aria-disabled"), "true");
+    assert.deepEqual(await readValues(), embedded);
     assert.deepEqual(errors, []);
     assert.deepEqual(nonAuthWriteRequests(requests), []);
   });
@@ -2200,7 +2333,8 @@ test("Agent creation can return from manual model entry to the list and save the
   await routeInstallationWithoutProvisioning(page, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Start with default Preset" }).click();
-  await page.getByLabel("Agent name").fill("Model selection round trip");
+  const name = page.getByLabel("Agent name");
+  await name.pressSequentially("Model selection round trip");
   const credential = page.getByLabel("API key Secret", { exact: true });
   const choice = page.getByLabel("Model", { exact: true });
   const model = page.getByLabel("Model ID", { exact: true });
@@ -2434,7 +2568,19 @@ test("Agent creation can return from manual model entry to the list and save the
   );
   assert.equal(JSON.parse(await configuration.inputValue()).agents?.defaults?.model, undefined);
   assert.equal(await credential.inputValue(), secretOptionLabel(secret));
-  assert.equal(await page.getByLabel("Agent name").inputValue(), "Model selection round trip");
+  assert.equal(await name.inputValue(), "Model selection round trip");
+
+  // Replace a typed, listed ID with another choice before saving.
+  const enterManually = page.getByRole("button", { name: "Enter model ID manually", exact: true });
+  const chooseFromList = page.getByRole("button", {
+    name: "Choose a model from the list",
+    exact: true,
+  });
+  await enterManually.click();
+  await model.pressSequentially("gpt-5.6-luna");
+  await model.press("Tab");
+  await chooseFromList.click();
+  assert.equal(await choice.inputValue(), "gpt-5.6-luna");
   await choice.selectOption("gpt-6.1-sol");
   assert.equal(
     JSON.parse(await configuration.inputValue()).agents.defaults.model,
@@ -2442,9 +2588,21 @@ test("Agent creation can return from manual model entry to the list and save the
   );
 
   // Repeated switches must still offer both modes without leaving a hidden required input.
-  await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
+  await enterManually.click();
   assert.equal(await model.inputValue(), "gpt-6.1-sol");
-  await page.getByRole("button", { name: "Choose a model from the list", exact: true }).click();
+  // Check Undo separately. Redo can hide an unintended edit to the Agent name.
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await name.inputValue(), "Model selection round trip");
+  assert.equal(await model.inputValue(), "gpt-6.1-sol");
+  assert.equal(await model.evaluate((input) => input.ownerDocument.activeElement === input), true);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await page.keyboard.press("Tab");
+  assert.equal(await model.inputValue(), "gpt-6.1-sol");
+  assert.equal(
+    JSON.parse(await configuration.inputValue()).agents.defaults.model,
+    "codex/gpt-6.1-sol",
+  );
+  await chooseFromList.click();
   assert.equal(await choice.inputValue(), "gpt-6.1-sol");
   const agent: AgentWire = await createAgentThroughForm(page, fixture, namespace.id);
   assert.deepEqual(agent.harnessAuth, { method: "api_key", source: secret.ref });
@@ -2483,7 +2641,8 @@ test("Agent creation accepts a manual model outside the static list and saves th
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Start with default Preset" }).click();
-  await page.getByLabel("Agent name").fill("Manual model Agent");
+  const name = page.getByLabel("Agent name");
+  await name.pressSequentially("Manual model Agent");
   assert.equal(
     JSON.parse(await page.getByLabel("Configuration JSON").inputValue()).browser.enabled,
     false,
@@ -2498,8 +2657,59 @@ test("Agent creation accepts a manual model outside the static list and saves th
     ).status,
     200,
   );
-  // Submit manual entry after a different list choice; only the manual model may be saved.
+  // Replacing a typed model in the JSON editor must not leave Redo able to corrupt the draft.
+  await page.getByRole("button", { name: "Enter model ID manually" }).click();
+  const model = page.getByLabel("Model ID", { exact: true });
+  await model.pressSequentially("gpt-5.6-luna");
+  await model.press("Tab");
+
+  await openAdvancedSettings(page);
+  const editor = page.getByLabel("Configuration JSON");
+  const original = await editor.inputValue();
+  const replacement = original.replaceAll("gpt-5.6-luna", "gpt-6.1-sol");
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText(replacement);
+  assert.equal(await model.inputValue(), "gpt-6.1-sol");
+
+  // Walk back past the JSON edit, then forward again across both fields.
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await editor.inputValue(), original);
+  assert.equal(await model.inputValue(), "gpt-5.6-luna");
+  await model.click();
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await name.inputValue(), "Manual model Agent");
+  assert.equal(await model.evaluate((input) => input.ownerDocument.activeElement === input), true);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await page.keyboard.press("Tab");
+  await editor.press("ControlOrMeta+Shift+z");
+  assert.equal(await editor.inputValue(), replacement);
+  assert.equal(await model.inputValue(), "gpt-6.1-sol");
+  await page.getByRole("button", { name: "Choose a model from the list", exact: true }).click();
+
+  // Undo must not replay the earlier JSON edit over a later choice from the list.
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-astra");
+  const fromList = await editor.inputValue();
+  await editor.press("ControlOrMeta+z");
+  assert.equal(await editor.inputValue(), fromList);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  assert.equal(await editor.inputValue(), fromList);
+
+  // Both editors have now been replaced. Returning to Model ID must not undo the name.
+  await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await name.inputValue(), "Manual model Agent");
+  assert.equal(await model.evaluate((input) => input.ownerDocument.activeElement === input), true);
+
+  // A newer name edit still participates in the browser's ordinary history.
+  await name.press("End");
+  await name.pressSequentially(" II");
+  await model.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.equal(await name.inputValue(), "Manual model Agent");
+  assert.equal(await name.evaluate((input) => input.ownerDocument.activeElement === input), true);
+
+  // Submit manual entry after a different list choice; only the manual model may be saved.
   const selectedSecret = await enterManualModel(
     page,
     "manual-model-key",

@@ -214,11 +214,12 @@ selecting another pair; retain those limits with the evidence.
 
 ## Qualify distinct controller and runtime images
 
-For this separate test, use the [ordinary TUI upgrade inputs](kubernetes.md#run-an-isolated-upgrade-qualification-lane).
-Unset the sign-in, controller return and online migration rehearsal flags. From
-the repository root, run the following in a shell you can reuse for cleanup.
-The last command checks that one fresh proof records both upgrades and the final
-handoff, in order.
+Set the [ordinary TUI inputs](kubernetes.md#run-an-isolated-upgrade-qualification-lane).
+Both controller and runtime digests must change. Renaming an image leaves its
+digest unchanged. The prepared lane also checks imported image IDs.
+
+Unset the sign-in, controller return and online migration rehearsal flags.
+Run from the repository root. Keep this shell for cleanup.
 
 ```sh
 run_dir="$(mktemp -d)" && (
@@ -241,8 +242,8 @@ run_dir="$(mktemp -d)" && (
 )
 ```
 
-Require exit zero and `true`. [Retain the private observations](#retain-ordinary-upgrade-observations).
-After either outcome, save the image mapping and clean up if state exists.
+Require exit zero and `true` for both upgrades and handoff in order. [Retain the private observations](#retain-ordinary-upgrade-observations).
+Save the image mapping and clean up even on failure.
 
 ```sh
 if [ -n "$run_dir" ] && [ -f "$run_dir/state.json" ]; then
