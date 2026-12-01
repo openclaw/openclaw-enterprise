@@ -188,8 +188,12 @@ function pathPrefixCovers(prefix: string, candidate: string): boolean {
 }
 
 function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] {
-  const entries: { authority: string; path: string; normalizedPath: string; destination: string }[] =
-    [];
+  const entries: {
+    authority: string;
+    path: string;
+    normalizedPath: string;
+    destination: string;
+  }[] = [];
   const seen = new Set<string>();
   for (const match of matches) {
     const port = match.ports[0]?.from;

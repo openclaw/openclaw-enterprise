@@ -12,8 +12,10 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
+import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import { stagedStockFixture } from "../fixtures/strands-box.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
@@ -741,9 +743,23 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
   receipt = { ...report, released: true };
   await driver.activateStagedHarness(context);
 
-  // Rotating renewal creates and updates ${name}-refresh Secret without retiring the Pod!
+  // Rotating renewal fails closed if no renewalAuthorizer is bound.
   repoVer = randomUUID();
   currentVersions[repoSourceId] = repoVer;
+  await assert.rejects(
+    proxy.notifyCredentialUpdated(
+      { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+      async () => assert.fail("Unbound renewalAuthorizer must never resolve"),
+      context.signal,
+    ),
+    /renewal authorizer/i,
+  );
+  const refreshKey = "Secret/" + name + "-refresh";
+  assert.equal(resources.has(refreshKey), false);
+
+  // Rotating renewal creates and updates ${name}-refresh Secret without retiring the Pod!
+  let renewalAllowed = true;
+  proxy.bindRenewalAuthorizer(async () => renewalAllowed);
   await proxy.notifyCredentialUpdated(
     { sourceRef: multiDeployment.bindings[1]!.sourceRef },
     async () => ({
@@ -753,7 +769,6 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
     }),
     context.signal,
   );
-  const refreshKey = "Secret/" + name + "-refresh";
   assert.ok(resources.has(refreshKey));
   const refreshSecret = resources.get(refreshKey) as V1Secret;
   const parsedRefresh = JSON.parse(
@@ -805,8 +820,8 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
   });
   receipt = { ...report, released: true };
 
-  // With renewalAuthorizer bound, a stopped or withdrawn target refuses renewal before resolve().
-  proxy.bindRenewalAuthorizer(async () => false);
+  // A stopped, withdrawn, or IAM-revoked target refuses renewal before resolve().
+  renewalAllowed = false;
   await assert.rejects(
     proxy.notifyCredentialUpdated(
       { sourceRef: multiDeployment.bindings[1]!.sourceRef },
@@ -816,10 +831,183 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
     { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
   );
 
+  // Late completion race: if Stop/withdrawal/IAM revocation lands while resolve() is in-flight,
+  // delivery fails closed and never writes the newly resolved token into ${name}-refresh.
+  renewalAllowed = true;
+  const racingVer = randomUUID();
+  await assert.rejects(
+    proxy.notifyCredentialUpdated(
+      { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+      async () => {
+        renewalAllowed = false;
+        return {
+          credential: "ghs_late_completion_blocked_9999",
+          version: racingVer,
+          expiresAt: "2026-12-01T03:00:00.000Z",
+        };
+      },
+      context.signal,
+    ),
+    { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
+  );
+  const afterLateRace = JSON.parse(
+    Buffer.from((resources.get(refreshKey) as V1Secret).data!["tokens.json"]!, "base64").toString(
+      "utf8",
+    ),
+  );
+  assert.equal(afterLateRace.tokens[repoSourceId].version, repoVer);
+  assert.notEqual(afterLateRace.tokens[repoSourceId].version, racingVer);
+
   // Cleanup removes material, refresh, and release objects once Pod disappears.
   pods.pop();
   await driver.cleanup(context);
   assert.equal(resources.has("Secret/" + name + "-material"), false);
   assert.equal(resources.has(refreshKey), false);
   assert.equal(resources.has("ConfigMap/" + name + "-release"), false);
+});
+
+test("Strands Box staged repository revision skips OpenShell inspectedWorkspace check in KubernetesComputeDriver", async () => {
+  const { staged, fixture, proxy, sourceId, deployment } = await stagedStockFixture();
+  const repoSourceId = "cs_" + randomUUID();
+  const namespaceId = staged.revision.namespaceId;
+  const gitInfo = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "GET" as const,
+      path: "/acme/app.git/info/refs",
+    },
+  };
+  const gitUpload = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "POST" as const,
+      path: "/acme/app.git/git-upload-pack",
+    },
+  };
+  const repositoryNetworkPolicy = admitRepositoryNetworkPolicy(
+    [{ repository: "acme/app", access: "read" }],
+    [{ repository: "acme/app", access: "write" }],
+  )!;
+  const revision = {
+    ...staged.revision,
+    gatewayManagedMode: false,
+    executionAdmission: {
+      version: 8 as const,
+      mode: "standalone" as const,
+    },
+    sandboxPolicy: {
+      ...staged.revision.sandboxPolicy!,
+      repositoryNetworkPolicy,
+    },
+    repositoryCredentials: {
+      authorization: "credential_source" as const,
+      driver: {
+        id: "repo-github",
+        implementation: "github-app",
+        configurationId: "b".repeat(64),
+      },
+      bindings: [
+        {
+          repositoryRef: "acme/app",
+          profile: "github-repository" as const,
+          backendId: "repo-github",
+          grant: {
+            providerInstanceId: "github-app-1",
+            repositoryId: "acme/app",
+            grantId: "grant-1",
+          },
+        },
+      ],
+    },
+    credentialSources: [
+      {
+        sourceId,
+        sourceType: "static" as const,
+        tokenServiceInstanceId: "issuer",
+      },
+      {
+        sourceId: repoSourceId,
+        sourceType: "github-app-installation" as const,
+        tokenServiceInstanceId: "issuer",
+        scope: {
+          installationId: "12345",
+          appId: "67890",
+          repositories: ["acme/app"],
+          permissions: { contents: "read" },
+        },
+      },
+    ],
+    credentialDeployment: {
+      ...deployment,
+      networkAccessPolicy: {
+        allowed: [...deployment.networkAccessPolicy.allowed, gitInfo, gitUpload],
+      },
+      bindings: [
+        deployment.bindings[0]!,
+        {
+          bindingRef: "repository",
+          sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
+          consumer: { kind: "repository" as const },
+          projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+        },
+      ],
+      injectionPolicies: [
+        deployment.injectionPolicies[0]!,
+        { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload] },
+      ],
+    },
+    compute: { ...staged.revision.compute },
+  };
+  // Immutable SHA-256 image digests are required for repository-policy snapshots.
+  Object.assign(fixture.driver["options"].images, {
+    gateway: `registry.example/gateway@sha256:${"a".repeat(64)}`,
+    agent: `registry.example/strands-box@sha256:${"b".repeat(64)}`,
+  });
+  Object.assign(revision.compute, {
+    admission: fixture.driver.admitRevision(revision),
+  });
+
+  // Even with gatewayManagedMode: false (which fails admitsRepositoryWorkspace),
+  // a Strands Box staged repository revision must NOT trigger the OpenShell inspectedWorkspace error.
+  const encoded = fixture.driver.snapshotRuntimeInputs(revision);
+  assert.ok(encoded, "Expected encoded runtime inputs for Strands Box repository revision");
+  const parsed = decodeReplacementRuntime(encoded);
+  assert.ok(parsed);
+  assert.equal(parsed.scope, "repository-policy");
+  assert.equal(parsed.workspace, undefined);
+
+  // Contrast: a non-Strands Box staged repository revision with gatewayManagedMode: false still fails closed.
+  const openShellSandbox = Object.assign(Object.create(Object.getPrototypeOf(fixture.sandbox)), {
+    ...fixture.sandbox,
+    implementation: "openshell",
+  });
+  Object.assign(fixture.driver, {
+    sandboxDriver: openShellSandbox,
+    credentialDeliveryRegistration: {
+      ref: { ...deployment.driver, implementation: "openshell" },
+      require: (capability: string) => (capability === "sandbox" ? openShellSandbox : proxy),
+    },
+  });
+  const openShellRevision = {
+    ...revision,
+    sandboxPolicy: { ...revision.sandboxPolicy, implementation: "openshell" },
+    credentialDeployment: {
+      ...revision.credentialDeployment,
+      driver: { ...deployment.driver, implementation: "openshell" },
+    },
+    compute: { ...revision.compute },
+  };
+  Object.assign(openShellRevision.compute, {
+    admission: fixture.driver.admitRevision(openShellRevision),
+  });
+  assert.throws(
+    () => fixture.driver.snapshotRuntimeInputs(openShellRevision),
+    /Staged repository credentials require a valid managed Workspace route\./,
+  );
 });

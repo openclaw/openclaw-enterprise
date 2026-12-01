@@ -478,15 +478,41 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       if (observed[sourceId] === current) {
         continue;
       }
-      // Only an already-released Pod whose stock-credsd reads /run/strands-refresh/tokens.json
-      // may satisfy a rotated version via the refresh Secret; a held launcher must never be
-      // released with a stale initial material.json version.
+      // Pre-release held-launcher readiness (`target.status?.released !== true`) must ONLY be
+      // satisfied by the pinned launcher receipt confirming the exact immutable `-material`
+      // version, so Compute can never release a held launcher on a stale v1 receipt while v2
+      // exists only in `-refresh`. Post-release, stock-credsd hot-reloads `/run/strands-refresh/tokens.json`
+      // for rotating Sources without restarting the Pod.
       if (
         target.status?.released === true &&
         isRotatingSourceType(bindingSourceType(context, sourceId))
       ) {
-        refreshTokens ??= readRefreshTokens(await readSecret(target, "-refresh"));
-        context.signal.throwIfAborted();
+        if (refreshTokens === undefined) {
+          const refreshSecret = await readSecret(target, "-refresh");
+          context.signal.throwIfAborted();
+          if (refreshSecret) {
+            const owner = refreshSecret.metadata?.ownerReferences?.[0];
+            const validOwner =
+              !refreshSecret.metadata?.ownerReferences?.length ||
+              (refreshSecret.metadata.ownerReferences.length === 1 &&
+                owner?.apiVersion === "v1" &&
+                owner.kind === "Pod" &&
+                owner.name === target.podName &&
+                owner.uid === target.podUid);
+            const labelsMatch = Object.entries(target.labels).every(
+              ([k, v]) => refreshSecret.metadata?.labels?.[k] === v,
+            );
+            if (
+              refreshSecret.type !== "Opaque" ||
+              refreshSecret.metadata?.deletionTimestamp ||
+              !labelsMatch ||
+              !validOwner
+            ) {
+              refuse();
+            }
+          }
+          refreshTokens = readRefreshTokens(refreshSecret);
+        }
         if (refreshTokens[sourceId]?.version === current) {
           continue;
         }
@@ -588,6 +614,27 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     return { scope, bases };
   }
 
+  private async assertRenewalAuthorized(
+    source: CredentialSourceReference,
+    targets: readonly V1ConfigMap[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!this.renewalAuthorizer) {
+      throw new DependencyUnavailableError("Strands Box needs a renewal authorizer.");
+    }
+    for (const copy of targets) {
+      const agentId = copy.metadata?.labels?.["openclaw.dev/agent"];
+      const revisionId = copy.metadata?.labels?.["openclaw.dev/revision"];
+      if (
+        !agentId ||
+        !revisionId ||
+        !(await this.renewalAuthorizer(source, agentId, revisionId, signal))
+      ) {
+        requireRetirement();
+      }
+    }
+  }
+
   async notifyCredentialUpdated(
     notification: CredentialUpdateNotification,
     resolve: () => Promise<ResolvedCredential>,
@@ -612,21 +659,10 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     if (rotatingTargets.length === 0) {
       return;
     }
-    // Fail closed if any attached rotating target has pending withdrawal or Stop intent
-    // (including while the Worker is offline), before resolving or projecting fresh tokens.
-    if (this.renewalAuthorizer) {
-      for (const copy of rotatingTargets) {
-        const agentId = copy.metadata?.labels?.["openclaw.dev/agent"];
-        const revisionId = copy.metadata?.labels?.["openclaw.dev/revision"];
-        if (
-          !agentId ||
-          !revisionId ||
-          !(await this.renewalAuthorizer(source, agentId, revisionId, signal))
-        ) {
-          requireRetirement();
-        }
-      }
-    }
+    // Fail closed if any attached rotating target has pending withdrawal, Stop intent,
+    // or revoked IAM/grant access (including while the Worker is offline), before resolving
+    // or projecting fresh tokens.
+    await this.assertRenewalAuthorized(source, rotatingTargets, signal);
     const resolved = await resolve();
     signal.throwIfAborted();
     if (
@@ -637,6 +673,9 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       refuse();
     }
     for (const copy of rotatingTargets) {
+      // Re-authorize right before writing the refresh Secret so late completions cannot
+      // deliver fresh tokens after a Stop, withdrawal, or IAM revocation persisted in-flight.
+      await this.assertRenewalAuthorized(source, [copy], signal);
       const base = copy.metadata!.name!;
       const labels = copy.metadata?.labels ?? scope.labels;
       const existing = await readSecret({ ...scope, name: base }, "-refresh");
@@ -654,6 +693,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         if (existing.metadata?.deletionTimestamp) {
           throw new DependencyUnavailableError("The Box refresh Secret is terminating.");
         }
+        await this.assertRenewalAuthorized(source, [copy], signal);
         try {
           await scope.client.patch(
             {
@@ -705,6 +745,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
           // A target that has not pinned a Pod yet can still accept the revision-labeled refresh Secret.
         }
         signal.throwIfAborted();
+        await this.assertRenewalAuthorized(source, [copy], signal);
         try {
           await scope.client.create({
             apiVersion: "v1",
@@ -719,7 +760,8 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
             data: { "tokens.json": encoded },
           });
         } catch {
-          // Concurrent renewal may have created it; patch to ensure latest version lands.
+          // Concurrent renewal may have created it; re-authorize before fallback patch.
+          await this.assertRenewalAuthorized(source, [copy], signal);
           try {
             await scope.client.patch(
               {

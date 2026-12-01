@@ -185,8 +185,9 @@ If a Deployment already exists, the Driver checks its metadata, refreshes the po
 
 ## Inspect standalone Git routes
 
-The installed stock launcher still refuses Git grants. To inspect the Box files
-for a standalone workload, run
+Installed stock Agents require `allowRepositoryAccess: true` in `agentGrants`
+(dedicated-key mode continues to refuse Git grants). To inspect the Box files
+for a standalone workload without deploying an Agent, run
 [`render-strands-box-git.ts`](../../scripts/render-strands-box-git.ts) from the repository root.
 
 ```sh

@@ -132,8 +132,7 @@ export function strandsBoxAgentModelGrant({
   source,
   harness,
 }: Omit<GrantInput, "agent"> & { agent: GrantInput["agent"] | Readonly<AgentRevision> }):
-  | typeof STOCK_RESPONSES_MATCH
-  | undefined {
+  typeof STOCK_RESPONSES_MATCH | undefined {
   const grant =
     sandbox instanceof StrandsBoxSandboxDriver ? sandbox.agentResponsesGrant : undefined;
   if (!grant) {
@@ -146,7 +145,8 @@ export function strandsBoxAgentModelGrant({
     try {
       return (
         validateStockRevision(revision, {
-          endpoints: sandbox instanceof StrandsBoxSandboxDriver ? sandbox.configuredNetworkEndpoints : [],
+          endpoints:
+            sandbox instanceof StrandsBoxSandboxDriver ? sandbox.configuredNetworkEndpoints : [],
           allowRepositoryAccess: grant.allowRepositoryAccess,
           allowManagedApiSources: grant.allowManagedApiSources,
         }).sourceId === grant.sourceId

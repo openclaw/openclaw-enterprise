@@ -238,36 +238,72 @@ export async function installTokenServiceDriver(
       signal.throwIfAborted();
       if (
         controller.selectedDriver("credential_proxy_delivery") !== delivery ||
-        controller.selectedDriver("token_service") !== owner
+        controller.selectedDriver("token_service") !== owner ||
+        grant.agentId !== agentId ||
+        grant.namespace !== kubernetesNamespaceName(sourceRef.namespaceId)
       ) {
         return false;
       }
-      const { agent, revision, withdrawals, source } = await state.read(async (view) => ({
-        agent: await view.agents.findAgent(sourceRef.namespaceId, agentId),
-        revision: await view.revisions.findRevision(sourceRef.namespaceId, agentId, revisionId),
-        withdrawals: await view.credentialSources.listCredentialWithdrawals(
-          sourceRef.namespaceId,
-          revisionId,
-        ),
-        source: await view.credentialSources.findCredentialSource(
-          sourceRef.namespaceId,
-          sourceRef.id,
-        ),
-      }));
-      return (
-        agent?.status === "active" &&
-        agent.desiredRuntimeState === "running" &&
-        agent.activeRevisionId === revisionId &&
-        revision?.servicePrincipalId === agent.servicePrincipalId &&
-        revision.credentialDeployment?.proxyDriverId === delivery.id &&
-        revision.credentialDeployment.bindings.some(
-          (binding) => binding.sourceRef.id === sourceRef.id,
-        ) &&
-        source?.ownerCapability === "token_service" &&
-        source.state === "ready" &&
-        source.tokenServiceInstanceId === instanceId &&
-        withdrawals.every((withdrawal) => withdrawal.credentialSourceId !== sourceRef.id)
+      const { namespace, agent, revision, withdrawals, source } = await state.read(
+        async (view) => ({
+          namespace: await view.namespaces.findNamespace(sourceRef.namespaceId),
+          agent: await view.agents.findAgent(sourceRef.namespaceId, agentId),
+          revision: await view.revisions.findRevision(sourceRef.namespaceId, agentId, revisionId),
+          withdrawals: await view.credentialSources.listCredentialWithdrawals(
+            sourceRef.namespaceId,
+            revisionId,
+          ),
+          source: await view.credentialSources.findCredentialSource(
+            sourceRef.namespaceId,
+            sourceRef.id,
+          ),
+        }),
       );
+      signal.throwIfAborted();
+      const deployment = revision?.credentialDeployment;
+      const sourceAllowedByGrant =
+        (source?.type === "github-app-installation" && grant.allowRepositoryAccess === true) ||
+        (source?.type === "oauth2-refresh-token" && grant.allowManagedApiSources === true);
+      if (
+        namespace?.status !== "ready" ||
+        agent?.status !== "active" ||
+        agent.desiredRuntimeState !== "running" ||
+        agent.activeRevisionId !== revisionId ||
+        revision?.servicePrincipalId !== agent.servicePrincipalId ||
+        revision.executionAdmission.version !== 8 ||
+        revision.executionAdmission.mode !== "standalone" ||
+        revision.sandboxDriverId !== delivery.id ||
+        deployment?.proxyDriverId !== delivery.id ||
+        !isDeepStrictEqual(deployment.driver, drivers.credentialDeliveryRegistration?.ref) ||
+        deployment.bindings.some(
+          ({ sourceRef: bound }) => bound.namespaceId !== sourceRef.namespaceId,
+        ) ||
+        !deployment.bindings.some(({ sourceRef: bound }) => bound.id === sourceRef.id) ||
+        source?.ownerCapability !== "token_service" ||
+        source.state !== "ready" ||
+        source.tokenServiceInstanceId !== instanceId ||
+        !sourceAllowedByGrant ||
+        !credentialSourceMatchesSnapshot(
+          source,
+          revisionCredentialSourceSnapshot(revision, sourceRef.id),
+        ) ||
+        withdrawals.length > 0
+      ) {
+        return false;
+      }
+      const iam = controller.selectedDriver("iam");
+      for (const { sourceRef: bound } of deployment.bindings) {
+        const decision = await iam.authorize({
+          principalId: agent.servicePrincipalId,
+          action: "operate",
+          resource: bound,
+        });
+        if (decision.driverId !== iam.id || !decision.allowed) {
+          return false;
+        }
+      }
+      signal.throwIfAborted();
+      return true;
     });
   }
   if (delivery instanceof OpenShellCredentialProxyDriver) {

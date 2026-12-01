@@ -1252,8 +1252,6 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
 
 test("compileStockRoutes deduplicates trailing-slash equivalent paths without dropping both", () => {
   const { routes } = compileStockRoutes({
-    driver: { id: "strands-box-sandbox", implementation: "strands-box" },
-    proxyDriverId: "strands-box-sandbox",
     networkAccessPolicy: {
       allowed: [
         {
@@ -1279,7 +1277,7 @@ test("compileStockRoutes deduplicates trailing-slash equivalent paths without dr
     bindings: [
       {
         bindingRef: "model",
-        consumer: { kind: "model", target: "responses" },
+        consumer: { kind: "model", providerId: "openai" },
         sourceRef: { kind: "credential_source", namespaceId: "ns-1", id: "src-model" },
         projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
       },

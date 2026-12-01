@@ -222,8 +222,8 @@ Agent can use this route. The caller chooses the model, body and hosted tools.
 Set spending limits on the dedicated provider project.
 
 The dedicated-key revision uses a distinct Sandbox identity and ordinary
-`unprotected` admission. Git, GitHub App issuance, additional endpoints,
-standalone search and managed plugins are unavailable in either stock mode.
+`unprotected` admission. In dedicated-key mode, Git, GitHub App issuance,
+additional endpoints, standalone search and managed plugins remain unavailable.
 Before switching launchers, stop the old Agent and confirm retirement with the
 original Worker. Keep that Worker available for cleanup, which can revisit
 earlier revisions, including previews that used the ordinary Driver ID. Use a
@@ -248,24 +248,46 @@ agentGrants:
   - agentId: <saved Agent ID>
     sourceId: <OpenAI Source ID>
     profile: openai-responses
+    allowRepositoryAccess: true # optional: GitHub App Git + PR publication
+    allowManagedApiSources: true # optional: managed API plugin Sources
 ```
 
 Configure the API and Worker identically, then deploy. Only the named Agent
 can use this Source and Responses endpoint under v8 `standalone` admission
-and staged delivery. Leave `sandboxNetworkPolicyCeiling` empty, and leave
-`repositoryNetworkPolicyCeiling` empty unless `allowRepositoryAccess: true` is
-enabled. Executable-specific rules cannot authorize a whole Agent.
+and staged delivery. Leave `sandboxNetworkPolicyCeiling` empty. Executable-specific
+rules cannot authorize a whole Agent.
 
-Withdrawal blocks new OCE HTTP chats and immediately stops token issuance,
-renewal, and delivery. Running processes can still use already-projected
-credentials until an authorized operator stops the Agent (or until a cached
-short-lived rotating token expires). Keep the original API, Worker and grant
-until Stop confirms retirement. Removing the pair disables its checks for
-retained copies.
+#### Opt-in GitHub repositories and managed API Sources
 
-After retirement, rotate a static key by updating the Source and deploying a
-new revision under the same registration. Rotating GitHub App and OAuth2
-Sources refresh in-place via `credsd://` without restarting the Pod. To end
-access, keep the Agent stopped or remove the grant before redeploying. When
-changing registrations, plan to use a new Agent. Deployment and Stop revisit
-earlier revisions and can fail if their registration differs.
+- **Repository access (`allowRepositoryAccess: true`):** Attach a ready GitHub
+  App Source and canonical repository grants within `repositoryNetworkPolicyCeiling`.
+  Add `github.com:443` to `policy.network.endpoints`. To enable pull request
+  creation (`POST /repos/{owner}/{repo}/pulls`) and repository metadata reads
+  (`GET /repos/{owner}/{repo}`), also add `api.github.com:443` and opt in via
+  `githubApiPublication` on the Agent's repository configuration. Without
+  `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
+- **Managed API Sources (`allowManagedApiSources: true`):** Attach static or
+  OAuth2 Connection Template plugin Sources and declare each matching HTTPS
+  host and port in `policy.network.endpoints`.
+- **Node seccomp profile:** Regenerate the node seccomp profile with
+  [`seccomp.py`](../../../deploy/runtime/strands-box/profiles/seccomp.py) or
+  [`generate-strands-box-seccomp.ts`](../../../scripts/generate-strands-box-seccomp.ts)
+  so `mount` permits flags `0x1026` (`4134`, `MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV`)
+  required by `LeafBox` `shell:spawn` when running admitted tools (`git`, `gh`, `curl`).
+
+#### Rotation and retirement limits
+
+- **Live rotation (`credsd://`):** Rotating GitHub App and OAuth2 Sources
+  refresh in-place through the revision `-refresh` Secret and in-Pod `credsd`
+  socket without restarting the Pod. Static model and API keys remain startup
+  snapshots; rotate them by updating the Source after retirement and deploying
+  a new revision under the same registration.
+- **Withdrawal and Stop:** Withdrawing a Source, requesting Stop, or revoking
+  IAM/grant access blocks new OCE HTTP chats and immediately blocks token
+  issuance, renewal, and `-refresh` delivery — even while the Worker is offline.
+  Running processes can still use already-projected static keys or already-cached
+  short-lived rotating tokens (until natural expiry) until an authorized operator
+  stops the Agent and confirms retirement. Keep the original API, Worker and
+  grant until cleanup finishes. Removing the pair disables its checks for
+  retained copies. When changing registrations, plan to use a new Agent because
+  deployment and Stop revisit earlier revisions.

@@ -3422,5 +3422,87 @@ test(
       projected.nativeConfiguration.skills?.entries?.["github-repository-rest"]?.enabled,
       false,
     );
+
+    // Verify the production renewalAuthorizer wired by installTokenServiceDriver fails closed
+    // while Worker is offline on persisted Stop intent, persisted Source withdrawal, or IAM revocation.
+    const boxProxy = active.boxed.selectedDriver("credential_proxy_delivery");
+    const renewalAuthorizer = Reflect.get(boxProxy as object, "renewalAuthorizer") as
+      | ((
+          sourceRef: typeof repoBinding.sourceRef,
+          agent: string,
+          rev: string,
+          signal: AbortSignal,
+        ) => Promise<boolean>)
+      | undefined;
+    assert.equal(typeof renewalAuthorizer, "function");
+
+    // Mark the revision active so it represents a running Strands Box execution.
+    await pool.query(
+      `UPDATE occ.agents
+         SET active_revision_id = $1, desired_runtime_state = 'running'
+       WHERE namespace_id = $2 AND id = $3`,
+      [revisionId, namespaceId, agentId],
+    );
+    assert.equal(
+      await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
+      true,
+      "Active running revision with ready Source and IAM grant must authorize renewal",
+    );
+
+    // (a) Revoked IAM grant immediately blocks renewal while Worker is offline.
+    const iamDriver = active.boxed.selectedDriver("iam");
+    const originalAuthorize = iamDriver.authorize.bind(iamDriver);
+    Object.assign(iamDriver, {
+      async authorize(input: Parameters<typeof originalAuthorize>[0]) {
+        if (input.principalId === revision.servicePrincipalId) {
+          return { driverId: iamDriver.id, allowed: false, reason: "revoked" };
+        }
+        return originalAuthorize(input);
+      },
+    });
+    assert.equal(
+      await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
+      false,
+      "Revoked IAM access must block renewal while Worker is offline",
+    );
+    Object.assign(iamDriver, { authorize: originalAuthorize });
+    assert.equal(
+      await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
+      true,
+    );
+
+    // (b) Persisted Agent Stop while Worker is offline immediately blocks renewal.
+    const stopRes = await active.request("POST", `${base}/agents/${agentId}/stop`);
+    assert.equal(stopRes.statusCode, 202, stopRes.body);
+    assert.equal(
+      await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
+      false,
+      "Persisted Agent Stop must block renewal while Worker is offline",
+    );
+
+    // Restore running state so the append-only withdrawal check isolates Source withdrawal.
+    await pool.query(
+      `UPDATE occ.agents
+         SET active_revision_id = $1, desired_runtime_state = 'running'
+       WHERE namespace_id = $2 AND id = $3`,
+      [revisionId, namespaceId, agentId],
+    );
+    assert.equal(
+      await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
+      true,
+    );
+
+    // (c) Persisted Source withdrawal while Worker is offline immediately blocks renewal.
+    await pool.query(
+      `INSERT INTO occ.credential_withdrawals
+         (namespace_id, agent_id, revision_id, credential_source_id, state, requested_by, requested_at)
+       VALUES ($1, $2, $3, $4, 'pending', $5, now())`,
+      [namespaceId, agentId, revisionId, repoBinding.sourceRef.id, principal.id],
+    );
+    assert.equal(
+      await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
+      false,
+      "Pending Source withdrawal must block renewal while Worker is offline",
+    );
   },
 );
