@@ -1,12 +1,29 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-import { custodyOriginWire } from "./egress-custody-origin-wire.mjs";
+import type { CleanupRegistrar } from "../helpers/cleanup-registrar.ts";
+import { custodyOriginWire } from "./egress-custody-origin-wire.ts";
 
 export const credentialFreeRepository = { id: 7311, full_name: "fixture/credential-free" };
 
-export async function startCustodyRepositoryOrigin(t, configuration) {
-  const observations = [];
+interface OriginConfiguration {
+  readonly certificatePath: string;
+  readonly privateKeyPath: string;
+  readonly bindPort: number;
+  readonly bindHost: string;
+  readonly origin: string;
+}
+
+interface OriginObservation {
+  readonly exactCredentialFreeRead: boolean;
+  finished: boolean;
+}
+
+export async function startCustodyRepositoryOrigin(
+  t: CleanupRegistrar,
+  configuration: OriginConfiguration,
+) {
+  const observations: OriginObservation[] = [];
   const server = custodyOriginWire(
     {
       cert: await readFile(configuration.certificatePath),
@@ -42,12 +59,12 @@ export async function startCustodyRepositoryOrigin(t, configuration) {
 
   t.after(
     () =>
-      new Promise((resolve) => {
-        server.close(resolve);
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
         server.closeAllConnections();
       }),
   );
-  await new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(configuration.bindPort, configuration.bindHost, resolve);
   });
