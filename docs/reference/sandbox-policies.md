@@ -197,10 +197,11 @@ GET requires Agent and SandboxPolicy `read`. If
 `repositoryNetworkPolicySaveSupported` is true, an authorized editor can
 request withdrawal or reset. PUT requires editing enabled, Agent
 `manage_policy`, SandboxPolicy `update`, and the current `expectedVersion`.
+Withdrawal and reset also require SandboxPolicy `read`.
 
 Send `additions: []` and `repositoryNetworkPolicy: []` to withdraw an existing
-list. This requires SandboxPolicy `read` and keeps an empty list saved. If the
-Agent is running, stop it and wait for Stop to succeed to end live access.
+list. Withdrawal keeps an empty list saved. If the Agent is running, stop it
+and wait for Stop to succeed to end live access.
 
 To remove the empty list, clear the Agent's saved Git access. Confirm that the
 Agent is stopped with no selected revision or unfinished deployment, and that

@@ -14,8 +14,9 @@ repository grants** and confirm with **Save deny-all policy**. If the Agent is
 running, stop it. Wait for any Stop to succeed, then clear the Agent's saved
 Git access in **Repositories**.
 In the draft's **Policy denials** tab, open **Manage rules** and choose
-**Reset legacy repository policy**. Confirm with **Reset policy**. You can
-then configure native Git access for the next deployment.
+**Reset legacy repository policy**. Confirm with **Reset policy**. Before
+adding native Git, check the [Agent's deployment history](../../reference/sandbox-policies.md#source-backed-native-git).
+If an earlier revision had unscoped Git access, configure native Git on a new Agent.
 [GitHub App setup and access levels](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
 ## Network denials
