@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-01 03:07"
-last_updated_session: "authoring-run/20abe145-f1d9-4120-9588-db121db780e1"
+updated: "2026-12-02 00:26"
+last_updated_session: "authoring-run/b16639ca-f9a3-4ab9-83db-d7a090e4663c"
 ---
 
 # GitHub Actions testing flow
@@ -206,6 +206,9 @@ preparation, `validateLaneInputsBeforeSideEffects` reads the manifest and
 `runFile` forwards model selectors with `file.env` precedence. Unfocused
 `openshell`, `openshell-policy`, and `openshell-installers` require both
 credentials. `scripts/k3d` scopes preparation with `--selected-file`.
+For [local macOS Podman runs](../testing/kubernetes.md#develop-with-local-containers-and-k3d),
+`scripts/k3d:configure_podman` verifies a Unix `CONTAINER_HOST` with `podman info`
+and exports the socket as `DOCKER_HOST` for k3d.
 
 The reporter retains names, locations, outcomes, failure messages (600 characters) and top frames (240). Redaction removes repository paths, substitutes nonpublic job/child values (8+ characters) with `[env:NAME]`, and masks token/key shapes, URL passwords and `password=` as `[redacted]`. Generated values require a matching shape.
 
@@ -300,6 +303,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 00:26: Trace macOS Podman endpoint selection. (authoring-run/b16639ca-f9a3-4ab9-83db-d7a090e4663c - 31fc7480fd7f7a6d378938f41959ef417135a58e)
 
 - 2026-12-01 03:07: Explain completed-run cooldown skips. (authoring-run/20abe145-f1d9-4120-9588-db121db780e1 - 0927203c08f8d4e20395f894099e47c1f418e24b)
 
@@ -401,11 +406,5 @@ awaits an approved resource ledger.
 - 2026-11-10 16:05: Preserve cleanup failures across missing-state retries. (authoring-run/9259c9bd-8e96-4172-ba73-d945dedd0c0e - ef14f2ab13e47d703fd4bddac3c1862de65b0092)
 
 - 2026-11-10 16:02: Document installation receipt retention. (authoring-run/a06db5de-e6ec-40b7-811e-7f04ff14b7e2 - 242eed4481d16c13227383acd8b58c4d8757ae1f)
-
-- 2026-11-10 15:47: Require final lane cleanup evidence for execution coverage. (authoring-run/8af45432-2706-4ed9-aafd-7750cfea1905 - 60dba17cf36b796aee257e61499803b5dacc5a8c)
-
-- 2026-11-10 13:06: Admit navigation in docs-only CI. (authoring-run/3fcf2723-e440-4ce4-8994-00066241bc2b - 554857e441d9348adfac651bd382c17ffef67c8d)
-
-- 2026-11-10 12:53: Trace cache observations. (authoring-run/9ff30b3c-1145-4acb-9fa3-8a4eb3a5e594 - dd7a47c0e1d7428068bdc79d311ceb07fbea767f)
 
 [GitHub Actions testing documentation history](github-actions-testing/history.md) preserves the older dated entries.

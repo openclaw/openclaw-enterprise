@@ -35,4 +35,15 @@ export function registerLauncherDispatchCases() {
   test("Linux Podman uses its native API socket", async (context) => {
     await runLauncher(context, "podman", ["test"], { platform: "Linux" });
   });
+
+  test("macOS passes the selected Podman socket to k3d when Podman Machine is stopped", async (context) => {
+    await runLauncher(context, "podman", ["test"], { podmanHost: "forwarded" });
+  });
+
+  test("macOS refuses a missing Podman socket even when Podman Machine is available", async (context) => {
+    await assert.rejects(
+      runLauncher(context, "podman", ["info"], { podmanHost: "missing" }),
+      /CONTAINER_HOST must select an existing local Podman socket/,
+    );
+  });
 }

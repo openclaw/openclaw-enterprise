@@ -145,6 +145,19 @@ Default kubeconfig, context and unrelated resources stay intact.
 `OCC_K3D_CONTAINER_ENGINE` selects `docker`/`podman`; `OCC_K3D_STATE_DIR` selects its directory.
 See [local k3d image upgrades](../guides/deploy/local-k3d-image-upgrade.md).
 
+On macOS, select a running rootful Lima instance named `podman-rootful` and a
+state directory for the default Codex Harness.
+
+```sh
+unset CONTAINER_CONNECTION DOCKER_HOST
+export OCC_K3D_CONTAINER_ENGINE=podman
+export CONTAINER_HOST="$(limactl list podman-rootful --format 'unix://{{.Dir}}/sock/podman.sock')"
+export OCC_K3D_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/openclaw-enterprise/k3d-lima-podman-rootful-codex"
+./scripts/k3d info
+```
+
+Expect `Engine: Podman`. Keep the same socket and state directory for cleanup.
+
 ### Run the real-runtime suite directly
 
 Import approved local gateway and Codex images into the fixture cluster and

@@ -49,6 +49,7 @@ type StdoutAction = "get" | "info" | "reset" | "down";
 
 interface LauncherOptions {
   platform?: "Darwin" | "Linux";
+  podmanHost?: "forwarded" | "missing";
   clipboardCommand?: "pbcopy" | "wl-copy";
   apiKey?: string;
   staleDemo?: boolean;
@@ -130,6 +131,7 @@ export async function runLauncher(
   args: readonly string[] = [],
   {
     platform = "Darwin",
+    podmanHost,
     clipboardCommand = "pbcopy",
     apiKey = "test-only-value",
     staleDemo = false,
@@ -169,6 +171,7 @@ export async function runLauncher(
   await writeCommand(bin, clipboardCommand, `/usr/bin/tee '${clipboard}' >/dev/null\n`);
 
   let expectedDockerHost = "";
+  let containerHost = "";
   if (engine === "podman") {
     // After hooks run in registration order: close the server before its directory goes.
     const server = createServer();
@@ -181,10 +184,15 @@ export async function runLauncher(
       server.listen(socket, resolvePromise);
     });
     expectedDockerHost = `unix://${socket}`;
+    const missingSocket = join(root, "absent.sock");
+    if (podmanHost) {
+      containerHost = podmanHost === "forwarded" ? expectedDockerHost : `unix://${missingSocket}`;
+    }
     await writeCommand(
       bin,
       "podman",
-      `if [ "$1" = machine ] && [ "$2" = inspect ]; then printf '%s\\n' '${socket}'; exit 0; fi
+      `if [ "$1" = machine ] && [ "$2" = inspect ]; then printf '%s\\n' '${podmanHost === "forwarded" ? missingSocket : socket}'; exit 0; fi
+if [ "$*" = info ]; then [ "$CONTAINER_HOST" = '${expectedDockerHost}' ]; exit $?; fi
 if [ "$1" = info ] && [ "$2" = --format ]; then printf '%s\\n' '${socket}'; exit 0; fi
 if [ "$1" = image ] && [ "$2" = inspect ]; then [ '${missingBaseImages}' = true ] && exit 1; exit 0; fi
 if [ "$1" = pull ]; then printf '%s\n' "$2" >> '${imagePulls}'; exit 0; fi
@@ -395,6 +403,8 @@ if [ "$1" = scripts/ci/cleanup.ts ]; then rm -f '${join(state, "state.json")}'; 
     env: {
       ...process.env,
       DOCKER_HOST: "",
+      CONTAINER_HOST: containerHost,
+      CONTAINER_CONNECTION: "",
       OPENAI_API_KEY: apiKey,
       CODEX_ACCESS_TOKEN: "",
       OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE: "",

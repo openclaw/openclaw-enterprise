@@ -84,8 +84,22 @@ configure_podman() {
   podman_compose_bin="$(command -v podman-compose)" || return 1
   case "$(uname -s)" in
     Darwin)
-      podman_socket="$($podman_bin machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}' 2>/dev/null)" ||
-        return 1
+      if [[ "${CONTAINER_HOST:-}" == unix://* ]]; then
+        podman_socket="${CONTAINER_HOST#unix://}"
+        [[ "$podman_socket" == /* && -S "$podman_socket" ]] ||
+          fail "CONTAINER_HOST must select an existing local Podman socket"
+        [ -z "${CONTAINER_CONNECTION:-}" ] ||
+          fail "unset CONTAINER_CONNECTION when selecting a Podman socket with CONTAINER_HOST"
+        if [ -n "${DOCKER_HOST:-}" ]; then
+          [[ "$DOCKER_HOST" == unix:///* && "${DOCKER_HOST#unix://}" -ef "$podman_socket" ]] ||
+            fail "DOCKER_HOST and CONTAINER_HOST must select the same Podman socket"
+        fi
+        "$podman_bin" info >/dev/null 2>&1 ||
+          fail "the Podman API at CONTAINER_HOST is unavailable"
+      else
+        podman_socket="$($podman_bin machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}' 2>/dev/null)" ||
+          return 1
+      fi
       ;;
     Linux)
       podman_socket="$($podman_bin info --format '{{.Host.RemoteSocket.Path}}' 2>/dev/null)" ||
