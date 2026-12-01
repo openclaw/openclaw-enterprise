@@ -10,7 +10,7 @@ Grant only the required settings/metadata reads and read/create/update on the In
 
 Route all custody and recovery operations to the active primary. A lagging performance standby or replication secondary can return a superseded credential or a false absence. Bound failover and fail closed until the active route is available. [Vault consistency](https://developer.hashicorp.com/vault/docs/enterprise/consistency)
 
-A single Driver owns the Vault client, so registration as a shared OCE Backend adds no shared capability in this release. [Vault KV v2 API](https://developer.hashicorp.com/vault/api-docs/secret/kv/kv-v2) · [Vault Kubernetes authentication](https://developer.hashicorp.com/vault/api-docs/auth/kubernetes) · [Backend contract](../../../docs/reference/backends.md)
+The bundled private-store implementation owns the Vault client, so registration as a shared OCE Backend adds no shared capability in this release. [Vault KV v2 API](https://developer.hashicorp.com/vault/api-docs/secret/kv/kv-v2) · [Vault Kubernetes authentication](https://developer.hashicorp.com/vault/api-docs/auth/kubernetes) · [Backend contract](../../../docs/reference/backends.md)
 
 ## Identity, writes and retirement
 
@@ -33,4 +33,8 @@ After a timed-out create, an empty read can race the original request. Install a
 
 ## Store identity and rollback
 
-Keep the [existing store identity marker](../../../apps/controller/src/composition/token-service.ts). API bootstraps it once, including concurrent startup. Worker only reads it. A changed physical store must not adopt the old TokenService instance. Refuse switching or rolling back a populated Installation across stores while registrations, live bindings, pending writes or delivery copies still depend on it. Initially support fresh or fully drained Installations. No import, dual write, Vault dynamic engines, lease brokering, standalone Proxy mode or out-of-band credential rotation is proposed.
+Keep the [existing store identity marker](../../../apps/controller/src/composition/token-service.ts) for the default Kubernetes private store, including its current address. For Vault, derive the marker address from the private-store selection instead of the public Kubernetes Secret Driver ID. Bind the marker and allocation receipts to the selected custody domain.
+
+The API alone establishes the active private custody domain and TokenService instance in PostgreSQL, using an atomic first-selection operation. Concurrent API replicas must agree with the committed selection. A Worker reads the store marker and compares its configuration and instance with the committed selection. It cannot create, replace or activate that selection. A mismatch fails startup even when no Source exists. A changed physical store must not adopt the old instance.
+
+Changing stores requires an explicit operator action on a fully drained Installation. Fence old API and Worker processes before committing the new selection, and reject work from the old instance afterward. Refuse the change while TokenService registrations, live Source bindings, pending private writes or Source delivery copies depend on the old store. Public Kubernetes Secrets do not block private-store selection or drainage and remain owned by their original Driver. Initially support fresh or fully drained Installations. No import, dual write, Vault dynamic engines, lease brokering, standalone Proxy mode or out-of-band credential rotation is proposed.
