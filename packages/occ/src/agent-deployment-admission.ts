@@ -315,11 +315,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   ): Promise<ModelCredentialAuthority> {
     if (source.type === "static") {
       if (source.connectionTemplateId !== undefined) {
-        if (source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] !== undefined) {
-          throw new ResourceStateConflictError(
-            "A Connection Template Source cannot use a model provider preset.",
-          );
-        }
         const template = await state.connectionTemplates.findConnectionTemplate(
           source.connectionTemplateId,
         );
