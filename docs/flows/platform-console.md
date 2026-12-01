@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: 2026-11-25
-last_updated_session: authoring-run/edcfef1d-bfa1-402e-bb5b-bf1e12d2fe12
+updated: 2026-11-30
+last_updated_session: authoring-run/b2e838fe-e625-4fad-b121-235bcf871838
 ---
 
 # Platform console request flow
@@ -155,6 +155,11 @@ session. Changed reads, newly readable Namespaces and Refresh rebuild. Cancelled
 returns preserve views. Cancelled Refresh discards them. Discovery, passwords,
 mutations and pending or failed reads prevent reuse. Read-only POSTs permit it.
 
+When Back or Forward reopens an unchanged Agent draft, the **Configuration**
+tab, **Edit Configuration** button or **Configuration JSON** editor can regain
+focus unless the user moved it elsewhere. When the editor regains focus, it
+also restores its scroll position. The **Open Configuration draft** link still focuses the tab.
+
 `console.mts:revalidateMountedAgent` checks session, Namespace, Agent, and detail
 reads. Focus and visibility share checks. Navigation cancels it. Detail errors
 hide protected content. A 5xx permits one retry unless refusal, 429 or delay
@@ -168,11 +173,17 @@ content.
 `api-client.mts:createApiClient` preserves abort and socket failures through
 response bodies without replay.
 
-**Back to Agents** awaits admission and rows for newest readable versions.
-`agents/collection.mts:currentRevision` reads versions off-page. `deniedReadsFor`
+**Back to Agents** awaits admission and rows. Versions load separately.
+`agents/collection.mts:currentRevision` reads off-page versions. `deniedReadsFor`
 retains 403s. Reused deployment cells show **Reading deployment…** after 250 ms
 for at least 150 ms and regain focus. Pending or failed reads resume. Search
 cancels hidden reads (`collection.mts:retireHidden`). Redisplayed rows read once.
+
+Repeated Back restores the focused Agent. On Back or a tab-triggered rebuild, version
+focus waits in its original column. Enter does nothing during the read.
+`collection.mts:fillRevisionCell` focuses the same revision link or reveals the
+Agent name. A missing row returns focus to the heading
+(`console.mts:focusInShownView`). Moving focus or scrolling away takes precedence.
 
 Changed users or session keys clear private state. Missing sessions
 [open sign-in](platform-console/sign-in-return.md).
@@ -192,12 +203,9 @@ return Agent detail and creation to Agents.
 
 `packages/occ/src/namespace-operations.ts:listNamespaces`, `packages/occ/src/agent-queries.ts:listAgents`
 
-Agent and Secret requests use the selected Namespace. OCC filters Installation
-Namespaces and exact Agents by read permission. The Console requests Agents
-only in readable Namespaces.
-`GET /backends` ignores selection and requires Installation `administer` before
-returning safe startup summaries. Empty configuration returns an empty list;
-missing wiring or failed dependencies return errors.
+Agent, Secret and Source requests use the selected readable Namespace; OCC filters exact reads.
+`GET /backends` requires Installation `administer`; missing wiring or dependencies return errors.
+The [Credential Source flow](platform-console/credential-sources.md) traces discovery and registration.
 
 [`secrets.mts:renderSecrets`](../guides/console/secrets.md) lists metadata.
 Actions read `consumers` and advisory `callerPermissions`. Only readable Agents
@@ -281,28 +289,28 @@ Late names preserve state/focus; metadata failures keep IDs; unknown grants stay
 [Save handling](platform-console/agent-editing.md#5-save-authentication-and-deploy-the-first-version)
 owns receipts and draft retirement.
 
-**Open vN Logs** opens the failed version from any version or draft. Logs reserves space;
-Stop and Delete stay put. Direct navigation focuses and scrolls to the output; selecting
-the tab leaves visible output in place. Recovery links scroll their version tab into view
-and focus its tab control, smoothly unless the page rebuilds or motion is reduced.
+Recovery normally offers **Open vN Logs** for the failed version. If the
+Console skips log text, operators see **View vN runtime status in Logs**
+on every visit while status remains available. Status denial hides only
+that version’s status link. An unreadable version or a server refusal of
+log text hides both links. Neither link needs an extra read.
+Recovery focuses and scrolls to Logs, smoothly unless rebuilding or motion is reduced.
+Direct navigation focuses and scrolls to output. Tab selection preserves it. Stop and Delete stay put.
 
-[Runtime logs](agent-runtime-logs.md) explains access. A false `readLogs` in the Agent
-permission answer skips the audited log read. Status `403` hides Pod details, not
-separately authorized logs. Denials last until logout; newly granted `operate` permits another
-status read. Refused reads or downloads clear the rows; late successes cannot restore them or
-download. Refusing allowed log text rereads status at once, superseding stale reads. Back
-rebuilds refused views, else shows the checked page. Refresh keeps rows and cursor until
-replaced; rate-limit notices update at the retry time without rereading. New streams or
-rejected cursors clear rows.
+[Runtime logs](agent-runtime-logs.md) explains access and row handling.
+`readLogs: false` skips the audited text read. Refresh and sign-out clear remembered denials.
+Status `403` hides Pods but preserves authorized logs. Newly granted `operate` permits one retry.
+Revoking readable text triggers a fresh status check. Back rebuilds refused
+views. Rate notices update without rereading.
 
 ### 7. Commit only the current response, or clear the view
 
-`apps/controller/src/console/console.mjs:loadPage`, `logout`
+`apps/controller/src/console/console.mts:loadPage`, `logout`
 
-`loadPage` moves body focus to the destination heading with `preventScroll`,
-including Agents opened from the list. Controls keep focus.
-Tabs use one Tab stop and arrows. Navigation, Namespace changes and logout
-invalidate reads by generation. Refocus events coalesce.
+`loadPage` moves body focus to headings without scrolling, including list → Agent.
+Arrow keys navigate tabs within one Tab stop. If repository edits block Back or
+Forward, `loadPage` restores the URL and focuses the explanation unless interrupted.
+Navigation, Namespace changes and logout invalidate reads by generation. Refocus events coalesce.
 `revalidateMountedAgent` rereads session, Namespace, Agent, version and
 [permissions](platform-console/agent-stop-and-deletion.md#stop-agent).
 
@@ -380,30 +388,14 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
+
+- 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)
+- 2026-11-25 21:19: Blocked repository navigation. (authoring-run/dadb5e9f-d65b-4fae-8fe3-20232e7d6f5c - 2fece6e5c56d39aa228648a166e4d4e6cbc664e9)
+- 2026-11-25 11:30: Trace Namespace Source discovery and write-only registration in Console. (authoring-run/b55a110d-b732-438a-9cbf-aa5480016db9 - 105ffee9962176cf42fc7cfe013b8b94831435db)
+
+- 2026-11-25 08:48: Trace runtime status on return to Logs. (authoring-run/dfe9b6d4-0759-4dc0-8ad6-0df4fe70c747 - 1238aef6d77aa4544bfabfd80215ef1ea7414f2d)
+
 - 2026-11-25 02:20: Trace failed replacement refresh. (authoring-run/edcfef1d-bfa1-402e-bb5b-bf1e12d2fe12 - cdd3ab41242cce4734163c6edc4abe115fd90f83)
-
-- 2026-11-24 10:55: Trace Secret consumer return. (authoring-run/98a91bb0-a61e-44aa-99a8-48df79e1e388 - acd247bba5b03788840efc5f0d1dda7b7fe0c63d)
-
-- 2026-11-22 11:39: Trace Namespace cleanup and keyboard focus. (authoring-run/7befa996-8a20-4b54-9c7c-5d7d18dd0095 - 5768ebdac724be812904dba59ae1c31f749f6bec)
-
-- 2026-11-22 11:28: Clarify Namespace list results. (authoring-run/d86bdf09-8b77-410f-8646-4feb7a9071cf - 5aa97a22d8d7d1ed8ca31a18d9892ad0313e24c6)
-
-- 2026-11-22 11:22: Trace Namespace search and return focus. (authoring-run/25d72135-b5b4-456b-a1c3-25c6dfee5cb1 - d687874b7213584ff916a22cdfccdce48bfe1fc8)
-
-- 2026-11-22 11:17: Trace Secrets search restoration. (authoring-run/6a1f921d-e68d-4ad9-a9b0-733f9344099e - b4bf1f79813c391977b4f58eb92e5241a8eaa8b8)
-
-- 2026-11-22 11:16: Trace the read after Namespace creation. (authoring-run/4f0bae81-577e-4c6c-b34e-daa95bc82a3c - ad54d29adb562767e830020c504302479159c578)
-
-- 2026-11-22 08:59: Trace keyboard search. (authoring-run/d7fa729b-2fe9-40b9-be53-eb2e0051e95c - f3996c521e94d8bf18ff9018069c699dda6913c6)
-
-- 2026-11-22 02:59: Refresh the active Sandbox observation on Agent refocus. (authoring-run/2adc51f8-4b63-4436-af89-e2e8c4bb112b - 72a9006ec8c4b7a6e40947d75938f1518c7da364)
-- 2026-11-21 19:15: Bind lookup. (authoring-run/71c8077a-06c3-42e4-9baf-a6bed016ab3d - e263cecbf94cb066d7c1b7879c57f47906ad495b)
-- 2026-11-21 17:32: Preserve Agent URLs during lookup. (authoring-run/69ddfde5-0b74-4693-aebc-0deb1f64b083 - d91fdd7efd430c326419e17dacb9ce05d3aa5d2c)
-- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
-- 2026-11-20 16:29: Update source pointers for runtime observation and fleet inventory. (authoring-run/c41017eb-dc85-4c43-90e8-3040fbace6ac - c6acc7271f7753f74d3657251f23a036c08e671c)
-
-- 2026-11-10 19:58: Confirm Agent permissions on foreground replacement views. (authoring-run/57445f4b-6a65-40ef-9674-e13c069e9ba1 - 218f9a954709d3b45b33c1155ff8bd0f08c71c9b)
-
-- 2026-11-10 19:34: Apply fresh Agent permissions on tab return and honor the latest retry deadline. (authoring-run/0b2e6bf4-e95a-40bc-bb95-bfba7d8bf0d6 - 62a330c3d6f9bb36f2772b6bcbae9c6d07063c2a)
 
 [Platform console request documentation history](platform-console/history.md) preserves the older dated entries.

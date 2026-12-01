@@ -6,7 +6,9 @@ import {
   credentialSourceMatchesSnapshot,
   isNativeStagedRepositoryRevision,
   revisionCredentialSourceSnapshot,
+  type ComputeDriver,
   type PrivateSecretStore,
+  type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import {
   CredentialDeliveryFailedError,
@@ -14,12 +16,12 @@ import {
   type OpenClawController,
   type PlatformStateStore,
 } from "@openclaw-enterprise/occ";
-import { asRecord } from "@openclaw-enterprise/utils";
 import type { FastifyInstance } from "fastify";
 
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ.ts";
+import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
 import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell.ts";
@@ -27,6 +29,20 @@ import type { InstallationRuntimeDrivers } from "./installation-config.ts";
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Current composition qualification; other owners and Compute transports require separate proof. */
+export function gatewayStartupSourceDelivery(
+  drivers: InstallationRuntimeDrivers | undefined,
+): (compute: ComputeDriver, owner: TokenServiceDriver) => boolean {
+  return (compute, owner) =>
+    drivers !== undefined &&
+    compute === drivers.computeDriver &&
+    compute instanceof KubernetesComputeDriver &&
+    owner instanceof OCCTokenServiceDriver &&
+    owner.id === drivers.installation.drivers.token_service?.id &&
+    drivers.installation.drivers.token_service?.implementation ===
+      OCCTokenServiceDriver.implementation;
+}
 
 /** The marker belongs to the selected Secret Driver's private store ownership. */
 async function credentialStoreIdentity(
@@ -57,7 +73,7 @@ async function credentialStoreIdentity(
   return value;
 }
 
-/** Install the selected owner after the private Secret store is available. */
+/** Activate and install the selected TokenService owner. */
 export async function installTokenServiceDriver(
   controller: OpenClawController,
   drivers: InstallationRuntimeDrivers | undefined,
@@ -77,35 +93,10 @@ export async function installTokenServiceDriver(
     if (!backend || !(delivery instanceof OpenShellCredentialProxyDriver)) {
       throw new Error("The OpenShell TokenService requires its paired native Credential Proxy.");
     }
-    const client = backend.client.clientForNamespace("");
-    const readStoreIdentity = async (signal: AbortSignal) => {
-      const [workspace, info] = await Promise.all([
-        client.getWorkspace("default", signal),
-        client.getGatewayInfo?.(signal),
-      ]);
-      const extensions = Array.isArray(info?.extensions) ? info.extensions : [];
-      const credentialDrivers = extensions.map(asRecord).filter((extension) => {
-        const kind = extension?.kind;
-        return kind === 2 || kind === "EXTENSION_KIND_CREDENTIAL_DRIVER";
-      });
-      const credentialStore = credentialDrivers[0];
-      if (
-        workspace?.name !== "default" ||
-        !workspace.id ||
-        !uuid.test(workspace.id) ||
-        (workspace.phase !== "WORKSPACE_PHASE_ACTIVE" && workspace.phase !== 1) ||
-        credentialDrivers.length !== 1 ||
-        credentialStore?.configured_name !== "openshell-driver-db-credstore" ||
-        credentialStore.implementation_name !== "openshell/openshell-driver-db-credstore"
-      ) {
-        throw new DependencyUnavailableError(
-          "The OpenShell TokenService preview requires the Gateway's local credential store.",
-        );
-      }
-      // The Gateway persists this undeletable Workspace in the same database as local Providers.
-      return workspace.id;
-    };
-    const storeIdentity = await readStoreIdentity(AbortSignal.timeout(30_000));
+    const storeIdentity = await OpenShellTokenServiceDriver.readStoreIdentity(
+      backend,
+      AbortSignal.timeout(30_000),
+    );
     const instanceId = await controller.activateTokenServiceInstance(
       selection.id,
       `openshell:${backend.id}:${storeIdentity}`,
@@ -114,11 +105,9 @@ export async function installTokenServiceDriver(
       id: selection.id,
       tokenServiceInstanceId: instanceId,
       backend,
+      storeIdentity,
       state,
-      resolveNamespace: async (namespace, signal) => {
-        if ((await readStoreIdentity(signal)) !== storeIdentity) {
-          throw new DependencyUnavailableError("The OpenShell TokenService store changed.");
-        }
+      resolveNamespace: async (namespace) => {
         const placed = await drivers.computeDriver.resolveSandboxNamespace?.(namespace);
         if (!placed) {
           throw new DependencyUnavailableError(
@@ -129,8 +118,12 @@ export async function installTokenServiceDriver(
       },
       credentialProxy: delivery,
     });
-    delivery.bindNativeSourceResolver((sourceRef, signal) =>
-      owner.resolveNativeProvider({ sourceRef, tokenServiceInstanceId: instanceId }, signal),
+    delivery.bindNativeSourceResolver((sourceRef, signal, purpose) =>
+      owner.resolveNativeProvider(
+        { sourceRef, tokenServiceInstanceId: instanceId },
+        signal,
+        purpose,
+      ),
     );
     controller.registerDriver(owner);
     controller.selectDriver("token_service", owner.id);
@@ -188,7 +181,12 @@ export async function installTokenServiceDriver(
       role,
     ),
     options.githubAppIssuerOptions,
-    drivers.repositoryRegistry === undefined ? undefined : { registry: drivers.repositoryRegistry },
+    drivers.repositoryRegistry === undefined
+      ? undefined
+      : {
+          registry: drivers.repositoryRegistry,
+          repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
+        },
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
