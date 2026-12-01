@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: "2026-11-30"
-last_updated_session: "authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460"
+last_updated_session: "authoring-run/dc4bd35e-5a35-48dc-9eef-37b8e241ed04"
 ---
 
 # Production Startup Flow
@@ -81,13 +81,16 @@ Queries reconnect.
 ### 1. Prepare native production inputs
 
 `scripts/diagnose-kubernetes-prerequisites.ts:diagnose`
-[checks prerequisites](../guides/deploy/prerequisite-diagnosis.md) before Helm.
-It pins the kubeconfig, disables kubectl preferences and rejects redirects over
-private Unix sockets. Exec plugins require opt-in. For a Service dependency, it
-reads the Service and checks the named NetworkPolicy's egress grants.
+[checks prerequisites](../guides/deploy/prerequisite-diagnosis.md).
+It pins kubeconfig and any selected `KUBERC` policy.
+`--require-kuberc` rejects a missing policy. Without one, exec requires
+an explicit opt-out. Each read retries the local proxy connection only on
+`ENOENT` or `ECONNREFUSED` during startup. If the proxy exits or the deadline
+expires while connecting, the report says no GET was sent for that read.
+Once connected, the tool rechecks policy and sends one GET without following
+redirects or replaying the request. Service checks compare NetworkPolicy egress grants.
 [EKS inventory](../guides/deploy/prerequisite-diagnosis.md#collect-eks-addresses)
-requires opt-in for all credentials. It verifies the account, ARN, endpoint
-and CA before reading API Service and EndpointSlice addresses.
+verifies account, ARN, endpoint and CA before reading Service and EndpointSlice addresses.
 
 `deploy/helm/openclaw-enterprise/values.yaml:1`
 
@@ -103,16 +106,15 @@ inputs, rewrites Driver configuration, nor infers runtime images.
 
 ### 2. Precreate the bootstrap credential Secret
 
-`deploy/helm/openclaw-enterprise/templates/jobs.yaml:1` projects the precreated
-`bootstrap.credentials.secretName` only on install. Bootstrap alone mounts it
-read-only at `/run/openclaw-bootstrap`; migration, API and worker receive neither
-input. Token automount stays disabled; bootstrap needs no Secret API access.
+`deploy/helm/openclaw-enterprise/templates/jobs.yaml:1` mounts the precreated
+`bootstrap.credentials.secretName` read-only at `/run/openclaw-bootstrap`
+only for bootstrap on install. Token automount stays disabled. Bootstrap needs
+no Secret API access.
 
-`scripts/lib/bootstrap-credentials.ts:bootstrapCredentials` follows Secret
-symlinks and validates both files before credential creation. See the
-[input contract](../reference/authentication.md#installation-and-account-ownership).
-Upgrades verify the existing Installation without projecting inputs. Editing
-retained sources does not rotate credentials.
+`scripts/lib/bootstrap-credentials.ts:bootstrapCredentials` follows Secret symlinks
+and validates both [input files](../reference/authentication.md#installation-and-account-ownership)
+before creating credentials. Upgrades verify the Installation without mounting
+them. Editing retained files does not rotate credentials.
 
 ### 3. Run Helm initialization
 
@@ -176,14 +178,14 @@ roles, catalogs and grants against native or reviewed restore digests before DDL
 Unfinished managed TokenService registrations block check and apply on 0085
 (`MIGRATION_REGISTRATION_PENDING`, enforced in SQL).
 
-[Upgrade preflight](coordinated-production-upgrade.md) checks before shutdown.
-Unexpired, unfinished Codex device logins block [0095](../../migrations/0095_credential_cutover.sql)
-(`MIGRATION_DEVICE_LOGIN_PENDING`). On 0095–0096, `checkMigration0097` checks retained
-consent (even consumed or expired) and template-backed OAuth Sources
-(`MIGRATION_OAUTH_CONNECTIONS_PENDING`) before confidential Clients
-(`MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED`), matching [0097](../../migrations/0097_oauth_endpoint_authority.sql).
-Both migrations recheck.
-Apply skips Drizzle only for completed history with `transaction_read_only` off.
+[Upgrade preflight](coordinated-production-upgrade.md) runs before shutdown.
+Before 0095, `checkMigration0095` guards [0095](../../migrations/0095_credential_cutover.sql)
+(`MIGRATION_CREDENTIAL_CUTOVER_BLOCKED`: legacy PATs, OAuth custody/Clients/consent,
+standalone v8 Repository revisions, active Gateway delivery/work;
+`MIGRATION_DEVICE_LOGIN_PENDING`: pending Codex logins). On 0095–0096,
+`checkMigration0097` guards OAuth consent/Sources (`MIGRATION_OAUTH_CONNECTIONS_PENDING`)
+before confidential Clients (`MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED`).
+Apply rechecks; completed history skips Drizzle with `transaction_read_only` off.
 
 `scripts/lib/bootstrap-configuration.ts:bootstrapConfiguration` requires an HTTPS
 Console origin before database access, including during `--verify-existing`.
@@ -246,64 +248,55 @@ Git owner, receipt listener, metrics, and database. It continues after errors an
 until grace expires. Failed startup closes the installed Driver package, even
 if refused, and preserves the original error.
 
-When set, `controlPlane.nodeSelector` places the API, worker, migration,
-bootstrap, and private proxy on reviewed control-plane nodes. The
-`deploy/helm/openclaw-enterprise/templates/gateway-routing.yaml` template sets
-`EnvoyProxy.spec.provider.kubernetes.envoyDeployment.pod`. Compute owns tenant
-Gateway and Agent placement.
+Optional `controlPlane.nodeSelector` places API, worker, migration,
+bootstrap and private proxy on reviewed nodes.
+`deploy/helm/openclaw-enterprise/templates/gateway-routing.yaml` sets
+`EnvoyProxy.spec.provider.kubernetes.envoyDeployment.pod`. Compute places tenant
+Gateways and Agents.
 
-With `database.caSecretName`, `_helpers.tpl` rejects CA paths that would mask
-active client mounts. It normalizes relative paths, dot segments, and trailing
-slashes for comparison and emits accepted paths as supplied.
+With `database.caSecretName`, `_helpers.tpl` rejects paths masking active client
+mounts. It normalizes relative paths, dot segments and trailing slashes for
+comparison only.
 
-The [control-plane NetworkPolicies](../../deploy/helm/openclaw-enterprise/templates/networkpolicies.yaml)
-keep release ingress restricted. The release-wide default deny selects API and
-worker Pods, but Kubernetes combines selected egress grants: a policy for
-components `api` and `worker` allows unrestricted egress. Initialization has a
-separate DNS, database, and Kubernetes API grant. Agent, Sandbox, collector, and
-proxy Pods do not receive the control-plane grant. Pre-install initialization
-retains its hook DNS and database grants.
+[NetworkPolicies](../../deploy/helm/openclaw-enterprise/templates/networkpolicies.yaml)
+restrict release ingress. Kubernetes combines grants. Despite release-wide
+default deny, only `api` and `worker` components receive the unrestricted
+control-plane egress grant. Initialization allows DNS, database and Kubernetes
+API access. Pre-install hooks retain DNS and database grants.
 
-Managed channel egress uses one installation configuration for the reserved
-OCC provider listener and per-Agent listener allocation. The listener fleet
-restricts ingress to its authorized callers. Startup records an unavailable
-listener as a warning; channel operations fail closed while OCC stays available.
-See [channel egress](channel-egress.md).
+[Channel egress](channel-egress.md) configures the reserved OCC provider
+listener and per-Agent listener allocation together. Listeners admit only
+authorized callers. If unavailable, startup warns, channel operations fail
+closed and OCC stays available.
 
-The Kubernetes Compute Driver queries the API server version and verifies
-authenticated Namespace access. Below the supported 1.35 baseline, the API logs
-`compute.preflight-warning` with both versions and continues. An invalid version
-response, unreachable API, or failed Namespace access fails preflight.
+The Kubernetes Compute Driver checks API server version and authenticated Namespace access.
+Below 1.35, the API logs both versions (`compute.preflight-warning`) and continues.
+Preflight fails on invalid versions, unreachable API or failed Namespace access.
 
-The worker independently validates production settings, opens the same
-application-role database, loads selected Drivers, validates IAM, runs Compute
-preflight with the same advisory warning, emits `worker.started`, and polls
-durable Namespace/AgentRevision work. Readiness requires fresh queue-health
-observations; neither process receives the bootstrap credential projection.
+The worker validates settings, connects as the application role, loads Drivers,
+checks IAM, runs Compute preflight, emits `worker.started` and polls durable
+Namespace/AgentRevision work. Readiness requires fresh queue health.
 
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
 
-With `repository` selected, both processes load the same registry and construct
-`GitHubRepositoryPolicy`; the GitHub Backend's `drivers.repo` member must equal
-`repository.id`. Only native delivery loads the Unix client and CA reader used by
-`GitHubNativeRepositorySender`. Startup refuses the retired Installation
-`drivers.repo`. API startup performs no control operation and loads no App key.
-With prepared repository Git, the worker reads the App key at startup and exits
-before readiness with `PREPARED_GITHUB_APP_KEY_INVALID` if it cannot sign.
-The worker owns session lifecycle; API readiness remains database-backed.
+With `repository`, API and worker load the same registry and construct
+`GitHubRepositoryPolicy`. The GitHub Backend's `drivers.repo` must match
+`repository.id`. Startup rejects Installation-level `drivers.repo`. Only native
+delivery loads `GitHubNativeRepositorySender`'s Unix client and CA reader.
+API startup loads no App key and sends no control request. Readiness checks
+PostgreSQL. The worker owns sessions. With prepared Git it checks the App key
+at startup, exiting before readiness on signing failure (`PREPARED_GITHUB_APP_KEY_INVALID`).
 
 `apps/controller/src/composition/repository-credentials/projected-inputs.ts:prepareProjectedInputs`
 
-Beside the single worker, the optional service pins a projection generation,
-copies config/key/TLS/registry inputs into owned private regular files, validates
-the selected Backend and exact Service origin, then starts both listeners through
-the protected loader. App/TLS private material stays in its container; only the
-worker receives a projected Kubernetes API token. They share only the private
-control volume. The Pod uses `Recreate` and a 75-second termination grace period.
-Readiness requires both the service's Unix-listener probe and the worker's
-queue-health probe. The worker retries unavailable session operations through
-its Driver contract. Neither component has independent high availability.
-Repository runtime reconciliation continues in the
+The optional sidecar pins one projection generation, copies config/key/TLS/registry
+into owned private regular files, validates Backend and exact Service origin, then
+starts both listeners through the protected loader. App/TLS private material
+stays in the sidecar. Only the worker receives a projected Kubernetes API
+token. They share only the private control volume. The single `Recreate` Pod
+has 75 seconds to terminate. Readiness requires the Unix-listener and worker
+queue-health probes. The worker retries unavailable session operations through its Driver.
+Neither has independent high availability. See the
 [Agent repository credential flow](agent-repository-credentials.md).
 
 ### 5. Use the retained key and prove authenticated access
@@ -324,11 +317,10 @@ The shell initializes the missing annotation, patches with UID and
 
 ## Debugging and Verification
 
-- Check credential Secret names and keys, not values. Missing Secrets prevent
-  mounts; `BOOTSTRAP_INPUT_INVALID` indicates rejected contents.
-- Upgrade Jobs must omit bootstrap projections. Rendering does not prove live
-  mounts or authentication.
-- If the chart requires initialization, [confirm the recorded Job completed](../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
+- Check credential Secret names and keys only. Missing Secrets prevent mounts.
+  `BOOTSTRAP_INPUT_INVALID` indicates rejected contents.
+- Upgrade Jobs omit bootstrap projections. Rendering proves neither mounts nor authentication.
+- For initialization, [verify Job completion](../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
   before checking API and worker rollouts.
 - `pnpm db:migrate:production --check` checks history without applying migrations.
   On `MIGRATION_HISTORY_UNSUPPORTED`, inspect the database. Initialization never repairs the ledger.
@@ -350,11 +342,10 @@ The shell initializes the missing annotation, patches with UID and
   `AUTH_SECRET_INVALID`, `AUTH_BASE_URL_INVALID` and administrator/IAM mismatch.
 - Changing an external startup Secret alone does not restart the API or worker;
   run an explicit rollout and repeat readiness plus authenticated proof.
-- `tests/integration/production-kubernetes-packaging.test.mjs` renders the
-  chart; it does not prove deployment or model execution.
-- `tests/integration/installation-handoff-k3d-real.test.ts` exercises the CLI with
-  rendered Jobs, real named-Job RBAC, and replacement UIDs; suspended Jobs avoid
-  migration/bootstrap execution. See [Kubernetes tests](../testing/kubernetes.md).
+- `tests/integration/production-kubernetes-packaging.test.mjs` checks rendering only.
+- `tests/integration/installation-handoff-k3d-real.test.ts` checks CLI handoff with
+  real named-Job RBAC and replacement UIDs. Suspended Jobs skip migration and
+  bootstrap. See [Kubernetes tests](../testing/kubernetes.md).
 
 ## Related docs
 
@@ -374,11 +365,21 @@ The shell initializes the missing annotation, patches with UID and
 
 ## Changelog
 
+- 2026-11-30 22:48: Explain which local connection failures retry and when a read may have reached the API. (authoring-run/dc4bd35e-5a35-48dc-9eef-37b8e241ed04 - 4b69877a1d49efc9518d1b556954b270eac8c3d6)
+
+- 2026-11-30 10:03: Reconcile prerequisite policy and upgrade checks. (authoring-run/4d640ef4-035a-4d1c-9e62-dff32c82a0dc - 700bdb7e2111fc142b089bbf99a6023991640498)
+
 - 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
 
 - 2026-11-30 07:27: Trace OAuth preflight refusal. (authoring-run/08477ed1-bf6a-436c-9259-6ac40e33509d - c8e97b1409760db8c0ceb6c238c84ed19dc09981)
 
+- 2026-11-25 06:36: Enforce the selected kuberc policy. (authoring-run/57102818-ae10-4101-97ab-94643c12fcf3 - 895e90b817f3279fef3440363074657a811b0c0d)
+
 - 2026-11-25 06:34: Trace device login refusal. (authoring-run/0ad789eb-4f86-4c27-93c3-08f6e51106f7 - 738d973508be39f8c8f426d7e4688d209d094404)
+
+- 2026-11-25 04:07: Wait for the private proxy before a read. (authoring-run/178ebf38-4eb3-485d-9582-a65c54236dbf - 5d3ecae51db52a4b559e0731cf6b6801617f5761)
+
+- 2026-11-24 23:03: Check the selected credential plugin policy before Kubernetes reads. (authoring-run/16c42be4-2ccf-4749-aa31-ff8545237a2d - a012271e4e3b5d6688fcfb49c2803e4c7faf4390)
 
 - 2026-11-24 21:59: Limit Service checks to egress. (authoring-run/d640fdf3-e74c-4b97-a2b2-603febc1a78c - cabc3559c04447fc30ae80675db688c23d673e48)
 

@@ -56,7 +56,7 @@ function lookup(
   return context.request(`${namespacePath(context.namespaceId)}/channel-directory/lookup`, {
     method: "POST",
     readOnly: true,
-    body,
+    body: { ...body, provider: "slack" },
     ...(signal ? { signal } : {}),
   }) as Promise<ChannelDirectoryResult>;
 }
@@ -354,10 +354,11 @@ export function createSlackDirectoryField({
     results,
     pagination,
   );
+  const searchLabel = element("label", { for: search.id }, label);
   const field = element(
     "div",
     { className: "slack-directory-field" },
-    element("label", { for: search.id }, label),
+    searchLabel,
     control,
     element("div", { className: "slack-directory-input" }, chips, search),
     panel,
@@ -844,6 +845,12 @@ export function createSlackDirectoryField({
   control.addEventListener("change", refresh);
   refresh();
   return Object.assign(field, {
+    isCurrent: () => context.isCurrent() && boundSourceId === getSourceId(),
+    setLabel(value: string) {
+      searchLabel.textContent = value;
+      search.setAttribute("aria-label", value);
+      results.setAttribute("aria-label", `${value} results`);
+    },
     refreshValue: refresh,
     refreshNames() {
       namesActive = true;

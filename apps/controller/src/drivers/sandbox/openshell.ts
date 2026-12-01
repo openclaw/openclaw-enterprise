@@ -1136,6 +1136,13 @@ export async function harnessRuntimeCredentials(
   });
 }
 
+/** Format a domain-separated hash as an RFC 9562 version-8 UUID. */
+function gatewayRequestUuid(input: string): string {
+  const hex = sha256Hex(input, 32);
+  const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20)}`;
+}
+
 /** Attempt 0 is the revision UUID; later attempts are stable RFC 9562 version-8 UUIDs. */
 function createRequestIds(revisionId: string): readonly string[] {
   const uuid = revisionUuid(revisionId);
@@ -1143,9 +1150,7 @@ function createRequestIds(revisionId: string): readonly string[] {
     if (attempt === 0) {
       return uuid;
     }
-    const hex = sha256Hex(`openclaw.dev/openshell-create-sandbox/v1\0${uuid}\0${attempt}`, 32);
-    const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20)}`;
+    return gatewayRequestUuid(`openclaw.dev/openshell-create-sandbox/v1\0${uuid}\0${attempt}`);
   });
 }
 
@@ -5819,7 +5824,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         expectedResourceVersion: input.expectedProviderVersion,
         requestId:
           staged && input.operationId === context.revision.id
-            ? revisionUuid(input.operationId)
+            ? gatewayRequestUuid(
+                `openclaw.dev/openshell-staged-policy/v1\0${revisionUuid(input.operationId)}\0${input.expectedProviderVersion}`,
+              )
             : input.operationId,
       },
       context.signal,

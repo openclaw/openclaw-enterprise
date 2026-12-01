@@ -256,4 +256,39 @@ test("stock rendering refuses credential aliases, extra authorities and another 
     () => render({ ...context, revision: { ...context.revision, sandboxPolicy } }, routing),
     unsupported,
   );
+  // The transport fixture can describe both repositories. A saved executable
+  // grant and a repository binding still must not become whole-Agent authority.
+  const both = [
+    { repository: "owner/contributor", access: "write" },
+    { repository: "owner/read", access: "read" },
+  ];
+  const revision = {
+    ...context.revision,
+    repositoryCredentials: {
+      ...repositoryCredentials,
+      bindings: both.map(({ repository }) => ({
+        repositoryRef: repository,
+        backendId: "github",
+        profile: "github-repository",
+        grant: {
+          providerInstanceId: "github",
+          repositoryId: repository,
+          grantId: `grant-${repository}`,
+        },
+      })),
+    },
+    sandboxPolicy: {
+      ...sandboxPolicy,
+      additions: [
+        {
+          id: "git",
+          binary: "/usr/lib/git-core/git-remote-https",
+          host: "github.com",
+          ports: [{ from: 443, to: 443 }],
+        },
+      ],
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(both, both)!,
+    },
+  };
+  assert.throws(() => render({ ...context, revision }, routing), unsupported);
 });
