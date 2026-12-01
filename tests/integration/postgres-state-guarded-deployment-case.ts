@@ -36,7 +36,7 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
     import("../../apps/controller/src/drivers/token-service/occ.ts"),
     import("../../apps/controller/src/composition/production-harness.ts"),
     import("../helpers/postgres-harness-auth.ts"),
-    import("../helpers/harness-configuration.mjs"),
+    import("../helpers/harness-configuration.ts"),
   ]);
   const pool = new Pool({ connectionString: databaseUrl });
   context.after(() => pool.end());
