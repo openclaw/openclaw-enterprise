@@ -494,13 +494,14 @@ type MaterialObserver = (
   context: CredentialDeploymentContext,
   expected: CredentialDeploymentConfiguration,
   target: Awaited<ReturnType<StrandsBoxSandboxDriver["stagedTarget"]>>,
-) => Promise<{ current: boolean } | undefined>;
+) => Promise<{ current: boolean; requireOwner: () => undefined } | undefined>;
 
 export class StrandsBoxSandboxDriver implements SandboxDriver {
   private observeMaterial?: MaterialObserver;
 
   bindMaterialObserver(observe: MaterialObserver) {
     this.observeMaterial = observe;
+    return () => this.observeMaterial === observe;
   }
 
   static readonly configurationSchema = configurationSchema;
@@ -1040,7 +1041,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     if (!observed.current) {
       throw new Error("The projected Box credential version changed.");
     }
-    return { target, resource, existing };
+    return { target, resource, existing, requireOwner: observed.requireOwner };
   }
 
   /** Maintenance may refresh DNS on the owned policy. It cannot create resources or release a held launcher. */
@@ -1086,9 +1087,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   }
 
   async activateStagedHarness(context: ExecutionContext): Promise<void> {
-    const { resource, existing } = await this.preparedRelease(context);
+    const { resource, existing, requireOwner } = await this.preparedRelease(context);
     if (!existing) {
       // Create only. A lost reply is reconciled by the next activation pass.
+      requireOwner();
       await api(context).create(resource);
     }
   }
