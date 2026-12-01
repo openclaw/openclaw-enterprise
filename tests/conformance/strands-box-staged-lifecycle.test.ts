@@ -15,7 +15,16 @@ import {
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
-import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
+import {
+  DependencyUnavailableError,
+  InMemoryPlatformState,
+  InstalledDriver,
+  OpenClawController,
+  ResourceStateConflictError,
+} from "../../packages/occ/src/index.ts";
+import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import { stagedStockFixture } from "../fixtures/strands-box.ts";
@@ -24,20 +33,31 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 test("Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears", async (t) => {
   const modelKey = randomUUID();
-  const instanceId = randomUUID();
   const installationId = "ins_" + randomUUID();
+  const installation = {
+    id: installationId,
+    name: "Box test",
+    createdAt: new Date().toISOString(),
+  };
   const store = new InMemoryPlatformState();
-  const privateSecrets = createTestSecretDriver().privateSecrets;
+  await store.transact((unit) => unit.installations.createInstallation(installation));
+  const secretDriver = createTestSecretDriver();
+  const { privateSecrets } = secretDriver;
+  const base = createInstallationDriverConfiguration();
+  const drivers = await loadInstallationFile(t, {
+    ...base,
+    drivers: { ...base.drivers, token_service: { id: "occ", configuration: {} } },
+  });
+  assert.ok(drivers);
+  const runtime = { ...drivers, secretDriver };
+  const bootstrap = new OpenClawController(installation, { state: store });
+  await installTokenServiceDriver(bootstrap, runtime, store);
+  const owner = bootstrap.selectedDriver("token_service");
+  const instanceId = bootstrap.currentTokenServiceInstanceId();
   const creation = t.mock.method(privateSecrets, "create");
-  const owner = new OCCTokenServiceDriver(
-    "token-service",
-    installationId,
-    privateSecrets,
-    instanceId,
-    store,
-  );
   const {
     staged,
+    stagedOptions,
     sandbox: driver,
     proxy,
     fixture,
@@ -48,19 +68,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   } = await stagedStockFixture({
     instanceId,
     registerSource: async (namespace) => {
-      await store.transact(async (unit) => {
-        await unit.installations.createInstallation({
-          id: installationId,
-          name: "Box test",
-          createdAt: new Date().toISOString(),
-        });
-        await unit.installations.selectTokenServiceInstance({
-          id: instanceId,
-          driverId: owner.id,
-          storeIdentity: randomUUID(),
-        });
-        await unit.namespaces.createNamespace(namespace);
-      });
+      await store.transact((unit) => unit.namespaces.createNamespace(namespace));
       const source = await owner.createSource(
         {
           type: "static",
@@ -88,7 +96,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   creation.mock.restore();
   // Change only the authoritative version, with the same model key. Restore the
   // original test store after checking the held launcher's refusal.
-  async function withNewVersion(check: () => Promise<void>) {
+  async function withSimulatedVersionDrift(check: () => Promise<void>) {
     await owner.updateSource(sourceInstance, { secret: modelKey }, t.signal);
     try {
       assert.notEqual((await owner.resolveCredential(sourceInstance, t.signal)).version, version);
@@ -251,7 +259,24 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await assert.rejects(driver.activateStagedHarness(context), pending);
   receipt = undefined;
 
-  proxy.bindProjectionVerifier(owner.verifyStaticProjection.bind(owner));
+  // Use production composition for both initial binding and recovery.
+  const registration = new InstalledDriver(
+    { id: driver.id, implementation: driver.implementation, configuration: stagedOptions },
+    { capabilities: { sandbox: driver, credential_proxy_delivery: proxy } },
+  );
+  async function startController() {
+    const controller = new OpenClawController(installation, { state: store });
+    controller.registerDriver(proxy);
+    controller.selectDriver("credential_proxy_delivery", proxy.id);
+    await installTokenServiceDriver(
+      controller,
+      { ...runtime, credentialDeliveryRegistration: registration },
+      store,
+    );
+    assert.equal(controller.currentTokenServiceInstanceId(), instanceId);
+    return controller;
+  }
+  const controller = await startController();
   let resolved = 0;
   const push = {
     ...expected,
@@ -320,7 +345,10 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         },
       ],
     }),
-    /does not match its Source/,
+    {
+      name: "ResourceStateConflictError",
+      message: "The projected static credential does not match its Source.",
+    },
   );
   assert.equal(resources.has(materialKey), false);
   for (const { reply, stored, error } of [
@@ -329,7 +357,14 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     { reply: "changed", stored: "original", error: invalidDelivery },
     { reply: "original", stored: "changed", error: invalidDelivery },
     { reply: "empty", stored: "original", error: invalidDelivery },
-    { reply: "different UID", stored: "original", error: /Cannot confirm/ },
+    {
+      reply: "different UID",
+      stored: "original",
+      error: {
+        name: "DependencyUnavailableError",
+        message: "Cannot confirm the Box credential projection.",
+      },
+    },
     { reply: "original", stored: "original", error: undefined },
   ]) {
     await t.test(`checks create and adoption (reply ${reply}, stored ${stored})`, async (t) => {
@@ -442,7 +477,64 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
   receipt = report;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
-  await withNewVersion(async () => {
+  await t.test("an owner change during verification blocks release", async (t) => {
+    const replacement = new OCCTokenServiceDriver(
+      "replacement",
+      installationId,
+      privateSecrets,
+      randomUUID(),
+      store,
+    );
+    controller.registerDriver(replacement);
+    t.after(() => {
+      controller.selectDriver("token_service", owner.id);
+    });
+    const read = privateSecrets.withValue.bind(privateSecrets);
+    const changeSelection: typeof read = async (ref, use) => {
+      const result = await read(ref, use);
+      controller.selectDriver("token_service", replacement.id);
+      return result;
+    };
+    const reads = t.mock.method(privateSecrets, "withValue", changeSelection);
+    await assert.rejects(driver.activateStagedHarness(context), DependencyUnavailableError);
+    assert.equal(controller.selectedDriver("token_service"), replacement);
+    assert.equal(resources.has(releaseKey), false);
+    await assert.rejects(proxy.getDeploymentStatus(context, expected), DependencyUnavailableError);
+    assert.equal(reads.mock.callCount(), 1);
+  });
+  await t.test("rebinding the same Source during verification blocks release", async (t) => {
+    const read = privateSecrets.withValue.bind(privateSecrets);
+    const rebind: typeof read = async (ref, use) => {
+      const value = await read(ref, use);
+      await startController();
+      return value;
+    };
+    t.mock.method(privateSecrets, "withValue", rebind, { times: 1 });
+    await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
+    assert.equal(resources.has(releaseKey), false);
+  });
+  await t.test("invalid Source bytes stay private", async (t) => {
+    t.after(() => privateSecrets.update(sourceStorage, initialMaterial));
+    await privateSecrets.update(sourceStorage, "{" + randomUUID());
+    const conflict = {
+      name: "ResourceStateConflictError",
+      message: "The stored TokenService credential is invalid.",
+    };
+    await assert.rejects(owner.resolveCredential(sourceInstance, t.signal), conflict);
+    await assert.rejects(driver.activateStagedHarness(context), conflict);
+    assert.equal(resources.has(releaseKey), false);
+  });
+  await t.test("a valid proof cannot authorize another Pod's Secret", async (t) => {
+    t.after(() => {
+      resources.set(materialKey, retainedMaterial);
+    });
+    const changed = structuredClone(retainedMaterial);
+    changed.metadata!.ownerReferences![0]!.uid = randomUUID();
+    resources.set(materialKey, changed);
+    await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
+    assert.equal(resources.has(releaseKey), false);
+  });
+  await withSimulatedVersionDrift(async () => {
     assert.deepEqual(await proxy.getDeploymentStatus(context, expected), {
       state: "failed",
       code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
@@ -516,7 +608,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     /placeholder/,
   );
   await driver.prepareStagedHarness(context, credentialProjections);
-  await withNewVersion(async () => {
+  await withSimulatedVersionDrift(async () => {
     await assert.rejects(driver.activateStagedHarness(context), /credential version changed/);
     assert.equal(resources.has(releaseKey), false);
   });
@@ -538,18 +630,15 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   receipt = { ...report, released: true };
   // A fresh TokenService can verify the held material from durable inputs.
   // Recovery must not depend on remembering the key used during creation.
-  const refreshed = new OCCTokenServiceDriver(
-    owner.id,
-    installationId,
-    privateSecrets,
-    instanceId,
-    store,
-  );
-  proxy.bindProjectionVerifier(refreshed.verifyStaticProjection.bind(refreshed));
+  const recovered = await startController();
+  const recoveredOwner = recovered.selectedDriver("token_service");
+  assert.ok(recoveredOwner instanceof OCCTokenServiceDriver);
+  const recoveryChecks = t.mock.method(recoveredOwner, "verifyStaticProjection");
   const committed = resources.get(releaseKey);
   assert.ok(committed);
-  await withNewVersion(async () => {
+  await withSimulatedVersionDrift(async () => {
     await assert.rejects(driver.activateStagedHarness(context), /credential version changed/);
+    assert.equal(recoveryChecks.mock.callCount(), 1);
     assert.equal(resources.get(releaseKey), committed);
   });
   resources.set(materialKey, substitute(original as V1Secret));
@@ -624,6 +713,15 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       assert.equal(fixture.writes.length, writes);
     },
   );
+  await t.test("a retiring Source blocks an otherwise valid release", async () => {
+    const deleting = await store.transact(({ credentialSources }) =>
+      credentialSources.markCredentialSourceDeleting(staged.namespace.id, sourceId),
+    );
+    assert.equal(deleting?.state, "deleting");
+    await assert.rejects(proxy.getDeploymentStatus(context, expected), ResourceStateConflictError);
+    await assert.rejects(driver.activateStagedHarness(context), ResourceStateConflictError);
+    assert.equal(resources.get(releaseKey), release);
+  });
   receipt = { ...report, challenge: "b".repeat(64) };
   await assert.rejects(driver.activateStagedHarness(context), /release differs/);
   pod.metadata.uid = randomUUID();

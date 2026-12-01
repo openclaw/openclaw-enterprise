@@ -19,6 +19,7 @@ import type {
 import {
   CredentialWithdrawalRefusedError,
   DependencyUnavailableError,
+  ResourceStateConflictError,
 } from "@openclaw-enterprise/occ";
 import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
 import { Check } from "typebox/value";
@@ -26,11 +27,14 @@ import { withComputeAbortSignal } from "../compute/operation-context.ts";
 import type { StrandsBoxSandboxDriver } from "../sandbox/strands-box.ts";
 
 type Projection = { version: string; credential: string };
+type Material = Projection & { proofKey: string };
+type ProjectionCheck =
+  { version: "current" | "changed" } | { conflict: string } | { unavailable: string };
 type VerifyProjection = (
   source: TokenServiceSourceInstance,
   projected: Projection,
   signal: AbortSignal,
-) => Promise<boolean>;
+) => Promise<ProjectionCheck>;
 type Target = Awaited<ReturnType<StrandsBoxSandboxDriver["stagedTarget"]>>;
 
 function refuse(): never {
@@ -55,26 +59,18 @@ function resource(target: Pick<Target, "name" | "namespace">) {
 async function readMaterial(target: Pick<Target, "name" | "namespace" | "client">) {
   try {
     const secret = await target.client.read<V1Secret>(resource(target));
-    if (!secret) {
-      refuse();
+    if (secret) {
+      return secret;
     }
-    return secret;
   } catch (error) {
     if (numericErrorStatus(error) === 404) {
       return undefined;
     }
-    throw new DependencyUnavailableError("Cannot inspect the Box credential projection.");
   }
+  throw new DependencyUnavailableError("Cannot inspect the Box credential projection.");
 }
 
-function material(
-  target: Target,
-  expected: CredentialDeploymentConfiguration,
-  sourceId: string,
-  version: unknown,
-  value: unknown,
-  proofKey: unknown,
-) {
+function parseMaterial(version: unknown, value: unknown, proofKey: unknown): Material | undefined {
   if (
     typeof proofKey !== "string" ||
     !/^[a-f0-9]{64}$/u.test(proofKey) ||
@@ -84,8 +80,17 @@ function material(
     !/^[!-~]{16,4096}$/u.test(value) ||
     value.startsWith("strands_box_")
   ) {
-    refuse();
+    return undefined;
   }
+  return { version, credential: value, proofKey };
+}
+
+function material(
+  target: Target,
+  expected: CredentialDeploymentConfiguration,
+  sourceId: string,
+  { version, credential: value, proofKey }: Material,
+) {
   const payload = {
     sandboxId: expected.targetRef.sandboxId,
     configurationId: expected.configurationId,
@@ -109,8 +114,47 @@ function material(
   };
 }
 
-// The immutable Pod-owned Secret records the intended version. Only a matching
-// report from the pinned launcher confirms it received that version.
+function matchesPodOwner(metadata: V1Secret["metadata"], target: Target) {
+  const owner = metadata?.ownerReferences?.[0];
+  return (
+    metadata?.ownerReferences?.length === 1 &&
+    owner?.apiVersion === "v1" &&
+    owner.kind === "Pod" &&
+    owner.name === target.podName &&
+    owner.uid === target.podUid
+  );
+}
+
+function matchesSecret(secret: V1Secret, desired: ReturnType<typeof material>) {
+  const metadata = secret.metadata;
+  return (
+    metadata?.name === desired.metadata.name &&
+    metadata.namespace === desired.metadata.namespace &&
+    !metadata.deletionTimestamp &&
+    isDeepStrictEqual(metadata.labels, desired.metadata.labels) &&
+    secret.immutable === true &&
+    secret.type === desired.type &&
+    isDeepStrictEqual(secret.data, desired.data)
+  );
+}
+
+// The launcher may have cached a different value before the Secret was restored.
+function matchesLauncher(
+  status: NonNullable<Target["status"]>,
+  sourceId: string,
+  projected: Material,
+) {
+  if (status.versions[sourceId] !== projected.version) {
+    return false;
+  }
+  const proof = createHmac("sha256", Buffer.from(projected.proofKey, "hex"))
+    .update(status.challenge)
+    .update(projected.credential)
+    .digest();
+  const reported = Buffer.from(status.materialProof, "hex");
+  return proof.length === reported.length && timingSafeEqual(proof, reported);
+}
+
 function inspectMaterial(
   context: CredentialDeploymentContext,
   expected: CredentialDeploymentConfiguration,
@@ -119,53 +163,64 @@ function inspectMaterial(
   sentData?: V1Secret["data"],
 ) {
   const sourceId = context.revision.credentialDeployment!.bindings[0]!.sourceRef.id;
-  let payload: unknown;
+  let payload: Record<string, unknown> | undefined;
   try {
-    payload = JSON.parse(Buffer.from(secret.data?.["material.json"] ?? "", "base64").toString());
+    payload = asRecord(
+      JSON.parse(Buffer.from(secret.data?.["material.json"] ?? "", "base64").toString()),
+    );
   } catch {
     // The parser's error can contain secret bytes.
-    refuse();
+    return undefined;
   }
-  const deliveries = asRecord(payload)?.deliveries;
+  const deliveries = payload?.deliveries;
   const delivery = Array.isArray(deliveries) ? asRecord(deliveries[0]) : undefined;
-  const version = delivery?.version;
-  const proofKey = asRecord(payload)?.proofKey;
-  const desired = material(target, expected, sourceId, version, delivery?.value, proofKey);
-  const owner = secret.metadata?.ownerReferences?.[0];
-  if (
-    typeof version !== "string" ||
-    typeof delivery?.value !== "string" ||
-    typeof proofKey !== "string" ||
-    secret.metadata?.name !== desired.metadata.name ||
-    secret.metadata.namespace !== desired.metadata.namespace ||
-    secret.immutable !== true ||
-    secret.type !== desired.type ||
-    !secret.metadata?.uid ||
-    secret.metadata.deletionTimestamp ||
-    !isDeepStrictEqual(secret.metadata.labels, desired.metadata.labels) ||
-    secret.metadata.ownerReferences?.length !== 1 ||
-    owner?.apiVersion !== "v1" ||
-    owner.kind !== "Pod" ||
-    owner.name !== target.podName ||
-    owner.uid !== target.podUid ||
-    !isDeepStrictEqual(secret.data, desired.data) ||
-    (sentData !== undefined && !isDeepStrictEqual(secret.data, sentData)) ||
-    (target.status && target.status.versions[sourceId] !== version)
-  ) {
+  const projected = parseMaterial(delivery?.version, delivery?.value, payload?.proofKey);
+  const uid = secret.metadata?.uid;
+  if (!projected || !uid || !matchesPodOwner(secret.metadata, target)) {
+    return undefined;
+  }
+  if (!matchesSecret(secret, material(target, expected, sourceId, projected))) {
+    return undefined;
+  }
+  if (sentData !== undefined && !isDeepStrictEqual(secret.data, sentData)) {
+    return undefined;
+  }
+  if (target.status && !matchesLauncher(target.status, sourceId, projected)) {
+    return undefined;
+  }
+  return { version: projected.version, credential: projected.credential, uid };
+}
+
+// A lost reply can be reconciled by readback. A malformed success cannot.
+// Never forward the SDK error, which may contain the Secret.
+async function createMaterial(
+  context: CredentialDeploymentContext,
+  expected: CredentialDeploymentConfiguration,
+  target: Target,
+  secret: ReturnType<typeof material>,
+) {
+  let reply: V1Secret;
+  try {
+    reply = await target.client.create(secret);
+  } catch {
+    return "lost" as const;
+  }
+  const acknowledged = reply && inspectMaterial(context, expected, target, reply, secret.data);
+  return acknowledged ? { uid: acknowledged.uid } : ("invalid" as const);
+}
+
+// Adapt the check to the Sandbox observer and Credential Proxy contracts.
+function requireProjectionStatus(check: ProjectionCheck | "binding-changed") {
+  if (check === "binding-changed") {
     refuse();
   }
-  // Verify the value read once by the held launcher, including when the
-  // Secret now contains the right bytes but the launcher cached different ones.
-  if (target.status) {
-    const proof = createHmac("sha256", Buffer.from(proofKey, "hex"))
-      .update(target.status.challenge)
-      .update(delivery.value)
-      .digest();
-    if (!timingSafeEqual(proof, Buffer.from(target.status.materialProof, "hex"))) {
-      refuse();
-    }
+  if ("version" in check) {
+    return check.version === "current";
   }
-  return { version, credential: delivery.value, uid: secret.metadata.uid };
+  if ("conflict" in check) {
+    throw new ResourceStateConflictError(check.conflict);
+  }
+  throw new DependencyUnavailableError(check.unavailable);
 }
 
 export function stockCredentialProjection(
@@ -202,7 +257,10 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     this.verifyProjection = verify;
   }
 
-  private async isCurrent(context: CredentialDeploymentContext, projected: Projection) {
+  private async checkProjection(
+    context: CredentialDeploymentContext,
+    projected: Projection,
+  ): Promise<ProjectionCheck | "binding-changed"> {
     const verify = this.verifyProjection;
     const auth = context.revision.harnessAuth;
     const source = context.revision.credentialDeployment!.bindings[0]!.sourceRef;
@@ -213,20 +271,18 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       auth.sourceId !== source.id ||
       source.namespaceId !== context.namespace.id
     ) {
-      throw new DependencyUnavailableError(
-        "Strands Box needs the recorded TokenService and Source.",
-      );
+      return { unavailable: "Strands Box needs the recorded TokenService and Source." };
     }
-    const current = await verify(
+    const check = await verify(
       { sourceRef: source, tokenServiceInstanceId: auth.tokenServiceInstanceId },
       projected,
       context.signal,
     );
-    context.signal.throwIfAborted();
-    if (this.verifyProjection !== verify) {
-      refuse();
+    if (!("version" in check)) {
+      return check;
     }
-    return current;
+    context.signal.throwIfAborted();
+    return this.verifyProjection === verify ? check : "binding-changed";
   }
 
   private async observedMaterial(
@@ -241,7 +297,13 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       return undefined;
     }
     const projected = inspectMaterial(context, expected, target, secret, sentData);
-    return { uid: projected.uid, current: await this.isCurrent(context, projected) };
+    if (!projected) {
+      refuse();
+    }
+    return {
+      uid: projected.uid,
+      current: requireProjectionStatus(await this.checkProjection(context, projected)),
+    };
   }
 
   private requireDeployment(context: CredentialDeploymentContext, ref: CredentialDeploymentRef) {
@@ -306,53 +368,37 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       if (resolved.expiresAt !== undefined) {
         refuse();
       }
-      const secret = material(
-        target,
-        input,
-        binding.sourceRef.id,
+      const projected = parseMaterial(
         resolved.version,
         resolved.credential,
         randomBytes(32).toString("hex"),
       );
+      if (!projected) {
+        refuse();
+      }
+      const secret = material(target, input, binding.sourceRef.id, projected);
       const current = await this.sandbox.stagedTarget(context, input);
       if (current.podUid !== target.podUid || current.status) {
         refuse();
       }
-      if (
-        !resolved.version ||
-        !(await this.isCurrent(context, {
-          version: resolved.version,
-          credential: resolved.credential,
-        }))
-      ) {
+      const check = await this.checkProjection(context, {
+        version: projected.version,
+        credential: projected.credential,
+      });
+      if (!requireProjectionStatus(check)) {
         refuse();
       }
       context.signal.throwIfAborted();
-      // Never forward a Secret-bearing SDK error. A failed CREATE can have
-      // committed, but a malformed success must not be mistaken for a lost reply.
-      const lostReply = Symbol("lost reply");
-      let reply: V1Secret | typeof lostReply;
-      try {
-        reply = await target.client.create(secret);
-      } catch {
-        reply = lostReply;
-      }
-      if (!reply) {
+      const acknowledged = await createMaterial(context, input, target, secret);
+      if (acknowledged === "invalid") {
         refuse();
       }
-      const acknowledgedUid =
-        reply !== lostReply
-          ? inspectMaterial(context, input, target, reply, secret.data).uid
-          : undefined;
       const retained = await this.sandbox.stagedTarget(context, input);
       if (retained.podUid !== target.podUid) {
         refuse();
       }
       const observed = await this.observedMaterial(context, input, retained, secret.data);
-      if (
-        !observed?.current ||
-        (acknowledgedUid !== undefined && observed.uid !== acknowledgedUid)
-      ) {
+      if (!observed?.current || (acknowledged !== "lost" && observed.uid !== acknowledged.uid)) {
         throw new DependencyUnavailableError("Cannot confirm the Box credential projection.");
       }
     }

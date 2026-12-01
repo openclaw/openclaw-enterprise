@@ -226,21 +226,19 @@ export async function installTokenServiceDriver(
       }
     });
     delivery.bindProjectionVerifier(async (source, projected, signal) => {
-      const requireOwner = () => {
-        if (
-          source.tokenServiceInstanceId !== instanceId ||
-          controller.selectedDriver("credential_proxy_delivery") !== delivery ||
-          controller.selectedDriver("token_service") !== owner
-        ) {
-          throw new DependencyUnavailableError(
-            "The selected delivery pair or TokenService changed.",
-          );
-        }
-      };
-      requireOwner();
-      const current = await owner.verifyStaticProjection(source, projected, signal);
-      requireOwner();
-      return current;
+      const selected = () =>
+        source.tokenServiceInstanceId === instanceId &&
+        controller.selectedDriver("credential_proxy_delivery") === delivery &&
+        controller.selectedDriver("token_service") === owner;
+      const changed = { unavailable: "The selected delivery pair or TokenService changed." };
+      if (!selected()) {
+        return changed;
+      }
+      const check = await owner.verifyStaticProjection(source, projected, signal);
+      if (!("version" in check)) {
+        return check;
+      }
+      return selected() ? check : changed;
     });
   }
   if (delivery instanceof OpenShellCredentialProxyDriver) {
