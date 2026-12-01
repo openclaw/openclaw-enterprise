@@ -118,11 +118,24 @@ function checked<Schema extends TSchema>(
   return value;
 }
 
+// JSON syntax errors can quote the malformed source, so report only the label.
+// Read and transport failures stay with their own errors.
+function decodeJson(text: string, label: string): unknown {
+  try {
+    return parseJson(text);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new Error(`Malformed JSON in ${label}`);
+    }
+    throw error;
+  }
+}
+
 async function readInput(path: string | undefined) {
   assert.ok(path, "Select the prepared installation input file");
   return checked(
     inputSchema,
-    parseJson(await readFile(path, "utf8")),
+    decodeJson(await readFile(path, "utf8"), "replacement installation input"),
     "replacement installation input",
   );
 }
@@ -236,7 +249,7 @@ async function prepareInstallation(
     if (response.status === 204) {
       return undefined;
     }
-    const payload: unknown = await response.json();
+    const payload = decodeJson(await response.text(), `${method} ${path} response`);
     return checked(object, payload, `${method} ${path} envelope`).data;
   };
   const apiData = async <Schema extends TSchema>(
@@ -762,7 +775,11 @@ export async function verifyOpenShellProviderReplacement(
       const runtime = providers.find((provider) => provider?.name.startsWith("oce-runtime-"));
       assert.ok(runtime);
       const runtimeJson = checked(string, runtime.config.runtime_json, "Provider runtime config");
-      const runtimeConfig = checked(object, parseJson(runtimeJson), "Provider runtime record");
+      const runtimeConfig = checked(
+        object,
+        decodeJson(runtimeJson, "Provider runtime config"),
+        "Provider runtime record",
+      );
       assert.equal(Boolean(runtimeConfig.egressEnrollment), enabled);
       return status;
     };
