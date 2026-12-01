@@ -10,7 +10,10 @@ import {
   type ControllerOptions,
   type ReconciliationOperation,
 } from "./controller-composition.ts";
-import { type NamespaceLifecycleEvidence } from "./namespace-lifecycle.ts";
+import {
+  type NamespaceLifecycleEvidence,
+  type NamespaceLifecycleOptions,
+} from "./namespace-lifecycle.ts";
 import type {
   AgentCredentialPushAudit,
   AgentCredentialPushResult,
@@ -1906,8 +1909,9 @@ export class OpenClawController {
     target: "ready" | "deleted",
     signal: AbortSignal,
     record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult | NamespaceDeleteResult> {
-    return this.composition.observeNamespaceLifecycle(namespace, target, signal, record);
+    return this.composition.observeNamespaceLifecycle(namespace, target, signal, record, options);
   }
 
   /**

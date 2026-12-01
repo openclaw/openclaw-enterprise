@@ -473,6 +473,11 @@ function namespaceFromRow(row: PostgresRow): Readonly<PersistedNamespace> {
     row.deleted_at === null || row.deleted_at === undefined
       ? undefined
       : timestamp(row, "deleted_at");
+  // Only the reads that decide deletion select this column; the public projection omits it.
+  const participantsRan = row.participants_ran;
+  if (participantsRan !== undefined && typeof participantsRan !== "boolean") {
+    throw new PersistedStateInvalidError("Persisted Namespace participant history is invalid.");
+  }
   const existingNamespace = optionalText(row, "existing_namespace");
   return immutableCopy({
     id: text(row, "id"),
@@ -481,6 +486,7 @@ function namespaceFromRow(row: PostgresRow): Readonly<PersistedNamespace> {
     status: status as Namespace["status"],
     createdAt: timestamp(row, "created_at"),
     ...(deletedAt === undefined ? {} : { deletedAt }),
+    ...(participantsRan === undefined ? {} : { participantsRan }),
   });
 }
 
@@ -2574,6 +2580,16 @@ export class PostgresPlatformState implements PlatformStateStore {
         );
         return Object.freeze(found.map((row) => namespaceFromRow(row)));
       },
+      findNamespaceRecord: async (namespaceId) => {
+        const found = decodeQueryRows(
+          await client.query(
+            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran
+               FROM occ.namespaces WHERE id = $1 AND deleted_at IS NULL`,
+            [namespaceId],
+          ),
+        )[0];
+        return found === undefined ? undefined : namespaceFromRow(found);
+      },
       createNamespace: async (namespace) => {
         await this.requireInitialized(context);
         // A tombstone keeps its name UNIQUE; say so instead of reporting a live Namespace.
@@ -2602,7 +2618,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       lockNamespace: async (namespaceId, options = {}) => {
         const found = decodeQueryRows(
           await client.query(
-            `SELECT id, name, existing_namespace, status, created_at, deleted_at
+            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran
                FROM occ.namespaces
                WHERE id = $1${options.includeDeleted === true ? "" : " AND deleted_at IS NULL"}
                FOR UPDATE`,
@@ -2662,6 +2678,14 @@ export class PostgresPlatformState implements PlatformStateStore {
           ),
         )[0];
         return found === undefined ? undefined : namespaceFromRow(found);
+      },
+      noteParticipantsRan: async (namespaceId) => {
+        await this.requireInitialized(context);
+        await client.query(
+          `UPDATE occ.namespaces SET participants_ran = true
+             WHERE id = $1 AND deleted_at IS NULL`,
+          [namespaceId],
+        );
       },
       markNamespaceDeleted: async (namespaceId, deletedAt) => {
         await this.requireInitialized(context);
