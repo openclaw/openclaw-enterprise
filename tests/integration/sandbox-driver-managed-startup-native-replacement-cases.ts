@@ -67,7 +67,7 @@ export function registerManagedStartupNativeReplacementCases(): void {
       assert.ok(line);
       return line;
     };
-    const launchBootstrap = () => {
+    const launchBootstrap = (operatorPolicy?: string) => {
       // Insert the checkout's bootstrap path last: the checkout can live under /sandbox.
       const program = bootstrapLine()
         .replaceAll("/sandbox", root)
@@ -77,6 +77,7 @@ export function registerManagedStartupNativeReplacementCases(): void {
       assert.ok(cache);
       const environment: NodeJS.ProcessEnv = {
         ...process.env,
+        OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS: operatorPolicy,
         NODE_COMPILE_CACHE: cache.replaceAll("/opt/oce/managed/private", runtimeRoot),
       };
       delete environment.NODE_DISABLE_COMPILE_CACHE;
@@ -85,7 +86,9 @@ export function registerManagedStartupNativeReplacementCases(): void {
         [
           "-e",
           program +
-            '\nrequire("node:assert/strict").ok(require("node:module").getCompileCacheDir());',
+            '\nrequire("node:assert/strict").ok(require("node:module").getCompileCacheDir());' +
+            '\nrequire("node:assert/strict").equal(process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS, process.argv[1]);',
+          operatorPolicy ?? "[]",
         ],
         {
           encoding: "utf8",
@@ -157,8 +160,12 @@ export function registerManagedStartupNativeReplacementCases(): void {
     // Exercise the image permissions without mounting over the runtime home.
     const image = process.env.OCC_TEST_RUNTIME_IMAGE;
     if (image) {
-      const { HOME: home, NODE_COMPILE_CACHE: cache } = currentRequest().spec.environment;
-      assert.ok(home && cache);
+      const {
+        HOME: home,
+        NODE_COMPILE_CACHE: cache,
+        OPENCLAW_NODE_STATE_DIR: state,
+      } = currentRequest().spec.environment;
+      assert.ok(home && cache && state);
       const line = bootstrapLine();
       await runDocker(
         [
@@ -179,15 +186,32 @@ export function registerManagedStartupNativeReplacementCases(): void {
           "node",
           image,
           "-e",
-          line +
-            '\nconst home = require("node:fs").statSync(process.argv[1]);' +
-            "if (home.uid !== process.getuid() || (home.mode & 0o777) !== 0o700) process.exit(1);",
+          String.raw`${line}
+            const assert = require("node:assert/strict");
+            const fs = require("node:fs");
+            const home = fs.statSync(process.argv[1]);
+            assert.equal(home.uid, process.getuid());
+            assert.equal(home.mode & 0o777, 0o700);
+
+            // A retained invalid policy would abort connect before it reads the target.
+            const state = process.argv[2];
+            fs.writeFileSync(state + "/.env", "OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS=invalid\n", { mode: 0o600 });
+            const result = require("node:child_process").spawnSync(
+              process.execPath,
+              ["/app/openclaw.mjs", "connect", "--target-file", state + "/missing-target", "--ephemeral"],
+              { encoding: "utf8", env: { ...process.env, HOME: process.argv[1], OPENCLAW_STATE_DIR: state } },
+            );
+            assert.match(result.stderr, /Could not read --target-file .*missing-target.*ENOENT/);
+          `,
           home,
+          state,
         ],
         { encoding: "utf8", timeout: 30000 },
       );
     }
-    launchBootstrap();
+    // An explicit launch policy survives bootstrap. On replacement the default
+    // must be an explicit empty list so retained dotenv cannot supply a policy.
+    launchBootstrap('["/tmp"]');
     await writeFile(join(runtimeRoot, "home/workspace/USER.md"), "retained native workspace");
     // Enrollment removes the first revision's diagnostic route while it runs.
     await driver.withdrawHarnessExposure({ ...context, revision, workspaceNodeEnrolled: true });
