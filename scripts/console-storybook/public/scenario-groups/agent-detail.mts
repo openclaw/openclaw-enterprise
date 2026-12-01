@@ -3303,6 +3303,7 @@ export function createAgentDetailScenarios({
           "Turn off Previous instance and scroll to the newest row. Select Follow and wait until the output fills the pane. Enter runtime.startup_phase in Filter, then clear Filter. Check that Following stays on and the next line appears at the bottom.",
           "With Following on, scroll up in the log. Check that the hint says updates are paused and the line you are reading stays in place. Scroll to the bottom to resume. Scroll up again, focus the log and press End to resume. Repeat at 320px and check that the full hint is readable.",
           "Select Following to stop. At 390px, check that the controls remain usable, each log level stays on one line, and long messages wrap without horizontal scrolling.",
+          "At 1440 px and 390 px, wheel to the bottom of the page outside the log pane. Click Filter and type runtime.startup_phase. Add a letter that matches no line. Check that the pointer stays over Filter and the match count stays visible. Clear Filter with the keyboard.",
         ],
         gap: "Runtime records and refreshes are simulated UI evidence; source reads, filtering, and following require real backend verification.",
       },
