@@ -13400,6 +13400,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const inspectedWorkspaceUrl =
       input.provider &&
       !input.setupFile &&
+      this.sandboxDriver?.implementation !== "strands-box" &&
       input.revision?.sandboxPolicy?.repositoryNetworkPolicy !== undefined &&
       (!input.native ||
         admitsInspectedOpenClawWorkspace(
@@ -14369,9 +14370,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       revision: revision.revision,
       revisionId: revision.id,
       gatewayManagedMode: revision.gatewayManagedMode,
-      ...(revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined && {
-        inspectedWorkspace: true,
-      }),
+      ...(revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined &&
+        this.sandboxDriver?.implementation !== "strands-box" && {
+          inspectedWorkspace: true,
+        }),
       ...(harnessNamespace === undefined ? {} : { harnessNamespace }),
       usesGatewayPasswordEnv,
       usesWritableNativeAdminConfig: this.usesWritableNativeAdminConfig(nativeConfiguration),
@@ -16053,12 +16055,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     const url = this.getGatewayEndpoint(revision) + "/node";
     const mode =
       this.selectedHarness instanceof ManagedOpenShellHarnessRuntime ? "service" : "legacy";
-    const inspectedWorkspace =
-      revision.harness.id === "openclaw"
-        ? mode === "service" && admitsInspectedOpenClawWorkspace({ gateway, agent }, revision, url)
-        : admitsInspectedWorkspace({ gateway, agent }, revision, url);
     const strandsBoxStaged =
       stagedRepository && this.sandboxDriver?.implementation === "strands-box";
+    const inspectedWorkspace = strandsBoxStaged
+      ? false
+      : revision.harness.id === "openclaw"
+        ? mode === "service" && admitsInspectedOpenClawWorkspace({ gateway, agent }, revision, url)
+        : admitsInspectedWorkspace({ gateway, agent }, revision, url);
     if (stagedRepository && !strandsBoxStaged && !inspectedWorkspace) {
       throw new ConfigurationFailure(
         "Staged repository credentials require a qualified inspected Workspace route and image.",
@@ -16102,7 +16105,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         gatewayEntrypoint: gatewayLaunch(
           revision.gatewayManagedMode === true,
           revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined &&
-            revision.gatewayManagedMode
+            revision.gatewayManagedMode &&
+            this.sandboxDriver?.implementation !== "strands-box"
             ? revision.id
             : undefined,
           revision.harness.id === "openclaw",
