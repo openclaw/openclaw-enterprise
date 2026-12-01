@@ -1,5 +1,8 @@
 import {
   isCanonicalRepositoryGrantList,
+  type CredentialSourceSnapshot,
+  type DeploymentPolicy,
+  type DeploymentRequestMatch,
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import type { StrandsBoxOptions } from "./strands-box.ts";
@@ -15,6 +18,28 @@ export const OPENAI_RESPONSES = {
   launcherKey: "OCE_STRANDS_OPENAI_KEY",
 } as const;
 
+export const GITHUB_GIT_ENV = "OCE_GITHUB_GIT_AUTH";
+
+export interface StockStagedSourceDescriptor {
+  readonly sourceId: string;
+  readonly bindingRef: string;
+  readonly environment: string;
+  readonly presentation: string;
+  readonly rotating: boolean;
+  readonly credsd?: readonly string[];
+}
+
+export type StockHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
+
+export const STOCK_HTTP_METHODS: ReadonlySet<string> = new Set<StockHttpMethod>([
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+]);
+
 function endpointPermit(index: number, host: string, port: number, requestScope: string): string {
   const endpoint = `context.input.host == ${JSON.stringify(host)} && context.input.port == ${port}`;
   return `// Installation-approved destination, including its HTTP authorization.
@@ -26,6 +51,25 @@ permit (principal, action == Box::Action::"http:request", resource)
 when { ${endpoint}${requestScope} };`;
 }
 
+function cedarPathPredicate(path: string): string {
+  if (!path.endsWith("/**")) {
+    return `context.input.path == ${JSON.stringify(path)}`;
+  }
+  const base = path.slice(0, -3);
+  if (base === "") {
+    return 'context.input.path like "/*"';
+  }
+  return `(context.input.path == ${JSON.stringify(base)} || context.input.path like ${JSON.stringify(`${base}/*`)})`;
+}
+
+function boxDestinationPattern(host: string, port: number, path: string): string {
+  if (!path.endsWith("/**")) {
+    return `${host}:${port}${path}`;
+  }
+  const base = path.slice(0, -3);
+  return base === "" ? `${host}:${port}` : `${host}:${port}${base}`;
+}
+
 /** Keep request predicates and Box's prefix destinations derived from the same operations.
  * The caller must first authorize the entire subject and credential. This only renders transport. */
 export function interceptedEndpoint(
@@ -33,21 +77,26 @@ export function interceptedEndpoint(
   host: string,
   port: number,
   requests: readonly [
-    { method: "GET" | "POST"; path: string },
-    ...{ method: "GET" | "POST"; path: string }[],
+    { method: StockHttpMethod; path: string },
+    ...{ method: StockHttpMethod; path: string }[],
   ],
 ) {
-  const exact = requests.map(
+  const predicates = requests.map(
     ({ method, path }) =>
-      `context.input.method == ${JSON.stringify(method)} && context.input.path == ${JSON.stringify(path)}`,
+      `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path)}`,
   );
   const alternatives =
-    exact.length === 1 ? exact[0] : `(${exact.map((match) => `(${match})`).join(" || ")})`;
+    predicates.length === 1
+      ? predicates[0]
+      : `(${predicates.map((match) => `(${match})`).join(" || ")})`;
   const requestScope = ` && context.input.intercepted && ${alternatives}`;
+  const destinations = [
+    ...new Set(requests.map(({ path }) => boxDestinationPattern(host, port, path))),
+  ];
   return {
     policy: endpointPermit(index, host, port, requestScope),
     policyAt: (routeIndex: number) => endpointPermit(routeIndex, host, port, requestScope),
-    destinations: JSON.stringify(requests.map(({ path }) => `${host}:${port}${path}`)),
+    destinations: JSON.stringify(destinations),
   };
 }
 
@@ -73,6 +122,263 @@ secret.ref = ${JSON.stringify(`env://${key}`)}
 secret.inject = "phantom"
 `,
   };
+}
+
+function renderEnvEgress(
+  section: string,
+  destinations: readonly string[],
+  environment: string,
+  presentation: string,
+): string {
+  const lines = [
+    "",
+    `[egress.${section}]`,
+    `destinations = ${JSON.stringify(destinations)}`,
+    `secret.ref = ${JSON.stringify(`env://${environment}`)}`,
+  ];
+  if (presentation === "x-api-key") {
+    lines.push('secret.header = "x-api-key"', 'secret.prefix = ""');
+  }
+  lines.push('secret.inject = "phantom"', "");
+  return lines.join("\n");
+}
+
+function renderCredsdEgress(
+  section: string,
+  destinations: readonly string[],
+  credential: string,
+  environment: string,
+  options?: { readonly placement?: "basic_auth"; readonly prefix?: string },
+): string {
+  const lines = [
+    "",
+    `[egress.${section}]`,
+    `destinations = ${JSON.stringify(destinations)}`,
+    `secret.ref = ${JSON.stringify(`credsd://${credential}`)}`,
+    'secret.type = "token"',
+    `secret.env = ${JSON.stringify(environment)}`,
+  ];
+  if (options?.placement) {
+    lines.push(`secret.placement = ${JSON.stringify(options.placement)}`);
+  }
+  if (options?.prefix) {
+    lines.push(`secret.prefix = ${JSON.stringify(options.prefix)}`);
+  }
+  lines.push('secret.inject = "phantom"', "");
+  return lines.join("\n");
+}
+
+function normalizeDestinationPath(path: string): string {
+  if (path === "" || path === "/") {
+    return "/";
+  }
+  return path.endsWith("/") ? path.slice(0, -1) : path;
+}
+
+function pathPrefixCovers(prefix: string, candidate: string): boolean {
+  const normalizedPrefix = normalizeDestinationPath(prefix);
+  const normalizedCandidate = normalizeDestinationPath(candidate);
+  if (normalizedPrefix === "/") {
+    return true;
+  }
+  return (
+    normalizedCandidate === normalizedPrefix ||
+    normalizedCandidate.startsWith(`${normalizedPrefix}/`)
+  );
+}
+
+export function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] {
+  const entries: {
+    authority: string;
+    path: string;
+    normalizedPath: string;
+    destination: string;
+  }[] = [];
+  const seen = new Map<string, number>();
+  for (const match of matches) {
+    const port = match.ports[0]?.from;
+    const req = match.requestPolicy;
+    if (port === undefined || req?.type !== "http") {
+      continue;
+    }
+    const destination = boxDestinationPattern(match.host, port, req.path);
+    const authority = `${match.host}:${port}`;
+    const path = destination.slice(authority.length);
+    const normalizedPath = normalizeDestinationPath(path);
+    const dedupKey = `${authority}${normalizedPath}`;
+    const existingIndex = seen.get(dedupKey);
+    if (existingIndex !== undefined) {
+      // When both a trailing-slash path and its non-trailing-slash equivalent appear
+      // (for example, /v1/items/ before /v1/items), always retain the broader
+      // non-trailing-slash destination regardless of input order.
+      if (entries[existingIndex]!.path.endsWith("/") && !path.endsWith("/")) {
+        entries[existingIndex] = { authority, path, normalizedPath, destination };
+      }
+      continue;
+    }
+    seen.set(dedupKey, entries.length);
+    entries.push({ authority, path, normalizedPath, destination });
+  }
+  // Box refuses overlapping destination prefixes even within one [egress.*] entry.
+  // Collapse narrower paths covered by a broader prefix on the same host:port;
+  // Cedar policy.dw still enforces every exact method and path predicate.
+  return entries
+    .filter(
+      (entry, index) =>
+        !entries.some(
+          (other, otherIndex) =>
+            otherIndex !== index &&
+            other.authority === entry.authority &&
+            (other.normalizedPath !== entry.normalizedPath || otherIndex < index) &&
+            pathPrefixCovers(other.path, entry.path),
+        ),
+    )
+    .map(({ destination }) => destination);
+}
+
+/** Compile all admitted whole-Agent routes into Cedar permits, Box egress blocks, and descriptors. */
+export function compileStockRoutes(
+  policy: DeploymentPolicy,
+  _credentialSources?: readonly CredentialSourceSnapshot[],
+): {
+  readonly routes: readonly { readonly policy: string; readonly egress: string }[];
+  readonly descriptors: readonly StockStagedSourceDescriptor[];
+  readonly expectedPhantomEnvs: readonly string[];
+} {
+  // Group all admitted network requests by host:port preserving first-seen order.
+  const endpointGroups = new Map<
+    string,
+    { host: string; port: number; requests: { method: StockHttpMethod; path: string }[] }
+  >();
+  for (const match of policy.networkAccessPolicy.allowed) {
+    const port = match.ports[0]?.from;
+    const req = match.requestPolicy;
+    if (port === undefined || req?.type !== "http" || !STOCK_HTTP_METHODS.has(req.method)) {
+      throw new Error("Unsupported Strands Box HTTP route.");
+    }
+    const key = `${match.host}:${port}`;
+    let group = endpointGroups.get(key);
+    if (!group) {
+      group = { host: match.host, port, requests: [] };
+      endpointGroups.set(key, group);
+    }
+    const method = req.method as StockHttpMethod;
+    if (!group.requests.some((r) => r.method === method && r.path === req.path)) {
+      group.requests.push({ method, path: req.path });
+    }
+  }
+  const policies: string[] = [];
+  let endpointIndex = 0;
+  for (const group of endpointGroups.values()) {
+    const [first, ...rest] = group.requests;
+    if (!first) {
+      continue;
+    }
+    policies.push(
+      interceptedEndpoint(endpointIndex++, group.host, group.port, [first, ...rest]).policy,
+    );
+  }
+
+  const injections = new Map(
+    policy.injectionPolicies.map((entry) => [entry.bindingRef, entry.allowedRequests]),
+  );
+  const egressBlocks: string[] = [];
+  const descriptors: StockStagedSourceDescriptor[] = [];
+  const expectedPhantomEnvs: string[] = [];
+
+  for (const binding of policy.bindings) {
+    const allowed = injections.get(binding.bindingRef) ?? [];
+    if (binding.consumer.kind === "model") {
+      const destinations = httpDestinations(allowed);
+      egressBlocks.push(
+        renderEnvEgress(
+          "model",
+          destinations,
+          binding.projection.environment,
+          binding.projection.presentation,
+        ),
+      );
+      descriptors.push({
+        sourceId: binding.sourceRef.id,
+        bindingRef: binding.bindingRef,
+        environment: binding.projection.environment,
+        presentation: binding.projection.presentation,
+        rotating: false,
+      });
+      expectedPhantomEnvs.push(binding.projection.environment);
+    } else if (binding.consumer.kind === "repository") {
+      const gitRequests = allowed.filter((m) => m.host === "github.com");
+      const apiRequests = allowed.filter((m) => m.host === "api.github.com");
+      const credsd: string[] = [];
+      if (gitRequests.length > 0) {
+        egressBlocks.push(
+          renderCredsdEgress(
+            "github_git",
+            httpDestinations(gitRequests),
+            "github_git",
+            GITHUB_GIT_ENV,
+            { placement: "basic_auth" },
+          ),
+        );
+        credsd.push("github_git");
+        expectedPhantomEnvs.push(GITHUB_GIT_ENV);
+      }
+      if (apiRequests.length > 0) {
+        // gh CLI sends `Authorization: token <GITHUB_TOKEN>` on REST API calls.
+        egressBlocks.push(
+          renderCredsdEgress(
+            "github_api",
+            httpDestinations(apiRequests),
+            "github_api",
+            binding.projection.environment,
+            { prefix: "token " },
+          ),
+        );
+        credsd.push("github_api");
+        expectedPhantomEnvs.push(binding.projection.environment);
+      }
+      descriptors.push({
+        sourceId: binding.sourceRef.id,
+        bindingRef: binding.bindingRef,
+        environment: binding.projection.environment,
+        presentation: binding.projection.presentation,
+        rotating: true,
+        credsd,
+      });
+    } else {
+      throw new Error("Unsupported Strands Box credential binding.");
+    }
+  }
+
+  const hasRepository = policy.bindings.some((binding) => binding.consumer.kind === "repository");
+  if (hasRepository) {
+    const spawnMatch = ["/usr/bin/git", "/usr/local/bin/gh", "/usr/bin/curl"]
+      .map((programPath) => `context.input.program_path == ${JSON.stringify(programPath)}`)
+      .join(" || ");
+    policies.push(
+      `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { ${spawnMatch} };`,
+    );
+    policies.push(
+      '@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == "/usr/local/lib/oce/skills" || context.input.path like "/usr/local/lib/oce/skills/*" };',
+    );
+  }
+
+  const routes = policies.map((item, idx) => ({
+    policy: item,
+    egress: idx === 0 ? egressBlocks.join("") : "",
+  }));
+  return { routes, descriptors, expectedPhantomEnvs };
+}
+
+export function compileStockPolicy(
+  policy: DeploymentPolicy,
+  workspace = "/home/node/workspace",
+): string {
+  const { routes } = compileStockRoutes(policy);
+  return workspacePolicy(
+    routes.map((route) => route.policy),
+    workspace,
+  );
 }
 
 /** Render smart HTTP only after admitting a whole-Agent repository grant.
@@ -163,6 +469,7 @@ export function boxConfigFiles({
   read,
   write,
   exec,
+  agentEnv,
   network,
 }: {
   name: string;
@@ -173,6 +480,7 @@ export function boxConfigFiles({
   read: readonly string[];
   write: readonly string[];
   exec: readonly string[];
+  agentEnv?: Readonly<Record<string, string>>;
   network:
     | {
         routes: readonly {
@@ -196,7 +504,14 @@ export function boxConfigFiles({
       ? "[experimental-features]\nsecret-sources = true\n"
       : "";
   const launchMode = stock ? features : "[experimental-features]\ncontainer-agent = true\n";
-  const toml = `name = "${name.slice(0, 32)}"\nbox_dir = ${JSON.stringify(state)}\npolicy = ${JSON.stringify(policyFile)}\n${launchMode}[agent]\ncommand = ${array(command)}\nworkspace = ${JSON.stringify(workspace)}\n[agent.filesystem]\nread = ${JSON.stringify(grantRoots(read))}\nwrite = ${JSON.stringify(grantRoots(write))}\nexec = ${array(exec)}\n`;
+  const envEntries = Object.entries(agentEnv ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const envTable =
+    envEntries.length > 0
+      ? `\n[agent.env]\n${envEntries
+          .map(([key, value]) => `${key} = ${JSON.stringify(value)}`)
+          .join("\n")}\n`
+      : "";
+  const toml = `name = "${name.slice(0, 32)}"\nbox_dir = ${JSON.stringify(state)}\npolicy = ${JSON.stringify(policyFile)}\n${launchMode}[agent]\ncommand = ${array(command)}\nworkspace = ${JSON.stringify(workspace)}\n[agent.filesystem]\nread = ${JSON.stringify(grantRoots(read))}\nwrite = ${JSON.stringify(grantRoots(write))}\nexec = ${array(exec)}\n${envTable}`;
   return {
     "policy.dw": workspacePolicy(permits, workspace),
     "box.toml": toml + (stock ? network.routes.map((route) => route.egress).join("") : ""),

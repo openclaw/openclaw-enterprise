@@ -183,6 +183,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 101 && completedCount > 101) {
     return "preNamespacePluginReleases";
   }
+  if (count === 102 && completedCount > 102) {
+    return "preStrandsBoxAgentGitHubPr";
+  }
   if (count === completedCount) {
     return "completed";
   }
