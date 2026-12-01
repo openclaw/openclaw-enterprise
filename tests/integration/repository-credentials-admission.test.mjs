@@ -465,14 +465,8 @@ test("Repository options preserve the full valid GitHub catalog and refuse overf
     repositoryRef: "installation",
     namespaces: [{ namespaceId: f.namespace.id, accessMode: "installation" }],
   };
-  const installationOption = {
-    repositoryRef: "installation",
-    displayName: "All repositories and permissions available to this GitHub App installation",
-    allowedProfiles: ["github-installation"],
-  };
-
-  // The public catalog has room for the separately registered Installation choice.
-  // Construct every positive case through the real registry validator and policy.
+  // A historical Installation entry counts toward Driver validation but is not offered.
+  // Exercise both authorized routes with the real registry validator and policy.
   for (const [count, installation] of [
     [1000, false],
     [999, true],
@@ -485,10 +479,7 @@ test("Repository options preserve the full valid GitHub catalog and refuse overf
         ...(installation && { installationAccess }),
       };
       const reconfigured = await f.compose(configured);
-      const expected = [
-        ...ordinaryOptions.slice(0, count),
-        ...(installation ? [installationOption] : []),
-      ];
+      const expected = ordinaryOptions.slice(0, count);
       for (const path of paths) {
         const response = await reconfigured.request("GET", path);
         assert.equal(response.status, 200, JSON.stringify(response));
@@ -628,31 +619,30 @@ test("Repository policy rejects invalid create and PATCH before changing stored 
   }
 });
 
-test("Installation-wide repository access refuses other bindings at save, as deploy does", async (t) => {
-  // Finding 2316: create and PATCH accepted github-installation next to another binding, and
-  // only deploy refused it (hidden as a 404). Save and deploy now share the rule and name it.
+test("Repository admission refuses retired Installation-wide access at save and deploy", async (t) => {
   const f = await fixture(t, { installationAccess: true });
   const installation = { repositoryRef: "installation", profile: "github-installation" };
-  const sole = await f.createAgent({
-    repositoryAccess: { defaultProfile: "git-write", repositories: [installation] },
-  });
-  assert.deepEqual(repositoryAccessSelections(sole.repositoryAccess), [installation]);
-  // Installation-wide access needs a Credential Proxy, which this Installation does not select:
-  // an Installation property, so deploy names it in a 409 instead of a generic 503 (finding 2536).
-  await f.prepareDeployment(sole);
-  const unprotected = await f.request("POST", `${f.collection}/${sole.id}/deploy`);
-  assert.equal(unprotected.status, 409, JSON.stringify(unprotected));
-  assert.equal(unprotected.error.code, "RESOURCE_CONFLICT");
-  assert.equal(
-    unprotected.error.message,
-    "Installation-wide repository access (profile github-installation) is unavailable. Select the approved repositories individually.",
-  );
-  assert.deepEqual((await f.request("GET", `${f.collection}/${sole.id}/revisions`)).data, []);
   const agent = await f.createAgent({
     repositoryAccess: { defaultProfile: "git-write", repositories: selection },
   });
   const path = `${f.collection}/${agent.id}`;
   const before = (await f.request("GET", f.collection)).data;
+  const retired =
+    "Installation-wide repository access (profile github-installation) is unavailable. Select the approved repositories individually.";
+  const sole = { defaultProfile: "git-write", repositories: [installation] };
+  for (const [method, target, fields] of [
+    ["POST", f.collection, { name: "Refused Agent" }],
+    ["PATCH", path, {}],
+  ]) {
+    const response = await f.request(method, target, {
+      configurationId: f.configuration.id,
+      repositoryAccess: sole,
+      ...fields,
+    });
+    assert.equal(response.status, 409, JSON.stringify(response));
+    assert.equal(response.error.code, "RESOURCE_CONFLICT");
+    assert.equal(response.error.message, retired);
+  }
   const message =
     "Installation-wide repository access (profile github-installation) must be the Agent's only repository selection. Remove the other entries from repositoryAccess.repositories, or select each repository with its own profile instead.";
   const mixed = [installation, ...selection];
@@ -693,7 +683,7 @@ test("Installation-wide repository access refuses other bindings at save, as dep
     assert.equal(response.error.message, message);
   }
   assert.deepEqual((await f.request("GET", f.collection)).data, before);
-  // An Agent saved with both before this check still gets the same answer at deploy.
+  // Seed the previously supported sole binding directly to verify a retained Agent still refuses deployment.
   await f.prepareDeployment(agent);
   const stored = await f.state.transact((unit) =>
     unit.agents.updateConfiguration(
@@ -705,13 +695,13 @@ test("Installation-wide repository access refuses other bindings at save, as dep
       undefined,
       undefined,
       undefined,
-      { defaultProfile: "git-write", repositories: mixed ?? [] },
+      sole,
     ),
   );
-  assert.deepEqual(repositoryAccessSelections(stored.repositoryAccess), mixed);
+  assert.deepEqual(repositoryAccessSelections(stored.repositoryAccess), [installation]);
   const deployed = await f.request("POST", `${path}/deploy`);
-  assert.equal(deployed.status, 400, JSON.stringify(deployed));
-  assert.equal(deployed.error.message, message);
+  assert.equal(deployed.status, 409, JSON.stringify(deployed));
+  assert.equal(deployed.error.message, retired);
   assert.deepEqual((await f.request("GET", `${path}/revisions`)).data, []);
 });
 

@@ -142,9 +142,10 @@ covers the client hook and the prepared broker's separate ref check.
 `GET /namespaces/:namespaceId/agents/:agentId/repository-options` requires
 `update` on that Agent. Both read the local registry and return `repositoryRef`,
 `displayName`, `allowedProfiles` and any configured description. The catalog
-allows 1,000 ordinary repositories plus the separately registered Installation
-option (1,001 choices total). OCC rejects overflow with
-`503 DEPENDENCY_UNAVAILABLE` instead of truncating the catalog.
+shows approved per-repository choices. OCC rejects more than 1,001 entries from
+the Repo Driver with `503 DEPENDENCY_UNAVAILABLE`. The Driver can still read
+historical Installation entries. OCC omits them from the catalog and rejects
+the retired profile on Agent save and deployment.
 
 | Discovery result                     | Meaning                                                                                         |
 | ------------------------------------ | ----------------------------------------------------------------------------------------------- |
@@ -162,8 +163,9 @@ for creation and deployment rules.
 Prepared native Git requires `git-write` and one writable branch. `git-only` permits
 fetch and push. `git-and-draft-pr` also permits draft creation against an
 approved base. Both exclude general REST, GraphQL, issues and arbitrary PR
-operations. The [OpenShell installation profile](repository-credentials/protected-openshell-git.md#grant-access-to-a-github-app-installation)
-inherits the App installation's repositories and permissions.
+operations. The [historical OpenShell installation profile](repository-credentials/protected-openshell-git.md#grant-access-to-a-github-app-installation)
+inherited the App installation's repositories and permissions. For current
+managed Agents, grant each repository through native Repository access.
 
 ### Standalone service inputs
 

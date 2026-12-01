@@ -497,22 +497,30 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       throw new DependencyUnavailableError("The repository policy changed while listing options.");
     }
     return immutableCopy({
-      options: result.options.map(
+      options: result.options.flatMap(
         ({ repositoryRef, displayName, allowedProfiles, description, ...provider }) => {
+          const profiles = allowedProfiles.filter(
+            (profile) => !isInstallationRepositoryProfile(profile),
+          );
+          if (profiles.length === 0) {
+            return [];
+          }
           // Never accept a provider-supplied limit or infer identity from display names.
           const githubAccess =
             "githubRepository" in provider &&
             typeof provider.githubRepository === "string" &&
-            allowedProfiles.includes("github-repository")
+            profiles.includes("github-repository")
               ? optionLimit(provider.githubRepository)
               : undefined;
-          return {
-            repositoryRef,
-            displayName,
-            allowedProfiles,
-            ...(description === undefined ? {} : { description }),
-            ...(githubAccess === undefined ? {} : { githubAccess }),
-          };
+          return [
+            {
+              repositoryRef,
+              displayName,
+              allowedProfiles: profiles,
+              ...(description === undefined ? {} : { description }),
+              ...(githubAccess === undefined ? {} : { githubAccess }),
+            },
+          ];
         },
       ),
     });
@@ -638,6 +646,9 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       origin,
       installationRepositoryAdmission,
     );
+    if (origin === "request" && resolved) {
+      validateRepositoryDeliveryProfiles(resolved.resolution.bindings);
+    }
     if (resolved?.resolution.nativeGit === "v1" && !access.githubAppClientId) {
       throw origin === "request"
         ? new RepositoryBindingSelectionError(
