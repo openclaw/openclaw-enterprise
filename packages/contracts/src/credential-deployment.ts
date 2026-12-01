@@ -91,6 +91,11 @@ export type DeploymentCredentialBinding = {
       readonly projection: BearerCredentialProjection;
     }
   | {
+      readonly consumer: { readonly kind: "credential_source"; readonly sourceId: string };
+      /** Temporary main-compatibility projection until #7385's CredentialPresentation lands. */
+      readonly projection: BearerCredentialProjection;
+    }
+  | {
       readonly consumer: { readonly kind: "model"; readonly providerId: string };
       /** The admitted model profile selects the header. The proxy must support that exact placement. */
       readonly projection: {

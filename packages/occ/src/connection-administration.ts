@@ -9,6 +9,7 @@ import {
   type ConnectionTemplateValues,
   type ConnectionTemplateSettings,
   type StaticKeyTemplateValues,
+  type StandardHttpMethod,
   type McpAuthorizationMetadata,
   type OAuthClient,
 } from "@openclaw-enterprise/contracts";
@@ -41,6 +42,7 @@ type TemplateInput =
               readonly host: string;
               readonly port?: number;
               readonly path?: string;
+              readonly methods?: readonly StandardHttpMethod[];
             }[];
           }
         | { readonly mode: "mcp_discovery"; readonly serverUrl: string; readonly issuer: string }
@@ -88,7 +90,7 @@ async function effectiveConnectionTemplate(
       authorizationUrl: input.authorizationUrl,
       tokenUrl: input.tokenUrl,
       ...(input.revocationUrl && { revocationUrl: input.revocationUrl }),
-      destinations: normalizeConnectionDestinations(input.destinations),
+      destinations: normalizeConnectionDestinations(input.destinations, { allowMethods: true }),
     };
   } else {
     const observed = await discover(input.serverUrl, input.issuer);
@@ -124,13 +126,16 @@ async function effectiveConnectionTemplate(
       authorizationUrl: observed.authorizationUrl,
       tokenUrl: observed.tokenUrl,
       ...(observed.revocationUrl && { revocationUrl: observed.revocationUrl }),
-      destinations: normalizeConnectionDestinations([
-        {
-          host: server.hostname,
-          port: Number(server.port || 443),
-          path: server.pathname,
-        },
-      ]),
+      destinations: normalizeConnectionDestinations(
+        [
+          {
+            host: server.hostname,
+            port: Number(server.port || 443),
+            path: server.pathname,
+          },
+        ],
+        { allowMethods: false },
+      ),
       mcp: { serverUrl: observed.serverUrl, resource: observed.resource },
       observed,
     };

@@ -14,7 +14,7 @@ import { publicCaBundle } from "@openclaw-enterprise/utils";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { ErrorDetail } from "./api/common.ts";
-import type { ConnectionEndpoint } from "./connection-templates.ts";
+import type { ConnectionEndpoint, StandardHttpMethod } from "./connection-templates.ts";
 import type {
   CredentialInjectionPolicy,
   CredentialProxyRouting,
@@ -211,8 +211,11 @@ function sourceCoversRequest(
       (endpoint) =>
         endpoint?.host === rule.host &&
         Number.isInteger(endpoint.port) &&
-        (endpoint.method === null ||
-          (policy?.type === "http" && endpoint.method === policy.method)) &&
+        (endpoint.method === null
+          ? endpoint.methods === undefined ||
+            (policy?.type === "http" &&
+              endpoint.methods.includes(policy.method as StandardHttpMethod))
+          : policy?.type === "http" && endpoint.method === policy.method) &&
         pathCovered(path, endpoint.path),
     )
     .map(({ port }) => ({ from: port, to: port }));
@@ -221,6 +224,7 @@ function sourceCoversRequest(
 
 const reviewedPresentations = {
   plugin: ["bearer"],
+  credential_source: ["bearer"],
   model: ["bearer", "x-api-key"],
   repository: ["repository_git", "github_installation", "github_repository"],
 } satisfies Record<
@@ -268,6 +272,7 @@ export function validateDeploymentPolicy(
     { binding: DeploymentCredentialBinding; authority: CredentialBindingAuthority }
   >();
   const environments = new Set<string>();
+  const credentialSourceConsumers = new Set<string>();
   for (const [index, binding] of policy.bindings.entries()) {
     const path = `/bindings/${index}`;
     if (
@@ -293,7 +298,13 @@ export function validateDeploymentPolicy(
       !reviewedPresentations[kind].some(
         (presentation) => presentation === projection.presentation,
       ) ||
-      Object.keys(projection).some((key) => key !== "environment" && key !== "presentation")
+      Object.keys(projection).some((key) => key !== "environment" && key !== "presentation") ||
+      (consumer.kind === "credential_source" &&
+        (typeof consumer.sourceId !== "string" ||
+          !consumer.sourceId.length ||
+          consumer.sourceId !== binding.sourceRef?.id ||
+          Object.keys(consumer).some((key) => key !== "kind" && key !== "sourceId") ||
+          credentialSourceConsumers.has(consumer.sourceId)))
     ) {
       return [
         invalid(
@@ -327,6 +338,9 @@ export function validateDeploymentPolicy(
     }
     unmatchedBindings.set(bindingRef, { binding, authority });
     environments.add(projection.environment);
+    if (consumer.kind === "credential_source") {
+      credentialSourceConsumers.add(consumer.sourceId);
+    }
   }
   const details = deploymentNetworkAccessDetails(
     networkAccessPolicy,

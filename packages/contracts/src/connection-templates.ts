@@ -6,15 +6,27 @@ export function isOAuthScopeToken(value: unknown): value is string {
   return typeof value === "string" && value.length <= 512 && oauthScopeTokenPattern.test(value);
 }
 
+export const STANDARD_HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] as const;
+export type StandardHttpMethod = (typeof STANDARD_HTTP_METHODS)[number];
+
+const standardHttpMethodOrder = new Map<string, number>(
+  STANDARD_HTTP_METHODS.map((method, index) => [method, index]),
+);
+
+export function isStandardHttpMethod(value: unknown): value is StandardHttpMethod {
+  return typeof value === "string" && standardHttpMethodOrder.has(value);
+}
+
 /** Where a connected credential may be sent; the Credential Gateway releases it nowhere else. */
 export interface ConnectionEndpoint {
   readonly host: string;
   readonly port: number;
   readonly path: string;
+  readonly methods?: readonly StandardHttpMethod[];
 }
 
 /** An allowed HTTP request that can receive a static bearer credential. */
-export interface StaticKeyDestination extends ConnectionEndpoint {
+export interface StaticKeyDestination extends Omit<ConnectionEndpoint, "methods"> {
   readonly method: string;
 }
 
@@ -219,9 +231,38 @@ function validEndpoint(port: number, path: string): boolean {
   );
 }
 
+function normalizeEndpointMethods(
+  methods: readonly string[],
+  allowMethods: boolean,
+): StandardHttpMethod[] {
+  if (!allowMethods) {
+    throw new ConnectionTemplateValidationError(
+      "destinations",
+      "HTTP methods are supported only on manual OAuth connection templates.",
+    );
+  }
+  if (!Array.isArray(methods) || methods.length === 0 || !methods.every(isStandardHttpMethod)) {
+    throw new ConnectionTemplateValidationError(
+      "destinations",
+      "Choose one or more standard uppercase HTTP methods (GET, POST, PUT, PATCH, DELETE, HEAD).",
+    );
+  }
+  const unique = [...new Set(methods)];
+  unique.sort(
+    (left, right) => standardHttpMethodOrder.get(left)! - standardHttpMethodOrder.get(right)!,
+  );
+  return unique;
+}
+
 /** Save exact HTTPS routes in a stable order regardless of editor row order or omitted defaults. */
 export function normalizeConnectionDestinations(
-  rows: readonly { readonly host: string; readonly port?: number; readonly path?: string }[],
+  rows: readonly {
+    readonly host: string;
+    readonly port?: number;
+    readonly path?: string;
+    readonly methods?: readonly string[];
+  }[],
+  options?: { readonly allowMethods?: boolean },
 ): ConnectionEndpoint[] {
   if (!rows.length) {
     throw new ConnectionTemplateValidationError(
@@ -229,8 +270,9 @@ export function normalizeConnectionDestinations(
       "Choose at least one HTTPS destination.",
     );
   }
-  const destinations = rows
-    .map(({ host, port = 443, path = "/**" }) => {
+  const allowMethods = options?.allowMethods ?? true;
+  const destinations: ConnectionEndpoint[] = rows
+    .map(({ host, port = 443, path = "/**", methods }) => {
       host = host.toLowerCase();
       if (host.length > 253 || !dnsHostPattern.test(host) || !validEndpoint(port, path)) {
         throw new ConnectionTemplateValidationError(
@@ -238,12 +280,34 @@ export function normalizeConnectionDestinations(
           "Choose a DNS host, HTTPS port and request path for each destination.",
         );
       }
+      if (methods !== undefined) {
+        const normalizedMethods = normalizeEndpointMethods(methods, allowMethods);
+        if (!validRequestPath(path, true)) {
+          throw new ConnectionTemplateValidationError(
+            "destinations",
+            "Destinations with HTTP methods require a canonical request path.",
+          );
+        }
+        return { host, port, path, methods: normalizedMethods };
+      }
       return { host, port, path };
     })
     .sort(compareEndpoint);
-  return destinations.filter(
-    (row, index) => index === 0 || compareEndpoint(row, destinations[index - 1]!) !== 0,
-  );
+  const unique: ConnectionEndpoint[] = [];
+  for (const row of destinations) {
+    const previous = unique[unique.length - 1];
+    if (previous !== undefined && compareEndpoint(row, previous) === 0) {
+      if (!sameMethods(row.methods, previous.methods)) {
+        throw new ConnectionTemplateValidationError(
+          "destinations",
+          "Combine HTTP methods on a single destination entry for each host, port and path.",
+        );
+      }
+      continue;
+    }
+    unique.push(row);
+  }
+  return unique;
 }
 
 function compareStaticDestination(left: StaticKeyDestination, right: StaticKeyDestination): number {
@@ -299,7 +363,9 @@ export function validateConnectionTemplateDestinations(values: ConnectionTemplat
     }
     return;
   }
-  const canonical = normalizeConnectionDestinations(values.destinations);
+  const canonical = normalizeConnectionDestinations(values.destinations, {
+    allowMethods: values.mode === "manual",
+  });
   if (
     !sameDestinations(values.destinations, canonical) ||
     (values.mode === "mcp_discovery" && canonical.length !== 1)
@@ -311,13 +377,27 @@ export function validateConnectionTemplateDestinations(values: ConnectionTemplat
   }
 }
 
+function sameMethods(
+  left: readonly StandardHttpMethod[] | undefined,
+  right: readonly StandardHttpMethod[] | undefined,
+): boolean {
+  if (left === undefined || right === undefined) {
+    return left === right;
+  }
+  return left.length === right.length && left.every((method, index) => method === right[index]);
+}
+
 function sameDestinations(
   left: readonly ConnectionEndpoint[],
   right: readonly ConnectionEndpoint[],
 ): boolean {
   return (
     left.length === right.length &&
-    left.every((row, index) => compareEndpoint(row, right[index]!) === 0)
+    left.every(
+      (row, index) =>
+        compareEndpoint(row, right[index]!) === 0 &&
+        sameMethods(row.methods, right[index]!.methods),
+    )
   );
 }
 

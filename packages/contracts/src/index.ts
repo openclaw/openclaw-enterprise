@@ -187,6 +187,7 @@ export type {
   CredentialClient,
   OAuthClientAuthMethod,
   McpAuthorizationMetadata,
+  StandardHttpMethod,
   ConnectionEndpoint,
   StaticKeyDestination,
   ConnectionTemplate,
@@ -199,9 +200,11 @@ export type {
 } from "./connection-templates.ts";
 export {
   ConnectionTemplateValidationError,
+  STANDARD_HTTP_METHODS,
   connectionValuesChanged,
   isFlowOwnedOAuthParameter,
   isOAuthScopeToken,
+  isStandardHttpMethod,
   normalizeConnectionDestinations,
   normalizeStaticKeyDestinations,
   validateConnectionTemplateAuthorization,
@@ -781,9 +784,10 @@ export interface CredentialWithdrawalStatus extends CredentialWithdrawal {
   readonly withdrawalInProgress: boolean;
 }
 
-/** A non-model credential source the Agent's Harness may use at its source's endpoints. */
+/** A credential source the Agent may use at its source's endpoints. */
 export interface AgentCredentialSourceBinding {
   readonly sourceId: string;
+  readonly environment?: string;
 }
 
 /** Private admission metadata for a credential Source frozen into a revision. */
@@ -1894,7 +1898,14 @@ export type {
 
 export type JSONSchema = Readonly<Record<string, unknown>>;
 
-export { isAllowedSecretBindingDestination, normalizeSecretBindings } from "./secret-bindings.ts";
+export {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
+  isAllowedDirectCredentialEnvironment,
+  isAllowedSecretBindingDestination,
+  normalizeSecretBindings,
+} from "./secret-bindings.ts";
+export { isOpenClawBlockedEnvironmentVariable } from "./openclaw-host-env-policy.ts";
 
 export * from "./api/common.ts";
 export {

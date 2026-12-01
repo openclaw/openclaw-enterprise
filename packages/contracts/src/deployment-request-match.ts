@@ -1,6 +1,10 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import type { ConnectionEndpoint, StaticKeyDestination } from "./connection-templates.ts";
+import type {
+  ConnectionEndpoint,
+  StandardHttpMethod,
+  StaticKeyDestination,
+} from "./connection-templates.ts";
 import type { ErrorDetail } from "./api/common.ts";
 import type { DeploymentRequestMatch, DeploymentRequestPolicy } from "./credential-deployment.ts";
 import { networkMatchDetails, SandboxNetworkGrantSchema, validDnsHost } from "./sandbox-policy.ts";
@@ -153,6 +157,14 @@ export function intersectCredentialRequests(
       if (
         "method" in destination &&
         (rule.requestPolicy?.type !== "http" || rule.requestPolicy.method !== destination.method)
+      ) {
+        continue;
+      }
+      if (
+        "methods" in destination &&
+        destination.methods !== undefined &&
+        (rule.requestPolicy?.type !== "http" ||
+          !destination.methods.includes(rule.requestPolicy.method as StandardHttpMethod))
       ) {
         continue;
       }

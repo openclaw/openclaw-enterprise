@@ -938,3 +938,73 @@ test(
     );
   },
 );
+
+test(
+  "manual OAuth Connection Templates persist normalized HTTP methods, enforce canonical paths, and version method changes",
+  requiresPostgres,
+  async (t) => {
+    const { inject } = await createPostgresAgentApp(t, options);
+
+    const created = await inject("POST", "/connection-templates", {
+      ...manual,
+      displayName: `Direct manual ${randomUUID()}`,
+      destinations: [{ host: "API.example.test", path: "/v1/**", methods: ["POST", "GET"] }],
+    });
+    assert.equal(created.statusCode, 201, created.body);
+    const id: string = created.json().data.id;
+    assert.equal(created.json().data.current.version, 1);
+    assert.deepEqual(created.json().data.current.destinations, [
+      { host: "api.example.test", port: 443, path: "/v1/**", methods: ["GET", "POST"] },
+    ]);
+
+    // Re-submitting identical methods in another order does not create a new version.
+    const unchanged = await inject("PATCH", `/connection-templates/${id}`, {
+      ...manual,
+      destinations: [{ host: "api.example.test", path: "/v1/**", methods: ["POST", "GET"] }],
+    });
+    assert.equal(unchanged.statusCode, 200, unchanged.body);
+    assert.equal(unchanged.json().data.current.version, 1);
+
+    // Editing methods bumps the immutable template version.
+    const edited = await inject("PATCH", `/connection-templates/${id}`, {
+      ...manual,
+      destinations: [
+        { host: "api.example.test", path: "/v1/**", methods: ["GET", "POST", "DELETE"] },
+      ],
+    });
+    assert.equal(edited.statusCode, 200, edited.body);
+    assert.equal(edited.json().data.current.version, 2);
+    assert.deepEqual(edited.json().data.current.destinations, [
+      { host: "api.example.test", port: 443, path: "/v1/**", methods: ["GET", "POST", "DELETE"] },
+    ]);
+
+    // Removing methods bumps the immutable template version again.
+    const removed = await inject("PATCH", `/connection-templates/${id}`, {
+      ...manual,
+      destinations: [{ host: "api.example.test", path: "/v1/**" }],
+    });
+    assert.equal(removed.statusCode, 200, removed.body);
+    assert.equal(removed.json().data.current.version, 3);
+    assert.deepEqual(removed.json().data.current.destinations, [
+      { host: "api.example.test", port: 443, path: "/v1/**" },
+    ]);
+
+    // Invalid methods and non-canonical paths with methods are refused with HTTP 400.
+    for (const destinations of [
+      [{ host: "api.example.test", path: "/v1/**", methods: [] }],
+      [{ host: "api.example.test", path: "/v1/**", methods: ["*"] }],
+      [{ host: "api.example.test", path: "/v1/**", methods: ["OPTIONS"] }],
+      [{ host: "api.example.test", path: "/v1/../admin", methods: ["GET"] }],
+      [{ host: "api.example.test", path: "/v1//items", methods: ["GET"] }],
+      [{ host: "api.example.test", path: "/v1/*/items", methods: ["GET"] }],
+      [{ host: "api.example.test", path: "/v1/%2f/items", methods: ["GET"] }],
+    ]) {
+      const rejected = await inject("POST", "/connection-templates", {
+        ...manual,
+        displayName: `Rejected manual ${randomUUID()}`,
+        destinations,
+      });
+      assert.equal(rejected.statusCode, 400, `${JSON.stringify(destinations)}: ${rejected.body}`);
+    }
+  },
+);

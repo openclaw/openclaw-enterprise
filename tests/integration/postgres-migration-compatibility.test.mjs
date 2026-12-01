@@ -1821,6 +1821,7 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
+      [103, "preDirectTemplateCredentialSources"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2540,6 +2541,421 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
   }
 }
 
+async function assertDirectTemplateCredentialSourcesUpgrade(
+  db,
+  namespaceId,
+  original,
+  modelSourceId,
+  instanceId,
+  baseSpec,
+  insert,
+  upgrade,
+) {
+  const { PostgresPlatformState } = await import("../../packages/occ/src/state/postgres-state.ts");
+  const staticTemplateId = `ctp_${randomUUID()}`;
+  const oauthTemplateId = `ctp_${randomUUID()}`;
+  const mcpTemplateId = `ctp_${randomUUID()}`;
+  const directStaticSourceId = `cs_${randomUUID()}`;
+  const secondDirectSourceId = `cs_${randomUUID()}`;
+
+  // Seed pre-0104 templates (static_bearer + manual OAuth without methods + mcp_discovery) and a static template-associated Source.
+  // Wrap template + initial version inserts in one transaction so deferred current-version FKs check at COMMIT.
+  await db.app.query("BEGIN");
+  try {
+    await db.app.query(
+      `INSERT INTO occ.connection_templates (id, namespace_id, display_name, current_version, created_at, static_key)
+       VALUES ($1, $2, 'Direct REST Static', 1, now(), true),
+              ($3, $2, 'Direct REST OAuth', 1, now(), false),
+              ($4, $2, 'MCP Discovery Template', 1, now(), false)`,
+      [staticTemplateId, namespaceId, oauthTemplateId, mcpTemplateId],
+    );
+    await db.app.query(
+      `INSERT INTO occ.static_key_template_versions (template_id, version, destinations, created_at)
+       VALUES ($1, 1, $2::jsonb, now())`,
+      [
+        staticTemplateId,
+        JSON.stringify([{ host: "api.example.org", port: 443, path: "/v1/**", method: "GET" }]),
+      ],
+    );
+    await db.app.query(
+      `INSERT INTO occ.oauth_connection_template_versions
+         (template_id, version, issuer, mode, authorization_url, token_url, scopes,
+          authorization_parameters, destinations, observed_metadata, created_at)
+       VALUES
+         ($1, 1, 'https://auth.example.org', 'manual', 'https://auth.example.org/auth',
+          'https://auth.example.org/token', ARRAY['read'], '{}'::jsonb, $2::jsonb, NULL, now()),
+         ($3, 1, 'https://mcp-auth.example.org', 'mcp_discovery', 'https://mcp-auth.example.org/auth',
+          'https://mcp-auth.example.org/token', ARRAY['mcp'], '{}'::jsonb, $4::jsonb, $5::jsonb, now())`,
+      [
+        oauthTemplateId,
+        JSON.stringify([{ host: "api.example.org", port: 443, path: "/v1/**" }]),
+        mcpTemplateId,
+        JSON.stringify([{ host: "mcp.example.org", port: 443, path: "/mcp" }]),
+        JSON.stringify({
+          serverUrl: "https://mcp.example.org/mcp",
+          resource: "https://mcp.example.org/mcp",
+          issuer: "https://mcp-auth.example.org",
+          authorizationUrl: "https://mcp-auth.example.org/auth",
+          tokenUrl: "https://mcp-auth.example.org/token",
+        }),
+      ],
+    );
+    await db.app.query("COMMIT");
+  } catch (error) {
+    await db.app.query("ROLLBACK");
+    throw error;
+  }
+  await db.app.query(
+    `INSERT INTO occ.credential_sources
+       (id, namespace_id, name, type, config, owner_capability, state, created_at,
+        token_service_instance_id, connection_template_id)
+     VALUES ($1, $2, 'Direct API Static', 'static', '{}'::jsonb, 'token_service', 'ready', now(), $3, $4),
+            ($5, $2, 'Second Direct Static', 'static', '{}'::jsonb, 'token_service', 'ready', now(), $3, $4)`,
+    [directStaticSourceId, namespaceId, instanceId, staticTemplateId, secondDirectSourceId],
+  );
+
+  // Seed a pre-0104 plugin revision (revision 3) alongside model-only revision 2 to prove existing
+  // model and plugin revisions remain readable and valid after migration 0104.
+  const pluginRequest = {
+    binary: "/usr/bin/node",
+    host: "api.example.org",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/v1/items" },
+  };
+  const prePluginSpec = structuredClone(baseSpec);
+  prePluginSpec.plugins = {
+    driver: { id: "plugins", implementation: "bundled" },
+    plugins: { linear: { enabled: true } },
+  };
+  prePluginSpec.credential_sources = [
+    ...prePluginSpec.credential_sources,
+    {
+      sourceId: directStaticSourceId,
+      sourceType: "static",
+      tokenServiceInstanceId: instanceId,
+      connectionTemplate: { id: staticTemplateId, version: 1 },
+    },
+  ];
+  prePluginSpec.credential_deployment.networkAccessPolicy.allowed.push(pluginRequest);
+  prePluginSpec.credential_deployment.bindings.push({
+    bindingRef: "plugin:linear:api:default",
+    sourceRef: { kind: "credential_source", namespaceId, id: directStaticSourceId },
+    consumer: { kind: "plugin", pluginId: "linear", requirement: "api", connection: "default" },
+    projection: { environment: "LINEAR_PLUGIN_TOKEN", presentation: "bearer" },
+  });
+  prePluginSpec.credential_deployment.injectionPolicies.push({
+    bindingRef: "plugin:linear:api:default",
+    allowedRequests: [pluginRequest],
+  });
+  await insert(prePluginSpec, 3);
+
+  const makeDirectSpec = ({
+    subjectKind = "binary",
+    method = "GET",
+    path = "/v1/**",
+    port = 443,
+    host = "api.example.org",
+  } = {}) => {
+    const modelSubject =
+      subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/bin/model-client" };
+    const apiSubject = subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/bin/curl" };
+    const modelReq = {
+      ...modelSubject,
+      host: "api.openai.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+    };
+    const directReq = {
+      ...apiSubject,
+      host,
+      ports: [{ from: port, to: port }],
+      requestPolicy: { type: "http", method, path },
+    };
+    const candidate = structuredClone(baseSpec);
+    candidate.credential_sources = [
+      ...candidate.credential_sources,
+      {
+        sourceId: directStaticSourceId,
+        sourceType: "static",
+        tokenServiceInstanceId: instanceId,
+        connectionTemplate: { id: staticTemplateId, version: 1 },
+      },
+    ];
+    candidate.credential_deployment = {
+      driver: {
+        id: "sandbox",
+        implementation: subjectKind === "agent" ? "strands-box" : "openshell",
+        configurationId: "a".repeat(64),
+      },
+      proxyDriverId: subjectKind === "agent" ? "sandbox" : "staged-proxy",
+      networkAccessPolicy: { allowed: [modelReq, directReq] },
+      bindings: [
+        candidate.credential_deployment.bindings[0],
+        {
+          bindingRef: `credential_source:${directStaticSourceId}`,
+          sourceRef: { kind: "credential_source", namespaceId, id: directStaticSourceId },
+          consumer: { kind: "credential_source", sourceId: directStaticSourceId },
+          projection: { environment: "REST_API_TOKEN", presentation: "bearer" },
+        },
+      ],
+      injectionPolicies: [
+        { bindingRef: "model", allowedRequests: [modelReq] },
+        { bindingRef: `credential_source:${directStaticSourceId}`, allowedRequests: [directReq] },
+      ],
+    };
+    return candidate;
+  };
+
+  // Before migration 0104, all three new shapes must be rejected by the pre-0104 validators.
+  assert.equal(
+    (
+      await db.app.query("SELECT occ.agent_credential_sources_are_valid($1::jsonb) AS valid", [
+        JSON.stringify([
+          { sourceId: modelSourceId },
+          { sourceId: directStaticSourceId, environment: "REST_API_TOKEN" },
+        ]),
+      ])
+    ).rows[0].valid,
+    false,
+  );
+  assert.equal(
+    (
+      await db.app.query("SELECT occ.valid_connection_destinations($1::jsonb) AS valid", [
+        JSON.stringify([{ host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] }]),
+      ])
+    ).rows[0].valid,
+    false,
+  );
+  assert.equal(
+    (
+      await db.app.query(
+        "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+        [JSON.stringify(makeDirectSpec()), namespaceId],
+      )
+    ).rows[0].valid,
+    false,
+  );
+
+  // Apply migration 0104 over the populated pre-0104 database.
+  await upgrade();
+
+  // Verify the 1-arg valid_connection_destinations overload was replaced and privileges are least-privilege.
+  assert.deepEqual(
+    (
+      await db.migrator.query(
+        `SELECT to_regprocedure('occ.valid_connection_destinations(jsonb)') IS NULL AS old_dropped,
+                has_function_privilege('occ_app', 'occ.valid_connection_destinations(text, jsonb)', 'EXECUTE') AS app_exec,
+                has_function_privilege('public', 'occ.valid_connection_destinations(text, jsonb)', 'EXECUTE') AS public_exec`,
+      )
+    ).rows[0],
+    { old_dropped: true, app_exec: true, public_exec: false },
+  );
+
+  const application = new URL(db.migrationUrl);
+  application.username = "occ_app";
+  application.password = "occ-app-local";
+  const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
+  try {
+    const state = new PostgresPlatformState(pool);
+
+    // 1. Existing pre-0104 agent, revisions (1, 2, 3), and OAuth template remain readable.
+    const preRevisions = await state.read((view) =>
+      view.revisions.listRevisions(namespaceId, original.agent_id),
+    );
+    assert.deepEqual(
+      preRevisions.map((rev) => rev.revision).sort((a, b) => a - b),
+      [1, 2, 3],
+    );
+    const existingOAuthTemplate = await state.read((view) =>
+      view.connectionTemplates.findConnectionTemplate(oauthTemplateId),
+    );
+    assert.equal(existingOAuthTemplate?.current.version, 1);
+
+    // 2. occ.agent_credential_sources_are_valid accepts valid optional environment and rejects duplicates/invalid names.
+    await db.app.query("UPDATE occ.agents SET credential_sources = $1::jsonb WHERE id = $2", [
+      JSON.stringify([
+        { sourceId: modelSourceId },
+        { sourceId: directStaticSourceId, environment: "REST_API_TOKEN" },
+      ]),
+      original.agent_id,
+    ]);
+    const loadedAgent = await state.read((view) =>
+      view.agents.findAgent(namespaceId, original.agent_id),
+    );
+    assert.deepEqual(loadedAgent?.credentialSources, [
+      { sourceId: modelSourceId },
+      { sourceId: directStaticSourceId, environment: "REST_API_TOKEN" },
+    ]);
+
+    for (const badSources of [
+      // Duplicate environment
+      [
+        { sourceId: directStaticSourceId, environment: "REST_API_TOKEN" },
+        { sourceId: secondDirectSourceId, environment: "REST_API_TOKEN" },
+      ],
+      // Duplicate sourceId
+      [
+        { sourceId: directStaticSourceId, environment: "REST_API_TOKEN" },
+        { sourceId: directStaticSourceId, environment: "OTHER_TOKEN" },
+      ],
+      // Invalid format / length / unknown key
+      [{ sourceId: directStaticSourceId, environment: "lower_token" }],
+      [{ sourceId: directStaticSourceId, environment: "_LEADING" }],
+      [{ sourceId: directStaticSourceId, environment: "A".repeat(129) }],
+      [{ sourceId: directStaticSourceId, environment: null }],
+      [{ sourceId: directStaticSourceId, environment: "REST_API_TOKEN", extra: true }],
+    ]) {
+      await assert.rejects(
+        db.app.query("UPDATE occ.agents SET credential_sources = $1::jsonb WHERE id = $2", [
+          JSON.stringify(badSources),
+          original.agent_id,
+        ]),
+        { code: "23514", constraint: "agents_credential_sources_valid" },
+      );
+    }
+
+    // 3. oauth_connection_template_versions_destinations_valid allows methods + canonical paths on manual, refuses mcp_discovery and invalid shapes.
+    await db.app.query(
+      `INSERT INTO occ.oauth_connection_template_versions
+         (template_id, version, issuer, mode, authorization_url, token_url, scopes,
+          authorization_parameters, destinations, observed_metadata, created_at)
+       VALUES ($1, 2, 'https://auth.example.org', 'manual', 'https://auth.example.org/auth',
+               'https://auth.example.org/token', ARRAY['read'], '{}'::jsonb, $2::jsonb, NULL, now())`,
+      [
+        oauthTemplateId,
+        JSON.stringify([
+          { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET", "POST"] },
+        ]),
+      ],
+    );
+    await db.app.query("UPDATE occ.connection_templates SET current_version = 2 WHERE id = $1", [
+      oauthTemplateId,
+    ]);
+    const updatedOAuthTemplate = await state.read((view) =>
+      view.connectionTemplates.findConnectionTemplate(oauthTemplateId),
+    );
+    assert.equal(updatedOAuthTemplate?.current.version, 2);
+    assert.deepEqual(updatedOAuthTemplate?.current.destinations, [
+      { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET", "POST"] },
+    ]);
+
+    const invalidManualDestinations = [
+      [{ host: "api.example.org", port: 443, path: "/v1/**", methods: [] }],
+      [{ host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET", "GET"] }],
+      [{ host: "api.example.org", port: 443, path: "/v1/**", methods: ["*"] }],
+      [{ host: "api.example.org", port: 443, path: "/v1/**", methods: ["OPTIONS"] }],
+      [{ host: "api.example.org", port: 443, path: "/v1/**", methods: ["get"] }],
+      [{ host: "api.example.org", port: 443, path: "/v1/../admin", methods: ["GET"] }],
+      [{ host: "api.example.org", port: 443, path: "/v1//items", methods: ["GET"] }],
+      [{ host: "api.example.org", port: 443, path: "/v1/*/items", methods: ["GET"] }],
+      [{ host: "api.example.org", port: 443, path: "/v1/%2f/items", methods: ["GET"] }],
+    ];
+    for (const [index, badDestinations] of invalidManualDestinations.entries()) {
+      await assert.rejects(
+        db.app.query(
+          `INSERT INTO occ.oauth_connection_template_versions
+             (template_id, version, issuer, mode, authorization_url, token_url, scopes,
+              authorization_parameters, destinations, observed_metadata, created_at)
+           VALUES ($1, $2, 'https://auth.example.org', 'manual', 'https://auth.example.org/auth',
+                   'https://auth.example.org/token', ARRAY['read'], '{}'::jsonb, $3::jsonb, NULL, now())`,
+          [oauthTemplateId, 10 + index, JSON.stringify(badDestinations)],
+        ),
+        { code: "23514", constraint: "oauth_connection_template_versions_destinations_valid" },
+      );
+    }
+    // mcp_discovery continues to reject methods.
+    await assert.rejects(
+      db.app.query(
+        `INSERT INTO occ.oauth_connection_template_versions
+           (template_id, version, issuer, mode, authorization_url, token_url, scopes,
+            authorization_parameters, destinations, observed_metadata, created_at)
+         VALUES ($1, 2, 'https://mcp-auth.example.org', 'mcp_discovery', 'https://mcp-auth.example.org/auth',
+                 'https://mcp-auth.example.org/token', ARRAY['mcp'], '{}'::jsonb, $2::jsonb, $3::jsonb, now())`,
+        [
+          mcpTemplateId,
+          JSON.stringify([{ host: "mcp.example.org", port: 443, path: "/mcp", methods: ["POST"] }]),
+          JSON.stringify({
+            serverUrl: "https://mcp.example.org/mcp",
+            resource: "https://mcp.example.org/mcp",
+            issuer: "https://mcp-auth.example.org",
+            authorizationUrl: "https://mcp-auth.example.org/auth",
+            tokenUrl: "https://mcp-auth.example.org/token",
+          }),
+        ],
+      ),
+      { code: "23514", constraint: "oauth_connection_template_versions_destinations_valid" },
+    );
+
+    // 4. occ.standalone_credential_deployment_is_valid accepts binary and agent-subject credential_source bindings and rejects invalid ones.
+    const binaryDirect = makeDirectSpec({ subjectKind: "binary" });
+    const binaryRevId = `rev_${randomUUID()}`;
+    await db.app.query(
+      `INSERT INTO occ.agent_revisions
+         (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, admitted_at)
+       SELECT $1, namespace_id, agent_id, 4, backend_id, $2::jsonb, now()
+       FROM occ.agent_revisions WHERE id = $3`,
+      [binaryRevId, JSON.stringify(binaryDirect), original.id],
+    );
+    const loadedBinary = await state.read((view) =>
+      view.revisions.findRevision(namespaceId, original.agent_id, binaryRevId),
+    );
+    assert.equal(loadedBinary?.id, binaryRevId);
+    assert.ok(
+      loadedBinary?.credentialDeployment?.bindings.some(
+        (b) =>
+          b.consumer.kind === "credential_source" &&
+          b.consumer.sourceId === directStaticSourceId &&
+          b.projection.environment === "REST_API_TOKEN" &&
+          b.projection.presentation === "bearer",
+      ),
+    );
+
+    const agentDirect = makeDirectSpec({ subjectKind: "agent", method: "POST", path: "/v1/items" });
+    await insert(agentDirect, 5);
+
+    const refused = (candidate) =>
+      assert.rejects(insert(candidate, 6), {
+        code: "23514",
+        constraint: "agent_revisions_execution_admission",
+      });
+
+    // Missing connectionTemplate on snapshot
+    const missingTemplate = structuredClone(binaryDirect);
+    delete missingTemplate.credential_sources[1].connectionTemplate;
+    await refused(missingTemplate);
+
+    // Non-bearer presentation
+    const badPresentation = structuredClone(binaryDirect);
+    badPresentation.credential_deployment.bindings[1].projection.presentation = "x-api-key";
+    await refused(badPresentation);
+
+    // Mismatched consumer.sourceId vs sourceRef.id
+    const mismatchedSource = structuredClone(binaryDirect);
+    mismatchedSource.credential_deployment.bindings[1].consumer.sourceId = secondDirectSourceId;
+    await refused(mismatchedSource);
+
+    // Non-443 port, wildcard host, non-standard method, MCP requestPolicy
+    await refused(makeDirectSpec({ port: 8443 }));
+    await refused(makeDirectSpec({ host: "*.example.org" }));
+    await refused(makeDirectSpec({ method: "OPTIONS" }));
+    await refused(makeDirectSpec({ method: "*" }));
+    const mcpRequest = structuredClone(binaryDirect);
+    mcpRequest.credential_deployment.networkAccessPolicy.allowed[1].requestPolicy = {
+      type: "mcp",
+      method: "tools/list",
+      path: "/mcp",
+    };
+    mcpRequest.credential_deployment.injectionPolicies[1].allowedRequests[0].requestPolicy = {
+      type: "mcp",
+      method: "tools/list",
+      path: "/mcp",
+    };
+    await refused(mcpRequest);
+  } finally {
+    await pool.end();
+  }
+}
+
 test(
   "Canonical migration commands preserve main data and serialize fresh/repeat runners",
   concurrentHistoryPostgres,
@@ -2622,6 +3038,7 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
+      [103, "preDirectTemplateCredentialSources"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -2749,7 +3166,8 @@ test(
         const seedStandalone =
           history === "preNativeGitDelivery" ||
           history === "preAgentDeploymentSubjects" ||
-          history === "preStrandsBoxAgentGitHubPr";
+          history === "preStrandsBoxAgentGitHubPr" ||
+          history === "preDirectTemplateCredentialSources";
         const upgrade = async () => {
           const before = await canonicalData(db);
           assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
@@ -2919,6 +3337,19 @@ test(
           }
           if (history === "preStrandsBoxAgentGitHubPr") {
             await assertStrandsBoxAgentGitHubPrUpgrade(
+              db,
+              namespaceId,
+              original,
+              sourceId,
+              instanceId,
+              spec,
+              insert,
+              upgrade,
+            );
+            return;
+          }
+          if (history === "preDirectTemplateCredentialSources") {
+            await assertDirectTemplateCredentialSourcesUpgrade(
               db,
               namespaceId,
               original,
@@ -4452,6 +4883,7 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
+      [103, "preDirectTemplateCredentialSources"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -4600,6 +5032,7 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
+      [103, "preDirectTemplateCredentialSources"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -4786,6 +5219,7 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
+      [103, "preDirectTemplateCredentialSources"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -4855,6 +5289,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (prefix === 103) {
+          // Abort 0104 on its final CREATE FUNCTION after the destination validator, constraint, and old overload drop ran.
+          failAt =
+            "IF to_regprocedure('occ.valid_connection_destinations(jsonb)') IS NOT NULL THEN RETURN; END IF;";
         } else if (prefix === 101) {
           // Abort 0102 after creating the release table and restricted purge function.
           failAt = "IF to_regclass('occ.plugin_releases') IS NULL THEN RETURN; END IF;";

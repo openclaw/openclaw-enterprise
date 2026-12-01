@@ -3,11 +3,18 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 
 import {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
+  STANDARD_HTTP_METHODS,
   inferenceKeyDestination,
+  isAllowedDirectCredentialEnvironment,
+  isStandardHttpMethod,
   modelProviderRequestApproved,
+  normalizeConnectionDestinations,
   normalizeInferenceBaseUrl,
   normalizeStaticKeyDestinations,
   connectionValuesChanged,
+  validateConnectionTemplateDestinations,
   CONFIGURATION_KINDS,
   DRIVER_CAPABILITIES,
   LOGGING_LEVELS,
@@ -36,6 +43,7 @@ import {
   type ServiceAccountReference,
   type SandboxNetworkGrant,
 } from "../../packages/contracts/src/index.ts";
+import { intersectCredentialRequests } from "../../packages/contracts/src/deployment-request-match.ts";
 import { registerDeploymentPolicyCases } from "./contracts-deployment-policy-cases.ts";
 import { registerConfigurationCases } from "./contracts-configuration-cases.ts";
 import { registerRuntimeDiagnosticCases } from "./contracts-runtime-diagnostic-cases.ts";
@@ -126,6 +134,247 @@ test("static bearer templates canonicalize and version every approved HTTP desti
     normalizeStaticKeyDestinations([{ ...destinations[0]!, method: "M-SEARCH" }])[0]?.method,
     "M-SEARCH",
   );
+});
+
+test("direct credential environment validation enforces format and strict reserved-name denylist", () => {
+  assert.equal(DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.source, "^[A-Z][A-Z0-9_]*$");
+  assert.equal(DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH, 128);
+
+  for (const allowed of [
+    "REST_API_TOKEN",
+    "LINEAR_TOKEN_2",
+    "ACME_API_KEY",
+    "A",
+    "A".repeat(128),
+  ]) {
+    assert.equal(isAllowedDirectCredentialEnvironment(allowed), true, allowed);
+  }
+
+  for (const disallowed of [
+    // Format and length violations
+    "",
+    "A".repeat(129),
+    "rest_api_token",
+    "Rest_Api_Token",
+    "_LEADING_UNDERSCORE",
+    "1LEADING_DIGIT",
+    "HAS-DASH",
+    "HAS SPACE",
+    // Secret binding reserved names and prefixes
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "ENV",
+    "BASH_ENV",
+    "IFS",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "LOG_FORMAT",
+    "RUST_LOG",
+    "KUBECONFIG",
+    "OPENCLAW_HOME",
+    "OPENCLAW_NODE_WORKER_EXECUTION",
+    "CODEX_HOME",
+    "OCC_TOKEN",
+    "KUBERNETES_SERVICE_HOST",
+    "APP_SERVER_URL",
+    "NODE_OPTIONS",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "PYTHONPATH",
+    "SSL_CERT_FILE",
+    "TLS_CERT",
+    "NPM_TOKEN",
+    "PNPM_HOME",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OCE_MODEL_API_KEY",
+    // OpenClaw host-environment blocked keys, prefixes, and patterns
+    "CURL_HOME",
+    "AWS_ACCESS_KEY_ID",
+    "DATABASE_URL",
+    "GITLAB_TOKEN",
+    "PERL5LIB",
+    "RUBYOPT",
+    "JAVA_TOOL_OPTIONS",
+    "DOCKER_HOST",
+    "XDG_CONFIG_HOME",
+    "BASH_FUNC_MYFN",
+    "TF_VAR_SECRET",
+    "CARGO_REGISTRIES_CRATES_IO_TOKEN",
+    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER",
+    // Driver and runtime owned names and prefixes
+    "OCE_DIRECT_API_0",
+    "OCE_SANDBOX_MODE",
+    "CREDSD_SOCKET",
+    "GIT_AUTHOR_NAME",
+    "GIT_CONFIG_GLOBAL",
+    "GH_HOST",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "EXPERIMENTAL_LINUX_SUPPORT",
+    "APP_TOKEN_SHA",
+  ]) {
+    assert.equal(isAllowedDirectCredentialEnvironment(disallowed), false, disallowed);
+  }
+});
+
+test("manual OAuth connection templates validate optional methods, canonical paths, and version bumps", () => {
+  assert.deepEqual(STANDARD_HTTP_METHODS, ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]);
+  for (const method of STANDARD_HTTP_METHODS) {
+    assert.equal(isStandardHttpMethod(method), true, method);
+  }
+  for (const bad of ["*", "get", "OPTIONS", "TRACE", "CONNECT", "", null, 42]) {
+    assert.equal(isStandardHttpMethod(bad), false, String(bad));
+  }
+
+  // Normalization deduplicates and orders methods deterministically, preserving omitted methods.
+  const normalized = normalizeConnectionDestinations([
+    { host: "API.EXAMPLE.ORG", port: 443, path: "/v1/**", methods: ["POST", "GET", "POST"] },
+    { host: "api.example.org", port: 443, path: "/v2/**" },
+    { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET", "POST"] },
+  ]);
+  assert.deepEqual(normalized, [
+    { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET", "POST"] },
+    { host: "api.example.org", port: 443, path: "/v2/**" },
+  ]);
+  assert.equal("methods" in normalized[1]!, false);
+
+  // Valid canonical paths including root subtree and UTF-8 / space escapes pass when methods are present.
+  assert.deepEqual(
+    normalizeConnectionDestinations([
+      { host: "api.example.org", path: "/**", methods: ["GET"] },
+      { host: "api.example.org", path: "/v1/caf%C3%A9/a%20b", methods: ["HEAD"] },
+    ]),
+    [
+      { host: "api.example.org", port: 443, path: "/**", methods: ["GET"] },
+      { host: "api.example.org", port: 443, path: "/v1/caf%C3%A9/a%20b", methods: ["HEAD"] },
+    ],
+  );
+
+  // Invalid methods, invalid paths with methods, conflicting duplicate endpoints, and mcp_discovery methods fail.
+  for (const invalidRows of [
+    [{ host: "api.example.org", path: "/v1/**", methods: [] }],
+    [{ host: "api.example.org", path: "/v1/**", methods: ["*"] }],
+    [{ host: "api.example.org", path: "/v1/**", methods: ["GET", "OPTIONS"] }],
+    [{ host: "api.example.org", path: "/v1/**", methods: ["get"] }],
+    [{ host: "api.example.org", path: "/v1/../admin", methods: ["GET"] }],
+    [{ host: "api.example.org", path: "/v1//items", methods: ["GET"] }],
+    [{ host: "api.example.org", path: "/v1/*/items", methods: ["GET"] }],
+    [{ host: "api.example.org", path: "/v1/%2f/items", methods: ["GET"] }],
+    [{ host: "api.example.org", path: "/v1/%ZZ", methods: ["GET"] }],
+    [{ host: "api.example.org", path: "/v1/%C3%28", methods: ["GET"] }],
+    [
+      { host: "api.example.org", path: "/v1/**", methods: ["GET"] },
+      { host: "api.example.org", path: "/v1/**", methods: ["POST"] },
+    ],
+    [
+      { host: "api.example.org", path: "/v1/**" },
+      { host: "api.example.org", path: "/v1/**", methods: ["GET"] },
+    ],
+  ]) {
+    assert.throws(
+      () => normalizeConnectionDestinations(invalidRows),
+      ConnectionTemplateValidationError,
+      JSON.stringify(invalidRows),
+    );
+  }
+
+  // mcp_discovery explicitly refuses methods.
+  assert.throws(
+    () =>
+      normalizeConnectionDestinations(
+        [{ host: "mcp.example.org", port: 443, path: "/mcp", methods: ["POST"] }],
+        { allowMethods: false },
+      ),
+    ConnectionTemplateValidationError,
+  );
+  const baseManual = {
+    mode: "manual" as const,
+    issuer: "https://auth.example.org",
+    authorizationUrl: "https://auth.example.org/authorize",
+    tokenUrl: "https://auth.example.org/token",
+    scopes: ["read"],
+    authorizationParameters: {},
+    destinations: [{ host: "api.example.org", port: 443, path: "/v1/**" }],
+  };
+  assert.throws(
+    () =>
+      validateConnectionTemplateDestinations({
+        ...baseManual,
+        mode: "mcp_discovery",
+        destinations: [{ host: "mcp.example.org", port: 443, path: "/mcp", methods: ["POST"] }],
+      }),
+    ConnectionTemplateValidationError,
+  );
+  // Non-canonical method order is rejected by validateConnectionTemplateDestinations.
+  assert.throws(
+    () =>
+      validateConnectionTemplateDestinations({
+        ...baseManual,
+        destinations: [
+          { host: "api.example.org", port: 443, path: "/v1/**", methods: ["POST", "GET"] },
+        ],
+      }),
+    ConnectionTemplateValidationError,
+  );
+  assert.doesNotThrow(() =>
+    validateConnectionTemplateDestinations({
+      ...baseManual,
+      destinations: [
+        { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET", "POST"] },
+      ],
+    }),
+  );
+
+  // Adding, editing, or removing methods bumps the immutable Template version.
+  const withGet = {
+    ...baseManual,
+    destinations: [
+      { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET" as const] },
+    ],
+  };
+  const withGetPost = {
+    ...baseManual,
+    destinations: [
+      {
+        host: "api.example.org",
+        port: 443,
+        path: "/v1/**",
+        methods: ["GET" as const, "POST" as const],
+      },
+    ],
+  };
+  assert.equal(connectionValuesChanged(baseManual, withGet), true);
+  assert.equal(connectionValuesChanged(withGet, withGetPost), true);
+  assert.equal(connectionValuesChanged(withGetPost, baseManual), true);
+  assert.equal(connectionValuesChanged(withGetPost, structuredClone(withGetPost)), false);
+
+  // intersectCredentialRequests honors destination.methods when present.
+  const reviewed = [
+    {
+      binary: "/usr/bin/curl",
+      host: "api.example.org",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http" as const, method: "GET", path: "/v1/items" },
+    },
+    {
+      binary: "/usr/bin/curl",
+      host: "api.example.org",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http" as const, method: "DELETE", path: "/v1/items" },
+    },
+  ];
+  assert.deepEqual(intersectCredentialRequests(reviewed, withGet.destinations), [reviewed[0]]);
 });
 
 test("a provider request must match a static template's approved method and destination", () => {

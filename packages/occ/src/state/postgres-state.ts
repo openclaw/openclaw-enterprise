@@ -84,6 +84,8 @@ import type {
   ServicePrincipal,
 } from "@openclaw-enterprise/contracts";
 import {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   normalizePluginDesiredState,
   normalizePluginApprovers,
   normalizeHarnessAuthBinding,
@@ -587,19 +589,42 @@ function agentCredentialSourcesFromJson(
   if (value == null) {
     return undefined;
   }
-  if (
-    !Array.isArray(value) ||
-    !value.every(
-      (entry: unknown) =>
-        typeof entry === "object" &&
-        entry !== null &&
-        Object.keys(entry).length === 1 &&
-        isNonEmptyString((entry as { sourceId?: unknown }).sourceId),
-    )
-  ) {
+  if (!Array.isArray(value)) {
     throw new Error("Persisted Agent credential sources are invalid.");
   }
-  return Object.freeze(value.map(({ sourceId }: { sourceId: string }) => ({ sourceId })));
+  const seenIds = new Set<string>();
+  const seenEnvironments = new Set<string>();
+  const parsed: AgentCredentialSourceBinding[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      throw new Error("Persisted Agent credential sources are invalid.");
+    }
+    const record = entry as Record<string, unknown>;
+    const keys = Object.keys(record);
+    if (
+      keys.some((key) => key !== "sourceId" && key !== "environment") ||
+      !isNonEmptyString(record.sourceId) ||
+      seenIds.has(record.sourceId)
+    ) {
+      throw new Error("Persisted Agent credential sources are invalid.");
+    }
+    seenIds.add(record.sourceId);
+    if (Object.hasOwn(record, "environment")) {
+      if (
+        typeof record.environment !== "string" ||
+        record.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
+        !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(record.environment) ||
+        seenEnvironments.has(record.environment)
+      ) {
+        throw new Error("Persisted Agent credential sources are invalid.");
+      }
+      seenEnvironments.add(record.environment);
+      parsed.push({ sourceId: record.sourceId, environment: record.environment });
+    } else {
+      parsed.push({ sourceId: record.sourceId });
+    }
+  }
+  return Object.freeze(parsed);
 }
 
 function agentForBrowsingFromRow(row: PostgresRow): Readonly<AgentRead> {

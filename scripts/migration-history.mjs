@@ -186,6 +186,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 102 && completedCount > 102) {
     return "preStrandsBoxAgentGitHubPr";
   }
+  if (count === 103 && completedCount > 103) {
+    return "preDirectTemplateCredentialSources";
+  }
   if (count === completedCount) {
     return "completed";
   }

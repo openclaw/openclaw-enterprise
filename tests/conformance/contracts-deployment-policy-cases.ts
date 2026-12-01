@@ -998,4 +998,195 @@ export function registerDeploymentPolicyCases(): void {
       [],
     );
   });
+
+  test("credential_source bindings enforce bearer presentation, sourceId alignment, and uniqueness", () => {
+    const sourceId = "cs_00000000-0000-4000-8000-000000000011";
+    const secondSourceId = "cs_00000000-0000-4000-8000-000000000012";
+    const request: DeploymentRequestMatch = {
+      binary: "/usr/bin/curl",
+      host: "api.example.org",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "GET", path: "/v1/items" },
+    };
+    const binding = {
+      bindingRef: `credential_source:${sourceId}`,
+      sourceRef: { kind: "credential_source" as const, namespaceId: "ns_example", id: sourceId },
+      consumer: { kind: "credential_source" as const, sourceId },
+      projection: { environment: "REST_API_TOKEN", presentation: "bearer" as const },
+    };
+    const policy: DeploymentPolicy = {
+      networkAccessPolicy: { allowed: [request] },
+      bindings: [binding],
+      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [request] }],
+    };
+    const context: DeploymentPolicyValidationContext = {
+      ceiling: [
+        { binary: "/usr/bin/curl", host: "api.example.org", ports: [{ from: 443, to: 443 }] },
+      ],
+      sandbox: {
+        wildcards: false,
+        portRanges: false,
+        supportsNetworkPolicy: () => true,
+      },
+      targetMayHoldPlaceholders: true,
+      authorityForBinding: ({ sourceRef }) => ({
+        destinations: [
+          {
+            host: "api.example.org",
+            port: 443,
+            path: "/v1/**",
+            method: null,
+            methods: ["GET"],
+          },
+        ],
+        allowedRequests: [request],
+        projection:
+          sourceRef.id === sourceId
+            ? { environment: "REST_API_TOKEN", presentation: "bearer" }
+            : { environment: "SECOND_API_TOKEN", presentation: "bearer" },
+      }),
+      proxy: {
+        distinguishesExecutable: true,
+        distinguishesPort: true,
+        rejectsStaleAndMisplacedPlaceholders: true,
+        supportsBindingRequest: () => true,
+      },
+    };
+    assert.deepEqual(validateDeploymentPolicy(policy, context), []);
+
+    // Disallowed HTTP method on manual OAuth destination is rejected by sourceCoversRequest.
+    const postRequest: DeploymentRequestMatch = {
+      ...request,
+      requestPolicy: { type: "http", method: "POST", path: "/v1/items" },
+    };
+    assert.equal(
+      validateDeploymentPolicy(
+        {
+          ...policy,
+          networkAccessPolicy: { allowed: [postRequest] },
+          injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [postRequest] }],
+        },
+        {
+          ...context,
+          authorityForBinding: () => ({
+            destinations: [
+              {
+                host: "api.example.org",
+                port: 443,
+                path: "/v1/**",
+                method: null,
+                methods: ["GET"],
+              },
+            ],
+            allowedRequests: [postRequest],
+            projection: { environment: "REST_API_TOKEN", presentation: "bearer" },
+          }),
+        },
+      )[0]?.path,
+      "/injectionPolicies/0/allowedRequests/0",
+    );
+
+    // Non-bearer presentation is rejected.
+    assert.equal(
+      validateDeploymentPolicy(
+        {
+          ...policy,
+          bindings: [
+            {
+              ...binding,
+              projection: {
+                environment: "REST_API_TOKEN",
+                presentation: "x-api-key" as unknown as "bearer",
+              },
+            },
+          ],
+        },
+        context,
+      )[0]?.path,
+      "/bindings/0",
+    );
+
+    // Mismatched consumer.sourceId vs sourceRef.id is rejected.
+    assert.equal(
+      validateDeploymentPolicy(
+        {
+          ...policy,
+          bindings: [
+            { ...binding, consumer: { kind: "credential_source", sourceId: secondSourceId } },
+          ],
+        },
+        context,
+      )[0]?.path,
+      "/bindings/0",
+    );
+
+    // Duplicate environment variable across distinct credential_source bindings is rejected.
+    const secondBinding = {
+      bindingRef: `credential_source:${secondSourceId}`,
+      sourceRef: {
+        kind: "credential_source" as const,
+        namespaceId: "ns_example",
+        id: secondSourceId,
+      },
+      consumer: { kind: "credential_source" as const, sourceId: secondSourceId },
+      projection: { environment: "REST_API_TOKEN", presentation: "bearer" as const },
+    };
+    assert.equal(
+      validateDeploymentPolicy(
+        {
+          ...policy,
+          bindings: [binding, secondBinding],
+          injectionPolicies: [
+            { bindingRef: binding.bindingRef, allowedRequests: [request] },
+            { bindingRef: secondBinding.bindingRef, allowedRequests: [request] },
+          ],
+        },
+        context,
+      )[0]?.path,
+      "/bindings/1",
+    );
+
+    // assertExecutionAdmission accepts valid credential_source standalone deployments and rejects mismatches.
+    const revision = {
+      executionAdmission: { version: 8 as const, mode: "standalone" as const },
+      credentialDeployment: {
+        driver: { id: "sandbox", implementation: "openshell", configurationId: "a".repeat(64) },
+        proxyDriverId: "proxy",
+        ...policy,
+      },
+    };
+    assert.doesNotThrow(() => assertExecutionAdmission(revision));
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...revision,
+          credentialDeployment: {
+            ...revision.credentialDeployment,
+            bindings: [
+              { ...binding, consumer: { kind: "credential_source", sourceId: secondSourceId } },
+            ],
+          },
+        }),
+      /Invalid staged credential deployment admission/,
+    );
+    assert.throws(
+      () =>
+        assertExecutionAdmission({
+          ...revision,
+          credentialDeployment: {
+            ...revision.credentialDeployment,
+            bindings: [
+              {
+                ...binding,
+                projection: {
+                  environment: "REST_API_TOKEN",
+                  presentation: "x-api-key" as unknown as "bearer",
+                },
+              },
+            ],
+          },
+        }),
+      /Invalid staged credential deployment admission/,
+    );
+  });
 }
