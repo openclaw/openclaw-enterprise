@@ -1,6 +1,6 @@
 import { types } from "node:util";
 import { immutableCopy } from "@openclaw-enterprise/utils";
-import type { SandboxDriver } from "./drivers/sandbox/index.ts";
+import type { SandboxDriver, SandboxNetworkPolicyScope } from "./drivers/sandbox/index.ts";
 import {
   admitRepositoryNetworkPolicy,
   RepositoryNetworkPolicyAdmissionError,
@@ -13,6 +13,7 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { ConfigurationValidationError, requireConfiguration } from "./configuration-definition.ts";
 import type { ErrorDetail } from "./api/common.ts";
+import type { DeploymentRequestMatch } from "./credential-deployment.ts";
 import type { OpenClawConfigurationDocument } from "./index.ts";
 
 export const SandboxNetworkGrantSchema = Type.Object(
@@ -129,6 +130,7 @@ export function admitSandboxRepositoryNetworkPolicy(
   value: unknown,
   ceiling: unknown,
   driver: Pick<SandboxDriver, "id" | "implementation" | "admitRepositoryNetworkPolicy"> | undefined,
+  scope?: SandboxNetworkPolicyScope,
 ): SandboxPolicySnapshot {
   const network = immutableCopy(snapshot);
   if (Object.hasOwn(network, "repositoryNetworkPolicy")) {
@@ -156,6 +158,7 @@ export function admitSandboxRepositoryNetworkPolicy(
       const result: SandboxPolicySnapshot["defaults"] = Reflect.apply(admit, driver, [
         policy,
         network,
+        scope,
       ]);
       if (types.isPromise(result)) {
         // Observe rejected native Promises across realms without reading the Driver's then method.
@@ -401,12 +404,10 @@ export function validDnsHost(host: string): boolean {
   );
 }
 
-export function networkMatchDetails(
-  grant: Pick<SandboxNetworkGrant, "binary" | "host" | "ports">,
-  path: string,
-): ErrorDetail[] {
+export function networkMatchDetails(grant: DeploymentRequestMatch, path: string): ErrorDetail[] {
   const details: ErrorDetail[] = [];
   if (
+    grant.subject !== "agent" &&
     grant.binary
       .split("/")
       .some((part, i) => i > 0 && (part === "" || part === "." || part === ".."))

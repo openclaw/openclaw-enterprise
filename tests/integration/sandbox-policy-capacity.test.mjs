@@ -12,7 +12,7 @@ import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { partialWrite } from "../helpers/partial-write-authorization.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 

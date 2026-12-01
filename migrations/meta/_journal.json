@@ -706,7 +706,14 @@
       "idx": 101,
       "version": "7",
       "when": 1787000000101,
-      "tag": "0101_sandbox_policy_capacity",
+      "tag": "0101_agent_deployment_subjects",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1787000000102,
+      "tag": "0102_sandbox_policy_capacity",
       "breakpoints": true
     }
   ]

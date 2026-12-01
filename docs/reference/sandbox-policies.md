@@ -268,6 +268,6 @@ complete change signals. Editing works without logs or suggestions.
 
 See the [operator workflow](../guides/topics/agent-sandbox-policy.md),
 [Driver contract](drivers/sandbox.md), [API](api.md), and
-[source flow](../flows/agent-sandbox-policy.md). See [runtime coverage](../testing/openshell-coverage.md#agent-network-policy)
-and the [implementation plan](../../specs/plans/0045-python-sandbox-policy-denials.md)
-for verification and qualification limits.
+[source flow and verification](../flows/agent-sandbox-policy.md#debugging-and-verification).
+The [implementation plan](../../specs/plans/0045-python-sandbox-policy-denials.md)
+records the original runtime qualification.

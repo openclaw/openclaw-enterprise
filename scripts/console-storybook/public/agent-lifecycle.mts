@@ -128,6 +128,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   transport?: boolean;
   stoppedOnListReread?: boolean;
   deletingOnListReread?: boolean;
+  deploymentOnListReread?: "same" | "replacement";
   deletingOnRefresh?: boolean;
   stopElsewhereOnReread?: boolean;
   failedRedeployOnReread?: boolean;
@@ -179,6 +180,7 @@ function lastPageRevision(page: StoredRevision[]) {
 }
 
 const currentRevisionId = "rev_00000000-0000-4000-8000-000000000006";
+const otherAgentId = "agt_00000000-0000-4000-8000-000000000002";
 const candidateRevisionId = "rev_00000000-0000-4000-8000-000000000007";
 const hiddenRevisionId = "rev_00000000-0000-4000-8000-000000000008";
 // v8, deployed from elsewhere after the page loaded (failedRedeployOnReread).
@@ -269,7 +271,6 @@ export function createAgentLifecycle(
     files.set(`${agent.id}/${name}`, content);
   }
 
-  agents.set(seedAgentId, agent);
   credentials.set(seedAgentId, { transportConfigured: scenario.transport !== false });
   function snapshot(owner: StoredAgent, id: string, revision: number): CreatedRevision {
     const configuration =
@@ -445,16 +446,26 @@ export function createAgentLifecycle(
       });
     }
   }
-  if (scenario.emptyAgents) {
-    agents.clear();
-  } else {
+  if (!scenario.emptyAgents) {
     const otherAgent = {
       ...agent,
-      id: "agt_00000000-0000-4000-8000-000000000002",
+      id: otherAgentId,
       name: "Documentation assistant",
     };
     delete otherAgent.activeRevisionId;
-    agents.set(otherAgent.id, otherAgent);
+    if (scenario.deploymentOnListReread) {
+      const stopped = { ...otherAgent, desiredRuntimeState: "stopped" };
+      agents.set(otherAgentId, { ...stopped, name: "Apricot assistant" });
+      agents.set(seedAgentId, agent);
+      // Leave room to scroll the deployment to the top of a phone after the first row goes.
+      for (let index = 1; index <= 4; index += 1) {
+        const id = nextId("agt");
+        agents.set(id, { ...stopped, id, name: `Support assistant ${index}` });
+      }
+    } else {
+      agents.set(seedAgentId, agent);
+      agents.set(otherAgent.id, otherAgent);
+    }
   }
   if (scenario.unreadableAgentConfiguration) {
     delete agent.harnessAuth;
@@ -523,6 +534,25 @@ export function createAgentLifecycle(
         // Another person's deletion of the first Agent started after the list's first read.
         if (scenario.deletingOnListReread && reread) {
           agent.status = "deleting";
+        }
+        // While the tab was away another person removed the preceding row and may have deployed v2.
+        if (scenario.deploymentOnListReread && agentListReadCount === 2) {
+          agents.delete(otherAgentId);
+          if (scenario.deploymentOnListReread === "replacement") {
+            const next = snapshot(agent, "rev_00000000-0000-4000-8000-000000000002", 2);
+            revisions.set(next.id, next);
+            deployments.set(next.id, {
+              deploymentId: next.id,
+              namespaceId,
+              agentId: agent.id,
+              status: "succeeded",
+              cleanup: null,
+              progress: null,
+              error: null,
+              warnings: [],
+            });
+            agent.activeRevisionId = next.id;
+          }
         }
         return response([...agents.values()]);
       }

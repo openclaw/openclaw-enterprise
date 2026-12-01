@@ -121,7 +121,7 @@ interface ProvisioningRequestDependencies {
   readonly selectedIAM: () => IAMDriver;
   readonly channels: Pick<
     ReturnType<typeof createDeploymentChannelChecks>,
-    "validateChannelCredentials"
+    "validateChannelCredentials" | "assertEnabledChannelsInstalled"
   >;
   readonly modelPolicyAgent: (mode: HarnessExecutionMode) => ModelPolicyAgent;
   readonly harness: Pick<
@@ -312,6 +312,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       // credential reference form these rules name (an unbound name, `$NAME`, a fallback, other
       // text) with its generic binding refusal (finding 2506). Admission repeats them below.
       await validateContent(configurationInput);
+      // The worker that later deploys this Agent has no Channel Drivers; refuse here, in the API,
+      // an enabled channel without an installed Driver, as deployment admission does.
+      dependencies.channels.assertEnabledChannelsInstalled(configurationInput.values);
       if (harnessAuth.method === "credential_source") {
         await transactions.transact(async (state) => {
           const namespace = await lockNamespace(state, input.namespaceId);

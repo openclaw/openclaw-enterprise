@@ -1127,7 +1127,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
       match.requestPolicy.method === "GET" &&
       match.requestPolicy.path === "/calendar/v3/colors",
   )?.match;
-  assert.ok(googleRequest);
+  assert.ok(googleRequest?.binary === google.binaryPath);
   const discovery = description.networkRequirements
     .filter(({ id }) => !account.networkRequirementIds.includes(id))
     .map(({ match }) => match);
@@ -1335,8 +1335,55 @@ ${NATIVE_WORKER_ENTRYPOINT}
   };
   const installedDefaultPluginRequest = { ...googleRequest, host: "docs.example.test" };
   const duplicateModelGrant = { ...grant, id: "model-duplicate" };
+  const agentRequest = {
+    subject: "agent" as const,
+    host: request.host,
+    ports: request.ports,
+    requestPolicy: request.requestPolicy,
+  };
+  const mixedSubject = structuredClone(revision);
+  Object.assign(mixedSubject.credentialDeployment!.injectionPolicies[0]!.allowedRequests[0]!, {
+    subject: "agent",
+  });
   const unsafeRevisions: readonly { readonly reason: string; readonly revision: AgentRevision }[] =
     [
+      {
+        reason:
+          "OpenShell refuses a model policy with matching Agent-wide network and injection grants",
+        revision: {
+          ...base,
+          credentialSources: [revision.credentialSources![0]!],
+          executionAdmission: revision.executionAdmission,
+          sandboxPolicy: driver.admitNetworkPolicy([], 1),
+          credentialDeployment: {
+            ...revision.credentialDeployment!,
+            bindings: [binding],
+            networkAccessPolicy: { allowed: [agentRequest] },
+            injectionPolicies: [
+              { bindingRef: binding.bindingRef, allowedRequests: [agentRequest] },
+            ],
+          },
+        },
+      },
+      {
+        reason: "a persisted injection cannot combine Agent and executable subjects",
+        revision: mixedSubject,
+      },
+      {
+        reason: "OpenShell cannot enforce an Agent-wide grant even without a request selector",
+        revision: {
+          ...revision,
+          credentialDeployment: {
+            ...revision.credentialDeployment!,
+            networkAccessPolicy: {
+              allowed: [
+                ...revision.credentialDeployment!.networkAccessPolicy.allowed,
+                { subject: "agent", host: "other.example.test", ports: grant.ports },
+              ],
+            },
+          },
+        },
+      },
       {
         reason: "two consumers cannot share one credential environment",
         revision: {
@@ -1601,7 +1648,13 @@ ${NATIVE_WORKER_ENTRYPOINT}
     resourceVersion: "2",
   });
   events.push("attach-provider");
+  const policyRequestIds: string[] = [];
   gateway.updatePolicy = async (request) => {
+    policyRequestIds.push(request.requestId);
+    // Capture the outgoing receipt for an observation made before Provider attachment.
+    if (request.expectedResourceVersion === "1") {
+      throw new Error("RESOURCE_VERSION_CONFLICT");
+    }
     // Native UpdateConfig admits only a nonzero, hyphenated UUID for replay.
     assert.match(request.requestId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
     assert.notEqual(request.requestId, "00000000-0000-0000-0000-000000000000");
@@ -1612,11 +1665,27 @@ ${NATIVE_WORKER_ENTRYPOINT}
     policyVersion++;
     events.push("update-policy");
   };
+  const staleApplication = {
+    snapshot: revision.sandboxPolicy!,
+    expectedProviderVersion: "1",
+    operationId: revision.id,
+  };
+  await assert.rejects(
+    driver.applyNetworkPolicy(context, staleApplication),
+    /RESOURCE_VERSION_CONFLICT/,
+  );
+  await assert.rejects(
+    driver.applyNetworkPolicy(context, staleApplication),
+    /RESOURCE_VERSION_CONFLICT/,
+  );
   await driver.applyNetworkPolicy(context, {
     snapshot: revision.sandboxPolicy!,
     expectedProviderVersion: "2",
     operationId: revision.id,
   });
+  // OpenShell replay requires the same ID for an identical retry and a new ID for a new CAS version.
+  assert.equal(policyRequestIds[1], policyRequestIds[0]);
+  assert.notEqual(policyRequestIds[2], policyRequestIds[0]);
   assert.deepEqual(policyRevision.network_policies["oce-agent-model"]!.endpoints[0], {
     host: grant.host,
     ports: [443],
