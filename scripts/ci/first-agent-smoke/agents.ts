@@ -956,41 +956,37 @@ export async function enableEmbeddedFileAuditTool(stack: SmokeStack, agent: Smok
     expectedGeneration,
     values: {
       ...values,
-      tools: { allow: ["read"], fs: { workspaceOnly: true } },
+      // Code Mode normally exposes only exec/wait. Keep read directly available
+      // so this probe inspects the real read request and its protected argument.
+      tools: { codeMode: false, toolSearch: false, allow: ["read"], fs: { workspaceOnly: true } },
     },
   });
 }
 
-export async function proveEmbeddedFileToolAudit(
+function workspaceProbeFile(
   stack: SmokeStack,
-  agent: SmokeAgent,
-  revisionId: string,
-  { readAudit, readMessage }: AuditReader,
+  gateway: GatewayPod,
+  file: string,
+  marker: string,
+  remove: boolean,
 ) {
-  const gateway = await readyGateway(stack, agent.id, revisionId);
-  for (const admission of ["succeeded", "refused"] as const) {
-    const id = randomUUID();
-    const nonce = `OCE_SMOKE_audit-read-${id}`;
-    const file = `audit-probe-${id}.txt`;
-    const marker = `AUDIT_TOOL_${randomUUID()}`;
-    const fixture = (remove: boolean) =>
-      kubectl(
-        stack,
-        [
-          "exec",
-          "-i",
-          "-n",
-          gateway.namespace,
-          gateway.pod,
-          "-c",
-          "gateway",
-          "--",
-          "node",
-          "--input-type=module",
-          "-",
-        ],
-        {
-          input: `
+  return kubectl(
+    stack,
+    [
+      "exec",
+      "-i",
+      "-n",
+      gateway.namespace,
+      gateway.pod,
+      "-c",
+      "gateway",
+      "--",
+      "node",
+      "--input-type=module",
+      "-",
+    ],
+    {
+      input: `
           import { readFile, rm, writeFile } from "node:fs/promises";
           import { join } from "node:path";
           const config = JSON.parse(await readFile(process.env.OPENCLAW_CONFIG_PATH, "utf8"));
@@ -1002,9 +998,34 @@ export async function proveEmbeddedFileToolAudit(
             await writeFile(file, ${JSON.stringify(marker)}, { flag: "wx" });
           }
         `,
-          timeout: minute,
-        },
-      );
+      timeout: minute,
+    },
+  );
+}
+
+export async function proveEmbeddedFileToolAudit(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  revisionId: string,
+  { readAudit, readMessage }: AuditReader,
+) {
+  const gateway = await readyGateway(stack, agent.id, revisionId);
+  // OpenClaw refuses to start another turn when an initialized workspace
+  // becomes empty. Keep one harmless file until the disposable cluster is
+  // removed. Each read still has its own file, which the probe removes.
+  await workspaceProbeFile(
+    stack,
+    gateway,
+    `audit-workspace-${randomUUID()}.txt`,
+    "Workspace for the installed audit test.",
+    false,
+  );
+  for (const admission of ["succeeded", "refused"] as const) {
+    const id = randomUUID();
+    const nonce = `OCE_SMOKE_audit-read-${id}`;
+    const file = `audit-probe-${id}.txt`;
+    const marker = `AUDIT_TOOL_${randomUUID()}`;
+    const fixture = (remove: boolean) => workspaceProbeFile(stack, gateway, file, marker, remove);
     const previousIds = new Set((await readAudit()).events.map(({ id }) => id));
     try {
       await fixture(false);
@@ -1013,6 +1034,10 @@ export async function proveEmbeddedFileToolAudit(
         admission === "refused"
           ? await withRefusedToolAdmission(stack, revisionId, send)
           : await send();
+      assert.ok(
+        wireField(reply, "content") !== "AUDIT_READ_TOOL_MISSING",
+        "embedded: model did not receive the read tool on this revision",
+      );
       assertChatReply(reply, admission === "refused" ? "AUDIT_READ_BLOCKED" : marker, agent.label);
       const events = await assertAgentToolAudit(readAudit, {
         label: agent.label,
@@ -1732,19 +1757,32 @@ export async function proveEmbeddedRetries(
   revisionId: string,
   readAudit: () => Promise<AgentAuditPage>,
 ) {
+  const gateway = await readyGateway(stack, agent.id, revisionId);
   for (const { status, scenario } of [
     { status: 503, scenario: "retry" },
     { status: 400, scenario: "repair" },
     { status: "TRANSPORT_ERROR", scenario: "transport" },
   ] as const) {
-    // The nonce also identifies the tool result. OpenClaw limits function call ID length.
-    const nonce = `OCE_SMOKE_${scenario}-${randomUUID().replaceAll("-", "").slice(0, 20)}`;
+    // The provider sees the digest in the nonce. Only a real workspace read
+    // supplies the random preimage. No shell or Code Mode permission is needed.
+    const marker = `AUDIT_TOOL_${randomUUID()}`;
+    const digest = createHash("sha256").update(marker).digest("hex").slice(0, 20);
+    const nonce = `OCE_SMOKE_${scenario}-${digest}`;
+    const file = `audit-retry-${digest}.txt`;
     const chat = openHttpChat(stack, agent, nonce);
+    const send = async () => {
+      await workspaceProbeFile(stack, gateway, file, marker, false);
+      try {
+        return await chat.send();
+      } finally {
+        await workspaceProbeFile(stack, gateway, file, marker, true);
+      }
+    };
     // PostgreSQL rejects the start until the caller receives the successful reply.
     const { turn: runId, refusedId } =
       status === 503
-        ? await withRefusedTurnWrite(stack, revisionId, chat.send)
-        : { turn: await chat.send(), refusedId: undefined };
+        ? await withRefusedTurnWrite(stack, revisionId, send)
+        : { turn: await send(), refusedId: undefined };
     const turn = await assertAgentTurnAudit(readAudit, {
       label: agent.label,
       revisionId,

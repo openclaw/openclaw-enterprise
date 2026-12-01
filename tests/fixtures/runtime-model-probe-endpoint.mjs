@@ -282,9 +282,17 @@ function auditFault(transport, model, request, caller, attemptId) {
     );
     const retried = failedAuditNonces.has(text);
     // Only reject a real continuation. Recovery must resend history without the reference.
+    const output = JSON.stringify(result?.output ?? "");
+    let matches = output.includes(expected);
+    if (caller === "embedded" && publicReadJourney) {
+      // The read-only smoke Agent returns a marker that the prompt never contained.
+      // The short digest in the nonce binds the result to this exact request.
+      const marker = /AUDIT_TOOL_[a-f0-9-]{36}/u.exec(output)?.[0];
+      matches =
+        !!marker && createHash("sha256").update(marker).digest("hex").slice(0, 20) === expected;
+    }
     const verified =
-      JSON.stringify(result?.output ?? "").includes(expected) &&
-      (fault !== "repair" || (retried ? !previous_response_id : !!previous_response_id));
+      matches && (fault !== "repair" || (retried ? !previous_response_id : !!previous_response_id));
     emit({ event: "audit-tool-result", transport, caller, text, verified, attemptId });
     if (!verified || retried) {
       return undefined;
@@ -396,6 +404,16 @@ function auditToolEvents(model, text, caller) {
     auditToolResults.has(text)
   ) {
     return undefined;
+  }
+  if (caller === "embedded" && publicReadJourney) {
+    const digest = text.slice(-20);
+    auditToolResults.set(text, digest);
+    return fileReadEvents(model, {
+      responseId: nextResponseId(text),
+      itemId: `fc_${digest}`,
+      callId: auditToolId(caller, text),
+      path: `audit-retry-${digest}.txt`,
+    });
   }
   const expected = randomUUID();
   auditToolResults.set(text, expected);
