@@ -1,4 +1,9 @@
-import { immutableCopy, isNonEmptyString, isPositiveSafeInteger } from "@openclaw-enterprise/utils";
+import {
+  asRecord,
+  immutableCopy,
+  isNonEmptyString,
+  isPositiveSafeInteger,
+} from "@openclaw-enterprise/utils";
 import {
   isComputePreparationFailureEvidence,
   type RuntimeFailureEvidence,
@@ -11,6 +16,14 @@ import { recognizedRuntimeFailureValues, runtimeFailureCause } from "./runtime-f
 const RUNTIME_FAILURE_IDENTIFIER = /^[A-Za-z0-9._~:@-]{1,64}$/u;
 const ISO_TIMESTAMP =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/u;
+
+function requireRecord(value: unknown, message: string): Record<string, unknown> {
+  const record = asRecord(value);
+  if (record === undefined) {
+    throw new ScopeViolationError(message);
+  }
+  return record;
+}
 
 function validateRuntimeFailureIdentifier(value: unknown, name: string): string {
   if (typeof value !== "string" || !RUNTIME_FAILURE_IDENTIFIER.test(value)) {
@@ -51,10 +64,7 @@ function validIsoTimestamp(value: string): boolean {
 }
 
 export function validateRuntimeFailureEvidence(value: unknown): RuntimeFailureEvidence {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new ScopeViolationError("Runtime failure evidence must be an object.");
-  }
-  const evidence = value as Partial<RuntimeFailureEvidence>;
+  const evidence = requireRecord(value, "Runtime failure evidence must be an object.");
   const keys = Object.keys(evidence);
   const hasCause = keys.includes("cause");
   if (
@@ -100,23 +110,20 @@ export function validateFailureData(
     reasonCode === "HARNESS_CREDENTIAL_BOOTSTRAP_FAILED" ||
     reasonCode === "HARNESS_CREDENTIAL_BOOTSTRAP_TIMEOUT"
   ) {
+    const record = asRecord(data);
     if (
-      typeof data !== "object" ||
-      data === null ||
-      Array.isArray(data) ||
-      Object.keys(data).length !== 1 ||
-      !Object.hasOwn(data, "preparation") ||
-      !isComputePreparationFailureEvidence((data as Record<string, unknown>).preparation)
+      record === undefined ||
+      Object.keys(record).length !== 1 ||
+      !Object.hasOwn(record, "preparation") ||
+      !isComputePreparationFailureEvidence(record.preparation)
     ) {
       throw new ScopeViolationError("Compute preparation failure data has unsupported fields.");
     }
-    return immutableCopy(data as Record<string, unknown>);
+    return immutableCopy(record);
   }
   if (reasonCode === "CONVERGENCE_DEADLINE_EXCEEDED") {
-    if (typeof data !== "object" || data === null || Array.isArray(data)) {
-      throw new ScopeViolationError("Convergence deadline failure data must be an object.");
-    }
-    const keys = Object.keys(data);
+    const record = requireRecord(data, "Convergence deadline failure data must be an object.");
+    const keys = Object.keys(record);
     if (
       keys.length < 1 ||
       keys.length > 2 ||
@@ -125,13 +132,13 @@ export function validateFailureData(
     ) {
       throw new ScopeViolationError("Convergence deadline failure data has unsupported fields.");
     }
-    const timeoutMs = (data as { readonly timeoutMs?: unknown }).timeoutMs;
+    const timeoutMs = record.timeoutMs;
     if (typeof timeoutMs !== "number" || !isPositiveSafeInteger(timeoutMs)) {
       throw new ScopeViolationError(
         "Convergence deadline failure data requires a positive timeout.",
       );
     }
-    const runtimeFailure = (data as { readonly runtimeFailure?: unknown }).runtimeFailure;
+    const runtimeFailure = record.runtimeFailure;
     const evidence =
       runtimeFailure === undefined ? undefined : validateRuntimeFailureEvidence(runtimeFailure);
     if (evidence?.cause !== undefined) {
@@ -146,18 +153,15 @@ export function validateFailureData(
   }
   if (reasonCode === "RUNTIME_MODEL_PROBE_FAILED") {
     // The held model-probe failure that ended the deployment, with its cause.
+    const record = asRecord(data);
     if (
-      typeof data !== "object" ||
-      data === null ||
-      Array.isArray(data) ||
-      Object.keys(data).length !== 1 ||
-      !Object.hasOwn(data, "runtimeFailure")
+      record === undefined ||
+      Object.keys(record).length !== 1 ||
+      !Object.hasOwn(record, "runtimeFailure")
     ) {
       throw new ScopeViolationError("Model probe failure data has unsupported fields.");
     }
-    const evidence = validateRuntimeFailureEvidence(
-      (data as { readonly runtimeFailure: unknown }).runtimeFailure,
-    );
+    const evidence = validateRuntimeFailureEvidence(record.runtimeFailure);
     if (evidence.code !== "MODEL_PROBE_FAILED") {
       throw new ScopeViolationError("Model probe failure data requires its runtime failure.");
     }
@@ -169,10 +173,7 @@ export function validateFailureData(
 const PLUGIN_ID_PATTERN = /^[A-Za-z0-9._~:@-]{1,253}$/u;
 
 function validatePluginWarning(value: unknown): PluginDeploymentWarning {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new ScopeViolationError("Plugin deployment warning must be an object.");
-  }
-  const warning = value as Partial<PluginDeploymentWarning>;
+  const warning = requireRecord(value, "Plugin deployment warning must be an object.");
   const keys = Object.keys(warning);
   if (
     keys.length !== 2 ||
@@ -214,14 +215,12 @@ export function validateSuccessResultData(data: unknown): SuccessResultData | un
   if (data === undefined) {
     return undefined;
   }
-  if (typeof data !== "object" || data === null || Array.isArray(data)) {
-    throw new ScopeViolationError("Successful controller work result data must be an object.");
-  }
-  const keys = Object.keys(data);
+  const record = requireRecord(data, "Successful controller work result data must be an object.");
+  const keys = Object.keys(record);
   if (keys.length !== 1 || keys[0] !== "warnings") {
     throw new ScopeViolationError("Successful controller work result data has unsupported fields.");
   }
-  const warnings = validatePluginWarnings((data as { readonly warnings?: unknown }).warnings);
+  const warnings = validatePluginWarnings(record.warnings);
   if (warnings === undefined) {
     throw new ScopeViolationError("Successful controller work result data requires warnings.");
   }
