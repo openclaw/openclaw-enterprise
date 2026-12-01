@@ -15,6 +15,17 @@ const turn = {
   turnId: reference,
   messageId: Type.Optional(reference),
 };
+export const RUNTIME_AUDIT_MESSAGE_LINK_VALUES = [
+  "linked",
+  "unknown",
+  "input_hidden",
+  "input_blocked",
+  "steering_input",
+  "internal_input",
+  "multiple_inputs",
+  "invalid_reference",
+] as const;
+const messageLink = Type.Enum(RUNTIME_AUDIT_MESSAGE_LINK_VALUES);
 const model = {
   ...turn,
   modelCallId: reference,
@@ -22,8 +33,9 @@ const model = {
   provider: reference,
 };
 const outcome = Type.Enum(["succeeded", "failed", "cancelled", "unknown"]);
+const digest = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const toolFields = {
-  invocationId: reference,
+  toolCallId: reference,
   toolName: Type.String({ pattern: "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$" }),
 };
 const gatewayToolPolicy = Type.Enum([
@@ -37,7 +49,7 @@ function runtimeEvent<
   const Action extends string,
   Fields extends TProperties,
   Source extends TSchema = typeof source,
->(action: Action, fields: Fields, producer?: Source) {
+>(action: Action, fields: Fields, constraints: Record<string, unknown> = {}, producer?: Source) {
   const closed = { additionalProperties: false };
   const observation = Type.Object(
     {
@@ -48,11 +60,11 @@ function runtimeEvent<
       occurredAt: Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" }),
       ...fields,
     },
-    closed,
+    { ...closed, ...constraints },
   );
   const details = Type.Object(
     { agentRevisionId: RevisionId, runtimeSource: (producer ?? source) as Source, ...fields },
-    closed,
+    { ...closed, ...constraints },
   );
   const projection = Type.Object(
     {
@@ -73,36 +85,60 @@ function runtimeEvent<
 }
 
 function turnSchemas<Fields extends TProperties>(fields: Fields) {
+  const constraints = {
+    if: { type: "object", properties: { messageLink: { const: "linked" } } },
+    then: { type: "object", required: ["messageId"] },
+    else: { not: { type: "object", required: ["messageId"] } },
+  };
   return [
-    runtimeEvent("openclaw.runtime.turn.started", fields),
-    runtimeEvent("openclaw.runtime.turn.completed", {
-      ...fields,
-      outcome: Type.Union([outcome, Type.Literal("blocked")]),
-    }),
+    runtimeEvent("openclaw.runtime.turn.started", fields, constraints),
+    runtimeEvent(
+      "openclaw.runtime.turn.completed",
+      { ...fields, outcome: Type.Union([outcome, Type.Literal("blocked")]) },
+      constraints,
+    ),
   ] as const;
 }
 
 export function linkedTurnEntry<Common extends TProperties>(common: Common) {
-  const linked = turnSchemas({ ...turn, messageId: reference });
+  const linked = turnSchemas({
+    ...turn,
+    messageId: reference,
+    messageLink: Type.Literal("linked"),
+  });
   return schemaUnion(linked.map((schema) => schema.pageEntry(common)));
 }
 
-function toolSchemas<Fields extends TProperties, Policy extends TSchema>(
-  tool: Fields,
-  policy: Policy,
-) {
-  const approval = { ...tool, approvalId: reference };
-  const attempt = { ...tool, attemptId: reference };
+const reviewTrigger = Type.Enum([
+  "approval-required",
+  "allowlist-miss",
+  "strict-inline-eval",
+  "heredoc",
+  "execution-plan-miss",
+  "unavailable",
+]);
+
+// A human decision has no classifier trigger. Every automatic review names the
+// trigger or explicitly records that the reviewer did not expose one.
+function approvalSchemas<Fields extends TProperties>(fields: Fields) {
+  const automatic = { ...fields, reviewerType: Type.Literal("auto"), reviewTrigger };
+  const human = { ...fields, reviewerType: Type.Literal("human") };
   return [
-    runtimeEvent("openclaw.runtime.tool_call.requested", tool),
-    runtimeEvent("openclaw.runtime.policy.decided", {
-      ...tool,
-      policy,
-      decision: Type.Enum(["allow", "deny", "require_approval"]),
-    }),
-    runtimeEvent("openclaw.runtime.approval.requested", approval),
+    runtimeEvent("openclaw.runtime.approval.requested", automatic),
     runtimeEvent("openclaw.runtime.approval.resolved", {
-      ...approval,
+      ...automatic,
+      decision: Type.Enum([
+        "allow-once",
+        "deny",
+        "require_approval",
+        "expired",
+        "cancelled",
+        "unavailable",
+      ]),
+    }),
+    runtimeEvent("openclaw.runtime.approval.requested", human),
+    runtimeEvent("openclaw.runtime.approval.resolved", {
+      ...human,
       decision: Type.Enum([
         "allow-once",
         "allow-always",
@@ -112,11 +148,30 @@ function toolSchemas<Fields extends TProperties, Policy extends TSchema>(
         "cancelled",
         "unavailable",
       ]),
+      reviewerId: Type.Optional(reference),
+      nativeApprovalId: Type.Optional(reference),
     }),
+  ] as const;
+}
+
+function toolSchemas<Fields extends TProperties, Policy extends TSchema>(
+  tool: Fields,
+  policy: Policy,
+) {
+  const attempt = { ...tool, attemptId: reference };
+  return [
+    runtimeEvent("openclaw.runtime.tool_call.requested", tool),
+    runtimeEvent("openclaw.runtime.policy.decided", {
+      ...tool,
+      policy,
+      decision: Type.Enum(["allow", "deny", "require_approval"]),
+    }),
+    ...approvalSchemas({ ...tool, approvalId: reference }),
     runtimeEvent("openclaw.runtime.tool_attempt.admitted", {
       ...attempt,
       approvalId: Type.Optional(reference),
     }),
+    runtimeEvent("openclaw.runtime.tool_attempt.started", attempt),
     runtimeEvent("openclaw.runtime.tool_attempt.completed", {
       ...attempt,
       outcome: Type.Union([outcome, Type.Literal("blocked")]),
@@ -124,26 +179,76 @@ function toolSchemas<Fields extends TProperties, Policy extends TSchema>(
   ] as const;
 }
 
+const transcriptLink = {
+  sessionId: reference,
+  turnId: reference,
+  ...toolFields,
+  observedBy: Type.Literal("runtime"),
+  transcriptMessageId: reference,
+};
+const argumentLink = runtimeEvent("openclaw.runtime.tool_content.linked", {
+  ...transcriptLink,
+  contentKind: Type.Literal("arguments"),
+});
+const reasonLink = runtimeEvent("openclaw.runtime.tool_content.linked", {
+  ...transcriptLink,
+  contentKind: Type.Literal("classifierReason"),
+  approvalId: reference,
+});
+
+export function linkedToolEntries<Common extends TProperties>(common: Common) {
+  return [argumentLink.pageEntry(common), reasonLink.pageEntry(common)] as const;
+}
+
 const gatewaySchemas = [
+  argumentLink,
+  reasonLink,
   runtimeEvent("openclaw.runtime.session.started", session),
   runtimeEvent("openclaw.runtime.session.ended", session),
-  ...turnSchemas(turn),
+  ...turnSchemas({ ...turn, messageLink }),
   runtimeEvent("openclaw.runtime.model_call.started", model),
   runtimeEvent("openclaw.runtime.model_call.completed", { ...model, outcome }),
+  runtimeEvent(
+    "openclaw.runtime.model_attempt.observed",
+    {
+      sessionId: reference,
+      turnId: reference,
+      model: reference,
+      provider: reference,
+      modelCallId: reference,
+      modelAttemptId: digest,
+      attempt: Type.Integer({ minimum: 1, maximum: 1000 }),
+      httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
+      failureCode: Type.Optional(Type.Literal("TRANSPORT_ERROR")),
+    },
+    {
+      oneOf: [
+        { type: "object", required: ["httpStatus"] },
+        { type: "object", required: ["failureCode"] },
+      ],
+    },
+  ),
   runtimeEvent("openclaw.runtime.model_response.observed", {
     ...turn,
     model: reference,
     provider: reference,
     responseIdHash: Type.String({ pattern: "^sha256:[0-9a-f]{16}$" }),
   }),
+  runtimeEvent("openclaw.runtime.model_error.observed", {
+    sessionId: reference,
+    turnId: reference,
+    model: reference,
+    provider: reference,
+    errorCode: Type.Optional(Type.String({ pattern: "^[45][0-9]{2}$" })),
+  }),
   ...toolSchemas(
-    { ...turn, ...toolFields, boundary: Type.Enum(["gateway_hook", "runtime"]) },
+    { ...turn, ...toolFields, observedBy: Type.Enum(["gateway_hook", "runtime"]) },
     gatewayToolPolicy,
   ),
   ...toolSchemas(
     {
       ...toolFields,
-      boundary: Type.Literal("managed_mcp"),
+      observedBy: Type.Literal("managed_mcp"),
       sessionId: Type.Optional(reference),
       turnId: Type.Optional(reference),
     },
@@ -158,6 +263,7 @@ const network = runtimeEvent(
     decision: Type.Enum(["allow", "deny"]),
     sandboxId: reference,
   },
+  {},
   Type.Literal("openshell"),
 );
 const repository = runtimeEvent(
@@ -168,6 +274,7 @@ const repository = runtimeEvent(
     receiptId: reference,
     operationId: Type.Optional(reference),
   },
+  {},
   Type.Literal("occ"),
 );
 const egress = runtimeEvent(
@@ -181,6 +288,7 @@ const egress = runtimeEvent(
     useId: reference,
     attemptId: reference,
   },
+  {},
   Type.Literal("occ"),
 );
 const schemas = [...gatewaySchemas, network, repository, egress];

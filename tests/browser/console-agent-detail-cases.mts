@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import type { Locator, Page } from "playwright";
-import { OpenClawController } from "../../packages/occ/src/index.ts";
+import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { isResourceKind, PERMISSION_ACTIONS } from "../../packages/contracts/src/index.ts";
 import type {
   AccessBinding,
@@ -17,16 +17,17 @@ import type {
   ChannelDirectoryResult,
 } from "../../packages/contracts/src/index.ts";
 import type { ControllerWorkspaceFilesAccess } from "../../apps/controller/src/gateway/contracts.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellCredentialGatewayDriver } from "../../apps/controller/src/drivers/credential-gateway/openshell.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error.mjs";
+import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture, type fileConsoleApp } from "../helpers/console-app.mjs";
-import { authenticatedHeaders } from "../helpers/auth-session.mjs";
+import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
 import {
   AGENT_READ,
   apiRequests,
+  createSlackSourceConsoleFixture,
   authorizationDenials,
   denyRevisionRead,
   detailUrl,
@@ -49,6 +50,7 @@ import {
   waitForEnabled,
   waitForInputValue,
   statusTone,
+  versionChooser,
 } from "./console-agents-browser-helpers.ts";
 import {
   trackSettledFetches,
@@ -69,6 +71,7 @@ import {
   DEPENDENCY_UNAVAILABLE,
   GENERIC_DENIAL,
   MALFORMED_REQUEST,
+  READ_UNAVAILABLE,
   RESOURCE_CONFLICT,
   STOP_REPEAT_CONFIRMATION,
   STOPPED_NO_VERSION,
@@ -1102,30 +1105,288 @@ export function registerDeletionAndNavigationCases(detailApp: ReturnType<typeof 
     await page.getByRole("heading", { name: "Agents", exact: true }).waitFor();
   });
 
-  test("Agent link without a Namespace opens the Agent in the Namespace that holds it", async (t) => {
+  async function agentLinkFixture(t: TestContext) {
     const fixture = await createConsoleAppFixture(t);
     await fixture.bootstrap();
-    // Sorted first, so it is the default selection for a link without a Namespace.
-    const selected = await fixture.createNamespace("A link default", { ready: true });
-    const holder = await fixture.createNamespace("Z link holder", { ready: true });
-    const agent = await fixture.createAgent(holder.id, "Linked Agent", nativeValues("link"));
+    // The first Namespace by name is the default for unscoped links.
+    const selected = await fixture.createNamespace("A history default", { ready: true });
+    const other = await fixture.createNamespace("Z history alternative", { ready: true });
     const { page } = await newPage(t, fixture);
+    const requests = apiRequests(page, fixture.origin);
     await trackSettledFetches(page);
-    const missed = page.waitForResponse(
-      (response) =>
-        response.url() === `${fixture.origin}/namespaces/${selected.id}/agents/${agent.id}` &&
-        response.request().method() === "GET",
-    );
+    async function expectAgentRead(path: string, status: number, action: () => Promise<unknown>) {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url() === fixture.origin + path && response.request().method() === "GET",
+        ),
+        action(),
+      ]);
+      assert.equal(response.status(), status, "GET " + path);
+      return response;
+    }
+    return { fixture, selected, other, page, requests, expectAgentRead };
+  }
 
-    await login(page, fixture, `/console/agents/${agent.id}`);
-    assert.equal((await missed).status(), 404);
+  test("Agent link without a Namespace opens the Agent in the Namespace that holds it", async (t) => {
+    const { fixture, selected, other, page, expectAgentRead } = await agentLinkFixture(t);
+    const agent = await fixture.createAgent(other.id, "Linked Agent", nativeValues("link"));
+    const path = `/namespaces/${selected.id}/agents/${agent.id}`;
+    await expectAgentRead(path, 404, () => login(page, fixture, `/console/agents/${agent.id}`));
     await page.waitForURL(
       (url) =>
         url.pathname === `/console/agents/${agent.id}` &&
-        url.searchParams.get("namespace") === holder.id,
+        url.searchParams.get("namespace") === other.id,
     );
     await page.getByRole("heading", { name: "Linked Agent" }).first().waitFor();
     await expectNoText(page, "may have been deleted", () => waitForIdleFetches(page));
+  });
+
+  test("Back restores an unscoped Agent revision after leaving its Namespace lookup", async (t) => {
+    const { holdRequests } = await import("./console-agents-browser-helpers.ts");
+    const { fixture, selected, other, page, requests, expectAgentRead } = await agentLinkFixture(t);
+    const agent = await fixture.createAgent(other.id, "History Agent", nativeValues("history"));
+    const { revision } = await fixture.seedActiveAgentRevision(other.id, agent.id, undefined);
+    await fixture.seedActiveAgentRevision(other.id, agent.id, revision.id);
+    const wrongNamespace = detailUrl(fixture, selected.id, agent.id, revision.id, "deployment");
+    const unscoped = new URL(wrongNamespace);
+    unscoped.searchParams.delete("namespace");
+    const path = `/namespaces/${other.id}/agents/${agent.id}`;
+    const unavailable = page.getByRole("heading", { name: "Resource unavailable", exact: true });
+
+    // An explicitly scoped link must never look for this Agent in another Namespace.
+    const wrongPath = `/namespaces/${selected.id}/agents/${agent.id}`;
+    await expectAgentRead(wrongPath, 404, () => login(page, fixture, wrongNamespace));
+    await unavailable.waitFor();
+    await waitForIdleFetches(page);
+    assert.equal(page.url(), wrongNamespace.href);
+    assert.equal(pathRequests(requests, "GET", path).length, 0);
+
+    // Let the holder read complete on the server while the user leaves the lookup.
+    const lookup = await holdRequests(t, page, fixture.origin + path, {
+      method: "GET",
+      afterServer: true,
+      once: true,
+    });
+    await page.goto(unscoped.href);
+    await page.getByText("Looking for this Agent in your other Namespaces.").waitFor();
+    const held = await lookup.requested;
+    assert.ok(held);
+    assert.equal(held.status(), 200);
+    assert.equal(resourceId(responseData(await held.json())), agent.id);
+
+    await page.getByRole("link", { name: "← Agents", exact: true }).click();
+    const list = page.getByRole("heading", { name: "No Agents yet", exact: true });
+    await list.waitFor();
+    const listUrl = page.url();
+    assert.equal(new URL(listUrl).pathname, "/console/agents");
+    lookup.release();
+    await waitForIdleFetches(page);
+    assert.equal(page.url(), listUrl, "The stale lookup must leave the Agents list in place");
+    assert.equal(await list.isVisible(), true);
+
+    const backRequestStart = requests.length;
+    const backResponses = new Map<string, number>();
+    page.on("response", (response) => {
+      if (response.request().method() === "GET") {
+        backResponses.set(response.url(), response.status());
+      }
+    });
+    await page.goBack();
+    const deployment = page.getByRole("tab", { name: "Deployment", exact: true, selected: true });
+    await deployment.or(unavailable).first().waitFor();
+    const restored = new URL(page.url());
+    assert.equal(
+      restored.searchParams.get("namespace"),
+      other.id,
+      `Back must restore the Agent's Namespace (${restored.href}, Resource unavailable: ${await unavailable.isVisible()})`,
+    );
+    assert.equal(restored.pathname, unscoped.pathname);
+    assert.equal(restored.searchParams.get("revision"), revision.id);
+    assert.equal(restored.searchParams.get("tab"), "deployment");
+    assert.equal(backResponses.get(fixture.origin + wrongPath), 404);
+    assert.equal(backResponses.get(fixture.origin + path), 200);
+    await page.getByRole("heading", { name: "History Agent", exact: true }).first().waitFor();
+    const versionRecord = page
+      .getByRole("tabpanel", { name: "Deployment", exact: true })
+      .locator(".version-deployment-record");
+    // The snapshot is readable, but this fixture has no deployment work for the selected version.
+    await versionRecord.getByText(READ_UNAVAILABLE, { exact: true }).waitFor();
+    assert.equal(await versionChooser(page).inputValue(), revision.id);
+    await versionRecord.getByRole("heading", { name: "Deployment record", exact: true }).waitFor();
+    assert.ok(
+      pathRequests(requests.slice(backRequestStart), "GET", `${path}/revisions/${revision.id}`)
+        .length > 0,
+      "Back must read the linked historical revision",
+    );
+
+    await page.goForward();
+    await list.waitFor();
+    assert.equal(page.url(), listUrl);
+  });
+
+  test("Agent in the default Namespace scopes the existing history entry", async (t) => {
+    const { fixture, selected, other, page, requests, expectAgentRead } = await agentLinkFixture(t);
+    const agent = await fixture.createAgent(selected.id, "Default Agent", nativeValues("default"));
+    const { revision } = await fixture.seedActiveAgentRevision(selected.id, agent.id, undefined);
+    const target = detailUrl(fixture, selected.id, agent.id, revision.id, "deployment");
+    target.searchParams.delete("namespace");
+    await login(page, fixture, "/console/namespaces");
+    const namespaces = page.getByRole("heading", { name: "Namespaces", exact: true }).first();
+    await namespaces.waitFor();
+    await waitForIdleFetches(page);
+    const previousUrl = page.url();
+    const historyLength = await page.evaluate(() => history.length);
+
+    const path = `/namespaces/${selected.id}/agents/${agent.id}`;
+    await expectAgentRead(path, 200, () => page.goto(target.href));
+    await page.getByRole("tab", { name: "Deployment", exact: true, selected: true }).waitFor();
+    await waitForIdleFetches(page);
+    target.searchParams.set("namespace", selected.id);
+    assert.equal(page.url(), target.href);
+    const otherPath = `/namespaces/${other.id}/agents/${agent.id}`;
+    assert.equal(pathRequests(requests, "GET", otherPath).length, 0);
+    assert.equal(await page.evaluate(() => history.length), historyLength + 1);
+
+    await page.goBack();
+    await page.waitForURL(previousUrl);
+    await namespaces.waitFor();
+  });
+
+  test("Retry after a different Agent response preserves the link's Namespace scope", async (t) => {
+    const { fixture, selected, other, page, requests, expectAgentRead } = await agentLinkFixture(t);
+    const different = await fixture.createAgent(
+      selected.id,
+      "Different Agent",
+      nativeValues("other"),
+    );
+    const agent = await fixture.createAgent(other.id, "Retry Agent", nativeValues("retry"));
+    const selectedPath = `/namespaces/${selected.id}/agents/${agent.id}`;
+    const holderPath = `/namespaces/${other.id}/agents/${agent.id}`;
+    const differentPath = `/namespaces/${selected.id}/agents/${different.id}`;
+    const explicit = detailUrl(fixture, selected.id, agent.id);
+    const unscoped = new URL(explicit);
+    unscoped.searchParams.delete("namespace");
+    await login(page, fixture, "/console/namespaces");
+
+    for (const target of [explicit, unscoped]) {
+      await page.route(
+        fixture.origin + selectedPath,
+        async (route) => {
+          const response = await route.fetch({ url: fixture.origin + differentPath });
+          assert.equal(response.status(), 200);
+          const data = responseData(await response.json());
+          assert.equal(data.id, different.id);
+          assert.equal(data.namespaceId, selected.id);
+          assert.equal(data.configurationId, different.configurationId);
+          await route.fulfill({ response });
+        },
+        { times: 1 },
+      );
+      await expectAgentRead(selectedPath, 200, () => page.goto(target.href));
+      await page.getByRole("heading", { name: "Request unavailable", exact: true }).waitFor();
+      await waitForIdleFetches(page);
+      assert.equal(page.url(), target.href);
+      assert.equal(pathRequests(requests, "GET", holderPath).length, 0);
+
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      await expectAgentRead(selectedPath, 404, () => retry.click());
+      if (target === explicit) {
+        await page.getByRole("heading", { name: "Resource unavailable", exact: true }).waitFor();
+        await waitForIdleFetches(page);
+        assert.equal(page.url(), explicit.href);
+        assert.equal(pathRequests(requests, "GET", holderPath).length, 0);
+      } else {
+        await page.getByRole("heading", { name: "Retry Agent", exact: true }).first().waitFor();
+        assert.equal(page.url(), detailUrl(fixture, other.id, agent.id).href);
+      }
+    }
+  });
+
+  test("A secondary Agent response for a different Namespace leaves the link unscoped", async (t) => {
+    const { fixture, selected, other, page, requests, expectAgentRead } = await agentLinkFixture(t);
+    const wrong = await fixture.createNamespace("M history wrong", { ready: true });
+    const agentName = "Misrouted Agent";
+    const agent = await fixture.createAgent(other.id, agentName, nativeValues("misrouted"));
+    const unscoped = new URL(`/console/agents/${agent.id}`, fixture.origin);
+    const selectedPath = `/namespaces/${selected.id}/agents/${agent.id}`;
+    const holderPath = `/namespaces/${other.id}/agents/${agent.id}`;
+    const wrongPath = `/namespaces/${wrong.id}/agents/${agent.id}`;
+    const holderUrl = fixture.origin + holderPath;
+    const wrongUrl = fixture.origin + wrongPath;
+
+    // Make the holder's probe a settled 404, leaving the mismatched reply as the
+    // only reason discovery is incomplete.
+    await page.route(holderUrl, async (route) => {
+      const missingUrl = fixture.origin + selectedPath;
+      const response = await route.fetch({ url: missingUrl, maxRedirects: 0, maxRetries: 0 });
+      assert.equal(response.url(), missingUrl);
+      assert.equal(response.status(), 404);
+      await route.fulfill({ response });
+    });
+    let holderBody: Buffer | undefined;
+    await page.route(wrongUrl, async (route) => {
+      if (holderBody) {
+        await route.continue();
+        return;
+      }
+      const response = await route.fetch({ url: holderUrl, maxRedirects: 0, maxRetries: 0 });
+      assert.equal(response.url(), holderUrl);
+      assert.equal(response.status(), 200);
+      const data = responseData(await response.json());
+      assert.equal(data.id, agent.id);
+      assert.equal(data.namespaceId, other.id);
+      assert.equal(data.configurationId, agent.configurationId);
+      assert.equal(data.name, agentName);
+      holderBody = await response.body();
+      await route.fulfill({ response, body: holderBody });
+    });
+    const replay = await expectAgentRead(wrongPath, 200, () =>
+      expectAgentRead(holderPath, 404, () =>
+        expectAgentRead(selectedPath, 404, () => login(page, fixture, unscoped)),
+      ),
+    );
+    assert.ok(holderBody);
+    assert.deepEqual(await replay.body(), holderBody);
+
+    const incomplete = page.getByRole("heading", {
+      name: "Agent not in this Namespace",
+      exact: true,
+    });
+    const unavailable = page.getByRole("heading", { name: "Resource unavailable", exact: true });
+    await incomplete.or(unavailable).first().waitFor();
+    await waitForIdleFetches(page);
+    assert.equal(page.url(), unscoped.href, "A mismatched probe must leave the Agent URL unscoped");
+    await incomplete.waitFor();
+    await page.getByText("not in the A history default Namespace", { exact: false }).waitFor();
+    const selector = page.locator("#namespace-selector");
+    assert.equal(await selector.inputValue(), selected.id);
+    assert.equal(await page.getByText(agentName, { exact: true }).count(), 0);
+    assert.equal(pathRequests(requests, "GET", wrongPath).length, 1);
+    assert.equal(pathRequests(requests, "GET", holderPath).length, 1);
+    const probePaths = [selectedPath, holderPath, wrongPath];
+    const followupReads = requests.filter(
+      ({ method, path }) =>
+        method === "GET" &&
+        (probePaths.some((probePath) => path.startsWith(probePath + "/")) ||
+          path.includes(`/configurations/${agent.configurationId}`)),
+    );
+    assert.deepEqual(followupReads, []);
+    await page.getByRole("button", { name: "Switch Namespace", exact: true }).click();
+    assert.equal(
+      await selector.evaluate((node) => node === node.ownerDocument.activeElement),
+      true,
+    );
+
+    await page.unroute(holderUrl);
+    await page.unroute(wrongUrl);
+    await expectAgentRead(holderPath, 200, () =>
+      expectAgentRead(wrongPath, 404, () =>
+        expectAgentRead(selectedPath, 404, () => page.reload()),
+      ),
+    );
+    await page.getByRole("heading", { name: agentName, exact: true }).first().waitFor();
+    assert.equal(page.url(), detailUrl(fixture, other.id, agent.id).href);
   });
 
   test("Agent link without a Namespace says when no readable Namespace has the Agent", async (t) => {
@@ -1231,22 +1492,16 @@ export function registerDeletionAndNavigationCases(detailApp: ReturnType<typeof 
 
 export function registerSettingsRefocusAndTabsCases(detailApp: ReturnType<typeof fileConsoleApp>) {
   for (const [dmPolicy, groupPolicy, enterpriseOrgInstall] of [
-    ["pairing", "allowlist"],
-    ["open", "open"],
-    ["disabled", "disabled"],
     [undefined, undefined],
     ["disabled", "allowlist", true],
   ] as const) {
     test(`Slack channel editing preserves ${dmPolicy ?? "omitted"} DM and ${groupPolicy ?? "omitted"} group policies${enterpriseOrgInstall ? " on an organization-wide install" : ""}`, async (t) => {
-      const fixture = await detailApp(t);
-      const namespace = await fixture.createNamespace(
+      const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+        t,
         `Slack policy editing ${dmPolicy ?? "omitted"} ${groupPolicy ?? "omitted"}${enterpriseOrgInstall ? " organization" : ""}`,
-        { ready: true },
       );
-
-      const appSecret = await fixture.createSecret(namespace.id, "Slack app token", "xapp-policy");
-
-      const botSecret = await fixture.createSecret(namespace.id, "Slack bot token", "xoxb-policy");
+      const { source: appSecret } = await enroll("Slack app credential", "xapp");
+      const { source: botSecret } = await enroll("Slack bot credential", "xoxb");
 
       const slack = {
         enabled: true,
@@ -1256,7 +1511,7 @@ export function registerSettingsRefocusAndTabsCases(detailApp: ReturnType<typeof
         ...(enterpriseOrgInstall ? { enterpriseOrgInstall } : {}),
         ...(dmPolicy === undefined ? {} : { dmPolicy }),
         ...(groupPolicy === undefined ? {} : { groupPolicy }),
-        allowFrom: dmPolicy === "open" ? ["*"] : ["UKEEP123"],
+        allowFrom: ["UKEEP123"],
         channels: { CKEEP123: { requireMention: true, users: ["UKEEP123"] } },
       };
       const agent = await fixture.createAgent(
@@ -2301,14 +2556,14 @@ export function registerSharingCredentialsAndChannelsCases(
   }
 
   type DirectoryBody = Omit<ChannelDirectoryLookupInput, "token"> & {
-    secretId: string;
+    sourceId: string;
     configurationId?: string;
     agentId?: string;
   };
 
   function assertDirectoryBody(value: unknown): asserts value is DirectoryBody {
     const entry = record(value);
-    assert.equal(typeof entry.secretId, "string");
+    assert.equal(typeof entry.sourceId, "string");
     assert.ok(entry.kind === "users" || entry.kind === "channels");
     for (const field of ["query", "cursor", "configurationId", "agentId"]) {
       assert.ok(entry[field] === undefined || typeof entry[field] === "string");
@@ -2882,96 +3137,91 @@ export function registerSharingCredentialsAndChannelsCases(
     );
   });
 
-  for (const method of ["api_key", "codex_pat"] as const) {
-    test(`Credentials grants exact Agent access when rebinding ${method}`, async (t) => {
-      const fixture = await detailApp(t);
-      const namespace = await fixture.createNamespace(`Model credential replacement ${method}`, {
-        ready: true,
-      });
-
-      const agent = await fixture.createAgent(
-        namespace.id,
-        "Credential Agent",
-        createHarnessConfiguration("codex", "gpt-4.1"),
-        { executionMode: "dedicated" },
-      );
-
-      const replacement = await fixture.createSecret(
-        namespace.id,
-        "Replacement model credential",
-        "test-replacement-token",
-      );
-
-      const unrelated = await fixture.createSecret(
-        namespace.id,
-        "Unrelated credential",
-        "test-unrelated-token",
-      );
-
-      const { page } = await newPage(t, fixture);
-      await login(
-        page,
-        fixture,
-        `/console/agents/${agent.id}?namespace=${namespace.id}&revision=draft&tab=credentials`,
-      );
-      await page.getByLabel("Authentication source").selectOption(method);
-      await selectSecret(
-        page,
-        method === "api_key" ? "API key Secret" : "Service account token Secret",
-        replacement,
-      );
-      await page.getByRole("button", { name: "Save authentication source" }).click();
-      // Wait for the real IAM write and the refreshed form, not just the earlier Agent PATCH.
-      await page.waitForFunction(
-        () =>
-          globalThis.document.querySelector<HTMLSelectElement>("#harness-auth-method")?.disabled ===
-          false,
-      );
-      const bindings = await fixture.request(
-        "GET",
-        `/namespaces/${namespace.id}/iam/access-bindings`,
-      );
-      const roles = await fixture.request("GET", `/namespaces/${namespace.id}/iam/roles`);
-      const currentBindings = bindingsFrom(bindings.data);
-      const grants = currentBindings.filter(
-        (binding) =>
-          binding.subjectId === agent.servicePrincipalId && binding.resourceId === replacement.id,
-      );
-      assert.equal(grants.length, 1);
-      const grant = grants[0];
-      assert.ok(grant);
-      assert.deepEqual(grant, {
-        id: grant.id,
-        namespaceId: namespace.id,
-        subjectKind: "identity",
-        subjectId: agent.servicePrincipalId,
-        roleId: grant.roleId,
-        resourceKind: "secret",
-        resourceId: replacement.id,
-      });
-      assert.deepEqual(
-        readRole(records(roles.data).find((role) => role.id === grant.roleId)).permissions,
-        [{ action: "operate", resourceKind: "secret" }],
-      );
-      assert.equal(
-        currentBindings.some((binding) => binding.resourceId === unrelated.id),
-        false,
-      );
-      const saved = await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`);
-      assert.deepEqual(responseData(saved).harnessAuth, { method, source: replacement.ref });
-      // Saving the same source again repairs missing access and reuses an existing exact binding.
-      await page.getByRole("button", { name: "Save authentication source" }).click();
-      await page.waitForFunction(
-        () =>
-          globalThis.document.querySelector<HTMLSelectElement>("#harness-auth-method")?.disabled ===
-          false,
-      );
-      assert.deepEqual(
-        (await fixture.request("GET", `/namespaces/${namespace.id}/iam/access-bindings`)).data,
-        bindings.data,
-      );
+  test("Credentials grants exact Agent access when rebinding api_key", async (t) => {
+    const method = "api_key";
+    const fixture = await detailApp(t);
+    const namespace = await fixture.createNamespace(`Model credential replacement ${method}`, {
+      ready: true,
     });
-  }
+
+    const agent = await fixture.createAgent(
+      namespace.id,
+      "Credential Agent",
+      createHarnessConfiguration("codex", "gpt-4.1"),
+      { executionMode: "dedicated" },
+    );
+
+    const replacement = await fixture.createSecret(
+      namespace.id,
+      "Replacement model credential",
+      "test-replacement-token",
+    );
+
+    const unrelated = await fixture.createSecret(
+      namespace.id,
+      "Unrelated credential",
+      "test-unrelated-token",
+    );
+
+    const { page } = await newPage(t, fixture);
+    await login(
+      page,
+      fixture,
+      `/console/agents/${agent.id}?namespace=${namespace.id}&revision=draft&tab=credentials`,
+    );
+    await page.getByLabel("Authentication source").selectOption(method);
+    await selectSecret(page, "API key Secret", replacement);
+    await page.getByRole("button", { name: "Save authentication source" }).click();
+    // Wait for the real IAM write and the refreshed form, not just the earlier Agent PATCH.
+    await page.waitForFunction(
+      () =>
+        globalThis.document.querySelector<HTMLSelectElement>("#harness-auth-method")?.disabled ===
+        false,
+    );
+    const bindings = await fixture.request(
+      "GET",
+      `/namespaces/${namespace.id}/iam/access-bindings`,
+    );
+    const roles = await fixture.request("GET", `/namespaces/${namespace.id}/iam/roles`);
+    const currentBindings = bindingsFrom(bindings.data);
+    const grants = currentBindings.filter(
+      (binding) =>
+        binding.subjectId === agent.servicePrincipalId && binding.resourceId === replacement.id,
+    );
+    assert.equal(grants.length, 1);
+    const grant = grants[0];
+    assert.ok(grant);
+    assert.deepEqual(grant, {
+      id: grant.id,
+      namespaceId: namespace.id,
+      subjectKind: "identity",
+      subjectId: agent.servicePrincipalId,
+      roleId: grant.roleId,
+      resourceKind: "secret",
+      resourceId: replacement.id,
+    });
+    assert.deepEqual(
+      readRole(records(roles.data).find((role) => role.id === grant.roleId)).permissions,
+      [{ action: "operate", resourceKind: "secret" }],
+    );
+    assert.equal(
+      currentBindings.some((binding) => binding.resourceId === unrelated.id),
+      false,
+    );
+    const saved = await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`);
+    assert.deepEqual(responseData(saved).harnessAuth, { method, source: replacement.ref });
+    // Saving the same source again repairs missing access and reuses an existing exact binding.
+    await page.getByRole("button", { name: "Save authentication source" }).click();
+    await page.waitForFunction(
+      () =>
+        globalThis.document.querySelector<HTMLSelectElement>("#harness-auth-method")?.disabled ===
+        false,
+    );
+    assert.deepEqual(
+      (await fixture.request("GET", `/namespaces/${namespace.id}/iam/access-bindings`)).data,
+      bindings.data,
+    );
+  });
 
   test("Credentials retries denied and interrupted grants without repeating the authentication save", async (t) => {
     const fixture = await createConsoleAppFixture(t);
@@ -3010,8 +3260,8 @@ export function registerSharingCredentialsAndChannelsCases(
     const deniedGrant = restrict(fixture.policy, "administer", "installation", {
       resourceId: resourceId(installation),
     });
-    await page.getByLabel("Authentication source").selectOption("codex_pat");
-    await selectSecret(page, "Service account token Secret", replacement);
+    await page.getByLabel("Authentication source").selectOption("api_key");
+    await selectSecret(page, "API key Secret", replacement);
     await page.getByRole("button", { name: "Save authentication source" }).click();
     await page
       .getByText(
@@ -3208,44 +3458,23 @@ export function registerSharingCredentialsAndChannelsCases(
     );
   });
 
-  test("Secret summaries retain revision bindings and distinguish unreadable metadata from absent bindings", async (t) => {
+  test("historical model Secret summaries retain revision references and protect active credentials", async (t) => {
     const fixture = await detailApp(t);
-    const namespace = await fixture.createNamespace("Bound Secret summaries", {
-      ready: true,
-    });
-    const app = await fixture.createSecret(namespace.id, "Revision Slack app", "hidden-app-value");
-    const bot = await fixture.createSecret(namespace.id, "Revision Slack bot", "hidden-bot-value");
+    const namespace = await fixture.createNamespace("Model Secret summaries", { ready: true });
     const replacement = await fixture.createSecret(
       namespace.id,
       "Draft model",
       "hidden-model-value",
     );
-    const secretBindings = {
-      SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
-      SLACK_BOT_TOKEN: { source: bot.ref, delivery: { type: "env" } },
-    };
-    const agent = await fixture.createAgent(namespace.id, "Bound Secrets", nativeValues("bound"), {
-      secretBindings,
-    });
-
-    // Real admission requires exact Agent access to each projected credential.
-    for (const secret of [app, bot, replacement]) {
-      await fixture.grantAgentSecretOperate(agent, secret.ref);
-    }
+    const agent = await fixture.createAgent(namespace.id, "Bound Secrets", nativeValues("bound"));
+    assert.ok(agent.harnessAuth?.method === "api_key");
+    const original = agent.harnessAuth.source;
+    await fixture.grantAgentSecretOperate(agent, replacement.ref);
     const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id, undefined);
-    // Mutate both current owners after admission; the read-only view must keep the old references.
     await fixture.updateAgent(namespace.id, agent.id, {
       configurationId: agent.configurationId,
       harnessAuth: { method: "api_key", source: replacement.ref },
     });
-    await fixture.updateConfiguration(
-      namespace.id,
-      agent.configurationId,
-      nativeValues("changed"),
-      {
-        secretBindings: {},
-      },
-    );
     const limited = await fixture.createAccountWithPolicy(
       "secret-summary-reader",
       (principal: Pick<Principal, "id">) => {
@@ -3270,9 +3499,7 @@ export function registerSharingCredentialsAndChannelsCases(
           subjectId: principal.id,
           roleId: "summary-reader",
         });
-        // Only these exact Secrets are readable. No Secret collection grant is present.
-        assert.ok(agent.harnessAuth?.method === "api_key");
-        for (const id of [agent.harnessAuth.source.id, app.id, replacement.id]) {
+        for (const id of [original.id, replacement.id]) {
           fixture.policy.bindings.push({
             id: `read-${id}`,
             namespaceId: namespace.id,
@@ -3285,75 +3512,43 @@ export function registerSharingCredentialsAndChannelsCases(
         }
       },
     );
-    const { page, artifacts } = await newPage(t, fixture);
+    const { page } = await newPage(t, fixture);
     const requests = apiRequests(page, fixture.origin);
-    const url = detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration");
-    await login(page, fixture, url, limited.credentials);
+    await login(
+      page,
+      fixture,
+      detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration"),
+      limited.credentials,
+    );
     await page.getByRole("link", { name: "Auth Bound Secrets", exact: true }).waitFor();
     assert.equal(await page.getByText("Draft model", { exact: true }).count(), 0);
-    await page.screenshot({ path: join(artifacts, "bound-harness-revision.png"), fullPage: true });
-    await page.getByRole("tab", { name: "Channels", exact: true }).click();
-    await page.getByRole("link", { name: "Revision Slack app", exact: true }).waitFor();
-    // The readable Secret list leaves the bot token's Secret out, so it is not read: its refusal
-    // would be an audited denial (finding 2619).
-    const hiddenSecret = page.getByText(BOUND_SECRET_UNLISTED, { exact: true });
-    await hiddenSecret.waitFor();
-    assert.equal(await hiddenSecret.getAttribute("title"), bot.id);
-    assert.equal(await page.getByRole("button", { name: /Configure Slack|Edit Slack/ }).count(), 0);
-    await page.screenshot({
-      path: join(artifacts, "bound-channels-restricted.png"),
-      fullPage: true,
-    });
-    assert.equal(
-      requests.some((request) => request.path === `/namespaces/${namespace.id}/secrets/${bot.id}`),
-      false,
-    );
     assert.deepEqual(nonAuthWriteRequests(requests), []);
-    for (const value of ["hidden-app-value", "hidden-bot-value", "hidden-model-value"]) {
-      const text = await page.locator("body").textContent();
-      assert.ok(text !== null);
-      assert.equal(text.includes(value), false);
-    }
-    // Active snapshots protect their Secrets even after the draft drops the bindings.
-    const secretPath = `/namespaces/${namespace.id}/secrets/${app.id}`;
-    assert.equal((await fixture.request("DELETE", secretPath)).status, 409);
-    // Admit and select the replacement draft, leaving the viewed revision historical.
-    // With no live references, a real deletion makes its bound metadata unavailable. The readable
-    // list leaves a deleted Secret out too, so the summary says either may be why.
+    assert.equal((await page.locator("body").textContent())?.includes("hidden-model-value"), false);
+
+    // The selected revision still needs its original model credential after the draft changes.
+    const originalPath = `/namespaces/${namespace.id}/secrets/${original.id}`;
+    assert.equal((await fixture.request("DELETE", originalPath)).status, 409);
     await fixture.seedActiveAgentRevision(namespace.id, agent.id, active.revision.id);
-    const deleted = await fixture.rawRequest("DELETE", secretPath, {
+    const deleted = await fixture.rawRequest("DELETE", originalPath, {
       headers: authenticatedHeaders(await fixture.signIn()),
     });
     assert.equal(deleted.response.status, 204);
-    assert.equal((await fixture.request("GET", secretPath)).status, 404);
     await page.reload();
     await page
-      .locator(`.secret-reference[title="${app.id}"]`)
+      .locator(`.secret-reference[title="${original.id}"]`)
       .filter({ hasText: BOUND_SECRET_UNLISTED })
       .waitFor();
     await page.getByRole("button", { name: "Open draft", exact: true }).last().click();
-    await page.getByRole("tab", { name: "Channels", exact: true }).click();
-    await page.getByText("No Secret bound", { exact: true }).first().waitFor();
-    assert.equal(await page.getByText("No Secret bound", { exact: true }).count(), 2);
-    await page.getByRole("tab", { name: "Configuration", exact: true }).click();
     await page.getByRole("link", { name: "Draft model", exact: true }).waitFor();
   });
 
   test("Slack directory selections show names and save exact channel IDs", async (t) => {
-    const fixture = await detailApp(t);
-    const namespace = await fixture.createNamespace("Slack directory picker", {
-      ready: true,
-    });
-    const appSecret = await fixture.createSecret(
-      namespace.id,
-      "Slack app token",
-      "xapp-test-secret",
+    const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+      t,
+      "Slack directory picker",
     );
-    const botSecret = await fixture.createSecret(
-      namespace.id,
-      "Slack bot token",
-      "xoxb-test-secret",
-    );
+    const { source: appSecret } = await enroll("Slack app credential", "xapp");
+    const { source: botSecret } = await enroll("Slack bot credential", "xoxb");
     const slack = {
       enabled: true,
       mode: "socket",
@@ -3678,7 +3873,7 @@ export function registerSharingCredentialsAndChannelsCases(
     assert.ok(
       directoryBodies.some(
         (body) =>
-          body.secretId === botSecret.id &&
+          body.sourceId === botSecret.id &&
           body.kind === "channels" &&
           body.configurationId === agent.configurationId &&
           body.ids?.[0] === "CTEST456",
@@ -3693,20 +3888,12 @@ export function registerSharingCredentialsAndChannelsCases(
   });
 
   test("Slack editor preserves existing qualified channel and user targets", async (t) => {
-    const fixture = await detailApp(t);
-    const namespace = await fixture.createNamespace("Qualified Slack targets", {
-      ready: true,
-    });
-    const appSecret = await fixture.createSecret(
-      namespace.id,
-      "Qualified Slack app token",
-      "xapp-qualified",
+    const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+      t,
+      "Qualified Slack targets",
     );
-    const botSecret = await fixture.createSecret(
-      namespace.id,
-      "Qualified Slack bot token",
-      "xoxb-qualified",
-    );
+    const { source: appSecret } = await enroll("Qualified app credential", "xapp");
+    const { source: botSecret } = await enroll("Qualified bot credential", "xoxb");
     const channelUsers = [
       "team:TTEST123:user:UTEST123",
       "user:UTEST124",
@@ -3859,13 +4046,47 @@ export function registerSharingCredentialsAndChannelsCases(
   });
 
   test("Credentials saves an issued service account as a PAT source without granting Secret access", async (t) => {
-    const fixture = await detailApp(t);
+    let state: PlatformStateStore | undefined;
+    const fixture = await createConsoleAppFixture(t, {
+      wrapState(platform: PlatformStateStore) {
+        state = platform;
+        return platform;
+      },
+    });
+    await fixture.bootstrap();
     const namespace = await fixture.createNamespace("Managed PAT source", { ready: true });
 
     // Issuance is outside this Console test. Seed its realistic result through State;
     // the browser still lists, selects and saves it through production API/IAM paths.
     const controller: unknown = fixture.controller;
-    assert.ok(controller instanceof OpenClawController);
+    assert.ok(controller instanceof OpenClawController && state);
+    const { driver } = useInstallationSecretDriver(controller);
+    const store = driver.privateSecrets;
+    assert.ok(store);
+    const instance = await controller.activateTokenServiceInstance("occ", randomUUID());
+    const owner = new OCCTokenServiceDriver(
+      "occ",
+      controller.installation.id,
+      store,
+      instance,
+      state,
+    );
+    controller.registerDriver(owner);
+    controller.selectDriver("token_service", owner.id);
+    const enrollment = await fixture.request(
+      "POST",
+      `/namespaces/${namespace.id}/credential-sources`,
+      {
+        body: {
+          name: "Issued PAT source",
+          type: "static",
+          config: { provider_preset: "codex-pat" },
+          secret: `at-${randomUUID()}`,
+        },
+      },
+    );
+    assert.equal(enrollment.status, 201);
+    const sourceId = enrollment.data.id;
     const account = await controller.transact(async (state) => {
       const created = await state.serviceAccounts.createServiceAccount({
         id: `sa_${randomUUID()}`,
@@ -3874,7 +4095,7 @@ export function registerSharingCredentialsAndChannelsCases(
       });
       return state.serviceAccounts.updateCredential(namespace.id, created.id, {
         kind: "access_token",
-        secretRef: { name: "managed-pat-browser-fixture", key: "token" },
+        sourceId,
       });
     });
     assert.ok(account);
@@ -3882,15 +4103,16 @@ export function registerSharingCredentialsAndChannelsCases(
       namespace.id,
       "Managed PAT Agent",
       createHarnessConfiguration("codex", "gpt-5.1"),
-      { executionMode: "dedicated" },
+      { executionMode: "dedicated", harnessAuth: null },
     );
     const { page } = await newPage(t, fixture);
     const requests = apiRequests(page, fixture.origin);
     await login(
       page,
       fixture,
-      `/console/agents/${agent.id}?namespace=${namespace.id}&revision=draft&tab=credentials`,
+      `/console/agents/${agent.id}?namespace=${namespace.id}&revision=draft&tab=configuration`,
     );
+    await page.getByRole("tab", { name: "Credentials", exact: true }).click();
     await page.getByLabel("Authentication source", { exact: true }).selectOption("service_account");
     await page
       .getByLabel("Issued ChatGPT service account", { exact: true })
@@ -3901,34 +4123,24 @@ export function registerSharingCredentialsAndChannelsCases(
     );
     await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
     assert.equal((await saved).status(), 200);
-    await page.getByRole("button", { name: "Save authentication source", exact: true }).waitFor();
-    assert.equal(
-      await page.getByLabel("Authentication source", { exact: true }).inputValue(),
-      "service_account",
-    );
-    assert.equal(
-      await page.getByLabel("Issued ChatGPT service account", { exact: true }).inputValue(),
-      account.id,
-    );
+    const harnessAuth = { method: "credential_source", sourceId };
     assert.deepEqual(
       responseData(await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`))
         .harnessAuth,
-      {
-        method: "codex_pat",
-        source: { kind: "service_account", namespaceId: namespace.id, id: account.id },
-      },
+      harnessAuth,
+    );
+    const patch = requests.find(
+      (request) => request.method === "PATCH" && request.path.endsWith(`/agents/${agent.id}`),
+    );
+    assert.ok(patch);
+    assert.deepEqual(record(patch.body).harnessAuth, harnessAuth);
+    const bindingWrites = requests.filter(
+      ({ method, path }) => method === "POST" && path.endsWith("/access-bindings"),
     );
     assert.equal(
-      requests.some(
-        (request) => request.method === "POST" && request.path.endsWith("/access-bindings"),
-      ),
+      bindingWrites.some(({ body }) => record(body).resourceKind === "secret"),
       false,
     );
-    // The draft summary names the selected account rather than a Secret.
-    await page.goto(
-      `${fixture.origin}/console/agents/${agent.id}?namespace=${namespace.id}&revision=draft&tab=configuration`,
-    );
-    await page.getByText(`ChatGPT service account · ${account.id}`, { exact: true }).waitFor();
   });
 
   test("Console can repeat Stop without treating the selected version as cleanup completion", async (t) => {
@@ -4024,50 +4236,44 @@ export function registerSharingCredentialsAndChannelsCases(
   });
 
   test("Credentials preserves an existing OpenClaw credential source without offering Codex login", async (t) => {
-    const fixture = await createConsoleAppFixture(t);
-    await fixture.bootstrap();
-    const namespace = await fixture.createNamespace("OpenClaw source", { ready: true });
-
-    const backend = createOpenShellBackend({
-      id: "openshell-browser",
-      type: "openshell",
-      configuration: { endpoint: "http://127.0.0.1:9" },
-      drivers: {
-        sandbox: "sandbox-openshell-local",
-        credential_gateway: "credential-gateway-openshell",
+    let state: PlatformStateStore | undefined;
+    const fixture = await createConsoleAppFixture(t, {
+      wrapState(platform: PlatformStateStore) {
+        state = platform;
+        return platform;
       },
     });
-    t.after(() => backend.client.close());
-    const gateway = new OpenShellCredentialGatewayDriver(
-      { binaries: ["/usr/local/bin/openclaw"] },
-      { backend },
-    );
+    await fixture.bootstrap();
+    const namespace = await fixture.createNamespace("OpenClaw source", { ready: true });
     const controller: unknown = fixture.controller;
-    assert.ok(controller instanceof OpenClawController);
-    controller.registerDriver(gateway);
-    controller.selectDriver("credential_gateway", gateway.id);
-    const input = await fixture.createSecret(
-      namespace.id,
-      "OpenAI source input",
-      "source-browser-fixture",
+    assert.ok(controller instanceof OpenClawController && state);
+    const { driver } = useInstallationSecretDriver(controller);
+    const store = driver.privateSecrets;
+    assert.ok(store);
+    const instance = await controller.activateTokenServiceInstance("occ", randomUUID());
+    const owner = new OCCTokenServiceDriver(
+      "occ",
+      controller.installation.id,
+      store,
+      instance,
+      state,
     );
-
-    // Source registration is outside this Console test. This is the ready API-key
-    // source state the existing OpenClaw credential-gateway path supports.
-    const source = await controller.transact((state) =>
-      state.credentialSources.createCredentialSource({
-        id: `cs_${randomUUID()}`,
-        namespaceId: namespace.id,
-        name: "OpenAI API key",
-        type: "openai",
-        config: {},
-        secrets: { api_key: input.ref },
-        ownerCapability: "credential_gateway",
-        driverId: gateway.id,
-        state: "ready",
-        createdAt: new Date().toISOString(),
-      }),
+    controller.registerDriver(owner);
+    controller.selectDriver("token_service", owner.id);
+    const enrollment = await fixture.request(
+      "POST",
+      `/namespaces/${namespace.id}/credential-sources`,
+      {
+        body: {
+          name: "OpenAI API key",
+          type: "static",
+          config: { provider_preset: "openai" },
+          secret: randomUUID(),
+        },
+      },
     );
+    assert.equal(enrollment.status, 201, JSON.stringify(enrollment.body));
+    const source = enrollment.data;
     const harnessAuth = { method: "credential_source", sourceId: source.id };
     const agent = await fixture.createAgent(
       namespace.id,

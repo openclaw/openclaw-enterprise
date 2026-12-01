@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID, scrypt as scryptCallback } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
 import { connect } from "node:net";
+import { promisify } from "node:util";
 
 // Runs in a container of the runtime image and stands in for the model provider
 // as api.openai.com. In the runtime image tests it is a sidecar that owns the
@@ -27,7 +28,8 @@ const echoPattern =
 const observing = process.env.PROBE_OBSERVE_NATIVE_PORT !== undefined;
 const workspaceHistory = process.env.PROBE_ENDPOINT_WORKSPACE_HISTORY === "1";
 const publicReadJourney = process.env.PROBE_PUBLIC_READ_JOURNEY === "1";
-const codexAuditFailures = process.env.PROBE_CODEX_AUDIT_FAILURES === "1";
+const auditFailures = process.env.PROBE_AUDIT_FAILURES === "1";
+const slackStandIn = process.env.PROBE_SLACK_STANDIN === "1";
 const skipperFixture =
   process.env.PROBE_SKIPPER_PREPARED_COMPUTE === "1"
     ? (await import("./skipper-prepared-compute-model.mjs")).createSkipperPreparedComputeEvents(
@@ -36,7 +38,11 @@ const skipperFixture =
     : undefined;
 const nativePort = Number(process.env.PROBE_OBSERVE_NATIVE_PORT);
 const statusPort = Number(process.env.PROBE_OBSERVE_STATUS_PORT);
-const credentialLabels = readCredentialLabels(process.env.PROBE_ENDPOINT_CREDENTIAL_DIGESTS);
+const scrypt = promisify(scryptCallback);
+const credentialLabels = readCredentialLabels(
+  process.env.PROBE_ENDPOINT_CREDENTIAL_HASHES,
+  process.env.PROBE_ENDPOINT_CREDENTIAL_SALT,
+);
 // Codex opens the Responses API over a WebSocket first and falls back to HTTPS.
 // Use the WebSocket implementation the runtime image already ships.
 const { WebSocketServer } = createRequire("/app/node_modules/ws/package.json")("ws");
@@ -48,11 +54,14 @@ const rejection = JSON.stringify({
   },
 });
 
-function readCredentialLabels(value) {
-  if (value === undefined) {
+function readCredentialLabels(value, salt) {
+  if (value === undefined && salt === undefined) {
     return undefined;
   }
   try {
+    if (typeof salt !== "string" || !/^[0-9a-f]{32}$/.test(salt)) {
+      throw new Error();
+    }
     const parsed = JSON.parse(value);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error();
@@ -73,24 +82,47 @@ function readCredentialLabels(value) {
       }
       labels.set(digest, label);
     }
-    return labels;
+    return { salt: Buffer.from(salt, "hex"), labels };
   } catch {
-    throw new Error("Invalid probe endpoint credential digests");
+    throw new Error("Invalid probe endpoint credential labels");
   }
 }
 
-function callerLabel(request) {
+async function callerLabel(request) {
   if (credentialLabels === undefined) {
     return undefined;
   }
-  const token = /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1];
-  return token === undefined
-    ? null
-    : (credentialLabels.get(createHash("sha256").update(token).digest("hex")) ?? null);
+  const token =
+    /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1] ??
+    request.headers["x-api-key"];
+  if (typeof token !== "string") {
+    return null;
+  }
+  try {
+    const hash = await scrypt(token, credentialLabels.salt, 32);
+    return credentialLabels.labels.get(hash.toString("hex")) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function emit(event) {
   process.stdout.write(`${JSON.stringify({ ...event, at: Date.now() })}\n`);
+}
+
+const providerAttempts = new Map();
+
+function requestAttemptId(request) {
+  const trace = request.headers.traceparent;
+  if (typeof trace !== "string" || !/^00-[a-f0-9]{32}-[a-f0-9]{16}-[a-f0-9]{2}$/.test(trace)) {
+    return;
+  }
+  const attempt = (providerAttempts.get(trace) ?? 0) + 1;
+  if (!providerAttempts.has(trace) && providerAttempts.size === 4096) {
+    providerAttempts.delete(providerAttempts.keys().next().value);
+  }
+  providerAttempts.set(trace, attempt);
+  return createHash("sha256").update(`${trace}:${attempt}`).digest("hex");
 }
 
 function sseResponse(response, events) {
@@ -101,45 +133,205 @@ function sseResponse(response, events) {
   response.end();
 }
 
+function completionsResponse(response, model, text, stream) {
+  const base = {
+    id: `chatcmpl_${randomUUID().replaceAll("-", "")}`,
+    created: Math.floor(Date.now() / 1000),
+    model,
+  };
+  if (!stream) {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        ...base,
+        object: "chat.completion",
+        choices: [
+          { index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" },
+        ],
+      }),
+    );
+    return;
+  }
+  response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+  for (const choice of [
+    { index: 0, delta: { role: "assistant", content: text }, finish_reason: null },
+    { index: 0, delta: {}, finish_reason: "stop" },
+  ]) {
+    response.write(
+      `data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [choice] })}\n\n`,
+    );
+  }
+  response.end("data: [DONE]\n\n");
+}
+
+function messagesResponse(response, model, text, stream) {
+  const message = {
+    id: `msg_${randomUUID().replaceAll("-", "")}`,
+    type: "message",
+    role: "assistant",
+    model,
+    content: [{ type: "text", text }],
+    stop_reason: "end_turn",
+    stop_sequence: null,
+    usage: { input_tokens: 1, output_tokens: 1 },
+  };
+  if (!stream) {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(message));
+    return;
+  }
+  sseResponse(response, [
+    {
+      type: "message_start",
+      message: {
+        ...message,
+        content: [],
+        stop_reason: null,
+        usage: { input_tokens: 1, output_tokens: 0 },
+      },
+    },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+    { type: "content_block_stop", index: 0 },
+    {
+      type: "message_delta",
+      delta: { stop_reason: "end_turn", stop_sequence: null },
+      usage: { output_tokens: 1 },
+    },
+    { type: "message_stop" },
+  ]);
+}
+
 function answerText(request) {
   const matches = echoPattern === undefined ? [] : request.match(echoPattern);
   return matches?.at(-1) ?? "READY";
 }
 
 const failedAuditNonces = new Set();
+const auditToolResults = new Map();
 
-function auditFault(transport, model, request, caller) {
-  if (!codexAuditFailures || caller !== "codex") {
+function isActivityRecap(payload) {
+  if (!Array.isArray(payload?.input) || payload.input.length !== 2) {
+    return false;
+  }
+  const [instruction, user] = payload.input;
+  const inputText = (item) => {
+    const content = item?.content;
+    if (typeof content === "string") {
+      return content;
+    }
+    if (Array.isArray(content) && content.length === 1 && content[0]?.type === "input_text") {
+      return content[0].text;
+    }
+  };
+  const systemText = inputText(instruction);
+  const userText = inputText(user);
+  if (
+    (instruction?.role !== "system" && instruction?.role !== "developer") ||
+    typeof systemText !== "string" ||
+    !systemText.startsWith("Write an Activity recap for someone scanning their tasks") ||
+    user?.role !== "user" ||
+    typeof userText !== "string"
+  ) {
+    return false;
+  }
+  try {
+    const recap = JSON.parse(userText);
+    return (
+      typeof recap?.previousRecap === "string" &&
+      Array.isArray(recap.messages) &&
+      typeof recap.omittedContent === "boolean"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function auditToolId(caller, text) {
+  // OpenClaw preserves provider-style call IDs when it resends full history.
+  return caller === "embedded" ? `call_${text.slice(-20)}` : text;
+}
+
+function auditScenario(caller, text) {
+  if (!auditFailures) {
+    return;
+  }
+  if (caller === "codex") {
+    return /^OCE_SMOKE_(retry|cancel|restart|transport)-[0-9a-f-]{36}$/u.exec(text)?.[1];
+  }
+  if (caller === "embedded") {
+    return /^OCE_SMOKE_(retry|repair|transport)-[0-9a-f]{20}$/u.exec(text)?.[1];
+  }
+}
+
+function auditFault(transport, model, request, caller, attemptId) {
+  const text = answerText(request);
+  const fault = auditScenario(caller, text);
+  if (fault === undefined) {
     return undefined;
   }
-  const text = answerText(request);
-  const fault = /^OCE_SMOKE_(retry|cancel|restart)-[0-9a-f-]{36}$/u.exec(text)?.[1];
-  if (fault === undefined || (fault === "retry" && failedAuditNonces.has(text))) {
-    return undefined;
+  if (fault === "retry" || fault === "repair" || fault === "transport") {
+    const expected = auditToolResults.get(text);
+    if (!expected) {
+      return undefined;
+    }
+    const { input, previous_response_id } = JSON.parse(request);
+    const callId = auditToolId(caller, text);
+    const result = input.findLast(
+      (item) => item.type === "function_call_output" && item.call_id === callId,
+    );
+    const retried = failedAuditNonces.has(text);
+    // Only reject a real continuation. Recovery must resend history without the reference.
+    const verified =
+      JSON.stringify(result?.output ?? "").includes(expected) &&
+      (fault !== "repair" || (retried ? !previous_response_id : !!previous_response_id));
+    emit({ event: "audit-tool-result", transport, caller, text, verified, attemptId });
+    if (!verified || retried) {
+      return undefined;
+    }
+    failedAuditNonces.add(text);
+    if (fault === "transport") {
+      emit({ event: "audit-provider-transport", transport, caller, text, attemptId });
+      return { fault };
+    }
+    const status = fault === "repair" ? 400 : 503;
+    emit({
+      event: "audit-provider-retry",
+      transport,
+      caller,
+      text,
+      status: transport === "https" ? status : undefined,
+      attemptId,
+    });
+    return { fault: "retry", status };
   }
   emit({ event: `audit-provider-${fault}`, transport, caller, text });
-  if (fault === "retry") {
-    failedAuditNonces.add(text);
-    return { fault };
-  }
   const events = answerEvents(model, text);
   const started = events[0];
   const completed = events.at(-1);
-  const responseId = `resp_${text}`;
-  started.response.id = responseId;
-  completed.response.id = responseId;
   completed.response.output = [];
-  return { fault, responseId, started, completed };
+  return { fault, responseId: started.response.id, started, completed };
+}
+
+const auditResponseCounts = new Map();
+
+function nextResponseId(text) {
+  if (!auditFailures || !text.startsWith("OCE_SMOKE_")) {
+    return "resp_runtime_probe";
+  }
+  // Two requests with the same text must still get different provider response IDs.
+  const count = (auditResponseCounts.get(text) ?? 0) + 1;
+  auditResponseCounts.set(text, count);
+  return `resp_${text}_${count}`;
 }
 
 // A minimal Responses API stream: one assistant message saying READY, or the
 // caller's echoed nonce.
 function answerEvents(model, text) {
-  const id =
-    codexAuditFailures && text.startsWith("OCE_SMOKE_") ? `resp_${text}` : "resp_runtime_probe";
+  const id = nextResponseId(text);
   const message = {
     type: "message",
-    id: "msg_runtime_probe",
+    id: id.replace(/^resp_/, "msg_"),
     status: "completed",
     role: "assistant",
     content: [{ type: "output_text", text, annotations: [] }],
@@ -195,6 +387,36 @@ function answerEvents(model, text) {
   ];
 }
 
+// A real tool must join the pieces before we refuse the next request. An error
+// that echoes the command cannot pass this check. Never log the tool output.
+function auditToolEvents(model, text, caller) {
+  const scenario = auditScenario(caller, text);
+  if (
+    (scenario !== "retry" && scenario !== "repair" && scenario !== "transport") ||
+    auditToolResults.has(text)
+  ) {
+    return undefined;
+  }
+  const expected = randomUUID();
+  auditToolResults.set(text, expected);
+  if (caller === "embedded") {
+    // Code Mode can join two strings without granting access to a shell or workspace.
+    return functionCallEvents(model, nextResponseId(text), {
+      id: `fc_${randomUUID().replaceAll("-", "")}`,
+      type: "function_call",
+      status: "completed",
+      call_id: auditToolId(caller, text),
+      name: "exec",
+      arguments: JSON.stringify({
+        code: `text('${expected.slice(0, 18)}' + '${expected.slice(18)}')`,
+      }),
+    });
+  }
+  const command = `printf '%s%s' '${expected.slice(0, 18)}' '${expected.slice(18)}'`;
+  // A continuation can carry just the tool output. Its call ID identifies the turn.
+  return execCommandEvents(model, nextResponseId(text), text, command);
+}
+
 // The smoke's model stand-in requests a real Codex tool call. The command reads
 // the endpoint from the managed skill; the provider-only title is never supplied
 // to the model or the command before the tool output returns.
@@ -234,14 +456,18 @@ function publicReadEvents(model, request) {
     'origin=$(grep -Eo "http://[0-9.]+:8080" /home/node/.openclaw/skills/public-github-read/SKILL.md | head -1)',
     'curl -q --proxy "$HTTP_PROXY" --noproxy "" --fail-with-body -sS --max-time 15 "$origin/repos/example/public-project/pulls/27"',
   ].join("\n");
+  return execCommandEvents(model, "resp_public_read", "public-read-call", command);
+}
+
+function execCommandEvents(model, responseId, callId, command) {
   const item = {
     type: "function_call",
-    call_id: "public-read-call",
+    call_id: callId,
     name: "exec_command",
     arguments: JSON.stringify({ cmd: command }),
   };
   const base = {
-    id: "resp_public_read",
+    id: responseId,
     object: "response",
     model,
     created_at: Math.floor(Date.now() / 1000),
@@ -384,20 +610,41 @@ function workspaceHistoryEvents(model, request) {
     });
     return answerEvents(model, "Ordinary workspace read tool missing");
   }
-  return fileReadEvents(model, {
-    responseId: "resp_gateway_history",
-    itemId: "fc_gateway_history",
-    callId,
-    path: "gateway-history.txt",
-  });
+  const item = {
+    id: "fc_gateway_history",
+    type: "function_call",
+    status: "completed",
+    call_id: callId,
+    name: "read",
+    arguments: JSON.stringify({ path: "gateway-history.txt" }),
+  };
+  return functionCallEvents(model, "resp_gateway_history", item);
+}
+
+function functionCallEvents(model, id, item) {
+  const slot = { item_id: item.id, output_index: 0 };
+  const base = { id, object: "response", model, created_at: Math.floor(Date.now() / 1000) };
+  return [
+    { type: "response.created", response: { ...base, status: "in_progress", output: [] } },
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { ...item, arguments: "", status: "in_progress" },
+    },
+    { type: "response.function_call_arguments.delta", ...slot, delta: item.arguments },
+    { type: "response.function_call_arguments.done", ...slot, arguments: item.arguments },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response: { ...base, status: "completed", output: [item] } },
+  ];
 }
 
 // Answer one model turn after the configured delay, unless the caller left.
-function turn(transport, model, request, respond, closed, caller) {
+function turn(transport, model, request, respond, closed, caller, attemptId) {
   const text = answerText(request);
   const evidence = {
     ...(caller === undefined ? {} : { caller }),
     ...(echoPattern === undefined ? {} : { text }),
+    ...(attemptId === undefined ? {} : { attemptId }),
   };
   emit({ event: "request", transport, turn: true, ...evidence });
   if (heldPrompt !== undefined && request.includes(heldPrompt)) {
@@ -413,6 +660,7 @@ function turn(transport, model, request, respond, closed, caller) {
     }
     respond(
       skipperFixture?.({ model, request, answerEvents, emit }) ??
+        auditToolEvents(model, text, caller) ??
         publicReadEvents(model, request) ??
         fileAuditEvents(model, request, caller) ??
         workspaceHistoryEvents(model, request) ??
@@ -422,10 +670,61 @@ function turn(transport, model, request, respond, closed, caller) {
   }, delayMs);
 }
 
+function slackRequest(request, response) {
+  if (!slackStandIn || request.headers.host?.split(":")[0] !== "slack.com") {
+    return false;
+  }
+  const method = new URL(request.url, "https://slack.com").pathname.replace(/^\/api\//, "");
+  const token = /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1] ?? "";
+  const suffix = token.endsWith("-b") ? "B" : "A";
+  let result;
+  if (method === "auth.test" && token.startsWith("xoxb-smoke-")) {
+    result = {
+      ok: true,
+      team: "Smoke",
+      team_id: "TSMOKE",
+      user: `smoke_${suffix}`,
+      user_id: `USMOKE${suffix}`,
+      bot_id: `BSMOKE${suffix}`,
+      url: "https://smoke.slack.com/",
+      is_enterprise_install: false,
+    };
+  } else if (method === "apps.connections.open" && token.startsWith("xapp-1-smoke-")) {
+    result = { ok: true, url: `wss://wss-primary.slack.com/socket/${suffix}` };
+  } else if (method === "users.list" && token.startsWith("xoxb-smoke-")) {
+    result = {
+      ok: true,
+      members: [{ id: "USMOKEA", name: "smoke_a" }],
+      response_metadata: { next_cursor: "" },
+    };
+  } else if (method === "conversations.list" && token.startsWith("xoxb-smoke-")) {
+    result = {
+      ok: true,
+      channels: [{ id: "CSMOKE", name: "smoke" }],
+      response_metadata: { next_cursor: "" },
+    };
+  } else {
+    result = { ok: false, error: "invalid_auth" };
+  }
+  emit({
+    event: "slack-api",
+    method,
+    ok: result.ok,
+    caller: suffix,
+    peer: request.socket.remoteAddress,
+  });
+  response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+  response.end(JSON.stringify(result));
+  return true;
+}
+
 const server = createServer(
   { key: readFileSync("/fixture/key.pem"), cert: readFileSync("/fixture/cert.pem") },
-  (request, response) => {
-    const caller = callerLabel(request);
+  async (request, response) => {
+    if (slackRequest(request, response)) {
+      return;
+    }
+    const caller = await callerLabel(request);
     if (caller === null) {
       response.writeHead(401, { "content-type": "application/json" });
       response.end(rejection);
@@ -438,6 +737,58 @@ const server = createServer(
     });
     request.on("end", () => {
       const path = new URL(request.url, "https://api.openai.com").pathname;
+      if (
+        auditFailures &&
+        caller === "embedded" &&
+        request.method === "POST" &&
+        path.endsWith("/chat/completions")
+      ) {
+        const payload = JSON.parse(body);
+        const text = answerText(body);
+        emit({
+          event: "request",
+          transport: "https",
+          path,
+          turn: true,
+          caller,
+          text,
+          attemptId: requestAttemptId(request),
+        });
+        setTimeout(() => {
+          if (response.destroyed) {
+            return;
+          }
+          completionsResponse(response, payload.model, text, payload.stream);
+          emit({ event: "turn-answered", transport: "https", status: 200, caller, text });
+        }, delayMs);
+        return;
+      }
+      if (
+        auditFailures &&
+        caller === "embedded" &&
+        request.method === "POST" &&
+        path === "/v1/messages"
+      ) {
+        const payload = JSON.parse(body);
+        const text = answerText(body);
+        emit({
+          event: "request",
+          transport: "https",
+          path,
+          turn: true,
+          caller,
+          text,
+          attemptId: requestAttemptId(request),
+        });
+        setTimeout(() => {
+          if (response.destroyed) {
+            return;
+          }
+          messagesResponse(response, payload.model, text, payload.stream);
+          emit({ event: "turn-answered", transport: "https", status: 200, caller, text });
+        }, delayMs);
+        return;
+      }
       if (!(request.method === "POST" && path.endsWith("/responses"))) {
         emit({ event: "request", method: request.method, path, turn: false });
         response.writeHead(404, { "content-type": "application/json" });
@@ -446,9 +797,11 @@ const server = createServer(
         );
         return;
       }
+      let payload;
       let model = "unknown";
       try {
-        model = JSON.parse(body).model;
+        payload = JSON.parse(body);
+        model = payload.model;
       } catch {
         // A malformed body still gets an answer; the caller validates it.
       }
@@ -474,11 +827,33 @@ const server = createServer(
         emit({ event: "turn-answered", transport: "https", status: 401 });
         return;
       }
-      const audit = auditFault("https", model, body, caller);
+      const attemptId = requestAttemptId(request);
+      if (auditFailures && caller === "embedded" && isActivityRecap(payload)) {
+        // OpenClaw sends this separate utility request with chat text inside its JSON input.
+        // It is not a chat continuation and must not enter the tool fault scenario.
+        emit({ event: "activity-recap", transport: "https", caller, attemptId });
+        sseResponse(response, answerEvents(model, "Activity summary ready."));
+        return;
+      }
+      const audit = auditFault("https", model, body, caller, attemptId);
       if (audit !== undefined) {
+        if (audit.fault === "transport") {
+          // Close the actual TLS connection before sending response headers.
+          request.socket.destroy();
+          return;
+        }
         if (audit.fault === "retry") {
-          response.writeHead(503, { "content-type": "application/json" });
-          response.end(JSON.stringify({ error: { message: "Probe temporary unavailability" } }));
+          const error =
+            audit.status === 400
+              ? {
+                  code: "previous_response_not_found",
+                  param: "previous_response_id",
+                  type: "invalid_request_error",
+                  message: "Previous response not found.",
+                }
+              : { type: "server_error", message: "Probe temporary unavailability" };
+          response.writeHead(audit.status, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error }));
           return;
         }
         response.writeHead(200, { "content-type": "text/event-stream" });
@@ -493,6 +868,7 @@ const server = createServer(
         (events) => sseResponse(response, events),
         () => response.destroyed,
         caller,
+        attemptId,
       );
     });
   },
@@ -505,8 +881,27 @@ server.on("secureConnection", () => emit({ event: "secure" }));
 server.on("tlsClientError", (error) => emit({ event: "tls-error", code: error.code ?? null }));
 
 const sockets = new WebSocketServer({ noServer: true });
-server.on("upgrade", (request, socket, head) => {
-  const caller = callerLabel(request);
+server.on("upgrade", async (request, socket, head) => {
+  if (
+    slackStandIn &&
+    request.headers.host?.split(":")[0] === "wss-primary.slack.com" &&
+    request.url?.startsWith("/socket/")
+  ) {
+    sockets.handleUpgrade(request, socket, head, (webSocket) => {
+      const caller = request.url.endsWith("/B") ? "B" : "A";
+      emit({ event: "slack-socket", caller });
+      webSocket.send(
+        JSON.stringify({
+          type: "hello",
+          num_connections: 1,
+          connection_info: { app_id: `ASMOKE${caller}` },
+          debug_info: { host: "smoke" },
+        }),
+      );
+    });
+    return;
+  }
+  const caller = await callerLabel(request);
   if (caller === null || mode === "reject") {
     emit({ event: "request", transport: "websocket", turn: true });
     socket.end(
@@ -569,7 +964,7 @@ server.on("upgrade", (request, socket, head) => {
       }
       const audit = auditFault("websocket", message.model ?? "unknown", String(data), caller);
       if (audit !== undefined) {
-        if (audit.fault === "retry") {
+        if (audit.fault === "retry" || audit.fault === "transport") {
           // Fail an actual Responses request after the upgrade and before a result.
           webSocket.terminate();
         } else {

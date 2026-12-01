@@ -5,7 +5,7 @@ import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
 
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.mjs";
-import { cookieHeaderFromSetCookie } from "../helpers/auth-session.mjs";
+import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, withPool } from "../helpers/postgres-database.mjs";
@@ -290,13 +290,14 @@ test(
       await worker.stop();
     }
 
+    let recovered: Awaited<ReturnType<typeof checkGatewayAudit>> | undefined;
     await t.test("the Gateway can write only for its registered Agent revision", async (child) => {
       const peerGrant = await inject("POST", `${iamPath}/access-bindings`, {
         ...binding,
         resourceId: peerAgent.id,
       });
       assert.equal(peerGrant.statusCode, 201, peerGrant.body);
-      await checkGatewayAudit(child, {
+      recovered = await checkGatewayAudit(child, {
         app,
         pool,
         state,
@@ -305,6 +306,7 @@ test(
         other: other.revision,
         codex: peerDeployment.json().data,
         replacementId: deploymentId,
+        actorId: principal.id,
         readPage: async (agentId) => {
           const response = await inject(
             "GET",
@@ -316,21 +318,113 @@ test(
       });
     });
 
+    await t.test("an analyst can page through a recovered past period", async (child) => {
+      assert.ok(recovered);
+      const evidence = recovered;
+      const end = encodeURIComponent(evidence.end);
+      const current = await inject("GET", auditPath);
+      assert.equal(current.statusCode, 200, current.body);
+      assert.ok(
+        current
+          .json()
+          .data.events.every(
+            (event: { id: string }) =>
+              event.id !== evidence.sessionEventId && event.id !== evidence.turnEventId,
+          ),
+      );
+
+      // These records arrived through signed replay after their producer was revoked.
+      // The first-page end selects the original event time, not the delivery time.
+      const first = await inject("GET", `${auditPath}?end=${end}&limit=1`);
+      assert.equal(first.statusCode, 200, first.body);
+      const page: AgentAuditPage = first.json().data;
+      assert.deepEqual(page.window, {
+        start: new Date(Date.parse(evidence.end) - 24 * 60 * 60 * 1000).toISOString(),
+        end: evidence.end,
+      });
+      assert.deepEqual(
+        page.events.map((event) => event.id),
+        [evidence.sessionEventId],
+      );
+      assert.equal(Date.parse(page.events[0]!.occurredAt), Date.parse(page.window.end));
+      assert.ok(page.nextCursor);
+      const recorded = await disclosure(first.json().meta.requestId);
+      assert.equal(recorded.length, 1);
+      assert.equal(recorded[0].details.windowStart, page.window.start);
+      assert.equal(recorded[0].details.windowEnd, page.window.end);
+      assert.equal(recorded[0].details.returnedCount, 1);
+
+      // A cursor for a past period is valid for 15 minutes after the server issues it.
+      const second = await inject("GET", `${auditPath}?cursor=${page.nextCursor}`);
+      assert.equal(second.statusCode, 200, second.body);
+      const next: AgentAuditPage = second.json().data;
+      assert.deepEqual(next.window, page.window);
+      assert.deepEqual(
+        next.events.map((event) => event.id),
+        [evidence.turnEventId],
+      );
+      assert.equal(Date.parse(next.events[0]!.occurredAt), Date.parse(page.window.start));
+      assert.equal(next.nextCursor, null);
+      assert.equal(
+        (await inject("GET", `${auditPath}?cursor=${page.nextCursor}&end=${end}`)).statusCode,
+        400,
+      );
+      assert.equal(
+        (await inject("GET", `${auditPath}?cursor=${page.nextCursor}&limit=2`)).statusCode,
+        400,
+      );
+      assert.equal((await inject("GET", `${otherAuditPath}?end=${end}`)).statusCode, 403);
+      const future = encodeURIComponent(new Date(Date.now() + 60_000).toISOString());
+      assert.equal((await inject("GET", `${auditPath}?end=${future}`)).statusCode, 400);
+      assert.equal(
+        (await inject("GET", `${auditPath}?end=2026-01-01T00:00:00%2B00:00`)).statusCode,
+        400,
+      );
+      assert.equal(
+        (await inject("GET", `${auditPath}?end=0000-01-01T00:00:00.000Z`)).statusCode,
+        400,
+      );
+      // Advance only the application clock. A valid old-period cursor expires
+      // 15 minutes after issue, even though its selected period ended yesterday.
+      const now = Date.now();
+      child.mock.timers.enable({ apis: ["Date"], now });
+      try {
+        child.mock.timers.setTime(now + 15 * 60 * 1000 + 1);
+        assert.equal(
+          (await inject("GET", `${auditPath}?cursor=${page.nextCursor}`)).statusCode,
+          400,
+        );
+      } finally {
+        child.mock.timers.reset();
+      }
+    });
+
     await t.test(
-      "an analyst needs both direct grants before looking up a turn message",
+      "an analyst needs both direct grants for turn messages and tool details",
       async () => {
         const page = await inject("GET", auditPath);
         assert.equal(page.statusCode, 200, page.body);
         const events: AgentAuditPage["events"] = page.json().data.events;
-        const turn = events.find(
-          (event) =>
-            event.event === "runtime_activity" && event.action === "openclaw.runtime.turn.started",
+        assert.ok(recovered);
+        const evidence = recovered;
+        const turn = events.find((event) => event.id === evidence.linkedTurnEventId);
+        assert.ok(
+          turn?.event === "runtime_activity" && turn.action === "openclaw.runtime.turn.started",
         );
-        assert.ok(turn);
+        assert.equal(turn.details.messageLink, "linked");
+        const tool = events.find((event) => event.id === evidence.toolLinkEventId);
+        assert.ok(
+          tool?.event === "runtime_activity" &&
+            tool.action === "openclaw.runtime.tool_content.linked",
+        );
+        const toolPath = `${auditPath}/${tool.id}/message`;
+        const readTool = () => inject("GET", toolPath);
         const path = `${auditPath}/${turn.id}/message`;
         const read = () => inject("GET", path);
         assert.equal((await app.inject({ method: "GET", url: path })).statusCode, 401);
         assert.equal((await read()).statusCode, 403);
+        assert.equal((await app.inject({ method: "GET", url: toolPath })).statusCode, 401);
+        assert.equal((await readTool()).statusCode, 403);
         const permission = { action: "read_audit_content", resourceKind: "agent" };
         const contentRole = await inject("POST", `${iamPath}/roles`, { permissions: [permission] });
         assert.equal(contentRole.statusCode, 201, contentRole.body);
@@ -350,14 +444,26 @@ test(
         // A peer grant gives no access to this chat, even when the caller knows the event ID.
         await bind(peerAgent.id);
         assert.equal((await read()).statusCode, 403);
+        assert.equal((await readTool()).statusCode, 403);
+        const peerToolRead = await inject("GET", `${peerPath}/audit-events/${tool.id}/message`);
+        assert.equal(peerToolRead.statusCode, 404, peerToolRead.body);
         const peerRead = await inject("GET", `${peerPath}/audit-events/${turn.id}/message`);
         assert.equal(peerRead.statusCode, 404, peerRead.body);
 
-        // Both exact grants allow the lookup. This turn has no live link to open.
+        // Both exact grants allow the lookup. The old revision is not serving this Agent.
         await bind(agent.id);
         const missing = await read();
         assert.equal(missing.statusCode, 404, missing.body);
         assert.equal(missing.json().data, undefined);
+        assert.equal(missing.json().error.reason, "revision_unavailable");
+        const oldTool = await readTool();
+        assert.equal(oldTool.statusCode, 404, oldTool.body);
+        assert.equal(oldTool.json().error.reason, "revision_unavailable");
+        assert.equal(oldTool.json().data, undefined);
+        assert.equal((await inject("GET", `${toolPath}?toolCallId=other`)).statusCode, 400);
+        const unknown = await inject("GET", `${auditPath}/${evidence.unlinkedTurnEventId}/message`);
+        assert.equal(unknown.statusCode, 404, unknown.body);
+        assert.equal(unknown.json().error.reason, undefined);
         assert.equal((await inject("GET", `${path}?messageId=other`)).statusCode, 400);
         const removed = await inject(
           "DELETE",
@@ -365,6 +471,7 @@ test(
         );
         assert.equal(removed.statusCode, 204, removed.body);
         assert.equal((await read()).statusCode, 403);
+        assert.equal((await readTool()).statusCode, 403);
       },
     );
   },

@@ -1,10 +1,27 @@
 import { randomUUID } from "node:crypto";
 
+import { runtimeAuditReference } from "./runtime-reference.ts";
+import { createToolContentLinks } from "./tool-content.mjs";
+
 const maxTrackedCalls = 4096;
 const maxPendingApprovals = 8;
 const reference = /^[^\s\x00-\x1f\x7f-\x9f]{1,256}$/u;
 const registeredToolName = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$/u;
-const approvalDecisions = new Set([
+const reviewTriggers = new Set([
+  "approval-required",
+  "allowlist-miss",
+  "strict-inline-eval",
+  "heredoc",
+  "execution-plan-miss",
+  "unavailable",
+]);
+const nativeReviewDecisions = new Map([
+  ["allow-once", "allow-once"],
+  ["deny", "deny"],
+  ["ask", "require_approval"],
+]);
+const nativeAttemptOutcomes = new Set(["succeeded", "failed", "cancelled", "unknown", "blocked"]);
+const humanDecisions = new Set([
   "allow-once",
   "allow-always",
   "allow-session",
@@ -12,6 +29,14 @@ const approvalDecisions = new Set([
   "expired",
   "cancelled",
   "unavailable",
+]);
+const autoDecisions = new Set([
+  "allow-once",
+  "deny",
+  "expired",
+  "cancelled",
+  "unavailable",
+  "require_approval",
 ]);
 export const toolAdmissionBudgetMs = 4_000;
 export const toolAdmissionRefused = Object.freeze({
@@ -36,8 +61,12 @@ function keyFor({ sessionId, runId, toolCallId }) {
   }
 }
 
-function approvalStageKey(approvalId, decision) {
-  return JSON.stringify([approvalId, decision === undefined ? "requested" : "resolved"]);
+function approvalStageKey(approvalId, decision, reviewerType) {
+  return JSON.stringify([
+    reviewerType,
+    approvalId,
+    decision === undefined ? "requested" : "resolved",
+  ]);
 }
 
 function remember(map, key, value) {
@@ -78,13 +107,22 @@ export function createToolAudit(
   readMessageId,
   isManagedMcpTool = () => false,
   admissionBudgetMs = toolAdmissionBudgetMs,
+  sessionFor = () => undefined,
 ) {
   const calls = new Map();
   const pendingApprovals = new Map();
+  const nativeAttempts = new Map();
+  const observeTranscript = createToolContentLinks(sink, normalizedToolName);
+
+  function scopeFor(sessionId, runId, toolCallId) {
+    const resolved = sessionId ?? sessionFor(runId);
+    return { sessionId: resolved, runId, toolCallId };
+  }
 
   function approve(call, approval) {
-    const { approvalId, decision, occurredAt, policy } = approval;
-    const key = approvalStageKey(approvalId, decision);
+    const { approvalId, decision, occurredAt, policy, reviewerType, reviewTrigger, reviewerId } =
+      approval;
+    const key = approvalStageKey(approvalId, decision, reviewerType);
     if (call.approvals.has(key) || call.approvals.size >= maxPendingApprovals) {
       return;
     }
@@ -93,7 +131,7 @@ export function createToolAudit(
       sink.emit({
         action: "openclaw.runtime.policy.decided",
         ...call.identity,
-        boundary: "runtime",
+        observedBy: "runtime",
         occurredAt,
         policy,
         decision: "require_approval",
@@ -104,10 +142,13 @@ export function createToolAudit(
         ? "openclaw.runtime.approval.resolved"
         : "openclaw.runtime.approval.requested",
       ...call.identity,
-      boundary: "runtime",
+      observedBy: "runtime",
       occurredAt,
       approvalId,
+      reviewerType,
+      ...(reviewerType === "auto" ? { reviewTrigger } : {}),
       ...(decision ? { decision } : {}),
+      ...(decision && reviewerType === "human" && isReference(reviewerId) ? { reviewerId } : {}),
     });
   }
 
@@ -117,12 +158,13 @@ export function createToolAudit(
       : toolName;
   }
 
-  function rememberCall(scope, toolName, occurredAt, boundary) {
+  function rememberCall(scope, toolName, occurredAt, observedBy) {
     const key = keyFor(scope);
     if (
       !key ||
       typeof toolName !== "string" ||
       !registeredToolName.test(toolName) ||
+      runtimeAuditReference(toolName) !== toolName ||
       isManagedMcpTool(toolName)
     ) {
       return;
@@ -138,20 +180,20 @@ export function createToolAudit(
       sessionId: scope.sessionId,
       turnId: scope.runId,
       ...(isReference(messageId) ? { messageId } : {}),
-      invocationId: randomUUID(),
+      toolCallId: scope.toolCallId,
       toolName: name,
     };
     const request = {
       action: "openclaw.runtime.tool_call.requested",
       ...identity,
-      boundary,
+      observedBy,
       eventId: randomUUID(),
       occurredAt,
     };
     const call = {
       identity,
       request,
-      requestQueued: boundary === "runtime",
+      requestQueued: observedBy === "runtime",
       attempts: 0,
       completed: false,
       approvals: new Set(),
@@ -176,17 +218,31 @@ export function createToolAudit(
     decision,
     occurredAt,
     policy,
+    reviewerType = "human",
+    reviewTrigger,
+    reviewerId,
   }) {
-    const scope = { sessionId, runId, toolCallId };
+    const scope = scopeFor(sessionId, runId, toolCallId);
     const key = keyFor(scope);
     if (
       !key ||
       !isReference(approvalId) ||
-      (decision !== undefined && !approvalDecisions.has(decision))
+      (reviewerType !== "auto" && reviewerType !== "human") ||
+      (reviewerType === "auto" && !reviewTriggers.has(reviewTrigger)) ||
+      (decision !== undefined &&
+        !(reviewerType === "human" ? humanDecisions : autoDecisions).has(decision))
     ) {
       return;
     }
-    const approval = { approvalId, decision, occurredAt, policy };
+    const approval = {
+      approvalId,
+      decision,
+      occurredAt,
+      policy,
+      reviewerType,
+      reviewTrigger,
+      reviewerId,
+    };
     const known = calls.get(key);
     if (
       known &&
@@ -201,15 +257,100 @@ export function createToolAudit(
       return;
     }
     const pending = pendingApprovals.get(key) ?? new Map();
-    const stage = approvalStageKey(approvalId, decision);
+    const stage = approvalStageKey(approvalId, decision, reviewerType);
     if (pending.size < maxPendingApprovals && !pending.has(stage)) {
       pending.set(stage, approval);
       remember(pendingApprovals, key, pending);
     }
   }
 
+  function observeNativeTool({ sessionId, runId, ts, data }) {
+    // Plugin-side event publishers attach their own ID. Native execution
+    // events originate in the harness or its worker relay.
+    if (sink.source !== "openclaw" || !data || data.pluginId !== undefined) {
+      return;
+    }
+    const scope = scopeFor(sessionId, runId, data.toolCallId);
+    const occurredAt = eventTime(ts);
+    if (data.phase === "review") {
+      const decision = nativeReviewDecisions.get(data.decision);
+      if (!decision || !reviewTriggers.has(data.reviewTrigger) || data.name !== "exec") {
+        return;
+      }
+      recordApproval({
+        ...scope,
+        toolName: data.name,
+        approvalId: data.reviewId,
+        reviewerType: "auto",
+        reviewTrigger: data.reviewTrigger,
+        decision,
+        policy: "exec_policy",
+        occurredAt,
+      });
+      return;
+    }
+    if (
+      !isReference(data.attemptId) ||
+      (data.phase !== "attempt_started" && data.phase !== "attempt_completed") ||
+      (data.phase === "attempt_completed" && !nativeAttemptOutcomes.has(data.outcome))
+    ) {
+      return;
+    }
+    const call = rememberCall(scope, data.name, occurredAt, "runtime");
+    if (!call || call.admissionRefused) {
+      return;
+    }
+    // A native attempt has its own start and end. The stock wrapper outcome
+    // describes the whole call and must not complete this attempt a second time.
+    call.native = true;
+    const key = JSON.stringify([keyFor(scope), data.attemptId]);
+    const phase = nativeAttempts.get(key);
+    const started = data.phase === "attempt_started";
+    if (phase === "completed" || (started && phase === "started")) {
+      return;
+    }
+    remember(nativeAttempts, key, started ? "started" : "completed");
+    sink.emit({
+      action: started
+        ? "openclaw.runtime.tool_attempt.started"
+        : "openclaw.runtime.tool_attempt.completed",
+      ...call.identity,
+      observedBy: "runtime",
+      occurredAt,
+      attemptId: data.attemptId,
+      ...(started ? {} : { outcome: data.outcome }),
+    });
+  }
+
+  // The runtime exposes verified human identities only through this private
+  // callback. A label on a public chat progress event cannot identify the reviewer.
+  function observeApprovalDecision({ sessionId, runId, ts, data }) {
+    if (
+      data?.phase !== "resolved" ||
+      (data.kind !== "exec" && data.kind !== "plugin") ||
+      data.pluginId === "oce-managed-mcp-policy" ||
+      !humanDecisions.has(data.decision)
+    ) {
+      return;
+    }
+    recordApproval({
+      sessionId,
+      runId,
+      toolCallId: data.toolCallId,
+      toolName: data.toolName ?? (data.kind === "exec" ? "exec" : undefined),
+      approvalId: data.approvalId,
+      reviewerType: "human",
+      reviewerId: data.reviewerId,
+      decision: data.decision,
+      occurredAt: eventTime(data.resolvedAtMs ?? ts),
+    });
+  }
+
   return {
     recordApproval,
+    observeTranscript,
+    observeNativeTool,
+    observeApprovalDecision,
     async beforeToolCall(event, context) {
       if (isManagedMcpTool(event.toolName)) {
         return;
@@ -227,7 +368,11 @@ export function createToolAudit(
       if (!call) {
         return toolAdmissionRefused;
       }
-      const attemptId = randomUUID();
+      const native = sink.source === "openclaw" && isReference(event.attemptId);
+      const attemptId = native ? event.attemptId : randomUUID();
+      if (native) {
+        call.native = true;
+      }
       const deadline = AbortSignal.timeout(admissionBudgetMs);
       const callerSignal = context.abortSignal;
       const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
@@ -241,7 +386,7 @@ export function createToolAudit(
           {
             action: "openclaw.runtime.tool_attempt.admitted",
             ...call.identity,
-            boundary: "gateway_hook",
+            observedBy: "gateway_hook",
             attemptId,
           },
           signal,
@@ -259,7 +404,7 @@ export function createToolAudit(
           sink.emit({
             action: "openclaw.runtime.policy.decided",
             ...call.identity,
-            boundary: "gateway_hook",
+            observedBy: "gateway_hook",
             policy: "gateway_tool_audit",
             decision: "deny",
           });
@@ -268,7 +413,7 @@ export function createToolAudit(
       }
     },
     observeAgentEvent({ sessionId, runId, stream, data, ts }) {
-      const scope = { sessionId, runId, toolCallId: data.toolCallId };
+      const scope = scopeFor(sessionId, runId, data.toolCallId);
       const occurredAt = eventTime(ts);
       if (stream === "tool" && data.phase === "start") {
         rememberCall(scope, data.name, occurredAt, "runtime");
@@ -282,6 +427,7 @@ export function createToolAudit(
           approvalId: data.approvalId,
           occurredAt,
           policy: "exec_policy",
+          reviewerType: "human",
         });
       } else if (data.phase === "resolved" && data.status === "denied") {
         recordApproval({ ...scope, approvalId: data.approvalId, occurredAt, decision: "deny" });
@@ -292,7 +438,8 @@ export function createToolAudit(
         return;
       }
       const occurredAt = eventTime(event.sourceTimestampMs ?? event.ts);
-      const call = rememberCall(event, event.toolName, occurredAt, "runtime");
+      const scope = scopeFor(event.sessionId, event.runId, event.toolCallId);
+      const call = rememberCall(scope, event.toolName, occurredAt, "runtime");
       if (!call || event.type === "tool.execution.started") {
         return;
       }
@@ -306,15 +453,15 @@ export function createToolAudit(
         sink.emit({
           action: "openclaw.runtime.policy.decided",
           ...call.identity,
-          boundary: "runtime",
+          observedBy: "runtime",
           occurredAt,
           policy: "tool_policy",
           decision: "deny",
         });
       }
       // Codex reports one logical result through the stock App Server. Its
-      // internal policy and sandbox attempts do not share this boundary.
-      if (call.admissionRefused || call.attempts > 1 || call.completed) {
+      // internal policy and sandbox attempts do not share this observation point.
+      if (call.native || call.admissionRefused || call.attempts > 1 || call.completed) {
         return;
       }
       const attemptId =
@@ -328,7 +475,7 @@ export function createToolAudit(
       sink.emit({
         action: "openclaw.runtime.tool_attempt.completed",
         ...call.identity,
-        boundary: "runtime",
+        observedBy: "runtime",
         occurredAt,
         attemptId,
         // The OpenClaw exec wrapper can return approval-pending or a live process.

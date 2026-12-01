@@ -110,8 +110,7 @@ let metricsClosing;
 let receiptServer;
 let repositoryGitTransport;
 let preparedRepositoryGit;
-let preparedGitHub;
-let protectedDriver;
+let sandboxOwner;
 async function closeMetrics() {
   metricsClosing ??= (async () => {
     try {
@@ -202,12 +201,12 @@ try {
         },
       }),
     gatewayRuntimeAudit: {
-      register: (grant) => workerState.registerGatewayRuntimeGrant(grant),
+      register: (grant, replay) => workerState.registerGatewayRuntimeGrant(grant, replay),
       remove: (grant) => workerState.removeGatewayRuntimeGrant(grant),
       exists: (grant) => workerState.hasGatewayRuntimeGrant(grant),
     },
   });
-  protectedDriver = drivers?.protectedDriver;
+  sandboxOwner = drivers?.protectedDriver ?? drivers?.credentialDeliveryRegistration;
   let computeDriver;
   if (drivers === undefined && mode === "development") {
     const { createDevelopmentDockerComputeDriver } =
@@ -272,7 +271,10 @@ try {
     // Native prepared Git: a deployment waits for its version's first GitHub token (finding 2415).
     ...(preparedRepositoryGit?.revisionMaterial === undefined
       ? {}
-      : { repositoryGitMaterial: preparedRepositoryGit.revisionMaterial }),
+      : {
+          repositoryGitMaterial: preparedRepositoryGit.revisionMaterial,
+          observeNativeRepositoryWithdrawal: preparedRepositoryGit.observeNativeWithdrawal,
+        }),
     ...(readinessPath === undefined
       ? {}
       : {
@@ -286,12 +288,7 @@ try {
             writeFile(livenessPath, `${Date.now()}\n`, { encoding: "utf8", mode: 0o600 }),
         }),
   });
-  preparedGitHub = drivers?.preparedGitHub;
-  await preparedGitHub?.connect(pool);
   await worker.start();
-  preparedGitHub?.startWorker((code, context, severity = "error") =>
-    emitOccLogEvent(logger, { event: `worker.${severity}`, code, ...context }),
-  );
 
   let closing = false;
   async function shutdown() {
@@ -306,7 +303,6 @@ try {
         preparedRepositoryGit,
         receiptServer,
         closeMetrics,
-        preparedGitHub,
         worker,
       });
       process.exitCode = 0;
@@ -318,7 +314,6 @@ try {
   process.once("SIGTERM", shutdown);
   process.once("SIGINT", shutdown);
 } catch (error) {
-  await preparedGitHub?.close().catch(() => {});
   await repositoryGitTransport?.close().catch(() => {});
   await preparedRepositoryGit?.close().catch(() => {});
   await receiptServer?.close().catch(() => {});
@@ -327,10 +322,10 @@ try {
     await unlink(readinessPath).catch(() => {});
   }
   if (worker !== undefined) {
-    // The worker closes its protected Driver; before it exists, close the loaded registration.
+    // The worker closes its Sandbox registration; before it exists, close it here.
     await worker.stop().catch(() => {});
   } else {
-    await protectedDriver?.close().catch(() => {});
+    await sandboxOwner?.close().catch(() => {});
     await pool?.end();
   }
   try {

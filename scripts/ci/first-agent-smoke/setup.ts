@@ -22,10 +22,24 @@ import {
   type RunOptions,
 } from "./process.ts";
 
-type Api = (method: string, path: string, body?: unknown) => Promise<unknown>;
+type Api = (
+  method: string,
+  path: string,
+  body?: unknown,
+  options?: { signal?: AbortSignal | undefined },
+) => Promise<unknown>;
 
-export function createApi(origin: string, key: string): Api {
-  return async (method, path, body) => {
+export class MalformedSuccessfulApiReplyError extends Error {}
+
+export function createApi(origin: string, key: string) {
+  return async (
+    method: string,
+    path: string,
+    body?: unknown,
+    options?:
+      | { signal?: AbortSignal | undefined; response?: never }
+      | { response: "chat" | "chat_stream"; signal: AbortSignal; expectedStatus: number },
+  ) => {
     const url = new URL(path, origin);
     assert.equal(
       url.origin,
@@ -37,8 +51,11 @@ export function createApi(origin: string, key: string): Api {
       response = await fetch(url, {
         method,
         redirect: "error",
-        signal: AbortSignal.timeout(30_000),
+        signal: options?.signal ?? AbortSignal.timeout(30_000),
         headers: {
+          // This smoke rolls the API Deployment. Do not retain a NodePort connection
+          // to a Pod that can be removed during the next rollout.
+          connection: "close",
           "x-api-key": key,
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
@@ -50,15 +67,31 @@ export function createApi(origin: string, key: string): Api {
       throw new Error(`${method} ${path}: ${failure.message}${cause}`, { cause: error });
     }
     const text = await response.text();
+    if (options?.response === "chat_stream") {
+      assert.equal(response.status, options.expectedStatus, `${method} ${path}: chat failed`);
+      assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream(?:;|$)/u);
+      return { body: text, requestId: response.headers.get("x-request-id") };
+    }
     let envelope: unknown;
     try {
       envelope = JSON.parse(text);
     } catch {
-      throw new Error(`${method} ${path}: HTTP ${response.status} without JSON`);
+      const message = `${method} ${path}: HTTP ${response.status} without JSON`;
+      throw response.ok ? new MalformedSuccessfulApiReplyError(message) : new Error(message);
+    }
+    // The chat route returns native Chat Completions JSON. Keep its body out of failure logs.
+    if (options?.response === "chat") {
+      assert.equal(response.status, options.expectedStatus, `${method} ${path}: chat failed`);
+      return { body: envelope, requestId: response.headers.get("x-request-id") };
     }
     if (!response.ok) {
       throw new Error(
         `${method} ${path}: HTTP ${response.status} ${JSON.stringify(wireField(envelope, "error"))}`,
+      );
+    }
+    if (envelope === null) {
+      throw new MalformedSuccessfulApiReplyError(
+        `${method} ${path}: HTTP ${response.status} without a response envelope`,
       );
     }
     return wireField(envelope, "data");
@@ -200,12 +233,19 @@ export interface Pod {
     labels?: Record<string, string>;
   };
   spec?: {
-    volumes?: { configMap?: { name?: string } }[];
+    volumes?: { name: string; configMap?: { name?: string }; secret?: { secretName?: string } }[];
   };
   status?: {
     phase?: string;
-    conditions?: { type: string; status: string }[];
-    containerStatuses?: { name: string; containerID?: string; restartCount: number }[];
+    conditions?: { type: string; status: string; lastTransitionTime?: unknown }[];
+    containerStatuses?: {
+      name: string;
+      containerID?: string;
+      ready?: boolean;
+      restartCount?: number;
+      state?: { running?: { startedAt?: unknown }; waiting?: unknown; terminated?: unknown };
+      lastState?: { terminated?: unknown };
+    }[];
   };
 }
 
@@ -232,7 +272,7 @@ export interface LocalSetup {
   kubeconfig: string;
   context: string;
   origin: string;
-  api: Api;
+  api: ReturnType<typeof createApi>;
 }
 
 export interface SmokeAgent {
@@ -291,13 +331,18 @@ export async function startLocalSetup(
   };
 }
 
+export type KubernetesAccess = Pick<LocalSetup, "kubeconfig" | "context"> & {
+  commandOptions?: Pick<RunOptions, "env" | "signal">;
+};
+
 export function kubectl(
-  stack: Pick<LocalSetup, "kubeconfig" | "context">,
+  stack: KubernetesAccess,
   args: readonly string[],
   options: RunOptions = {},
 ) {
   return run("kubectl", ["--kubeconfig", stack.kubeconfig, "--context", stack.context, ...args], {
     timeout: 2 * minute,
+    ...stack.commandOptions,
     ...options,
   });
 }
@@ -318,7 +363,7 @@ export async function signInConsole(
   });
   const signIn = "/api/auth/sign-in/email";
   let cookie = "";
-  const api: Api = (method, path, body) => {
+  const api: Api = (method, path, body, options) => {
     const url = new URL(path, origin);
     assert.equal(url.origin, origin.origin, "refusing to send credentials outside the Console");
     const content = body === undefined ? undefined : JSON.stringify(body);
@@ -344,7 +389,9 @@ export async function signInConsole(
                   "content-length": Buffer.byteLength(content),
                 }),
           },
-          signal: AbortSignal.timeout(30_000),
+          signal: options?.signal
+            ? AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])
+            : AbortSignal.timeout(30_000),
         },
         (response) => {
           const chunks: Buffer[] = [];
@@ -353,7 +400,17 @@ export async function signInConsole(
           response.once("end", () => {
             const status = response.statusCode ?? 500;
             if (status < 200 || status >= 300) {
-              reject(new Error(`${method} ${url.pathname}: HTTP ${status}`));
+              const error = new Error(`${method} ${url.pathname}: HTTP ${status}`);
+              try {
+                const envelope: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+                const reason = wireField(wireField(envelope, "error"), "reason");
+                if (reason === "message_unavailable" || reason === "revision_unavailable") {
+                  Object.assign(error, { reason });
+                }
+              } catch {
+                // Keep the HTTP failure when the response has no JSON error envelope.
+              }
+              reject(error);
               return;
             }
             if (path === signIn) {
@@ -385,6 +442,18 @@ export async function setLocalSetupAudit(
   options?: RunOptions,
   openShellExporterSecret?: string,
 ) {
+  // Later Helm upgrades read this file. A command-line override alone lets
+  // channel setup reset the audit switch and restart serving Gateways.
+  const valuesPath = join(stack.directory, "helm-values.json");
+  const values = JSON.parse(await readFile(valuesPath, "utf8")) as {
+    controlPlaneAudit?: { enabled: boolean; openShellExporterSecret?: string };
+  };
+  values.controlPlaneAudit = {
+    ...values.controlPlaneAudit,
+    enabled,
+    ...(openShellExporterSecret ? { openShellExporterSecret } : {}),
+  };
+  await writeFile(valuesPath, JSON.stringify(values), { mode: 0o600 });
   await run(
     "helm",
     [
@@ -398,12 +467,7 @@ export async function setLocalSetupAudit(
       "--kube-context",
       stack.context,
       "-f",
-      join(stack.directory, "helm-values.json"),
-      "--set",
-      `controlPlaneAudit.enabled=${enabled}`,
-      ...(openShellExporterSecret
-        ? ["--set-string", `controlPlaneAudit.openShellExporterSecret=${openShellExporterSecret}`]
-        : []),
+      valuesPath,
       "--wait",
       "--timeout",
       "5m",
@@ -504,6 +568,36 @@ export async function checkMessageDisclosure(
   }
 }
 
+export async function checkHistoricalAuditMessage(
+  stack: InstalledAuditStack,
+  eventId: string,
+  text: string,
+  readMessage: (id: string) => Promise<unknown>,
+) {
+  // In this disposable database only, the administrator briefly disables the
+  // append-only trigger inside one transaction to age a genuine event. Its
+  // identity, active revision, and saved Gateway message remain unchanged.
+  const aged = await queryAudit(
+    stack,
+    { event_id: eventId },
+    `BEGIN;
+     ALTER TABLE occ.audit_events DISABLE TRIGGER audit_events_are_append_only;
+     UPDATE occ.audit_events SET occurred_at = clock_timestamp() - interval '25 hours'
+       WHERE id = :'event_id' RETURNING id;
+     ALTER TABLE occ.audit_events ENABLE TRIGGER audit_events_are_append_only;
+     COMMIT;`,
+  );
+  assert.equal(aged, eventId);
+  const result = await readMessage(eventId);
+  const event = wireField(result, "event");
+  const message = wireField(result, "message");
+  assert.ok(Date.parse(String(wireField(event, "occurredAt"))) < Date.now() - 24 * 60 * minute);
+  assert.ok(
+    wireField(message, "text") === text,
+    "historical audit lookup returned another message",
+  );
+}
+
 const runtimeRows = `FROM occ.audit_events
   WHERE kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'`;
 
@@ -537,16 +631,304 @@ export async function withRefusedToolAdmission<T>(
   }
 }
 
-export async function interruptRefusedObservation<T>(
+const apiDeployment = "deployment/openclaw-enterprise-api";
+const queueCommand = "/app/packages/occ/src/state/http-chat-audit-queue.ts";
+
+async function runInApi(stack: InstalledAuditStack, args: string[], input = "") {
+  const pod = ["-n", stack.state.platformNamespace, "exec", "-i", apiDeployment, "-c", "api"];
+  const { stdout } = await kubectl(stack, [...pod, "--", "node", ...args], { input });
+  return stdout.trim();
+}
+
+type QueuedEvent = { id: string; action: string; retry_at: number };
+
+async function pendingHttpAudit(stack: InstalledAuditStack): Promise<QueuedEvent[]> {
+  return JSON.parse(await runInApi(stack, [queueCommand, "status"]));
+}
+
+function queuedRecords(events: QueuedEvent[], expected: string[]) {
+  assert.deepEqual(events.map(({ action }) => action).sort(), expected);
+  return events
+    .map(({ action, id }) => `${action}|${id}`)
+    .sort()
+    .join("\n");
+}
+
+async function waitForDelivery(stack: InstalledAuditStack) {
+  await waitFor(
+    "HTTP chat audit delivery after recovery",
+    async () => ({ done: (await pendingHttpAudit(stack)).length === 0 }),
+    minute,
+  );
+}
+
+export async function checkHttpChatDelivery(
   stack: InstalledAuditStack,
   revisionId: string,
+  send: () => Promise<{ requestId: string; turnId: string }>,
+  expectUnavailable: () => Promise<unknown>,
+  countModelRequests: () => Promise<number>,
+) {
+  const constraint = `smoke_http_${randomUUID().replaceAll("-", "")}`;
+  const agentAdmission =
+    "action = 'openclaw.agents.chat.admitted' AND details->>'revisionId' = :'revision_id'";
+  const query = (sql: string, requestId = "") =>
+    queryAudit(stack, { revision_id: revisionId, request_id: requestId }, sql);
+  const request = "details->'__occAuditMetadata'->>'requestId' = :'request_id'";
+  const records = (requestId: string) =>
+    query(
+      `SELECT action, id FROM occ.audit_events
+      WHERE ${request} AND action <> 'openclaw.api.request.result' ORDER BY action, id`,
+      requestId,
+    );
+
+  // Refuse the receipt, both admissions and the result in PostgreSQL.
+  // The same request must still reach the Gateway and get a reply.
+  await query(`ALTER TABLE occ.audit_events ADD CONSTRAINT ${constraint} CHECK (NOT (
+    (action IN ('openclaw.api.request.received','openclaw.api.request.admitted') AND details->>'operationId' = 'chatWithAgent')
+    OR (${agentAdmission})
+    OR (action = 'openclaw.agents.chat.completed' AND details->>'revisionId' = :'revision_id')
+  )) NOT VALID`);
+  let reply;
+  let queued;
+  let requests;
+  try {
+    reply = await send();
+    requests = await countModelRequests();
+    const { requestId } = reply;
+    const pending = await waitFor(
+      "the deferred HTTP audit write",
+      async () => {
+        const events = await pendingHttpAudit(stack);
+        return {
+          done: events.length === 4 && events.some((e) => e.retry_at > Date.now()),
+          value: events,
+        };
+      },
+      minute,
+    );
+    assert.ok(pending);
+    queued = queuedRecords(pending, [
+      "openclaw.agents.chat.admitted",
+      "openclaw.agents.chat.completed",
+      "openclaw.api.request.admitted",
+      "openclaw.api.request.received",
+    ]);
+    assert.equal(await records(requestId), "");
+  } finally {
+    await queryAudit(stack, {}, `ALTER TABLE occ.audit_events DROP CONSTRAINT ${constraint}`, {
+      signal: undefined,
+    });
+  }
+  const { requestId } = reply;
+  await waitForDelivery(stack);
+  assert.equal(await records(requestId), queued, "retry changed the HTTP records");
+  assert.equal(await countModelRequests(), requests, "HTTP audit retry repeated the chat");
+
+  // If the queue itself cannot save the admission, the model must receive no request.
+  const queueSql = (sql: string) =>
+    runInApi(stack, [
+      "-e",
+      `
+    const db = new (require("node:sqlite").DatabaseSync)(
+      "/var/lib/occ/http-chat-audit/pending/events.sqlite", {timeout: 5000}
+    );
+    db.exec(process.argv[1]);
+    db.close();`,
+      sql,
+    ]);
+  await queueSql(`CREATE TRIGGER ${constraint} BEFORE INSERT ON events
+    WHEN json_extract(NEW.payload, '$.action') = 'openclaw.agents.chat.admitted'
+    BEGIN SELECT RAISE(ABORT, 'test queue failure'); END`);
+  try {
+    await expectUnavailable();
+    assert.equal(await countModelRequests(), requests, "chat ran without a saved admission");
+  } finally {
+    await queueSql(`DROP TRIGGER ${constraint}`);
+  }
+  return reply.turnId;
+}
+
+async function sendWhileOffline(stack: LocalSetup, agent: SmokeAgent, nonce: string) {
+  // Kubernetes can remove an unready API from its Service. Send this request
+  // directly to the running API Pod. Pass the valid test key only on stdin.
+  const stdout = await runInApi(
+    stack,
+    [
+      "--input-type=module",
+      "-e",
+      `
+      import {readFileSync} from 'node:fs';
+      const {data} = JSON.parse(readFileSync(0, "utf8"));
+      const url = "http://" + process.env.OCC_HOST + ":" + process.env.OCC_PORT;
+      const reply = await fetch(url + "/agents/" + process.argv[1] + "/chat", {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(30000),
+        headers: {"x-api-key": data.key, "content-type": "application/json"},
+        body: JSON.stringify({messages: [{role: "user", content: process.argv[2]}]}),
+      });
+      console.log(reply.status, reply.headers.get("x-request-id"));`,
+      agent.id,
+      nonce,
+    ],
+    await readFile(stack.keyPath, "utf8"),
+  );
+  const [status, id] = stdout.split(" ");
+  assert.equal(status, "503");
+  assert.ok(id && id !== "null");
+  return id;
+}
+
+export async function checkPostgresOutage(
+  stack: LocalSetup,
+  agent: SmokeAgent,
+  revisionId: string,
+) {
+  // Stop only the PostgreSQL instance in the disposable First Agent cluster.
+  assert.equal(stack.state.cluster, clusterName);
+  assert.equal(stack.context, `k3d-${clusterName}`);
+  const cmd = (...args: string[]) => kubectl(stack, ["-n", stack.state.platformNamespace, ...args]);
+  const postgres = "statefulset/postgres";
+  const processBefore = await apiProcess(stack);
+  const nonce = `OCE_SMOKE_${randomUUID()}`;
+  const blockedNonce = `OCE_SMOKE_${randomUUID()}`;
+  const requestsFor = (events: Awaited<ReturnType<typeof modelEvents>>, text: string) =>
+    events.filter((event) => event.event === "request" && event.text === text).length;
+  const latest = () =>
+    queryRevision(
+      stack,
+      revisionId,
+      `
+    SELECT details->'__occAuditMetadata'->>'requestId' FROM occ.audit_events
+    WHERE action = 'openclaw.agents.chat.admitted' AND details->>'revisionId' = :'revision_id'
+    ORDER BY occurred_at DESC LIMIT 1`,
+    );
+  const previous = await latest();
+  let requestId;
+  let blockedId;
+  let queued;
+  let requestsBeforeRecovery: number;
+  // Keep the model from answering before PostgreSQL stops. Admission and the
+  // final permission check then use the same request on opposite sides of the outage.
+  await run("docker", ["pause", modelContainer]);
+  try {
+    const response = stack
+      .api(
+        "POST",
+        `/agents/${agent.id}/chat`,
+        {
+          user: randomUUID(),
+          messages: [
+            { role: "user", content: `Reply with exactly this nonce and no other text: ${nonce}` },
+          ],
+        },
+        { response: "chat", signal: AbortSignal.timeout(minute), expectedStatus: 200 },
+      )
+      .then(
+        () => "completed",
+        () => "interrupted",
+      );
+    try {
+      requestId = await waitFor(
+        "HTTP admission before stopping PostgreSQL",
+        async () => {
+          const id = await latest();
+          return { done: !!id && id !== previous, value: id };
+        },
+        minute,
+      );
+      assert.ok(requestId);
+      await cmd("scale", postgres, "--replicas=0");
+      await cmd("wait", "--for=delete", "pod/postgres-0", "--timeout=60s");
+    } finally {
+      await run("docker", ["unpause", modelContainer]);
+    }
+    assert.equal(await response, "interrupted", "permission recheck must fail without PostgreSQL");
+    blockedId = await sendWhileOffline(stack, agent, blockedNonce);
+    assert.notEqual(blockedId, requestId);
+    queued = await waitFor(
+      "both requests recorded on disk while PostgreSQL is down",
+      async () => {
+        const events = await pendingHttpAudit(stack);
+        return { done: events.length >= 3, value: events };
+      },
+      minute,
+    );
+    assert.ok(queued);
+    const beforeRecovery = await modelEvents();
+    requestsBeforeRecovery = requestsFor(beforeRecovery, nonce);
+    assert.ok(requestsBeforeRecovery > 0, "the admitted chat never reached the model");
+    assert.equal(
+      requestsFor(beforeRecovery, blockedNonce),
+      0,
+      "the rejected chat reached the model",
+    );
+    // Remove the original API before recovery. Only a replacement with access
+    // to the same disk can deliver this record. The model must not run again.
+    await cmd("scale", apiDeployment, "--replicas=0");
+    await cmd(
+      "wait",
+      "--for=delete",
+      "pods",
+      "-l",
+      "app.kubernetes.io/component=api",
+      "--timeout=60s",
+    );
+  } finally {
+    await cmd("scale", postgres, "--replicas=1");
+    await cmd("rollout", "status", postgres, "--timeout=90s");
+    await cmd("scale", apiDeployment, "--replicas=1");
+    await cmd("rollout", "status", apiDeployment, "--timeout=90s");
+  }
+  assert.notEqual((await apiProcess(stack)).podUid, processBefore.podUid);
+  await waitForDelivery(stack);
+  const result = await queryAudit(
+    stack,
+    { request_id: requestId, blocked_id: blockedId },
+    `SELECT action, id FROM occ.audit_events
+     WHERE (action = 'openclaw.agents.chat.interrupted'
+        AND details->'__occAuditMetadata'->>'requestId' = :'request_id')
+        OR details->'__occAuditMetadata'->>'requestId' = :'blocked_id'
+     ORDER BY action, id`,
+  );
+  assert.equal(
+    result,
+    queuedRecords(queued, [
+      "openclaw.agents.chat.interrupted",
+      "openclaw.api.request.received",
+      "openclaw.api.request.result",
+    ]),
+  );
+  // A failed permission check is neither a policy denial nor an authorized turn.
+  const failure = await queryAudit(
+    stack,
+    { blocked_id: blockedId },
+    `
+    SELECT outcome, details->'__occAuditMetadata'->>'reasonCode',
+      details->'__occAuditMetadata'->'actor'->>'unresolved', resource_kind
+    FROM occ.audit_events
+    WHERE action = 'openclaw.api.request.result' AND details->'__occAuditMetadata'->>'requestId' = :'blocked_id'`,
+  );
+  assert.equal(failure, "failure|PERMISSION_CHECK_UNAVAILABLE|true|installation");
+  const afterRecovery = await modelEvents();
+  assert.equal(
+    requestsFor(afterRecovery, nonce),
+    requestsBeforeRecovery,
+    "audit recovery repeated the chat",
+  );
+  assert.equal(requestsFor(afterRecovery, blockedNonce), 0, "the rejected chat reached the model");
+}
+
+export async function withRefusedTurnWrite<T>(
+  stack: InstalledAuditStack & KubernetesAccess,
+  revisionId: string,
   send: () => Promise<T>,
-  restart: () => Promise<void>,
+  restart?: () => Promise<void>,
 ) {
   const marker = `smoke_audit_${randomUUID().replaceAll("-", "")}`;
-  const query = (sql: string) => queryRevision(stack, revisionId, sql);
-  // The rejected transaction leaves its audit ID in the disposable database log.
-  // Compare that ID with the API record after the Gateway restarts and retries.
+  const action = "openclaw.runtime.turn.started";
+  const query = (sql: string, options?: RunOptions) =>
+    queryAudit(stack, { revision_id: revisionId, action }, sql, options);
+  // PostgreSQL logs the rejected event ID. Compare it with the audit API after recovery.
   const pattern = new RegExp(`${marker} (aud_[a-f0-9-]{36})`);
   try {
     await query(`
@@ -557,13 +939,13 @@ export async function interruptRefusedObservation<T>(
       CREATE TRIGGER ${marker} BEFORE INSERT ON occ.audit_events FOR EACH ROW
         WHEN (NEW.kind = 'runtime_activity'
           AND NEW.details->>'agentRevisionId' = :'revision_id'
-          AND NEW.action = 'openclaw.runtime.turn.started')
+          AND NEW.action = :'action')
         EXECUTE FUNCTION occ.${marker}();
       COMMIT;
     `);
     const turn = await send();
     const refusedId = await waitFor(
-      `PostgreSQL to refuse the turn observation on ${revisionId}`,
+      `PostgreSQL to refuse ${action} on ${revisionId}`,
       async () => {
         const { stdout } = await kubectl(stack, [
           "logs",
@@ -580,15 +962,122 @@ export async function interruptRefusedObservation<T>(
       minute,
     );
     assert.ok(refusedId);
-    await restart();
+    await restart?.();
     return { turn, refusedId };
   } finally {
-    await query(`
+    // Remove the trigger even if the test canceled the request.
+    await query(
+      `
       BEGIN;
       DROP TRIGGER IF EXISTS ${marker} ON occ.audit_events;
       DROP FUNCTION IF EXISTS occ.${marker}();
       COMMIT;
+    `,
+      { signal: undefined },
+    );
+  }
+}
+
+export async function withRefusedAgentRuntimeWrites<T>(
+  stack: InstalledAuditStack & KubernetesAccess,
+  agentId: string,
+  exercise: (controls: {
+    refused: () => Promise<Map<string, Set<string>>>;
+    refuseRevision: (revisionId: string) => Promise<void>;
+  }) => Promise<T>,
+) {
+  const marker = `smoke_audit_${randomUUID().replaceAll("-", "")}`;
+  const query = (sql: string, options?: RunOptions) =>
+    queryAudit(stack, { agent_id: agentId }, sql, options);
+  const start = new Date().toISOString();
+  const pattern = new RegExp(`${marker} (aud_[a-f0-9-]{36}) (rev_[a-f0-9-]{36})`, "g");
+  async function refused() {
+    const { stdout } = await kubectl(stack, [
+      "logs",
+      "-n",
+      stack.state.platformNamespace,
+      "statefulset/postgres",
+      "-c",
+      "postgres",
+      `--since-time=${start}`,
+    ]);
+    const ids = new Map<string, Set<string>>();
+    for (const match of stdout.matchAll(pattern)) {
+      const [, id, revisionId] = match;
+      const values = ids.get(revisionId!) ?? new Set<string>();
+      values.add(id!);
+      ids.set(revisionId!, values);
+    }
+    return ids;
+  }
+  async function refuseRevision(revisionId: string) {
+    // In one transaction, restore writes for this Agent's other revisions.
+    // The predecessor still receives a real database error on every replay.
+    await queryAudit(
+      stack,
+      { agent_id: agentId, revision_id: revisionId },
+      `BEGIN;
+       DROP TRIGGER ${marker} ON occ.audit_events;
+       CREATE TRIGGER ${marker} BEFORE INSERT ON occ.audit_events FOR EACH ROW
+         WHEN (NEW.kind = 'runtime_activity' AND NEW.resource_kind = 'agent'
+           AND NEW.resource_id = :'agent_id'
+           AND NEW.details->>'agentRevisionId' = :'revision_id')
+         EXECUTE FUNCTION occ.${marker}();
+       COMMIT;`,
+    );
+  }
+  try {
+    // Refuse runtime evidence for this Agent across revision cutovers. Other
+    // control-plane writes and other Agents remain available during the outage.
+    await query(`
+      BEGIN;
+      CREATE FUNCTION occ.${marker}() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION '% % %', TG_NAME, NEW.id, NEW.details->>'agentRevisionId'; END;
+      $$;
+      CREATE TRIGGER ${marker} BEFORE INSERT ON occ.audit_events FOR EACH ROW
+        WHEN (NEW.kind = 'runtime_activity' AND NEW.resource_kind = 'agent'
+          AND NEW.resource_id = :'agent_id')
+        EXECUTE FUNCTION occ.${marker}();
+      COMMIT;
     `);
+    return await exercise({ refused, refuseRevision });
+  } finally {
+    await query(
+      `BEGIN; DROP TRIGGER IF EXISTS ${marker} ON occ.audit_events;
+       DROP FUNCTION IF EXISTS occ.${marker}(); COMMIT;`,
+      { signal: undefined },
+    );
+  }
+}
+
+export async function withRejectedAuditCredential<T>(
+  stack: InstalledAuditStack,
+  revisionId: string,
+  exercise: () => Promise<T>,
+) {
+  // Replace the immutable grant in one statement. The worker still sees the
+  // enrollment, but the listener rejects the Gateway's original credential.
+  // Applying the same substitution twice restores the digest inside PostgreSQL.
+  const swap = () =>
+    queryRevision(
+      stack,
+      revisionId,
+      `WITH prior AS (
+        DELETE FROM occ.gateway_runtime_audit_grants
+        WHERE revision_id = :'revision_id' RETURNING *
+      )
+      INSERT INTO occ.gateway_runtime_audit_grants
+        (namespace_id, agent_id, revision_id, runtime_source, token_digest)
+      SELECT namespace_id, agent_id, revision_id, runtime_source,
+        translate(token_digest, '0123456789abcdef', 'fedcba9876543210') FROM prior
+      RETURNING revision_id;`,
+      { signal: undefined },
+    );
+  assert.equal(await swap(), revisionId);
+  try {
+    return await exercise();
+  } finally {
+    assert.equal(await swap(), revisionId);
   }
 }
 
@@ -619,9 +1108,22 @@ export async function expectNoRuntimeAuditGrant(stack: InstalledAuditStack, revi
   assert.equal(count, "0", `The stopped revision ${revisionId} still has an audit credential.`);
 }
 
-export async function expectNoRuntimeAuditRows(stack: LocalSetup, revisionId: string) {
-  const count = await queryRevision(stack, revisionId, `SELECT count(*) ${runtimeRows};`);
-  assert.equal(count, "0", "the disabled audit switch allowed a runtime write");
+export function runtimeAuditRowCount(stack: LocalSetup, revisionId: string) {
+  return queryRevision(stack, revisionId, `SELECT count(*) ${runtimeRows};`);
+}
+
+export async function runtimeAuditIds(
+  stack: InstalledAuditStack,
+  revisionId: string,
+  options?: RunOptions,
+) {
+  const rows = await queryRevision(
+    stack,
+    revisionId,
+    `SELECT id ${runtimeRows} ORDER BY id;`,
+    options,
+  );
+  return new Set(rows ? rows.split("\n") : []);
 }
 
 export async function apiProcess(
@@ -669,13 +1171,15 @@ export async function routeModelProvider(
   {
     journey = "PROBE_PUBLIC_READ_JOURNEY",
     cleanup = [],
-    credentialDigests,
+    credentialLabels,
     auditFailures = false,
+    slackStandIn = false,
   }: {
     journey?: string;
     cleanup?: (() => Promise<unknown>)[];
-    credentialDigests?: Record<string, string>;
+    credentialLabels?: { salt: string; hashes: Record<string, string> };
     auditFailures?: boolean;
+    slackStandIn?: boolean;
   } = {},
 ) {
   await run("docker", ["network", "create", "--subnet", modelNetwork.subnet, modelNetwork.name]);
@@ -718,9 +1222,12 @@ export async function routeModelProvider(
     `PROBE_ENDPOINT_ECHO_PATTERN=${noncePattern}`,
     "--env",
     `${journey}=1`,
-    ...(auditFailures ? ["--env", "PROBE_CODEX_AUDIT_FAILURES=1"] : []),
-    // With digests, the stand-in answers only these credentials and names each caller.
-    ...(credentialDigests === undefined ? [] : ["--env", "PROBE_ENDPOINT_CREDENTIAL_DIGESTS"]),
+    ...(auditFailures ? ["--env", "PROBE_AUDIT_FAILURES=1"] : []),
+    ...(slackStandIn ? ["--env", "PROBE_SLACK_STANDIN=1"] : []),
+    // The stand-in can identify each caller without receiving its credential.
+    ...(credentialLabels === undefined
+      ? []
+      : ["--env", "PROBE_ENDPOINT_CREDENTIAL_SALT", "--env", "PROBE_ENDPOINT_CREDENTIAL_HASHES"]),
     "--entrypoint",
     "node",
     providerImage as string,
@@ -729,9 +1236,12 @@ export async function routeModelProvider(
   const { stdout: containerId } = await run("docker", providerArgs, {
     env: {
       ...process.env,
-      ...(credentialDigests === undefined
+      ...(credentialLabels === undefined
         ? {}
-        : { PROBE_ENDPOINT_CREDENTIAL_DIGESTS: JSON.stringify(credentialDigests) }),
+        : {
+            PROBE_ENDPOINT_CREDENTIAL_SALT: credentialLabels.salt,
+            PROBE_ENDPOINT_CREDENTIAL_HASHES: JSON.stringify(credentialLabels.hashes),
+          }),
     },
   });
   cleanup.push(() => run("docker", ["rm", "--force", containerId.trim()]));
@@ -746,19 +1256,23 @@ export async function routeModelProvider(
     modelAddress,
     platformNamespace: stack.state.platformNamespace,
     serverFile: "oce-first-agent-smoke.server",
+    additionalHosts: slackStandIn ? ["slack.com", "wss-primary.slack.com"] : [],
   });
 }
 
 interface ModelEvent {
   event?: string;
+  attemptId?: string;
   status?: number;
   text?: string;
   caller?: string;
   transport?: string;
+  method?: string;
+  peer?: string;
 }
 
-export async function modelEvents(): Promise<ModelEvent[]> {
-  const { stdout } = await run("docker", ["logs", modelContainer]);
+export async function modelEvents(options?: RunOptions): Promise<ModelEvent[]> {
+  const { stdout } = await run("docker", ["logs", modelContainer], options);
   return stdout
     .split("\n")
     .filter((line) => line.startsWith("{"))

@@ -490,6 +490,7 @@ export function registerKubernetesProcessorCases() {
       });
       const requestId = `req_${randomUUID()}`;
       const namespaceId = `ns_${randomUUID()}`;
+      const credentialSourceId = `cs_${randomUUID()}`;
       const agentId = `agt_${randomUUID()}`;
       const revisionId = `rev_${randomUUID()}`;
       await postLogs(receiverAddress, [
@@ -498,6 +499,61 @@ export function registerKubernetesProcessorCases() {
           scopeLogs: [
             {
               logRecords: [
+                line({
+                  severity: "INFO",
+                  event: "http.audit_drain_started",
+                  pending: 3,
+                  requestId,
+                  operationId: canary,
+                  namespaceId,
+                  payload: canary,
+                }),
+                line({
+                  severity: "INFO",
+                  event: "http.audit_drain_started",
+                  pending: 1.5,
+                  requestId: agentId,
+                }),
+                line({
+                  severity: "INFO",
+                  event: "http.audit_drain_finished",
+                  outcome: "recorded",
+                  durationMs: 790,
+                }),
+                ...["COMMIT_OUTCOME_UNKNOWN", "AUDIT_RESULT_UNCONFIRMED"].map((code) =>
+                  line({
+                    severity: "WARN",
+                    event: "http.audit_drain_finished",
+                    outcome: "reconcile",
+                    requestId,
+                    code,
+                    durationMs: 12000,
+                    agentId,
+                    error: canary,
+                  }),
+                ),
+                line({
+                  severity: "WARN",
+                  event: "http.audit_drain_finished",
+                  outcome: canary,
+                  requestId: namespaceId,
+                  code: canary,
+                  durationMs: -1,
+                }),
+                line({
+                  severity: "WARN",
+                  event: "http.audit_drain_finished",
+                  outcome: "reconcile",
+                  code: "UNREVIEWED_EXTRA",
+                }),
+                line({
+                  severity: "INFO",
+                  event: "http.audit_drain_finished",
+                  outcome: "recorded",
+                  code: "COMMIT_OUTCOME_UNKNOWN",
+                  durationMs: 600001,
+                }),
+                line({ severity: "WARN", event: "http.audit_drain_finished-unreviewed" }),
                 line({ severity: "INFO", event: "shutdown.started", signal: "SIGTERM" }),
                 line({ severity: "INFO", event: "shutdown.completed", durationMs: 1250.375 }),
                 line({
@@ -557,9 +613,33 @@ export function registerKubernetesProcessorCases() {
                   method: "POST",
                   route: `/api/${canary}`,
                   errorClass: "DependencyUnavailableError",
+                  credentialSourceId,
                   message: `The Kubernetes Secret create failed ${canary}.`,
                   causes: [{ errorClass: "ApiException", code: 500 }],
                 }),
+                // Credential failures retain their fixed code and valid Source/request scope.
+                ...(
+                  [
+                    ["credential.resolution_failed", "CREDENTIAL_RESOLUTION_FAILED"],
+                    ["credential.delivery_failed", "CREDENTIAL_DELIVERY_FAILED"],
+                  ] as const
+                ).map(([event, code]) =>
+                  line({
+                    severity: "WARN",
+                    event,
+                    code,
+                    requestId,
+                    namespaceId,
+                    credentialSourceId,
+                  }),
+                ),
+                line({
+                  severity: "WARN",
+                  event: "credential.delivery_failed",
+                  code: "CREDENTIAL_DELIVERY_FAILED",
+                  credentialSourceId: canary,
+                }),
+                line({ severity: "WARN", event: "credential.delivery_failed-unreviewed" }),
                 // A failed audit write keeps the Agent's IDs; the error stays local.
                 line({
                   severity: "WARN",
@@ -671,6 +751,12 @@ export function registerKubernetesProcessorCases() {
           scopeLogs: [
             {
               logRecords: [
+                line({
+                  severity: "INFO",
+                  event: "http.audit_drain_started",
+                  pending: 7,
+                  requestId,
+                }),
                 line(
                   { level: "warn", event: "database.idle-client-error", code: "57P01" },
                   "stderr",
@@ -730,6 +816,35 @@ export function registerKubernetesProcessorCases() {
           }),
         ),
         sort([
+          api("INFO", {
+            "event.name": "http.audit_drain_started",
+            "occ.audit_drain.pending": "3",
+            "request.id": requestId,
+          }),
+          api("INFO", { "event.name": "http.audit_drain_started" }),
+          api("INFO", {
+            "event.name": "http.audit_drain_finished",
+            "occ.audit_drain.outcome": "recorded",
+            duration_ms: "790",
+          }),
+          ...["COMMIT_OUTCOME_UNKNOWN", "AUDIT_RESULT_UNCONFIRMED"].map((code) =>
+            api("WARN", {
+              "event.name": "http.audit_drain_finished",
+              "occ.audit_drain.outcome": "reconcile",
+              "request.id": requestId,
+              "occ.code": code,
+              duration_ms: "12000",
+            }),
+          ),
+          api("WARN", { "event.name": "http.audit_drain_finished" }),
+          api("WARN", {
+            "event.name": "http.audit_drain_finished",
+            "occ.audit_drain.outcome": "reconcile",
+          }),
+          api("INFO", {
+            "event.name": "http.audit_drain_finished",
+            "occ.audit_drain.outcome": "recorded",
+          }),
           api("INFO", { "event.name": "shutdown.started" }),
           api("INFO", { "event.name": "shutdown.completed", duration_ms: "1250.375" }),
           api("ERROR", {
@@ -764,6 +879,24 @@ export function registerKubernetesProcessorCases() {
             "request.id": requestId,
           }),
           api("WARN", { "event.name": "http.dependency_unavailable", "request.id": requestId }),
+          ...(
+            [
+              ["credential.resolution_failed", "CREDENTIAL_RESOLUTION_FAILED"],
+              ["credential.delivery_failed", "CREDENTIAL_DELIVERY_FAILED"],
+            ] as const
+          ).map(([event, code]) =>
+            api("WARN", {
+              "event.name": event,
+              "occ.code": code,
+              "request.id": requestId,
+              "occ.namespace.id": namespaceId,
+              "occ.credential_source.id": credentialSourceId,
+            }),
+          ),
+          api("WARN", {
+            "event.name": "credential.delivery_failed",
+            "occ.code": "CREDENTIAL_DELIVERY_FAILED",
+          }),
           api("WARN", {
             "event.name": "native_admin.websocket_audit_failed",
             "occ.namespace.id": namespaceId,

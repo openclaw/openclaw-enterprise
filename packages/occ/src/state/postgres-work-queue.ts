@@ -13,26 +13,22 @@ import { CONTROLLER_WORK_AUDIT_ACTIONS } from "@openclaw-enterprise/contracts";
 import { randomUUID } from "node:crypto";
 import {
   CREDENTIAL_WITHDRAWAL_TARGET,
+  nonempty,
   type ClaimedWork,
   type ControllerWork,
   type ControllerWorkKind,
   type ControllerWorkState,
 } from "../controller-work.ts";
 import { ResourceConflictError, ScopeViolationError, WorkClaimLostError } from "../errors.ts";
-import {
-  nonempty,
-  safeFailureCode,
-  validateFailureData,
-  validateSuccessResultData,
-  type ControllerWorkAttempt,
-  type ControllerWorkLookup,
-  type DeferredWork,
-  type EnqueueWork,
-  type PermanentFailure,
-  type RetryableFailure,
-  type WorkClaim,
-  type WorkResult,
-} from "./controller-work.ts";
+import { validateFailureData, validateSuccessResultData } from "../controller-work-result.ts";
+import type { ControllerWorkAttempt, ControllerWorkLookup, WorkClaim } from "../controller-work.ts";
+import type {
+  DeferredWork,
+  EnqueueWork,
+  PermanentFailure,
+  RetryableFailure,
+  WorkResult,
+} from "../controller-work.ts";
 
 export {
   isRepositoryCleanupWork,
@@ -46,9 +42,8 @@ export type {
   EnqueueWork,
   PermanentFailure,
   RetryableFailure,
-  WorkClaim,
   WorkResult,
-} from "./controller-work.ts";
+} from "../controller-work.ts";
 import type { RepositoryRevisionOwner } from "../ports/repository-sessions.ts";
 
 export interface PostgresQueryClient {
@@ -407,6 +402,7 @@ function continuingMaintenanceSql(candidates: string): string {
       WHERE agent.desired_runtime_state = 'running'
         AND namespace.status = 'ready' AND namespace.deleted_at IS NULL
         AND (revision.admitted_spec->'repository_credentials' IS NULL OR
+          revision.admitted_spec #>> '{repository_credentials,authorization}' = 'credential_source' OR
           occ.repository_standing_execution_is_current(revision.admitted_spec->'repository_credentials',revision.namespace_id,revision.agent_id,revision.id) OR
           (revision.admitted_spec #>> '{repository_credentials,deadlineWallMs}')::bigint >
             EXTRACT(EPOCH FROM clock_timestamp()) * 1000 OR
@@ -546,6 +542,14 @@ function recoveringPredecessorStopsSql(candidates: string, excluded: string): st
         AND NOT ${workEvidenceExistsSql(PREDECESSOR_STOP_RECOVERY)}
         AND NOT ${workEvidenceExistsSql(ACTIVE_REVISION_RECOVERY)}
     ),`;
+}
+
+function safeFailureCode(value: string): string {
+  const normalized = nonempty(value, "Controller work failure code")
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]/g, "_")
+    .slice(0, 64);
+  return normalized.length === 0 ? "UNKNOWN_FAILURE" : normalized;
 }
 
 function positiveInteger(value: number, name: string): number {
@@ -1311,6 +1315,66 @@ export class PostgresWorkQueue {
     return row.withdrawal ?? undefined;
   }
 
+  /** Apply a changed audit setting to serving Gateways through ordinary authorized maintenance. */
+  async scheduleGatewayAuditMaintenance(options: {
+    readonly compute: { readonly id: string; readonly implementation: string };
+    readonly enabled: boolean;
+    readonly includeEmbedded: boolean;
+  }): Promise<void> {
+    // Inspect work history only for a serving revision whose enrollment differs from the setting.
+    // Repeating this check catches deployments completed by an outgoing worker during an upgrade.
+    const insert = `WITH affected AS MATERIALIZED (
+      SELECT revision.id, revision.agent_id, revision.namespace_id,
+        'agent_revision:' || revision.id || ':maintenance:' AS prefix
+      FROM occ.agents AS agent
+      JOIN occ.namespaces AS ns ON ns.id = agent.namespace_id
+      JOIN occ.agent_revisions AS revision ON (revision.namespace_id, revision.agent_id, revision.id)
+        = (agent.namespace_id, agent.id, agent.active_revision_id)
+      LEFT JOIN occ.gateway_runtime_audit_grants AS enrollment
+        ON (enrollment.namespace_id, enrollment.agent_id, enrollment.revision_id)
+        = (revision.namespace_id, revision.agent_id, revision.id)
+      WHERE ns.status = 'ready' AND agent.status = 'active' AND agent.desired_runtime_state = 'running'
+        AND (enrollment.revision_id IS NULL) = $1
+        AND revision.admitted_spec #>> '{compute,id}' = $2
+        AND revision.admitted_spec #>> '{compute,implementation}' = $3
+        AND revision.admitted_spec #>> '{harness,id}' IN ('openclaw', 'codex')
+        AND (revision.admitted_spec #>> '{harness,mode}' = 'dedicated'
+          OR ($4 AND revision.admitted_spec #>> '{harness,mode}' = 'embedded'))
+    )
+    INSERT INTO occ.controller_work (idempotency_key, namespace_id, agent_id, revision_id,
+      actor_id, state, available_at, created_at, updated_at)
+    SELECT revision.prefix || (COALESCE(previous.bucket, 0) + 1)::text, revision.namespace_id,
+      revision.agent_id, revision.id, deployment.actor_id, 'queued', now(), now(), now()
+    FROM affected AS revision
+    JOIN occ.controller_work AS deployment ON deployment.idempotency_key = 'agent_revision:' || revision.id || ':reconcile'
+      AND (deployment.namespace_id, deployment.agent_id, deployment.revision_id)
+        = (revision.namespace_id, revision.agent_id, revision.id)
+    LEFT JOIN LATERAL (
+      SELECT state, reason_code, substring(idempotency_key FROM ':maintenance:([0-9]+)$')::numeric AS bucket
+      FROM occ.controller_work
+      WHERE namespace_id = revision.namespace_id AND agent_id = revision.agent_id
+        AND revision_id = revision.id AND idempotency_key ~ ('^' || revision.prefix || '(0|[1-9][0-9]*)$')
+      ORDER BY length(idempotency_key) DESC, idempotency_key DESC LIMIT 1
+    ) AS previous ON true
+    WHERE deployment.state = 'succeeded' AND deployment.reason_code IN ('REVISION_ACTIVATED', 'REVISION_ALREADY_ACTIVE')
+      AND (previous.bucket IS NULL OR (previous.state = 'succeeded' AND previous.reason_code = 'REVISION_ALREADY_ACTIVE'))
+      AND NOT EXISTS (
+        SELECT 1 FROM occ.controller_work AS pending
+        WHERE pending.namespace_id = revision.namespace_id AND pending.agent_id = revision.agent_id
+          AND pending.${PENDING_WORK_PREDICATE} AND pending.revision_id IS NOT NULL
+          AND pending.idempotency_key = 'agent_revision:' || pending.revision_id || ':reconcile'
+      )
+    ORDER BY revision.id LIMIT 8
+    ON CONFLICT (idempotency_key) DO NOTHING RETURNING *`;
+    const { compute, enabled, includeEmbedded } = options;
+    const args = [enabled, compute.id, compute.implementation, includeEmbedded];
+    if (this.controlPlaneAuditEnabled) {
+      await this.client.query(enqueueWithAuditSql(insert, 5), [...args, null]);
+    } else {
+      await this.client.query(insert, args);
+    }
+  }
+
   /** Resume the maintenance chain interrupted by Git expiry, even after a clock adjustment. */
   async latestRevisionMaintenanceKey(owner: RepositoryRevisionOwner): Promise<string | undefined> {
     const { namespaceId, agentId, revisionId } = owner;
@@ -1343,7 +1407,8 @@ export class PostgresWorkQueue {
     // to this exact work item can explain its progress; unbound history is unknown.
     const found = await this.client.query(
       `SELECT event.occurred_at, event.details->>'reasonCode' AS reason_code,
-         event.details->>'refusal' AS refusal
+         event.details->>'refusal' AS refusal,
+         event.details->'candidateNotStarted' = 'true'::jsonb AS candidate_not_started
        FROM occ.controller_work AS work
        JOIN occ.audit_events AS event
          ON event.namespace_id = work.namespace_id AND event.actor_id = work.actor_id
@@ -1357,13 +1422,20 @@ export class PostgresWorkQueue {
       [nonempty(idempotencyKey, "Controller work idempotency key"), codes],
     );
     const row = found.rows[0] as
-      { occurred_at: Date | string; reason_code: string; refusal: string | null } | undefined;
+      | {
+          occurred_at: Date | string;
+          reason_code: string;
+          refusal: string | null;
+          candidate_not_started: boolean | null;
+        }
+      | undefined;
     return row === undefined
       ? undefined
       : Object.freeze({
           at: asDate(row.occurred_at),
           code: row.reason_code,
           ...(row.refusal === null ? {} : { refusal: row.refusal }),
+          ...(row.candidate_not_started === true ? { candidateNotStarted: true as const } : {}),
         });
   }
 
@@ -1578,7 +1650,7 @@ export class PostgresWorkQueue {
   async fail(
     claim: WorkClaim,
     failure: PermanentFailure,
-    options: { readonly continuingRevision?: true } = {},
+    options: { readonly continuingRevision?: true; readonly candidateNotStarted?: true } = {},
   ): Promise<void> {
     validateClaim(claim);
     const failureCode = safeFailureCode(failure.code);
@@ -1625,6 +1697,7 @@ export class PostgresWorkQueue {
                  ('^agent_revision:' || revision.id || ':maintenance:(0|[1-9][0-9]*)$')
                  OR source.idempotency_key = 'agent_revision:' || revision.id || ':reconcile')
                AND (revision.admitted_spec->'repository_credentials' IS NULL OR
+                 revision.admitted_spec #>> '{repository_credentials,authorization}' = 'credential_source' OR
                  occ.repository_standing_execution_is_current(revision.admitted_spec->'repository_credentials',revision.namespace_id,revision.agent_id,revision.id) OR
                  (revision.admitted_spec #>> '{repository_credentials,deadlineWallMs}')::bigint >
                    EXTRACT(EPOCH FROM clock_timestamp()) * 1000 OR
@@ -1644,7 +1717,12 @@ export class PostgresWorkQueue {
            AND work.lease_expires_at > clock_timestamp()
          RETURNING work.*
        ), ${transferRepositoryCleanupSql("$7::boolean", "source.reason_code = 'REPOSITORY_CREDENTIAL_DEADLINE_EXCEEDED'", this.controlPlaneAuditEnabled)} ${SETTLE_PROVISIONING_FAILURE_SQL}
-       ${INSERT_EVIDENCE_CTE_SQL}
+       ${insertEvidenceCteSql({
+         details:
+           options.candidateNotStarted === true
+             ? "jsonb_build_object('candidateNotStarted', true)"
+             : "'{}'::jsonb",
+       })}
        SELECT EXISTS (SELECT 1 FROM source) AS claim_current,
          EXISTS (SELECT 1 FROM transitioned) AS failed`,
       [

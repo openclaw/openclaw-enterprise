@@ -1,5 +1,6 @@
 {{- $repositoryBroker := .Values.repositoryCredentials.enabled }}
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . }}
+{{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName }}
 {{- range $component := list "api" "worker" }}
 {{- $oidcCa := and (eq $component "api") $.Values.auth.oidc $.Values.auth.oidc.enabled $.Values.auth.oidc.caSecretName }}
 {{- $privateRuntimeAudit := and $.Values.controlPlaneAudit.enabled $.Values.gatewayRouting.enabled }}
@@ -62,6 +63,9 @@ spec:
       {{- end }}
       securityContext:
         {{- include "openclaw.podSecurity" $ | nindent 8 }}
+        {{- if eq $component "api" }}
+        fsGroupChangePolicy: OnRootMismatch
+        {{- end }}
       {{- with $.Values.controlPlane.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -74,6 +78,11 @@ spec:
             defaultMode: 288
             items:
               - {key: headers, path: headers}
+        {{- end }}
+        {{- if eq $component "api" }}
+        - name: http-chat-audit
+          persistentVolumeClaim:
+            claimName: openclaw-enterprise-http-chat-audit
         {{- end }}
         {{- if $privateRuntimeAudit }}
         {{- if eq $component "api" }}
@@ -156,13 +165,15 @@ spec:
               - key: {{ $.Values.executionCluster.kubeconfigKey | quote }}
                 path: kubeconfig
         {{- end }}
-        {{- if $repositoryGit }}
+        {{- if $repositoryRegistry }}
         - name: repository-registry
           configMap:
             name: {{ $.Values.repositoryCredentials.registryConfigMapName | quote }}
             items:
               - key: {{ $.Values.repositoryCredentials.registryKey | quote }}
                 path: registry.json
+        {{- end }}
+        {{- if $repositoryGit }}
         {{- if $repositoryBroker }}
         - name: repository-public-ca
           secret:
@@ -240,21 +251,6 @@ spec:
             medium: Memory
             sizeLimit: 1Mi
         {{- end }}
-        {{- end }}
-        {{- end }}
-        {{- if $.Values.preparedGitHub.custodySecretName }}
-        - name: prepared-github-custody
-          secret:
-            secretName: {{ $.Values.preparedGitHub.custodySecretName | quote }}
-            defaultMode: 288 # 0440, readable by the control-plane filesystem group
-            items:
-              - {key: custody.key, path: custody.key}
-        {{- if $.Values.preparedGitHub.issuerCaConfigMapName }}
-        - name: prepared-github-issuer-ca
-          configMap:
-            name: {{ $.Values.preparedGitHub.issuerCaConfigMapName | quote }}
-            items:
-              - {key: ca.crt, path: ca.crt}
         {{- end }}
         {{- end }}
         - name: installation-startup
@@ -516,6 +512,10 @@ spec:
               value: {{ include "openclaw.positiveSafeInteger" (dict "name" "worker.convergenceTimeoutMs" "value" $.Values.worker.convergenceTimeoutMs) | quote }}
             {{- end }}
           volumeMounts:
+            {{- if eq $component "api" }}
+            - name: http-chat-audit
+              mountPath: /var/lib/occ/http-chat-audit
+            {{- end }}
             {{- if $.Values.backend.openshell.clientSecretName }}
             - name: openshell-client
               mountPath: /etc/openclaw/openshell
@@ -565,10 +565,12 @@ spec:
               mountPath: /etc/openclaw/execution
               readOnly: true
             {{- end }}
-            {{- if $repositoryGit }}
+            {{- if $repositoryRegistry }}
             - name: repository-registry
               mountPath: /etc/openclaw/repository-registry
               readOnly: true
+            {{- end }}
+            {{- if $repositoryGit }}
             {{- if $repositoryBroker }}
             - name: repository-public-ca
               mountPath: /etc/openclaw/repository-ca
@@ -592,16 +594,6 @@ spec:
             - name: repository-control
               mountPath: /run/openclaw/repository-control
             {{- end }}
-            {{- end }}
-            {{- end }}
-            {{- if $.Values.preparedGitHub.custodySecretName }}
-            - name: prepared-github-custody
-              mountPath: /etc/openclaw/prepared-github
-              readOnly: true
-            {{- if $.Values.preparedGitHub.issuerCaConfigMapName }}
-            - name: prepared-github-issuer-ca
-              mountPath: /etc/openclaw/prepared-github-issuer
-              readOnly: true
             {{- end }}
             {{- end }}
             - name: installation-startup

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+import { runtimeAuditReference } from "./runtime-reference.ts";
+
 // The two OCE plugins load from separate directories and share the Gateway process.
 // Expose only a recorder for the managed policy's own invocation.
 const recorder = Symbol.for("oce.runtime-audit.managed-mcp");
@@ -17,6 +19,10 @@ function invocationScope(request, resolveSession) {
   return { turnId, ...(sessionId ? { sessionId } : {}) };
 }
 
+function exactReference(value) {
+  return typeof value === "string" && !!value && runtimeAuditReference(value) === value;
+}
+
 function mcpOutcome(result) {
   if (!result.ok) {
     // The policy SDK does not expose whether the transport failed before or after dispatch.
@@ -29,13 +35,20 @@ function mcpOutcome(result) {
 }
 
 export function registerManagedMcpAudit(sink, resolveSession, getRequestScope) {
-  function begin(toolName) {
+  function begin(toolName, context) {
     const request = getRequestScope();
+    const scope = invocationScope(request, resolveSession);
+    // Only the native policy context can supply a verified tool reference.
+    // A caller-controlled idempotency key or MCP argument cannot bind an audit record.
+    const nativeId =
+      scope.turnId && context?.runId === scope.turnId && exactReference(context?.toolCallId)
+        ? context.toolCallId
+        : undefined;
     const fields = {
-      boundary: "managed_mcp",
-      ...invocationScope(request, resolveSession),
+      observedBy: "managed_mcp",
+      ...scope,
       toolName,
-      invocationId: randomUUID(),
+      toolCallId: nativeId ?? `local-${randomUUID()}`,
     };
     const event = (action, details) => ({
       action: `openclaw.runtime.${action}`,
@@ -67,7 +80,7 @@ export function registerManagedMcpAudit(sink, resolveSession, getRequestScope) {
         // Own one stable reference before opening the native approval dialog.
         // The SDK supplies its internal record ID only after that dialog closes.
         approvalId = randomUUID();
-        await save(event("approval.requested", { approvalId }));
+        await save(event("approval.requested", { approvalId, reviewerType: "human" }));
         let result;
         try {
           result = await openReview();
@@ -75,6 +88,9 @@ export function registerManagedMcpAudit(sink, resolveSession, getRequestScope) {
           const decision = result?.decision;
           const row = event("approval.resolved", {
             approvalId,
+            reviewerType: "human",
+            ...(exactReference(result?.id) ? { nativeApprovalId: result.id } : {}),
+            ...(exactReference(result?.reviewerId) ? { reviewerId: result.reviewerId } : {}),
             decision: decision === "allow-once" || decision === "deny" ? decision : "unavailable",
           });
           if (decision === "allow-once") {
@@ -91,6 +107,7 @@ export function registerManagedMcpAudit(sink, resolveSession, getRequestScope) {
           event("tool_attempt.admitted", { attemptId, ...(approvalId && { approvalId }) }),
         );
         let outcome = "unknown";
+        sink.emit(event("tool_attempt.started", { attemptId }));
         try {
           const result = await invoke();
           outcome = mcpOutcome(result);

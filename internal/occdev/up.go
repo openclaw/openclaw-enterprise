@@ -361,6 +361,12 @@ func Up(ctx context.Context, opts Options) (result error) {
 		if err := r.writeKubeconfigs(ctx, state); err != nil {
 			return err
 		}
+		if sandboxDriver == "openshell" {
+			// OCC TokenService needs its Kubernetes private store before the Compose API starts.
+			if err := r.ensureKubernetesNamespace(ctx, "oce-installation-secrets"); err != nil {
+				return err
+			}
+		}
 		if err := r.attachDevelopmentImageRegistry(ctx, state); err != nil {
 			return errors.Join(err, r.detachDevelopmentImageRegistry(ctx))
 		}
@@ -458,6 +464,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 		if err != nil {
 			return err
 		}
+	}
+	if err := r.setDefaultOpenShellModelCeiling(ctx, state); err != nil {
+		return err
 	}
 	if err := writeInstallation(state, reference, openShellAssets, openShellGatewayAddress, codexSeccompProfile, statusProxySource); err != nil {
 		return err
@@ -637,7 +646,12 @@ func (r *runner) ensureAbsent(ctx context.Context, s *developmentState) error {
 		}
 	}
 	// Unlabelled resources with the names Compose would adopt also belong to someone else.
-	for _, resource := range []struct{ kind, name string }{{"volume", "occ_postgres_data"}, {"volume", "occ_configuration_data"}, {"network", "development"}} {
+	for _, resource := range []struct{ kind, name string }{
+		{"volume", "occ_postgres_data"},
+		{"volume", "occ_configuration_data"},
+		{"volume", "occ_http_chat_audit"},
+		{"network", "development"},
+	} {
 		if _, err := r.output(ctx, r.engine, resource.kind, "inspect", s.ComposeProject+"_"+resource.name); err == nil {
 			return fmt.Errorf("Compose resource already exists: %s_%s", s.ComposeProject, resource.name)
 		}

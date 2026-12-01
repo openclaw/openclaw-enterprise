@@ -285,6 +285,7 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
     "git-write",
     "git-push-denied",
     "slack",
+    "gateway-startup-credentials",
   ]);
   assert.throws(() => validateQaInputs(selected, {}), /OPENAI_KEY_FILE is required/);
   assert.throws(
@@ -294,6 +295,20 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   assert.throws(() => selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "" }), /invalid QA scenario/);
   assert.throws(
     () => selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "model-ui", OCC_TEST_QA_PRESET: "Codex" }),
+    /not applicable/,
+  );
+  const gateway = selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "gateway-startup-credentials" });
+  assert.deepEqual(
+    gateway.cells.filter(({ scenarios }) => scenarios.length > 0).map(({ cell }) => cell),
+    ["kubernetes/Codex"],
+  );
+  assert.deepEqual(gateway.requiredEnv, ["OCC_TEST_QA_CODEX_TOKEN_FILE"]);
+  assert.throws(
+    () =>
+      selectQaMatrix({
+        OCC_TEST_QA_SCENARIOS: "gateway-startup-credentials",
+        OCC_TEST_QA_INSTALLATION: "compose",
+      }),
     /not applicable/,
   );
   const openclaw = selectQaMatrix({ OCC_TEST_QA_PRESET: "OpenClaw" });
@@ -338,12 +353,6 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
       }),
     /not applicable/,
   );
-  const sandbox = selectQaMatrix({
-    OCC_TEST_QA_SCENARIOS: "sandbox-policy",
-    OCC_TEST_QA_PRESET: "Codex",
-    OCC_TEST_QA_INSTALLATION: "kubernetes",
-  });
-  assert.equal(sandbox.sandboxPolicy, true);
   const scratchInput = {
     OCC_TEST_QA_SCENARIOS: "scratch-volume",
     OCC_TEST_QA_PRESET: "Codex",
@@ -379,7 +388,8 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   assert.ok(oidc.cells.every((cell) => cell.scenarios.length === 0));
   assert.ok(oidc.requiredEnv.includes("OCC_TEST_KEYCLOAK_ISSUER"));
   assert.ok(oidc.requiredEnv.includes("OPENAI_API_KEY"));
-  assert.throws(() => validateQaInputs(oidc, {}), /KUBERNETES_KUBECONFIG is required/);
+  assert.ok(oidc.requiredEnv.includes("OCC_TEST_NATIVE_BASELINE_SOURCE"));
+  assert.throws(() => validateQaInputs(oidc, {}), /OPENCLAW_ENTERPRISE_CI_STATE is required/);
   assert.throws(
     () => selectQaMatrix({ ...oidcSelection, OCC_TEST_QA_INSTALLATION: "compose" }),
     /requires Kubernetes/,
@@ -387,14 +397,6 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
   assert.throws(
     () => selectQaMatrix({ ...oidcSelection, OCC_TEST_QA_SCENARIOS: "oidc-agent-chat,model-ui" }),
     /exclusive QA selection/,
-  );
-  assert.deepEqual(sandbox.requiredEnv, [
-    "OCC_TEST_QA_CODEX_TOKEN_FILE",
-    "OCC_TEST_QA_SANDBOX_ENV",
-  ]);
-  assert.ok(
-    sandbox.cells.every((cell) => cell.scenarios.length === 0),
-    "OpenShell uses its prepared enforcement lane, not Sandbox-free installations",
   );
   const searchConfig = selectQaMatrix({
     OCC_TEST_QA_SCENARIOS: "codex-search-config",

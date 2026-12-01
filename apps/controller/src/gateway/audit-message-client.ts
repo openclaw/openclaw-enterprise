@@ -1,7 +1,13 @@
 import { GatewayClientRequestError } from "@openclaw/gateway-client";
 import {
+  permittedRuntimeToolText,
+  runtimeToolArgumentSummary,
+  runtimeAuditReference,
+} from "@openclaw-enterprise/audit";
+import {
   AGENT_AUDIT_MESSAGE_BYTES,
   type AgentRevision,
+  type AgentAuditMessageLink,
   type ComputeDriver,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError } from "@openclaw-enterprise/occ";
@@ -9,10 +15,16 @@ import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { auditMessageRoute, AUDIT_MESSAGE_SCOPE } from "./audit-message-route.ts";
 import { privateGatewayUrl, withPrivateGatewayClient } from "./private-client.ts";
 
+type ToolLink = Extract<
+  AgentAuditMessageLink,
+  { action: "openclaw.runtime.tool_content.linked" }
+>["details"];
+
 interface MessageIdentity {
   readonly sessionId: string;
   readonly turnId: string;
   readonly messageId: string;
+  readonly toolLink?: ToolLink | undefined;
 }
 
 interface AuditMessageRead extends MessageIdentity {
@@ -47,7 +59,44 @@ function readText(content: unknown): string | undefined {
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
-function projectMessage(result: unknown, { turnId, messageId }: MessageIdentity) {
+function projectToolContent(message: Record<string, unknown>, link: ToolLink) {
+  const matchesName = (name: unknown) => {
+    const canonical =
+      link.runtimeSource === "codex" && (name === "bash" || name === "exec_command")
+        ? "exec"
+        : name;
+    return canonical === link.toolName;
+  };
+  if (link.contentKind === "arguments") {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+      return undefined;
+    }
+    const matches = message.content
+      .map(asRecord)
+      .filter((block) => block?.type === "toolCall" && block.id === link.toolCallId);
+    const block = matches[0];
+    if (matches.length !== 1 || !block || !matchesName(block.name)) {
+      return undefined;
+    }
+    const args = asRecord(block.arguments);
+    const projected = args && runtimeToolArgumentSummary(link.toolName, args);
+    return projected ? { role: "assistant" as const, arguments: projected } : undefined;
+  }
+  const reviews = asRecord(message.details)?.approvalReviews;
+  if (
+    message.role !== "toolResult" ||
+    message.toolCallId !== link.toolCallId ||
+    !matchesName(message.toolName) ||
+    !Array.isArray(reviews)
+  ) {
+    return undefined;
+  }
+  const matches = reviews.map(asRecord).filter((review) => review?.id === link.approvalId);
+  const reason = matches.length === 1 ? permittedRuntimeToolText(matches[0]?.rationale) : undefined;
+  return reason ? { role: "toolResult" as const, classifierReason: reason } : undefined;
+}
+
+function projectMessage(result: unknown, { turnId, messageId, toolLink }: MessageIdentity) {
   const response = asRecord(result);
   if (response?.ok === false) {
     return undefined;
@@ -57,9 +106,25 @@ function projectMessage(result: unknown, { turnId, messageId }: MessageIdentity)
   if (response?.ok !== true || !message || metadata?.id !== messageId) {
     throw unavailable();
   }
-  const belongsToTurn =
-    metadata.runId === turnId ||
-    (metadata.runId === undefined && message.idempotencyKey === `${turnId}:user`);
+  if (toolLink) {
+    // A tool link must match the original, committed run. User idempotency
+    // keys and a different occurrence of the same tool cannot supply this link.
+    if (
+      metadata.runId !== turnId ||
+      metadata.truncated === true ||
+      toolLink.transcriptMessageId !== messageId ||
+      toolLink.turnId !== turnId
+    ) {
+      return undefined;
+    }
+    return projectToolContent(message, toolLink);
+  }
+  let runId = metadata.runId;
+  const key = message.idempotencyKey;
+  if (runId === undefined && typeof key === "string" && key.endsWith(":user")) {
+    runId = key.slice(0, -":user".length);
+  }
+  const belongsToTurn = typeof runId === "string" && runtimeAuditReference(runId) === turnId;
   if (message.role !== "user" || !belongsToTurn || metadata.truncated === true) {
     return undefined;
   }
@@ -73,6 +138,13 @@ function projectMessage(result: unknown, { turnId, messageId }: MessageIdentity)
 /** Resolve IDs from an authorized audit row against the serving revision's chat history. */
 export async function readAgentAuditMessage(input: AuditMessageRead) {
   const { computeDriver, revision, gatewayApiKey, sessionId, messageId } = input;
+  if (
+    (input.toolLink !== undefined && input.toolLink.sessionId !== sessionId) ||
+    runtimeAuditReference(sessionId) !== sessionId ||
+    runtimeAuditReference(messageId) !== messageId
+  ) {
+    return undefined;
+  }
   if (
     activeReads >= MAX_ACTIVE_READS ||
     !gatewayApiKey ||

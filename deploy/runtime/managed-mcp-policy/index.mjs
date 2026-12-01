@@ -44,10 +44,10 @@ export default {
         const policy = mode(ctx.pluginConfig, ctx.nodeId, server, tool);
         if (policy !== "allow" && policy !== "ask") {
           // Refused names can be arbitrary caller input. Record the registered command only.
-          await globalThis[recorder]?.(command).decide("deny");
+          await globalThis[recorder]?.(command, ctx).decide("deny");
           return rejected("MCP_TOOL_DISABLED", "This MCP tool is not enabled for this Agent.");
         }
-        const audit = globalThis[recorder]?.(`${server}_${tool}`);
+        const audit = globalThis[recorder]?.(`${server}_${tool}`, ctx);
         if (!audit && requiresAudit(ctx.config)) {
           return rejected("AUDIT_UNAVAILABLE", "The managed tool audit recorder is unavailable.");
         }
@@ -62,6 +62,7 @@ export default {
               description: `Allow this Agent to invoke ${server}/${tool} once?`,
               severity: "warning",
               toolName: tool,
+              ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}),
               allowedDecisions: ["allow-once", "deny"],
             });
           const approval = await (audit ? audit.review(openReview) : openReview());

@@ -4,7 +4,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { readWorkflow, workflowCondition } from "./full-integration-workflow-fixture.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -55,9 +56,63 @@ const workflow: unknown = JSON.parse(
     { encoding: "utf8" },
   ),
 );
+const imageWorkflowPath = "./.github/workflows/publish-oce-images.yml";
+
+test("an image dispatch rehearses by default and only the authorized caller can publish each phase", async () => {
+  const images = await readWorkflow("publish-oce-images");
+  const inputs = record(images, "on", "workflow_dispatch", "inputs");
+  assert.equal(record(inputs.publish).default, false);
+  assert.equal(Object.hasOwn(inputs, "phase"), false);
+  assert.equal(Object.hasOwn(inputs, "ci_run_id"), false);
+  const prepare = record(images, "jobs", "prepare");
+  assert.equal(prepare.uses, "./.github/workflows/container-check.yml");
+  assert.equal(record(prepare.with).assemble_images, true);
+  assert.deepEqual(images.permissions, {});
+
+  // GitHub keeps the original workflow_ref and dispatch event for nested calls.
+  // Evaluate every writer against those contexts to catch cross-mode admission.
+  const writers = Object.entries(images.jobs).filter(
+    ([, job]) => record(job.permissions).packages === "write",
+  );
+  function admitted(
+    caller: string,
+    phase: string,
+    publish: boolean,
+    prepared = phase ? "skipped" : "success",
+  ) {
+    const github = {
+      repository: "openclaw/openclaw-enterprise",
+      workflow_ref: `openclaw/openclaw-enterprise/.github/workflows/${caller}.yml@refs/heads/main`,
+      event_name: "workflow_dispatch",
+      ref_protected: true,
+      run_attempt: "1",
+      event: { inputs: { publish: String(publish) } },
+    };
+    const context = {
+      github,
+      inputs: { publish, phase },
+      needs: { validate: { result: phase ? "skipped" : "success" }, prepare: { result: prepared } },
+      contains: (items: string[], item: string) => items.includes(item),
+      fromJSON: JSON.parse,
+    };
+    return writers.filter(([, job]) => workflowCondition(job.if, context)).map(([id]) => id);
+  }
+  assert.deepEqual(admitted("publish-oce-images", "", false), []);
+  assert.deepEqual(admitted("publish-oce-images", "", true, "failure"), []);
+  assert.deepEqual(admitted("publish-oce-images", "", true), ["publish"]);
+  assert.deepEqual(admitted("container-publish", "standalone", true), ["publish"]);
+  for (const phase of ["immutable", "aliases", "images-only"]) {
+    assert.deepEqual(admitted("publish-oce-images", phase, true), []);
+    assert.deepEqual(admitted("other-workflow", phase, true), []);
+  }
+  assert.deepEqual(admitted("release-oce", "images-only", false), []);
+  assert.deepEqual(admitted("release-oce", "images-only", true), ["images-only"]);
+  assert.deepEqual(admitted("release-oce", "immutable", true), ["registry"]);
+  assert.deepEqual(admitted("release-oce", "aliases", true), ["registry"]);
+});
 
 // These checks protect the release configuration contract, not GitHub's scheduler.
-test("publication workflow requires explicit chart opt-in and a successful image job", () => {
+test("publication workflow requires explicit chart opt-in and a successful image job", async () => {
   // Publication must require source verification for the same native build inputs.
   const check: unknown = JSON.parse(
     execFileSync(
@@ -135,14 +190,17 @@ test("publication workflow requires explicit chart opt-in and a successful image
   assert.equal(chart.if, "${{ inputs.publish && inputs.publish_chart }}");
   assert.ok(includes(chart.needs, "publish"));
   assert.ok(!includes(record(workflow, "jobs", "publish").needs, "publish-chart"));
-  for (const job of [record(workflow, "jobs", "publish"), chart]) {
+  assert.equal(record(workflow, "jobs", "publish").uses, imageWorkflowPath);
+  const imageWorkflow = await readWorkflow("publish-oce-images");
+  for (const job of [record(imageWorkflow, "jobs", "publish"), chart]) {
     assert.notEqual(job["continue-on-error"], true);
     assert.equal(job.environment, "container-publish");
   }
 });
 
-test("chart publication consumes the exact successful image receipt without archives", () => {
-  const images = records(record(workflow, "jobs", "publish").steps);
+test("chart publication consumes the exact successful image receipt without archives", async () => {
+  const imageWorkflow = await readWorkflow("publish-oce-images");
+  const images = records(record(imageWorkflow, "jobs", "publish").steps);
   const chart = records(record(workflow, "jobs", "publish-chart").steps);
   const receiptName = "container-publication-${{ github.run_id }}-${{ github.run_attempt }}";
   const upload = record(
@@ -175,6 +233,18 @@ test("publication keeps its lock across jobs and reports image success after cha
   // Reacquiring the workflow's lock inside a job would deadlock the release.
   assert.equal(record(workflow, "jobs", "publish").concurrency, undefined);
   assert.equal(record(workflow, "jobs", "publish-chart").concurrency, undefined);
+  const images = await readWorkflow("publish-oce-images");
+  const writerLock = record(images, "jobs", "publish", "concurrency");
+  function lockGroup(phase: string) {
+    return workflowCondition(writerLock.group, {
+      inputs: { phase },
+      github: { run_id: "123" },
+      format: (template: string, id: string) => template.replace("{0}", id),
+    });
+  }
+  assert.equal(writerLock["cancel-in-progress"], false);
+  assert.equal(lockGroup(""), "enterprise-container-publish");
+  assert.notEqual(lockGroup("standalone"), "enterprise-container-publish");
   const summary = record(workflow, "jobs", "summary");
   assert.equal(summary.if, "${{ always() }}");
   assert.ok(includes(summary.needs, "publish"));

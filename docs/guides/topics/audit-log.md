@@ -7,25 +7,24 @@ The [OpenTelemetry Collector](../observability.md) exports operational logs.
 
 ## What is recorded
 
-An event records the time, Installation, actor, action, resource, and outcome.
-It can include a Namespace, request ID, or authorization decision. The decision
-identifies the permission and resource under review. An Agent update can record
-a denied `operate` decision on its Secret. `AGENT_PRINCIPAL_NOT_AUTHORIZED`
-identifies a refused Agent service principal and grant. Key issue and revocation
-record the caller, principal ID, and key ID and name. Resource events for
-[service API key calls](../../reference/authentication/service-api-keys.md#revocation-and-audit)
-include `actorServiceKeyId`. Audit fields exclude the credential.
+An event identifies its time, Installation, actor, action, resource, and outcome.
+It can include a Namespace, request ID, and authorization decision. A denial
+names the exact refused permission and resource. For example, an Agent update
+can report `operate` denied on its Secret. `AGENT_PRINCIPAL_NOT_AUTHORIZED`
+identifies a refused Agent principal and grant. Service key changes record the
+caller, principal, and key ID and name, not the credential. A request with a
+[service API key](../../reference/authentication/service-api-keys.md#revocation-and-audit)
+records that key's ID in `actorServiceKeyId` on the resource event.
 
 ### API requests
 
-When Control Plane audit is enabled, OCC records two events for a covered
-resource API request that reaches its handler after bootstrap. It saves
-`openclaw.api.request.admitted` before the handler starts and
-`openclaw.api.request.result` before sending the response. Admission means OCC
-accepted the request for processing. The handler still checks
-permission for the operation. A request rejected before the handler can have a
-result record by itself, for example a `400` for an invalid request or a `401`
-for missing credentials.
+After bootstrap, Control Plane audit records `openclaw.api.request.admitted`
+before a covered handler starts. The handler still checks permission.
+OCC records `openclaw.api.request.result` before sending a standard API
+response. An invalid or unauthenticated request can have only a result.
+[HTTP chat](../../reference/agent-http-chat.md#kubernetes-configuration-and-audit)
+queues `openclaw.api.request.received` before authentication. A relayed
+response has a separate chat result.
 
 The result hook also covers the registered account, service-key, sign-in,
 recovery, and native administration routes. When a resource API request returns
@@ -44,12 +43,16 @@ If OCC cannot save admission, it returns `503` before running the handler.
 If it cannot save the result, it keeps the selected response and logs
 `http.audit_append_failed` with the request ID. This usually applies if it
 cannot save a separate permission-denial record. A device login scope denial
-returns `503` if OCC cannot save its required denial record. If OCC cannot
-confirm a commit, look for `http.commit_outcome_unknown` and check the current
-resource or job state before retrying. Bootstrap and runtime log reads have
-their own records for the state change or disclosure. Matched Google and OIDC
-sign-in callbacks have their own authentication records. Arbitrary unmatched
-paths and native proxy traffic are outside this request audit scope.
+returns `503` if OCC cannot save its required denial record.
+
+For `http.commit_outcome_unknown`, keep the request ID. Transactions can
+commit after HTTP errors or empty lookups. Check the resource and successful
+mutation events for that ID. Follow `openclaw.controller_work.queued` by work
+ID. Do not resubmit until the outcome is known.
+
+Bootstrap and runtime log reads have separate records. Matched Google and OIDC
+callbacks have authentication records.
+Unmatched paths and native proxy traffic are outside this scope.
 
 Control Plane audit is on by default in PostgreSQL development. Production
 requires the [audit setting](../../reference/settings/production.md#control-plane-audit)
@@ -57,115 +60,86 @@ for both the API and worker.
 
 ### Worker events
 
-With audit enabled, PostgreSQL saves covered jobs with
-`openclaw.controller_work.queued`, linking work and HTTP request IDs. Repository
-cleanup and maintenance recovery record created or reopened work. An
-`openclaw.controller_work.claimed` write must commit before the worker starts.
-A failed claim write leaves the job queued. The worker waits up to 15 seconds
-for the database, subject to any shorter worker limit.
+With Control Plane audit enabled, PostgreSQL saves jobs from covered API
+requests with an `openclaw.controller_work.queued` event. The event links the
+work ID to the HTTP request ID. Repository cleanup and maintenance recovery
+also save a queue record when they create or reopen follow-up work.
+PostgreSQL saves each claim with its `openclaw.controller_work.claimed` event.
+If that write fails, the job stays queued and the worker does not start it.
 
-Results link to the job and claim by work and attempt ID. The queue stores
-the lease token. Waiting can repeat the attempt count. Explicit retries can
-reuse the work ID. `reconcile` records
-retries, expired claims, failures, and completions. Audited claims with repeated
-waiting states record `openclaw.controller_work.deferred`. Terminal failures
-include `final: true`.
+A new attempt ID identifies each claim. The attempt count can repeat when the
+worker waits for a dependency. Results link to the claim by attempt ID and
+to the job by work ID. The database keeps the lease token in the queue. With
+audit enabled, the worker waits up to 15 seconds for a database connection
+or query. A shorter configured worker limit still applies.
 
-`openclaw.controller_work.completed` links successful provisioning to its claim.
-Stop and Delete record `openclaw.agents.provision.cancelled`, linking the
-claim, caller, and job. Already audited claims retain this record with
-collection off. If PostgreSQL loses commit
-confirmation, `worker.error` reports `COMMIT_OUTCOME_UNKNOWN`. Check the job
-before retrying.
+The `reconcile` event records retry, failure, expired claim, and completion.
+The worker can combine repeated waiting states in `reconcile`. When audit is
+enabled, it records `openclaw.controller_work.deferred` for each claim whose
+waiting state would otherwise repeat. A terminal failure includes `final: true`.
+When provisioning succeeds, `openclaw.controller_work.completed` links its
+result to the claim. Stop and Delete link a provisioning cancellation to the
+caller and job in `openclaw.agents.provision.cancelled`.
+If the claim already has an audit record, Stop and Delete save the cancellation
+even when collection is off. The cancellation links to that claim.
+
+An explicit retry of failed work can reuse the work ID. Existing authorization
+denials and resource lifecycle evidence apply with either audit setting.
+If PostgreSQL loses confirmation of a result commit, `worker.error` reports
+`COMMIT_OUTCOME_UNKNOWN`. Check the job before requesting a retry.
 
 ### Agent runtime activity
 
-Enable [Control Plane audit](../../reference/settings/production.md#control-plane-audit)
-on a Helm installation with managed Gateway routing. Deploy the Agent revision
-and send a message as usual. Compute loads the OCE plugin in the Gateway and
-gives it a credential for that revision. The Agent audit API returns the
-saved records with `event` set to `runtime_activity`. If the Gateway
-configuration disables all plugins or denies `oce-runtime-audit`, the Gateway
-starts without runtime reporting.
-
-| Action                                     | What the Gateway observed                                                                                             |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `openclaw.runtime.session.started`         | OpenClaw sent a session-start notification. The first HTTP chat can create a session without this notification.       |
-| `openclaw.runtime.session.ended`           | OpenClaw reported that it deleted the session.                                                                        |
-| `openclaw.runtime.turn.started`            | The Gateway observed the start of a run with an identified session.                                                   |
-| `openclaw.runtime.turn.completed`          | The Gateway observed a final result for the run. Read `details.outcome`.                                              |
-| `openclaw.runtime.model_call.started`      | Embedded OpenClaw reported that it started a model call.                                                              |
-| `openclaw.runtime.model_call.completed`    | Embedded OpenClaw reported the result of the call. The same `modelCallId` links the two records.                      |
-| `openclaw.runtime.model_response.observed` | The Codex connection reported a provider response. `responseIdHash` identifies the response without storing its text. |
-
-Use `sessionId` and `turnId` together to find records for a run. The Gateway
-supplies the run ID. OpenClaw can reuse it during recovery. A missing result
-leaves the outcome unknown. The plugin saves metadata only.
-When a turn includes `details.messageId`, you can
-[open its saved user message](#open-the-message-for-a-turn).
-
-Dedicated OpenClaw reports turn activity through its Gateway. Embedded
-OpenClaw reports each runtime model call. Provider retries can occur within
-one call. Codex response records give no retry count.
-
-The Gateway queues up to 256 observations on local disk and retries them
-after restart in the same Pod. A full queue drops new observations and logs
-a warning. Pod deletion removes pending observations. Covered dispatches
-wait for OCC to confirm admission. Replaying observations cannot release work.
+The [runtime audit guide](agent-runtime-audit.md) lists session, turn, model
+and tool records. It explains how to match a retry or review to the call.
 
 #### Tools, approvals, and policy
 
-On a managed OpenClaw revision, [configure Slack search](plugins-configure.md#configure-slack-search)
-with **Every action** approval. After an approved search, use the Agent audit
-API to follow one `invocationId`. Each action has the `openclaw.runtime.` prefix.
+Use the [tool event list](agent-runtime-audit.md#tools-approvals-and-policy) to follow a call.
+To see what a tool tried to do, [open its saved message](#open-the-message-for-a-turn).
+For network decisions, see [OpenShell audit](openshell-audit.md).
 
-| Action                   | What the record shows                                                              |
-| ------------------------ | ---------------------------------------------------------------------------------- |
-| `tool_call.requested`    | The managed policy received the selected Slack tool call.                          |
-| `policy.decided`         | `managed_mcp_policy` required approval.                                            |
-| `approval.requested`     | The policy requested review with an audit `approvalId`.                            |
-| `approval.resolved`      | The reviewer granted `allow-once` for that ID.                                     |
-| `tool_attempt.admitted`  | OCC committed admission before dispatch, linking the `approvalId` and `attemptId`. |
-| `tool_attempt.completed` | The policy observed the result for that `attemptId`. Read `details.outcome`.       |
+### Recover delayed runtime events
 
-For managed MCP, a denied review ends before admission. A lost response can
-leave an unknown outcome. Records omit arguments, results, commands, paths,
-and reviewer rationale.
+The Gateway retries network errors and HTTP 408, 429 and 5xx after
+15 seconds. HTTP 204 confirms delivery. Other responses hold the event.
+The Gateway keeps 256 events per revision, source and endpoint, up to
+512 per Agent. Held events count toward both limits. Pod replacement
+preserves events. Agent deletion removes them. A full or unavailable
+queue can lose new events. The Gateway warns.
+A new Gateway can deliver signed records from an older revision to the same endpoint.
 
-The `boundary` field identifies the source of the evidence.
+To check delivery, set `namespace` and `pod` to the Gateway's Kubernetes
+namespace and Pod name. You need permission to run commands in that Pod.
 
-- `managed_mcp` records the managed policy's actual decision and dispatch.
-  Audited OpenClaw routes eligible worker-local MCP tools through the Gateway.
-  Events can carry revision scope when the turn is unknown.
-- `gateway_hook` admits a covered tool at the Gateway hook. Later native checks
-  can still refuse it. This includes Codex calls that reach the native hook relay.
-- `runtime` reports observed activity. A Codex result can have no admission
-  and gives no count of native retries. Worker-local tools provide limited
-  observations. Direct scripts using plugin credentials are outside this path.
+```sh
+kubectl exec -n "$namespace" "$pod" -c gateway -- node /app/oce-plugins/oce-runtime-audit/sink.mjs status
+```
 
-#### Network decisions and external sends
+`pending` counts events awaiting delivery. `held` lists event IDs and HTTP
+statuses. `otherScope` counts records for another revision, source or endpoint.
+OCC checks the original signature and revision. The old credential remains revoked.
+A signature does not prove when the record was signed.
+A changed endpoint prevents delivery.
 
-The optional [OpenShell security event exporter](openshell-audit.md) reports
-supported network decisions after enforcement. OCC links the decision to the
-enrolled Sandbox and revision. Exporter outages can leave gaps.
+Correct the cause of the refusal. Set `eventId` to the held ID.
 
-OCC records repository or egress authorization with the existing send receipt.
-Use `receiptId` for a repository send or the sender, generation, instance, use,
-and attempt IDs for egress. Check the receipt owner for the outcome before
-repeating a send whose result is unknown.
+```sh
+kubectl exec -n "$namespace" "$pod" -c gateway -- node /app/oce-plugins/oce-runtime-audit/sink.mjs retry "$eventId"
+```
+
+The Gateway checks every 15 seconds. A retry does not repeat the turn.
+Run `status` again. The audit API uses a different event ID.
+Find recent turns by revision, session and turn ID.
 
 ### Agent runtime logs
 
-Reading an Agent's container output has a separate access record. Each
-[runtime log view](agent-logs.md) records one `openclaw.agents.runtime_logs.view`
-event before any output is read, with the version, source, Pod, container,
-previous-instance flag, line count and a view ID, never the log text. Follow
-polls within the view are not recorded again; a poll that has to read another
-Pod, because the view's Pod is gone, records a new view. If the event cannot be written,
-no output is returned. Each log download records one
-`openclaw.agents.runtime_logs.download` event with the same details, before the
-read. Both use the audit event kind `access`, which marks an audited read. The
-event names the permission that admitted the reader, `read_logs` or `administer`.
+Before reading [container logs](agent-logs.md), OCC records
+`openclaw.agents.runtime_logs.view` or `openclaw.agents.runtime_logs.download`.
+If the write fails, OCC withholds output. Follow polls reuse the view until
+the Pod changes. Both `access` events identify the permission (`read_logs`
+or `administer`), version, source, Pod, container, previous-instance flag,
+line count and view ID. They omit log text.
 
 ## Manage audit storage
 
@@ -174,8 +148,8 @@ rows. It cannot update, delete, or truncate them. Automatic expiry, purge,
 archive, and export are outside the current audit workflow. Use approved
 database access to inspect raw audit rows.
 
-PostgreSQL checks each new Control Plane request, work, audit disclosure, and
-runtime activity record against an 8 KiB limit on its JSON row. At 1 GiB of
+PostgreSQL limits each Control Plane request, HTTP chat, work, audit disclosure
+and runtime activity record to 8 KiB of JSON. At 1 GiB of
 allocated space for the `occ.audit_events` table and its indexes, PostgreSQL
 refuses new records of these types by default. Other event types can still grow
 the table.
@@ -189,10 +163,11 @@ SELECT pg_total_relation_size('occ.audit_events') AS used_bytes,
        occ.control_plane_audit_capacity_available() AS accepts_new_events;
 ```
 
-If `accepts_new_events` is `false`, OCC can refuse covered requests, tool
-dispatches, and audit reads. Chat can continue when it needs no covered tool.
-The Gateway queues observations up to its local limit. The worker cannot claim
-covered jobs or save audited results until space is available. It reports
+If `accepts_new_events` is `false`, the API can block covered requests and tool
+dispatches, or withhold audit results. The [HTTP chat and Gateway queues](#agent-runtime-activity)
+can still accept records until they reach their limits.
+The control plane worker cannot claim covered jobs or save the
+results of audited attempts until space is available. It reports
 `worker.error` with code `AUDIT_CAPACITY_EXCEEDED`. Preserve the existing
 records. Monitor free disk space separately. Reserve space for other tables,
 transaction logs, and backups. A database administrator can provision
@@ -241,26 +216,27 @@ it does not correlate separate attempts to the same person or browser.
 
 ## Read an Agent’s audit events
 
-This API requires PostgreSQL, the Native IAM Driver, and enabled Control Plane
-audit. If you receive `501`, check that audit is enabled and the Installation
-uses the Native IAM Driver.
-
 Sign in with a human account. Ask an Installation administrator to
 [bind a Namespace Role](../../reference/authorization.md#manage-namespace-policy)
 with the `read_audit` permission directly to your Principal and the Agent.
 OCC checks the grant each time you request a page.
 
 Send `GET /namespaces/{namespaceId}/agents/{agentId}/audit-events`.
-The response lists selected Agent lifecycle records, runtime activity, API
-reads, and worker events from the preceding 24 hours, newest first. Lifecycle records show the
+The response lists Agent lifecycle, HTTP chat, runtime, API read, and worker
+records for a 24-hour period, newest first. The period ends
+now by default. For older records, set `end` to a UTC timestamp, such as
+`?end=2026-11-20T00:00:00.000Z`. Use `end` only on the first page and do
+not select a future time. Lifecycle records show the
 saved action, such as Agent creation, deployment admission, or activation.
 They include an Agent revision ID when OCC verifies that revision belongs to
-the Agent. A work ID connects job records without exposing the internal work key.
+the Agent. A work ID connects job records. For `http_chat`, use `requestId` to
+connect admission and result. `messageCount` counts submitted entries;
+`turnId` appears only after a matching runtime turn is saved. Older records
+can lack the count.
 
-The default page contains up to 50 records. Set `limit` to a number from
-1 through 100 to change the size. If the response includes a `nextCursor`,
-send it as `cursor` on the next request. Use the same session and Agent within
-15 minutes of the first page. OCC keeps the first page's time window.
+Set `limit` to 1–100 records per page. The default is 50. Send `nextCursor` as
+`cursor` within 15 minutes of the first page. Use the same session and Agent.
+OCC keeps the first page's time window.
 
 OCC saves a disclosure record before it sends each page, including an empty
 page. If it cannot confirm the write, it returns `503` and withholds the page.
@@ -271,9 +247,9 @@ Give your platform operator the request ID if the error persists.
 Ask a Namespace administrator to grant your human Principal both `read_audit`
 and `read_audit_content` directly on the Agent. The same Role can contain
 both permissions. The content grant gives you access to linked user messages
-from chats with this Agent, including chats that other users started.
+and selected tool fields, including chats that other users started.
 
-1. List the Agent's audit events. Find a turn with `details.messageId`.
+1. List the Agent's audit events. Find a turn with `details.messageLink: linked` or a `tool_content.linked` event.
 2. Copy the event's top-level `id` into the following request.
 
 ```http
@@ -286,24 +262,31 @@ contains the turn in `data.event` and the text from chat history in
 this request. PostgreSQL stores the message ID and a record of who opened
 the event. The text stays in chat history.
 
-The Gateway can link an ordinary browser chat in all three runtimes.
-Codex can also link an HTTP chat when it reports the ID of its saved input.
-If the ID arrives after the turn starts, check the completion event.
-If a policy blocks a turn after the Gateway saves the user message,
-the link can still open the original input.
+For a tool event, the same request returns `data.message.arguments` for a
+supported file path or simple file command. For a linked review result it
+returns `data.message.classifierReason`. The audit list contains no file text,
+request body, or classifier text. A deleted message, an inactive revision,
+a duplicate call ID or a missing review ID can prevent the read. The API
+omits unsupported arguments and can withhold sensitive values.
 
-In both OpenClaw modes, `/v1/chat/completions` assigns unrelated IDs to
-the turn and its input. These events omit `messageId`. The link can also be
-missing if a turn combines inputs, has no saved user message, or ends after
-the Gateway loses its pending IDs. Check for `details.messageId` before
-you offer **Open message**.
+The Gateway can link a browser chat turn to its input in all three runtimes.
+For HTTP chat in embedded and dedicated OpenClaw, the link is available when
+the request contains one user message and no earlier conversation entries.
+You can send the same text twice in the same chat. Each request gets its own
+turn and saved message. Codex links an HTTP turn when it identifies the saved
+prompt.
 
-| Status | What to check                                                                                                                                                  |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `403`  | Check both direct grants for this Agent.                                                                                                                       |
-| `404`  | The event must be from the active revision and the last 24 hours. Its linked user message must still be visible in chat history and fit within 64 KiB of text. |
-| `501`  | Check that the Installation uses Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                 |
-| `503`  | OCC could not finish the Gateway lookup or confirm the disclosure record. Try again.                                                                           |
+If the start has no link, check the completion. `messageLink` is `linked`,
+`input_hidden`, `input_blocked`, `steering_input`, `internal_input`,
+`multiple_inputs`, `invalid_reference`, or `unknown`. `multiple_inputs` means
+the Gateway confirmed conflicting saved inputs. `unknown` gives no cause.
+
+| Status | What to check                                                                                                                                                              |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `403`  | Check both direct grants for this Agent.                                                                                                                                   |
+| `404`  | `revision_unavailable`: the event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible text within 64 KiB. Neither confirms deletion. |
+| `501`  | Check that the Installation uses Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                             |
+| `503`  | OCC could not finish the Gateway lookup or confirm the disclosure record. Try again.                                                                                       |
 
 ## Access and limitations
 

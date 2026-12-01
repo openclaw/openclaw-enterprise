@@ -44,7 +44,7 @@ export async function checkManagedMcpAudit(
   );
   const { default: plugin } = await import(new URL("managed-mcp-policy/index.mjs", runtime).href);
   const directory = await privateBootstrapDirectory(t, "mcp-audit-");
-  const sink = createAuditDelivery({ url, source: "openclaw" }, ca, token, directory);
+  const sink = createAuditDelivery({ url, source: "openclaw", revisionId }, ca, token, directory);
   // An invocation without a host run identity may only be attributed to the revision.
   const release = registerManagedMcpAudit(
     sink,
@@ -64,7 +64,7 @@ export async function checkManagedMcpAudit(
   const rows = async () =>
     (
       await pool.query(
-        "SELECT id, action, outcome, details - '__occAuditMetadata' AS details FROM occ.audit_events WHERE resource_id=$1 AND details->>'boundary'='managed_mcp'",
+        "SELECT id, action, outcome, details - '__occAuditMetadata' AS details FROM occ.audit_events WHERE resource_id=$1 AND details->>'observedBy'='managed_mcp'",
         [agentId],
       )
     ).rows;
@@ -78,7 +78,9 @@ export async function checkManagedMcpAudit(
       params: { server, tool, arguments: { text: "private slack text" } },
       idempotencyKey: "private fake scope",
       pluginConfig: { nodeId, servers: { [server]: { [tool]: "ask" } } },
-      approvals: { request: async () => ({ decision }) },
+      approvals: {
+        request: async () => ({ decision, id: "review-1", reviewerId: "test-operator" }),
+      },
       async invokeNode() {
         sends++;
         // A second connection can already see the admission when the node is called.
@@ -95,16 +97,27 @@ export async function checkManagedMcpAudit(
     await delay(20);
     stored = await rows();
   }
-  assert.equal(stored.length, 6);
+  assert.equal(stored.length, 7);
   const byAction = new Map(stored.map((row) => [row.action, row]));
-  const { approvalId, attemptId, invocationId } = byAction.get(admission).details;
-  assert.ok(approvalId && attemptId && invocationId);
+  const { approvalId, attemptId, toolCallId } = byAction.get(admission).details;
+  assert.ok(approvalId && attemptId && toolCallId);
+  assert.match(toolCallId, /^local-[0-9a-f-]{36}$/);
   const expected = [
     ["tool_call.requested", {}],
     ["policy.decided", { policy: "managed_mcp_policy", decision: "require_approval" }],
-    ["approval.requested", { approvalId }],
-    ["approval.resolved", { approvalId, decision: "allow-once" }],
+    ["approval.requested", { approvalId, reviewerType: "human" }],
+    [
+      "approval.resolved",
+      {
+        approvalId,
+        reviewerType: "human",
+        decision: "allow-once",
+        nativeApprovalId: "review-1",
+        reviewerId: "test-operator",
+      },
+    ],
     ["tool_attempt.admitted", { approvalId, attemptId }],
+    ["tool_attempt.started", { attemptId }],
     ["tool_attempt.completed", { attemptId, outcome: "unknown" }],
   ] as const;
   const { events } = await readPage();
@@ -114,10 +127,10 @@ export async function checkManagedMcpAudit(
     assert.ok(entry?.event === "runtime_activity");
     const details = {
       toolName: `${server}_${tool}`,
-      invocationId,
+      toolCallId,
       agentRevisionId: revisionId,
       runtimeSource: "openclaw",
-      boundary: "managed_mcp",
+      observedBy: "managed_mcp",
       ...fields,
     };
     assert.deepEqual(row.details, details);

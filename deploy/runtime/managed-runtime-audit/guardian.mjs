@@ -1,0 +1,50 @@
+const guardianActionTypes = new Set(["command", "applyPatch", "mcpToolCall"]);
+const guardianDecisions = new Map([
+  ["approved", "allow-once"],
+  ["denied", "deny"],
+  ["timedOut", "expired"],
+  ["aborted", "cancelled"],
+]);
+
+export function registerCodexGuardianSubscription(api, getToolAudit) {
+  api.agent.events.registerAgentEventSubscription({
+    id: "oce-runtime-audit-guardian",
+    streams: ["codex_app_server.guardian"],
+    phases: ["started", "completed"],
+    payload: "metadata",
+    handle({ sessionId, runId, ts, data }) {
+      const { phase, method, status, actionType, reviewId, targetItemId } = data;
+      // A stdin or execve review can target its parent command. A network
+      // review has no target item. Only link reviews for the tool itself.
+      if (
+        (data.pluginId !== undefined && data.pluginId !== "codex") ||
+        !guardianActionTypes.has(actionType)
+      ) {
+        return;
+      }
+      const started =
+        phase === "started" &&
+        method === "item/autoApprovalReview/started" &&
+        status === "inProgress";
+      const decision =
+        phase === "completed" && method === "item/autoApprovalReview/completed"
+          ? guardianDecisions.get(status)
+          : undefined;
+      if (!started && !decision) {
+        return;
+      }
+      // A command type identifies the action, not the rule that required review.
+      return getToolAudit()?.recordApproval({
+        sessionId,
+        runId,
+        toolCallId: targetItemId,
+        approvalId: reviewId,
+        decision,
+        policy: "codex_guardian",
+        reviewerType: "auto",
+        reviewTrigger: "unavailable",
+        occurredAt: new Date(ts).toISOString(),
+      });
+    },
+  });
+}
