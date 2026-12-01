@@ -32,7 +32,7 @@ import { composePostgresDevelopment, composeProduction } from "../helpers/passwo
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createReadyComputeDriver } from "../helpers/development.mjs";
+import { createReadyComputeDriver } from "../helpers/development.ts";
 import {
   createConsoleFixtureTransport,
   fetchLoopback,
@@ -40,10 +40,10 @@ import {
 import {
   authenticatedHeaders,
   signInWithEmailPassword as signInThroughTransport,
-} from "../helpers/auth-session.mjs";
+} from "../helpers/auth-session.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { jsonLineDestination } from "../helpers/json-lines.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { jsonLineDestination } from "../helpers/json-lines.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { normalizePresetTemplate } from "../../packages/contracts/src/index.ts";
 import {
   BOOTSTRAP_DEFAULT_NAMESPACE_NAME,

@@ -23,6 +23,7 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
   managedInstalls,
+  managedMcpCredentialBinding,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
@@ -52,7 +53,10 @@ const slack = slackInstall();
 type ManagedPackage = Pick<typeof slack, "packageName" | "slotId"> & {
   id?: string;
   releaseSha256?: string;
-} & ({ kind: "cli"; toolNames?: never } | { kind: "mcp"; toolNames?: readonly string[] });
+} & (
+    | { kind: "cli"; toolNames?: never }
+    | { kind: "mcp"; toolNames?: readonly string[]; approvalToolNames?: readonly string[] }
+  );
 
 function decodedRecord(json: string): Record<string, unknown> {
   const value = asRecord(JSON.parse(json));
@@ -494,6 +498,126 @@ console.log(require("node:fs").readFileSync(process.env.OPENCLAW_CONFIG_PATH, "u
       await assert.rejects(run(["List*"]), (error) =>
         dockerStderr(error).includes("The selected MCP tools must have distinct literal names"),
       );
+    },
+  );
+
+  test(
+    "the dedicated Gateway can remove and restore MCP approval with the same Agent state",
+    imageTestOptions,
+    async (t) => {
+      // Kubernetes replaces the Pod and its configuration but keeps the Agent's
+      // database and its matching client credentials. A new database here would
+      // hide the previous plugin registration.
+      const statePath = "/home/node/.openclaw/state";
+      const clientPath = "/home/node/.openclaw/client";
+      const state = await gatewayStateVolume(t, statePath);
+      const client = await gatewayStateVolume(t, clientPath, { seed: `chmod 700 ${clientPath}` });
+      const volumes = [`${state}:${statePath}`, `${client}:${clientPath}`];
+      const tmpfs = [
+        "/home/node:uid=1000,gid=1000,mode=700",
+        "/home/node/.openclaw:uid=1000,gid=1000,mode=700",
+      ];
+      const source = await temporaryGatewayConfiguration(t, "openclaw");
+      const target = "/etc/openclaw/openclaw.json";
+      const nativePath = "/home/node/.openclaw/openclaw.json";
+      const nativeConfig = join(await temporaryDirectory(t, "oce-mcp-registry-"), "openclaw.json");
+      const tools = ["slack_read_channel", "slack_send_message"];
+      const nodeId = "a".repeat(64);
+      for (const phase of ["ask", "allow", "ask", "removed"]) {
+        t.diagnostic(`Starting the Gateway with Slack policy: ${phase}`);
+        const selected = phase !== "removed";
+        const ask = phase === "ask";
+        const selection = {
+          enabled: true,
+          driverPolicy: {
+            releaseSha256: slack.releaseSha256,
+            toolNames: tools,
+            credentials: { account: "cs_slack" },
+          },
+          tools: { slack_send_message: { approval: ask ? "all_actions" : "none" } },
+        } as const;
+        const manifest = {
+          kind: "openclaw",
+          selections: selected ? { [slack.id]: selection } : {},
+        };
+        const binding = managedMcpCredentialBinding(manifest.selections, slack);
+        // Reach native /readyz on every revision. An Ask-only extension left in
+        // the registry with no servers map can otherwise stop the next launch.
+        const { containerName } = await runGatewaySmoke(t, "openclaw", {
+          configurationPath: target,
+          entrypoint: KUBERNETES_GATEWAY_RUNTIME_ENTRYPOINT,
+          tmpfs,
+          volumes: [...volumes, `${source}:${target}:ro`],
+          withAppServer: false,
+          extraEnvironment: [
+            "OPENCLAW_NATIVE_WORKER_PROFILE=dedicated-native",
+            "OPENCLAW_WORKSPACE_NODE_ID=" + nodeId,
+            "OPENCLAW_PLUGIN_RUNTIME_JSON=" + JSON.stringify({ manifest }),
+            ...(binding
+              ? [
+                  managedPackages({
+                    kind: "mcp",
+                    id: slack.id,
+                    packageName: slack.packageName,
+                    slotId: slack.slotId,
+                    releaseSha256: slack.releaseSha256,
+                    toolNames: binding.toolNames,
+                    approvalToolNames: binding.approvalToolNames,
+                  }),
+                ]
+              : []),
+          ],
+        });
+        const { stdout } = await runDocker(["exec", containerName, "cat", nativePath]);
+        const config = decodedRecord(stdout);
+        const entries = asRecord(asRecord(config.plugins)?.entries);
+        const policy = asRecord(entries?.["oce-managed-mcp-policy"]);
+        if (ask) {
+          assert.equal(policy?.enabled, true);
+          assert.deepEqual(asRecord(policy?.config)?.servers, {
+            oce_mcp_slack: { slack_read_channel: "allow", slack_send_message: "ask" },
+          });
+        } else {
+          assert.notEqual(policy?.enabled, true);
+        }
+        // Dropping the approval rule must leave the selected tools available.
+        // Removing the package must remove the tool grants as well.
+        const grants = asRecord(asRecord(config.tools)?.gatewayPolicy)?.allow;
+        assert.ok(Array.isArray(grants));
+        for (const tool of tools) {
+          assert.equal(grants.includes("oce_mcp_slack_" + tool), selected);
+        }
+        await runDocker(["stop", "--time", "60", containerName]);
+        if (ask) {
+          // The registry refresh used by native installs requires offline state ownership.
+          // Persist the running Agent's actual Ask configuration before replacing its Pod.
+          await writeFile(nativeConfig, stdout);
+          await runDocker([
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--user",
+            "1000:1000",
+            ...tmpfs.flatMap((value) => ["--tmpfs", value]),
+            ...volumes.flatMap((value) => ["--volume", value]),
+            "--volume",
+            `${nativeConfig}:${nativePath}:ro`,
+            "--env",
+            `OPENCLAW_CONFIG_PATH=${nativePath}`,
+            "--env",
+            "OPENCLAW_STATE_DIR=/home/node/.openclaw",
+            "--entrypoint",
+            "node",
+            image,
+            "/app/openclaw.mjs",
+            "plugins",
+            "registry",
+            "--refresh",
+            "--json",
+          ]);
+        }
+      }
     },
   );
 
