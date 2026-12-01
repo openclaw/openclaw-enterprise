@@ -17,6 +17,11 @@ import { PresetFileError } from "./composition/installation-presets.ts";
 import { createOccLogger, createWorkerLogEmitter, emitOccLogEvent } from "./logging.ts";
 import { createControllerWorker, workerDatabasePoolOptions } from "./worker.ts";
 import { closeWorkerComposition } from "./worker/shutdown.ts";
+import {
+  createWorkerHealthTracker,
+  startWorkerHealthListener,
+  workerHealthConfiguration,
+} from "./worker/health-listener.ts";
 import { workerEnvironmentSettings } from "./worker/timer-settings.ts";
 import { PostgresMetricsSnapshot } from "@openclaw-enterprise/occ";
 import { createOccMetrics } from "./metrics/index.ts";
@@ -77,6 +82,9 @@ function workerStartupFailureCode(error) {
   if (/^OCC_WORKER_LIVENESS_PATH /.test(message)) {
     return "WORKER_LIVENESS_PATH_INVALID";
   }
+  if (/OCC_WORKER_HEALTH_|worker health listener/i.test(message)) {
+    return "WORKER_HEALTH_CONFIGURATION_INVALID";
+  }
   if (/stored Installation name breaks the Name rule/.test(message)) {
     return "INSTALLATION_NAME_INVALID";
   }
@@ -103,6 +111,8 @@ let startupConfiguration;
 let metricsPool;
 let metricsListener;
 let metricsClosing;
+let healthTracker;
+let healthListener;
 let receiptServer;
 let repositoryGitTransport;
 let preparedRepositoryGit;
@@ -120,6 +130,7 @@ async function closeMetrics() {
 try {
   const { databaseUrl, mode, databaseTimeoutMs, ...options } = configuration();
   const metricsSettings = metricsConfiguration(process.env, mode);
+  const healthSettings = workerHealthConfiguration(process.env, mode, metricsSettings?.port);
   startupConfiguration = await loadStartupConfigurationSnapshot({ mode });
   logging = startupConfiguration.logging;
   logger = createOccLogger({ component: "occ-worker", level: logging.level });
@@ -240,6 +251,14 @@ try {
     metrics = createOccMetrics("worker", () => snapshot.collect());
     metricsListener = await startMetricsListener(metrics, metricsSettings);
   }
+  healthTracker =
+    healthSettings === undefined
+      ? undefined
+      : createWorkerHealthTracker({
+          pollIntervalMs: options.pollIntervalMs,
+          leaseDurationMs: options.leaseDurationMs,
+          databaseTimeoutMs,
+        });
   worker = createControllerWorker({
     metrics,
     pool,
@@ -254,20 +273,31 @@ try {
           repositoryGitMaterial: preparedRepositoryGit.revisionMaterial,
           observeNativeRepositoryWithdrawal: preparedRepositoryGit.observeNativeWithdrawal,
         }),
-    ...(readinessPath === undefined
+    ...(readinessPath === undefined && healthTracker === undefined
       ? {}
       : {
-          onHealthy: () =>
-            writeFile(readinessPath, `${Date.now()}\n`, { encoding: "utf8", mode: 0o600 }),
+          onHealthy: async () => {
+            healthTracker?.recordHealthy();
+            if (readinessPath !== undefined) {
+              await writeFile(readinessPath, `${Date.now()}\n`, { encoding: "utf8", mode: 0o600 });
+            }
+          },
         }),
-    ...(livenessPath === undefined
+    ...(livenessPath === undefined && healthTracker === undefined
       ? {}
       : {
-          onProgress: () =>
-            writeFile(livenessPath, `${Date.now()}\n`, { encoding: "utf8", mode: 0o600 }),
+          onProgress: async () => {
+            healthTracker?.recordProgress();
+            if (livenessPath !== undefined) {
+              await writeFile(livenessPath, `${Date.now()}\n`, { encoding: "utf8", mode: 0o600 });
+            }
+          },
         }),
   });
   await worker.start();
+  if (healthSettings !== undefined && healthTracker !== undefined) {
+    healthListener = await startWorkerHealthListener(healthTracker, healthSettings);
+  }
 
   let closing = false;
   async function shutdown() {
@@ -278,6 +308,8 @@ try {
     try {
       await closeWorkerComposition({
         readinessPath,
+        markStopping: healthTracker === undefined ? undefined : () => healthTracker.markStopping(),
+        healthListener,
         repositoryGitTransport,
         preparedRepositoryGit,
         receiptServer,
@@ -293,6 +325,8 @@ try {
   process.once("SIGTERM", shutdown);
   process.once("SIGINT", shutdown);
 } catch (error) {
+  healthTracker?.markStopping();
+  await healthListener?.close().catch(() => {});
   await repositoryGitTransport?.close().catch(() => {});
   await preparedRepositoryGit?.close().catch(() => {});
   await receiptServer?.close().catch(() => {});

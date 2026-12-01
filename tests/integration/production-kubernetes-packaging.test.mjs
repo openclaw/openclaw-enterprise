@@ -644,11 +644,17 @@ test(
         );
       }
     }
-    const readinessMount = controller.volumeMounts.find(({ name }) => name === "worker-readiness");
-    assert.equal(readinessMount.readOnly, undefined);
     assert.equal(
-      controller.env.find(({ name }) => name === "OCC_WORKER_READINESS_PATH").value,
-      `${readinessMount.mountPath}/ready`,
+      controller.volumeMounts.find(({ name }) => name === "worker-readiness"),
+      undefined,
+    );
+    assert.deepEqual(
+      controller.env.find(({ name }) => name === "OCC_WORKER_HEALTH_HOST").valueFrom,
+      { fieldRef: { fieldPath: "status.podIP" } },
+    );
+    assert.equal(
+      controller.env.find(({ name }) => name === "OCC_WORKER_HEALTH_PORT").value,
+      "8081",
     );
 
     // Kubernetes rejects named container ports longer than 15 characters during admission.
@@ -1862,40 +1868,30 @@ test(
           failureThreshold: 120,
         });
       } else {
-        const readinessMount = container.volumeMounts.find(
-          ({ name }) => name === "worker-readiness",
+        assert.ok(!pod.volumes.some(({ name }) => name === "worker-readiness"));
+        assert.ok(!container.volumeMounts.some(({ name }) => name === "worker-readiness"));
+        assert.deepEqual(
+          container.env.find(({ name }) => name === "OCC_WORKER_HEALTH_HOST").valueFrom,
+          { fieldRef: { fieldPath: "status.podIP" } },
         );
-        assert.equal(readinessMount.readOnly, undefined);
         assert.equal(
-          container.env.find(({ name }) => name === "OCC_WORKER_READINESS_PATH").value,
-          `${readinessMount.mountPath}/ready`,
+          container.env.find(({ name }) => name === "OCC_WORKER_HEALTH_PORT").value,
+          "8081",
         );
-        // Liveness restarts a wedged run loop, so its progress marker must be writable too.
-        assert.equal(
-          container.env.find(({ name }) => name === "OCC_WORKER_LIVENESS_PATH").value,
-          `${readinessMount.mountPath}/alive`,
+        assert.ok(
+          container.ports.some((port) => port.name === "health" && port.containerPort === 8081),
         );
-        assert.deepEqual(container.readinessProbe.exec.command, [
-          "node",
-          "scripts/production-healthcheck.ts",
-          "worker",
-          "ready",
-        ]);
-        assert.deepEqual(container.livenessProbe.exec.command, [
-          "node",
-          "scripts/production-healthcheck.ts",
-          "worker",
-        ]);
-        // Each probe starts Node inside the worker's CPU limit: a 1 s timeout restarted
-        // healthy workers on a busy node (finding 2789), and a slow boot gets the API's
-        // 2 min before liveness starts.
-        assert.equal(container.readinessProbe.timeoutSeconds, 5);
-        assert.equal(container.livenessProbe.timeoutSeconds, 5);
+        assert.deepEqual(container.readinessProbe, {
+          httpGet: { path: "/readyz", port: "health" },
+          periodSeconds: 2,
+        });
+        assert.deepEqual(container.livenessProbe, {
+          httpGet: { path: "/healthz", port: "health" },
+        });
         assert.deepEqual(container.startupProbe, {
-          exec: container.livenessProbe.exec,
-          timeoutSeconds: 5,
-          periodSeconds: 5,
-          failureThreshold: 24,
+          httpGet: { path: "/healthz", port: "health" },
+          periodSeconds: 1,
+          failureThreshold: 120,
         });
       }
     }

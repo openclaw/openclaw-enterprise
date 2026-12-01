@@ -224,25 +224,23 @@ access; qualify worker, Agent, repository, and provider behavior separately.
 The [controller worker](../controller.md) uses a bootstrapped Installation and
 the API's migrated PostgreSQL database, not its listener or authentication settings.
 
-| Variable                            | Requirement or default         | Behavior                                                                                                                                                                         |
-| ----------------------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NODE_ENV`                          | `development` or `production`. | Both modes process Namespace and selected AgentRevision work through the selected Compute Driver.                                                                                |
-| `OCC_DATABASE_URL`                  | Required application-role URL. | Must use a `postgresql:` or `postgres:` connection to the API's PostgreSQL database.                                                                                             |
-| `OCC_CONFIG_PATH`                   | Required in production.        | Absolute startup YAML shared with the API; development omits it to use the Docker Compute default or sets it to explicitly select another trusted Driver set.                    |
-| `OCC_WORKER_POLL_INTERVAL_MS`       | `250`.                         | Positive integer controlling the delay between idle polling attempts; at most `2147483647`.                                                                                      |
-| `OCC_WORKER_LEASE_DURATION_MS`      | `5000`.                        | Positive integer controlling the claim lease in milliseconds; at most `2147483647`.                                                                                              |
-| `OCC_WORKER_MAX_ATTEMPTS`           | `5`.                           | Positive safe integer limiting attempts before permanent failure.                                                                                                                |
-| `OCC_WORKER_CONVERGENCE_TIMEOUT_MS` | `900000`.                      | Positive safe integer for [Namespace, Agent and live SandboxPolicy convergence](../controller/reconciliation.md#deferred-namespace-and-agent-convergence), including queue time. |
-| `OCC_WORKER_DATABASE_TIMEOUT_MS`    | `60000`.                       | Client-side bound on each worker query and connection; a silent connection is dropped and retried, and longer lock waits fail the pass as an attempt; at most `2147483647`.      |
-| `OCC_WORKER_READINESS_PATH`         | Optional absolute path.        | Writes a private freshness marker after real queue-health observations; required by packaged worker probes.                                                                      |
-| `OCC_WORKER_LIVENESS_PATH`          | Optional absolute path.        | Writes a private marker as the run loop makes progress, even through database outages; the packaged liveness probe restarts a worker whose marker is stale.                      |
+| Variable                                                | Requirement or default          | Behavior                                                                                                                                                      |
+| ------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                                              | `development` or `production`.  | Processes Namespace and selected AgentRevision work via the Compute Driver.                                                                                   |
+| `OCC_DATABASE_URL`                                      | Required app-role URL.          | `postgresql:` or `postgres:` URL to the API database.                                                                                                         |
+| `OCC_CONFIG_PATH`                                       | Required in production.         | Shared startup YAML; development omits it for Docker Compute or sets it for another Driver set.                                                               |
+| `OCC_WORKER_POLL_INTERVAL_MS`                           | `250`.                          | Idle polling delay in ms (≤ `2147483647`).                                                                                                                    |
+| `OCC_WORKER_LEASE_DURATION_MS`                          | `5000`.                         | Claim lease in ms (≤ `2147483647`).                                                                                                                           |
+| `OCC_WORKER_MAX_ATTEMPTS`                               | `5`.                            | Maximum attempts before permanent failure.                                                                                                                    |
+| `OCC_WORKER_CONVERGENCE_TIMEOUT_MS`                     | `900000`.                       | Timeout for [Namespace, Agent and SandboxPolicy convergence](../controller/reconciliation.md#deferred-namespace-and-agent-convergence), including queue time. |
+| `OCC_WORKER_DATABASE_TIMEOUT_MS`                        | `60000`.                        | Client-side query/connection bound (≤ `2147483647`); silent connections are dropped and retried, long lock waits fail the pass.                               |
+| `OCC_WORKER_HEALTH_HOST`, `OCC_WORKER_HEALTH_PORT`      | Optional pair (`8081` in Helm). | Serves kubelet `/healthz` and `/readyz` on loopback (dev) or Pod IP (prod), distinct from `OCC_METRICS_PORT`.                                                 |
+| `OCC_WORKER_READINESS_PATH`, `OCC_WORKER_LIVENESS_PATH` | Optional absolute paths.        | Private regular-file markers for Compose and marker-based exec probes (directories rejected).                                                                 |
 
-Packaged worker probes require regular marker files and refuse directory paths.
-
-The run loop writes the liveness marker at startup, at the start of every pass
-and on every claim renewal. A database outage keeps it moving; the packaged
-liveness probe fails only when it is older than
-`max(120 s, 240 polls, 6 leases, 2 database timeouts)`.
+The run loop records progress at startup, each pass, and claim renewals, so
+database outages keep liveness green while readiness expires. Liveness fails
+past `max(120 s, 240 polls, 6 leases, 2 database timeouts)`; readiness fails
+past `max(15 s, 60 polls, 3 leases)`.
 
 Start the worker only after the controller is healthy and the Installation exists:
 

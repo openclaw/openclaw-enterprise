@@ -328,6 +328,8 @@ resources:
 worker:
   # Set to 0 to install the API and run initialization before starting the worker.
   replicaCount: 1
+  # Private kubelet HTTP probe listener (/healthz and /readyz) on status.podIP.
+  healthPort: 8081
   # pollIntervalMs and leaseDurationMs are timer delays: at most 2147483647 ms.
   pollIntervalMs: 250
   leaseDurationMs: 5000

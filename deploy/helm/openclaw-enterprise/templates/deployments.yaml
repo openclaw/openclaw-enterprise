@@ -260,10 +260,6 @@ spec:
               - key: {{ $chatgpt.key | quote }}
                 path: admin-key
         {{- end }}
-        {{- else }}
-        - name: worker-readiness
-          emptyDir:
-            sizeLimit: 1Mi
         {{- end }}
       {{- if $oidcCa }}
       initContainers:
@@ -454,10 +450,12 @@ spec:
               value: "host-only-exchange"
             {{- end }}
             {{- else }}
-            - name: OCC_WORKER_READINESS_PATH
-              value: /run/openclaw-worker/ready
-            - name: OCC_WORKER_LIVENESS_PATH
-              value: /run/openclaw-worker/alive
+            - name: OCC_WORKER_HEALTH_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: OCC_WORKER_HEALTH_PORT
+              value: {{ $.Values.worker.healthPort | quote }}
             - name: OCC_WORKER_POLL_INTERVAL_MS
               value: {{ include "openclaw.positiveSafeInteger" (dict "name" "worker.pollIntervalMs" "value" $.Values.worker.pollIntervalMs "timer" true) | quote }}
             - name: OCC_WORKER_LEASE_DURATION_MS
@@ -556,11 +554,7 @@ spec:
               mountPath: /etc/openclaw/chatgpt
               readOnly: true
             {{- end }}
-            {{- else }}
-            - name: worker-readiness
-              mountPath: /run/openclaw-worker
             {{- end }}
-          {{- if or (eq $component "api") $.Values.metrics.enabled (and (eq $component "worker") $.Values.openshellGit.enabled) }}
           ports:
             {{- if and (eq $component "worker") $.Values.openshellGit.enabled }}
             - name: openshell-git
@@ -577,8 +571,10 @@ spec:
             - name: egress-tls
               containerPort: {{ $.Values.egressAuthority.port }}
             {{- end }}
+            {{- else }}
+            - name: health
+              containerPort: {{ $.Values.worker.healthPort }}
             {{- end }}
-          {{- end }}
           {{- if eq $component "api" }}
           readinessProbe:
             httpGet:
@@ -599,26 +595,27 @@ spec:
             periodSeconds: 1
             failureThreshold: 120
           {{- else }}
-          # Each worker probe starts a Node process inside the worker's CPU limit. It takes
-          # about 0.6 s when the worker uses its whole quota and several seconds when the
-          # node is overloaded, so the default 1 s timeout restarted healthy workers.
-          # Liveness detects a stuck run loop from the marker age, not from probe latency.
+          # The worker serves /healthz and /readyz in-process on its Pod IP, avoiding
+          # cold Node spawns inside its CPU limit. A 2 s readiness period lets the worker
+          # report ready promptly after its run loop completes the first queue-health pass.
           readinessProbe:
-            exec:
-              command: [node, scripts/production-healthcheck.ts, worker, ready]
-            timeoutSeconds: 5
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 2
           livenessProbe:
-            exec:
-              command: [node, scripts/production-healthcheck.ts, worker]
-            timeoutSeconds: 5
-          # Like the API, a slow boot gets 2 min before liveness starts. A 5 s period keeps
-          # the Node probe from taking CPU from the booting worker.
+            httpGet:
+              path: /healthz
+              port: health
+          # Like the API, a slow boot (module loading, database, Kubernetes preflight)
+          # gets 2 min before liveness starts. A 1 s period lets startup settle as soon
+          # as the worker starts listening.
           startupProbe:
-            exec:
-              command: [node, scripts/production-healthcheck.ts, worker]
-            timeoutSeconds: 5
-            periodSeconds: 5
-            failureThreshold: 24
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 1
+            failureThreshold: 120
           {{- end }}
         {{- if and (eq $component "worker") $repositoryBroker }}
       containers:

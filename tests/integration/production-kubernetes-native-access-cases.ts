@@ -1,16 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import {
-  chmod,
-  cp,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -56,7 +46,11 @@ const helm = process.env.OCC_HELM_BIN ?? "helm";
 
 const labels = Type.Record(Type.String(), Type.String());
 const namedEnvironment = Type.Array(
-  Type.Object({ name: Type.String(), value: Type.Optional(Type.String()) }),
+  Type.Object({
+    name: Type.String(),
+    value: Type.Optional(Type.String()),
+    valueFrom: Type.Optional(Type.Unknown()),
+  }),
 );
 const migrationJobSpec = Type.Object({
   template: Type.Object({ spec: Type.Object({ initContainers: Type.Array(Type.Unknown()) }) }),
@@ -76,10 +70,21 @@ const jobVolumesSpec = Type.Object({
 const jobTemplateLabelsSpec = Type.Object({
   template: Type.Object({ metadata: Type.Object({ labels }) }),
 });
-const workerProbe = Type.Object({ exec: Type.Object({ command: Type.Array(Type.String()) }) });
+const workerProbe = Type.Object({
+  exec: Type.Optional(Type.Object({ command: Type.Array(Type.String()) })),
+  httpGet: Type.Optional(
+    Type.Object({ path: Type.String(), port: Type.Union([Type.String(), Type.Integer()]) }),
+  ),
+  periodSeconds: Type.Optional(Type.Integer()),
+  failureThreshold: Type.Optional(Type.Integer()),
+  timeoutSeconds: Type.Optional(Type.Integer()),
+});
 const workerContainer = Type.Object({
   name: Type.String(),
   env: Type.Optional(namedEnvironment),
+  ports: Type.Optional(
+    Type.Array(Type.Object({ name: Type.Optional(Type.String()), containerPort: Type.Integer() })),
+  ),
   volumeMounts: Type.Optional(
     Type.Array(Type.Object({ name: Type.String(), mountPath: Type.String() })),
   ),
@@ -1311,26 +1316,46 @@ export async function checkStagedWorkerProbes(t: TestContext): Promise<void> {
 
   // The OIDC upgrade re-renders the chart before the first controller image cut.
   for (const isUpgrade of [false, true]) {
-    const current = await renderProductionChart({}, { isUpgrade });
-    const staged = await renderProductionChart({}, { chartDirectory, isUpgrade });
-    const expected = await resources(
-      current.stdout.replaceAll(
-        "scripts/production-healthcheck.ts",
-        "scripts/production-healthcheck.mjs",
+    const current = await resources((await renderProductionChart({}, { isUpgrade })).stdout);
+    const rendered = await resources(
+      (await renderProductionChart({}, { chartDirectory, isUpgrade })).stdout,
+    );
+    // Everything outside the worker Deployment stays identical to the current chart.
+    assert.deepEqual(
+      rendered.filter(
+        ({ kind, metadata }) => !(kind === "Deployment" && metadata.name.endsWith("-worker")),
+      ),
+      current.filter(
+        ({ kind, metadata }) => !(kind === "Deployment" && metadata.name.endsWith("-worker")),
       ),
     );
-    const rendered = await resources(staged.stdout);
-    assert.deepEqual(rendered, expected);
     const job = findResourceByComponent(rendered, "Job", "initialization");
     const migration = migrationFrom(job);
     assert.deepEqual(migration.args, [
       ...selectedImageMigrationEntry,
       ...(isUpgrade ? [] : ["--expect-empty"]),
     ]);
-    const worker = workerFrom(findResourceByComponent(rendered, "Deployment", "worker"));
-    assert.deepEqual(worker.readinessProbe.exec.command, readiness);
-    assert.deepEqual(worker.livenessProbe.exec.command, liveness);
-    assert.deepEqual(worker.startupProbe.exec.command, liveness);
+    const workerDeployment = findResourceByComponent(rendered, "Deployment", "worker");
+    const worker = workerFrom(workerDeployment);
+    assert.deepEqual(worker.readinessProbe.exec?.command, readiness);
+    assert.deepEqual(worker.livenessProbe.exec?.command, liveness);
+    assert.deepEqual(worker.startupProbe.exec?.command, liveness);
+    assert.equal(
+      worker.env?.find(({ name }) => name === "OCC_WORKER_READINESS_PATH")?.value,
+      "/run/openclaw-worker/ready",
+    );
+    assert.equal(
+      worker.env?.find(({ name }) => name === "OCC_WORKER_LIVENESS_PATH")?.value,
+      "/run/openclaw-worker/alive",
+    );
+    assert.equal(
+      worker.env?.some(({ name }) => name === "OCC_WORKER_HEALTH_HOST"),
+      false,
+    );
+    assert.equal(
+      worker.ports?.some(({ name }) => name === "health"),
+      false,
+    );
   }
 }
 
@@ -1355,72 +1380,69 @@ export async function checkProductionImageWorkerProbes(t: TestContext): Promise<
     ...inspectionArgs,
   ]);
   // The image built from this checkout must serve the unmodified release chart.
-  assert.equal(stdout.trim(), "ts");
+  assert.equal(stdout.trim(), "http");
   const chartDirectory = await initialUpgradeChart(repository, directory, stdout.trim());
   const objects = await resources((await renderProductionChart({}, { chartDirectory })).stdout);
   const worker = workerFrom(findResourceByComponent(objects, "Deployment", "worker"));
   const environment = worker.env;
-  const mounts = worker.volumeMounts;
   assert.ok(environment, "Expected the worker environment");
-  assert.ok(mounts, "Expected the worker volume mounts");
-  const marker = (key: string): string => {
-    const value = environment.find(({ name }) => name === key)?.value;
-    assert.ok(value, `Expected worker marker ${key}`);
-    return value;
-  };
-  const readiness = marker("OCC_WORKER_READINESS_PATH");
-  const liveness = marker("OCC_WORKER_LIVENESS_PATH");
-  const mountPath = mounts.find(({ name }) => name === "worker-readiness")?.mountPath;
-  assert.ok(mountPath, "Expected the worker readiness mount");
-  const ready = join(directory, "ready");
-  const alive = join(directory, "alive");
-  await chmod(directory, 0o755);
-  await writeFile(ready, "ready\n");
-  await writeFile(alive, "alive\n");
-  const probe = ([entrypoint, ...args]: readonly string[]) => {
-    assert.ok(entrypoint, "Expected a chart-derived probe entrypoint");
-    return execute(docker, [
-      "run",
-      "--rm",
-      "--network",
-      "none",
-      "--read-only",
-      "--user",
-      "1000:1000",
-      "--mount",
-      `type=bind,src=${directory},dst=${mountPath},readonly`,
-      "-e",
-      `OCC_WORKER_READINESS_PATH=${readiness}`,
-      "-e",
-      `OCC_WORKER_LIVENESS_PATH=${liveness}`,
-      "--entrypoint",
-      entrypoint,
-      image,
-      ...args,
-    ]);
-  };
-  const readyCommand = worker.readinessProbe.exec.command;
-  const liveCommand = worker.livenessProbe.exec.command;
-  const startupCommand = worker.startupProbe.exec.command;
-  for (const command of [readyCommand, liveCommand, startupCommand]) {
-    assert.deepEqual(await probe(command), { stdout: "", stderr: "" });
-  }
+  assert.deepEqual(environment.find(({ name }) => name === "OCC_WORKER_HEALTH_HOST")?.valueFrom, {
+    fieldRef: { fieldPath: "status.podIP" },
+  });
+  assert.equal(environment.find(({ name }) => name === "OCC_WORKER_HEALTH_PORT")?.value, "8081");
+  assert.deepEqual(worker.readinessProbe, {
+    httpGet: { path: "/readyz", port: "health" },
+    periodSeconds: 2,
+  });
+  assert.deepEqual(worker.livenessProbe, {
+    httpGet: { path: "/healthz", port: "health" },
+  });
+  assert.deepEqual(worker.startupProbe, {
+    httpGet: { path: "/healthz", port: "health" },
+    periodSeconds: 1,
+    failureThreshold: 120,
+  });
 
-  // A database outage leaves loop progress fresh while readiness expires.
-  const stale = new Date(Date.now() - 60_000);
-  await utimes(ready, stale, stale);
-  await assert.rejects(probe(readyCommand), {
-    code: 1,
-    stdout: "",
-    stderr: "The worker has not reported a recent healthy database observation.\n",
-  });
-  await rm(ready);
-  await assert.rejects(probe(readyCommand), {
-    code: 1,
-    stdout: "",
-    stderr: `ENOENT: no such file or directory, stat '${readiness}'\n`,
-  });
-  assert.deepEqual(await probe(liveCommand), { stdout: "", stderr: "" });
+  // Exercise the built image's HTTP health listener module under its read-only container user.
+  const verifyScript = [
+    "import assert from 'node:assert/strict';",
+    "import { createWorkerHealthTracker, startWorkerHealthListener } from './apps/controller/src/worker/health-listener.ts';",
+    "let now = 0;",
+    "const tracker = createWorkerHealthTracker({ pollIntervalMs: 250, leaseDurationMs: 5000, databaseTimeoutMs: 60000 }, () => now);",
+    "const listener = await startWorkerHealthListener(tracker, { host: '127.0.0.1', port: 0 });",
+    "try {",
+    "  assert.equal((await fetch(`${listener.url}/healthz`)).status, 503);",
+    "  assert.equal((await fetch(`${listener.url}/readyz`)).status, 503);",
+    "  tracker.recordProgress();",
+    "  assert.equal((await fetch(`${listener.url}/healthz`)).status, 200);",
+    "  assert.equal((await fetch(`${listener.url}/readyz`)).status, 503);",
+    "  tracker.recordHealthy();",
+    "  assert.equal((await fetch(`${listener.url}/readyz`)).status, 200);",
+    "  now = 60_000;",
+    "  assert.equal((await fetch(`${listener.url}/readyz`)).status, 503);",
+    "  assert.equal((await fetch(`${listener.url}/healthz`)).status, 200);",
+    "  now = 180_000;",
+    "  assert.equal((await fetch(`${listener.url}/healthz`)).status, 503);",
+    "} finally {",
+    "  await listener.close();",
+    "}",
+  ].join("\n");
+  const { stdout: listenerStdout, stderr: listenerStderr } = await execute(docker, [
+    "run",
+    "--rm",
+    "--network",
+    "none",
+    "--read-only",
+    "--user",
+    "1000:1000",
+    "--entrypoint",
+    "node",
+    image,
+    "--input-type=module",
+    "-e",
+    verifyScript,
+  ]);
+  assert.deepEqual({ stdout: listenerStdout, stderr: listenerStderr }, { stdout: "", stderr: "" });
 }
 
 export async function checkBootstrapKeyYamlScalars(): Promise<void> {

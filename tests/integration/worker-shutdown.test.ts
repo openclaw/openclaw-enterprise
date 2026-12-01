@@ -161,6 +161,10 @@ for (const failing of [
     await assert.rejects(
       closeWorkerComposition({
         readinessPath,
+        markStopping: () => {
+          events.push("stopping");
+        },
+        healthListener: { close: step("health") },
         repositoryGitTransport: { close: step("transport") },
         preparedRepositoryGit: { close: step("prepared") },
         receiptServer: {
@@ -175,8 +179,17 @@ for (const failing of [
       (error) => error === failures.get(failing.first),
     );
 
-    // The loop stops first and the worker's database pool closes last, with no step skipped.
-    assert.deepEqual(events, ["loop", "transport", "prepared", "receipt", "metrics", "worker"]);
+    // Stopping is marked first, the loop stops next, and the worker's database pool closes last, with no step skipped.
+    assert.deepEqual(events, [
+      "stopping",
+      "loop",
+      "health",
+      "transport",
+      "prepared",
+      "receipt",
+      "metrics",
+      "worker",
+    ]);
     await assert.rejects(lstat(readinessPath), { code: "ENOENT" });
     // The listener is gone and its socket removed: nothing keeps the process alive.
     assert.equal(await reach(receiptPath), "ENOENT");

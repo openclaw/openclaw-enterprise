@@ -86,7 +86,12 @@ const deploymentSpec = Type.Object({
   }),
 });
 const serviceSpec = Type.Object({
-  ports: Type.Array(Type.Object({ port: Type.Number() })),
+  ports: Type.Array(
+    Type.Object({
+      port: Type.Number(),
+      targetPort: Type.Optional(Type.Union([Type.Number(), Type.String()])),
+    }),
+  ),
 });
 const chartResources = Type.Array(
   Type.Object({
@@ -395,7 +400,7 @@ test(
       await assert.rejects(render(override), /scraperNamespaceLabels/);
     }
     // The API and worker run as UID 1000 without capabilities: a port below 1024 cannot bind.
-    for (const port of ["0", "010", "1023", "65536", "8080", "9.5"]) {
+    for (const port of ["0", "010", "1023", "65536", "8080", "8081", "9.5"]) {
       await assert.rejects(render({ "metrics.port": port }), /metrics.port/);
     }
     const lowestPort = await resources((await render({ "metrics.port": "1024" })).stdout);
@@ -468,6 +473,59 @@ test("the chart refuses an API port the server does not bind", tooling, async ()
     8081,
   );
 });
+
+test(
+  "the chart validates worker.healthPort and keeps it private to kubelet probes",
+  tooling,
+  async () => {
+    // The worker runs as UID 1000 without capabilities: a port below 1024 cannot bind.
+    for (const port of ["0", "010", "80", "1023", "65536", "9.5"]) {
+      await assert.rejects(
+        render({ "worker.healthPort": port }),
+        /worker\.healthPort must be an integer TCP port/,
+      );
+    }
+    await assert.rejects(
+      render({}, { strings: { "worker.healthPort": "99999999999999999999" } }),
+      /worker\.healthPort must be an integer TCP port/,
+    );
+    // Collisions with metrics or repository-credentials ports must fail at render time.
+    await assert.rejects(render({ "worker.healthPort": "9464" }), /metrics\.port/);
+    await assert.rejects(
+      render({ ...repositoryCredentialValues, "worker.healthPort": "8443" }),
+      /worker\.healthPort.*repository/,
+    );
+    const objects = await renderObjects({ "worker.healthPort": "8091" });
+    const container = firstContainer(
+      findResource(objects, "Deployment", "openclaw-enterprise-worker"),
+    );
+    assert.deepEqual(
+      container.env?.find((item) => item.name === "OCC_WORKER_HEALTH_HOST")?.valueFrom,
+      {
+        fieldRef: { fieldPath: "status.podIP" },
+      },
+    );
+    assert.equal(
+      container.env?.find((item) => item.name === "OCC_WORKER_HEALTH_PORT")?.value,
+      "8091",
+    );
+    assert.ok(
+      container.ports?.some((port) => port.name === "health" && port.containerPort === 8091),
+    );
+    // Default-deny stays in force: no NetworkPolicy or Service opens worker.healthPort to Pods.
+    const ingressPorts = objects
+      .filter(({ kind }) => kind === "NetworkPolicy")
+      .flatMap((policy) => spec(policy, policySpec).ingress ?? [])
+      .flatMap((rule) => rule.ports ?? [])
+      .map(({ port }) => port);
+    assert.ok(!ingressPorts.includes(8091));
+    const serviceTargetPorts = objects
+      .filter(({ kind }) => kind === "Service")
+      .flatMap((service) => spec(service, serviceSpec).ports)
+      .map(({ targetPort, port }) => targetPort ?? port);
+    assert.ok(!serviceTargetPorts.includes(8091) && !serviceTargetPorts.includes("health"));
+  },
+);
 
 // Kubernetes validates NetworkPolicy peers only when Helm applies them, after earlier objects
 // of the upgrade have changed, so the chart refuses a peer the API server would (finding 2336).

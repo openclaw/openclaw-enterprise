@@ -131,23 +131,31 @@ test(
     const readinessPath = join(directory, "ready");
     const metrics = await reservePort();
     t.after(() => metrics.release());
+    const health = await reservePort();
+    t.after(() => health.release());
 
-    const child = spawn(process.execPath, [...reservedPortArgs(metrics), workerEntrypoint], {
-      cwd: repository,
-      env: {
-        PATH: process.env.PATH,
-        ...compileCacheEnvironment,
-        NODE_ENV: "development",
-        OCC_DATABASE_URL: databaseUrl,
-        OCC_DOCKER_RUNTIME_IMAGE: await localRuntimeImage(),
-        OCC_WORKER_POLL_INTERVAL_MS: "50",
-        OCC_WORKER_READINESS_PATH: readinessPath,
-        OCC_METRICS_ENABLED: "true",
-        OCC_METRICS_HOST: "127.0.0.1",
-        OCC_METRICS_PORT: String(metrics.port),
+    const child = spawn(
+      process.execPath,
+      [...reservedPortArgs(metrics), ...reservedPortArgs(health), workerEntrypoint],
+      {
+        cwd: repository,
+        env: {
+          PATH: process.env.PATH,
+          ...compileCacheEnvironment,
+          NODE_ENV: "development",
+          OCC_DATABASE_URL: databaseUrl,
+          OCC_DOCKER_RUNTIME_IMAGE: await localRuntimeImage(),
+          OCC_WORKER_POLL_INTERVAL_MS: "50",
+          OCC_WORKER_READINESS_PATH: readinessPath,
+          OCC_WORKER_HEALTH_HOST: "127.0.0.1",
+          OCC_WORKER_HEALTH_PORT: String(health.port),
+          OCC_METRICS_ENABLED: "true",
+          OCC_METRICS_HOST: "127.0.0.1",
+          OCC_METRICS_PORT: String(metrics.port),
+        },
+        stdio: ["ignore", "pipe", "pipe"],
       },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    );
     // A worker that never exits is killed after the test, so it cannot outlive the file.
     // node:test runs after hooks in registration order, so the worker has stopped (and
     // cannot provision again) before its Docker resources are removed.
@@ -173,17 +181,29 @@ test(
           return undefined;
         }
         try {
-          const response = await fetch(`http://127.0.0.1:${metrics.port}/metrics`);
-          await response.arrayBuffer();
-          return response.status === 200 ? true : undefined;
+          const [metricsResponse, healthResponse, readyResponse] = await Promise.all([
+            fetch(`http://127.0.0.1:${metrics.port}/metrics`),
+            fetch(`http://127.0.0.1:${health.port}/healthz`),
+            fetch(`http://127.0.0.1:${health.port}/readyz`),
+          ]);
+          await Promise.all([
+            metricsResponse.arrayBuffer(),
+            healthResponse.arrayBuffer(),
+            readyResponse.arrayBuffer(),
+          ]);
+          return metricsResponse.status === 200 &&
+            healthResponse.status === 200 &&
+            readyResponse.status === 200
+            ? true
+            : undefined;
         } catch {
           return undefined;
         }
       },
       { timeoutMs: 30_000, intervalMs: 50 },
     );
-    // The child has bound the metrics port, so the reservation is no longer needed.
-    await metrics.release();
+    // The child has bound both listeners, so the reservations are no longer needed.
+    await Promise.all([metrics.release(), health.release()]);
     assert.ok(
       events(output).includes("worker.started"),
       `worker.started is logged before the worker reports ready:\n${output}`,

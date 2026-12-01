@@ -10,6 +10,10 @@ interface Closable {
 export interface WorkerComposition {
   /** The readiness marker the worker loop's health checks write. */
   readonly readinessPath?: string;
+  /** Marks the HTTP health tracker stopping before the loop drains. */
+  readonly markStopping?: () => void;
+  /** The worker's private HTTP health probe listener. */
+  readonly healthListener?: Closable;
   readonly repositoryGitTransport?: Closable;
   readonly preparedRepositoryGit?: Closable;
   readonly receiptServer?: Closable;
@@ -26,11 +30,13 @@ export interface WorkerComposition {
  */
 export function closeWorkerComposition(composition: WorkerComposition): Promise<void> {
   const { readinessPath } = composition;
+  composition.markStopping?.();
   return closeResources(
     { close: () => composition.worker.stopLoop() },
     readinessPath === undefined
       ? undefined
       : { close: () => unlink(readinessPath).catch(() => {}) },
+    composition.healthListener,
     composition.repositoryGitTransport,
     composition.preparedRepositoryGit,
     composition.receiptServer,

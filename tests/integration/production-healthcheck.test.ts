@@ -5,6 +5,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import {
+  createWorkerHealthTracker,
+  startWorkerHealthListener,
+  workerHealthConfiguration,
+} from "../../apps/controller/src/worker/health-listener.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const execute = promisify(execFile);
@@ -102,3 +107,144 @@ for (const mode of ["readiness", "liveness", "legacy liveness"]) {
     await probe();
   });
 }
+
+test("workerHealthConfiguration enforces explicit IP and mode bind boundaries", () => {
+  assert.equal(workerHealthConfiguration({}, "production"), undefined);
+  assert.throws(
+    () => workerHealthConfiguration({ OCC_WORKER_HEALTH_HOST: "10.0.0.5" }, "production"),
+    /must be set together/,
+  );
+  assert.throws(
+    () => workerHealthConfiguration({ OCC_WORKER_HEALTH_PORT: "8081" }, "production"),
+    /must be set together/,
+  );
+  assert.throws(
+    () =>
+      workerHealthConfiguration(
+        { OCC_WORKER_HEALTH_HOST: "10.0.0.5", OCC_WORKER_HEALTH_PORT: "9464" },
+        "production",
+        9464,
+      ),
+    /OCC_WORKER_HEALTH_PORT must be a distinct valid TCP port/,
+  );
+  assert.throws(
+    () =>
+      workerHealthConfiguration(
+        { OCC_WORKER_HEALTH_HOST: "localhost", OCC_WORKER_HEALTH_PORT: "8081" },
+        "development",
+      ),
+    /OCC_WORKER_HEALTH_HOST must be an explicit IP address/,
+  );
+  assert.throws(
+    () =>
+      workerHealthConfiguration(
+        { OCC_WORKER_HEALTH_HOST: "10.0.0.5", OCC_WORKER_HEALTH_PORT: "8081" },
+        "development",
+      ),
+    /Development worker health listener requires loopback/,
+  );
+  for (const host of ["0.0.0.0", "::", "::1", "127.0.0.1", "::ffff:10.0.0.5"]) {
+    assert.throws(
+      () =>
+        workerHealthConfiguration(
+          { OCC_WORKER_HEALTH_HOST: host, OCC_WORKER_HEALTH_PORT: "8081" },
+          "production",
+        ),
+      /Production worker health listener requires an explicit Pod interface address/,
+    );
+  }
+  assert.deepEqual(
+    workerHealthConfiguration(
+      { OCC_WORKER_HEALTH_HOST: "10.42.0.19", OCC_WORKER_HEALTH_PORT: "8081" },
+      "production",
+      9464,
+    ),
+    { host: "10.42.0.19", port: 8081 },
+  );
+  assert.deepEqual(
+    workerHealthConfiguration(
+      { OCC_WORKER_HEALTH_HOST: "127.0.0.1", OCC_WORKER_HEALTH_PORT: "8081" },
+      "development",
+    ),
+    { host: "127.0.0.1", port: 8081 },
+  );
+});
+
+test("worker HTTP health listener preserves readiness and liveness freshness semantics", async (t) => {
+  let now = 0;
+  const tracker = createWorkerHealthTracker(
+    { pollIntervalMs: 250, leaseDurationMs: 5_000, databaseTimeoutMs: 60_000 },
+    () => now,
+  );
+  assert.equal(tracker.readinessMaxAgeMs, 15_000);
+  assert.equal(tracker.livenessMaxAgeMs, 120_000);
+  const listener = await startWorkerHealthListener(tracker, { host: "127.0.0.1", port: 0 });
+  t.after(() => listener.close());
+
+  const get = async (path: string, method = "GET") => {
+    const response = await fetch(`${listener.url}${path}`, { method });
+    const text = await response.text();
+    return {
+      status: response.status,
+      cacheControl: response.headers.get("cache-control"),
+      allow: response.headers.get("allow"),
+      body: text ? JSON.parse(text) : undefined,
+    };
+  };
+
+  // Before loop progress or healthy observation, both probes refuse traffic.
+  assert.deepEqual(await get("/healthz"), {
+    status: 503,
+    cacheControl: "no-store",
+    allow: null,
+    body: { status: "unhealthy" },
+  });
+  assert.deepEqual(await get("/readyz"), {
+    status: 503,
+    cacheControl: "no-store",
+    allow: null,
+    body: { status: "not_ready" },
+  });
+
+  // Loop progress satisfies liveness while readiness waits for a healthy queue observation.
+  tracker.recordProgress();
+  assert.equal((await get("/healthz")).status, 200);
+  assert.equal((await get("/readyz")).status, 503);
+
+  tracker.recordHealthy();
+  assert.deepEqual(await get("/readyz"), {
+    status: 200,
+    cacheControl: "no-store",
+    allow: null,
+    body: { status: "ready" },
+  });
+
+  // Database outage: loop keeps progressing, so liveness stays 200 while readiness expires.
+  now = 20_000;
+  tracker.recordProgress();
+  assert.equal((await get("/healthz")).status, 200);
+  assert.equal((await get("/readyz")).status, 503);
+
+  // Wedged loop: once progress exceeds livenessMaxAgeMs, /healthz returns 503.
+  now = 150_000;
+  assert.equal((await get("/healthz")).status, 503);
+  assert.equal((await get("/readyz")).status, 503);
+
+  // Recovery restores both; markStopping immediately fails both during graceful shutdown.
+  tracker.recordProgress();
+  tracker.recordHealthy();
+  assert.equal((await get("/healthz")).status, 200);
+  assert.equal((await get("/readyz")).status, 200);
+  tracker.markStopping();
+  assert.equal((await get("/healthz")).status, 503);
+  assert.equal((await get("/readyz")).status, 503);
+
+  // Unknown paths and non-GET methods are rejected cleanly without leaking internals.
+  assert.equal((await get("/metrics")).status, 404);
+  assert.deepEqual(await get("/readyz", "POST"), {
+    status: 405,
+    cacheControl: "no-store",
+    allow: "GET",
+    body: undefined,
+  });
+});

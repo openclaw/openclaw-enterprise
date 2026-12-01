@@ -221,8 +221,11 @@ the auth factory repeat it. Endpoints include `/healthz` and `/readyz`.
 shares one application-pool `SELECT 1` per instance across overlapping `GET` and
 implicit `HEAD` probes, even after disconnects; later probes query again once it
 returns. API startup allows 120 one-second failures; readiness times out after one
-second. [Worker startup](../../scripts/production-healthcheck.ts) allows 24
-five-second failures.
+second. Worker startup serves `/healthz` and `/readyz` via
+`apps/controller/src/worker/health-listener.ts:startWorkerHealthListener` on its
+Pod IP (`worker.healthPort`, default `8081`), allowing 120 one-second startup
+failures and a two-second readiness period without spawning cold Node probe
+processes.
 
 `apps/controller/src/metrics/listener.ts:startMetricsListener`
 [bounds scrapes](../reference/metrics.md#configuration-and-access).
@@ -241,9 +244,10 @@ stop TokenService maintenance before closing the exchange binding,
 protected Driver, and database in order. Resource cleanup continues after an
 error and reports the first failure. Failed startup preserves its original error.
 
-`apps/controller/src/worker/shutdown.ts:closeWorkerComposition` stops the Worker
-loop and removes its readiness marker before closing the Git transport, prepared
-Git owner, receipt listener, metrics, and database. It continues after errors and logs
+`apps/controller/src/worker/shutdown.ts:closeWorkerComposition` marks the health
+tracker stopping, stops the Worker loop, removes any readiness marker, and closes
+the health listener, Git transport, prepared Git owner, receipt listener, metrics,
+and database. It continues after errors and logs
 `worker.error` with `SHUTDOWN_FAILED` (exit 1). An open listener holds the Pod
 until grace expires. Failed startup closes the installed Driver package, even
 if refused, and preserves the original error.

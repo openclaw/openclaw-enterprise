@@ -372,9 +372,9 @@ a failed retry keeps the active runtime) or whose predecessor stop yielded
 ## Debugging and Verification
 
 - `worker.started` names the Drivers. Ready `worker.health` confirms a work query.
-- `worker.startup-error` reports startup failures. The
-  [worker exec probe](../../scripts/production-healthcheck.ts) checks the
-  readiness and progress markers.
+- `worker.startup-error` reports startup failures. Kubernetes probes hit the
+  [worker health listener](../../apps/controller/src/worker/health-listener.ts);
+  marker deployments use [production-healthcheck](../../scripts/production-healthcheck.ts).
 - For queued work, compare API and worker database and Installation settings.
   Check `worker.completed` and `worker.error`. Check IAM for `ACTOR_REVOKED` or
   `AUTHORIZATION_DENIED`. `DEPENDENCY_UNAVAILABLE` retries within

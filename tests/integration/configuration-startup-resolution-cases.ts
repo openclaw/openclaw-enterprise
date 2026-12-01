@@ -610,6 +610,35 @@ export function registerStartupProcessResolutionCases(
     assert.deepEqual(await readdir(occupied), ["entry"]);
   });
 
+  test("worker refuses invalid HTTP health listener settings before opening PostgreSQL", async (t) => {
+    const path = await fixture(t);
+    const shared = productionEnvironment(path);
+    const invalidSettings = [
+      { OCC_WORKER_HEALTH_HOST: "10.0.0.10" },
+      { OCC_WORKER_HEALTH_HOST: "0.0.0.0", OCC_WORKER_HEALTH_PORT: "8081" },
+      { OCC_WORKER_HEALTH_HOST: "127.0.0.1", OCC_WORKER_HEALTH_PORT: "8081" },
+      {
+        OCC_WORKER_HEALTH_HOST: "10.0.0.10",
+        OCC_WORKER_HEALTH_PORT: "9464",
+        OCC_METRICS_ENABLED: "true",
+        OCC_METRICS_HOST: "10.0.0.10",
+        OCC_METRICS_PORT: "9464",
+      },
+    ];
+    const results = await settled(
+      invalidSettings.map((extra) =>
+        boot("apps/controller/src/worker.mjs", { ...shared, ...extra }),
+      ),
+    );
+    for (const worker of results) {
+      assert.equal(worker.status, 1);
+      assert.equal(
+        startupDiagnostic(worker.stderr, "worker.startup-error").code,
+        "WORKER_HEALTH_CONFIGURATION_INVALID",
+      );
+    }
+  });
+
   test("only the actual API process reads ChatGPT admin credentials and backend accounts require PostgreSQL", async (t) => {
     const path = await fixture(t, createChatGPTInstallation(installation));
     const shared = productionEnvironment(path);
