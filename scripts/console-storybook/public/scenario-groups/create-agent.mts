@@ -574,6 +574,21 @@ export const createAgentFormScenarios = {
       "If the form shows a model list, select Enter model ID manually. Change Model ID and leave the field. Check that the range error focuses Configuration JSON and the rejected draft is not rewritten. Restore the original Model ID, change only 1e400 to 2, and select Create Agent. Inspect the created Agent's Configuration for [1,2,3]. All saves and deployment state in this story are simulated.",
     ],
   },
+  createInvalidPluginSelections: {
+    group: "Pages/Create Agent",
+    name: "Invalid Plugin selections JSON",
+    path: create,
+    pluginCapabilities,
+    actions: [
+      ...provisionableForm,
+      { selector: ".plugin-json > summary", click: true },
+      { selector: "#agent-plugins", value: '{\n  "sample": {“enabled": false}\n}' },
+      { selector: ".plugin-json > summary", click: true },
+      click("Create Agent"),
+    ],
+    description:
+      'Press Shift+Right to select the curly quote, then type a straight double quote (").',
+  },
   createPluginsUnavailable: {
     group: "Pages/Create Agent",
     name: "Plugin discovery needs a service account credential",

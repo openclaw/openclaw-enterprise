@@ -378,17 +378,20 @@ interface Observation<T> {
   state?: unknown;
 }
 
+type PollResult<T> = Observation<T> | null | undefined;
+
 export async function waitFor<T = undefined>(
   description: string,
-  operation: Operation<Observation<T> | null | undefined>,
+  operation: (hasTime: () => boolean) => PollResult<T> | PromiseLike<PollResult<T>>,
   timeout: number | null,
   { now = Date.now, sleep = delay }: Clock = {},
 ): Promise<T | undefined> {
   validTimeout(timeout);
   const deadline = now() + timeout;
-  let last: Observation<T> | null | undefined;
-  while (now() < deadline) {
-    last = await operation();
+  const hasTime = () => now() < deadline;
+  let last: PollResult<T>;
+  while (hasTime()) {
+    last = await operation(hasTime);
     if (now() > deadline) {
       break;
     }

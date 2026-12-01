@@ -5,6 +5,8 @@ export const PluginsApiKeySource = story("pluginsApiKeySource");
 
 export default { title: "Pages/Agent detail" };
 
+export const SelectImportedRelease = story("pluginImportAgent");
+
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {

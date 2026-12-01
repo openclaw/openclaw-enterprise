@@ -18,6 +18,7 @@ import {
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
@@ -186,6 +187,248 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   await enabled.uncheck();
   await save(false);
   catalog.release();
+});
+
+test("A Namespace publisher can import without Agents, then an Agent owner can select the release", async (t) => {
+  const { fixture, namespace: resource } = await createSlackSourceConsoleFixture(
+    t,
+    "Namespace plugin import",
+  );
+  const namespace = entity(resource);
+  for (const driver of [
+    new OCCPluginDriver(),
+    createTestKubernetesComputeDriver("compute-namespace-plugin"),
+  ]) {
+    controller(fixture).registerDriver(driver);
+    controller(fixture).selectDriver(driver.capability, driver.id);
+  }
+  // Publication belongs to the Namespace and must not require an Agent to exist or be readable.
+  const publisher = record(
+    await fixture.createNamespaceMember("plugin-publisher", namespace.id, [
+      ["read", "namespace"],
+      ["publish_plugins", "namespace"],
+    ]),
+  );
+  const { page: publishPage } = await newPage(t, fixture, { browser });
+  await login(
+    publishPage,
+    fixture,
+    new URL("/console/namespaces", fixture.origin).href,
+    record(publisher.credentials),
+  );
+  await publishPage
+    .getByRole("button", { name: "Import plugin into Namespace plugin import" })
+    .click();
+  const archive = await importedPluginPackage(t, "readable marker", {
+    mcpUrl: "https://reports.example.com/mcp",
+    secondMcpUrl: "https://secondary.example.com/mcp",
+  });
+  await publishPage.getByLabel("Package archive").setInputFiles({
+    name: "reports.tgz",
+    mimeType: "application/gzip",
+    buffer: Buffer.from(archive, "base64"),
+  });
+  const preview = publishPage.waitForResponse((response) =>
+    response.url().endsWith("/plugin-releases/preview"),
+  );
+  await publishPage.getByRole("button", { name: "Preview package", exact: true }).click();
+  const reviewed = responseData(await (await preview).json());
+  assert.deepEqual(reviewed.skills, ["import-probe"]);
+  await publishPage.getByText(/A workspace skill with the same name/).waitFor();
+  const digest = text(reviewed.digest);
+  const publish = publishPage.waitForResponse(
+    (response) =>
+      response.url().endsWith("/plugin-releases") && response.request().method() === "POST",
+  );
+  await publishPage.getByRole("button", { name: "Publish to Namespace", exact: true }).click();
+  assert.equal(responseData(await (await publish).json()).digest, digest);
+  await publishPage
+    .getByText("Release published to this Namespace’s plugin catalog.", { exact: true })
+    .waitFor();
+
+  // Publication updates the Namespace inventory. Only an explicit Agent save stages the release for deployment.
+  const agent = agentEntity(
+    await fixture.createAgent(
+      namespace.id,
+      "Report reader",
+      {},
+      { executionMode: "dedicated", harnessAuth: null },
+    ),
+  );
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      namespaceId: namespace.id,
+      displayName: "Reports API",
+      mode: "static_bearer",
+      destinations: [
+        { method: "POST", host: "reports.example.com", port: 443, path: "/mcp" },
+        { method: "POST", host: "secondary.example.com", port: 443, path: "/mcp" },
+      ],
+    },
+  });
+  assert.equal(template.status, 201);
+  const created = await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+    body: {
+      name: "Reports account",
+      type: "static",
+      connectionTemplateId: entity(template.data).id,
+      secret: crypto.randomUUID(),
+    },
+  });
+  assert.equal(created.status, 201);
+  const sourceId = entity(created.data).id;
+  const principalId = text(record(agent).servicePrincipalId);
+  fixture.policy.identities.push({
+    kind: "service_principal",
+    id: principalId,
+    namespaceId: namespace.id,
+    agentId: agent.id,
+  });
+  grantRole(fixture.policy, principalId, {
+    id: `managed-discovery-${sourceId}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: sourceId },
+  });
+  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const pluginId = "occ-import:" + digest;
+  const title = "import-probe 1.0.0 (" + digest.slice(0, 12) + ")";
+  const existing = responseData(await fixture.request("GET", path)).plugins;
+  assert.equal(record(existing ?? {})[pluginId], undefined);
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, url);
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  await dialog.getByRole("button", { name: title, exact: true }).click();
+  await dialog.getByRole("button", { name: "Add " + title, exact: true }).click();
+  await dialog.getByText("https://reports.example.com/mcp", { exact: true }).waitFor();
+  const account = dialog.getByRole("combobox", { name: "probe", exact: true });
+  // An imported server specifies an endpoint, without a fixed OAuth issuer.
+  // The account picker must offer only matching MCP Templates, even when another
+  // server uses the same issuer. This fixture simulates the template list only.
+  const templatesUrl = new URL(`/namespaces/${namespace.id}/connection-templates`, fixture.origin)
+    .href;
+  await page.route(
+    templatesUrl,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        json: {
+          data: ["reports", "secondary"].map((host) => ({
+            id: host,
+            displayName: host,
+            current: {
+              mode: "mcp_discovery",
+              issuer: "https://login.example.com/",
+              mcp: { serverUrl: `https://${host}.example.com/mcp` },
+            },
+          })),
+        },
+      }),
+    { times: 1 },
+  );
+  await dialog.getByRole("button", { name: "Connect account", exact: true }).click();
+  const connect = page.getByRole("dialog", { name: "Connect an account", exact: true });
+  const templates = connect.getByRole("combobox", { name: "Connection template for probe" });
+  await templates.waitFor();
+  assert.deepEqual(
+    await templates
+      .locator("option")
+      .evaluateAll((options: HTMLOptionElement[]) =>
+        options.map((option) => option.value).filter(Boolean),
+      ),
+    ["reports"],
+  );
+  await connect.getByRole("button", { name: "Cancel", exact: true }).click();
+  await account.selectOption(sourceId);
+  // Simulate only the provider's tool list. The controller still owns publication,
+  // eligibility, the saved Agent binding and the release digest checked below.
+  const detailsUrl = new URL(path + "/plugins/details", fixture.origin).href;
+  await page.route(
+    detailsUrl,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        json: {
+          data: {
+            id: pluginId,
+            name: title,
+            tools: [{ id: "publish_report", name: "publish_report" }],
+          },
+        },
+      }),
+    { times: 1 },
+  );
+  const loaded = await discoveryResponse(page, detailsUrl, () =>
+    dialog.getByRole("button", { name: "Load tools for " + title, exact: true }).click(),
+  );
+  assert.deepEqual(loaded.request().postDataJSON(), {
+    pluginId,
+    managedConnection: { slot: "probe", sourceId },
+  });
+  const tool = dialog.getByRole("checkbox", {
+    name: "publish_report enabled override",
+    exact: true,
+  });
+  await tool.check();
+  const toolRow = dialog.locator('details.plugin-tool-row[data-tool="publish_report"]');
+  await toolRow.locator("summary").click();
+  await toolRow.getByRole("combobox", { name: /approval/i }).selectOption("all_actions");
+  // A second server may expose the same upstream name. Removing its account
+  // must preserve the first server's tool grant and its approval requirement.
+  const chooseServer = dialog.getByRole("combobox", { name: "MCP server", exact: true });
+  await chooseServer.selectOption("secondary");
+  const secondAccount = dialog.getByRole("combobox", { name: "secondary", exact: true });
+  await secondAccount.selectOption(sourceId);
+  assert.equal(await tool.count(), 0, "A sibling server cannot reuse the first discovery.");
+  await page.route(
+    detailsUrl,
+    (route) =>
+      route.fulfill({
+        status: 200,
+        json: {
+          data: {
+            id: pluginId,
+            name: title,
+            tools: [{ id: "publish_report", name: "publish_report" }],
+          },
+        },
+      }),
+    { times: 1 },
+  );
+  const siblingTools = await discoveryResponse(page, detailsUrl, () =>
+    dialog.getByRole("button", { name: "Load tools for " + title, exact: true }).click(),
+  );
+  assert.deepEqual(siblingTools.request().postDataJSON(), {
+    pluginId,
+    managedConnection: { slot: "secondary", sourceId },
+  });
+  assert.equal(await tool.isChecked(), false);
+  await tool.check();
+  await secondAccount.selectOption("");
+  await chooseServer.selectOption("probe");
+  assert.equal(await tool.isChecked(), true);
+  assert.equal(
+    await dialog.getByRole("checkbox", { name: "Enable " + title, exact: true }).isChecked(),
+    true,
+  );
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+  await page.getByText("Plugin selections saved.", { exact: true }).waitFor();
+  assert.deepEqual(record(responseData(await fixture.request("GET", path)).plugins)[pluginId], {
+    enabled: true,
+    driverPolicy: {
+      releaseSha256: digest,
+      servers: {
+        probe: {
+          sourceId,
+          toolNames: ["publish_report"],
+          tools: { publish_report: { approval: "all_actions" } },
+        },
+      },
+    },
+  });
 });
 
 async function defaultCatalogAgent(t: TestContext) {
@@ -3459,6 +3702,158 @@ async function savedSlackDirectoryAgent(t: TestContext, options: { harnessAuth?:
   const requests = apiRequests(page, fixture.origin);
   return { fixture, namespace, agent, pluginId, toolId, botSource, page, requests };
 }
+
+test("Paging a saved tool's approvers keeps the focused search and new people in view", async (t) => {
+  const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =
+    await savedSlackDirectoryAgent(t, { harnessAuth: null });
+  await page.setViewportSize({ width: 1440, height: 480 });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const browse = { sourceId: botSource.id, kind: "users", agentId: agent.id, provider: "slack" };
+  const lookupPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
+  const directoryUrl = `${fixture.origin}${lookupPath}`;
+  const workspace = { workspaceId: "TTEST123", workspaceName: "Test workspace" };
+  // The picker splits this one directory response into five people, then two.
+  const candidates = [
+    { id: "UTEST101", displayName: "Alex Chen", name: "alex.chen" },
+    { id: "UTEST102", displayName: "Alex Chen", name: "alex.c" },
+    { id: "UTEST103", displayName: "Sam Lee", name: "sam.lee" },
+    { id: "UTEST104", displayName: "Riley Park", name: "riley.park" },
+    { id: "UTEST105", displayName: "Morgan Kim", name: "morgan.kim" },
+    { id: "UTEST106", displayName: "Jordan Bell", name: "jordan.bell" },
+    { id: "UTEST107", displayName: "Taylor Reed", name: "taylor.reed" },
+  ];
+  const meta = { requestId: "req_test_slack_directory" };
+  await page.route(directoryUrl, (route) => {
+    const body = lookupBody(route.request().postDataJSON());
+    const data =
+      body.kind === "users" && !body.ids && !body.query && !body.cursor
+        ? { ...workspace, candidates, complete: false, nextCursor: "more-people" }
+        : {
+            ...workspace,
+            candidates:
+              body.kind === "channels" && (!body.ids || body.ids.includes("CEXIST123"))
+                ? [{ id: "CEXIST123", name: "existing-room" }]
+                : [],
+            complete: true,
+          };
+    return route.fulfill({ json: { data, meta } });
+  });
+  const catalog = responseTo(page, "POST", `${fixture.origin}${path}/plugins`);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  assert.equal((await catalog).status(), 200);
+  await waitForEnabled(dialog.getByText("Load plugins", { exact: true }));
+  await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
+  await pluginRow(dialog, pluginId).click();
+  const tool = dialog.locator(`details.plugin-tool-row[data-tool="${toolId}"]`);
+  await tool.locator("summary").click();
+  await tool.getByRole("combobox", { name: / tool approvers mode$/u }).selectOption("chosen");
+  const people = tool.getByRole("combobox", { name: / tool approvers people$/u });
+  const next = tool.getByRole("button", { name: "Next page" });
+  const previous = tool.getByRole("button", { name: "Previous page" });
+  const pane = dialog.locator(".plugin-detail");
+  const draft = page.locator("#agent-plugins");
+  const before = await draft.inputValue();
+  const first = await discoveryResponse(page, directoryUrl, () => people.click());
+  assert.deepEqual(lookupBody(first.request().postDataJSON()), browse);
+  await tool.getByRole("option", { name: /Morgan Kim.*@morgan\.kim/u }).waitFor();
+
+  // A clipped option is still "visible" to Playwright. Hit-test each label without scrolling it.
+  async function expectPage(identities: [string, string][]) {
+    await nextFrames(page);
+    for (const [name, handle] of identities) {
+      const option = tool.getByRole("option").filter({ hasText: handle });
+      assert.equal(await option.getAttribute("aria-selected"), "false");
+      for (const label of [name, handle]) {
+        assert.ok(
+          await option.getByText(label, { exact: true }).evaluate((node) => {
+            const { left, right, top, bottom } = node.getBoundingClientRect();
+            return [left + 1, right - 1].every((x) =>
+              [top + 1, bottom - 1].every((y) => node.contains(document.elementFromPoint(x, y))),
+            );
+          }),
+          `${label} is readable in the scrolled pane`,
+        );
+      }
+    }
+    assert.ok(await people.evaluate(hasVisibleFocus));
+    assert.ok(
+      await people.evaluate((node) => {
+        const box = node.closest(".slack-directory-input")!;
+        const clip = node.closest(".plugin-detail")!;
+        const style = getComputedStyle(box);
+        const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+        const top = clip.getBoundingClientRect().top + clip.clientTop;
+        const rect = box.getBoundingClientRect();
+        return rect.top - ring >= top && rect.bottom + ring <= top + clip.clientHeight;
+      }),
+      "the search and its focus ring fit inside the pane",
+    );
+    assert.equal(await people.getAttribute("aria-activedescendant"), null);
+    assert.equal(await tool.locator(".slack-directory-chip").count(), 0);
+    assert.equal(await draft.inputValue(), before);
+  }
+
+  assert.equal(pathRequests(requests, "POST", lookupPath).length, 1);
+  await next.evaluate((node) => node.scrollIntoView({ block: "end" }));
+  assert.ok(
+    await people.evaluate(
+      (node) =>
+        node.getBoundingClientRect().bottom <
+        node.closest(".plugin-detail")!.getBoundingClientRect().top,
+    ),
+    "reaching Next has scrolled the search above the pane",
+  );
+  await next.click();
+  await expectPage([
+    ["Jordan Bell", "@jordan.bell"],
+    ["Taylor Reed", "@taylor.reed"],
+  ]);
+  await previous.evaluate((node) => node.scrollIntoView({ block: "end" }));
+  await previous.press("Enter");
+  await expectPage([["Alex Chen", "@alex.chen"]]);
+  assert.equal(pathRequests(requests, "POST", lookupPath).length, 1);
+
+  // A later cursor reply must respect a scroll the reader made while waiting.
+  await next.click();
+  await tool.getByRole("option", { name: /Taylor Reed.*@taylor\.reed/u }).waitFor();
+  const more = { id: "UTEST108", displayName: "Casey Hill", name: "casey.hill" };
+  const held = await holdRequests(t, page, directoryUrl, {
+    method: "POST",
+    once: true,
+    fulfill: { json: { data: { ...workspace, candidates: [more], complete: true }, meta } },
+  });
+  await next.click();
+  await held.requested;
+  assert.equal(lastBody(pathRequests(requests, "POST", lookupPath)).cursor, "more-people");
+  await nextFrames(page);
+  const height = await pane.evaluate((node) => node.clientHeight);
+  await pane.hover({ position: { x: 2, y: 2 } });
+  const beforeWheel = await pane.evaluate((node) => node.scrollTop);
+  await page.mouse.wheel(0, -2 * height);
+  await page.waitForFunction(() => {
+    const input = document.activeElement;
+    const clip = input?.closest(".plugin-detail");
+    return input && clip && input.getBoundingClientRect().top > clip.getBoundingClientRect().bottom;
+  });
+  await nextFrames(page);
+  const moved = await pane.evaluate((node) => node.scrollTop);
+  assert.ok(moved < beforeWheel, "the wheel moved the pane up while the reply was held");
+  const continuation = await discoveryResponse(page, directoryUrl, async () => held.release());
+  assert.deepEqual(lookupBody(continuation.request().postDataJSON()), {
+    ...browse,
+    cursor: "more-people",
+  });
+  await tool.getByRole("option", { name: /Casey Hill.*@casey\.hill/u }).waitFor();
+  await nextFrames(page);
+  assert.equal(await pane.evaluate((node) => node.scrollTop), moved);
+  assert.equal(await people.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await draft.inputValue(), before);
+  await settlePageRequests(page);
+  assert.equal(pathRequests(requests, "POST", lookupPath).length, 2);
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+});
 
 test("A saved plugin keeps an unfinished approver search when its catalog loads", async (t) => {
   const { fixture, namespace, agent, pluginId, toolId, botSource, page, requests } =

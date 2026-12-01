@@ -1,7 +1,7 @@
 import {
   openShellGitRetentionKind,
   projectOpenShellGitRetention,
-} from "./openshell-git-retention.mjs";
+} from "./openshell-git-retention.ts";
 import { openShellProgress } from "./openshell-progress.ts";
 import { isRecord } from "./records.ts";
 

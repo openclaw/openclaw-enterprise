@@ -1,5 +1,5 @@
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
-import { admitsFrozenWorkspace } from "./inspected-workspace-release.ts";
+import { admitsFrozenWorkspace } from "./repository-workspace.ts";
 import { stagedCredentialPolicies } from "./openshell-staged-credential-policy.ts";
 import {
   narrowOpenShellRepositoryRoutes,
@@ -77,7 +77,7 @@ import {
   managedCredentialBinding,
   managedMcpCredentialBinding,
   managedMcpInstalls,
-  managedInstalls,
+  managedInstallsForReleases,
 } from "../plugin/managed-catalog.ts";
 import { managedGoogleInstall } from "../plugin/google-workspace/install.ts";
 import { openShellLogDecisions } from "./openshell-log-decisions.ts";
@@ -97,6 +97,7 @@ import {
 } from "./openshell-policy.ts";
 import type {
   SandboxNetworkGrant,
+  SandboxNetworkPolicyScope,
   RepositoryNetworkPolicy,
   ProtectedCodexArtifactPolicyAdmission,
   SandboxPolicySnapshot,
@@ -4028,8 +4029,8 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       managedCredentialEnvironment,
       managedCredentialAliasesEnvironment,
       ...(!codex
-        ? managedInstalls.flatMap(({ credentials }) =>
-            Object.values(credentials).map((slot) => slot.delivery.env),
+        ? managedInstallsForReleases(context.revision.plugins?.importedReleases).flatMap(
+            ({ credentials }) => Object.values(credentials).map((slot) => slot.delivery.env),
           )
         : []),
       ...(context.requirements.loginMode === "chatgptAuthTokens" ? ["CODEX_ACCESS_TOKEN"] : []),
@@ -5352,11 +5353,15 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   admitRepositoryNetworkPolicy(
     policy: RepositoryNetworkPolicy,
     network: SandboxPolicySnapshot,
+    scope?: SandboxNetworkPolicyScope,
   ): SandboxPolicySnapshot["defaults"] {
     if (this.options.integrationMode === "service" || this.stagedRepositoryPolicy) {
       if (
         Array.isArray(policy.grants) &&
-        isDeepStrictEqual(network, this.admitNetworkPolicy(network.additions, network.version))
+        isDeepStrictEqual(
+          network,
+          this.admitNetworkPolicy(network.additions, network.version, undefined, scope),
+        )
       ) {
         return network.defaults;
       }
@@ -5414,13 +5419,32 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     this.openShellGit.validateRepositoryNetworkPolicy(revision);
   }
 
+  private deploymentNetworkDefaults(version: number, consumer: string | null | undefined) {
+    const defaults = networkPolicies(this.options);
+    if (consumer === undefined || !this.options.policy.codexArtifactRuleNames?.length) {
+      return defaults;
+    }
+    const { declaredRuleNames } = this.admitProtectedCodexArtifactPolicy(version);
+    for (const name of declaredRuleNames) {
+      const rule = defaults[name]!;
+      const binaries = rule.binaries.filter(({ path }) => path === consumer);
+      if (binaries.length === 0) {
+        delete defaults[name];
+      } else {
+        defaults[name] = { ...rule, binaries };
+      }
+    }
+    return defaults;
+  }
+
   admitNetworkPolicy(
     additions: readonly SandboxNetworkGrant[],
     version: number,
     defaults?: SandboxPolicySnapshot["defaults"],
-    scope?: { readonly repositoryCredentials?: boolean },
+    scope?: SandboxNetworkPolicyScope,
   ): SandboxPolicySnapshot {
-    const rules = defaults ?? networkPolicies(this.options);
+    const rules =
+      defaults ?? this.deploymentNetworkDefaults(version, scope?.pluginArtifactConsumer);
     // First, so the named refusal answers even when another check below would also fail.
     if (scope?.repositoryCredentials === true) {
       const overlap = this.gitRouteOverlap(rules, additions);

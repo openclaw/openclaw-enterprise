@@ -10,13 +10,17 @@ import {
   type ControllerOptions,
   type ReconciliationOperation,
 } from "./controller-composition.ts";
-import { type NamespaceLifecycleEvidence } from "./namespace-lifecycle.ts";
+import {
+  type NamespaceLifecycleEvidence,
+  type NamespaceLifecycleOptions,
+} from "./namespace-lifecycle.ts";
 import type {
   AgentCredentialPushAudit,
   AgentCredentialPushResult,
   PushAgentCredentialsInput,
 } from "./agent-credential-retry.ts";
 import { type CreateNamespaceInput } from "./namespace-operations.ts";
+import type { PluginReleasePublication } from "./plugin-releases.ts";
 import {
   type CreateConnectionTemplateInput,
   type DiscoverMcp,
@@ -1489,6 +1493,24 @@ export class OpenClawController {
     );
   }
 
+  async authorizePluginPublication(principalId: string, namespaceId: string): Promise<void> {
+    return this.composition.pluginReleases.authorizePluginPublication(principalId, namespaceId);
+  }
+
+  async importPluginRelease(
+    principalId: string,
+    namespaceId: string,
+    input: { readonly archiveBase64: string; readonly marketplaceEntry?: string },
+    publication?: PluginReleasePublication,
+  ) {
+    return this.composition.pluginReleases.importPluginRelease(
+      principalId,
+      namespaceId,
+      input,
+      publication,
+    );
+  }
+
   async lookupChannelDirectory(
     principalId: string,
     namespaceId: string,
@@ -1888,8 +1910,9 @@ export class OpenClawController {
     target: "ready" | "deleted",
     signal: AbortSignal,
     record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult | NamespaceDeleteResult> {
-    return this.composition.observeNamespaceLifecycle(namespace, target, signal, record);
+    return this.composition.observeNamespaceLifecycle(namespace, target, signal, record, options);
   }
 
   /**
