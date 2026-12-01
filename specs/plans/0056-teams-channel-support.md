@@ -188,7 +188,7 @@ content rules check the Teams settings, and Helm validates both public
 listeners with one rule. The WebKit browser run and its CI lane were removed.
 The runtime guarded-fetch case proves only proxy selection, and First Agent
 Smoke sends an unsigned `POST` and a `GET` through Envoy to a Teams callback.
-The checks for this rework are recorded here at the final head.
+At `5e6d0d987` on macOS, the static and docs checks passed; 535 integration cases, 376 Kubernetes Compute conformance cases and 98 Helm packaging cases passed; and 1,548 of 1,574 Console browser cases passed, with the 19 failures also failing at `ea03f8078`. Helm rendered byte-identical manifests for valid values. The live Teams, directory, Helm channel-egress and Storybook evidence must be regenerated at the final head.
 
 ## Change record
 
