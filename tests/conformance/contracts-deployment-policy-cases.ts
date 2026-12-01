@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  conflictingAllowances,
+  validateMatches,
+} from "../../packages/contracts/src/deployment-request-match.ts";
+import {
   assertExecutionAdmission,
   assertExecutionReleaseAllowed,
   credentialProxyRoutingDetails,
@@ -928,5 +932,70 @@ export function registerDeploymentPolicyCases(): void {
       ["/proxyRouting/destinations", "INVALID_VALUE"],
     ]);
     assert.deepEqual(check([api, publicApi], false), [["/proxyRouting", "INVALID_VALUE"]]);
+  });
+
+  test("conflictingAllowances compares subjects explicitly instead of raw binary equality", () => {
+    const endpoint = { host: "api.example.org", ports: [{ from: 443, to: 443 }] };
+    const http = { type: "http", method: "POST", path: "/v1/responses" } as const;
+    const mcp = { type: "mcp", method: "tools/list", path: "/v1/responses" } as const;
+    const agentHttp: DeploymentRequestMatch = {
+      subject: "agent",
+      ...endpoint,
+      requestPolicy: http,
+    };
+    const agentUnrestricted: DeploymentRequestMatch = { subject: "agent", ...endpoint };
+    const agentMcp: DeploymentRequestMatch = { subject: "agent", ...endpoint, requestPolicy: mcp };
+    const nodeHttp: DeploymentRequestMatch = {
+      binary: "/usr/bin/node",
+      ...endpoint,
+      requestPolicy: http,
+    };
+    const nodeUnrestricted: DeploymentRequestMatch = { binary: "/usr/bin/node", ...endpoint };
+    const curlUnrestricted: DeploymentRequestMatch = { binary: "/usr/bin/curl", ...endpoint };
+
+    // Matching subjects with overlapping destinations and mixed selector kinds conflict.
+    assert.equal(conflictingAllowances(agentHttp, agentUnrestricted), true);
+    assert.equal(conflictingAllowances(agentHttp, agentMcp), true);
+    assert.equal(conflictingAllowances(nodeHttp, nodeUnrestricted), true);
+
+    // Distinct or malformed subjects never match as the same subject.
+    assert.equal(conflictingAllowances(nodeHttp, curlUnrestricted), false);
+    assert.equal(conflictingAllowances(agentHttp, nodeUnrestricted), false);
+    assert.equal(conflictingAllowances(nodeHttp, agentUnrestricted), false);
+    assert.equal(
+      conflictingAllowances(
+        { ...endpoint, requestPolicy: http } as unknown as DeploymentRequestMatch,
+        endpoint as unknown as DeploymentRequestMatch,
+      ),
+      false,
+    );
+    assert.equal(
+      conflictingAllowances(
+        {
+          subject: "agent",
+          binary: "/usr/bin/node",
+          ...endpoint,
+          requestPolicy: http,
+        } as unknown as DeploymentRequestMatch,
+        agentUnrestricted,
+      ),
+      false,
+    );
+
+    // validateMatches rejects overlapping mixed-selector Agent grants while allowing disjoint HTTP methods.
+    assert.deepEqual(
+      validateMatches([agentHttp, agentUnrestricted], "/allowed").map(({ path, code }) => [
+        path,
+        code,
+      ]),
+      [["/allowed/1", "INVALID_VALUE"]],
+    );
+    assert.deepEqual(
+      validateMatches(
+        [agentHttp, { subject: "agent", ...endpoint, requestPolicy: { ...http, method: "GET" } }],
+        "/allowed",
+      ),
+      [],
+    );
   });
 }
