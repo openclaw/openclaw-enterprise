@@ -176,39 +176,34 @@ async function smoke() {
     const initialized = Object.assign(setup, { namespaceId });
     assert.ok(initialized.namespaceId, "Local Setup created no default Namespace");
     const stack = initialized as SmokeStack;
-    const [reader] = await Promise.all([
-      smokeStep("install-reader", async () => {
-        const installedReader = await configureSmokeInstallation(stack);
-        // Gateway audit ingestion is available only on the chart's private listener.
-        const ordinaryAudit = await fetch(new URL("/internal/runtime-audit", stack.origin), {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: "{}",
-          redirect: "error",
-          signal: AbortSignal.timeout(30_000),
-        });
-        await ordinaryAudit.body?.cancel();
-        assert.equal(
-          ordinaryAudit.status,
-          404,
-          "the ordinary API listener exposes audit ingestion",
-        );
-        return installedReader;
-      }),
-      smokeStep("route-model", () =>
-        routeModelProvider(
-          stack,
-          modelDirectory,
-          process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
-            process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
-          {
-            credentialLabels: { salt: credentialSalt.toString("hex"), hashes: credentialHashes },
-            slackStandIn: true,
-            auditFailures: true,
-          },
-        ),
+    // Routing restarts CoreDNS. The reader's Helm upgrade needs DNS to reach PostgreSQL.
+    await smokeStep("route-model", () =>
+      routeModelProvider(
+        stack,
+        modelDirectory,
+        process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
+          process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
+        {
+          credentialLabels: { salt: credentialSalt.toString("hex"), hashes: credentialHashes },
+          slackStandIn: true,
+          auditFailures: true,
+        },
       ),
-    ]);
+    );
+    const reader = await smokeStep("install-reader", async () => {
+      const installedReader = await configureSmokeInstallation(stack);
+      // Gateway audit ingestion is available only on the chart's private listener.
+      const ordinaryAudit = await fetch(new URL("/internal/runtime-audit", stack.origin), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+      await ordinaryAudit.body?.cancel();
+      assert.equal(ordinaryAudit.status, 404, "the ordinary API listener exposes audit ingestion");
+      return installedReader;
+    });
     // Both Codex revisions must enroll after the serving API has started.
     const servingApi = await apiProcess(stack);
     const [embedded, codex, control] = await initialAdmissions({
