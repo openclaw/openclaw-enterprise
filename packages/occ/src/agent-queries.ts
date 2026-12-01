@@ -288,9 +288,11 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       const readable: Readonly<AgentRevisionSummary>[] = [];
       const listing = async (nextBefore?: number) => {
         const revisions: Readonly<AgentRevisionListing>[] = [];
-        for (const revision of readable) {
-          const key = `agent_revision:${revision.id}:reconcile`;
-          const work = await state.operations.findWork(key);
+        const keys = readable.map((revision) => `agent_revision:${revision.id}:reconcile`);
+        const workByKey = await state.operations.findWorkByKeys(keys);
+        for (const [index, revision] of readable.entries()) {
+          const key = keys[index]!;
+          const work = workByKey.get(key);
           const matches = work !== undefined && workMatchesRevision(work, revision);
           // A counted attempt already reads as running. An unclaimed queued deployment
           // needs its attempt evidence to distinguish waiting from running.
