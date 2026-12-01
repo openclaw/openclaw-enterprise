@@ -7,7 +7,7 @@ import {
 } from "../../apps/controller/src/auth/index.ts";
 import type { HumanAuthenticationRecovery } from "../../packages/occ/src/index.ts";
 import { cookieHeaderFromSetCookie } from "../../packages/utils/src/http.ts";
-import { assertApiError } from "../helpers/api-error.mjs";
+import { assertApiError } from "../helpers/api-error.ts";
 import {
   assertProviderAttached,
   assertReservedLane,
@@ -35,7 +35,7 @@ import {
 import { databaseUrl, requiresPostgres, testPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { within } from "../helpers/wait-for.ts";
-import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.mjs";
+import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.ts";
 
 const secondSubject = "9200002";

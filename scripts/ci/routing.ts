@@ -169,7 +169,7 @@ async function readManifestBytes(chunks: AsyncIterable<Uint8Array> | Iterable<Ui
   return bytes.subarray(0, length);
 }
 
-const transientHttpStatus = /^(?:408|429|5\d\d)$/;
+const transientHttpStatus = /^(?:408|429|5\d\d|618)$/;
 // Connection, DNS, reset and timeout errors, matching the curl exit codes
 // download-pinned.sh retries. TLS certificate errors and bad URLs are not here.
 const transientNetworkCodes = new Set([
@@ -217,7 +217,7 @@ export function isTransientFetchError(error: unknown): boolean {
 }
 
 // Same retry rule as scripts/ci/download-pinned.sh: transient network errors
-// and HTTP 408/429/5xx are retried (eight attempts, backoff doubling to a
+// and HTTP 408/429/5xx/618 are retried (eight attempts, backoff doubling to a
 // 20 s cap; schedule only when the delay fits the 120 s budget). Other errors
 // and HTTP statuses fail at once. The caller verifies the checksum, never retried.
 export async function fetchPinnedBytes(
@@ -395,6 +395,7 @@ async function applyControllers(
     `${basename(envoyGatewayManifest, ".yaml")}-controller.yaml`,
   );
   const envoyDocuments = (await readFile(envoyGatewayManifest, "utf8"))
+    .replace("extensionApis: {}", "extensionApis:\n      enableEnvoyPatchPolicy: true")
     .split(/^---\s*$/mu)
     .filter((document) => {
       if (!/^kind:\s*CustomResourceDefinition\s*$/mu.test(document)) {

@@ -9,7 +9,7 @@ import {
   type RepositoryGitRecipient,
 } from "../../packages/contracts/src/index.ts";
 import { ObservedHookPreview } from "../../apps/controller/src/drivers/egress-proxy/openshell-request-hook-preview.ts";
-import type { OpenShellOnlineHttpRequest } from "../../apps/controller/src/drivers/egress-proxy/openshell-online-authority.ts";
+import type { OpenShellOnlineHttpRequest } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-online-authority.ts";
 import type { OpenShellPreparedGitInstalled } from "../../apps/controller/src/drivers/egress-proxy/openshell-prepared-git-provider.ts";
 
 const mode = "request-hook-observed";
@@ -95,6 +95,21 @@ test("a per-start denial joins the authenticated request to the refusal actually
   );
   assert.equal(validRepositoryGitRecipient(recipient, "github_installation"), false);
   assert.equal(validRepositoryGitRecipient(recipient, "repository_git", mode), false);
+  const online = {
+    providerId: "provider",
+    attachmentEpoch: "attached",
+    authorization: "online-request" as const,
+  };
+  assert.equal(validRepositoryGitRecipient(online, "repository_git", "online-request"), true);
+  assert.equal(validRepositoryGitRecipient(online, "repository_git"), false);
+  assert.equal(
+    validRepositoryGitRecipient(
+      { ...online, processInstanceId: "partial" },
+      "repository_git",
+      "online-request",
+    ),
+    false,
+  );
   const { observedHook: _, ...incomplete } = recipient;
   assert.equal(
     validRepositoryGitRecipient(incomplete as RepositoryGitRecipient, "github_installation", mode),

@@ -5,8 +5,8 @@
   "fileConcurrency": 8,
   "parallelFiles": [
     "tests/conformance/strands-box-transport.test.ts",
-    "tests/integration/prepared-refresh-enrollment.test.ts",
     "tests/integration/staging-upgrade-return.test.ts",
+    "tests/integration/controller-endpoint-observation.test.ts",
     "tests/integration/controlled-tls-origin.test.ts",
     "tests/integration/ci-prepare-k3d.test.ts",
     "tests/integration/ci-prepare-image-cache.test.ts",
@@ -23,13 +23,14 @@
     "tests/conformance/module-policy.test.ts",
     "tests/integration/native-admin-access.test.mjs",
     "tests/integration/repository-credentials-transport-bounds.test.ts",
+    "tests/integration/release-oce.test.ts",
     "tests/integration/cli-release.test.ts",
     "tests/integration/container-resume.test.ts",
-    "tests/integration/metrics-monitoring-readiness.test.mjs",
+    "tests/integration/metrics-monitoring-readiness.test.ts",
     "tests/integration/repository-credentials-control.test.ts",
     "tests/integration/repository-credential-operator-recovery.test.ts",
     "tests/integration/repository-receipt-observation.test.ts",
-    "tests/integration/codex-plugin-startup-reads.test.mjs",
+    "tests/integration/codex-plugin-startup-reads.test.ts",
     "tests/integration/codex-plugin-preparation.test.ts",
     "tests/integration/container-release.test.ts",
     "tests/integration/password-sign-in-audit.test.ts",
@@ -54,7 +55,6 @@
     "tests/integration/ci-runner-aggregate.test.ts",
     "tests/integration/ci-runner-scheduling.test.ts",
     "tests/integration/ci-runner-redaction.test.ts",
-    "tests/integration/openshell-plugin-install-reporter.test.ts",
     "tests/integration/ci-runner-first-agent-startup.test.ts",
     "tests/integration/k3d-quickstart-diagnostics.test.ts",
     "tests/integration/local-first-agent-session-identity.test.ts",
@@ -62,6 +62,7 @@
     "tests/integration/password-sign-in-admission.test.ts",
     "tests/integration/google-login-transport.test.ts",
     "tests/conformance/slack-channel-directory.test.ts",
+    "tests/integration/channel-driver-startup.test.ts",
     "tests/conformance/bounded-response-reads.test.ts",
     "tests/conformance/repository-credentials-github.test.ts",
     "tests/integration/repository-credentials-driver.test.ts",
@@ -78,16 +79,16 @@
     "tests/integration/protected-repository-metadata-read.test.ts",
     "tests/integration/repository-credentials-http.test.ts",
     "tests/integration/repository-original-lease.test.ts",
-    "tests/integration/public-github-read-http.test.mjs",
+    "tests/integration/public-github-read-http.test.ts",
     "tests/conformance/repository-credentials-fixture-ownership.test.ts",
-    "tests/integration/repository-credentials-projected-inputs.test.mjs",
+    "tests/integration/repository-credentials-projected-inputs.test.ts",
     "tests/integration/ci-image-pull.test.ts",
     "tests/integration/ci-download-pinned.test.ts",
     "tests/integration/ci-registry-transport.test.ts",
-    "tests/conformance/slack-proxy-tunnel.test.mjs",
-    "tests/conformance/slack-proxy-backpressure.test.ts",
     "tests/conformance/native-admin-websocket-relay.test.ts",
-    "tests/integration/qa-fixture-inputs.test.mjs",
+    "tests/integration/qa-fixture-credentials-diagnostics.test.ts",
+    "tests/integration/qa-fixture-results.test.ts",
+    "tests/integration/qa-fixture-inputs.test.ts",
     "tests/integration/compose-network.test.ts",
     "tests/integration/qa-repository-installation.test.ts",
     "tests/integration/qa-failure-diagnostics.test.ts",
@@ -134,13 +135,11 @@
     "tests/conformance/plugin-runtime-templates.test.ts",
     "tests/integration/ci-logging.test.ts",
     "tests/integration/ci-go-test.test.ts",
-    "tests/conformance/slack-proxy-reset.test.mjs",
-    "tests/conformance/native-admin-upgrade-reset.test.mjs",
+    "tests/conformance/native-admin-upgrade-reset.test.ts",
     "tests/conformance/repository-credentials-custody.test.ts",
     "tests/conformance/repository-credentials-receive-pack.test.ts",
     "tests/integration/runtime-assets.test.ts",
     "tests/integration/runtime-ai-package-relocation.test.ts",
-    "tests/integration/runtime-node-build-jobs.test.ts",
     "tests/integration/openclaw-source.test.ts",
     "tests/conformance/repository-credentials-tool-evidence.test.ts",
     "tests/integration/client-address.test.ts",
@@ -153,7 +152,7 @@
     "tests/integration/container-promote.test.ts",
     "tests/conformance/controller-stop-yields.test.ts",
     "tests/integration/dev-up-model-provider.test.ts",
-    "tests/integration/egress-connected-preflight.test.mjs",
+    "tests/integration/egress-connected-preflight.test.ts",
     "tests/integration/egress-connected-lifecycle-preflight.test.ts",
     "tests/integration/credential-proxy-configuration.test.ts",
     "tests/helpers/password-hasher.test.ts",
@@ -173,10 +172,14 @@
   },
   "files": [
     {
+      "path": "tests/integration/channel-driver-startup.test.ts"
+    },
+    {
       "path": "tests/conformance/strands-box-transport.test.ts",
       "expectedTests": [
         "Strands rejected half-open clients release listener capacity without Harness I/O",
         "the worker port allows readiness but refuses native upgrades with the same valid bearer",
+        "Strands shutdown closes pending TLS handshakes on both listeners",
         "Strands shutdown closes clients still reading headers and refuses queued Gateway opens",
         "Strands supervisor refuses a racing channel without disconnecting admitted clients",
         "Strands contained receiver refuses capacity overflow and retains native connections",
@@ -187,15 +190,19 @@
         "Strands routing keeps explicit connection factories on the provider proxy",
         "a loopback readiness probe retains capacity when all session channels are busy",
         "a terminal frame flushes queued TCP output",
-        "the policy proxy delivers the complete response to a slow reader at EOF"
-      ]
-    },
-    {
-      "path": "tests/integration/prepared-refresh-enrollment.test.ts",
-      "expectedTests": [
-        "prepared refresh enrollment refuses before effects (legacy Refresh installed)",
-        "prepared refresh enrollment refuses before effects (legacy Refresh missing)",
-        "non-refresh prepared enrollment uses only its issuer with legacy Refresh installed"
+        "the policy proxy delivers the complete response to a slow reader at EOF",
+        "stock version probe requires a successful exact version and reaps on abort or timeout",
+        "stock control connection honors AbortSignal without waiting for timeout",
+        "contained proxy survives a disconnected Gateway client and a reset policy connection",
+        "Strands Gateway drops a late open and isolates a congested first write",
+        "Strands congested channel releases both ends and restores supervisor capacity",
+        "Strands terminal delivery is bounded and stops closed on loss or channel ID reuse",
+        "Strands policy channel releases both sockets when its first write fails",
+        "stock control waits for its pin, connects once and stops the child on loss",
+        "a missing pin or a replacement Pod cannot activate stock control",
+        "stock bootstrap refuses missing or overridden placeholders without logging credentials",
+        "only Worker diagnostics expose held versions and a fresh challenge on the pinned control channel",
+        "Strands workspace outcome accepts held baseline, migration, and state-lock checks and rejects invalid payloads"
       ]
     },
     {
@@ -217,6 +224,9 @@
       ]
     },
     {
+      "path": "tests/integration/controller-endpoint-observation.test.ts"
+    },
+    {
       "path": "tests/integration/controlled-tls-origin.test.ts"
     },
     {
@@ -229,7 +239,13 @@
       "path": "tests/helpers/socket-relay.test.ts"
     },
     {
-      "path": "tests/integration/qa-fixture-inputs.test.mjs"
+      "path": "tests/integration/qa-fixture-credentials-diagnostics.test.ts"
+    },
+    {
+      "path": "tests/integration/qa-fixture-results.test.ts"
+    },
+    {
+      "path": "tests/integration/qa-fixture-inputs.test.ts"
     },
     {
       "path": "tests/integration/compose-network.test.ts"
@@ -384,9 +400,6 @@
       "path": "tests/integration/ci-runner-redaction.test.ts"
     },
     {
-      "path": "tests/integration/openshell-plugin-install-reporter.test.ts"
-    },
-    {
       "path": "tests/integration/ci-runner-first-agent-startup.test.ts"
     },
     {
@@ -396,7 +409,7 @@
       "path": "tests/integration/ci-impact-gate.test.ts"
     },
     {
-      "path": "tests/integration/metrics-monitoring-readiness.test.mjs",
+      "path": "tests/integration/metrics-monitoring-readiness.test.ts",
       "expectedTests": [
         "datasource readiness retries a transient HTTP 400",
         "non-retryable Grafana health failures retain their stage and status",
@@ -405,7 +418,8 @@
         "malformed or invalid Grafana datasource responses retain their stage and status",
         "a timed-out Prometheus response body retries and accepts a later valid query",
         "Prometheus readiness retries an interrupted response body",
-        "null or malformed Prometheus responses retain their stage and status"
+        "null or malformed Prometheus responses retain their stage and status",
+        "a container exit preserves the role and exit code without attempting a query"
       ]
     },
     {
@@ -500,6 +514,9 @@
       "path": "tests/integration/container-release.test.ts"
     },
     {
+      "path": "tests/integration/release-oce.test.ts"
+    },
+    {
       "path": "tests/integration/cli-release.test.ts",
       "expectedTests": [
         "CLI release builds four installable platform binaries and rejects changed assets"
@@ -542,16 +559,7 @@
       "path": "tests/conformance/bounded-response-reads.test.ts"
     },
     {
-      "path": "tests/conformance/slack-proxy-reset.test.mjs"
-    },
-    {
-      "path": "tests/conformance/native-admin-upgrade-reset.test.mjs"
-    },
-    {
-      "path": "tests/conformance/slack-proxy-tunnel.test.mjs"
-    },
-    {
-      "path": "tests/conformance/slack-proxy-backpressure.test.ts"
+      "path": "tests/conformance/native-admin-upgrade-reset.test.ts"
     },
     {
       "path": "tests/conformance/native-admin-websocket-relay.test.ts"
@@ -616,7 +624,6 @@
         "Agent save refuses initial workspace files in a Sandbox with a 409 that names the Sandbox",
         "Agent create admits private workspace files through the OpenShell initializer contract",
         "Agent admission refuses projected identity only for OpenShell-owned Harnesses",
-        "Credential-source deployment refuses OpenShell projected identity before creating a revision",
         "Agent create refuses dedicated OpenClaw on OpenShell settings its workspace preparation refuses",
         "Agent save refuses a dedicated Harness the Kubernetes Compute settings cannot place",
         "Create Agent's preflight refuses a planned Harness authentication that Agent save refuses"
@@ -695,7 +702,7 @@
       ]
     },
     {
-      "path": "tests/integration/public-github-read-http.test.mjs"
+      "path": "tests/integration/public-github-read-http.test.ts"
     },
     {
       "path": "tests/integration/repository-credentials-transport-bounds.test.ts"
@@ -763,7 +770,7 @@
       "path": "tests/integration/repository-credentials-sender-recovery.test.ts"
     },
     {
-      "path": "tests/integration/repository-credentials-projected-inputs.test.mjs"
+      "path": "tests/integration/repository-credentials-projected-inputs.test.ts"
     },
     {
       "path": "tests/integration/repository-credentials-restart.test.ts"
@@ -772,7 +779,7 @@
       "path": "tests/integration/repository-runtime-materialization.test.ts"
     },
     {
-      "path": "tests/integration/codex-plugin-startup-reads.test.mjs"
+      "path": "tests/integration/codex-plugin-startup-reads.test.ts"
     },
     {
       "path": "tests/integration/codex-plugin-preparation.test.ts",
@@ -793,14 +800,6 @@
       "path": "tests/integration/runtime-ai-package-relocation.test.ts",
       "expectedTests": [
         "the runtime Dockerfile preserves AI dependency resolution when copying the workspace package"
-      ]
-    },
-    {
-      "path": "tests/integration/runtime-node-build-jobs.test.ts",
-      "expectedTests": [
-        "auto Node compile jobs follow the builder's CPUs and memory within fixed bounds",
-        "explicit Node compile jobs are used as given and invalid values fail",
-        "the runtime Dockerfile defaults the Node compile to auto jobs"
       ]
     },
     {
@@ -859,7 +858,7 @@
       "path": "tests/integration/dev-up-model-provider.test.ts"
     },
     {
-      "path": "tests/integration/egress-connected-preflight.test.mjs",
+      "path": "tests/integration/egress-connected-preflight.test.ts",
       "expectedTests": [
         "installed checkout evidence requires clean related product and harness commits in every mode",
         "connected response evidence survives cleanup without retaining untrusted fields",
@@ -905,6 +904,13 @@
     },
     {
       "path": "tests/integration/openshell-full-integration.test.ts"
+    },
+    {
+      "path": "tests/integration/openshell-stock-destination-ca.test.ts",
+      "expectedTests": [
+        "OpenShell destination CA fixture accepts a single CA and refuses a substituted ConfigMap",
+        "OpenShell stock Supervisor fixture refuses a substituted imported image"
+      ]
     },
     {
       "path": "tests/integration/oidc-provider.test.ts"
@@ -955,6 +961,7 @@
       "path": "tests/integration/workspace-gateway-host-route.test.ts",
       "expectedTests": [
         "Linux Gateway routes reuse distinct bound ports and preserve the HTTPS Service target",
+        "Gateway TLS readiness fails when its forwarder exits after loopback readiness",
         "Gateway Service mapping failure retains forwarder cleanup and reports shutdown failure",
         "Gateway relay rejects a malformed HTTPS Service target before starting a forwarder"
       ]

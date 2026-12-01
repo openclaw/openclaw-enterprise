@@ -1,7 +1,7 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ES2022", "ES2024.Promise", "DOM"],
+    "lib": ["ES2023", "ES2024.Promise", "DOM"],
     "allowJs": true,
     "checkJs": false,
     "composite": false,
@@ -59,8 +59,8 @@
     "lib/**/*.ts",
     "../deploy/helm/src/*.ts",
     "../deploy/runtime/native-tools/fetch.ts",
-    "../deploy/runtime/node/verify.mts",
     "../deploy/runtime/with-pinned-matrix-sdk-crypto.mts",
+    "../deploy/runtime/workspace-gateway.mts",
     "../docs/snippets/openshell-quickstart/**/*.mts",
     "docs-site/compute-matrix.ts",
     "docs-site/serve.ts",

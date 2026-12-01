@@ -126,6 +126,42 @@ function failureDiagnostics(value: unknown) {
   };
 }
 
+test("only the failed upgrade case retains a known native profile stage", async () => {
+  const file = join(process.cwd(), "tests/integration/native-profile-upgrade-k3d-real.test.ts");
+  const name =
+    "pre-feature OCE installation upgrades the same retained Agent from shared to delegated native profiles";
+  const known = { kind: "native-profile-upgrade-failure", stage: "agent-reactivation" };
+  const observe = async (
+    diagnostic: object,
+    data: object = {},
+    failureType = "testCodeFailure",
+    type = "test:fail",
+  ) => {
+    const error = { failureType, cause: { openclawCiDiagnostic: diagnostic } };
+    const event = {
+      type,
+      data: { file, name, nesting: 0, details: { type: "test", error }, ...data },
+    };
+    for await (const chunk of reporter([event])) {
+      const row: unknown = JSON.parse(chunk);
+      if (isRecord(row) && row.type === type && isRecord(row.data)) {
+        return isRecord(row.data.error) ? row.data.error.diagnostic : undefined;
+      }
+    }
+    assert.fail("missing reporter event");
+  };
+  assert.deepEqual(await observe(known), known);
+  assert.equal(await observe({ ...known, stage: "unknown" }), undefined);
+  assert.equal(await observe({ ...known, extra: "private detail" }), undefined);
+  assert.equal(await observe(known, { file: join(process.cwd(), "other.test.ts") }), undefined);
+  assert.equal(await observe(known, { name: "another case" }), undefined);
+  assert.equal(await observe(known, { nesting: 1 }), undefined);
+  assert.equal(await observe(known, { todo: true }), undefined);
+  assert.equal(await observe(known, {}, "hookFailed"), undefined);
+  assert.equal(await observe(known, {}, "testTimeoutFailure"), undefined);
+  assert.equal(await observe(known, {}, "testCodeFailure", "test:pass"), undefined);
+});
+
 test("the reporter forwards a failed file's output tail and whole stack only", async () => {
   const render = async (events: Iterable<{ type: string; data: object }>) => {
     const lines: ReporterEvent[] = [];
@@ -273,16 +309,22 @@ test("the reporter forwards a failed file's output tail and whole stack only", a
     "SyntaxError: Unexpected token '}'",
   );
   // A message the reporter cut at 16 KiB still loses its possibly split tail after
-  // the raw pass has shortened it.
+  // the raw pass has shortened it. A run without spaces that reaches the cut can be a
+  // split token, so it goes whole.
   const cutMessage = `Bearer abcdefgh leak-value\n${"x".repeat(16_384 - 27 - 11)}jobonlyopaq`;
   assert.equal(cutMessage.length, 16_384);
-  const cutDetail = redactFailureDetail({ message: cutMessage }, secrets, "/repo")?.message;
-  assert(typeof cutDetail === "string", "missing redacted clipped message");
-  assert(
-    /^\[redacted credential-bearing line\]\nx+$/.test(cutDetail),
-    "clipped message must retain its safe prefix",
+  assert.equal(
+    redactFailureDetail({ message: cutMessage }, secrets, "/repo")?.message,
+    "[redacted credential-bearing line]\n",
   );
-  assert(!/jobonly|leak-value/.test(cutDetail), "clipped message must omit secret fragments");
+  // With spaces in it, the same message keeps its safe prefix: all but the last 256
+  // characters of the redacted text.
+  const cutWords = `Bearer abcdefgh leak-value\n${"x ".repeat(8_173)}jobonlyopaq`;
+  assert.equal(cutWords.length, 16_384);
+  assert.equal(
+    redactFailureDetail({ message: cutWords }, secrets, "/repo")?.message,
+    `[redacted credential-bearing line]\n${"x ".repeat(8_173).slice(0, -253)}`,
+  );
   // A control character inside a private key header cannot keep its body.
   const keyDetail = redactFailureDetail(
     {

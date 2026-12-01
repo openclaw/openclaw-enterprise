@@ -23,8 +23,8 @@ import {
   DependencyUnavailableError,
 } from "../../packages/occ/src/index.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { plaintextGatewayComputeDrivers } from "../helpers/plaintext-gateway-compute.ts";
 import {
   sshGatewayPasswordRefusal,
@@ -434,7 +434,6 @@ export function registerSshAdmissionCases(): void {
         namespace.id,
         created.id,
         configuration.id,
-        undefined,
         undefined,
         undefined,
         undefined,

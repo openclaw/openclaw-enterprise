@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { writeSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -29,7 +30,7 @@ import {
 import {
   agentPods,
   cli,
-  deployAgent,
+  deployAgentRevision,
   gatewayChat,
   idHash,
   readyGateway,
@@ -252,64 +253,76 @@ async function assertSelectedReaderProjection(
   stack: SmokeStack,
   selected: CodexAdmission,
   gateway: GatewayPod,
+  harness: Pod,
 ) {
-  await observeReaderPeer(stack, selected, "inspect");
-  log("public reader admission: confirmed");
-  const harness = await revisionHarness(stack, selected.agent, selected.revisionId);
   const skillPath = "/home/node/.openclaw/skills/public-github-read/SKILL.md";
   const policy = `allow-public-github-read-${idHash(selected.agent.id)}-rev-${idHash(selected.revisionId)}`;
-  const granted = await kubectl(stack, [
-    "-n",
-    harness.metadata.namespace,
-    "get",
-    "networkpolicy",
-    policy,
-    "-o",
-    "name",
-  ]);
-  assert.ok(granted.stdout.trim(), "selected revision has no reader policy");
-  log("public reader policy: present");
-  for (const [namespace, pod, container] of [
-    [gateway.namespace, gateway.pod, "gateway"],
-    [harness.metadata.namespace, harness.metadata.name, "agent"],
-  ] as const) {
-    const observed: unknown = JSON.parse(
-      (await kubectl(stack, ["-n", namespace, "get", "pod", pod, "-o", "json"])).stdout,
-    );
-    const { spec } = observed as {
-      spec: {
-        containers: Array<{
-          name: string;
-          volumeMounts?: { mountPath: string; readOnly?: boolean; subPath?: string }[];
-        }>;
-      };
-    };
-    const mounts = spec.containers.find(({ name }) => name === container)?.volumeMounts ?? [];
-    const mount = mounts.find(({ mountPath }) => mountPath === skillPath);
-    assert.ok(
-      mount?.readOnly && mount.subPath === PUBLIC_GITHUB_READ_SKILL,
-      `${container} skill mount missing`,
-    );
-    await kubectl(stack, [
-      "exec",
+  await Promise.all([
+    observeReaderPeer(stack, selected, "inspect").then(() => {
+      log("public reader admission: confirmed");
+    }),
+    kubectl(stack, [
       "-n",
-      namespace,
-      pod,
-      "-c",
-      container,
-      "--",
-      "test",
-      "-r",
-      skillPath,
-    ]);
-    log(`public reader ${container} mount: present`);
-  }
+      harness.metadata.namespace,
+      "get",
+      "networkpolicy",
+      policy,
+      "-o",
+      "name",
+    ]).then((granted) => {
+      assert.ok(granted.stdout.trim(), "selected revision has no reader policy");
+      log("public reader policy: present");
+    }),
+    ...(
+      [
+        [gateway.namespace, gateway.pod, "gateway"],
+        [harness.metadata.namespace, harness.metadata.name, "agent"],
+      ] as const
+    ).map(async ([namespace, pod, container]) => {
+      const [{ stdout }] = await Promise.all([
+        kubectl(stack, ["-n", namespace, "get", "pod", pod, "-o", "json"]),
+        kubectl(stack, [
+          "exec",
+          "-n",
+          namespace,
+          pod,
+          "-c",
+          container,
+          "--",
+          "test",
+          "-r",
+          skillPath,
+        ]),
+      ]);
+      const observed: unknown = JSON.parse(stdout);
+      const { spec } = observed as {
+        spec: {
+          containers: Array<{
+            name: string;
+            volumeMounts?: { mountPath: string; readOnly?: boolean; subPath?: string }[];
+          }>;
+        };
+      };
+      const mounts = spec.containers.find(({ name }) => name === container)?.volumeMounts ?? [];
+      const mount = mounts.find(({ mountPath }) => mountPath === skillPath);
+      assert.ok(
+        mount?.readOnly && mount.subPath === PUBLIC_GITHUB_READ_SKILL,
+        `${container} skill mount missing`,
+      );
+      log(`public reader ${container} mount: present`);
+    }),
+  ]);
 }
 
 export async function publicReadTurn(stack: SmokeStack, selected: CodexAdmission, reader: Reader) {
-  const gateway = await readyGateway(stack, selected.agent.id, selected.revisionId);
-  await assertSelectedReaderProjection(stack, selected, gateway);
-  const status = await gatewaySkillStatus(stack, gateway);
+  const [gateway, harness] = await Promise.all([
+    readyGateway(stack, selected.agent.id, selected.revisionId),
+    revisionHarness(stack, selected.agent, selected.revisionId),
+  ]);
+  const [, status] = await Promise.all([
+    assertSelectedReaderProjection(stack, selected, gateway, harness),
+    gatewaySkillStatus(stack, gateway),
+  ]);
   assert.ok(
     status.skills.some(({ name }) => name === "public-github-read"),
     "managed skill was not discovered",
@@ -398,20 +411,19 @@ process.stdin.on('data', () => { clearInterval(interval); agent.destroy(); proce
   return { child, done, count: () => (output.match(/^ok$/gm) ?? []).length, closed: () => closed };
 }
 
-// One line per proveRetirement sub-wait, so a slow retirement step names its slow wait
-// (61fba7ca2 spent 357 s of that step in silence). Logged on failure too.
-async function retirementWait<T>(name: string, operation: () => Promise<T>): Promise<T> {
-  const started = Date.now();
-  let outcome = "FAILED";
-  try {
-    const result = await operation();
-    outcome = "ok";
-    return result;
-  } finally {
-    log(
-      `reader retirement: ${name} ${outcome} at ${new Date().toISOString()} after ${Date.now() - started} ms`,
-    );
-  }
+const retirementWaitNames = {
+  "held-sockets": "held sockets",
+  "peer-withdrawal": "observeReaderPeer withdraw",
+  "old-harness-pod-termination": "old Harness Pod termination",
+  "retired-sockets-closed": "retired sockets closed",
+  "successor-deploy": "successor deploy",
+  "selected-control-after-unselected-probe": "selected control after unselected probe",
+};
+type RetirementStage = keyof typeof retirementWaitNames;
+
+export interface RetirementNotices {
+  completed: number;
+  rows: { stage: RetirementStage; durationMs: number; outcome: "ok" | "failed" }[];
 }
 
 export async function proveRetirement(
@@ -420,13 +432,58 @@ export async function proveRetirement(
   control: CodexAdmission,
   reader: Reader,
   proofResults: string[],
+  notices: RetirementNotices,
 ) {
-  const old = await revisionHarness(stack, selected.agent, selected.revisionId);
-  const live = await revisionHarness(stack, control.agent, control.revisionId);
+  // Keep the human timing line on both outcomes. Use a monotonic clock for the
+  // Actions notice and retain a row only after the complete annotation is written.
+  async function retirementWait<T>(
+    stage: RetirementStage,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const started = Date.now();
+    let observedAt: number | undefined;
+    if (process.env.GITHUB_ACTIONS === "true") {
+      try {
+        observedAt = performance.now();
+      } catch {
+        // A clock failure leaves the wait unobserved.
+      }
+    }
+    let outcome: "ok" | "failed" = "failed";
+    try {
+      const result = await operation();
+      outcome = "ok";
+      return result;
+    } finally {
+      notices.completed += 1;
+      log(
+        `reader retirement: ${retirementWaitNames[stage]} ${outcome === "ok" ? "ok" : "FAILED"} at ${new Date().toISOString()} after ${Date.now() - started} ms`,
+      );
+      if (observedAt !== undefined) {
+        try {
+          const durationMs = Math.round(performance.now() - observedAt);
+          if (Number.isSafeInteger(durationMs) && durationMs >= 0) {
+            const notice = { stage, durationMs, outcome };
+            const line = `::notice title=First Agent Smoke retirement wait::${JSON.stringify(notice)}\n`;
+            if (writeSync(process.stderr.fd, line) === Buffer.byteLength(line)) {
+              notices.rows.push(notice);
+            }
+          }
+        } catch {
+          // Optional timing must preserve the operation's result or rejection.
+        }
+      }
+    }
+  }
+
+  const [old, live] = await Promise.all([
+    revisionHarness(stack, selected.agent, selected.revisionId),
+    revisionHarness(stack, control.agent, control.revisionId),
+  ]);
   const held = holdReaderSocket(stack, old, reader.peer.address, 28);
   const stillSelected = holdReaderSocket(stack, live, reader.peer.address, 30);
   try {
-    await retirementWait("held sockets", () =>
+    await retirementWait("held-sockets", () =>
       waitFor(
         "both selected Harness sockets",
         async () => ({
@@ -456,9 +513,7 @@ export async function proveRetirement(
       controlRequests.filter((event) => event.connection === controlConnection).length >= 2,
       "control Harness did not complete two requests on its held socket",
     );
-    await retirementWait("observeReaderPeer withdraw", () =>
-      observeReaderPeer(stack, selected, "withdraw"),
-    );
+    await retirementWait("peer-withdrawal", () => observeReaderPeer(stack, selected, "withdraw"));
     const deployment = `agent-${idHash(selected.agent.id)}-rev-${idHash(selected.revisionId)}`;
     const { stdout: oldDeployment } = await kubectl(stack, [
       "-n",
@@ -471,7 +526,7 @@ export async function proveRetirement(
       "name",
     ]);
     assert.equal(oldDeployment.trim(), "", "withdrawn revision still has a Deployment");
-    await retirementWait("old Harness Pod termination", () =>
+    await retirementWait("old-harness-pod-termination", () =>
       waitFor(
         "old Harness Pod to terminate",
         async () => {
@@ -510,7 +565,7 @@ export async function proveRetirement(
     const oldProviderAtBarrier = count(barrier, "provider", 28);
     const controlReaderAtBarrier = count(barrier, "reader", 30);
     const controlProviderAtBarrier = count(barrier, "provider", 30);
-    await retirementWait("retired sockets closed", () =>
+    await retirementWait("retired-sockets-closed", () =>
       waitFor(
         "retired Harness process and sockets to close",
         async () => {
@@ -537,48 +592,52 @@ export async function proveRetirement(
       `/namespaces/${stack.namespaceId}/configurations/${selected.configurationId}`,
       { values: unselected },
     );
-    const successor = await retirementWait("successor deploy", () =>
-      deployAgent(stack, selected.agent),
+    const successor = await retirementWait("successor-deploy", () =>
+      deployAgentRevision(stack, selected.agent),
     );
-    const current = await revisionHarness(stack, selected.agent, successor);
-    const successorPolicy = `allow-public-github-read-${idHash(selected.agent.id)}-rev-${idHash(successor)}`;
-    const { stdout: currentPolicy } = await kubectl(stack, [
-      "-n",
-      current.metadata.namespace,
-      "get",
-      "networkpolicy",
-      successorPolicy,
-      "--ignore-not-found",
-      "-o",
-      "name",
+    const [current, successorGateway] = await Promise.all([
+      revisionHarness(stack, selected.agent, successor.id),
+      readyGateway(stack, selected.agent.id, successor, "reader-successor"),
+    ]);
+    const successorPolicy = `allow-public-github-read-${idHash(selected.agent.id)}-rev-${idHash(successor.id)}`;
+    const [{ stdout: currentPolicy }, , , successorStatus] = await Promise.all([
+      kubectl(stack, [
+        "-n",
+        current.metadata.namespace,
+        "get",
+        "networkpolicy",
+        successorPolicy,
+        "--ignore-not-found",
+        "-o",
+        "name",
+      ]),
+      kubectl(stack, [
+        "exec",
+        "-n",
+        current.metadata.namespace,
+        current.metadata.name,
+        "-c",
+        "agent",
+        "--",
+        "sh",
+        "-c",
+        "test ! -e /home/node/.openclaw/skills/public-github-read/SKILL.md",
+      ]),
+      kubectl(stack, [
+        "exec",
+        "-n",
+        successorGateway.namespace,
+        successorGateway.pod,
+        "-c",
+        "gateway",
+        "--",
+        "sh",
+        "-c",
+        "test ! -e /home/node/.openclaw/skills/public-github-read/SKILL.md",
+      ]),
+      gatewaySkillStatus(stack, successorGateway),
     ]);
     assert.equal(currentPolicy.trim(), "", "unselected successor acquired a reader policy");
-    await kubectl(stack, [
-      "exec",
-      "-n",
-      current.metadata.namespace,
-      current.metadata.name,
-      "-c",
-      "agent",
-      "--",
-      "sh",
-      "-c",
-      "test ! -e /home/node/.openclaw/skills/public-github-read/SKILL.md",
-    ]);
-    const successorGateway = await readyGateway(stack, selected.agent.id, successor);
-    await kubectl(stack, [
-      "exec",
-      "-n",
-      successorGateway.namespace,
-      successorGateway.pod,
-      "-c",
-      "gateway",
-      "--",
-      "sh",
-      "-c",
-      "test ! -e /home/node/.openclaw/skills/public-github-read/SKILL.md",
-    ]);
-    const successorStatus = await gatewaySkillStatus(stack, successorGateway);
     assert.ok(
       !successorStatus.skills.some(({ name }) => name === "public-github-read"),
       "unselected successor discovered the reader skill",
@@ -605,7 +664,7 @@ req.on('error', error => { clearTimeout(timer); process.exit(error.message === '
       ],
       { timeout: 15_000 },
     );
-    await retirementWait("selected control after unselected probe", () =>
+    await retirementWait("selected-control-after-unselected-probe", () =>
       waitFor(
         "selected control after unselected probe",
         async () => {
@@ -644,7 +703,7 @@ req.on('error', error => { clearTimeout(timer); process.exit(error.message === '
       "selected=ok peer-withdrawal=confirmed held-socket=closed old-deployment-pod-policy=gone retired-reader-delta=0 retired-provider-delta=0 unselected-reader=0 unselected-provider=0 selected-control=ok controlled-model-provider";
     proofResults.push(proof);
     log(`public reader: ${proof}`);
-    return successor;
+    return successor.id;
   } finally {
     const cleanup = setTimeout(() => {
       held.child.kill("SIGKILL");

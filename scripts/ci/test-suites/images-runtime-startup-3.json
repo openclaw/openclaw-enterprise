@@ -26,6 +26,7 @@
       "expectedTests": [
         "the dedicated worker launches the pinned gog on PATH only for the selected release",
         "the dedicated worker loads a different CLI package with its declared credential slot",
+        "the dedicated Gateway can remove and restore MCP approval with the same Agent state",
         "the native Gateway discovers the Google instructions with Slack selected alongside it",
         "the dedicated worker configures Slack's hosted MCP server only for the selected release",
         "the dedicated worker configures two MCP servers with their own credentials and tool selections",
@@ -55,6 +56,7 @@
       "expectedTests": [
         "Gateway replacement retains unfinished maintenance on its database mounts",
         "embedded Gateway restart recovers only its signed Pod owner",
+        "runtime image retains a pre-delegation native profile and conversation after upgrade",
         "runtime image migrates a released Gateway's agent database once before starting OpenClaw",
         "runtime image migrates a released agent database before the Docker development Gateway starts OpenClaw",
         "runtime image migrates an older workspace node's credentials before the dedicated Harness starts",

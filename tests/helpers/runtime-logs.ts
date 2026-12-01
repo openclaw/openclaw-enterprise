@@ -37,13 +37,13 @@ import {
   authenticatedHeaders,
   signInToControllerApp,
   createTestAuthPrincipal,
-} from "./auth-session.mjs";
+} from "./auth-session.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
-import { createReadyComputeDriver } from "./development.mjs";
-import { createHarnessConfiguration } from "./harness-configuration.mjs";
+import { createReadyComputeDriver } from "./development.ts";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { grantRole } from "./iam-grants.ts";
-import { jsonRequestInit } from "./inject-json.mjs";
-import { createTestSecretDriver } from "./secret-driver.mjs";
+import { jsonRequestInit } from "./inject-json.ts";
+import { createTestSecretDriver } from "./secret-driver.ts";
 
 type MutableIAMState = { [K in keyof NativeIAMState]: Array<NativeIAMState[K][number]> };
 

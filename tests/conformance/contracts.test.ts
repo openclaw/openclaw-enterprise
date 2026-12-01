@@ -17,6 +17,7 @@ import {
   RESOURCE_KINDS,
   SANDBOX_FACETS,
   freezeAgentRevision,
+  validPluginRevisionState,
   isDriverCapability,
   isSecretHarnessAuth,
   isServiceAccountHarnessAuth,
@@ -38,6 +39,34 @@ import {
 import { registerDeploymentPolicyCases } from "./contracts-deployment-policy-cases.ts";
 import { registerConfigurationCases } from "./contracts-configuration-cases.ts";
 import { registerRuntimeDiagnosticCases } from "./contracts-runtime-diagnostic-cases.ts";
+
+test("revision decoding rejects missing, retargeted, or expanded imported release pins", () => {
+  const digest = "a".repeat(64);
+  const pluginId = `occ-import:${digest}`;
+  const selected = {
+    driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+    plugins: { [pluginId]: { enabled: true } },
+  };
+  const server = { name: "reports", url: "https://reports.example.org/mcp" };
+  const pin = { name: "reports", digest, mcpServers: [server] };
+  const withPin = (record: unknown) => ({ ...selected, importedReleases: { [pluginId]: record } });
+  assert.ok(validPluginRevisionState(withPin(pin)));
+
+  // A persisted revision must still point at the release selected on admission.
+  assert.equal(validPluginRevisionState(selected), false);
+  assert.equal(validPluginRevisionState(withPin({ ...pin, digest: "b".repeat(64) })), false);
+  assert.equal(validPluginRevisionState(withPin({ ...pin, mcpServers: [server, server] })), false);
+  // Executable bytes and credential material belong to their separate owners.
+  assert.equal(validPluginRevisionState(withPin({ ...pin, skills: [{ files: [] }] })), false);
+  assert.equal(
+    validPluginRevisionState(withPin({ ...pin, mcpServers: [{ ...server, token: "invalid" }] })),
+    false,
+  );
+  assert.equal(
+    validPluginRevisionState({ ...withPin(pin), plugins: { [pluginId]: { enabled: false } } }),
+    false,
+  );
+});
 
 test("inference URLs preserve canonical private IPv4 destinations and reject unsafe aliases", () => {
   const baseUrl = "https://10.77.43.42:8443/v1";
@@ -214,6 +243,8 @@ test("the Driver contract exposes the supported platform capabilities", () => {
     "credential_gateway",
     "credential_refresh",
     "credential_proxy",
+    "credential_proxy_delivery",
+    "token_service",
   ]);
   assert.equal(Object.isFrozen(DRIVER_CAPABILITIES), true);
 
@@ -554,6 +585,75 @@ test("an admitted AgentRevision is a detached and deeply immutable deployment sn
   assert.throws(() => {
     // @ts-expect-error Exercise the runtime freeze of a nested tool policy.
     admittedListTool.enabled = false;
+  }, TypeError);
+});
+
+test("an admitted standalone credential policy cannot be retargeted through its draft", () => {
+  const namespaceId = `ns_${randomUUID()}`;
+  const sourceId = `cs_${randomUUID()}`;
+  const tokenServiceInstanceId = randomUUID();
+  const request = {
+    binary: "/usr/bin/node",
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST", path: "/v1/responses" },
+  };
+  const binding = {
+    bindingRef: "model",
+    sourceRef: { kind: "credential_source" as const, namespaceId, id: sourceId },
+    consumer: { kind: "model" as const, providerId: "openai" },
+    projection: { environment: "OPENAI_API_KEY", presentation: "bearer" as const },
+  };
+  const revision = {
+    id: `rev_${randomUUID()}`,
+    namespaceId,
+    agentId: `agt_${randomUUID()}`,
+    revision: 1,
+    executionAdmission: { version: 8, mode: "standalone" },
+    backendId: null,
+    configurationId: `cfg_${randomUUID()}`,
+    configurationKind: "agent",
+    configurationGeneration: 1,
+    configuration: { agents: { defaults: { model: "codex/gpt-5" } } },
+    gatewayManagedMode: true,
+    harness: { id: "codex", version: "1.0.0", mode: "dedicated", overrides: {}, configuration: {} },
+    compute: { id: "kubernetes", implementation: "kubernetes-local" },
+    sandboxDriverId: "openshell",
+    harnessAuth: {
+      method: "credential_source",
+      sourceId,
+      tokenServiceInstanceId,
+      sourceType: "static",
+    },
+    credentialSources: [{ sourceId, tokenServiceInstanceId, sourceType: "static" }],
+    credentialDeployment: {
+      driver: { id: "openshell", implementation: "openshell", configurationId: "a".repeat(64) },
+      proxyDriverId: "native-proxy",
+      networkAccessPolicy: { allowed: [request] },
+      bindings: [binding],
+      injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [request] }],
+    },
+    servicePrincipalId: "agent-principal",
+    createdAt: "2026-11-20T00:00:00.000Z",
+  } satisfies AgentRevision;
+  const admitted = freezeAgentRevision(revision);
+  const policy = admitted.credentialDeployment;
+  assert.ok(policy);
+
+  // A Driver callback must not be able to change the validated destination or source through the draft.
+  request.host = "other.example.org";
+  request.requestPolicy.path = "/other";
+  binding.sourceRef.id = `cs_${randomUUID()}`;
+  assert.equal(policy.networkAccessPolicy.allowed[0]?.host, "api.openai.com");
+  assert.equal(
+    policy.injectionPolicies[0]?.allowedRequests[0]?.requestPolicy?.path,
+    "/v1/responses",
+  );
+  assert.equal(policy.bindings[0]?.sourceRef.id, sourceId);
+  assert.equal(Object.isFrozen(policy.bindings[0]?.sourceRef), true);
+  assert.throws(() => {
+    // @ts-expect-error Verify the runtime freeze for an untyped Driver callback.
+    policy.bindings[0].sourceRef.id = "replacement";
   }, TypeError);
 });
 

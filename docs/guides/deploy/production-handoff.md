@@ -110,6 +110,9 @@ kubeconfig proxy settings. Neither command changes the receipt or cluster.
   and do not retry.
 - **Unknown or incomplete.** An unreadable Job remains unknown, even if kubectl
   reports a login problem or refusal; it is not evidence that the Job is absent.
+  Completion with an older selected-image wrapper or direct historical `.mjs`
+  entry cannot establish a flag-dependent migration check; that checkpoint remains
+  unknown.
   Confirm the target. For a reported login problem, use a separately authorized
   read-only session. For a reported refusal, confirm the intended reader with the
   access owner without restoring temporary privilege or requesting broader access.
@@ -124,20 +127,19 @@ below.
 
 ## Choose the first workflow
 
-Start with one task and a small group. For example, let an Agent read a
-support queue and draft replies before enabling customer-facing sends. Name the
-business owner, acceptable output quality, response time, cost, and the person
-who handles exceptions. Use test records and a private test channel for the
-initial checks.
+Start with one task and a small group, such as an Agent that reads a support
+queue and drafts replies before customer-facing sends. Name the business owner,
+quality criteria, response time, cost and exception handler. Use test records
+and a private channel.
 
-Confirm that the organization can operate the host infrastructure, database,
-credentials, and integrations before relying on the workflow.
+Confirm infrastructure, database, credential and integration operations before
+relying on the workflow.
 
 ## Assign operating ownership
 
-Record a primary and backup contact, the exact scope they manage, and how to
-reach them when the platform is unavailable. The same person can own several
-areas; each responsibility still needs an explicit handoff.
+Record primary and backup contacts, their scope and how to reach them during
+outages. One person can own several areas, but each responsibility needs an
+explicit handoff.
 
 | Area                   | Decision to record                                                                                        | Owning guidance                                                                                         |
 | ---------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -266,17 +268,21 @@ and [plugin lifecycle](../../reference/agent-plugins.md#lifecycle).
 
 ### Check conversation continuity
 
-Before the upgrade, choose a test conversation on an existing Agent and note a
-harmless exchange. After recovery, reopen that conversation on the same Agent.
-Find the earlier exchange, then send a follow-up and check for a new reply.
-Repeat the check if you return to the old build. A new chat or a restored
-workspace file can work even when the original history is missing.
+Before upgrading, note a harmless exchange in an existing Agent’s test chat.
+For dedicated Codex, record the native thread ID and any reused test worker’s
+ID and last completed turn ID.
 
-For dedicated Codex, the Gateway claim holds the conversation and the
-[Harness claim](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage)
-holds `codex-sessions`. To check native thread continuity, record the thread ID
-before the change and verify the follow-up used that same thread. Keep IDs and
-results private; omit message bodies and credentials.
+After recovery, find the exchange there. Verify the recorded worker turn’s answer
+before resuming. If history or identity differs, pause and reconcile without
+resending. Send a follow-up and verify the original thread replies. If reusing
+a worker, have the parent assign it new work and use its answer. Repeat after
+rollback.
+
+Dedicated Codex keeps chats on the Gateway claim and `codex-sessions` on the
+[Harness claim](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage).
+Workspace files alone can’t prove continuity.
+
+Keep IDs and results private. Omit message bodies and credentials.
 
 [Re-creating a split-layout tenant](split-layout-upgrade.md#export-and-re-create)
 assigns new Agent IDs; the separate archive keeps old conversations for reference.

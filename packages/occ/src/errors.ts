@@ -173,6 +173,7 @@ export class DependencyUnavailableError extends AuthorizationDeniedError {
       | "POLICY_MIDDLEWARE_VALIDATION"
       | "PVC_ADMISSION_LABELS"
       | "CLASS_ADMISSION_LABELS"
+      | "CALLER_DRIVER_CONFIG_DISABLED"
       | "RESOURCE_METADATA_FORBIDDEN"
       | "UNKNOWN";
   };
@@ -186,6 +187,35 @@ export class DependencyUnavailableError extends AuthorizationDeniedError {
     if (requestDiagnostic !== undefined) {
       this.requestDiagnostic = Object.freeze({ ...requestDiagnostic });
     }
+  }
+}
+
+/** Credential custody committed, but the selected Proxy did not acknowledge delivery. */
+export class CredentialDeliveryFailedError extends DependencyUnavailableError {
+  readonly credentialUpdated: boolean;
+
+  constructor(credentialUpdated = true) {
+    super(
+      credentialUpdated
+        ? "The credential source was updated, but credential delivery failed."
+        : "Delivery failed for the credential already held by the source.",
+    );
+    this.name = "CredentialDeliveryFailedError";
+    this.credentialUpdated = credentialUpdated;
+  }
+}
+
+/** The caller cannot determine whether the storage transaction committed. */
+export class PostgresCommitOutcomeUnknownError extends DependencyUnavailableError {
+  constructor() {
+    super("The PostgreSQL transaction commit outcome is unknown.");
+    this.name = "PostgresCommitOutcomeUnknownError";
+  }
+}
+
+export class AgentAuditDisclosureUnavailableError extends DependencyUnavailableError {
+  constructor() {
+    super("The Agent audit disclosure record is unavailable.");
   }
 }
 
@@ -222,6 +252,15 @@ export class PersistedStateInvalidError extends DependencyUnavailableError {}
  * the fix for its own path. HTTP returns that message; every other 503 keeps the generic text.
  */
 export abstract class SecretDriverOwnershipError extends DependencyUnavailableError {}
+
+export class NetworkProxySecretDriverError extends SecretDriverOwnershipError {
+  constructor() {
+    super(
+      "The selected Secret Driver does not own the Network proxy credential Secret. Select a Secret stored through the current driver.",
+    );
+    this.name = "NetworkProxySecretDriverError";
+  }
+}
 
 /**
  * A Configuration Secret binding the selected Secret Driver cannot serve. Only a Configuration
@@ -380,13 +419,28 @@ export class PluginDiscoveryError extends Error {
 
 /** Safe channel-directory outcomes contain no upstream response or token. */
 export class ChannelDirectoryError extends Error {
+  /** `invalid_request`: caller input that the provider refuses, such as context or a cursor. */
   readonly reason:
-    "credentials_rejected" | "missing_scope" | "rate_limited" | "invalid_response" | "unavailable";
+    | "invalid_request"
+    | "credentials_rejected"
+    | "missing_scope"
+    | "rate_limited"
+    | "invalid_response"
+    | "unavailable";
 
-  constructor(reason: ChannelDirectoryError["reason"]) {
+  /** For `invalid_request`: the refused request fields. */
+  readonly details?: readonly import("@openclaw-enterprise/contracts").ErrorDetail[];
+
+  constructor(
+    reason: ChannelDirectoryError["reason"],
+    details?: readonly import("@openclaw-enterprise/contracts").ErrorDetail[],
+  ) {
     super("Channel directory lookup failed.");
     this.name = "ChannelDirectoryError";
     this.reason = reason;
+    if (details !== undefined) {
+      this.details = details;
+    }
   }
 }
 
@@ -411,6 +465,21 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
     this.name = "RecoveryPasswordPolicyError";
   }
 }
+
+export type TokenServiceSourceInputReason = "line_break_not_allowed";
+
+/** A submitted source field failed validation by the selected TokenService. */
+export class TokenServiceSourceInputError extends ScopeViolationError {
+  readonly reason: TokenServiceSourceInputReason | undefined;
+
+  constructor(message: string, reason?: TokenServiceSourceInputReason) {
+    super(message);
+    this.name = "TokenServiceSourceInputError";
+    this.reason = reason;
+  }
+}
+
+/** This registration was refused before the TokenService attempted any material write. */
 
 /** A device login's private binding does not match the admitted request scope. */
 export class DeviceAuthorizationScopeMismatchError extends ScopeViolationError {
@@ -442,6 +511,28 @@ export class ConfigurationHarnessError extends ScopeViolationError {
   }
 }
 
+/** Proxy validation discloses only fixed rules, never submitted values or Secret state. */
+export class NetworkProxyValidationError extends ScopeViolationError {
+  constructor(reason: "selection" | "credential") {
+    super(
+      reason === "selection"
+        ? "Invalid Network proxy selection. Use an HTTP or HTTPS endpoint without credentials and an exact Secret reference."
+        : "The Network proxy credential Secret must contain a valid Basic authorization value.",
+    );
+    this.name = "NetworkProxyValidationError";
+  }
+}
+
+/** A fixed operational recovery message; supplier errors can contain sensitive values. */
+export class NetworkProxyEnforcementUnavailableError extends DependencyUnavailableError {
+  constructor() {
+    super(
+      "Gateway channel proxy enforcement is unavailable. Retry; if the problem continues, ask an Installation administrator to check the Envoy fleet, trust bundle, and DNS.",
+    );
+    this.name = "NetworkProxyEnforcementUnavailableError";
+  }
+}
+
 /**
  * An Agent's `harnessAuth` names a credential source its `credentialSources` list does not
  * hold. OCC raises it only after every source authorization, and the rule depends only on
@@ -458,7 +549,7 @@ export class AgentCredentialSourceBindingError extends ScopeViolationError {
 /**
  * An Agent's repository selections break a rule that depends only on them and on the
  * Installation's repository policy for the Namespace: Installation-wide access combined with
- * another binding (finding 2316), both selection forms or an invalid `repositoryAccess`, or a
+ * another binding (finding 2316), an invalid `repositoryAccess`, or a
  * selection the Repository Driver does not approve. Agent save, provisioning and deploy
  * admission raise it after the caller's grant on the Agent or Namespace, and each text is
  * fixed: it names no repository, Driver reason or other resource, so HTTP reports it as an
@@ -466,9 +557,7 @@ export class AgentCredentialSourceBindingError extends ScopeViolationError {
  */
 export class RepositoryBindingSelectionError extends ScopeViolationError {
   static readonly installationAccessAlone =
-    "Installation-wide repository access (profile github-installation) must be the Agent's only repository selection. Remove the other entries from repositoryBindings or repositoryAccess.repositories, or select each repository with its own profile instead.";
-  static readonly accessOrBindings =
-    "Send repositoryAccess or repositoryBindings, not both. In repositoryAccess, list each repository once, at most 16, with a defaultProfile other than github-installation.";
+    "Installation-wide repository access (profile github-installation) must be the Agent's only repository selection. Remove the other entries from repositoryAccess.repositories, or select each repository with its own profile instead.";
   // The Driver refuses a whole selection without saying which entry; this text lists its rules.
   static readonly notApproved =
     "Choose up to 16 distinct repositories approved for this Namespace and profile. For github-repository, all selections must have the same configured permissions. Ask an Installation administrator to check the available options.";
@@ -677,6 +766,22 @@ export class ResourceStateConflictError extends ResourceConflictError {
   }
 }
 
+/** The Channel preview can relay these fixed deployment recovery instructions. */
+export class RepositoryPolicyDeploymentConflict extends ResourceStateConflictError {
+  constructor(reason: "unscoped_history" | "incompatible_compute") {
+    if (reason === "unscoped_history") {
+      super(
+        "This Agent has a deployment without a repository policy. Create a new Agent and save its repository policy before its first deployment.",
+      );
+    } else {
+      super(
+        "The selected Compute Driver cannot enforce this Agent's repository network policy with the selected Sandbox Driver and Harness.",
+        [{ path: "/repositoryNetworkPolicy", code: "INVALID_VALUE" }],
+      );
+    }
+  }
+}
+
 /**
  * A Sandbox Driver refuses a network policy rule it names, such as a grant beside its
  * repository route. OCC returns the message; the policy worker fails the application at once.
@@ -690,6 +795,8 @@ export class SandboxNetworkPolicyConflictError extends ResourceStateConflictErro
 
 const PROTECTED_EXECUTION_NETWORK_POLICY_MESSAGES = {
   save: "Protected execution applies to this Agent: the Credential Proxy routes alone govern its egress, so network policy additions are refused; only an empty policy can be saved.",
+  saveRepository:
+    "Protected execution applies to this Agent. The Credential Proxy governs its egress. To withdraw an existing repository list, send empty arrays for additions and repositoryNetworkPolicy.",
   apply:
     "This Agent's active revision runs under protected execution: the Credential Proxy routes alone govern its egress, so live network policy application is refused.",
   deploy:
@@ -758,7 +865,7 @@ export class CredentialSourceUnprotectedError extends ResourceStateConflictError
 
 const REPOSITORY_GIT_PROFILE_UNSUPPORTED_MESSAGES = Object.freeze({
   several:
-    "To use more than one repository, set each one to use its approved GitHub App permissions. API callers: set `profile` to `github-repository` for each entry in `repositoryBindings`.",
+    "To use more than one repository, set each one to use its approved GitHub App permissions. API callers: set `profile` to `github-repository` for each entry in `repositoryAccess.repositories`.",
   single:
     "A Credential Proxy cannot deliver this repository's Git access level. Use `github-repository` or `git-write` for it, or ask an administrator to use native prepared Git without a Sandbox or Proxy, then deploy again.",
 });
@@ -947,6 +1054,8 @@ export const DELETED_NAMESPACE_NAME_CONFLICT =
  * A revision admits one installed egress execution (UNIQUE (namespace_id, revision_id)); a
  * second Sandbox for the same revision is refused alike by the memory and PostgreSQL stores.
  */
+export const EGRESS_SANDBOX_INSTALLED_CONFLICT =
+  "Sandbox already has a current egress installation.";
 export const EGRESS_REVISION_INSTALLED_CONFLICT =
   "Egress revision already has an installed execution.";
 
@@ -1122,6 +1231,7 @@ export class KubernetesSecretWriteForbiddenError extends DependencyUnavailableEr
 
 /** A step of dedicated activation that completes by itself once a workload catches up. */
 export type ActivationPendingCode =
+  | "CREDENTIAL_ACTIVATION_PENDING"
   | "WORKSPACE_NODE_PENDING"
   | "WORKSPACE_NODE_BINDING_PENDING"
   | "REPOSITORY_GIT_MATERIAL_PENDING"
@@ -1192,6 +1302,17 @@ export class ComputePreparationFailedError extends Error {
   }
 }
 
+/** The selected Credential Proxy confirmed this deployment cannot become ready. */
+export class CredentialDeploymentFailedError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super("The Credential Proxy refused the staged deployment.");
+    this.name = "CredentialDeploymentFailedError";
+    this.code = code;
+  }
+}
+
 /**
  * A workload cannot activate under its current configuration or managed policy.
  * Preparation and activation can both discover the refusal. The worker fails
@@ -1234,6 +1355,8 @@ export class SandboxRevisionUnsupportedError extends Error {
   readonly code:
     | "SANDBOX_SECRET_ENVIRONMENT_UNSUPPORTED"
     | "SANDBOX_HARNESS_UNSUPPORTED"
+    | "SANDBOX_RECREATION_REQUIRED"
+    | "SANDBOX_WORKLOAD_IMMUTABLE"
     | "SANDBOX_POD_LABELS_NOT_PERMITTED"
     | "SANDBOX_REPOSITORY_RECIPIENT_UNVERIFIED";
 
@@ -1269,6 +1392,19 @@ export class SandboxWorkspaceSetupRefusedError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "SandboxWorkspaceSetupRefusedError";
+  }
+}
+
+/**
+ * A Sandbox Driver's temporary workspace preparation could not create its Pod because a
+ * Namespace ResourceQuota has no Pods left. Compute keeps the revision pending with its
+ * `NAMESPACE_POD_QUOTA_EXCEEDED` reason, as for its own refused Pods, until a Pod is free or
+ * the convergence deadline passes.
+ */
+export class SandboxPodQuotaExceededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SandboxPodQuotaExceededError";
   }
 }
 
@@ -1325,14 +1461,12 @@ export class SandboxGatewayUnauthorizedError extends Error {
 }
 
 /**
- * A Credential Gateway cannot attach this exact AgentRevision's credential sources: two of them
- * would place their placeholders in the same Sandbox environment variable. The revision's
- * source list and each source's config are fixed, so retrying cannot change the outcome; the
- * worker fails the deployment with `code`. The message stays in the controller; status shows a
- * fixed text.
+ * Credential sources cannot be delivered for this exact AgentRevision. The admitted delivery
+ * cannot succeed without changing the bindings or source material, so the worker fails the
+ * deployment with `code`. The message stays in the controller; status shows fixed text.
  */
 export class CredentialSourceRevisionError extends Error {
-  readonly code: "CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT";
+  readonly code: "CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT" | "GATEWAY_CREDENTIAL_DELIVERY_REFUSED";
 
   constructor(code: CredentialSourceRevisionError["code"], message: string) {
     super(message);
@@ -1445,16 +1579,6 @@ export class IAMRoleInUseError extends ResourceConflictError {
   }
 }
 
-/** The Installation selects no Credential Gateway, so credential sources are unavailable. */
-export class CredentialGatewayNotConfiguredError extends Error {
-  constructor() {
-    super(
-      "This Installation has no Credential Gateway, so credential sources are unavailable. An Installation administrator must select the OpenShell Credential Gateway Driver; see https://docs-enterprise.openclaw.org/reference/credential-sources/",
-    );
-    this.name = "CredentialGatewayNotConfiguredError";
-  }
-}
-
 /**
  * A Driver rejected nonsecret source configuration before registration, or OCC rejected a
  * `config` or `secrets` field the type's catalog does not list or a required one that is
@@ -1471,25 +1595,6 @@ export class CredentialSourceConfigError extends Error {
     this.name = "CredentialSourceConfigError";
     this.field = field;
     this.group = group;
-  }
-}
-
-/**
- * A Credential Gateway refuses, at registration, a config value of the create request that
- * `validateSourceConfig` could not check, because the rule needs the Namespace's runtime
- * placement (OpenShell: a `token_url` naming the tenant's own gateway). The Driver refuses it
- * before any gateway write. A ScopeViolationError, so OCC's gateway wrapper passes it through;
- * HTTP answers 400 with the field, as for CredentialSourceConfigError (finding 2536). Raised after
- * the create grant; the message names only the type and the rule, never a submitted value.
- */
-export class CredentialSourceRegistrationConfigError extends ScopeViolationError {
-  readonly field: string;
-  readonly group = "config" as const;
-
-  constructor(field: string, message: string) {
-    super(message);
-    this.name = "CredentialSourceRegistrationConfigError";
-    this.field = field;
   }
 }
 
@@ -1517,16 +1622,14 @@ export class StoredCredentialSourceConfigError extends ResourceStateConflictErro
 }
 
 /**
- * The selected credential owner does not offer the source type. This Installation property
+ * The selected Credential Proxy does not offer the source type. This Installation property
  * is reported only after the caller's grant and source lookup, so it reveals nothing a 403
  * or 404 hides. The message identifies the configuration to check.
  */
 export class CredentialSourceTypeNotOfferedError extends ResourceStateConflictError {
-  constructor(owner: "gateway" | "proxy" = "gateway") {
+  constructor() {
     super(
-      owner === "proxy"
-        ? "The Credential Proxy does not offer this credential source type. An Installation administrator must check the selected Credential Proxy's provider configuration and any required token issuer."
-        : "The Credential Gateway does not offer this credential source type. An Installation administrator must enable it, for example toolBinaries for OpenShell bearer-token; see https://docs-enterprise.openclaw.org/reference/drivers/openshell-credential-gateway/",
+      "The Credential Proxy does not offer this credential source type. An Installation administrator must check the selected Credential Proxy's provider configuration and any required token issuer.",
     );
     this.name = "CredentialSourceTypeNotOfferedError";
   }
@@ -1621,6 +1724,8 @@ const RETRY_LATER_MESSAGES = Object.freeze({
     "The sign-in service did not complete this device login, so it was cancelled. Start a new device login. If it keeps failing, ask an operator to check the API logs.",
   proxyRegistration: () =>
     "The OpenShell gateway does not offer the protected egress middleware the Credential Proxy is configured to use. Ask an operator to check the gateway's middleware registration, protocol and capabilities, then retry.",
+  githubRepositoryEnrollment: () =>
+    "GitHub access could not be prepared. Verify that the registered GitHub App is installed for the selected repositories, then retry.",
 });
 
 /**
@@ -1636,7 +1741,7 @@ export class RetryLaterError extends DependencyUnavailableError {
   readonly retryAfterSeconds?: number;
   constructor(reason: "deviceLoginFailed", cause: unknown);
   constructor(reason: "registrationFence", seconds: number);
-  constructor(reason: "proxyRegistration");
+  constructor(reason: "proxyRegistration" | "githubRepositoryEnrollment");
   constructor(reason: keyof typeof RETRY_LATER_MESSAGES, detail?: unknown) {
     super(
       RETRY_LATER_MESSAGES[reason](
