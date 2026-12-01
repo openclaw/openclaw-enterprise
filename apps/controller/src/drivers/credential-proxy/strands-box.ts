@@ -28,8 +28,11 @@ import type { StrandsBoxSandboxDriver } from "../sandbox/strands-box.ts";
 
 type Projection = { version: string; credential: string };
 type Material = Projection & { proofKey: string };
+type ProjectionFailure = { conflict: string } | { unavailable: string };
 type ProjectionCheck =
-  { version: "current" | "changed" } | { conflict: string } | { unavailable: string };
+  | { version: "current" | "changed"; checkSelection: () => { unavailable: string } | undefined }
+  | ProjectionFailure;
+type ProjectionStatus = { current: boolean; requireOwner: () => undefined };
 type VerifyProjection = (
   source: TokenServiceSourceInstance,
   projected: Projection,
@@ -198,8 +201,12 @@ async function createMaterial(
   expected: CredentialDeploymentConfiguration,
   target: Target,
   secret: ReturnType<typeof material>,
+  requireOwner: () => undefined,
 ) {
   let reply: V1Secret;
+  // Keep local refusals outside the lost-reply path. Nothing has been sent yet.
+  requireOwner();
+  context.signal.throwIfAborted();
   try {
     reply = await target.client.create(secret);
   } catch {
@@ -210,12 +217,12 @@ async function createMaterial(
 }
 
 // Adapt the check to the Sandbox observer and Credential Proxy contracts.
-function requireProjectionStatus(check: ProjectionCheck | "binding-changed") {
+function requireProjectionStatus(check: ProjectionStatus | ProjectionFailure | "binding-changed") {
   if (check === "binding-changed") {
     refuse();
   }
-  if ("version" in check) {
-    return check.version === "current";
+  if ("current" in check) {
+    return check;
   }
   if ("conflict" in check) {
     throw new ResourceStateConflictError(check.conflict);
@@ -239,6 +246,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
   readonly id: string;
   readonly implementation: string;
   private readonly sandbox: StrandsBoxSandboxDriver;
+  private readonly isPaired: () => boolean;
   private verifyProjection?: VerifyProjection;
 
   constructor(sandbox: StrandsBoxSandboxDriver) {
@@ -246,7 +254,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       refuse();
     }
     this.sandbox = sandbox;
-    sandbox.bindMaterialObserver((context, expected, target) =>
+    this.isPaired = sandbox.bindMaterialObserver((context, expected, target) =>
       this.observedMaterial(context, expected, target),
     );
     this.id = sandbox.id;
@@ -260,7 +268,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
   private async checkProjection(
     context: CredentialDeploymentContext,
     projected: Projection,
-  ): Promise<ProjectionCheck | "binding-changed"> {
+  ): Promise<ProjectionStatus | ProjectionFailure | "binding-changed"> {
     const verify = this.verifyProjection;
     const auth = context.revision.harnessAuth;
     const source = context.revision.credentialDeployment!.bindings[0]!.sourceRef;
@@ -282,10 +290,22 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       return check;
     }
     context.signal.throwIfAborted();
-    if (this.verifyProjection !== verify) {
+    const bound = () => this.verifyProjection === verify && this.isPaired();
+    if (!bound()) {
       return "binding-changed";
     }
-    return check;
+    return {
+      current: check.version === "current",
+      requireOwner: () => {
+        if (!bound()) {
+          refuse();
+        }
+        const changed = check.checkSelection();
+        if (changed) {
+          throw new DependencyUnavailableError(changed.unavailable);
+        }
+      },
+    };
   }
 
   private async observedMaterial(
@@ -305,7 +325,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     }
     return {
       uid: projected.uid,
-      current: requireProjectionStatus(await this.checkProjection(context, projected)),
+      ...requireProjectionStatus(await this.checkProjection(context, projected)),
     };
   }
 
@@ -388,11 +408,17 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         version: projected.version,
         credential: projected.credential,
       });
-      if (!requireProjectionStatus(check)) {
+      const status = requireProjectionStatus(check);
+      if (!status.current) {
         refuse();
       }
-      context.signal.throwIfAborted();
-      const acknowledged = await createMaterial(context, input, target, secret);
+      const acknowledged = await createMaterial(
+        context,
+        input,
+        target,
+        secret,
+        status.requireOwner,
+      );
       if (acknowledged === "invalid") {
         refuse();
       }
