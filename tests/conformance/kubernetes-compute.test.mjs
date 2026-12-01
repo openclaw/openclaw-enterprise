@@ -62,6 +62,7 @@ import { conformanceKubeconfig } from "../helpers/kubernetes-compute.ts";
 import {
   DEDICATED_OPENCLAW_SANDBOX_REQUIRED,
   EMBEDDED_API_KEY_REQUIRED,
+  unsupportedChannelRefusal,
   unboundReferenceRefusal,
   unreadableSlackTokenRefusal,
   unsubstitutedFallbackRefusal,
@@ -4653,7 +4654,6 @@ test("dedicated OpenClaw gateway receives Agent plugin approvers without plugin 
     role: "gateway",
     environment: {},
     loggingLevel: "info",
-    enabledChannels: [],
     pluginRuntime: snapshot,
   });
   const pod = gateway.spec.template.spec;
@@ -5269,16 +5269,34 @@ test("native channel settings require readable Credential Source bindings", asyn
     /dedicated public channel callback listener/,
   );
 
+  const appId = "00000000-0000-4000-8000-0000000000aa";
   for (const msteams of [
     { enabled: true },
     { webhook: {} },
     { webhook: { path: "/api/messages" } },
+    { appId, tenantId: appId.toUpperCase(), cloud: "Public", legacyWebhook: false },
   ]) {
     driver.validateHarnessAuth(
       revision.harness,
       revision.harnessAuth,
       { ...teamsConfiguration, channels: { msteams } },
       secretBindings,
+    );
+  }
+  // Only Microsoft's public cloud, the one rewritten callback path and IDs the Teams Channel
+  // Driver can read as written are served, so Configuration save refuses the rest where it is
+  // written, before any deployment.
+  for (const [msteams, setting, requirement] of [
+    [{ webhook: { path: "/custom-callback" } }, "webhook.path", "must be /api/messages"],
+    [{ webhook: "/api/messages" }, "webhook.path", "must be /api/messages"],
+    [{ legacyWebhook: true }, "legacyWebhook", "must be false"],
+    [{ cloud: "USGov" }, "cloud", "must be Public"],
+    [{ appId: "${TEAMS_APP_ID}" }, "appId", "must be a literal GUID"],
+    [{ tenantId: `${appId} ` }, "tenantId", "must be a literal GUID"],
+  ]) {
+    assert.throws(
+      () => driver.validateConfiguration({ ...teamsConfiguration, channels: { msteams } }),
+      { message: `Configuration setting channels.msteams.${setting} ${requirement}.` },
     );
   }
   await assert.rejects(
@@ -5296,8 +5314,10 @@ test("native channel settings require readable Credential Source bindings", asyn
       },
     }),
     {
-      message:
-        "Configuration setting channels.discord is not a supported channel: use slack or msteams, or set its enabled to false.",
+      message: unsupportedChannelRefusal(
+        "channels.discord",
+        driver.channelDrivers.map(({ provider }) => provider),
+      ),
     },
   );
 

@@ -53,11 +53,7 @@ export function assertBundledPluginLoaded(
   assert.ok(typeof plugin.source === "string");
   assert.match(
     plugin.source,
-    pluginId === "codex"
-      ? /\/app\/node_modules\/openclaw\/dist\/extensions\/codex\/index\.js$/
-      : pluginId === "slack"
-        ? /\/app\/node_modules\/openclaw\/dist\/extensions\/slack\/index\.js$/
-        : /\/app\/node_modules\/openclaw\/dist\/extensions\/msteams\/index\.js$/,
+    new RegExp(`/app/node_modules/openclaw/dist/extensions/${pluginId}/index\\.js$`),
   );
   assert.ok(isRecord(plugin.dependencyStatus));
   assert.equal(plugin.dependencyStatus.requiredInstalled, true);

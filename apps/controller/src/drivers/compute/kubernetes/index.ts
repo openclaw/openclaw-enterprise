@@ -111,6 +111,7 @@ import {
 } from "./model-egress.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { match } from "ts-pattern";
 import type {
   AppsV1Api,
   BatchV1Api,
@@ -269,6 +270,7 @@ import {
   OPENCLAW_GATEWAY_PASSWORD,
   requireChannelTopology,
   requireChannelProxyEnvironment,
+  requireTeamsSettings,
   requireCodexPlugin,
   refuseInvalidTrustedProxyIdentities,
   refuseKubernetesPluginEntryKeyVariants,
@@ -1361,6 +1363,10 @@ const MERGE_PATCH_CONTENT_TYPE = "application/merge-patch+json";
 const GATEWAY_API_VERSION = "gateway.networking.k8s.io/v1";
 const GATEWAY_SECURITY_POLICY_API_VERSION = "gateway.envoyproxy.io/v1alpha1";
 const GATEWAY_LISTENER_SECTION = "https";
+// Who reaches the tenant Gateway through a route rule decides its header filter.
+type GatewayRouteAccess = "operator" | "chat" | "browser" | "node" | "node-transfer" | "channel";
+// Per-Agent routes besides the operator route, each on its own HTTPRoute and SecurityPolicy.
+type PublicGatewayRoute = "node" | "sandbox" | "msteams";
 const GATEWAY_MEMBERSHIP_LABEL = "openclaw-enterprise.io/gateway";
 const REQUEST_TIMEOUT_MS = 10_000;
 // A retry-safe call (not marked mutating) rides out a short API outage — a 429 from
@@ -5241,6 +5247,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       {
         embedded: harness.mode === "embedded",
         channelRuntime: agentSave || this.options.runtime?.channelEgress !== undefined,
+        callbackListener: agentSave || this.options.gatewayRouting?.channels !== undefined,
       },
       callerSettingError,
     );
@@ -5264,10 +5271,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
     this.requirePluginSecretInputs(configuration, topology, secretBindings);
     requireProviderApiKeys(configuration, openclaw, authentication);
     if (!agentSave) {
-      if (stage === "admission") {
-        // Refuse Installation channel requirements before a redeploy stops predecessors.
-        this.requireTeamsCallback(configuration, providers, callerSettingError);
-      }
       this.validateChannelSecretBindings(configuration, secretBindings);
     }
   }
@@ -5339,9 +5342,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
     options?: ConfigurationValidationOptions,
     admission = true,
   ): void {
-    enabledChannelProviders(
+    requireTeamsSettings(
       configuration,
-      this.channelDrivers.map(({ provider }) => provider),
+      enabledChannelProviders(
+        configuration,
+        this.channelDrivers.map(({ provider }) => provider),
+        callerSettingError,
+      ),
       callerSettingError,
     );
     requireChannelProxyEnvironment(configuration, callerSettingError);
@@ -10197,12 +10204,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
     );
   }
 
+  /** Deletes the owned resource when `revisionId` published it, or whichever revision did when
+   * `revisionId` is omitted. */
   private async deleteGatewayRoutingResource(
     kind: "HTTPRoute" | "SecurityPolicy" | "NetworkPolicy",
     name: string,
     ownership: Ownership,
     namespace: KubernetesNamespaceAddress,
-    revisionId: string,
+    revisionId?: string,
   ): Promise<void> {
     if (this.options.gatewayRouting === undefined) {
       return;
@@ -10211,7 +10220,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (existing === undefined) {
       return;
     }
-    if (existing.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] !== revisionId) {
+    if (
+      revisionId !== undefined &&
+      existing.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] !== revisionId
+    ) {
       return;
     }
     if (
@@ -14935,14 +14947,17 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     )}`;
   }
 
-  private gatewayRouteHeaderFilter(
-    access: "operator" | "chat" | "browser" | "node" | "node-transfer" | "channel",
-  ): KubernetesRecord {
+  private gatewayRouteHeaderFilter(access: GatewayRouteAccess): KubernetesRecord {
+    // Operator and chat routes replace the caller's authority with Compute's trusted identity.
+    const grantsIdentity = access === "operator" || access === "chat";
+    // Public callers authenticate inside the Gateway or the channel SDK, never through a client
+    // credential, Tailscale identity claim or OCC identity header forwarded by Envoy.
+    const publicCaller = access !== "operator" && access !== "browser";
     return {
       type: "RequestHeaderModifier",
       requestHeaderModifier: {
         set: [
-          ...(access === "operator" || access === "chat"
+          ...(grantsIdentity
             ? [
                 { name: TRUSTED_PROXY_HEADER, value: TRUSTED_PROXY_IDENTITY },
                 // Replace client authority before either HTTP or WebSocket reaches native auth.
@@ -14958,17 +14973,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           },
         ],
         remove: [
+          // Worker transfers carry their one-time bearer token and channel callbacks the
+          // provider's signed token; the Gateway verifies each.
           ...(access === "node-transfer" || access === "channel" ? [] : ["authorization"]),
           "cookie",
           "forwarded",
           "x-forwarded-for",
           ...(access === "browser" ? [] : [BROWSER_DELEGATION_HEADER]),
-          // Chat and channel callbacks, like node routes, forward no client credential or
-          // Tailscale identity claim to the tenant Gateway.
-          ...(access === "node" ||
-          access === "node-transfer" ||
-          access === "chat" ||
-          access === "channel"
+          ...(publicCaller
             ? [
                 "x-api-key",
                 "tailscale-user-login",
@@ -14977,9 +14989,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
                 "tailscale-funnel-request",
               ]
             : []),
-          // Chat sets its own trusted identity and scope cap above; removing them would make
-          // that grant depend on proxy evaluation order.
-          ...(access === "node" || access === "node-transfer" || access === "channel"
+          // Removing a header this filter sets would make the grant depend on evaluation order.
+          ...(publicCaller && !grantsIdentity
             ? [TRUSTED_PROXY_SCOPES_HEADER, TRUSTED_PROXY_HEADER]
             : []),
         ],
@@ -15008,7 +15019,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       match = "Exact",
       method,
     }: {
-      readonly access: "operator" | "browser" | "node" | "node-transfer" | "chat";
+      readonly access: GatewayRouteAccess;
       readonly path: string;
       readonly target?: string;
       readonly match?: "Exact" | "PathPrefix";
@@ -15042,9 +15053,21 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   private gatewayRouteRules(
     revision: AgentRevision,
     serviceName: string,
-    access: "operator" | "node" | "sandbox",
+    access: "operator" | PublicGatewayRoute,
     publishUserRoutes: boolean,
   ): KubernetesRecord[] {
+    const path = this.gatewayRoutePath(revision);
+    if (access === "msteams") {
+      // The native Teams SDK validates Microsoft's signed JWT on the exact POST callback.
+      return [
+        this.gatewayRewriteRouteRule(serviceName, {
+          access: "channel",
+          method: "POST",
+          path: `${path}/channels/msteams`,
+          target: "/api/messages",
+        }),
+      ];
+    }
     if (access === "sandbox") {
       return [
         {
@@ -15060,8 +15083,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         },
       ];
     }
-
-    const path = this.gatewayRoutePath(revision);
     if (access === "operator") {
       const rules = [this.gatewayRewriteRouteRule(serviceName, { access, path })];
       if (publishUserRoutes && this.getGatewayBrowserEndpoint(revision) !== undefined) {
@@ -15191,15 +15212,31 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ownership: Ownership,
     namespace: KubernetesNamespaceAddress,
     service: ManagedKubernetesObject<"Service">,
-    access: "operator" | "node" | "sandbox" = "operator",
+    access: "operator" | PublicGatewayRoute = "operator",
     publishUserRoutes = true,
   ): ManagedKubernetesObject<"HTTPRoute"> | undefined {
     const routing = this.options.gatewayRouting;
     if (routing === undefined) {
       return undefined;
     }
-    const sandboxOrigin = this.gatewaySandboxOrigin(revision);
-    if (access === "sandbox" && sandboxOrigin === undefined) {
+    const listener = match(access)
+      .with("operator", "node", () => ({
+        hostname: gatewayRoutingHostname(routing),
+        sectionName: GATEWAY_LISTENER_SECTION,
+      }))
+      .with("sandbox", () => {
+        const origin = this.gatewaySandboxOrigin(revision);
+        return origin === undefined
+          ? undefined
+          : { hostname: new URL(origin).hostname, sectionName: "sandbox" };
+      })
+      .with("msteams", () =>
+        routing.channels === undefined
+          ? undefined
+          : { hostname: routing.channels.hostname, sectionName: "channels" },
+      )
+      .exhaustive();
+    if (listener === undefined) {
       return undefined;
     }
     const name = `${this.gatewayRouteName(revision.agentId)}${access === "operator" ? "" : `-${access}`}`;
@@ -15229,16 +15266,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             }),
       },
       spec: {
-        hostnames: [
-          access === "sandbox" ? new URL(sandboxOrigin!).hostname : gatewayRoutingHostname(routing),
-        ],
+        hostnames: [listener.hostname],
         parentRefs: [
           {
             group: "gateway.networking.k8s.io",
             kind: "Gateway",
             namespace: routing.gatewayNamespace,
             name: routing.gatewayName,
-            sectionName: access === "sandbox" ? "sandbox" : GATEWAY_LISTENER_SECTION,
+            sectionName: listener.sectionName,
           },
         ],
         rules: this.gatewayRouteRules(revision, service.metadata.name, access, publishUserRoutes),
@@ -15367,18 +15402,26 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     if (!Number.isSafeInteger(gatewayRevision) || gatewayRevision < 1) {
       throw new OwnershipFailure("The serving Gateway has an invalid revision.");
     }
-    await this.reconcileTeamsRoute(
-      revision,
-      ownership,
-      namespace,
-      service,
-      gateway,
-      gatewayRevisionId,
-      gatewayRevision,
-    );
-    for (const access of ["node", "sandbox"] as const) {
-      const publicRoute = this.gatewayRoute(revision, ownership, namespace, service, access);
+    for (const access of ["node", "sandbox", "msteams"] as const) {
+      // The serving Deployment, rather than a candidate's configuration, owns the Teams callback.
+      const publicRoute =
+        access === "msteams" && gateway.metadata.annotations?.[TEAMS_WEBHOOK_ANNOTATION] !== "true"
+          ? undefined
+          : this.gatewayRoute(revision, ownership, namespace, service, access);
       if (publicRoute === undefined) {
+        if (access === "msteams") {
+          // Disabling Teams on the serving revision or removing channel routing removes the
+          // callback at once, whichever revision published it; admission refuses new Teams
+          // revisions without channel routing. The endpoint goes before its auth override.
+          for (const kind of ["HTTPRoute", "SecurityPolicy"] as const) {
+            await this.deleteGatewayRoutingResource(
+              kind,
+              `${name}-${access}`,
+              ownership,
+              namespace,
+            );
+          }
+        }
         continue;
       }
       publicRoute.metadata.annotations = {
@@ -15388,7 +15431,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       };
       // Envoy Gateway v1.6.7 replaces the entire inherited SecurityPolicy at a
       // more specific route scope. Nodes authenticate with native device credentials;
-      // sandbox routes serve only public shell assets on a separate listener.
+      // sandbox routes serve only public shell assets on a separate listener; the Teams SDK
+      // verifies Microsoft's signed token on the exact callback.
       const policy: ManagedKubernetesObject<"SecurityPolicy"> = {
         apiVersion: GATEWAY_SECURITY_POLICY_API_VERSION,
         kind: "SecurityPolicy",
@@ -15416,119 +15460,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       await this.reconcile(policy, ownership, namespace);
       await this.reconcile(publicRoute, ownership, namespace);
     }
-  }
-
-  private async reconcileTeamsRoute(
-    revision: AgentRevision,
-    ownership: Ownership,
-    namespace: KubernetesNamespaceAddress,
-    service: ManagedKubernetesObject<"Service">,
-    gateway: ManagedKubernetesObject<"Deployment">,
-    gatewayRevisionId: string,
-    gatewayRevision: number,
-  ): Promise<void> {
-    const name = `${this.gatewayRouteName(revision.agentId)}-msteams`;
-    const routing = this.options.gatewayRouting!;
-    // The serving Deployment, rather than a candidate's configuration, owns this callback.
-    // Without channel routing no callback can be served, so a stale one is removed instead
-    // of blocking every redeploy; admission refuses new Teams revisions in that state.
-    if (
-      gateway.metadata.annotations?.[TEAMS_WEBHOOK_ANNOTATION] !== "true" ||
-      routing.channels === undefined
-    ) {
-      for (const kind of ["HTTPRoute", "SecurityPolicy"] as const) {
-        const existing = await this.getOwned(kind, name, namespace, ownership);
-        const existingRevision = existing?.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION];
-        if (existingRevision !== undefined) {
-          await this.deleteGatewayRoutingResource(
-            kind,
-            name,
-            ownership,
-            namespace,
-            existingRevision,
-          );
-        }
-      }
-      return;
-    }
-    const route = this.manifest(GATEWAY_API_VERSION, "HTTPRoute", name, ownership, namespace);
-    const metadata = {
-      ...route.metadata,
-      annotations: {
-        ...route.metadata.annotations,
-        [AGENT_REVISION_ID_ANNOTATION]: gatewayRevisionId,
-        [AGENT_REVISION_ANNOTATION]: String(gatewayRevision),
-      },
-      ...(service.metadata.uid === undefined
-        ? {}
-        : {
-            ownerReferences: [
-              {
-                apiVersion: "v1",
-                kind: "Service",
-                name: service.metadata.name,
-                uid: service.metadata.uid,
-                controller: false,
-                blockOwnerDeletion: false,
-              },
-            ],
-          }),
-    };
-    // The native Teams SDK validates Microsoft's JWT. This override removes the
-    // inherited OCE API-key policy only from the exact POST callback route.
-    await this.reconcile(
-      {
-        apiVersion: GATEWAY_SECURITY_POLICY_API_VERSION,
-        kind: "SecurityPolicy",
-        metadata,
-        spec: { targetRefs: [{ group: "gateway.networking.k8s.io", kind: "HTTPRoute", name }] },
-      },
-      ownership,
-      namespace,
-    );
-    await this.reconcile(
-      {
-        ...route,
-        metadata,
-        spec: {
-          hostnames: [routing.channels.hostname],
-          parentRefs: [
-            {
-              group: "gateway.networking.k8s.io",
-              kind: "Gateway",
-              namespace: routing.gatewayNamespace,
-              name: routing.gatewayName,
-              sectionName: "channels",
-            },
-          ],
-          rules: [
-            {
-              matches: [
-                {
-                  method: "POST",
-                  path: {
-                    type: "Exact",
-                    value: `${this.gatewayRoutePath(revision)}/channels/msteams`,
-                  },
-                },
-              ],
-              filters: [
-                {
-                  type: "URLRewrite",
-                  urlRewrite: {
-                    path: { type: "ReplaceFullPath", replaceFullPath: "/api/messages" },
-                  },
-                },
-                this.gatewayRouteHeaderFilter("channel"),
-              ],
-              backendRefs: [this.gatewayRouteBackendRef(service.metadata.name)],
-            },
-          ],
-        },
-      },
-      ownership,
-      namespace,
-    );
   }
 
   /** Admits public preview traffic to the serving Gateway's sandbox listener.
@@ -16740,46 +16671,16 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       {
         embedded: revision.harness.mode === "embedded",
         channelRuntime: this.channelEgress !== undefined,
+        callbackListener: this.options.gatewayRouting?.channels !== undefined,
       },
       preparationSettingError,
     );
-    this.requireTeamsCallback(revision.configuration, providers, preparationSettingError);
     if (providers.length === 0) {
       return undefined;
     }
     const requirements = resolveChannelRouting(providers, this.channelDrivers);
     requireSupportedChannelDestinations(requirements.destinations);
     return { ...requirements };
-  }
-
-  private requireTeamsCallback(
-    configuration: Readonly<OpenClawConfigurationDocument>,
-    providers: readonly string[],
-    createError: (setting: string, requirement: string) => Error,
-  ): void {
-    if (!providers.includes("msteams")) {
-      return;
-    }
-    const teams = asRecord(asRecord(configuration.channels)?.msteams);
-    const webhook = asRecord(teams?.webhook);
-    if (
-      teams?.webhook !== undefined &&
-      (webhook === undefined || (webhook.path !== undefined && webhook.path !== "/api/messages"))
-    ) {
-      throw createError("channels.msteams.webhook.path", "must be /api/messages");
-    }
-    if (teams?.legacyWebhook !== undefined && teams.legacyWebhook !== false) {
-      throw createError("channels.msteams.legacyWebhook", "must be false");
-    }
-    if (teams?.cloud !== undefined && teams.cloud !== "Public") {
-      throw createError("channels.msteams.cloud", "must be Public");
-    }
-    if (this.options.gatewayRouting?.channels === undefined) {
-      throw createError(
-        "channels.msteams",
-        "requires a dedicated public channel callback listener",
-      );
-    }
   }
 
   // A Gateway's environment sets a name a Secret binding could set only from a binding or from
@@ -18214,15 +18115,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       workloadServicePrincipalId === undefined
         ? metadata
         : this.ownershipMetadata({ ...ownership, servicePrincipalId: workloadServicePrincipalId });
+    // A Teams Gateway serves the public callback and reaches Microsoft through the channel proxy.
+    const teams = role === "gateway" && enabledChannels?.providers.includes("msteams") === true;
     const configurationAnnotations =
       role === "gateway" && configuration !== undefined
         ? {
             ...configuration.annotations,
             [AGENT_REVISION_ANNOTATION]: String(configuration.revision),
             [AGENT_REVISION_ID_ANNOTATION]: configuration.revisionId,
-            [TEAMS_WEBHOOK_ANNOTATION]: String(
-              enabledChannels?.providers.includes("msteams") === true,
-            ),
           }
         : {};
     const revisionLabels =
@@ -18699,14 +18599,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         );
       }
       if (role === "gateway") {
-        // Compute-assigned peers that a process-wide channel proxy must never carry. NO_PROXY
-        // only selects a direct connection; default-deny NetworkPolicy still admits just the
-        // granted Harness and peer routes, so a bypassed name reaches nothing else.
-        const internalHosts = new Set(["localhost", "127.0.0.1", "::1"]);
-        if (dedicated && this.options.executionCluster !== undefined) {
-          // OPENCLAW_PEER_PLUGIN_STATUS_URL below uses the execution cluster's Harness route.
-          internalHosts.add(this.options.executionCluster.harnessRouting.hostname);
-        }
         if (embedded) {
           variables.push({
             name: "HOME",
@@ -18714,14 +18606,15 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           });
         } else if (configuration?.nativeWorkerProfile === undefined) {
           // TODO(workload-transport-mtls): Replace per-Agent capability-token ws:// with mTLS.
-          const appServerUrl =
-            providerUrl !== undefined
-              ? providerUrl.toString()
-              : this.options.executionCluster === undefined
-                ? `ws://agent-${suffix}.${required(configuration?.harnessNamespace?.name, "Harness namespace")}.svc:${AGENT_TRANSPORT_PORT}`
-                : `wss://${this.options.executionCluster.harnessRouting.hostname}${this.harnessRoutePath(ownership)}`;
-          internalHosts.add(new URL(appServerUrl).hostname);
-          variables.push({ name: "APP_SERVER_URL", value: appServerUrl });
+          variables.push({
+            name: "APP_SERVER_URL",
+            value:
+              providerUrl !== undefined
+                ? providerUrl.toString()
+                : this.options.executionCluster === undefined
+                  ? `ws://agent-${suffix}.${required(configuration?.harnessNamespace?.name, "Harness namespace")}.svc:${AGENT_TRANSPORT_PORT}`
+                  : `wss://${this.options.executionCluster.harnessRouting.hostname}${this.harnessRoutePath(ownership)}`,
+          });
           if (providerEndpoint?.codexPermissionProfile !== undefined) {
             variables.push({
               name: "OPENCLAW_CODEX_PROVIDER_PERMISSION_PROFILE",
@@ -18756,17 +18649,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             );
           }
           variables.push({ name: "HTTPS_PROXY", value: enabledChannels.proxyUrl });
-          if (enabledChannels.providers.includes("msteams")) {
-            // The Teams SDK honors only Node's process-wide proxy. Envoy then admits only declared
-            // CONNECT targets, including redirects, and checks their final address unless the
-            // Agent selects an upstream proxy, which owns that check. Harness and peer routes
-            // bypass it.
-            variables.push(
-              { name: "NODE_USE_ENV_PROXY", value: "1" },
-              { name: "NO_PROXY", value: [...internalHosts].join(",") },
-              { name: "OPENCLAW_PROXY_ACTIVE", value: "1" },
-            );
-          }
         }
       }
     }
@@ -18866,6 +18748,27 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         }
       }
     }
+    if (teams) {
+      // The Teams SDK honors only Node's process-wide proxy. Envoy then admits only declared
+      // CONNECT targets, including redirects, and checks their final address unless the Agent
+      // selects an upstream proxy, which owns that check. The Compute-assigned Harness and peer
+      // status routes bypass it: NO_PROXY only selects a direct connection, and default-deny
+      // NetworkPolicy still admits just those routes.
+      const peers = variables.flatMap(({ name, value }) =>
+        (name === "APP_SERVER_URL" || name === "OPENCLAW_PEER_PLUGIN_STATUS_URL") &&
+        value !== undefined
+          ? [new URL(value).hostname]
+          : [],
+      );
+      variables.push(
+        { name: "NODE_USE_ENV_PROXY", value: "1" },
+        {
+          name: "NO_PROXY",
+          value: [...new Set(["localhost", "127.0.0.1", "::1", ...peers])].join(","),
+        },
+        { name: "OPENCLAW_PROXY_ACTIVE", value: "1" },
+      );
+    }
     if (harness !== undefined) {
       variables.push(...harness.environment);
     }
@@ -18936,6 +18839,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           ...(repositoryMaterial === undefined
             ? {}
             : { [REPOSITORY_MATERIAL_GENERATION]: repositoryMaterial.generation }),
+          // Gateway routing publishes the Teams callback only for the serving Deployment.
+          ...(teams ? { [TEAMS_WEBHOOK_ANNOTATION]: "true" } : {}),
         },
       },
       spec: {

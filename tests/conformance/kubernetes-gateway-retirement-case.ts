@@ -8,7 +8,7 @@ import type { createKubernetesClientConfiguration } from "../../apps/controller/
 import type { AgentRevision } from "../../packages/contracts/src/index.ts";
 import { gatewayRouting, options, routedOptions } from "../helpers/kubernetes-routed-options.ts";
 import { digest, routedRevision, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
-import { resourceRecord, resourceRecords } from "../helpers/kubernetes-rendered-resources.ts";
+import { resourceRecord } from "../helpers/kubernetes-rendered-resources.ts";
 import { agent as credentialAgent } from "./kubernetes-runtime-credentials-fixture.ts";
 
 type KubernetesSdk = Awaited<ReturnType<typeof createKubernetesClientConfiguration>>["sdk"];
@@ -433,44 +433,13 @@ export async function checkGatewayRetirement() {
   observeGateway(active);
   await driver["reconcileGatewayRoute"](active, ownership, target);
   const activeTeamsResources = fixture.nodeResources(teamsName);
-  const callback = resourceRecord(activeTeamsResources.get("HTTPRoute"), "Teams callback");
-  const callbackSpec = resourceRecord(callback.spec, "callback spec");
-  assert.deepEqual(callbackSpec.hostnames, ["callbacks.example.test"]);
-  assert.equal(
-    resourceRecords(callbackSpec.parentRefs, "callback parents")[0]?.sectionName,
-    "channels",
-  );
-  const rules = resourceRecords(callbackSpec.rules, "callback rules");
-  assert.equal(rules.length, 1);
-  const rule = rules[0];
-  assert.ok(rule);
-  assert.deepEqual(rule.matches, [
-    {
-      method: "POST",
-      path: { type: "Exact", value: `/namespaces/${tenant.id}/agents/${agentId}/channels/msteams` },
-    },
-  ]);
-  const filters = resourceRecords(rule.filters, "callback filters");
-  assert.deepEqual(filters[0], {
-    type: "URLRewrite",
-    urlRewrite: { path: { type: "ReplaceFullPath", replaceFullPath: "/api/messages" } },
-  });
-  // Bot Framework authenticates each callback with its signed JWT in Authorization, which the
-  // Teams SDK in the Gateway verifies, so that header must pass. The route removes the OCC
-  // identity and Gateway credential headers and sets none: a public caller cannot claim the
-  // Gateway's trusted-proxy identity or present an OCC credential through the callback.
-  const headers = resourceRecord(filters[1]?.requestHeaderModifier, "callback headers");
-  assert.ok(Array.isArray(headers.remove));
-  assert.equal(headers.remove.includes("authorization"), false);
-  for (const header of ["x-occ-identity", "x-api-key", "cookie", "x-openclaw-scopes"]) {
-    assert.ok(headers.remove.includes(header));
-  }
-  assert.equal(
-    resourceRecords(headers.set, "set headers").some(({ name }) => name === "x-occ-identity"),
-    false,
-  );
+  // The serving revision publishes the callback with an override of the Gateway's OCE API-key
+  // policy that targets only that route (kubernetes-gateway-routing-cases.ts checks its rule).
+  assert.ok(activeTeamsResources.has("HTTPRoute"));
   const policy = resourceRecord(activeTeamsResources.get("SecurityPolicy"), "Teams policy");
-  assert.equal(resourceRecord(policy.spec, "Teams policy spec").apiKeyAuth, undefined);
+  assert.deepEqual(policy.spec, {
+    targetRefs: [{ group: "gateway.networking.k8s.io", kind: "HTTPRoute", name: teamsName }],
+  });
   const activeNodeResources = fixture.nodeResources();
   assert.equal(activeNodeResources.size, 2);
   await driver["reconcileGatewayRoute"](candidate, ownership, target);
@@ -528,7 +497,6 @@ export async function checkGatewayRetirement() {
         ...gateway.metadata.annotations,
         "openclaw.dev/agent-revision-id": candidate.id,
         "openclaw.dev/agent-revision": String(candidate.revision),
-        "openclaw.dev/msteams-webhook": "false",
       },
     },
   });

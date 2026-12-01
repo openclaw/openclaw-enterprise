@@ -286,7 +286,10 @@ packages:
   const refused = spawnSync(
     process.execPath,
     ["scripts/build-runtime-assets.ts", "package", sourceAlias, output, sourceManifest],
-    { encoding: "utf8", env: { ...process.env, GIT_COMMIT: "c".repeat(40) } },
+    {
+      encoding: "utf8",
+      env: { ...process.env, GIT_COMMIT: "c".repeat(40), OPENCLAW_PLUGINS: "codex,slack,msteams" },
+    },
   );
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /GIT_COMMIT must match the OpenClaw source manifest/);
@@ -295,7 +298,7 @@ packages:
     process.execPath,
     ["scripts/build-runtime-assets.ts", "package", sourceAlias, output, sourceManifest],
     {
-      env: { ...process.env, GIT_COMMIT: "a".repeat(40) },
+      env: { ...process.env, GIT_COMMIT: "a".repeat(40), OPENCLAW_PLUGINS: "codex,slack,msteams" },
     },
   );
   for (const name of [

@@ -572,14 +572,31 @@ export function registerConfigurationChannelCredentialCases(
       unboundReferenceRefusal("channels.msteams.appPassword", "MSTEAMS_APP_PASSWORD"),
       { label: "Teams app password bound to a Namespace Secret" },
     );
+    const teamsBindings = {
+      MSTEAMS_APP_PASSWORD: await createEnvSourceBinding(context, "teams-password"),
+    };
     const teamsSaved = await context.request("POST", context.collection, {
       kind: "agent",
       values: teams,
-      secretBindings: {
-        MSTEAMS_APP_PASSWORD: await createEnvSourceBinding(context, "teams-password"),
-      },
+      secretBindings: teamsBindings,
     });
     assert.equal(teamsSaved.status, 201, JSON.stringify(teamsSaved.body));
+    // Kubernetes Compute serves only Microsoft's public cloud and literal app and tenant IDs, so
+    // Configuration save refuses other values where they are written, before any deployment.
+    for (const [msteams, refusal] of [
+      [{ cloud: "USGov" }, setting("channels.msteams.cloud", "must be Public")],
+      [{ appId: "${TEAMS_APP_ID}" }, setting("channels.msteams.appId", "must be a literal GUID")],
+    ] satisfies [Record<string, unknown>, string][]) {
+      assertRefused(
+        await context.request("POST", context.collection, {
+          kind: "agent",
+          values: { ...teams, channels: { msteams: { ...teams.channels.msteams, ...msteams } } },
+          secretBindings: teamsBindings,
+        }),
+        refusal,
+        { label: `Teams ${Object.keys(msteams)[0]}` },
+      );
+    }
     const unchanged = async (label: string) => {
       const result = await context.request("GET", item);
       assert.ok(Check(schemaContext, ConfigurationResponse, result.body));

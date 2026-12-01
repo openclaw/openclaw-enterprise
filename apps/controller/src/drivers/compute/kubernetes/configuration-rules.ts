@@ -25,7 +25,7 @@ import {
   wholeEnvironmentReferenceName,
   workspaceNodeGatewayPasswordProblem,
 } from "@openclaw-enterprise/occ";
-import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
+import { asRecord, isGuid, splitModelRef } from "@openclaw-enterprise/utils";
 import type { HarnessAuthMethodRule } from "../harness-auth-method.ts";
 import { openClawConfigEnvironmentNames } from "./openclaw-config-environment.ts";
 import { openClawManagedPluginIds } from "../../plugin/runtime-translator.ts";
@@ -212,12 +212,17 @@ export function requireCodexPlugin(
 
 /**
  * Enabled channels need a dedicated Agent workload and an Installation channel runtime
- * (`runtime.channelEgress`: isolated credentials and managed per-Agent routing). `providers` lists the
- * enabled channel providers, in Configuration order.
+ * (`runtime.channelEgress`: isolated credentials and managed per-Agent routing); Teams also needs
+ * the public callback listener (`gatewayRouting.channels`). `providers` lists the enabled channel
+ * providers, in Configuration order.
  */
 export function requireChannelTopology(
   providers: readonly string[],
-  topology: { readonly embedded: boolean; readonly channelRuntime: boolean },
+  topology: {
+    readonly embedded: boolean;
+    readonly channelRuntime: boolean;
+    readonly callbackListener: boolean;
+  },
   createError: SettingError,
 ): void {
   const [provider] = providers;
@@ -235,6 +240,49 @@ export function requireChannelTopology(
       `channels.${provider}`,
       "is enabled, but this Installation has no channel runtime: enabled channels require isolated credentials and managed per-Agent routing",
     );
+  }
+  if (providers.includes("msteams") && !topology.callbackListener) {
+    throw createError(
+      "channels.msteams",
+      "is enabled, but this Installation has no dedicated public channel callback listener",
+    );
+  }
+}
+
+const TEAMS_WEBHOOK_PATH = "/api/messages";
+
+/**
+ * The Teams settings Kubernetes Compute serves: Microsoft's public cloud, the one callback path
+ * its Gateway route rewrites to, no legacy webhook, and literal app and tenant IDs, which the
+ * Teams Channel Driver verifies and looks up with as written (a `${VAR}` reference is refused).
+ */
+export function requireTeamsSettings(
+  configuration: Readonly<OpenClawConfigurationDocument>,
+  providers: readonly string[],
+  createError: SettingError,
+): void {
+  if (!providers.includes("msteams")) {
+    return;
+  }
+  const teams = asRecord(asRecord(configuration.channels)?.msteams);
+  const webhook = asRecord(teams?.webhook);
+  if (
+    teams?.webhook !== undefined &&
+    (webhook === undefined || (webhook.path !== undefined && webhook.path !== TEAMS_WEBHOOK_PATH))
+  ) {
+    throw createError("channels.msteams.webhook.path", `must be ${TEAMS_WEBHOOK_PATH}`);
+  }
+  if (teams?.legacyWebhook !== undefined && teams.legacyWebhook !== false) {
+    throw createError("channels.msteams.legacyWebhook", "must be false");
+  }
+  if (teams?.cloud !== undefined && teams.cloud !== "Public") {
+    throw createError("channels.msteams.cloud", "must be Public");
+  }
+  for (const key of ["appId", "tenantId"] as const) {
+    const value = teams?.[key];
+    if (value !== undefined && !isGuid(value)) {
+      throw createError(`channels.msteams.${key}`, "must be a literal GUID");
+    }
   }
 }
 

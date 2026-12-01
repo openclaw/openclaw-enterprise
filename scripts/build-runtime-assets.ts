@@ -25,6 +25,16 @@ interface AppliedPatch {
 type RuntimeAsset =
   { path: string; link: string } | { path: string; size: number; mode: number; sha256: string };
 
+// deploy/runtime/Dockerfile owns the list of OpenClaw plugins that the runtime builds and ships
+// (ARG OPENCLAW_PLUGINS); packaging reads the same build argument.
+function selectedPlugins(): string[] {
+  const plugins = process.env.OPENCLAW_PLUGINS?.split(",").filter(Boolean) ?? [];
+  if (plugins.length === 0) {
+    throw new Error("Runtime packaging requires OPENCLAW_PLUGINS");
+  }
+  return plugins;
+}
+
 // Every OpenClaw patch deploy/runtime/Dockerfile applies, in order, as provenance records it under
 // `patches` (finding 2290). runtime-assets.test.ts checks this list against the Dockerfile.
 // `field` keeps the per-patch provenance names that existed before `patches`.
@@ -245,6 +255,7 @@ async function writeRuntimeInventory(
 }
 
 async function writeDependencyInputs(root: string, output: string): Promise<void> {
+  const plugins = selectedPlugins();
   await mkdir(output, { recursive: true });
   for (const name of await readdir(root)) {
     if (
@@ -260,7 +271,7 @@ async function writeDependencyInputs(root: string, output: string): Promise<void
     [
       join(root, "scripts/lib/docker-plugin-selection.mjs"),
       join(root, "extensions"),
-      "codex,slack,msteams",
+      plugins.join(","),
       "--required-bundled",
       join(root, "package.json"),
     ],
@@ -372,6 +383,7 @@ async function pruneUnusedDependencies(root: string): Promise<void> {
 }
 
 async function packageRuntime(root: string, output: string, manifestPath: string): Promise<void> {
+  const plugins = selectedPlugins();
   const source = await readOpenclawSource(manifestPath);
   if (process.env.GIT_COMMIT !== source.commit) {
     throw new Error("GIT_COMMIT must match the OpenClaw source manifest");
@@ -426,7 +438,7 @@ async function packageRuntime(root: string, output: string, manifestPath: string
         packageManager,
         platform: process.platform,
         architecture: process.arch,
-        plugins: ["codex", "slack", "msteams"],
+        plugins,
       },
       null,
       2,

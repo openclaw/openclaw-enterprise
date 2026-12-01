@@ -634,6 +634,77 @@ export async function checkGatewayEndpointsAndRoutes() {
     }
   }
 
+  // Teams callbacks reach the Gateway only as an exact POST on the separate public channels
+  // listener, rewritten to the Teams SDK's /api/messages. Bot Framework's signed token in
+  // Authorization passes for the SDK to verify. Cookies, OCC identity, scope and credential
+  // headers and Tailscale identity claims are removed and none is set, so a public caller cannot
+  // claim the Gateway's trusted-proxy identity or present an OCC credential.
+  assert.equal(
+    driver["gatewayRoute"](revision, ownership, namespace, service, "msteams"),
+    undefined,
+  );
+  const teamsDriver = createKubernetesComputeDriver(
+    routedOptions({
+      gatewayRouting: { ...gatewayRouting, channels: { hostname: "callbacks.example.test" } },
+      runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
+    }),
+  );
+  const teamsRoute = teamsDriver["gatewayRoute"](
+    revision,
+    ownership,
+    namespace,
+    service,
+    "msteams",
+  );
+  assert.equal(teamsRoute?.metadata.name, `${name}-msteams`);
+  assert.deepEqual(teamsRoute.spec, {
+    hostnames: ["callbacks.example.test"],
+    parentRefs: [
+      {
+        group: "gateway.networking.k8s.io",
+        kind: "Gateway",
+        namespace: gatewayRouting.gatewayNamespace,
+        name: gatewayRouting.gatewayName,
+        sectionName: "channels",
+      },
+    ],
+    rules: [
+      {
+        matches: [
+          { method: "POST", path: { type: "Exact", value: `${routePath}/channels/msteams` } },
+        ],
+        filters: [
+          {
+            type: "URLRewrite",
+            urlRewrite: { path: { type: "ReplaceFullPath", replaceFullPath: "/api/messages" } },
+          },
+          {
+            type: "RequestHeaderModifier",
+            requestHeaderModifier: {
+              set: [
+                { name: "x-real-ip", value: "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%" },
+              ],
+              remove: [
+                "cookie",
+                "forwarded",
+                "x-forwarded-for",
+                "x-occ-browser-key",
+                "x-api-key",
+                "tailscale-user-login",
+                "tailscale-user-name",
+                "tailscale-user-profile-pic",
+                "tailscale-funnel-request",
+                "x-openclaw-scopes",
+                "x-occ-identity",
+              ],
+            },
+          },
+        ],
+        backendRefs: gatewayBackend,
+      },
+    ],
+  });
+
   const ingress = resourceRecords(
     driver["networkPolicies"](ownership, namespace),
     "Gateway network policies",

@@ -108,6 +108,26 @@ true
 true
 {{- end -}}
 {{- end -}}
+{{- /* Two or more DNS labels: a public listener hostname or suffix, never a single label. */ -}}
+{{- define "openclaw.dnsSubdomainPattern" -}}^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+${{- end -}}
+{{- /* A public Envoy listener (gatewayRouting.channels or gatewayRouting.sandbox): its own TLS
+Secret, an unprivileged port apart from the private HTTPS listener (443 and its target port) and
+the other public listener, and an explicit list of ingress peers the API server accepts. */ -}}
+{{- define "openclaw.gatewayRouting.validatePublicListener" -}}
+{{- $routing := .routing -}}
+{{- $label := printf "gatewayRouting.%s" .name -}}
+{{- $listener := index $routing .name -}}
+{{- $other := index $routing (ternary "sandbox" "channels" (eq .name "channels")) -}}
+{{- $port := $listener.listenerPort -}}
+{{- if not $listener.tlsSecretName -}}{{- fail (printf "%s.tlsSecretName must reference the listener's public HTTPS certificate Secret" $label) -}}{{- end -}}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $port))) (lt (int $port) 1024) (gt (int $port) 65535) (eq (int $port) 443) (eq (int $port) (int $routing.envoyHttpsTargetPort)) (and $other.enabled (eq (int $port) (int $other.listenerPort))) -}}
+{{- fail (printf "%s.listenerPort must be an integer unprivileged port distinct from private Envoy HTTPS (443 and envoyHttpsTargetPort) and the other public listener" $label) -}}
+{{- end -}}
+{{- if not (and (kindIs "slice" $listener.ingressPeers) $listener.ingressPeers) -}}{{- fail (printf "%s.ingressPeers must be a list that explicitly selects public ingress sources" $label) -}}{{- end -}}
+{{- range $index, $peer := $listener.ingressPeers -}}
+{{- include "openclaw.networkPolicy.peer" (dict "name" (printf "%s.ingressPeers[%d]" $label $index) "value" $peer) -}}
+{{- end -}}
+{{- end -}}
 {{- define "openclaw.validate" -}}
 {{- $repositoryBroker := .Values.repositoryCredentials.enabled -}}
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . -}}
@@ -626,11 +646,9 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if .Values.gatewayRouting.enabled -}}
 {{- $routing := .Values.gatewayRouting -}}
 {{- if $routing.channels.enabled -}}
-{{- if not (regexMatch "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\\.[a-z0-9-]+$" $routing.channels.hostname) -}}{{- fail "gatewayRouting.channels.hostname must be a DNS hostname" -}}{{- end -}}
+{{- if or (gt (len (toString $routing.channels.hostname)) 253) (not (regexMatch (include "openclaw.dnsSubdomainPattern" .) (toString $routing.channels.hostname))) -}}{{- fail "gatewayRouting.channels.hostname must be a DNS hostname without wildcard, scheme, port or path" -}}{{- end -}}
 {{- if eq $routing.channels.hostname (include "openclaw.gatewayRouting.hostname" .) -}}{{- fail "channel callbacks must use a hostname separate from gateway administration" -}}{{- end -}}
-{{- if not $routing.channels.tlsSecretName -}}{{- fail "gatewayRouting.channels.tlsSecretName must reference a public HTTPS certificate Secret" -}}{{- end -}}
-{{- if or (lt (int $routing.channels.listenerPort) 1024) (gt (int $routing.channels.listenerPort) 65535) (eq (int $routing.channels.listenerPort) (int $routing.envoyHttpsTargetPort)) (eq (int $routing.channels.listenerPort) 443) (and $routing.sandbox.enabled (eq (int $routing.channels.listenerPort) (int $routing.sandbox.listenerPort))) -}}{{- fail "channel listener must use an unprivileged port separate from private HTTPS and sandbox listeners" -}}{{- end -}}
-{{- if not $routing.channels.ingressPeers -}}{{- fail "gatewayRouting.channels.ingressPeers must explicitly select public ingress sources" -}}{{- end -}}
+{{- include "openclaw.gatewayRouting.validatePublicListener" (dict "routing" $routing "name" "channels") -}}
 {{- end -}}
 {{- if and (hasKey $routing "hostname") (not (kindIs "string" $routing.hostname)) -}}{{- fail "gatewayRouting.hostname must be a string when supplied" -}}{{- end -}}
 {{- /* The same custom hostname enters the Gateway listener and Certificate SANs. Compute validates it while loading the Installation; empty keeps automatic Service DNS derivation. */ -}}
@@ -692,18 +710,16 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- fail "gatewayRouting.remoteNodeCidrs must be a list of IPv4 or IPv6 CIDR strings" -}}
 {{- end -}}
 {{- if $routing.sandbox.enabled -}}
-{{- if not (regexMatch "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$" $routing.sandbox.domain) -}}{{- fail "gatewayRouting.sandbox.domain must be a DNS hostname without wildcard, scheme, port or path" -}}{{- end -}}
+{{- if not (regexMatch (include "openclaw.dnsSubdomainPattern" .) $routing.sandbox.domain) -}}{{- fail "gatewayRouting.sandbox.domain must be a DNS hostname without wildcard, scheme, port or path" -}}{{- end -}}
 {{- /* Sandbox domain is a suffix: a direct IPv4 host cannot follow the Agent label. */ -}}
 {{- if regexMatch "(^|\\.)(?:0x[0-9a-f]*|[0-9]+)$" $routing.sandbox.domain -}}
 {{- fail "gatewayRouting.sandbox.domain must be a DNS hostname usable after an Agent label; use a DNS suffix such as previews.example.com, not a numeric or 0x last label." -}}
 {{- end -}}
 {{- /* Dedicated Agent routes use agent-<32 hex>.<domain>, which must fit the 253-character Gateway API hostname limit. */ -}}
 {{- if gt (len $routing.sandbox.domain) 214 -}}{{- fail "gatewayRouting.sandbox.domain must not exceed 214 characters, leaving room for the agent-<32 hex>. prefix of dedicated Agent hostnames" -}}{{- end -}}
-{{- if not $routing.sandbox.tlsSecretName -}}{{- fail "gatewayRouting.sandbox.tlsSecretName must reference a wildcard certificate Secret" -}}{{- end -}}
-{{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $routing.sandbox.listenerPort))) (lt (int $routing.sandbox.listenerPort) 1024) (gt (int $routing.sandbox.listenerPort) 65535) (eq (int $routing.sandbox.listenerPort) (int $routing.envoyHttpsTargetPort)) -}}{{- fail "gatewayRouting.sandbox.listenerPort must be an integer unprivileged port distinct from private Envoy HTTPS" -}}{{- end -}}
+{{- include "openclaw.gatewayRouting.validatePublicListener" (dict "routing" $routing "name" "sandbox") -}}
 {{- if ge (int $routing.tenantGatewayPort) 65535 -}}{{- fail "gatewayRouting.tenantGatewayPort must leave room for the adjacent sandbox port" -}}{{- end -}}
 {{- if eq (add1 (int $routing.tenantGatewayPort)) $runtimeStatusPort -}}{{- fail (printf "gatewayRouting.tenantGatewayPort cannot be %d with the sandbox enabled: the adjacent sandbox port is the reserved runtime status port %d" (sub $runtimeStatusPort 1) $runtimeStatusPort) -}}{{- end -}}
-{{- if not $routing.sandbox.ingressPeers -}}{{- fail "gatewayRouting.sandbox.ingressPeers must explicitly select public ingress sources" -}}{{- end -}}
 {{- $cookieDomain := include "openclaw.sharedCookieDomain" . -}}
 {{- if and $cookieDomain (or (eq $routing.sandbox.domain $cookieDomain) (hasSuffix (printf ".%s" $cookieDomain) $routing.sandbox.domain) (hasSuffix (printf ".%s" $routing.sandbox.domain) $cookieDomain)) -}}{{- fail "gatewayRouting.sandbox.domain must be outside the OCE shared session cookie domain" -}}{{- end -}}
 {{- end -}}
@@ -725,7 +741,10 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if .Values.backend.chatgpt.enabled -}}{{- $roles = append $roles (list "backend.chatgpt.secretName" .Values.backend.chatgpt.secretName) -}}{{- end -}}
 {{- $roles = append $roles (list "database.caSecretName" .Values.database.caSecretName "ca") -}}
 {{- if $routing.enabled -}}
-{{- if $routing.sandbox.enabled -}}{{- $roles = append $roles (list "gatewayRouting.sandbox.tlsSecretName" $routing.sandbox.tlsSecretName) -}}{{- end -}}
+{{- range $name := list "channels" "sandbox" -}}
+{{- $listener := index $routing $name -}}
+{{- if $listener.enabled -}}{{- $roles = append $roles (list (printf "gatewayRouting.%s.tlsSecretName" $name) $listener.tlsSecretName) -}}{{- end -}}
+{{- end -}}
 {{- $roles = concat $roles (list (list "gatewayRouting.apiKeySecretName" $routing.apiKeySecretName) (list "gatewayRouting.caSecretName" $routing.caSecretName "ca")) -}}
 {{- end -}}
 {{- range $provider := list "google" "oidc" -}}

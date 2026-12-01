@@ -190,14 +190,14 @@ await new Promise((resolve, reject) => {
 );
 
 test(
-  "runtime image downloads native guarded Teams media through the channel proxy",
+  "runtime image's guarded fetch uses the Teams channel proxy only when Compute marks it active",
   imageTestOptions,
   async (t) => {
     const directory = await temporaryDirectory(t, "oce-teams-attachment-certificates-");
     await createModelProbeCertificates({
       directory,
       caName: "Teams attachment transport test CA",
-      dnsNames: ["graph.microsoft.com", "tenant.sharepoint.com"],
+      dnsNames: ["graph.microsoft.com"],
       run: execute,
     });
     // Mount only the CA certificate and the leaf: without the CA key, code in the container

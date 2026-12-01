@@ -394,7 +394,7 @@ function slackRequest(request, response) {
   return true;
 }
 
-// Microsoft OAuth for Teams credential validation: only smoke app passwords are accepted.
+// Microsoft OAuth for OCC's Teams credential check: a client-credentials token request succeeds.
 function microsoftRequest(request, response) {
   if (!channelStandIn || request.headers.host?.split(":")[0] !== "login.microsoftonline.com") {
     return false;
@@ -405,13 +405,10 @@ function microsoftRequest(request, response) {
     body += chunk;
   });
   request.on("end", () => {
-    const form = new URLSearchParams(body);
     const accepted =
       request.method === "POST" &&
       /^\/[^/]+\/oauth2\/v2\.0\/token$/.test(new URL(request.url, "https://x").pathname) &&
-      form.get("grant_type") === "client_credentials" &&
-      (form.get("client_secret") ?? "").startsWith("smoke-teams-");
-    emit({ event: "teams-oauth", ok: accepted, peer: request.socket.remoteAddress });
+      new URLSearchParams(body).get("grant_type") === "client_credentials";
     response.writeHead(accepted ? 200 : 401, { "content-type": "application/json" });
     response.end(
       JSON.stringify(

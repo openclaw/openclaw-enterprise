@@ -3,6 +3,9 @@ ARG OPENCLAW_SOURCE_SHA256
 ARG OPENCLAW_BUILD_TIMESTAMP
 ARG NODE_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a
 ARG NODE_RUNTIME_BASE_IMAGE=docker.io/library/node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
+# The OpenClaw plugins the runtime builds and ships; scripts/build-runtime-assets.ts selects and
+# records the same list (OPENCLAW_PLUGINS).
+ARG OPENCLAW_PLUGINS=codex,slack,msteams
 
 # Refresh installed Debian packages; the pinned upstream images can predate
 # security updates. Keep the full toolchain out of the final runtime.
@@ -121,6 +124,7 @@ USER node
 ENTRYPOINT ["node", "/app/dist/repository-credentials.js"]
 
 FROM node-build-base AS openclaw-source
+ARG OPENCLAW_PLUGINS
 
 # Keep the source identity separate from its unreleased package version.
 ARG OPENCLAW_COMMIT
@@ -315,9 +319,10 @@ RUN --network=none cd ui && node ../scripts/run-node-package-bin.mts vitest run 
     src/app/gateway-page-activation.test.ts
 
 FROM openclaw-patched-source AS openclaw-build
+ARG OPENCLAW_PLUGINS
 # Follow the pinned upstream Docker assembly; plugin-local dependencies remain
 # separate when a plugin and core require different versions.
-RUN OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS=codex,slack,msteams \
+RUN OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS="$OPENCLAW_PLUGINS" \
     OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 pnpm_config_verify_deps_before_run=false \
     pnpm build:docker \
     && pnpm_config_verify_deps_before_run=false pnpm ui:build
@@ -349,11 +354,12 @@ RUN rm -rf node_modules ui/node_modules \
     && find packages extensions -name node_modules -prune -exec rm -rf {} +
 
 FROM openclaw-production-deps AS openclaw-runtime-assets
+ARG OPENCLAW_PLUGINS
 COPY --from=openclaw-build-output /source/ ./
 # The materialized AI package sits one level deeper. Keep its pnpm targets
 # relative to the final destination so Node resolves the same dependencies.
 RUN node scripts/postinstall-bundled-plugins.mjs \
-    && OPENCLAW_EXTENSIONS=codex,slack,msteams node scripts/prune-docker-plugin-dist.mjs \
+    && OPENCLAW_EXTENSIONS="$OPENCLAW_PLUGINS" node scripts/prune-docker-plugin-dist.mjs \
     && find dist -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete \
     && if [ -L node_modules/@openclaw/ai ]; then \
       target="$(realpath -e node_modules/@openclaw/ai)" || exit 1; \
@@ -388,7 +394,7 @@ RUN node scripts/postinstall-bundled-plugins.mjs \
 RUN node --input-type=module <<'NODE'
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-for (const plugin of ["codex", "slack", "msteams"]) {
+for (const plugin of process.env.OPENCLAW_PLUGINS.split(",")) {
   const root = resolve("dist/extensions", plugin);
   const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
   for (const name of Object.keys(manifest.dependencies ?? {})) {
@@ -415,6 +421,7 @@ RUN --mount=type=bind,from=openclaw-source,source=/source/scripts,target=/verifi
 FROM node-runtime-base AS runtime
 
 ARG TARGETARCH
+ARG OPENCLAW_PLUGINS
 ENV OPENAI_CODEX_VERSION=0.164.0
 
 ENV NODE_ENV=production
@@ -517,9 +524,9 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && codex_home="$(mktemp -d)" \
   && test "$(CODEX_HOME="$codex_home" codex --version)" = "codex-cli ${OPENAI_CODEX_VERSION}" \
   && rm -rf "$codex_home" \
-  && test -f /app/dist/extensions/codex/openclaw.plugin.json \
-  && test -f /app/dist/extensions/msteams/openclaw.plugin.json \
-  && test -f /app/dist/extensions/slack/openclaw.plugin.json \
+  && for plugin in $(echo "$OPENCLAW_PLUGINS" | tr , ' '); do \
+    test -f "/app/dist/extensions/$plugin/openclaw.plugin.json" || exit 1; \
+  done \
   && node /tmp/build-runtime-assets.ts inventory /app/node_modules/openclaw /opt/oce/runtime /tmp/additional-download-clients.json \
   && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
 

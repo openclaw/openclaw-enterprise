@@ -90,57 +90,24 @@ spec:
       kind: EnvoyProxy
       name: {{ $gatewayName | quote }}
   listeners:
-    - name: https
-      hostname: {{ $hostname | quote }}
-      port: 443
-      protocol: HTTPS
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - group: ""
-            kind: Secret
-            name: {{ $tlsSecretName | quote }}
-      allowedRoutes:
-        namespaces:
-          from: Selector
-          selector:
-            matchLabels:
-              openclaw-enterprise.io/gateway: {{ $routeNamespaceLabel | quote }}
-        kinds:
-          - group: gateway.networking.k8s.io
-            kind: HTTPRoute
+    {{- $listeners := list (dict "name" "https" "hostname" $hostname "port" 443 "tlsSecretName" $tlsSecretName) }}
     {{- if $routing.channels.enabled }}
-    - name: channels
-      hostname: {{ $routing.channels.hostname | quote }}
-      port: {{ $routing.channels.listenerPort }}
-      protocol: HTTPS
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - group: ""
-            kind: Secret
-            name: {{ $routing.channels.tlsSecretName | quote }}
-      allowedRoutes:
-        namespaces:
-          from: Selector
-          selector:
-            matchLabels:
-              openclaw-enterprise.io/gateway: {{ $routeNamespaceLabel | quote }}
-        kinds:
-          - group: gateway.networking.k8s.io
-            kind: HTTPRoute
+    {{- $listeners = append $listeners (dict "name" "channels" "hostname" $routing.channels.hostname "port" $routing.channels.listenerPort "tlsSecretName" $routing.channels.tlsSecretName) }}
     {{- end }}
     {{- if $routing.sandbox.enabled }}
-    - name: sandbox
-      hostname: {{ printf "*.%s" $routing.sandbox.domain | quote }}
-      port: {{ $routing.sandbox.listenerPort }}
+    {{- $listeners = append $listeners (dict "name" "sandbox" "hostname" (printf "*.%s" $routing.sandbox.domain) "port" $routing.sandbox.listenerPort "tlsSecretName" $routing.sandbox.tlsSecretName) }}
+    {{- end }}
+    {{- range $listener := $listeners }}
+    - name: {{ $listener.name }}
+      hostname: {{ $listener.hostname | quote }}
+      port: {{ $listener.port }}
       protocol: HTTPS
       tls:
         mode: Terminate
         certificateRefs:
           - group: ""
             kind: Secret
-            name: {{ $routing.sandbox.tlsSecretName | quote }}
+            name: {{ $listener.tlsSecretName | quote }}
       allowedRoutes:
         namespaces:
           from: Selector
@@ -213,25 +180,16 @@ spec:
       gateway.envoyproxy.io/owning-gateway-name: {{ $gatewayName | quote }}
   policyTypes: [Ingress, Egress]
   ingress:
-    {{- if $routing.channels.enabled }}
+    {{- /* Each public listener admits only its validated peers, on its own port. */}}
+    {{- range $name := list "channels" "sandbox" }}
+    {{- $listener := index $routing $name }}
+    {{- if $listener.enabled }}
     - from:
-        {{- range $index, $peer := $routing.channels.ingressPeers -}}
-        {{- include "openclaw.networkPolicy.peer" (dict "name" (printf "gatewayRouting.channels.ingressPeers[%d]" $index) "value" $peer) -}}
-        {{- end -}}
-        {{- toYaml $routing.channels.ingressPeers | nindent 8 }}
+        {{- toYaml $listener.ingressPeers | nindent 8 }}
       ports:
         - protocol: TCP
-          port: {{ $routing.channels.listenerPort }}
+          port: {{ $listener.listenerPort }}
     {{- end }}
-    {{- if $routing.sandbox.enabled }}
-    - from:
-        {{- range $index, $peer := $routing.sandbox.ingressPeers -}}
-        {{- include "openclaw.networkPolicy.peer" (dict "name" (printf "gatewayRouting.sandbox.ingressPeers[%d]" $index) "value" $peer) -}}
-        {{- end -}}
-        {{- toYaml $routing.sandbox.ingressPeers | nindent 8 }}
-      ports:
-        - protocol: TCP
-          port: {{ $routing.sandbox.listenerPort }}
     {{- end }}
     - from:
         - namespaceSelector:
