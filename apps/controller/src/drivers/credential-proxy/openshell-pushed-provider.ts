@@ -380,18 +380,25 @@ export async function prepareOccTokenServiceProviderCopy(input: {
 }
 
 /** Push a committed OCC TokenService version into the existing, Proxy-owned delivery copy. */
-export async function updateOccTokenServiceProviderCopy(input: {
-  readonly client: Pick<
-    OpenShellGatewayClient,
-    "getWorkspace" | "getProvider" | "getProviderProfile" | "updateProviderCredentialsConditionally"
-  >;
-  readonly workspace: string;
-  readonly sourceRef: CredentialSourceReference;
-  readonly name: string;
-  readonly version?: string;
-  readonly resolveCredential: () => Promise<ResolvedCredential>;
-  readonly signal: AbortSignal;
-}): Promise<
+export async function updateOccTokenServiceProviderCopy(
+  input: {
+    readonly client: Pick<
+      OpenShellGatewayClient,
+      | "getWorkspace"
+      | "getProvider"
+      | "getProviderProfile"
+      | "prepareProviderCredentialUpdate"
+      | "updateProviderCredentialsConditionally"
+    >;
+    readonly workspace: string;
+    readonly sourceRef: CredentialSourceReference;
+    readonly name: string;
+    readonly version?: string;
+    readonly resolveCredential: () => Promise<ResolvedCredential>;
+    readonly signal: AbortSignal;
+  },
+  authorizeRecipients: (() => Promise<void>) | undefined,
+): Promise<
   | {
       readonly provider: OpenShellPushedProvider;
       readonly update?: OpenShellProviderResponse;
@@ -448,7 +455,16 @@ export async function updateOccTokenServiceProviderCopy(input: {
   if (!client.updateProviderCredentialsConditionally) {
     refuse();
   }
-  const updated = await client.updateProviderCredentialsConditionally(
+  let update = client.updateProviderCredentialsConditionally.bind(client);
+  if (authorizeRecipients) {
+    if (client.prepareProviderCredentialUpdate) {
+      update = await client.prepareProviderCredentialUpdate(signal);
+    }
+    // The Provider version does not fence Sandbox attachments or OCC authorization.
+    await authorizeRecipients();
+    signal.throwIfAborted();
+  }
+  const updated = await update(
     {
       workspace,
       name,

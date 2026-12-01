@@ -269,9 +269,18 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       sourceRef,
       await client.listProviders(workspace, signal),
     );
-    let resolved: Promise<ResolvedCredential> | undefined;
-    // A Sandbox can attach several projections of this Source. Observe each update before the next
-    // changes the Sandbox's Provider environment revision.
+    // A repair rewrites every copy, even at the same version. Pin only the version so each
+    // Provider still resolves fresh material after reading its own resource version.
+    let repairVersion: string | undefined;
+    const resolveForRepair = async () => {
+      const resolved = await resolveCredential();
+      repairVersion ??= resolved.version;
+      if (resolved.version !== repairVersion) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      return resolved;
+    };
+    // Observe each update before the next changes the Sandbox's Provider environment revision.
     for (const name of names) {
       await this.pushCredentialUpdate({
         namespace,
@@ -280,7 +289,8 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         sourceRef,
         name,
         ...(notification.version === undefined ? {} : { version: notification.version }),
-        resolveCredential: () => (resolved ??= resolveCredential()),
+        resolveCredential:
+          notification.version === undefined ? resolveForRepair : resolveCredential,
         signal,
       });
     }
@@ -322,14 +332,24 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       }
       return recipients;
     };
-    const recipients = repositoryProvider ? await listRecipients() : undefined;
-    for (const { sandbox } of recipients ?? []) {
-      if (sandbox.configurationActivated !== false) {
-        await this.authorizedRepositoryTarget(input.namespace, input.sourceRef, sandbox, signal);
+    const listAuthorizedRecipients = async () => {
+      const recipients = await listRecipients();
+      for (const { sandbox } of recipients) {
+        if (sandbox.configurationActivated !== false) {
+          await this.authorizedRepositoryTarget(input.namespace, input.sourceRef, sandbox, signal);
+        }
       }
-    }
-
-    const result = await updateOccTokenServiceProviderCopy(input);
+      return recipients;
+    };
+    const recipients = repositoryProvider ? await listAuthorizedRecipients() : undefined;
+    const result = await updateOccTokenServiceProviderCopy(
+      input,
+      repositoryProvider
+        ? async () => {
+            await listAuthorizedRecipients();
+          }
+        : undefined,
+    );
     if (!result) {
       return;
     }

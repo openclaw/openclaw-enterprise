@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-11-30
-last_updated_session: authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008
+updated: 2026-12-01
+last_updated_session: authoring-run/bbd52bc2-e9a6-42d1-a313-7aff087631bb
 ---
 
 # Credential source lifecycle flow
@@ -139,15 +139,13 @@ OCC checks permission on the exact Source and dispatches static credential repla
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell.ts:notifyCredentialUpdated`
 
-For OCC custody, Proxy uses trusted Namespace placement. TokenService sends the
-Source, committed version, and instance-bound resolver. Proxy resolves the
-credential once for existing Providers, updates copies as needed, and checks
-active Sandbox receipts. A versioned retry checks serving readiness for matching copies
-without rewriting them.
+With OCC custody and trusted Namespace placement, OpenShell Proxy reads each Provider’s resource version before resolving. It checks repository recipients before resolution and before the conditional write, which can race with withdrawal.
 
-With OpenShell custody, TokenService updates the authoritative Workspace Provider. Proxy checks its resource version after the update. OpenShell propagates the change to attached Sandboxes.
+Versioned retries verify receipts for matching copies. Versionless repairs rewrite each copy until they see a different Source version. Earlier writes stand.
 
-Delivery failure leaves committed material in custody. PATCH audits the update and failure separately and returns `503 DEPENDENCY_UNAVAILABLE`. OAuth leaves the old schedule due and retries the committed version without exchanging the rotated grant again.
+With OpenShell custody, TokenService updates the authoritative Workspace Provider. Proxy checks the resulting resource version. OpenShell updates attached Sandboxes.
+
+Failed delivery leaves committed material in custody. PATCH audits update and failure separately, returning `503 DEPENDENCY_UNAVAILABLE`. OAuth leaves renewal due and retries the committed version without another grant exchange.
 
 <a id="6-issue-and-renew-a-github-installation-token"></a>
 
@@ -198,6 +196,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 19:44: Describe recipient checks and rotation during repair. (authoring-run/bbd52bc2-e9a6-42d1-a313-7aff087631bb - 31fc7480fd7f7a6d378938f41959ef417135a58e)
 
 - 2026-11-30 16:10: Link selected hosted plugin requests to their deployment flow. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - a65a873c4208b6a452b9f58d51b219e920dc4bd7)
 
