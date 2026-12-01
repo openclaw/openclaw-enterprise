@@ -23,7 +23,7 @@ import {
   concurrencyLimit,
   eachSettled as all,
   settled,
-} from "../helpers/child-processes.mjs";
+} from "../helpers/child-processes.ts";
 import { expectedFullLanes, passingGateNeeds } from "../helpers/ci-expected-coverage.ts";
 import { fileTemporaryDirectory, temporaryDirectorySync } from "../helpers/temporary-directory.mjs";
 import { checkArguments, classify, respond } from "../../scripts/ci/impact.ts";
@@ -2007,9 +2007,7 @@ test("full-integration preserves qualified runners for kernel, sandbox, and imag
   // Hosted ubuntu-24.04 refuses Chromium's sandbox, which PostgreSQL Authentication's
   // sign-in cases turn on (finding 1383), and the k3d lanes need a kernel that enforces
   // NetworkPolicy. Keep the runner family; State retains its qualified eight-CPU
-  // Full Integration allocation while ordinary CI uses four CPUs. Observability,
-  // Network Isolation and Plugin Status retain four CPUs here while ordinary CI
-  // qualifies two CPUs.
+  // Full Integration allocation while ordinary CI uses four CPUs.
   const jobs = loadYaml(".github/workflows/full-integration-execution.yml").jobs;
   const job = present(jobs["pr-safe-same-sha"]);
   const runnerFor = (target: WorkflowJob, lane: string) => {
@@ -2035,11 +2033,7 @@ test("full-integration preserves qualified runners for kernel, sandbox, and imag
   for (const lane of pinned) {
     assert.equal(
       runnerFor(job, lane),
-      lane === "k3d-fixture-state"
-        ? "blacksmith-8vcpu-ubuntu-2404"
-        : ["k3d-observability", "k3d-fixture-network", "k3d-fixture-plugins"].includes(lane)
-          ? "blacksmith-4vcpu-ubuntu-2404"
-          : ciRunners.get(lane),
+      lane === "k3d-fixture-state" ? "blacksmith-8vcpu-ubuntu-2404" : ciRunners.get(lane),
       lane,
     );
   }
@@ -3683,6 +3677,14 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
   const table = laneTable();
   assert.equal(
     present(table.find((row) => row.lane === "checks-baseline-1")).runner,
+    "blacksmith-8vcpu-ubuntu-2404",
+  );
+  assert.equal(
+    present(table.find((row) => row.lane === "images-packaging")).runner,
+    "blacksmith-8vcpu-ubuntu-2404",
+  );
+  assert.equal(
+    present(table.find((row) => row.lane === "logging-collector")).runner,
     "blacksmith-4vcpu-ubuntu-2404",
   );
   // A runner label nobody provides leaves the job queued until it times out.
@@ -3695,19 +3697,18 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
     selfHostedLabels.includes("blacksmith-16vcpu-ubuntu-2404"),
     "actionlint.yaml lists the self-hosted runner labels",
   );
+  const firstAgentSmokeRunner = present(
+    present(loadYaml(".github/workflows/ci.yml").jobs["first-agent-smoke"])["runs-on"],
+  );
+  assert.equal(firstAgentSmokeRunner, "blacksmith-8vcpu-ubuntu-2404");
+  assert.ok(selfHostedLabels.includes(firstAgentSmokeRunner));
   for (const row of table) {
     assert.deepEqual(Object.keys(row), ["lane", "title", "profile", "timeout", "runner"]);
     assert.ok(selfHostedLabels.includes(row.runner), `${row.lane} runner ${row.runner}`);
     // NetworkPolicy proofs need a runner kernel shown to enforce them.
     const netfilter = row.lane.startsWith("k3d-fixture-") || row.lane === "k3d-observability";
     if (netfilter) {
-      assert.equal(
-        row.runner,
-        ["k3d-observability", "k3d-fixture-network", "k3d-fixture-plugins"].includes(row.lane)
-          ? "blacksmith-2vcpu-ubuntu-2404"
-          : "blacksmith-4vcpu-ubuntu-2404",
-        row.lane,
-      );
+      assert.equal(row.runner, "blacksmith-4vcpu-ubuntu-2404", row.lane);
     }
   }
   const valid: [string, string, LaneRow[], string][] = [

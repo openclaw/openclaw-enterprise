@@ -28,7 +28,7 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { reservedPortArgs } from "../helpers/available-port.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.mjs";
+import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.ts";
 import { createSandboxCodexHarnessChecks } from "./sandbox-driver-codex-harness-cases.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { createSandboxHarnessLifecycleChecks } from "./sandbox-driver-harness-lifecycle-cases.ts";
@@ -207,7 +207,7 @@ export function registerSandboxDriverStartupWiringCases() {
         (configuration) => {
           Object.assign(configuration.drivers, { [key]: { id: "retired", configuration: {} } });
         },
-        new RegExp(key),
+        new RegExp(`drivers\\.${key} is retired\\. Select TokenService and Credential Proxy`),
       );
     }
     await rejectsAtStartup(
