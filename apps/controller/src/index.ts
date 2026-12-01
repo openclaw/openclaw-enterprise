@@ -569,13 +569,18 @@ function clientInstallation(
   };
 }
 
-// Fastify closes the listener before this child hook runs. Disconnected handlers can
-// still be committing. Keep State alive until their result audit attempts settle.
+// Fastify closes the listener before this child hook runs. Disconnected handlers and
+// in-flight result audits can still need State. Keep it alive until they settle.
 function requestAuditDrain(routes: FastifyInstance) {
   const pending = new Map<string, string>();
   type Uncertain = "COMMIT_OUTCOME_UNKNOWN" | "AUDIT_RESULT_UNCONFIRMED";
   let closing:
-    | { done: () => void; started: number; reconcile?: { requestId: string; code: Uncertain } }
+    | {
+        done: () => void;
+        finished: boolean;
+        started: number;
+        reconcile?: { requestId: string; code: Uncertain };
+      }
     | undefined;
 
   function report(level: "info" | "warn", event: Record<string, unknown>) {
@@ -586,12 +591,13 @@ function requestAuditDrain(routes: FastifyInstance) {
     }
   }
   routes.addHook("onClose", (_instance, done) => {
-    closing = { done, started: performance.now() };
     const first = pending.entries().next();
     if (first.done) {
+      closing = { done, finished: true, started: performance.now() };
       done();
       return;
     }
+    closing = { done, finished: false, started: performance.now() };
     const [requestId, operationId] = first.value;
     report("info", {
       event: "http.audit_drain_started",
@@ -604,6 +610,11 @@ function requestAuditDrain(routes: FastifyInstance) {
   return {
     start(requestId: string, operationId: string) {
       if (closing !== undefined) {
+        if (!closing.finished) {
+          // Fastify still runs onSend for this 503 response. Hold State open until
+          // its result audit settles so it cannot race State cleanup.
+          pending.set(requestId, operationId);
+        }
         throw dependencyUnavailable();
       }
       // Chat can hijack the response and bypass onSend.
@@ -611,8 +622,13 @@ function requestAuditDrain(routes: FastifyInstance) {
         pending.set(requestId, operationId);
       }
     },
+    beginResult(requestId: string, operationId: string) {
+      if (!closing?.finished) {
+        pending.set(requestId, operationId);
+      }
+    },
     finish(requestId: string, saved: boolean, commitUnknown: boolean) {
-      if (!pending.delete(requestId) || closing === undefined) {
+      if (!pending.delete(requestId) || closing === undefined || closing.finished) {
         return;
       }
       if (commitUnknown || !saved) {
@@ -622,6 +638,7 @@ function requestAuditDrain(routes: FastifyInstance) {
         };
       }
       if (pending.size === 0) {
+        closing.finished = true;
         const event = {
           event: "http.audit_drain_finished",
           durationMs: Math.round(performance.now() - closing.started),
@@ -1358,6 +1375,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           outcome === "success" && statusCode === 200 ? audit.readTarget : undefined;
         // Admission can stop work. A result write must preserve the response already selected.
         let saved = false;
+        drain?.beginResult(request.id, operation.operationId);
         try {
           saved = await appendRequestAudit(requestAuditSink, request, operation, {
             action: API_REQUEST_AUDIT_ACTIONS.result,
@@ -3726,10 +3744,11 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           }
           // Admission here means the request can enter the handler. The handler still
           // checks the caller's permission for the exact operation and target.
-          if (controller !== undefined && requestAuditState.has(request)) {
+          const audit = requestAuditState.get(request);
+          if (controller !== undefined && audit !== undefined && !audit.resultSelected) {
             drain.start(request.id, operation.operationId);
+            await requireRequestAuditAdmission(request, operation);
           }
-          await requireRequestAuditAdmission(request, operation);
           if (controller === undefined) {
             await performFenced(request, reply, operation);
           } else {

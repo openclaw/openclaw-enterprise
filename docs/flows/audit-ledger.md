@@ -109,9 +109,10 @@ A [device login scope denial](credential-source-lifecycle.md#device-authorizatio
 requires a record or returns HTTP 503. A concealed HTTP 404 records `denied`.
 See [request scope and fields](../guides/topics/audit-log.md#api-requests).
 
-At shutdown, OCC waits for admitted resource API requests to finish their
-result writes, even after disconnect. This excludes chat, account and
-authentication routes. `http.audit_drain_started` reports pending work.
+At shutdown, OCC waits for audited resource API handlers and result writes,
+even after disconnect. This includes early refusals and shutdown HTTP 503
+responses. The wait excludes admitted chat handlers that can own the socket,
+account routes and authentication routes. `http.audit_drain_started` reports pending work.
 `http.audit_drain_finished` reports elapsed time and `recorded` or `reconcile`.
 For `AUDIT_RESULT_UNCONFIRMED` or `COMMIT_OUTCOME_UNKNOWN`, check the mutation
 and request ID before retrying. A forced stop can omit the final record.
