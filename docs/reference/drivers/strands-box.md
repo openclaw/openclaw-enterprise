@@ -72,9 +72,9 @@ Credential Proxy and repository credentials unconfigured.
    masked `/proc`. [Box #482](https://github.com/strands-agents/box/pull/482)
    supplies the experimental launcher. Set `drivers.compute.configuration.images.agent`
    to the companion image digest.
-2. Select Linux ARM64 (`arm64`) or Linux x86-64 (`amd64`) nodes that support Pod
-   user namespaces. Set `nodeSelector["kubernetes.io/arch"]` to `arm64` or
-   `amd64` to match the companion image architecture and the node-qualified
+2. Select Linux ARM64 nodes that support Pod user namespaces. The receiver build
+   runs only on Linux AArch64; Linux x86-64 (`amd64`) nodes require the
+   [stock launcher](#stock-launcher-preview). Install the
    [Strands seccomp profile](../../../scripts/generate-strands-box-seccomp.ts)
    generated from the node’s RuntimeDefault. If the node enforces AppArmor,
    the receiver’s profile must permit the mount operations that Box uses to
@@ -99,7 +99,7 @@ drivers:
       kubernetes:
         seccompProfile: profiles/strands-box.json
         nodeSelector:
-          kubernetes.io/arch: arm64 # or amd64, matching the companion image and seccomp profile
+          kubernetes.io/arch: arm64
           oce-role: agents
         controlPlanePeer:
           namespace: openclaw-system

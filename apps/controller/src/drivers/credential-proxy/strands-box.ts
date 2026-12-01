@@ -892,102 +892,48 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     ) {
       refuse();
     }
+    const maxRefreshWriteAttempts = 8;
     for (const copy of rotatingTargets) {
-      // Re-authorize right before writing the refresh Secret so late completions cannot
-      // deliver fresh tokens after a Stop, withdrawal, or IAM revocation persisted in-flight.
-      await this.assertRenewalAuthorized(source, [copy], signal);
       const base = copy.metadata!.name!;
       const labels = copy.metadata?.labels ?? scope.labels;
-      const existing = await readSecret({ ...scope, name: base }, "-refresh");
-      signal.throwIfAborted();
-      const tokens = {
-        ...readRefreshTokens(existing),
-        [source.id]: {
-          version: resolved.version,
-          value: resolved.credential,
-          expiresAt: resolved.expiresAt,
-        },
-      };
-      const encoded = Buffer.from(JSON.stringify({ tokens })).toString("base64");
-      if (existing) {
-        if (existing.metadata?.deletionTimestamp) {
-          throw new DependencyUnavailableError("The Box refresh Secret is terminating.");
-        }
+      let written = false;
+      for (let attempt = 0; attempt < maxRefreshWriteAttempts; attempt += 1) {
+        // Re-authorize on every attempt so late completions or conflict retries cannot
+        // deliver fresh tokens after a Stop, withdrawal, or IAM revocation persisted in-flight.
         await this.assertRenewalAuthorized(source, [copy], signal);
-        try {
-          await scope.client.patch(
-            {
-              apiVersion: "v1",
-              kind: "Secret",
-              metadata: { name: `${base}-refresh`, namespace: scope.namespace },
-              data: { "tokens.json": encoded },
-            },
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            PatchStrategy.MergePatch,
-          );
-        } catch {
-          throw new DependencyUnavailableError("Cannot update the Box credential refresh Secret.");
-        }
-      } else {
-        let ownerReferences:
-          { apiVersion: string; kind: string; name: string; uid: string }[] | undefined;
-        try {
-          const listener = await scope.client.read<V1ConfigMap>({
-            apiVersion: "v1",
-            kind: "ConfigMap",
-            metadata: { name: `${base}-listener`, namespace: scope.namespace },
-          });
-          const podUid = listener.data?.podUid;
-          if (podUid) {
-            const podList = await scope.client.list<V1Pod>(
-              "v1",
-              "Pod",
-              scope.namespace,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              Object.entries(labels)
-                .map(([k, v]) => `${k}=${v}`)
-                .join(","),
-            );
-            const pod = podList.items.find((p) => p.metadata?.uid === podUid);
-            if (pod?.metadata?.name && pod.metadata.uid) {
-              ownerReferences = [
-                { apiVersion: "v1", kind: "Pod", name: pod.metadata.name, uid: pod.metadata.uid },
-              ];
-            }
-          }
-        } catch {
-          // A target that has not pinned a Pod yet can still accept the revision-labeled refresh Secret.
-        }
+        const existing = await readSecret({ ...scope, name: base }, "-refresh");
         signal.throwIfAborted();
-        await this.assertRenewalAuthorized(source, [copy], signal);
-        try {
-          await scope.client.create({
-            apiVersion: "v1",
-            kind: "Secret",
-            metadata: {
-              name: `${base}-refresh`,
-              namespace: scope.namespace,
-              labels,
-              ...(ownerReferences ? { ownerReferences } : {}),
-            },
-            type: "Opaque",
-            data: { "tokens.json": encoded },
-          });
-        } catch {
-          // Concurrent renewal may have created it; re-authorize before fallback patch.
+        const tokens = {
+          ...readRefreshTokens(existing),
+          [source.id]: {
+            version: resolved.version,
+            value: resolved.credential,
+            expiresAt: resolved.expiresAt,
+          },
+        };
+        const encoded = Buffer.from(JSON.stringify({ tokens })).toString("base64");
+        if (existing) {
+          if (existing.metadata?.deletionTimestamp) {
+            throw new DependencyUnavailableError("The Box refresh Secret is terminating.");
+          }
+          const resourceVersion = existing.metadata?.resourceVersion;
+          if (!resourceVersion) {
+            throw new DependencyUnavailableError(
+              "The Box refresh Secret is missing its resourceVersion.",
+            );
+          }
           await this.assertRenewalAuthorized(source, [copy], signal);
           try {
             await scope.client.patch(
               {
                 apiVersion: "v1",
                 kind: "Secret",
-                metadata: { name: `${base}-refresh`, namespace: scope.namespace },
+                metadata: {
+                  name: `${base}-refresh`,
+                  namespace: scope.namespace,
+                  ...(existing.metadata?.uid ? { uid: existing.metadata.uid } : {}),
+                  resourceVersion,
+                },
                 data: { "tokens.json": encoded },
               },
               undefined,
@@ -996,10 +942,79 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
               undefined,
               PatchStrategy.MergePatch,
             );
+            written = true;
+            break;
+          } catch (error) {
+            const status = numericErrorStatus(error);
+            if ((status === 409 || status === 404) && attempt + 1 < maxRefreshWriteAttempts) {
+              continue;
+            }
+            throw new DependencyUnavailableError(
+              "Cannot update the Box credential refresh Secret.",
+            );
+          }
+        } else {
+          let ownerReferences:
+            { apiVersion: string; kind: string; name: string; uid: string }[] | undefined;
+          try {
+            const listener = await scope.client.read<V1ConfigMap>({
+              apiVersion: "v1",
+              kind: "ConfigMap",
+              metadata: { name: `${base}-listener`, namespace: scope.namespace },
+            });
+            const podUid = listener.data?.podUid;
+            if (podUid) {
+              const podList = await scope.client.list<V1Pod>(
+                "v1",
+                "Pod",
+                scope.namespace,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                Object.entries(labels)
+                  .map(([k, v]) => `${k}=${v}`)
+                  .join(","),
+              );
+              const pod = podList.items.find((p) => p.metadata?.uid === podUid);
+              if (pod?.metadata?.name && pod.metadata.uid) {
+                ownerReferences = [
+                  { apiVersion: "v1", kind: "Pod", name: pod.metadata.name, uid: pod.metadata.uid },
+                ];
+              }
+            }
           } catch {
+            // A target that has not pinned a Pod yet can still accept the revision-labeled refresh Secret.
+          }
+          signal.throwIfAborted();
+          await this.assertRenewalAuthorized(source, [copy], signal);
+          try {
+            await scope.client.create({
+              apiVersion: "v1",
+              kind: "Secret",
+              metadata: {
+                name: `${base}-refresh`,
+                namespace: scope.namespace,
+                labels,
+                ...(ownerReferences ? { ownerReferences } : {}),
+              },
+              type: "Opaque",
+              data: { "tokens.json": encoded },
+            });
+            written = true;
+            break;
+          } catch (error) {
+            if (numericErrorStatus(error) === 409 && attempt + 1 < maxRefreshWriteAttempts) {
+              // Another concurrent renewal created the refresh Secret first; re-read it,
+              // merge only this Source's entry, and patch with its current resourceVersion.
+              continue;
+            }
             throw new DependencyUnavailableError("Cannot write the Box credential refresh Secret.");
           }
         }
+      }
+      if (!written) {
+        throw new DependencyUnavailableError("Cannot update the Box credential refresh Secret.");
       }
     }
   }

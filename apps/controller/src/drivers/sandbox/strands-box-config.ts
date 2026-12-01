@@ -194,7 +194,7 @@ function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] 
     normalizedPath: string;
     destination: string;
   }[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   for (const match of matches) {
     const port = match.ports[0]?.from;
     const req = match.requestPolicy;
@@ -206,10 +206,17 @@ function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] 
     const path = destination.slice(authority.length);
     const normalizedPath = normalizeDestinationPath(path);
     const dedupKey = `${authority}${normalizedPath}`;
-    if (seen.has(dedupKey)) {
+    const existingIndex = seen.get(dedupKey);
+    if (existingIndex !== undefined) {
+      // When both a trailing-slash path and its non-trailing-slash equivalent appear
+      // (for example, /v1/items/ before /v1/items), always retain the broader
+      // non-trailing-slash destination regardless of input order.
+      if (entries[existingIndex]!.path.endsWith("/") && !path.endsWith("/")) {
+        entries[existingIndex] = { authority, path, normalizedPath, destination };
+      }
       continue;
     }
-    seen.add(dedupKey);
+    seen.set(dedupKey, entries.length);
     entries.push({ authority, path, normalizedPath, destination });
   }
   // Box refuses overlapping destination prefixes even within one [egress.*] entry.

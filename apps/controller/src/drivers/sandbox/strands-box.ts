@@ -205,8 +205,6 @@ export const configurationSchema = Object.freeze({
   },
 });
 
-const SUPPORTED_ARCHITECTURES = new Set(["arm64", "amd64"]);
-
 export function validateConfiguration(input: Readonly<StrandsBoxOptions>): readonly ErrorDetail[] {
   const errors: ErrorDetail[] = [];
   if (input.kubernetes?.stockLauncher !== undefined && !validStockConfiguration(input)) {
@@ -229,11 +227,13 @@ export function validateConfiguration(input: Readonly<StrandsBoxOptions>): reado
       message: "Use an exact node-local relative profile path without traversal.",
     });
   }
-  if (!SUPPORTED_ARCHITECTURES.has(input.kubernetes?.nodeSelector?.["kubernetes.io/arch"] ?? "")) {
+  // The receiver build runs only on Linux AArch64; stock Box 0.3.3 also runs on x86-64.
+  const arch = input.kubernetes?.nodeSelector?.["kubernetes.io/arch"];
+  if (arch !== "arm64" && (arch !== "amd64" || input.kubernetes?.stockLauncher === undefined)) {
     errors.push({
       path: "/kubernetes/nodeSelector",
       code: "INVALID_VALUE",
-      message: "Select explicitly qualified ARM64 or AMD64 nodes.",
+      message: "Select explicitly qualified ARM64 nodes, or AMD64 nodes with the stock launcher.",
     });
   }
   return errors;

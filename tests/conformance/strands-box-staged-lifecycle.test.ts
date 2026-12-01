@@ -1054,8 +1054,14 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
   );
   const resources = new Map<string, KubernetesObject>();
   const key = (ref: KubernetesObject) => ref.kind + "/" + ref.metadata!.name;
+  let createConflicts = 0;
+  let patchConflicts = 0;
+  let onRefreshRead: (() => Promise<void>) | undefined;
   const create = (ref: KubernetesObject) => {
-    assert.equal(resources.has(key(ref)), false);
+    if (resources.has(key(ref))) {
+      createConflicts += 1;
+      throw Object.assign(new Error("already exists"), { code: 409 });
+    }
     const stored =
       ref.kind === "NetworkPolicy"
         ? (ObjectSerializer.deserialize(
@@ -1075,18 +1081,34 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
     if (!existing) {
       throw Object.assign(new Error("missing"), { code: 404 });
     }
+    if (
+      (ref.metadata?.resourceVersion !== undefined &&
+        ref.metadata.resourceVersion !== existing.metadata?.resourceVersion) ||
+      (ref.metadata?.uid !== undefined && ref.metadata.uid !== existing.metadata?.uid)
+    ) {
+      patchConflicts += 1;
+      throw Object.assign(new Error("conflict"), { code: 409 });
+    }
+    const nextResourceVersion = String(Number(existing.metadata?.resourceVersion ?? "0") + 1);
     const updated = {
       ...existing,
       ...ref,
-      metadata: { ...existing.metadata, ...ref.metadata, resourceVersion: "2" },
+      metadata: {
+        ...existing.metadata,
+        ...ref.metadata,
+        resourceVersion: nextResourceVersion,
+      },
     };
     resources.set(key(ref), updated);
     return updated;
   };
   const pods: KubernetesObject[] = [];
   const kubernetes = Object.assign(Object.create(KubernetesObjectApi.prototype), {
-    read(ref: KubernetesObject) {
+    async read(ref: KubernetesObject) {
       const object = resources.get(key(ref));
+      if (ref.kind === "Secret" && ref.metadata?.name === `${name}-refresh` && onRefreshRead) {
+        await onRefreshRead();
+      }
       if (!object) {
         throw Object.assign(new Error("missing"), { code: 404 });
       }
@@ -1243,49 +1265,111 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
   const refreshKey = "Secret/" + name + "-refresh";
   assert.equal(resources.has(refreshKey), false);
 
-  // Rotating renewal creates and updates ${name}-refresh Secret without retiring the Pod!
+  // Overlapping concurrent renewals on initial create (409 AlreadyExists) and subsequent
+  // update (409 resourceVersion conflict) preserve BOTH rotating Sources in tokens.json!
   let renewalAllowed = true;
   proxy.bindRenewalAuthorizer(async () => renewalAllowed);
-  await proxy.notifyCredentialUpdated(
-    { sourceRef: multiDeployment.bindings[1]!.sourceRef },
-    async () => ({
-      credential: "ghs_renewed_github_token_5678",
-      version: repoVer,
-      expiresAt: "2026-12-01T02:00:00.000Z",
-    }),
-    context.signal,
-  );
+  const twoReaderBarrier = () => {
+    let arrived = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return async () => {
+      arrived += 1;
+      if (arrived === 2) {
+        onRefreshRead = undefined;
+        release();
+        return;
+      }
+      await gate;
+    };
+  };
+
+  oauthVer = randomUUID();
+  currentVersions[oauthSourceId] = oauthVer;
+  onRefreshRead = twoReaderBarrier();
+  await Promise.all([
+    proxy.notifyCredentialUpdated(
+      { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+      async () => ({
+        credential: "ghs_renewed_github_token_5678",
+        version: repoVer,
+        expiresAt: "2026-12-01T02:00:00.000Z",
+      }),
+      context.signal,
+    ),
+    proxy.notifyCredentialUpdated(
+      { sourceRef: multiDeployment.bindings[2]!.sourceRef },
+      async () => ({
+        credential: "oauth_renewed_access_token_5678",
+        version: oauthVer,
+        expiresAt: "2026-12-01T02:00:00.000Z",
+      }),
+      context.signal,
+    ),
+  ]);
+  assert.equal(createConflicts, 1);
   assert.ok(resources.has(refreshKey));
-  const refreshSecret = resources.get(refreshKey) as V1Secret;
-  const parsedRefresh = JSON.parse(
-    Buffer.from(refreshSecret.data!["tokens.json"]!, "base64").toString("utf8"),
+  const afterConcurrentCreate = JSON.parse(
+    Buffer.from((resources.get(refreshKey) as V1Secret).data!["tokens.json"]!, "base64").toString(
+      "utf8",
+    ),
   );
-  assert.deepEqual(parsedRefresh.tokens[repoSourceId], {
+  assert.deepEqual(afterConcurrentCreate.tokens[repoSourceId], {
     version: repoVer,
     value: "ghs_renewed_github_token_5678",
     expiresAt: "2026-12-01T02:00:00.000Z",
   });
+  assert.deepEqual(afterConcurrentCreate.tokens[oauthSourceId], {
+    version: oauthVer,
+    value: "oauth_renewed_access_token_5678",
+    expiresAt: "2026-12-01T02:00:00.000Z",
+  });
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
 
-  // Second rotating Source renewal merges into the same ${name}-refresh Secret.
+  // Concurrent patch race: both read the same resourceVersion before either writes.
+  repoVer = randomUUID();
   oauthVer = randomUUID();
+  currentVersions[repoSourceId] = repoVer;
   currentVersions[oauthSourceId] = oauthVer;
-  await proxy.notifyCredentialUpdated(
-    { sourceRef: multiDeployment.bindings[2]!.sourceRef },
-    async () => ({
-      credential: "oauth_renewed_access_token_5678",
-      version: oauthVer,
-      expiresAt: "2026-12-01T02:00:00.000Z",
-    }),
-    context.signal,
-  );
+  onRefreshRead = twoReaderBarrier();
+  await Promise.all([
+    proxy.notifyCredentialUpdated(
+      { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+      async () => ({
+        credential: "ghs_renewed_github_token_9012",
+        version: repoVer,
+        expiresAt: "2026-12-01T02:30:00.000Z",
+      }),
+      context.signal,
+    ),
+    proxy.notifyCredentialUpdated(
+      { sourceRef: multiDeployment.bindings[2]!.sourceRef },
+      async () => ({
+        credential: "oauth_renewed_access_token_9012",
+        version: oauthVer,
+        expiresAt: "2026-12-01T02:30:00.000Z",
+      }),
+      context.signal,
+    ),
+  ]);
+  assert.equal(patchConflicts, 1);
   const updatedRefresh = JSON.parse(
     Buffer.from((resources.get(refreshKey) as V1Secret).data!["tokens.json"]!, "base64").toString(
       "utf8",
     ),
   );
-  assert.equal(updatedRefresh.tokens[repoSourceId].version, repoVer);
-  assert.equal(updatedRefresh.tokens[oauthSourceId].version, oauthVer);
+  assert.deepEqual(updatedRefresh.tokens[repoSourceId], {
+    version: repoVer,
+    value: "ghs_renewed_github_token_9012",
+    expiresAt: "2026-12-01T02:30:00.000Z",
+  });
+  assert.deepEqual(updatedRefresh.tokens[oauthSourceId], {
+    version: oauthVer,
+    value: "oauth_renewed_access_token_9012",
+    expiresAt: "2026-12-01T02:30:00.000Z",
+  });
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
 
   // Static Source update STILL requires runtime retirement and never calls resolve.
