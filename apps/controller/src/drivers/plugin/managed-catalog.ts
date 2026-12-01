@@ -710,7 +710,6 @@ export function managedMcpSlotAcceptsSource(
       )
     );
   }
-  const slot = install.credentials[install.slotId]!;
   return (
     source.consent.kind === "connection_template" &&
     source.consent.revocationRequestedBy === undefined &&
@@ -719,7 +718,8 @@ export function managedMcpSlotAcceptsSource(
     template.mcp?.serverUrl === install.url &&
     (install.importedPluginId !== undefined
       ? importedResourceMatches(install.url, template.mcp.resource)
-      : template.issuer === slot.issuer && template.mcp.resource === slot.mcp.resource) &&
+      : template.issuer === install.credentials[install.slotId]!.issuer &&
+        template.mcp.resource === install.credentials[install.slotId]!.mcp.resource) &&
     template.destinations.some(destinationMatches)
   );
 }
