@@ -1,3 +1,4 @@
+import { oauthIssuerOperations } from "../../apps/controller/src/connections/oauth-issuer.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import assert from "node:assert/strict";
@@ -18,11 +19,11 @@ import {
 } from "./bootstrap-installation.mjs";
 import { createFixtureResponse } from "./console-fixture-response.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
-import { createHarnessConfiguration } from "./harness-configuration.mjs";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { grantAgentSecretOperate } from "./postgres-harness-auth.ts";
 import { databaseUrl } from "./postgres-database.mjs";
 import { createRuntimeLogComputeDriver } from "./runtime-logs.ts";
-import { createTestSecretDriver } from "./secret-driver.mjs";
+import { createTestSecretDriver } from "./secret-driver.ts";
 
 const adminEmail = "postgres-admin@openclaw.local";
 const adminPassword = "postgres-development-password";
@@ -111,6 +112,7 @@ export async function createPostgresAgentApp(
   });
   const configurationDriver = createTestConfigurationDriver({ id: `${label}-pg-config` });
   const controller = new OpenClawController(installation, {
+    oauthIssuer: oauthIssuerOperations,
     state,
     ...(appOptions?.agentAuditCursorSecret === undefined
       ? {}

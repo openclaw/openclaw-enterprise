@@ -232,9 +232,9 @@ have applied the policy. Follow [SandboxPolicy recovery](../sandbox-policies.md#
 for an unconfirmed outcome. The setting cannot reopen terminal operations.
 Restore the normal limit after affected work finishes.
 
-A runtime reporting a deterministic credential rejection fails deployment earlier with
-`RUNTIME_AUTHENTICATION_FAILED`, and one whose startup model probe ran out of
-CPU at its limit with `RUNTIME_CPU_STARVED`. Other failures that need a new
+If the runtime reports a startup authentication failure, deployment ends early with
+`RUNTIME_AUTHENTICATION_FAILED`. If the startup model probe runs out of CPU at
+its limit, deployment ends with `RUNTIME_CPU_STARVED`. Other failures that need a new
 version fail it early too: `RUNTIME_MODEL_PROBE_TIMEOUT`,
 `RUNTIME_MODEL_PROBE_FAILED`, `RUNTIME_LOGIN_FAILED`, `RUNTIME_STARTUP_FAILED`,
 `RUNTIME_STATE_LOCK_UNVERIFIED`, and a workspace setup refusal (`WORKSPACE_SETUP_REFUSED`). A dedicated gateway that refuses its own in-Pod CLI as
@@ -250,15 +250,11 @@ the Harness credential source was withdrawn from the version
 (`CREDENTIAL_WITHDRAWN`), when the Harness authentication Secret or source, or a
 listed credential source, is missing or changed since admission
 (`HARNESS_AUTH_SOURCE_UNAVAILABLE`, `CREDENTIAL_SOURCE_UNAVAILABLE`), when the
-protected egress provider the Harness source was admitted with is no longer
-available (`EGRESS_PROVIDER_UNAVAILABLE`), or when the
-Installation no longer selects the version's Credential Gateway
-(`CREDENTIAL_GATEWAY_MISMATCH`) or Secret Driver (`SECRET_DRIVER_MISMATCH`). A
-version pinned to a Compute Driver the controller no longer selects, or to a
-Harness version it no longer approves, fails with `COMPUTE_DRIVER_MISMATCH` or
-`HARNESS_DESCRIPTOR_MISMATCH`. A version whose ServiceAccount Backend binding
-no longer matches the Agent's Backend, or whose credential is no longer issued,
-fails with `SERVICE_ACCOUNT_BACKEND_MISMATCH`. Each status message names the fix. See the
+selected credential delivery owner no longer matches the revision
+(`CREDENTIAL_SOURCE_UNAVAILABLE`), or when the selected Secret Driver does not
+match (`SECRET_DRIVER_MISMATCH`). A version pinned to a Compute Driver the
+controller no longer selects, or to a Harness version it no longer approves,
+fails with `COMPUTE_DRIVER_MISMATCH` or `HARNESS_DESCRIPTOR_MISMATCH`. Each status message names the fix. See the
 [worker configuration reference](../settings/operations.md#controller-worker-environment) for
 defaults and supported overrides.
 

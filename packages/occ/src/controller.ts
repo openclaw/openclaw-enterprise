@@ -17,13 +17,16 @@ import type {
   PushAgentCredentialsInput,
 } from "./agent-credential-retry.ts";
 import { type CreateNamespaceInput } from "./namespace-operations.ts";
+import type { PluginReleasePublication } from "./plugin-releases.ts";
 import {
   type CreateConnectionTemplateInput,
-  type CreateCredentialClientInput,
-  type RotateCredentialClientInput,
   type DiscoverMcp,
   type UpdateConnectionTemplateInput,
 } from "./connection-administration.ts";
+import type {
+  CreateCredentialClientInput,
+  RotateCredentialClientInput,
+} from "./credential-client-administration.ts";
 import {
   type CompleteNamespaceConnectionInput,
   type StartNamespaceConnectionInput,
@@ -115,6 +118,7 @@ import type {
   PluginCatalogPage,
   PluginDriver,
   ChannelDirectoryResult,
+  ChannelProviderDriver,
   RepositoryOptions,
   ResourceRef,
   Role,
@@ -202,6 +206,11 @@ export class OpenClawController {
   /** Install one trusted catalog per Harness family. */
   installPluginDrivers(drivers: readonly PluginDriver[]): void {
     this.composition.drivers.installPluginDrivers(drivers);
+  }
+
+  /** Install the provider-to-Driver set that trusted composition also gives Compute. */
+  installChannelDrivers(providers: readonly ChannelProviderDriver[]): void {
+    this.composition.drivers.installChannelDrivers(providers);
   }
 
   /** Register one configured owner, then select its exact capability views. */
@@ -775,6 +784,22 @@ export class OpenClawController {
     );
   }
 
+  /** Bootstrap can seed a starter without contacting an external issuer. */
+  async seedBootstrapConnectionTemplate(
+    principalId: string,
+    input: CreateConnectionTemplateInput,
+    discover: DiscoverMcp,
+  ): Promise<Readonly<ConnectionTemplate>> {
+    return this.composition.credentials.connectionAdministration.createConnectionTemplate(
+      principalId,
+      input,
+      discover,
+      undefined,
+      undefined,
+      false,
+    );
+  }
+
   async updateConnectionTemplate(
     principalId: string,
     id: string,
@@ -808,7 +833,9 @@ export class OpenClawController {
   }
 
   async listCredentialClients(principalId: string) {
-    return this.composition.credentials.connectionAdministration.listCredentialClients(principalId);
+    return this.composition.credentials.credentialClientAdministration.listCredentialClients(
+      principalId,
+    );
   }
 
   async createCredentialClient(
@@ -817,7 +844,7 @@ export class OpenClawController {
     audit?: (id: string) => AuditEvent,
     holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
   ) {
-    return this.composition.credentials.connectionAdministration.createCredentialClient(
+    return this.composition.credentials.credentialClientAdministration.createCredentialClient(
       principalId,
       input,
       audit,
@@ -832,7 +859,7 @@ export class OpenClawController {
     audit?: AuditEvent,
     holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
   ) {
-    return this.composition.credentials.connectionAdministration.rotateCredentialClient(
+    return this.composition.credentials.credentialClientAdministration.rotateCredentialClient(
       principalId,
       id,
       input,
@@ -847,7 +874,7 @@ export class OpenClawController {
     audit?: AuditEvent,
     holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
   ) {
-    return this.composition.credentials.connectionAdministration.deleteCredentialClient(
+    return this.composition.credentials.credentialClientAdministration.deleteCredentialClient(
       principalId,
       id,
       audit,
@@ -856,7 +883,7 @@ export class OpenClawController {
   }
 
   async cleanupCredentialClients(): Promise<void> {
-    return this.composition.credentials.connectionAdministration.cleanupCredentialClients();
+    return this.composition.credentials.credentialClientAdministration.cleanupCredentialClients();
   }
 
   /** Trusted, server-side OAuth operations resolve the current value at each use. */
@@ -864,7 +891,10 @@ export class OpenClawController {
     client: Readonly<OAuthClient>,
     use: (secret: string | undefined) => Promise<T>,
   ): Promise<T> {
-    return this.composition.credentials.connectionAdministration.withOAuthClientSecret(client, use);
+    return this.composition.credentials.credentialClientAdministration.withOAuthClientSecret(
+      client,
+      use,
+    );
   }
 
   async listServiceAccounts(
@@ -1439,6 +1469,24 @@ export class OpenClawController {
       namespaceId,
       input,
       signal,
+    );
+  }
+
+  async authorizePluginPublication(principalId: string, namespaceId: string): Promise<void> {
+    return this.composition.pluginReleases.authorizePluginPublication(principalId, namespaceId);
+  }
+
+  async importPluginRelease(
+    principalId: string,
+    namespaceId: string,
+    input: { readonly archiveBase64: string; readonly marketplaceEntry?: string },
+    publication?: PluginReleasePublication,
+  ) {
+    return this.composition.pluginReleases.importPluginRelease(
+      principalId,
+      namespaceId,
+      input,
+      publication,
     );
   }
 

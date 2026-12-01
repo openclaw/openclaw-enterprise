@@ -58,6 +58,12 @@ const CONSOLE_ASSETS = new Map([
       "namespace-deletion.mts",
       "resource-actions.mts",
       "secrets.mts",
+      "credential-value.mts",
+      "credential-sources.mts",
+      "credential-consent.mts",
+      "credential-source-metadata.mts",
+      "credential-source-picker.mts",
+      "credential-source-actions.mts",
       "runtime-images.mts",
       "agents/list.mts",
       "agents/access-reasons.mts",
@@ -75,6 +81,7 @@ const CONSOLE_ASSETS = new Map([
       "agents/slack-directory.mts",
       "agents/slack-approvers.mts",
       "agents/plugin-fields.mts",
+      "plugin-import.mts",
       "agents/plugins.mts",
       "agents/repositories.mts",
       "agents/repository-profiles.mts",
@@ -131,6 +138,14 @@ const CONSOLE_ASSETS = new Map([
     "/console/environment-references.mjs",
     {
       path: new URL("../../../packages/occ/src/environment-references.ts", import.meta.url),
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
+  // Source eligibility and Compute admission use the same model endpoint normalization.
+  [
+    "/console/openai-endpoint-url.mjs",
+    {
+      path: new URL("./drivers/openai-endpoint-url.ts", import.meta.url),
       contentType: "text/javascript; charset=utf-8",
     },
   ],

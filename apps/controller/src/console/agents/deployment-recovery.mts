@@ -32,6 +32,7 @@ interface FailureToShow {
   agent: AgentRead;
   permissions: Static<typeof AgentCallerPermissionsResponse>["data"] | null;
   currentLabel: string;
+  selectionStale: boolean;
   servingImpact: "replacement-failed" | "selected-failed" | null;
   overviewUnavailable: boolean;
   activityPanel: HTMLElement;
@@ -200,6 +201,7 @@ export function createDeploymentRecovery(
       agent,
       permissions,
       currentLabel,
+      selectionStale,
       servingImpact,
       overviewUnavailable,
       activityPanel,
@@ -302,11 +304,14 @@ export function createDeploymentRecovery(
     const failureText = unavailable
       ? `${modelLabel} is unavailable with this credential (model_not_found). ${modelRecoveryStep(canOpenConfiguration && configurationEditable, canOpenConfiguration && permissions?.deploy === true)}`
       : (credentialFixAsk ?? errorMessage);
+    const runtimeImpact = selectionStale
+      ? `${currentLabel} was the last known selection. Its runtime`
+      : `${currentLabel} is still selected, but its runtime`;
     let service = "";
     if (servingImpact === "replacement-failed") {
-      service = `${currentLabel} is still selected, but its runtime was probably stopped for this deployment.`;
+      service = `${runtimeImpact} was probably stopped for this deployment.`;
     } else if (servingImpact === "selected-failed") {
-      service = `${currentLabel} is still selected, but its runtime replaced the previous version before deployment finished.`;
+      service = `${runtimeImpact} replaced the previous version before deployment finished.`;
     }
     const diagnosis = failureText || (service ? "" : generic);
     // Runtime status alone cannot show the failed version’s log text.

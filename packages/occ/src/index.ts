@@ -13,10 +13,12 @@ export type {
 } from "./oauth-consent.ts";
 export type {
   CreateConnectionTemplateInput,
-  CreateCredentialClientInput,
-  RotateCredentialClientInput,
   UpdateConnectionTemplateInput,
 } from "./connection-administration.ts";
+export type {
+  CreateCredentialClientInput,
+  RotateCredentialClientInput,
+} from "./credential-client-administration.ts";
 export type {
   CreateIAMAccessBindingInput,
   CreateIAMRoleInput,
@@ -37,10 +39,8 @@ export {
   repositoryApprovalFingerprint,
 } from "./repository-approval.ts";
 export {
-  postgresPreparedGitHubProof,
   preparedGitHubLive,
   preparedGitHubRejectedMaterialMatch,
-  readPreparedGitHubMetadata,
 } from "./state/prepared-github-state.ts";
 export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-state.ts";
 export type {
@@ -158,12 +158,10 @@ export {
   NetworkProxyEnforcementUnavailableError,
   ConfigurationSizeError,
   configurationSettingMessage,
-  CredentialGatewayNotConfiguredError,
   CredentialProxyAdmissionError,
   CredentialProxyRepositoryOnlyError,
   CredentialSourceConfigError,
   CredentialSourceDriverError,
-  CredentialSourceRegistrationConfigError,
   CredentialSourceRevisionError,
   CredentialSourceTypeNotOfferedError,
   CredentialSourceUnprotectedError,
@@ -231,7 +229,11 @@ export {
   AuditAppendUnavailableError,
   PostgresCommitOutcomeUnknownError,
 } from "./errors.ts";
-export type { CodexPermissionDenial, RuntimeLogsErrorCode } from "./errors.ts";
+export type {
+  CodexPermissionDenial,
+  RuntimeLogsErrorCode,
+  TokenServiceSourceInputReason,
+} from "./errors.ts";
 export {
   createRuntimeLogCursorCodec,
   maskRuntimeEventText,

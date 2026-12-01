@@ -35,6 +35,7 @@ export const ModelProviderId = Type.String({
 export const ConfigurationId = Type.String({ pattern: `^cfg_${UUID_V4}$` });
 export const ServiceAccountId = Type.String({ pattern: `^sa_${UUID_V4}$` });
 export const SecretId = Type.String({ pattern: `^sec_${UUID_V4}$` });
+export const DeviceAuthorizationSessionId = Type.String({ pattern: `^sec_${UUID_V4}$` });
 export const CredentialSourceId = Type.String({ pattern: `^cs_${UUID_V4}$` });
 export const CredentialClientId = Type.String({ pattern: `^ccr_${UUID_V4}$` });
 export const IAMRoleId = Type.String({ minLength: 1, maxLength: 200 });
@@ -477,11 +478,14 @@ export const SecretDelivery = Type.Object(
 );
 
 export const SecretBinding = Type.Object(
-  { source: SecretReference, delivery: Type.Optional(SecretDelivery) },
+  {
+    source: Type.Union([SecretReference, CredentialSourceReference]),
+    delivery: Type.Optional(SecretDelivery),
+  },
   {
     additionalProperties: false,
     description:
-      'Maps one destination environment variable to one exact Secret reference. Optional `delivery` defaults to `{ "type": "env" }` during admission.',
+      'Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ "type": "env" }` during admission.',
   },
 );
 
@@ -610,6 +614,7 @@ export const PermissionActionSchema = Type.Union([
   Type.Literal("read_logs"),
   Type.Literal("manage_policy"),
   Type.Literal("read_audit"),
+  Type.Literal("publish_plugins"),
 ]);
 
 export const ResourceKindSchema = Type.Union([
@@ -978,15 +983,44 @@ export const UpdateAgentBody = Type.Object(
   },
 );
 
+const ChannelDirectoryContextKeyPattern = "^[a-zA-Z][a-zA-Z0-9_]{0,63}$";
+// Type.Record with a key pattern does not refuse other keys; name both rules explicitly.
+const ChannelDirectoryContext = Type.Unsafe<Record<string, string>>({
+  type: "object",
+  description: "Nonsecret lookup fields that the provider's Channel Driver declares.",
+  maxProperties: 8,
+  propertyNames: { pattern: ChannelDirectoryContextKeyPattern },
+  additionalProperties: false,
+  patternProperties: {
+    [ChannelDirectoryContextKeyPattern]: Type.String({
+      minLength: 1,
+      maxLength: 200,
+      pattern: "^[^\\u0000-\\u001f\\u007f]+$",
+    }),
+  },
+});
+
 const ChannelDirectoryLookupFields = {
-  secretId: SecretId,
+  sourceId: CredentialSourceId,
+  provider: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: 64,
+      pattern: "^[a-z][a-z0-9_-]*$",
+      description:
+        "Channel provider whose installed Channel Driver serves the lookup. Omitted means `slack`.",
+    }),
+  ),
+  context: Type.Optional(ChannelDirectoryContext),
   kind: Type.Union([Type.Literal("users"), Type.Literal("channels")]),
   query: Type.Optional(Type.String({ maxLength: 200, pattern: "^[^\\u0000]*$" })),
   cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 2048, pattern: "^[^\\u0000]*$" })),
 };
 
 const ChannelDirectoryHydrationFields = {
-  secretId: SecretId,
+  sourceId: CredentialSourceId,
+  provider: ChannelDirectoryLookupFields.provider,
+  context: ChannelDirectoryLookupFields.context,
   kind: Type.Union([Type.Literal("users"), Type.Literal("channels")]),
   ids: Type.Array(
     Type.String({ minLength: 1, maxLength: 200, pattern: "^[^\\u0000-\\u001f\\u007f]+$" }),
@@ -1061,6 +1095,7 @@ export const ERROR_CODES = Object.freeze([
   "NAMESPACE_NOT_EMPTY",
   "PAYLOAD_TOO_LARGE",
   "UNSUPPORTED_MEDIA_TYPE",
+  "RATE_LIMITED",
   "UNKNOWN_OUTCOME",
   "NOT_IMPLEMENTED",
   "INTERNAL_ERROR",
@@ -1142,6 +1177,7 @@ export const ErrorResponse = Type.Object(
           Type.Literal("NAMESPACE_NOT_EMPTY"),
           Type.Literal("PAYLOAD_TOO_LARGE"),
           Type.Literal("UNSUPPORTED_MEDIA_TYPE"),
+          Type.Literal("RATE_LIMITED"),
           Type.Literal("UNKNOWN_OUTCOME"),
           Type.Literal("NOT_IMPLEMENTED"),
           Type.Literal("INTERNAL_ERROR"),

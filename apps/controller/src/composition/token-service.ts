@@ -6,10 +6,14 @@ import {
   credentialSourceMatchesSnapshot,
   isNativeStagedRepositoryRevision,
   revisionCredentialSourceSnapshot,
+  type ComputeDriver,
   type PrivateSecretStore,
+  type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import {
   CredentialDeliveryFailedError,
+  CredentialWithdrawalRefusedError,
+  ResourceStateConflictError,
   DependencyUnavailableError,
   type OpenClawController,
   type PlatformStateStore,
@@ -18,7 +22,11 @@ import type { FastifyInstance } from "fastify";
 
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell.ts";
+import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
+import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
+import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ.ts";
+import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
 import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell.ts";
@@ -26,6 +34,20 @@ import type { InstallationRuntimeDrivers } from "./installation-config.ts";
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Current composition qualification; other owners and Compute transports require separate proof. */
+export function gatewayStartupSourceDelivery(
+  drivers: InstallationRuntimeDrivers | undefined,
+): (compute: ComputeDriver, owner: TokenServiceDriver) => boolean {
+  return (compute, owner) =>
+    drivers !== undefined &&
+    compute === drivers.computeDriver &&
+    compute instanceof KubernetesComputeDriver &&
+    owner instanceof OCCTokenServiceDriver &&
+    owner.id === drivers.installation.drivers.token_service?.id &&
+    drivers.installation.drivers.token_service?.implementation ===
+      OCCTokenServiceDriver.implementation;
+}
 
 /** The marker belongs to the selected Secret Driver's private store ownership. */
 async function credentialStoreIdentity(
@@ -164,10 +186,64 @@ export async function installTokenServiceDriver(
       role,
     ),
     options.githubAppIssuerOptions,
-    drivers.repositoryRegistry === undefined ? undefined : { registry: drivers.repositoryRegistry },
+    drivers.repositoryRegistry === undefined
+      ? undefined
+      : {
+          registry: drivers.repositoryRegistry,
+          repositoryNetworkPolicyCeiling: drivers.installation.repositoryNetworkPolicyCeiling ?? [],
+        },
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
+  if (delivery instanceof StrandsBoxCredentialProxyDriver) {
+    const sandbox = drivers.credentialDeliveryRegistration!.require("sandbox");
+    const grant = sandbox instanceof StrandsBoxSandboxDriver && sandbox.agentResponsesGrant;
+    if (!grant) {
+      throw new DependencyUnavailableError("The selected delivery pair has no Agent grant.");
+    }
+    owner.bindStaticUpdateGuard(async (sourceRef, agents, signal) => {
+      if (
+        sourceRef.id === grant.sourceId &&
+        kubernetesNamespaceName(sourceRef.namespaceId) === grant.namespace
+      ) {
+        const agent = await agents.findAgent(sourceRef.namespaceId, grant.agentId);
+        if (agent?.desiredRuntimeState === "running" || agent?.activeRevisionId !== undefined) {
+          throw new ResourceStateConflictError(
+            "Stop the approved Agent before replacing this static credential.",
+          );
+        }
+      }
+      // Targets can outlive a changed grant or a cleared active pointer during Stop.
+      try {
+        await delivery.requireSourceUnused(sourceRef, signal);
+      } catch (error) {
+        if (error instanceof CredentialWithdrawalRefusedError) {
+          throw new ResourceStateConflictError(
+            "Retire the target before replacing its credential.",
+          );
+        }
+        throw error;
+      }
+    });
+    delivery.bindProjectionVerifier(async (source, projected, signal) => {
+      const checkSelection = () =>
+        source.tokenServiceInstanceId === instanceId &&
+        controller.selectedDriver("sandbox") === sandbox &&
+        controller.selectedDriver("credential_proxy_delivery") === delivery &&
+        controller.selectedDriver("token_service") === owner
+          ? undefined
+          : { unavailable: "The selected delivery pair or TokenService changed." };
+      const changed = checkSelection();
+      if (changed) {
+        return changed;
+      }
+      const check = await owner.verifyStaticProjection(source, projected, signal);
+      if (!("version" in check)) {
+        return check;
+      }
+      return checkSelection() ?? { ...check, checkSelection };
+    });
+  }
   if (delivery instanceof OpenShellCredentialProxyDriver) {
     const { OpenShellCredentialDeliveryRefusedError } =
       await import("../drivers/credential-proxy/openshell-pushed-provider.ts");
