@@ -7,6 +7,7 @@ import {
   reconcileNamespaceLifecycle,
   type NamespaceLifecycleBinding,
   type NamespaceLifecycleEvidence,
+  type NamespaceLifecycleOptions,
 } from "./namespace-lifecycle.ts";
 import { createNamespaceOperations, type NamespaceOperations } from "./namespace-operations.ts";
 import {
@@ -73,7 +74,6 @@ import type {
   ConfigurationValidationOptions,
   CredentialProxyDriver,
   CredentialSourceReference,
-  DeploymentPolicy,
   HarnessAuthSnapshot,
   Installation,
   InstallationCapabilities,
@@ -96,7 +96,11 @@ import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { createAgentQueries, type ActiveAgentRevisionSelection } from "./agent-queries.ts";
 import { createDeploymentChannelChecks } from "./deployment-channels.ts";
 import { createAgentDeploymentOperations } from "./agent-deployment-requests.ts";
-import type { AgentModelGrant, ModelCredentialPreset } from "./agent-deployment-admission.ts";
+import type {
+  AgentModelGrant,
+  ModelCredentialPreset,
+  SupportsCredentialDeployment,
+} from "./agent-deployment-admission.ts";
 import type { DeployAgentInput } from "./deployment-authorization.ts";
 import { createAgentDraftOperations } from "./agent-drafts.ts";
 import { createAgentPluginValidation } from "./agent-plugin-validation.ts";
@@ -193,11 +197,7 @@ export interface ControllerOptions {
   /** Qualify the exact selected native recipient without extending a Driver contract. */
   readonly supportsStagedRepositoryRecipient?: SupportsStagedRepositoryRecipient;
   /** Composition qualifies the selected implementations against the complete deployment policy. */
-  readonly supportsCredentialDeployment?: (input: {
-    readonly sandbox: SandboxDriver;
-    readonly proxy: CredentialProxyDriver;
-    readonly policy: DeploymentPolicy;
-  }) => boolean;
+  readonly supportsCredentialDeployment?: SupportsCredentialDeployment;
   readonly driverConfigurations?: readonly DriverConfigurationRegistration[];
   readonly stagedRepositoryCeiling?: import("./repository-policy.ts").StagedRepositoryCeiling;
   readonly prepareStagedRepositorySource?: import("./repository-policy.ts").PrepareStagedRepositorySource;
@@ -272,6 +272,7 @@ interface ControllerDispatch
     target: "ready" | "deleted",
     signal: AbortSignal,
     record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult | NamespaceDeleteResult>;
 }
 function validatedInstallation(installation: Installation): Readonly<Installation> {
@@ -847,8 +848,8 @@ export function createControllerComposition(
     iamPolicy,
     presets,
     record: workRecorder.record,
-    observeLifecycle: (namespace, target, signal, record) =>
-      publicController.observeNamespaceLifecycle(namespace, target, signal, record),
+    observeLifecycle: (namespace, target, signal, record, options) =>
+      publicController.observeNamespaceLifecycle(namespace, target, signal, record, options),
     selectedCompute,
     selectedIAMId: () => publicController.selectedDriver("iam").id,
     allocateNamespaceId: () => resourceValues.nextIdentifier("namespace"),
@@ -1203,9 +1204,18 @@ export function createControllerComposition(
     target: "ready" | "deleted",
     signal: AbortSignal,
     record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult | NamespaceDeleteResult> {
     const { compute, participants } = drivers.namespaceLifecycle(selectedCompute);
-    return reconcileNamespaceLifecycle(compute, participants, namespace, target, signal, record);
+    return reconcileNamespaceLifecycle(
+      compute,
+      participants,
+      namespace,
+      target,
+      signal,
+      record,
+      options,
+    );
   }
   function pendingOperations(): readonly Readonly<ReconciliationOperation>[] {
     if (platformState instanceof InMemoryPlatformState) {

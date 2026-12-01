@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-11-30
-last_updated_session: authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008
+updated: 2026-12-01
+last_updated_session: authoring-run/45787d12-90c0-4770-80a2-b6254774e5cd
 ---
 
 # Credential source lifecycle flow
@@ -85,7 +85,7 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 `packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
 
-The caller selects a ready Source in the same Namespace for Harness authentication. OCC verifies ownership, the provider destination, and both caller and Agent permissions. Admission uses a valid saved network grant or derives [preset model requests](../reference/credential-sources/managed-static.md#native-model-requests) within the Installation ceiling. The revision stores the Source reference, network policy, and per-binding injection policies. OCC checks Plugin Driver requests against the current Source Template. The [native qualifier](../../apps/controller/src/composition/openshell-credential-admission.ts) compiles that policy against Sandbox defaults. OCC rejects ambiguous or unsupported policy before saving or queuing the revision.
+For Harness authentication, OCC checks the ready same-Namespace Source, provider destination, ownership, and caller and Agent permissions. Admission uses a saved network grant or derives [preset model requests](../reference/credential-sources/managed-static.md#native-model-requests) within the Installation ceiling. OCC intersects Plugin requests with the current Source Template. The [OpenShell qualifier](../../apps/controller/src/composition/openshell-credential-admission.ts) compiles against Sandbox defaults. Since GET also admits HEAD, manual OAuth Templates must permit HEAD on the same host, port and full path. OCC rejects ambiguous or unsupported policies before saving the Source reference, network and injection policies in the revision and queuing it.
 
 In the [Strands Box preview](strands-box-companion.md#managed-source-startup), the operator names a saved dedicated Codex Agent and a static OpenAI Source in `agentGrants`. On deployment, OCC saves the [same Responses rule](../../apps/controller/src/drivers/sandbox/strands-box-model.ts) with `subject: "agent"` in both policies. Worker authenticates the idle launcher before delivery and rechecks Source access before Compute releases that launch.
 
@@ -199,6 +199,7 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 
 ## Changelog
 
+- 2026-12-01 18:34: Check HEAD on manual OAuth Plugin reads. (authoring-run/45787d12-90c0-4770-80a2-b6254774e5cd - c75fc2d18ec32c5bc1ffddf214fc1b615a56e1d4)
 - 2026-11-30 16:10: Link selected hosted plugin requests to their deployment flow. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - a65a873c4208b6a452b9f58d51b219e920dc4bd7)
 
 - 2026-11-30 11:27: Trace OpenShell policy retries after the Sandbox resource version changes. (authoring-run/57fc1a58-2a28-4131-a3b3-2374db4f4acf - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)

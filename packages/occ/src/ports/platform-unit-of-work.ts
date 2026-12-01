@@ -102,6 +102,7 @@ export function bindPlatformUnitOfWork(
       "hasSecrets",
       "hasCredentialSources",
       "transitionNamespaceStatus",
+      "noteParticipantsRan",
       "markNamespaceDeleted",
     ]),
     configurations: bindRepository(repositories.configurations, lifetime, [

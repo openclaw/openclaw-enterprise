@@ -1,8 +1,9 @@
-import type {
-  AdmittedRepositoryBinding,
-  GitHubAppInstallationCredentialSource,
-  RepositoryNetworkGrant,
-  RepositoryNetworkPolicyCeiling,
+import {
+  pathCovered,
+  type AdmittedRepositoryBinding,
+  type GitHubAppInstallationCredentialSource,
+  type RepositoryNetworkGrant,
+  type RepositoryNetworkPolicyCeiling,
 } from "@openclaw-enterprise/contracts";
 import {
   repositoryNetworkLimitForSelection,
@@ -31,7 +32,7 @@ import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-a
 /** Qualify the installed native pair against the complete admitted deployment policy. */
 export const supportsOpenShellCredentialDeployment: NonNullable<
   ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy }): boolean => {
+> = ({ sandbox, proxy, policy, templates }): boolean => {
   if (
     !(sandbox instanceof OpenShellSandboxDriver) ||
     !(proxy instanceof OpenShellCredentialProxyDriver) ||
@@ -46,11 +47,36 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
     return false;
   }
   try {
-    compileOpenShellCredentialPolicy(
+    const { credentialRoutes } = compileOpenShellCredentialPolicy(
       policy,
       sandbox.admitNetworkPolicy([], 1).defaults,
       proxy.nativeSourceOwner,
     );
+    // OpenShell also accepts HEAD for a GET rule. Check the whole compiled route
+    // against this Source's Template before its method constraints are discarded.
+    for (const route of credentialRoutes) {
+      if (
+        route.binding.consumer.kind !== "plugin" ||
+        route.protocol !== "rest" ||
+        !route.rules.some(({ allow }) => allow.method === "GET")
+      ) {
+        continue;
+      }
+      const template = templates?.get(route.binding.sourceRef.id);
+      if (
+        !template ||
+        (template.mode === "manual" &&
+          !template.destinations.some(
+            ({ host, port, path, methods }) =>
+              host === route.host &&
+              port === route.port &&
+              pathCovered(route.path, path) &&
+              (methods === undefined || methods.includes("HEAD")),
+          ))
+      ) {
+        return false;
+      }
+    }
     // TODO(1.0 strict policy): require HTTPS scheme, exact executable, and Bearer matching when native support is available.
     return true;
   } catch {

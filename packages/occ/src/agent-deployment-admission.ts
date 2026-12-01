@@ -169,6 +169,14 @@ interface PreparedModelCredentialDeployment {
   readonly sandbox: SandboxDriver;
 }
 
+export type SupportsCredentialDeployment = (input: {
+  readonly sandbox: SandboxDriver;
+  readonly proxy: CredentialProxyDriver;
+  readonly policy: DeploymentPolicy;
+  /** Supplied at admission. A Worker can also qualify a saved policy without current Templates. */
+  readonly templates?: ReadonlyMap<string, ConnectionTemplateVersion>;
+}) => boolean;
+
 export interface DeploymentAdmissionDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly authority: Pick<
@@ -253,13 +261,7 @@ export interface DeploymentAdmissionDependencies {
       }) => ModelCredentialPreset | undefined)
     | undefined;
   readonly agentModelGrant: AgentModelGrant | undefined;
-  readonly supportsCredentialDeployment:
-    | ((input: {
-        readonly sandbox: SandboxDriver;
-        readonly proxy: CredentialProxyDriver;
-        readonly policy: DeploymentPolicy;
-      }) => boolean)
-    | undefined;
+  readonly supportsCredentialDeployment: SupportsCredentialDeployment | undefined;
   readonly workRecorder: Pick<ControllerWorkRecorder, "record">;
 }
 
@@ -602,6 +604,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           sandbox: delivery.sandbox,
           proxy: delivery.proxy,
           policy,
+          templates,
         }) === true;
     } catch {
       // Qualification failure has the same fixed admission refusal as an unsupported pair.

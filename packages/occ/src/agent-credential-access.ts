@@ -234,6 +234,12 @@ export function createAgentCredentialAccess({
       sources.push(source);
     }
     assertHarnessSourceListed(bindings, harnessAuth);
+    // TODO: Validate environments per Source when direct template admission is available.
+    if (bindings.some(({ environment }) => environment !== undefined)) {
+      throw new ResourceStateConflictError(
+        "Custom environment variables require direct template-associated credential sources.",
+      );
+    }
     return sources;
   }
 
