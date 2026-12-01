@@ -38,10 +38,15 @@ export function selection(namespace?: string): StrandsBoxOptions {
   };
 }
 
-export async function stagedStockFixture() {
+export async function stagedStockFixture(issuer?: {
+  instanceId: string;
+  registerSource: (namespace: Context["namespace"]) => Promise<string>;
+}) {
   const context = await preparedHarness();
   const { agentId, namespaceId, configurationId } = context.revision;
-  const sourceId = "cs_11111111-1111-4111-8111-111111111111";
+  const sourceId = issuer
+    ? await issuer.registerSource(context.namespace)
+    : "cs_11111111-1111-4111-8111-111111111111";
   const driverId = "strands-test";
   const grant = { agentId, sourceId, profile: "openai-responses" } as const;
   const options = selection();
@@ -88,7 +93,7 @@ export async function stagedStockFixture() {
       method: "credential_source",
       sourceType: "static",
       sourceId,
-      tokenServiceInstanceId: "issuer",
+      tokenServiceInstanceId: issuer?.instanceId ?? "issuer",
     },
     credentialDeployment: deployment,
   } satisfies Context["revision"];
