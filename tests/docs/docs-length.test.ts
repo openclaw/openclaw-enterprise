@@ -1,21 +1,43 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import Type from "typebox";
+import { Check } from "typebox/value";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const cli = join(root, "scripts/docs-site/word-count.mjs");
+const cli = join(root, "scripts/docs-site/word-count.ts");
 
-async function fixture(t) {
+const stringList = Type.Array(Type.String());
+const reportSchema = Type.Object({
+  ok: Type.Boolean(),
+  reviewWords: Type.Number(),
+  maxWords: Type.Number(),
+  reviewPages: stringList,
+  violations: stringList,
+  exceptions: stringList,
+  rows: Type.Array(
+    Type.Object({
+      path: Type.String(),
+      aliases: stringList,
+      proseWords: Type.Number(),
+      codeWords: Type.Number(),
+      totalWords: Type.Number(),
+      lengthException: Type.Optional(Type.String()),
+    }),
+  ),
+});
+
+async function fixture(t: TestContext) {
   const directory = await temporaryDirectory(t, "enterprise-docs-length-");
   execFileSync("git", ["init"], { cwd: directory, stdio: "ignore" });
   return directory;
 }
 
-function runWordCount(directory, args = []) {
+function runWordCount(directory: string, args: readonly string[] = []) {
   return spawnSync(process.execPath, [cli, "--root", directory, ...args], {
     cwd: root,
     encoding: "utf8",
@@ -23,16 +45,23 @@ function runWordCount(directory, args = []) {
   });
 }
 
-function readJson(result) {
+function readJson(result: SpawnSyncReturns<string>) {
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  return JSON.parse(result.stdout);
+  // A successful report must be on stdout so it can be piped or redirected.
+  return parseReport(result.stdout);
 }
 
-function readJsonOutput(result) {
-  return JSON.parse(result.stdout || result.stderr);
+function readJsonOutput(result: SpawnSyncReturns<string>) {
+  return parseReport(result.stdout || result.stderr);
 }
 
-function words(count) {
+function parseReport(output: string) {
+  const report: unknown = JSON.parse(output);
+  assert.ok(Check(reportSchema, report), "Expected a word-count report");
+  return report;
+}
+
+function words(count: number) {
   return Array.from({ length: count }, (_, index) => `word${index}`).join(" ");
 }
 
@@ -115,6 +144,7 @@ title: ${words(2000)}
 
   const json = readJson(runWordCount(directory, ["--json"]));
 
+  assert.ok(json.rows[0]);
   assert.equal(json.rows[0].path, "README.md");
   assert.equal(json.rows[0].proseWords, 9);
   assert.equal(json.rows[0].codeWords, 0);
@@ -139,6 +169,7 @@ curl example command
 
   const json = readJson(runWordCount(directory, ["--json"]));
 
+  assert.ok(json.rows[0]);
   assert.equal(json.rows[0].proseWords, 6);
   assert.equal(json.rows[0].codeWords, 3);
   assert.equal(json.rows[0].totalWords, 9);
@@ -164,6 +195,7 @@ test("word-count CLI checks tracked and nonignored Markdown once per real file",
   const agents = json.rows.find((row) => row.path === "AGENTS.md");
 
   assert.deepEqual(paths, ["AGENTS.md", "docs/tracked.md", "draft.md"]);
+  assert.ok(agents);
   assert.deepEqual(agents.aliases, ["CLAUDE.md"]);
   assert.equal(
     json.rows.some((row) => row.path === "dist/ignored.md"),
@@ -183,7 +215,9 @@ test("word-count CLI reports the nolimit tag without exempting other pages", asy
   assert.deepEqual(exempt.exceptions, ["docs/reference/long-guide.md"]);
   assert.deepEqual(exempt.violations, []);
   assert.deepEqual(exempt.reviewPages, []);
+  assert.ok(exempt.rows[0]);
   assert.equal(exempt.rows[0].totalWords, 3000);
+  assert.ok(exempt.rows[0].lengthException);
   assert.match(exempt.rows[0].lengthException, /nolimit tag/);
   const report = runWordCount(directory);
   assert.equal(report.status, 0, report.stderr || report.stdout);
@@ -266,6 +300,19 @@ test("word-count CLI names the canonical tagged page when it has an alias", asyn
   const json = readJson(runWordCount(directory, ["--json"]));
   assert.deepEqual(json.exceptions, ["docs/reference/long-guide.md"]);
   assert.equal(json.rows.length, 1);
+  assert.ok(json.rows[0]);
   assert.equal(json.rows[0].path, "docs/reference/long-guide.md");
   assert.deepEqual(json.rows[0].aliases, ["api.md"]);
+});
+
+test("word-count CLI rejects --root without a path", () => {
+  const result = spawnSync(process.execPath, [cli, "--root"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr.trim(), "--root requires a path");
 });
