@@ -1,15 +1,17 @@
 # Credential source withdrawal
 
-Use this reference to revoke a [credential source](../credential-sources.md)
-from an Agent's running version without a redeploy.
+Withdraw a [credential source](../credential-sources.md) from one Agent without
+deleting the Source. Some Drivers require you to stop the Agent to complete
+withdrawal.
 
 ## Withdraw a source from an Agent
 
-Withdrawal revokes a source from an Agent's selected version while the version
-keeps running. Send
+To request withdrawal from the Agent's selected version, send
 `POST /namespaces/:namespaceId/agents/:agentId/credential-sources/:credentialSourceId/withdraw`.
 The caller needs `agent:operate`, and the selected version must have been
-saved with that Source as Harness authentication, an explicit Source, a Gateway binding, or a selected Plugin credential. A Plugin selection requires no separate Agent attachment. A supported request returns `202` with the withdrawal in state `pending`. OCC records that denial before the Worker starts, so the Agent cannot use the Source for another admitted or routed operation.
+saved with that Source as Harness authentication, an explicit Source, a Gateway binding, or a selected Plugin credential. A Plugin selection requires no separate Agent attachment. A supported request returns `202` with the withdrawal in state `pending`. OCC records the withdrawal before the Worker acts.
+Depending on the Driver, a credential already installed in the Sandbox can
+still authorize a new operation.
 A saved version with the source that is not yet selected gets its own
 withdrawal, so it never attaches the Source. A withdrawn required model fails
 that deployment with `CREDENTIAL_WITHDRAWN`. A pending optional Plugin withdrawal blocks activation; after confirmed revocation, retry or maintenance can configure the remaining bindings. The frozen Agent revision does not change. An earlier version
@@ -20,7 +22,12 @@ attempt only if none is queued or running; a queued attempt runs at once.
 
 For a Source bound to Gateway startup, withdrawal blocks another managed start of that revision, but cannot erase the running Gateway's environment or confirm revocation while its staged Secret may remain. The status stays `pending` with `CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT`. Stop or retire the revision to remove its staged copy. If the Source is also used through Credential Proxy, the Worker withdraws that use separately and still waits for Gateway retirement before confirming the whole withdrawal. Once Stop clears the selected version, the status endpoint returns `404`; the revision's revocation record and audit event remain.
 
-For a staged TokenService Source, the Worker rechecks the requester's exact `agent:operate`
+For [Strands Box](../drivers/strands-box.md#rotation-and-retirement-limits),
+withdrawal of an optional GitHub App Source does not block new OCE HTTP chats.
+The Worker cannot remove a single binding from the running Pod. Stop the Agent
+and confirm retirement to complete withdrawal.
+
+For a staged TokenService Source with OpenShell, the Worker rechecks the requester's exact `agent:operate`
 authority. Compute asks the selected native Credential Proxy to remove the binding from the saved
 Sandbox target. Sandbox removes the binding's injection rule and exclusive network access while preserving independent, non-overlapping credential-free grants. An overlapping retained grant prevents confirmed native reduction. Proxy detaches the Provider and checks its native receipt. The Worker
 records `revoked` after that receipt reaches `REVOKED`, or after Proxy independently confirms that the Sandbox is absent. An unconfirmed policy, receipt, or absence leaves
@@ -29,12 +36,11 @@ still attached to another Agent and retires its owned Provider and profile after
 removed. TokenService keeps the Source and its credential; other Agents using that Source retain their
 access once detachment settles. While a withdrawn or narrowed Agent's Sandbox is still attached to a shared
 exact-set GitHub App Source (for example after a repository access downgrade or GitHub App Client
-change), renewal and manual rotation for that shared Source pause fail-closed—logging
-`git-source.delivery-recipient-warning` with the blocked `agentId`, `revisionId`, and `reason`, and
-idempotently queueing durable finite withdrawal if none was recorded yet—until the Worker finishes
-detaching the withdrawn Sandbox. Authorized peers resume renewal automatically
-once detachment completes; independent per-peer refresh while another peer's withdrawal is pending
-is tracked as a follow-up. With OpenShell custody, the authoritative Provider and profile remain
+change), the Proxy refuses delivery of renewed tokens for that shared Source, including during
+manual rotation. OCC logs `git-source.delivery-recipient-warning` with the blocked `agentId`,
+`revisionId` and `reason`. For a repository access downgrade, it queues withdrawal if needed.
+Authorized peers resume refresh automatically once detachment completes.
+Independent per-peer refresh while another peer's withdrawal is pending is tracked as a follow-up. With OpenShell custody, the authoritative Provider and profile remain
 until Source deletion.
 
 For other supported delivery paths, the Worker detaches the Source from the version's Sandbox. The
@@ -61,8 +67,8 @@ the source from that version's running policy. It also fails without retries.
 A Credential Proxy that reduces policy in place does so only for the selected
 version, so another version's withdrawal, such as one for a later version that
 failed or is still deploying, ends with this reason. The withdrawal stays
-`pending`, so that version cannot use the source, and the read can report it with
-that version's `revisionId` and `withdrawalInProgress: false`. The next
+`pending`, and the read can report it with that version's `revisionId` and
+`withdrawalInProgress: false`. The next
 deployment that succeeds retires every earlier version, including that one, and
 the read then stops reporting it. If that version's own deployment selects it
 instead, the deployment queues one more attempt as it completes, so its policy
