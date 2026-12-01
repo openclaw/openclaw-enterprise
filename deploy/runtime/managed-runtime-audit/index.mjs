@@ -230,6 +230,7 @@ function createService(runtime, config) {
       const turns = new Map();
       const mcpTools = sink.source === "openclaw" ? managedMcpToolNames(config) : new Set();
       const sessionFor = (runId) => resolveSession(turns, runId);
+      const hasApprovalDecisions = typeof runtime.events.onApprovalDecision === "function";
       const tools = createToolAudit(
         sink,
         (sessionId, runId) => {
@@ -239,13 +240,14 @@ function createService(runtime, config) {
         (tool) => mcpTools.has(tool),
         resolveToolAdmissionBudget(config),
         sessionFor,
+        { hasApprovalDecisions },
       );
       const owner = { sink, turns, inputs, tools };
       setup.defer(registerManagedMcpAudit(sink, sessionFor, getPluginRuntimeGatewayRequestScope));
       setup.defer(
         onInternalDiagnosticEvent(tools.observeDiagnostic, { include: toolDiagnosticTypes }),
       );
-      if (runtime.events.onApprovalDecision) {
+      if (hasApprovalDecisions) {
         setup.defer(runtime.events.onApprovalDecision(tools.observeApprovalDecision));
       }
       setup.defer(

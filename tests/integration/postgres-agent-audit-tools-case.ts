@@ -6,6 +6,7 @@ import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
 import type pg from "pg";
 
 import { privateBootstrapDirectory } from "../helpers/bootstrap-installation.mjs";
+import { withPool } from "../helpers/postgres-database.mjs";
 
 const runtime = new URL("../../deploy/runtime/managed-runtime-audit/", import.meta.url);
 const prefix = "openclaw.runtime.";
@@ -25,6 +26,7 @@ export async function checkToolAudit(
     endpoint: string;
     ca: Buffer;
     pool: pg.Pool;
+    migrationUrl: string;
     openclaw: Source;
     codex: Source;
     readPage: (agentId: string) => Promise<AgentAuditPage>;
@@ -47,12 +49,20 @@ export async function checkToolAudit(
       directory,
     );
     t.after(() => sink.close());
-    return createToolAudit(sink, undefined, undefined, undefined, (id: string) =>
-      id === runId ? sessionId : undefined,
-    );
+    return (hasApprovalDecisions: boolean) =>
+      createToolAudit(
+        sink,
+        undefined,
+        undefined,
+        undefined,
+        (id: string) => (id === runId ? sessionId : undefined),
+        { hasApprovalDecisions },
+      );
   };
-  const oc = await makeProducer("openclaw");
-  const codex = await makeProducer("codex");
+  const openclaw = await makeProducer("openclaw");
+  const oc = openclaw(true);
+  const legacy = openclaw(false);
+  const codex = (await makeProducer("codex"))(false);
 
   // Two calls use the same tool in one turn. Complete the second one first.
   // Each native attempt must retain its ID even if a stock diagnostic arrives later.
@@ -93,6 +103,31 @@ export async function checkToolAudit(
     pluginId: "untrusted",
   });
   const approvalId = randomUUID();
+  const publicDenial = {
+    ...scope,
+    ts: Date.now(),
+    stream: "approval",
+    data: {
+      phase: "resolved",
+      kind: "exec",
+      status: "denied",
+      approvalId,
+      toolCallId: second.toolCallId,
+      reviewerId: "forged-actor",
+    },
+  };
+  // A public plugin can copy a real approval ID. It cannot open a review
+  // or decide it. An early public denial must not mask the private verdict.
+  oc.observeAgentEvent({
+    ...publicDenial,
+    data: {
+      ...publicDenial.data,
+      approvalId: "forged-review",
+      pluginId: "untrusted",
+      phase: "requested",
+      status: "pending",
+    },
+  });
   oc.observeAgentEvent({
     ...scope,
     ts: Date.now(),
@@ -106,6 +141,8 @@ export async function checkToolAudit(
       reviewerId: "forged-actor",
     },
   });
+  oc.observeAgentEvent({ ...publicDenial, data: { ...publicDenial.data, pluginId: "untrusted" } });
+  oc.observeAgentEvent(publicDenial);
   oc.observeApprovalDecision({
     runId,
     ts: Date.now(),
@@ -119,10 +156,95 @@ export async function checkToolAudit(
       reviewerId: "operator-42",
     },
   });
+  // A genuine denial must also retain the authenticated reviewer. Use a
+  // separate tool call so no action is both accepted and refused.
+  const deniedApproval = randomUUID();
+  const deniedCall = "call_denied";
+  oc.observeAgentEvent({
+    ...scope,
+    stream: "tool",
+    data: { phase: "start", name: "exec", toolCallId: deniedCall },
+  });
+  const denied = { ...publicDenial.data, approvalId: deniedApproval, toolCallId: deniedCall };
+  oc.observeAgentEvent({ ...publicDenial, data: denied });
+  oc.observeApprovalDecision({
+    ...scope,
+    ts: Date.now(),
+    stream: "approval_audit",
+    data: {
+      phase: "resolved",
+      kind: "exec",
+      decision: "deny",
+      approvalId: deniedApproval,
+      toolCallId: deniedCall,
+      reviewerId: "operator-43",
+    },
+  });
+  // On the pinned release the only supported verdict is a public exec
+  // denial. No public event can supply a verified reviewer identity.
+  const legacyApproval = randomUUID();
+  const legacyCall = "call_legacy";
+  legacy.observeAgentEvent({
+    ...scope,
+    stream: "tool",
+    data: { phase: "start", name: "exec", toolCallId: legacyCall },
+  });
+  const legacyDenial = { ...publicDenial.data, approvalId: legacyApproval, toolCallId: legacyCall };
+  legacy.observeAgentEvent({
+    ...publicDenial,
+    data: { ...legacyDenial, pluginId: "untrusted", approvalId: "forged-review" },
+  });
+  legacy.observeAgentEvent({ ...publicDenial, data: legacyDenial });
   native(second, { phase: "attempt_completed", outcome: "succeeded" });
   native(first, { phase: "attempt_completed", outcome: "blocked" });
   native(second, { phase: "attempt_completed", outcome: "succeeded" });
   oc.observeDiagnostic({ ...first, ...scope, type: "tool.execution.completed" }, { trusted: true });
+
+  // One refusal must not suppress a different attempt of the same tool call.
+  // Block only the chosen admission. Keep the earlier attempt running while
+  // the admission fails, then admit a retry after the database recovers.
+  const ongoing = { toolName: "read", toolCallId: "call_retry", attemptId: randomUUID() };
+  const refused = { ...ongoing, attemptId: randomUUID() };
+  const retry = { ...ongoing, attemptId: randomUUID() };
+  assert.equal(await oc.beforeToolCall(ongoing, scope), undefined);
+  native(ongoing, { phase: "attempt_started" });
+  await withPool(input.migrationUrl, async (migrator: pg.Pool) => {
+    await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_one_tool_admission
+      CHECK (action <> 'openclaw.runtime.tool_attempt.admitted'
+        OR details->>'attemptId' <> '${refused.attemptId}') NOT VALID`);
+    try {
+      assert.equal((await oc.beforeToolCall(refused, scope))?.block, true);
+    } finally {
+      await migrator.query(
+        "ALTER TABLE occ.audit_events DROP CONSTRAINT reject_one_tool_admission",
+      );
+    }
+  });
+  // Replaying a refused ID cannot release the original operation.
+  assert.equal((await oc.beforeToolCall(refused, scope))?.block, true);
+  assert.equal(await oc.beforeToolCall(retry, scope), undefined);
+  native(retry, { phase: "attempt_started" });
+  native(retry, { phase: "attempt_started" });
+  // A late notification for the refused attempt must never describe a run.
+  native(refused, { phase: "attempt_started" });
+  native(refused, { phase: "attempt_completed", outcome: "succeeded" });
+  native(ongoing, { phase: "attempt_completed", outcome: "failed" });
+  native(retry, { phase: "attempt_completed", outcome: "succeeded" });
+  native(retry, { phase: "attempt_completed", outcome: "succeeded" });
+  assert.equal((await oc.beforeToolCall(retry, scope))?.block, true);
+  // The worker can relay an attempt without invoking the Gateway's hook.
+  const workerAttempt = { ...retry, toolCallId: "call_worker", attemptId: randomUUID() };
+  native(workerAttempt, { phase: "attempt_started" });
+  native(workerAttempt, { phase: "attempt_completed", outcome: "succeeded" });
+  oc.observeDiagnostic(
+    {
+      ...scope,
+      ...refused,
+      type: "tool.execution.blocked",
+      deniedReason: "plugin-before-tool-call",
+    },
+    { trusted: true },
+  );
 
   // The content address is valid only for a committed message with an exact
   // session, run, call and unambiguous entry. Raw input must stay in history.
@@ -165,26 +287,24 @@ export async function checkToolAudit(
       ],
     },
   });
-  oc.observeTranscript({
-    target: { sessionId },
-    messageId: randomUUID(),
-    message: {
-      role: "toolResult",
-      __openclaw: { runId },
-      toolCallId: first.toolCallId,
-      toolName: "exec",
-      details: {
-        approvalReviews: [
-          {
-            id: reviewId,
-            label: "Guardian",
-            status: "denied",
-            rationale: "Bearer example-credential",
-          },
-        ],
+  for (const rationale of [
+    "Bearer example-credential",
+    "Denied: export AWS_SECRET_ACCESS_KEY=fixture-value",
+  ]) {
+    oc.observeTranscript({
+      target: { sessionId },
+      messageId: randomUUID(),
+      message: {
+        role: "toolResult",
+        __openclaw: { runId },
+        toolCallId: first.toolCallId,
+        toolName: "exec",
+        details: {
+          approvalReviews: [{ id: reviewId, label: "Guardian", status: "denied", rationale }],
+        },
       },
-    },
-  });
+    });
+  }
   // chat.message.get retains the last 16 reviews and limits a reason to
   // 2,000 UTF-16 units. A link to a hidden or shortened reason is misleading.
   const example = { label: "Guardian", status: "denied" };
@@ -259,6 +379,44 @@ export async function checkToolAudit(
       status: "inProgress",
     },
   });
+  // A transcript can arrive before the matching completion. The child
+  // process review names the parent command but cannot explain its verdict.
+  // Also check that a different call or turn cannot reuse the parent's ID.
+  const codexResultId = randomUUID();
+  const result = {
+    role: "toolResult",
+    __openclaw: { runId },
+    toolCallId: item,
+    toolName: "bash",
+    details: {
+      approvalReviews: [
+        {
+          id: codexApproval,
+          label: "Guardian",
+          status: "denied",
+          rationale: "private codex reason",
+        },
+        {
+          id: "forged-review",
+          label: "Guardian",
+          status: "approved",
+          rationale: "excluded child reason",
+        },
+      ],
+    },
+  };
+  const transcript = { target: { sessionId }, messageId: codexResultId, message: result };
+  codex.observeTranscript(transcript);
+  codex.observeTranscript({
+    ...transcript,
+    messageId: randomUUID(),
+    message: { ...result, toolCallId: "other_call" },
+  });
+  codex.observeTranscript({
+    ...transcript,
+    messageId: randomUUID(),
+    message: { ...result, __openclaw: { runId: randomUUID() } },
+  });
   receive({
     ...scope,
     ts: Date.now(),
@@ -288,27 +446,8 @@ export async function checkToolAudit(
     stream: "tool",
     data: { phase: "start", name: "bash", toolCallId: item },
   });
-  const codexResultId = randomUUID();
-  codex.observeTranscript({
-    target: { sessionId },
-    messageId: codexResultId,
-    message: {
-      role: "toolResult",
-      __openclaw: { runId },
-      toolCallId: item,
-      toolName: "bash",
-      details: {
-        approvalReviews: [
-          {
-            id: codexApproval,
-            label: "Guardian",
-            status: "denied",
-            rationale: "private codex reason",
-          },
-        ],
-      },
-    },
-  });
+  // Replay of an accepted transcript must not create a duplicate link.
+  codex.observeTranscript(transcript);
 
   // A raw rationale or an actor on an automatic review is invalid even if
   // a caller with the correct revision credential posts directly to the listener.
@@ -348,8 +487,8 @@ export async function checkToolAudit(
       await input.pool.query<Stored>(
         `SELECT id, action, details - '__occAuditMetadata' AS details FROM occ.audit_events
      WHERE kind='runtime_activity' AND details->>'sessionId'=$1
-       AND details->>'turnId'=$2 AND resource_id = ANY($3::text[])`,
-        [sessionId, runId, [input.openclaw.agentId, input.codex.agentId]],
+       AND resource_id = ANY($2::text[])`,
+        [sessionId, [input.openclaw.agentId, input.codex.agentId]],
       )
     ).rows;
   let rows = await readRows();
@@ -393,20 +532,73 @@ export async function checkToolAudit(
     );
   }
   const decisions = rows.filter((entry) => entry.action === resolved);
-  assert.equal(decisions.length, 3);
+  assert.equal(decisions.length, 5);
   const automatic = decisions.find(({ details }) => details.approvalId === reviewId);
   assert.equal(automatic?.details.reviewTrigger, "allowlist-miss");
   assert.equal(automatic?.details.decision, "deny");
   assert.equal(automatic?.details.reviewerType, "auto");
   const human = decisions.find(({ details }) => details.approvalId === approvalId);
+  assert.equal(
+    rows.filter(
+      (row) =>
+        row.action === prefix + "approval.requested" &&
+        row.details.approvalId === approvalId &&
+        row.details.toolCallId === second.toolCallId,
+    ).length,
+    1,
+    "The public exec request remains visible when private decisions are supported.",
+  );
   assert.equal(human?.details.reviewerType, "human");
+  assert.equal(human?.details.decision, "allow-once");
   assert.equal(human?.details.reviewerId, "operator-42");
   assert.equal(human?.details.toolCallId, second.toolCallId);
+  const refusal = decisions.find(({ details }) => details.approvalId === deniedApproval);
+  assert.equal(refusal?.details.decision, "deny");
+  assert.equal(refusal?.details.reviewerId, "operator-43");
+  const legacyRefusal = decisions.find(({ details }) => details.approvalId === legacyApproval);
+  assert.equal(legacyRefusal?.details.decision, "deny");
+  assert.equal(legacyRefusal?.details.reviewerId, undefined);
   const guardian = decisions.find(({ details }) => details.approvalId === codexApproval);
   assert.equal(guardian?.details.reviewTrigger, "unavailable");
   assert.equal(guardian?.details.toolCallId, item);
   assert.equal(guardian?.details.toolName, "exec");
+  const retryRows = rows.filter(({ details }) => details.toolCallId === retry.toolCallId);
+  assert.deepEqual(
+    rows
+      .filter(({ details }) => details.attemptId === workerAttempt.attemptId)
+      .map(({ action }) => action)
+      .sort(),
+    [started, completed].sort(),
+  );
+  assert.equal(
+    retryRows.filter(({ action }) => action === prefix + "tool_call.requested").length,
+    1,
+  );
+  assert.deepEqual(
+    retryRows
+      .filter(({ action }) => action === prefix + "policy.decided")
+      .map(({ details }) => [details.policy, details.decision]),
+    [["gateway_tool_audit", "deny"]],
+  );
+  assert.equal(
+    retryRows.some(({ details }) => details.attemptId === refused.attemptId),
+    false,
+  );
+  for (const [attempt, outcome] of [
+    [ongoing, "failed"],
+    [retry, "succeeded"],
+  ] as const) {
+    const matched = retryRows.filter(({ details }) => details.attemptId === attempt.attemptId);
+    assert.deepEqual(
+      matched.map(({ action }) => action).sort(),
+      [prefix + "tool_attempt.admitted", started, completed].sort(),
+      "an admission refusal must leave the other native attempts visible exactly once",
+    );
+    assert.equal(matched.find(({ action }) => action === completed)?.details.outcome, outcome);
+  }
   const links = rows.filter((entry) => entry.action === linked);
+  assert.ok(links.every(({ details }) => details.turnId === runId));
+  assert.equal(links.filter(({ details }) => details.runtimeSource === "codex").length, 1);
   assert.equal(links.length, 4);
   assert.ok(
     links.some(

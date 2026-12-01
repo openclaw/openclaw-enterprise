@@ -17,8 +17,49 @@ function exact(value) {
 // Do not keep the command, arguments or classifier text in memory or the queue.
 export function createToolContentLinks(sink, normalizeToolName) {
   const sent = new Set();
+  const accepted = new Set();
+  const pending = new Map();
 
-  return ({ target, messageId, message, runId, sessionId: reportedSession }) => {
+  function reviewKey({ sessionId, turnId, toolCallId, toolName }, approvalId) {
+    return JSON.stringify([sessionId, turnId, toolCallId, toolName, approvalId]);
+  }
+
+  function emitLink(row) {
+    const key = JSON.stringify([
+      row.sessionId,
+      row.turnId,
+      row.transcriptMessageId,
+      row.toolCallId,
+      row.toolName,
+      row.contentKind,
+      row.approvalId,
+    ]);
+    if (sent.has(key)) {
+      return;
+    }
+    if (sent.size >= maxLinks) {
+      sent.delete(sent.keys().next().value);
+    }
+    sent.add(key);
+    sink.emit(row);
+  }
+
+  // A transcript can arrive before its trusted decision. Retain only the
+  // address of the proposed link. An unobserved child review never releases it.
+  function acceptReview(identity, approvalId) {
+    const key = reviewKey(identity, approvalId);
+    if (accepted.size >= maxLinks) {
+      accepted.delete(accepted.keys().next().value);
+    }
+    accepted.add(key);
+    const row = pending.get(key);
+    pending.delete(key);
+    if (row) {
+      emitLink(row);
+    }
+  }
+
+  function observeTranscript({ target, messageId, message, runId, sessionId: reportedSession }) {
     const sessionId = target?.sessionId;
     const turnId = message?.__openclaw?.runId;
     if (
@@ -42,15 +83,7 @@ export function createToolContentLinks(sink, normalizeToolName) {
         return;
       }
       const toolName = normalizeToolName(name);
-      const key = JSON.stringify([sessionId, turnId, messageId, id, toolName, kind, approvalId]);
-      if (sent.has(key)) {
-        return;
-      }
-      if (sent.size >= maxLinks) {
-        sent.delete(sent.keys().next().value);
-      }
-      sent.add(key);
-      sink.emit({
+      const row = {
         action: "openclaw.runtime.tool_content.linked",
         sessionId,
         turnId,
@@ -60,7 +93,25 @@ export function createToolContentLinks(sink, normalizeToolName) {
         transcriptMessageId: messageId,
         contentKind: kind,
         ...(approvalId ? { approvalId } : {}),
-      });
+      };
+      if (kind === "classifierReason") {
+        const key = reviewKey(row, approvalId);
+        if (!accepted.has(key)) {
+          if (pending.has(key)) {
+            // A second transcript with the same review ID is ambiguous.
+            if (pending.get(key)?.transcriptMessageId !== messageId) {
+              pending.set(key, null);
+            }
+            return;
+          }
+          if (pending.size >= maxLinks) {
+            pending.delete(pending.keys().next().value);
+          }
+          pending.set(key, row);
+          return;
+        }
+      }
+      emitLink(row);
     }
 
     if (message.role === "assistant" && Array.isArray(message.content)) {
@@ -105,5 +156,7 @@ export function createToolContentLinks(sink, normalizeToolName) {
         link("classifierReason", message.toolCallId, message.toolName, review.id);
       }
     }
-  };
+  }
+
+  return { observeTranscript, acceptReview };
 }

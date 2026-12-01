@@ -87,13 +87,16 @@ records for this dispatch. Do not use it to find a different call in chat. Each 
 `observedBy` tells you who reported the record. `managed_mcp` is the managed
 tool policy. `gateway_hook` is the check before OpenClaw dispatches a tool.
 `runtime` reports what the runtime observed. Missing admission or completion
-leaves the result uncertain. For a covered tool, failed admission stops dispatch.
+leaves the result uncertain. A refusal stops that attempt. A retry has its own
+attempt ID if the runtime supplies one.
 
 For automatic review, `reviewTrigger` states which check required the review.
 `unavailable` means the reporter did not supply the check. This includes Codex
 Guardian reviews. A linked reason explains the decision. It can be absent even
-when the trigger is known. The reviewer ID appears only for supported human
-decisions. Only reviews with an exact target can identify a tool.
+when the trigger is known. A reason requires one automatic decision for that
+tool call and review ID. OCE withholds text that contains an environment
+assignment. Shared credentials cannot identify a human reviewer. If OpenClaw
+supplies a private decision, OCE uses it to identify the reviewer.
 Codex does not report each internal tool retry. The pinned OpenClaw image
 also lacks some attempt, trigger and reviewer details. A tool request for a
 file cannot prove that the Sandbox let the Agent open it.

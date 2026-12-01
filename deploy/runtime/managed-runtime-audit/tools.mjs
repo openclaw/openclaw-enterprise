@@ -61,6 +61,10 @@ function keyFor({ sessionId, runId, toolCallId }) {
   }
 }
 
+function nativeAttemptKey(scope, attemptId) {
+  return JSON.stringify([keyFor(scope), attemptId]);
+}
+
 function approvalStageKey(approvalId, decision, reviewerType) {
   return JSON.stringify([
     reviewerType,
@@ -108,11 +112,12 @@ export function createToolAudit(
   isManagedMcpTool = () => false,
   admissionBudgetMs = toolAdmissionBudgetMs,
   sessionFor = () => undefined,
+  { hasApprovalDecisions = false } = {},
 ) {
   const calls = new Map();
   const pendingApprovals = new Map();
   const nativeAttempts = new Map();
-  const observeTranscript = createToolContentLinks(sink, normalizedToolName);
+  const { observeTranscript, acceptReview } = createToolContentLinks(sink, normalizedToolName);
 
   function scopeFor(sessionId, runId, toolCallId) {
     const resolved = sessionId ?? sessionFor(runId);
@@ -150,6 +155,9 @@ export function createToolAudit(
       ...(decision ? { decision } : {}),
       ...(decision && reviewerType === "human" && isReference(reviewerId) ? { reviewerId } : {}),
     });
+    if (decision && reviewerType === "auto") {
+      acceptReview(call.identity, approvalId);
+    }
   }
 
   function normalizedToolName(toolName) {
@@ -297,16 +305,23 @@ export function createToolAudit(
       return;
     }
     const call = rememberCall(scope, data.name, occurredAt, "runtime");
-    if (!call || call.admissionRefused) {
+    if (!call) {
       return;
     }
     // A native attempt has its own start and end. The stock wrapper outcome
     // describes the whole call and must not complete this attempt a second time.
     call.native = true;
-    const key = JSON.stringify([keyFor(scope), data.attemptId]);
+    const key = nativeAttemptKey(scope, data.attemptId);
     const phase = nativeAttempts.get(key);
     const started = data.phase === "attempt_started";
-    if (phase === "completed" || (started && phase === "started")) {
+    // A dedicated worker may report a native attempt without running the
+    // Gateway hook. Only an admission for this exact attempt can veto it.
+    if (
+      phase === "pending" ||
+      phase === "refused" ||
+      phase === "completed" ||
+      (started && phase === "started")
+    ) {
       return;
     }
     remember(nativeAttempts, key, started ? "started" : "completed");
@@ -370,8 +385,14 @@ export function createToolAudit(
       }
       const native = sink.source === "openclaw" && isReference(event.attemptId);
       const attemptId = native ? event.attemptId : randomUUID();
-      if (native) {
+      const attemptKey = native ? nativeAttemptKey(scope, attemptId) : undefined;
+      if (attemptKey) {
+        // A retry has a new ID. Reusing an ID cannot release a second execution.
+        if (nativeAttempts.has(attemptKey)) {
+          return toolAdmissionRefused;
+        }
         call.native = true;
+        remember(nativeAttempts, attemptKey, "pending");
       }
       const deadline = AbortSignal.timeout(admissionBudgetMs);
       const callerSignal = context.abortSignal;
@@ -392,8 +413,17 @@ export function createToolAudit(
           signal,
         );
         signal.throwIfAborted();
-        call.attemptId = attemptId;
+        if (attemptKey) {
+          remember(nativeAttempts, attemptKey, "admitted");
+        } else {
+          call.attemptId = attemptId;
+        }
       } catch {
+        if (attemptKey) {
+          remember(nativeAttempts, attemptKey, "refused");
+        }
+        // Stock diagnostics have no attempt ID. After a refusal their call-level
+        // block could be our own, so do not report a second policy denial.
         call.admissionRefused = true;
         if (!call.requestAcknowledged && !call.requestQueued) {
           call.requestQueued = true;
@@ -418,7 +448,12 @@ export function createToolAudit(
       if (stream === "tool" && data.phase === "start") {
         rememberCall(scope, data.name, occurredAt, "runtime");
       }
-      if (stream !== "approval" || sink.source !== "openclaw" || data.kind !== "exec") {
+      if (
+        stream !== "approval" ||
+        sink.source !== "openclaw" ||
+        data.kind !== "exec" ||
+        data.pluginId !== undefined
+      ) {
         return;
       }
       if (data.phase === "requested" && data.status === "pending") {
@@ -429,7 +464,9 @@ export function createToolAudit(
           policy: "exec_policy",
           reviewerType: "human",
         });
-      } else if (data.phase === "resolved" && data.status === "denied") {
+      } else if (!hasApprovalDecisions && data.phase === "resolved" && data.status === "denied") {
+        // Older Gateways report denials only in public progress. If the private
+        // stream exists, its decision and reviewer must own the resolution.
         recordApproval({ ...scope, approvalId: data.approvalId, occurredAt, decision: "deny" });
       }
     },

@@ -37,11 +37,39 @@ const publicColumns = `id, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T
          kind, action, outcome, actor_id AS "actorId",
          details->'__occAuditMetadata'->>'requestId' AS "requestId"`;
 
+// Delivery can reorder a transcript and its decision. Neither a saved reason
+// link nor the transcript alone establishes which action was reviewed. Apply
+// this check before listing a link and again when opening it. The partial
+// audit_events_auto_review_idx index narrows each lookup to the Agent and review.
+const eligibleReasonLink = `(
+    candidate.action <> 'openclaw.runtime.tool_content.linked'
+    OR candidate.details->>'contentKind' = 'arguments'
+    OR (candidate.details->>'contentKind' = 'classifierReason' AND (
+      SELECT count(*) = 1
+      FROM occ.audit_events AS verdict
+      WHERE verdict.namespace_id = candidate.namespace_id
+        AND verdict.resource_kind = 'agent' AND verdict.resource_id = candidate.resource_id
+        AND verdict.kind = 'runtime_activity'
+        AND verdict.action = 'openclaw.runtime.approval.resolved'
+        AND verdict.details->>'observedBy' = 'runtime'
+        AND verdict.details->>'reviewerType' = 'auto'
+        AND verdict.details->>'agentRevisionId' = candidate.details->>'agentRevisionId'
+        AND verdict.details->>'approvalId' = candidate.details->>'approvalId'
+        AND verdict.details->>'runtimeSource' = candidate.details->>'runtimeSource'
+        AND verdict.details->>'sessionId' = candidate.details->>'sessionId'
+        AND verdict.details->>'turnId' = candidate.details->>'turnId'
+        AND verdict.details->>'toolCallId' = candidate.details->>'toolCallId'
+        AND verdict.details->>'toolName' = candidate.details->>'toolName'
+        AND verdict.occurred_at <= statement_timestamp()
+    ))
+  )`;
+
 // The reader checks the active revision after it verifies both Agent audit grants.
 export const SELECT_LINKED_AUDIT_MESSAGE = `
   SELECT ${publicColumns}, details AS "runtimeDetails"
-  FROM occ.audit_events
+  FROM occ.audit_events AS candidate
   WHERE namespace_id = $1 AND resource_kind = 'agent' AND resource_id = $2 AND id = $3
+    AND ${eligibleReasonLink}
     AND kind = 'runtime_activity'
     AND occurred_at <= statement_timestamp()
     AND ((action IN ('openclaw.runtime.turn.started', 'openclaw.runtime.turn.completed')
@@ -106,10 +134,11 @@ export const SELECT_AGENT_AUDIT = `
       ${pageOrder})
     UNION ALL
     (SELECT ${evidenceColumns}, false AS agent_lifecycle
-      FROM occ.audit_events
+      FROM occ.audit_events AS candidate
       WHERE ${pageWindow}
         AND resource_kind = 'agent' AND kind = 'runtime_activity' AND resource_id = $2
         AND action IN (${runtimeActionSql})
+        AND ${eligibleReasonLink}
       ${pageOrder})
     UNION ALL
     (SELECT ${evidenceColumns}, false AS agent_lifecycle

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
 import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
@@ -11,6 +12,7 @@ import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, withPool } from "../helpers/postgres-database.mjs";
 import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
+import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
 import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 
@@ -47,17 +49,22 @@ test(
     const proxy = await commitAckProxy(databaseUrl, {
       transactionStatement: "SELECT occ.hold_agent_audit_policy($1)",
     });
+    const auditGatewayKey = randomUUID();
+    const fixture = await createPostgresAgentApp(t, {
+      label: "agent-audit",
+      authSecret,
+      requestAudit: true,
+      openShellAuditHeaders,
+      transportDatabaseUrl: proxy.url,
+      controllerOptions: { recordOperations: true },
+      stateOptions: { workQueue: { controlPlaneAuditEnabled: true } },
+      appOptions: {
+        agentAuditCursorSecret: authSecret,
+        nativeAdminGatewayApiKey: async () => auditGatewayKey,
+      },
+    });
     const { pool, state, principal, app, adminAccount, computeDriver, inject, deployAgent } =
-      await createPostgresAgentApp(t, {
-        label: "agent-audit",
-        authSecret,
-        requestAudit: true,
-        openShellAuditHeaders,
-        transportDatabaseUrl: proxy.url,
-        controllerOptions: { recordOperations: true },
-        stateOptions: { workQueue: { controlPlaneAuditEnabled: true } },
-        appOptions: { agentAuditCursorSecret: authSecret },
-      });
+      fixture;
     t.after(() => proxy.close());
     const { agent, namespace, revision, secretRef, createRequestId } =
       await deployAgent("Agent Audit Reader");
@@ -406,12 +413,24 @@ test(
 
     await t.test(
       "an analyst needs both direct grants for turn messages and tool details",
-      async () => {
-        const page = await inject("GET", auditPath);
-        assert.equal(page.statusCode, 200, page.body);
-        const events: AgentAuditPage["events"] = page.json().data.events;
+      async (child) => {
         assert.ok(recovered);
         const evidence = recovered;
+        // The tool and turn can fall on different pages as producers report more events.
+        const events: AgentAuditPage["events"][number][] = [];
+        let cursor: string | null = null;
+        do {
+          const query: string = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+          const page = await inject("GET", auditPath + query);
+          assert.equal(page.statusCode, 200, page.body);
+          const data: AgentAuditPage = page.json().data;
+          events.push(...data.events);
+          cursor = data.nextCursor;
+        } while (
+          cursor &&
+          (!events.some((entry) => entry.id === evidence.linkedTurnEventId) ||
+            !events.some((entry) => entry.id === evidence.toolLinkEventId))
+        );
         const turn = events.find((event) => event.id === evidence.linkedTurnEventId);
         assert.ok(
           turn?.event === "runtime_activity" && turn.action === "openclaw.runtime.turn.started",
@@ -470,6 +489,9 @@ test(
         assert.equal(unknown.statusCode, 404, unknown.body);
         assert.equal(unknown.json().error.reason, undefined);
         assert.equal((await inject("GET", `${path}?messageId=other`)).statusCode, 400);
+        // The peer has both grants. A current revision can open only an approved
+        // reason for an independently recorded automatic decision.
+        await checkClassifierReads(child, fixture, peerPath, auditGatewayKey);
         const removed = await inject(
           "DELETE",
           `${iamPath}/access-bindings/${grantedAgain.json().data.id}`,

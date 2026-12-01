@@ -33,7 +33,7 @@ import { checkToolAudit } from "./postgres-agent-audit-tools-case.ts";
 type App = Parameters<typeof startGatewayRuntimeAuditListener>[0];
 const route = "/internal/runtime-audit";
 
-async function startListener(t: TestContext, app: App) {
+export async function startListener(t: TestContext, app: App) {
   const material = await selfSigned(await privateBootstrapDirectory(t, "private-runtime-audit-"), {
     subjectAltName: "IP:127.0.0.1",
   });
@@ -81,7 +81,10 @@ async function startListener(t: TestContext, app: App) {
   return { post, ca: tls.cert, endpoint: `https://127.0.0.1:${address.port}${route}` };
 }
 
-function credential(revision: AgentRevision, runtimeSource: "openclaw" | "codex" = "openclaw") {
+export function credential(
+  revision: AgentRevision,
+  runtimeSource: "openclaw" | "codex" = "openclaw",
+) {
   const token = randomBytes(32).toString("base64url");
   const grant = {
     namespaceId: revision.namespaceId,
@@ -754,6 +757,7 @@ export async function checkGatewayAudit(
     endpoint,
     ca,
     pool,
+    migrationUrl,
     post,
     readPage: input.readPage,
     openclaw: { agentId: revision.agentId, revisionId: replacementId, token: replacement.token },

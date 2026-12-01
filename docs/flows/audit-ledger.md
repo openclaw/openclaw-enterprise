@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-11-30 16:46"
-last_updated_session: "authoring-run/3a649267-81a8-4fea-b8f6-bce4da9adcf0"
+updated: "2026-12-01 15:00"
+last_updated_session: "authoring-run/60a25f70-04d7-49a0-9aaa-614fb4d98796"
 ---
 
 # Audit ledger flow
@@ -277,9 +277,15 @@ The plugin matches a call by revision, session, turn and `toolCallId`. Each
 attempt has an `attemptId`. Each review has an `approvalId`. A Codex Guardian
 review needs a target item ID. Its `reviewTrigger` is `unavailable`.
 
-A saved message can supply an exact call or review link. OCC checks the role,
-turn, tool name, unique call ID and, for a reason, review ID. It withholds
-ambiguous content. See [tool audit](../guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
+A refused native attempt cannot hide a later attempt. When OpenClaw supports
+private decisions, only that channel can resolve a human approval.
+
+For a reason link, the Gateway matches the saved result to an automatic
+decision. It can retain IDs until both arrive. OCC checks for one matching
+decision before listing or opening the link in
+`packages/occ/src/state/postgres-agent-audit.ts:SELECT_LINKED_AUDIT_MESSAGE`.
+It checks the message again and withholds sensitive fields.
+See [tool audit](../guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
 
 ### 10. OpenShell enrolls a Sandbox for network observations
 
@@ -336,6 +342,8 @@ response establishes only the facts that the receipt owner observed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 15:00: Check the source of each review and track native attempts separately. (authoring-run/60a25f70-04d7-49a0-9aaa-614fb4d98796 - e70430f441f67fb09280dcc9d81556d56d47bc8b)
 
 - 2026-11-30 16:46: Trace tool attempts, reviews and protected message reads. (authoring-run/3a649267-81a8-4fea-b8f6-bce4da9adcf0 - 6dcf797b8fdf49bb488aaedd64df9ca7aa1bcb7a)
 

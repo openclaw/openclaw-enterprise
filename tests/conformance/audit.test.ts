@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   AuditEventFactory,
   InMemoryAuditSink,
+  permittedRuntimeToolText,
   redactAuditDetails,
   type AuditEventCreationInput,
   type AuditEventInput,
@@ -212,4 +213,19 @@ test("audit redaction matches real GitHub token spellings", () => {
   assert.equal(sanitized.note, "used [REDACTED] here");
   assert.equal(redactAuditDetails(oauth), "[REDACTED]");
   assert.equal(redactAuditDetails("ghp-aaaaaaaaaaaaaaaa"), "ghp-aaaaaaaaaaaaaaaa");
+});
+
+test("tool content withholds assignments but keeps a reason that names a variable", () => {
+  const safe = "Denied because the command reads AWS_SECRET_ACCESS_KEY.";
+  assert.equal(permittedRuntimeToolText(safe), safe);
+
+  // Environment variable names are caller-controlled, including harmless-looking aliases.
+  for (const reason of [
+    "Denied: export AWS_SECRET_ACCESS_KEY=fixture-value",
+    "Uses customVariable = 'fixture-value'",
+    "Set _service2+=fixture-value",
+    'Request includes {"AWS_SECRET_ACCESS_KEY":"fixture-value"}',
+  ]) {
+    assert.ok(permittedRuntimeToolText(reason) === undefined);
+  }
 });
