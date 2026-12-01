@@ -50,7 +50,7 @@ import {
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { fixtureRelease, selectFixtureRelease } from "../helpers/inspected-workspace-release.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
