@@ -3680,6 +3680,10 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
     "blacksmith-4vcpu-ubuntu-2404",
   );
   assert.equal(
+    present(table.find((row) => row.lane === "checks-baseline-2")).runner,
+    "blacksmith-8vcpu-ubuntu-2404",
+  );
+  assert.equal(
     present(table.find((row) => row.lane === "postgres-platform")).runner,
     "blacksmith-8vcpu-ubuntu-2404",
   );
@@ -3715,9 +3719,18 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
       assert.equal(row.runner, "blacksmith-4vcpu-ubuntu-2404", row.lane);
     }
   }
+  const full = table.map((row) =>
+    row.lane === "checks-baseline-2" ? { ...row, runner: "blacksmith-4vcpu-ubuntu-2404" } : row,
+  );
   const valid: [string, string, LaneRow[], string][] = [
-    ["full", "", table, "true"],
-    ["docs", "", table, "true"],
+    ["full", "", full, "true"],
+    ["docs", "", full, "true"],
+    [
+      "tests",
+      '["checks-baseline-2"]',
+      table.filter((row) => row.lane === "checks-baseline-2"),
+      "false",
+    ],
     [
       "tests",
       '["images-runtime-startup-2"]',
