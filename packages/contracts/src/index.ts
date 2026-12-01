@@ -1758,6 +1758,7 @@ export type {
 export type {
   HarnessExecutionModeSupport,
   SandboxDriver,
+  SandboxNetworkPolicyScope,
   ProtectedRepositoryNetworkPolicyContext,
   SandboxRepositoryAccess,
   KubernetesNamespacedResource,

@@ -4,7 +4,7 @@ import test from "node:test";
 import type { ConnectionTemplate } from "../../packages/contracts/src/index.ts";
 import { ResourceConflictError } from "../../packages/occ/src/index.ts";
 import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
-import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.mjs";
+import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
@@ -13,7 +13,7 @@ import { signedInHeaders } from "../helpers/production-sign-in.mjs";
 import {
   createBackendController,
   createBackendFixture,
-} from "../helpers/postgres-backend-state.mjs";
+} from "../helpers/postgres-backend-runtime.mjs";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";

@@ -102,7 +102,7 @@ OCC qualifies the complete policy against the selected OpenShell Sandbox and Cre
 
 Bind a static `codex-pat` Source for model access. First deployment can use the
 [seven fixed PAT requests](credential-sources/managed-static.md#codex-pat) allowed
-by the Installation. That reference also describes the temporary transport exception.
+by the Installation. A dedicated Agent with an enabled hosted plugin also receives its [selected plugin requests](drivers/codex-plugin.md#hosted-requests-with-a-managed-pat). The PAT reference describes the temporary transport exception.
 For hosted Apps, [enroll the PAT](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source)
 and grant the caller Source operate access. The Codex Plugin Driver verifies the account with the issuer. This covers Codex hosted Apps, which use their own catalog.
 
