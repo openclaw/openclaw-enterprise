@@ -14,7 +14,11 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
+import { SandboxNetworkPolicyConfiguration } from "../../packages/contracts/src/index.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
+import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import {
   DependencyUnavailableError,
   InMemoryPlatformState,
@@ -55,6 +59,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   const owner = bootstrap.selectedDriver("token_service");
   const instanceId = bootstrap.currentTokenServiceInstanceId();
   const creation = t.mock.method(privateSecrets, "create");
+  const observerBinding = t.mock.method(StrandsBoxSandboxDriver.prototype, "bindMaterialObserver");
   const {
     staged,
     stagedOptions,
@@ -91,6 +96,8 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   };
   const { version } = await owner.resolveCredential(sourceInstance, t.signal);
   assert.ok(version);
+  const [observer] = observerBinding.mock.calls[0]!.arguments;
+  observerBinding.mock.restore();
   assert.equal(creation.mock.callCount(), 1);
   const [sourceStorage, initialMaterial] = creation.mock.calls[0]!.arguments;
   creation.mock.restore();
@@ -260,14 +267,28 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   receipt = undefined;
 
   // Use production composition for both initial binding and recovery.
-  const registration = new InstalledDriver(
-    { id: driver.id, implementation: driver.implementation, configuration: stagedOptions },
-    { capabilities: { sandbox: driver, credential_proxy_delivery: proxy } },
-  );
+  function pair(sandbox: StrandsBoxSandboxDriver, delivery: StrandsBoxCredentialProxyDriver) {
+    return new InstalledDriver(
+      { id: sandbox.id, implementation: sandbox.implementation, configuration: stagedOptions },
+      { capabilities: { sandbox, credential_proxy_delivery: delivery } },
+    );
+  }
+  const registration = pair(driver, proxy);
   async function startController() {
-    const controller = new OpenClawController(installation, { state: store });
-    controller.registerDriver(proxy);
-    controller.selectDriver("credential_proxy_delivery", proxy.id);
+    const controller = new OpenClawController(installation, {
+      state: store,
+      driverConfigurations: [driver.id, "other-delivery"].map((driverId) => ({
+        capability: "sandbox" as const,
+        driverId,
+        implementation: "strands-box",
+        definition: {
+          configurationSchema: StrandsBoxSandboxDriver.configurationSchema,
+          validateConfiguration: StrandsBoxSandboxDriver.validateConfiguration,
+          configurationContributions: [SandboxNetworkPolicyConfiguration],
+        },
+      })),
+    });
+    controller.installDriver(registration, ["sandbox", "credential_proxy_delivery"]);
     await installTokenServiceDriver(
       controller,
       { ...runtime, credentialDeliveryRegistration: registration },
@@ -276,7 +297,10 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     assert.equal(controller.currentTokenServiceInstanceId(), instanceId);
     return controller;
   }
+  const verifierBinding = t.mock.method(proxy, "bindProjectionVerifier");
   const controller = await startController();
+  const [verify] = verifierBinding.mock.calls[0]!.arguments;
+  verifierBinding.mock.restore();
   let resolved = 0;
   const push = {
     ...expected,
@@ -351,6 +375,115 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     },
   );
   assert.equal(resources.has(materialKey), false);
+  const replacement = new OCCTokenServiceDriver(
+    "other-owner",
+    installationId,
+    privateSecrets,
+    randomUUID(),
+    store,
+  );
+  const otherSandbox = new StrandsBoxSandboxDriver(stagedOptions, {
+    id: "other-delivery",
+    authentication: { mode: "inCluster" },
+    routing: gatewayRouting,
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+  });
+  const otherProxy = new StrandsBoxCredentialProxyDriver(otherSandbox);
+  controller.registerDriver(pair(otherSandbox, otherProxy));
+  controller.registerDriver(replacement);
+  async function checkDispatch(
+    resourceKey: string,
+    dispatch: (signal: AbortSignal) => Promise<unknown>,
+  ) {
+    for (const { action, change, error, late } of [
+      {
+        action: "sandbox only",
+        change: () => {
+          const tokenService = controller.selectedDriver("token_service");
+          controller.selectDriver("sandbox", otherSandbox.id);
+          assert.equal(controller.selectedDriver("sandbox"), otherSandbox);
+          assert.equal(controller.selectedDriver("credential_proxy_delivery"), proxy);
+          assert.equal(controller.selectedDriver("token_service"), tokenService);
+        },
+        error: DependencyUnavailableError,
+      },
+      {
+        action: "owner change",
+        change: () => controller.selectDriver("token_service", replacement.id),
+        error: DependencyUnavailableError,
+      },
+      {
+        action: "delivery change",
+        change: () => controller.selectDriver("credential_proxy_delivery", otherProxy.id),
+        error: DependencyUnavailableError,
+      },
+      {
+        action: "verifier rebind",
+        change: () => proxy.bindProjectionVerifier((...args) => verify(...args)),
+        error: invalidDelivery,
+        late: true,
+      },
+      {
+        action: "observer rebind",
+        change: () => driver.bindMaterialObserver((...args) => observer(...args)),
+        error: invalidDelivery,
+        late: true,
+      },
+      { action: "unchanged selection", change: () => {}, error: undefined },
+      {
+        action: "cancellation",
+        change: (abort: AbortController) => abort.abort(),
+        error: { name: "AbortError" },
+      },
+    ]) {
+      await t.test(`${resourceKey.split("/")[0]} CREATE after queued ${action}`, async (t) => {
+        const abort = new AbortController();
+        t.after(() => {
+          controller.selectDriver("sandbox", driver.id);
+          controller.selectDriver("token_service", owner.id);
+          controller.selectDriver("credential_proxy_delivery", proxy.id);
+          proxy.bindProjectionVerifier(verify);
+          driver.bindMaterialObserver(observer);
+          resources.delete(resourceKey);
+        });
+        // Queue after the real post-read selection check. For rebinding, also
+        // let the proxy finish its own identity check before changing the binding.
+        const select = controller.selectedDriver.bind(controller);
+        let checks = 0;
+        let ran = false;
+        const apply = () => {
+          change(abort);
+          ran = true;
+        };
+        t.mock.method(controller, "selectedDriver", (capability: Parameters<typeof select>[0]) => {
+          const selected = select(capability);
+          if (capability === "token_service" && ++checks === 2) {
+            queueMicrotask(late ? () => queueMicrotask(apply) : apply);
+          }
+          return selected;
+        });
+        let writes = 0;
+        t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+          writes++;
+          assert.ok(ran);
+          assert.equal(key(ref), resourceKey);
+          return create(ref);
+        });
+        const result = dispatch(abort.signal);
+        if (error) {
+          await assert.rejects(result, error);
+        } else {
+          await result;
+        }
+        assert.ok(ran);
+        assert.equal(writes, error ? 0 : 1);
+        assert.equal(resources.has(resourceKey), !error);
+      });
+    }
+  }
+  await checkDispatch(materialKey, (signal) =>
+    proxy.configureDeployment({ ...context, signal }, push),
+  );
   for (const { reply, stored, error } of [
     { reply: "changed", stored: "changed", error: invalidDelivery },
     { reply: "lost", stored: "changed", error: invalidDelivery },
@@ -477,6 +610,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
   receipt = report;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  await checkDispatch(releaseKey, (signal) => driver.activateStagedHarness({ ...context, signal }));
   await t.test("an owner change during verification blocks release", async (t) => {
     const replacement = new OCCTokenServiceDriver(
       "replacement",
