@@ -200,21 +200,22 @@ async function handoffCheckpoints(pool: pg.Pool, workId: string) {
   return result.rowCount;
 }
 
-async function expectOtherDestinationToWait(
+async function expectDeletionToWait(
   context: TestContext,
   fixture: Fixture,
   computeDriver: Omit<
     ReturnType<typeof createRuntimeComputeDriver>,
-    "provisionAgentRuntimeCredentials"
+    "provisionAgentRuntimeCredentials" | "deleteAgentRuntimeCredentials"
   >,
   targetId: string,
+  computeConfiguration: Record<string, unknown> = { runtime: { transportSecretPrefix: "other-" } },
 ) {
   let observed: WorkerEvent | undefined;
   const other = await createFixture(context, {
     computeDriver,
     configurationDriver: fixture.configurationDriver,
     secretDriver: fixture.secretDriver,
-    computeConfiguration: { runtime: { transportSecretPrefix: "other-" } },
+    computeConfiguration,
     leaseDurationMs: 3_000,
     stopWorkerAfter(event) {
       if (
@@ -232,6 +233,7 @@ async function expectOtherDestinationToWait(
   const deferred = await waitFor("the replacement to leave cleanup pending", async () => observed);
   await other.stopWorker();
   assert.equal(deferred.code, "PROVISIONING_EFFECT_PENDING");
+  assert.equal(deferred.outcome, "pending");
   assert.equal(
     computeDriver.calls.some(
       ({ operation, agentId }) =>
@@ -448,16 +450,22 @@ export function registerStopAndDeleteCases() {
       // for the original owner instead of spending the retry budget on a capability error.
       const { provisionAgentRuntimeCredentials: _provision, ...cleanupOnly } =
         deleteFixture.computeDriver;
-      await expectOtherDestinationToWait(
-        context,
-        deleteFixture,
-        cleanupOnly,
-        deleteTarget.failed.agentId,
-      );
+      await expectDeletionToWait(context, deleteFixture, cleanupOnly, deleteTarget.failed.agentId);
+      // Matching the saved settings is insufficient if this Worker cannot remove the Secret.
+      const { deleteAgentRuntimeCredentials: _delete, ...neither } = cleanupOnly;
+      await expectDeletionToWait(context, deleteFixture, neither, deleteTarget.failed.agentId, {});
       await finishOriginalDeletion(
         deleteFixture,
         deleteTarget.namespace.id,
         deleteTarget.failed.agentId,
+      );
+      assert.equal(
+        deleteFixture.computeDriver.calls.filter(
+          ({ operation, agentId }) =>
+            operation === "deleteAgentRuntimeCredentials" &&
+            agentId === deleteTarget.failed.agentId,
+        ).length,
+        1,
       );
     },
   );
@@ -503,7 +511,7 @@ export function registerStopAndDeleteCases() {
           );
           return expired.rowCount === 1 ? true : undefined;
         });
-        await expectOtherDestinationToWait(context, fixture, computeDriver, target.failed.agentId);
+        await expectDeletionToWait(context, fixture, computeDriver, target.failed.agentId);
         assert.equal(
           required(
             await provisioningEffectState(fixture.pool, target.admitted.data.provisioning.workId),
@@ -1246,7 +1254,7 @@ export function registerDeploymentHandoffCases() {
         `/namespaces/${namespace.id}/agents/${agentId}`,
       );
       assert.equal(deletion.status, 202, JSON.stringify(deletion.body));
-      await expectOtherDestinationToWait(context, fixture, fixture.computeDriver, agentId);
+      await expectDeletionToWait(context, fixture, fixture.computeDriver, agentId);
       await finishOriginalDeletion(fixture, namespace.id, agentId);
     },
   );

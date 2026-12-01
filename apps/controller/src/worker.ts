@@ -3960,6 +3960,19 @@ export class ControllerWorker {
           code: "COMPUTE_DRIVER_MISMATCH",
         });
       }
+      // A receipt confirms the write, not cleanup. Until the first actual revision (including
+      // one from manual deployment), only the accepted execution can find the original Secret.
+      if (
+        provisioning !== undefined &&
+        revisions.length === 0 &&
+        (typeof this.compute.deleteAgentRuntimeCredentials !== "function" ||
+          !this.provisioningController?.ownsProvisioningExecution(provisioning.plan))
+      ) {
+        return await this.finalizeAgentDeletion(claim, {
+          outcome: "pending",
+          code: "PROVISIONING_EFFECT_PENDING",
+        });
+      }
       if (
         this.compute.provisionAgentRuntimeCredentials !== undefined &&
         this.compute.deleteAgentRuntimeCredentials === undefined
@@ -3967,18 +3980,6 @@ export class ControllerWorker {
         return await this.finalizeAgentDeletion(claim, {
           outcome: "permanent",
           code: "CREDENTIAL_DELETION_UNSUPPORTED",
-        });
-      }
-      // A receipt confirms the write, not cleanup. Until the first actual revision (including
-      // one from manual deployment), only the accepted execution can find the original Secret.
-      if (
-        provisioning !== undefined &&
-        revisions.length === 0 &&
-        !this.provisioningController?.ownsProvisioningExecution(provisioning.plan)
-      ) {
-        return await this.finalizeAgentDeletion(claim, {
-          outcome: "pending",
-          code: "PROVISIONING_EFFECT_PENDING",
         });
       }
       const pendingProvisioningEffect =

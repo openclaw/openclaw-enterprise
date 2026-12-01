@@ -108,7 +108,8 @@ Under its queue claim, the worker verifies ownership, Namespace readiness and au
 effects and result commits. An equally capable Sandbox with a different owner
 cannot take the job. This check also precedes transport inspection after an
 uncertain write, settlement after Stop and deletion before the first revision.
-Restore the original registration to continue. Worker reuses completed outputs,
+Deletion waits for a matching owner with cleanup support.
+Restore the original registration. Worker reuses completed outputs,
 creates Configuration from the inline inputs and saves a stopped Agent with
 its auth, provider, plugin, repository and workspace selections. It grants the
 service principal access to the exact credentials.
