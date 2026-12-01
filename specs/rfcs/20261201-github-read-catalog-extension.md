@@ -51,14 +51,17 @@ two CI paths for that exact SHA, not a 40-hex pattern or caller-supplied value.
 This authorizes the head observed at admission, not every commit or a promise
 that the PR head stays unchanged. After the head advances, a new admission must
 verify and save the new tuple. The caller must report pinned results as stale
-when the live head differs. Renewal cannot replace the tuple. Pagination cannot
+when the live head differs, or freshness as unknown if head readback fails.
+Neither result proves current-head CI. Renewal cannot replace the tuple. Pagination cannot
 change the repository, path, or SHA. Exclude collections, GraphQL, log downloads,
 merge, and additional writes.
 
 Admission requires Agent Repository Read/Write, current IAM access to the exact
 Source, and matching Namespace and verified Source permissions for each
 operation. Agent limits can narrow Namespace limits, not widen them. CI needs
-explicit `apiLimits.ci: read`; absence means `none`. An Issues denial cannot
+explicit `apiLimits.ci: read`; absence means `none`. CI opt-in also requires
+effective PR Read on the selected PR so the caller can check its live head;
+deny CI when that authority is absent. An Issues denial cannot
 become permission through a PR grant. Git Write alone grants no new reads.
 
 Initially require one verified repository ID per read-capable Source. Prove
@@ -114,7 +117,9 @@ simplifications are proposed.
   from the selected Sandbox/Proxy images and an authorized disposable repository.
 - **AC-2:** Deny absent opt-in/CI authority, explicit `none`, another repository,
   host or redirect, invalid segments, encoded traversal, and mutation methods.
-  Reject a valid same-repository SHA other than the pinned head, including a new
+  Deny CI-only selection without PR Read, and report unknown freshness when
+  authorized head readback fails. Reject a valid same-repository SHA other than
+  the pinned head, including a new
   PR head before a new admission. Verify identity through rename/name reuse
   and a wider App scope.
 - **AC-3:** Native negative tests reject matching plaintext requests and invalid
