@@ -34,7 +34,7 @@ import { createDockerDevelopmentComputeDriverFromEnv } from "../drivers/compute/
 import { createFilesystemDevelopmentConfigurationDriverFromEnv } from "../drivers/configuration/filesystem/index.ts";
 import { createFastifyApp } from "../index.ts";
 import type { ConsoleTheme } from "../console-theme.ts";
-import { SlackChannelDriver } from "../drivers/channel/slack.ts";
+import { createChannelProviders } from "../drivers/channel/index.ts";
 import type {
   InstallationRuntimeDrivers,
   ServiceAccountDriverFactory,
@@ -182,9 +182,6 @@ export async function composePostgresDevelopment(
     });
 
     const loggingLevel = config.logging?.level ?? drivers?.installation.logging.level;
-    const channelDriver =
-      drivers?.channelDrivers?.find(({ provider }) => provider === "slack")?.driver ??
-      new SlackChannelDriver(globalThis.fetch, undefined, { expectProxy: true });
     const controller = OpenClawController.forInstallation(
       persistedInstallation,
       {
@@ -209,9 +206,12 @@ export async function composePostgresDevelopment(
     controller.selectDriver("iam", driverId);
     controller.registerDriver(computeDriver);
     controller.selectDriver("compute", computeDriver.id);
-    controller.registerDriver(channelDriver);
-    controller.selectDriver("channel", channelDriver.id);
-    installSelectedSandboxDrivers(controller, drivers ?? { sandboxDriver });
+    controller.installChannelDrivers(
+      drivers?.channelDrivers ?? createChannelProviders(undefined, { expectProxy: true }),
+    );
+    if (drivers) {
+      installSelectedSandboxDrivers(controller, drivers);
+    }
     if (configurationDriver !== undefined) {
       controller.registerDriver(configurationDriver);
       controller.selectDriver("configuration", configurationDriver.id);
@@ -220,7 +220,12 @@ export async function composePostgresDevelopment(
       controller.registerDriver(drivers.secretDriver);
       controller.selectDriver("secret", drivers.secretDriver.id);
     }
-    const tokenService = await installTokenServiceDriver(controller, drivers, state);
+    const tokenService = await installTokenServiceDriver(
+      controller,
+      drivers,
+      state,
+      config.logger === undefined ? undefined : { logger: config.logger },
+    );
     controller.installPluginDrivers(drivers?.pluginDrivers ?? []);
     if (drivers?.repositoryPolicy !== undefined) {
       const driver = drivers.repositoryPolicy;

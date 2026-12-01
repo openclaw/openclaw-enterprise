@@ -419,13 +419,28 @@ export class PluginDiscoveryError extends Error {
 
 /** Safe channel-directory outcomes contain no upstream response or token. */
 export class ChannelDirectoryError extends Error {
+  /** `invalid_request`: caller input that the provider refuses, such as context or a cursor. */
   readonly reason:
-    "credentials_rejected" | "missing_scope" | "rate_limited" | "invalid_response" | "unavailable";
+    | "invalid_request"
+    | "credentials_rejected"
+    | "missing_scope"
+    | "rate_limited"
+    | "invalid_response"
+    | "unavailable";
 
-  constructor(reason: ChannelDirectoryError["reason"]) {
+  /** For `invalid_request`: the refused request fields. */
+  readonly details?: readonly import("@openclaw-enterprise/contracts").ErrorDetail[];
+
+  constructor(
+    reason: ChannelDirectoryError["reason"],
+    details?: readonly import("@openclaw-enterprise/contracts").ErrorDetail[],
+  ) {
     super("Channel directory lookup failed.");
     this.name = "ChannelDirectoryError";
     this.reason = reason;
+    if (details !== undefined) {
+      this.details = details;
+    }
   }
 }
 
@@ -451,8 +466,18 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
   }
 }
 
+export type TokenServiceSourceInputReason = "line_break_not_allowed";
+
 /** A submitted source field failed validation by the selected TokenService. */
-export class TokenServiceSourceInputError extends ScopeViolationError {}
+export class TokenServiceSourceInputError extends ScopeViolationError {
+  readonly reason: TokenServiceSourceInputReason | undefined;
+
+  constructor(message: string, reason?: TokenServiceSourceInputReason) {
+    super(message);
+    this.name = "TokenServiceSourceInputError";
+    this.reason = reason;
+  }
+}
 
 /** This registration was refused before the TokenService attempted any material write. */
 
@@ -1552,25 +1577,6 @@ export class CredentialSourceConfigError extends Error {
     this.name = "CredentialSourceConfigError";
     this.field = field;
     this.group = group;
-  }
-}
-
-/**
- * A Credential Gateway refuses, at registration, a config value of the create request that
- * `validateSourceConfig` could not check, because the rule needs the Namespace's runtime
- * placement (OpenShell: a `token_url` naming the tenant's own gateway). The Driver refuses it
- * before any gateway write. A ScopeViolationError, so OCC's gateway wrapper passes it through;
- * HTTP answers 400 with the field, as for CredentialSourceConfigError (finding 2536). Raised after
- * the create grant; the message names only the type and the rule, never a submitted value.
- */
-export class CredentialSourceRegistrationConfigError extends ScopeViolationError {
-  readonly field: string;
-  readonly group = "config" as const;
-
-  constructor(field: string, message: string) {
-    super(message);
-    this.name = "CredentialSourceRegistrationConfigError";
-    this.field = field;
   }
 }
 

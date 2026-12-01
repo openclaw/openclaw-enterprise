@@ -21,11 +21,11 @@ import {
   grantMember,
   memberRole,
 } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { bindRole, grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
 import {
@@ -389,6 +389,7 @@ test("the Namespace Secret create answer matches what Secret creation checks", a
     agents: { create: true },
     secrets: { create: false },
     installation: { administer: false },
+    publishPlugins: false,
   });
   // A false answer is not an attempted operation: only the real POST is audited as denied.
   const denials = () => authorizationDenials(fixture.auditSink);
@@ -622,6 +623,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     agents: { create: true },
     secrets: { create: true },
     installation: { administer: true },
+    publishPlugins: true,
   });
 
   // Namespace read plus exact read and deploy on one Agent: only deploy is reported.
@@ -708,6 +710,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
     agents: { create: false },
     secrets: { create: false },
     installation: { administer: false },
+    publishPlugins: false,
   });
   // A false flag is an answer, not an attempted operation, so nothing is audited as denied.
   const denials = () => authorizationDenials(fixture.auditSink);
@@ -2331,8 +2334,7 @@ test("deployment delivers a Channel Source only through the captured validator",
     },
   });
   channel.validateCredentials = validate;
-  controller.registerDriver(channel);
-  controller.selectDriver("channel", channel.id);
+  controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
 
   const first = await fixture.request("POST", `${path}/deploy-first`, {

@@ -7,11 +7,13 @@
       "tests/integration/postgres-production-wireup.test.ts"
     ]
   },
-  "fileConcurrency": 4,
+  "fileConcurrency": 8,
   "parallelFiles": [
     "tests/integration/postgres-password-sign-in-limit.test.ts",
     "tests/integration/postgres-bootstrap-failures.test.ts",
     "tests/integration/postgres-agent-provisioning.test.ts",
+    "tests/integration/postgres-agent-provisioning-handoff.test.ts",
+    "tests/integration/postgres-agent-provisioning-retry.test.ts",
     "tests/integration/postgres-device-authorization.test.ts",
     "tests/integration/postgres-codex-pat-source.test.ts",
     "tests/integration/postgres-plugin-discovery.test.ts",
@@ -65,6 +67,7 @@
     "tests/integration/postgres-worker-process-shutdown.test.ts",
     "tests/integration/postgres-preset-template-validation.test.ts",
     "tests/integration/postgres-readiness-capacity.test.ts",
+    "tests/integration/postgres-metrics-listener-capacity.test.ts",
     "tests/integration/postgres-private-secret-create.test.ts",
     "tests/integration/postgres-iam-durable-authority.test.ts"
   ],
@@ -147,6 +150,7 @@
       "expectedTests": [
         "production bootstrap registers supplied administrator credentials that can authenticate",
         "configured read grants fence Namespace IAM mutations through COMMIT",
+        "plugin publication holds its configured Namespace grant through COMMIT",
         "create Role: configuration first",
         "create Role: policy first",
         "delete Role: configuration first",
@@ -236,7 +240,7 @@
         "PostgreSQL native IAM rolls back policy mutations when transaction audit fails",
         "PostgreSQL native IAM grants and revokes existing human access to exact Namespace and Agent targets",
         "PostgreSQL native IAM confines Console share grants to the shared Agent and Namespace discovery",
-        "PostgreSQL native IAM grants Namespace Roles only Namespace read",
+        "PostgreSQL native IAM limits Namespace Roles to read and plugin publication",
         "PostgreSQL exact Namespace grants serialize with Namespace deletion",
         "PostgreSQL native IAM authorizes Namespace-local service identities without Agent ownership",
         "PostgreSQL native IAM creates exact AgentRevision bindings with limited app privileges",
@@ -295,7 +299,13 @@
         "a provisioning failure takes the Namespace lock before its claimed work row",
         "provisioning worker reauthorizes after admission and revoked authority creates no backend effects",
         "deploy rechecks a saved Network proxy credential after its exact operate grant is revoked",
-        "failed provisioning can retry through the API and resume without duplicating the Agent",
+        "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan",
+        "native admin opt-in provisions the exact origin in the first version and preserves retry identity"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-agent-provisioning-handoff.test.ts",
+      "expectedTests": [
         "Guarded stop protects a queued successor and stops the exact deployed Agent",
         "Stop and Delete cancel failed pre-handoff provisioning Agents without deployment resurrection",
         "Stop during an interrupted runtime-credential write lets the Agent deploy once the claim's lease ends",
@@ -304,10 +314,14 @@
         "Delete after the first deployment's admission waits for provisioning to finish, then removes it",
         "a provisioning handoff that takes the Namespace lock before Stop admits its deployment, which Stop then ends",
         "Stop that takes the Namespace lock before a waiting provisioning handoff rolls the whole handoff back",
-        "Delete before admission cancels provisioning while a worker holds its claim, and finishes without a deployment",
-        "failed provisioning keeps the accepted plan reserved until retry or deletion",
-        "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan",
-        "native admin opt-in provisions the exact origin in the first version and preserves retry identity"
+        "Delete before admission cancels provisioning while a worker holds its claim, and finishes without a deployment"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-agent-provisioning-retry.test.ts",
+      "expectedTests": [
+        "failed provisioning can retry through the API and resume without duplicating the Agent",
+        "failed provisioning keeps the accepted plan reserved until retry or deletion"
       ]
     },
     {

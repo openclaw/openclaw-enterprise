@@ -42,7 +42,6 @@ export const unconfiguredGateway = {
   attachSandboxProvider: unexpectedRpc("attachSandboxProvider"),
   detachSandboxProvider: unexpectedRpc("detachSandboxProvider"),
   getSandboxProviderStatus: unexpectedRpc("getSandboxProviderStatus"),
-  getProviderRefreshStatus: unexpectedRpc("getProviderRefreshStatus"),
   close() {},
 } satisfies OpenShellGatewayClient;
 

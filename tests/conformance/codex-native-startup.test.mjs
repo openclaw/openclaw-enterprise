@@ -108,6 +108,31 @@ test("verifier-only Codex refuses enabled plugins with API-key login before app-
   runtime.assertNativeScriptConsumed();
 });
 
+test("the OpenShell PAT launcher serves a disabled-only Agent without a plugin preparation session", (t) => {
+  const runtime = createCodexStartup(t, {
+    providerPat: true,
+    transportToken: "verifier",
+    environment: pluginRuntimeEnvironment({
+      kind: "codex",
+      selections: { "codex-plugin:linear@openai-curated-remote": { enabled: false } },
+    }),
+    native: [
+      login(),
+      probe([
+        { type: "turn.started" },
+        { type: "item.completed", item: { type: "agent_message", text: "READY" } },
+        { type: "turn.completed" },
+      ]),
+    ],
+  });
+  runtime.start();
+  runtime.assertNativeScriptConsumed();
+  // A preparation session would start a second, stdio app-server before the serving process.
+  assert.equal(runtime.appServerSpawns.length, 1);
+  assert.ok(runtime.appServerSpawns[0].args.includes("ws://0.0.0.0:4500"));
+  assert.ok(runtime.marker());
+});
+
 // Component conformance: scripted native output, real generated entrypoint and status handler.
 test("Codex runtime gates startup and readiness on a successful native authentication turn", async (t) => {
   const started = { type: "turn.started" };

@@ -1,6 +1,6 @@
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
-import { createBackendWorkerDrivers } from "../helpers/postgres-backend-state.mjs";
+import { createBackendWorkerDrivers } from "../helpers/postgres-backend-runtime.mjs";
 import pg from "pg";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
@@ -1061,8 +1061,7 @@ export async function verifyChannelPolicyHandoff(t: TestContext, fixture: Policy
       await revocation;
     });
   };
-  controller.registerDriver(channel);
-  controller.selectDriver("channel", channel.id);
+  controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
   let sourceResolved = false;
   const resolve = owner.resolveCredential.bind(owner);
   t.mock.method(owner, "resolveCredential", async (...args: Parameters<typeof resolve>) => {
@@ -1177,8 +1176,7 @@ export async function verifyDeploymentAuthorityAfterWait(
           channelCalls += 1;
         });
       };
-      controller.registerDriver(channel);
-      controller.selectDriver("channel", channel.id);
+      controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
     }
     Object.assign(computeDriver, {
       validateGatewaySettings() {

@@ -111,6 +111,24 @@ express, so startup refuses them. `gatewayConfigured` is the only ServiceAccount
 gateway's configured sandbox ServiceAccount applies to every Sandbox and does
 not satisfy the per-Agent production requirement below.
 
+### Codex Plugin artifact rules
+
+List [approved artifact rules](../../snippets/openshell-quickstart/plugin-network-policy.yaml)
+in `policy.codexArtifactRuleNames`, for example
+`codexArtifactRuleNames: [codex-plugin-artifacts]`. Each name must identify
+exactly one `policy.networkPolicies` rule.
+
+Use bundled Codex executable paths, exact DNS hosts, port 443,
+`protocol: rest`, `enforcement: enforce`, and `access: read_only`.
+Omit `tls` for verified REST TLS inspection. Admission rejects explicit TLS
+modes, wildcards, IP addresses, GitHub repository hosts, reserved names,
+credential fields, and Provider fields.
+
+For a Dedicated Codex Agent without an enabled Plugin, OpenShell removes the
+declared artifact rules. When a hosted Plugin uses a staged PAT, package
+downloads use the admitted executable without a PAT. Other network defaults
+retain their scope.
+
 ### Gateway readiness and workspace
 
 Optional readiness observes an OCC-namespace Service/Pods; paired Gateways normally use Backend `endpoint`. Require positive `timeoutMs` and `pollIntervalMs` ≤ `2147483647` (default 1000). Development uses Harness readiness without `startupDelayMs`.

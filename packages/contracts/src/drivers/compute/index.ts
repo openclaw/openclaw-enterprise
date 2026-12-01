@@ -16,6 +16,7 @@ import type {
   StoredCredentialSource,
   CredentialSourceType,
   HarnessAuthSnapshot,
+  InspectedPluginPackage,
   HarnessExecutionMode,
   Namespace,
   ModelProvider,
@@ -53,6 +54,9 @@ export type AgentChatCompletionsResolution =
   | { readonly status: "unsupported" };
 
 export interface ComputeRevisionContext {
+  readonly loadImportedPluginReleases?: () => Promise<
+    Readonly<Record<string, InspectedPluginPackage>> | undefined
+  >;
   /** Worker-owned authorization and resolution for exported Gateway startup credentials. */
   readonly gatewayStartupCredentials?: {
     authorize(signal: AbortSignal): Promise<void>;

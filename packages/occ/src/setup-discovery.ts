@@ -10,6 +10,7 @@ import type {
   StaticCredentialSource,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
+import { validateConfiguration } from "@openclaw-enterprise/contracts";
 import {
   asRecord,
   hasControlCharacter,
@@ -34,6 +35,9 @@ import { CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS } from "./channel-secret-bindings.
 
 export interface LookupChannelDirectoryInput {
   readonly sourceId: string;
+  /** The channel provider whose installed Channel Driver serves this lookup. */
+  readonly provider: string;
+  readonly context?: ChannelDirectoryLookupInput["context"];
   readonly kind: ChannelDirectoryLookupInput["kind"];
   readonly query?: string;
   readonly cursor?: string;
@@ -55,7 +59,7 @@ interface SetupDiscoveryDependencies {
     facet: SandboxFacet,
   ) => Promise<{ readonly configuration: DriverConfigurationDescriptor | undefined }>;
   readonly selectCompute: () => ComputeDriver;
-  readonly selectChannel: () => ChannelDriver;
+  readonly channelDriver: (provider: string) => ChannelDriver | undefined;
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
   readonly gatewayStartupSourceDelivery:
     ((compute: ComputeDriver, owner: TokenServiceDriver) => boolean) | undefined;
@@ -74,6 +78,17 @@ function validateChannelDirectoryInput(
     !value.includes("\u0000");
   if (
     !bounded(input.sourceId, 200) ||
+    !bounded(input.provider, 64) ||
+    !/^[a-z][a-z0-9_-]*$/.test(input.provider) ||
+    (input.context !== undefined &&
+      (!asRecord(input.context) ||
+        Object.keys(input.context).length > 8 ||
+        Object.entries(input.context).some(
+          ([key, value]) =>
+            !/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(key) ||
+            !bounded(value, 200) ||
+            hasControlCharacter(value),
+        ))) ||
     (input.kind !== "users" && input.kind !== "channels") ||
     (input.query !== undefined && !bounded(input.query, 200, true)) ||
     (input.cursor !== undefined && !bounded(input.cursor, 2048)) ||
@@ -213,13 +228,19 @@ export class SetupDiscovery {
   ): Promise<ChannelDirectoryResult> {
     const ids = validateChannelDirectoryInput(input);
     const first = await this.channelDirectorySource(principalId, namespaceId, input);
-    let driver: ChannelDriver;
-    try {
-      driver = this.dependencies.selectChannel();
-    } catch {
+    const driver = this.dependencies.channelDriver(input.provider);
+    if (driver === undefined) {
       throw new NotImplementedError(
         "channel_directory.lookup",
-        "Channel directory lookup is unavailable.",
+        "Channel directory lookup is unavailable for this provider.",
+      );
+    }
+    // The provider's Driver declares its lookup fields; refuse others before resolving the Source.
+    const context = validateConfiguration(driver.directoryContextSchema(), input.context ?? {});
+    if (!context.success) {
+      throw new ChannelDirectoryError(
+        "invalid_request",
+        context.error.details.map(({ path, code }) => ({ path: `/context${path}`, code })),
       );
     }
     // Source metadata lookup is asynchronous. Repeat exact authority immediately before custody.
@@ -243,7 +264,7 @@ export class SetupDiscovery {
       throw new ChannelDirectoryError("unavailable");
     }
     // Recheck both target and Source authority, readiness, selected owner, and delivery
-    // qualification after owner I/O before the Channel Driver can contact Slack.
+    // qualification after owner I/O before the Channel Driver can contact its provider.
     const current = await this.channelDirectorySource(principalId, namespaceId, input);
     if (
       current.source.tokenServiceInstanceId !== first.source.tokenServiceInstanceId ||
@@ -260,6 +281,7 @@ export class SetupDiscovery {
       result = await driver.lookupDirectory(
         {
           token,
+          ...(input.context === undefined ? {} : { context: input.context }),
           kind: input.kind,
           ...(input.query === undefined ? {} : { query: input.query }),
           ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
@@ -268,9 +290,12 @@ export class SetupDiscovery {
         signal,
       );
     } catch (error) {
-      throw new ChannelDirectoryError(
-        error instanceof ChannelDirectoryError ? error.reason : "unavailable",
-      );
+      if (!(error instanceof ChannelDirectoryError)) {
+        throw new ChannelDirectoryError("unavailable");
+      }
+      // Keep only the field path and code a Driver names; never its messages.
+      const details = error.details?.slice(0, 32).map(({ path, code }) => ({ path, code }));
+      throw new ChannelDirectoryError(error.reason, details);
     }
     const outcome = safeChannelDirectoryResult(result, ids, token);
     if ("error" in outcome) {

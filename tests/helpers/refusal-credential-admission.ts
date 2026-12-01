@@ -67,7 +67,7 @@ const credentialFixGrants = (
 ): string => {
   const choose = `another credential needs ${CREDENTIAL_CHOICE_NEEDS[gap]}.`;
   const fix = secretBacked
-    ? `Replacing its Secret's value needs Secret update on that Secret; choosing ${choose}`
+    ? `Replacing the credential in its Secret needs Secret update on that Secret. Choosing ${choose}`
     : `Choosing ${choose}`;
   const deploying =
     deploy === false
@@ -78,12 +78,12 @@ const credentialFixGrants = (
   return `${fix} ${deploying} Ask an Installation administrator for whichever of these grants your access does not include.`;
 };
 export const modelCredentialRejectedAsk = (access: CredentialRejectionAccess): string =>
-  `The model provider rejected this version's credential (HTTP 401 or 403). ${credentialFixGrants(access, "deploy a new version")}`;
+  `Model authentication failed when this version started. ${credentialFixGrants(access, "deploy a new version")}`;
 export const modelCredentialRejectedReadOnly = (access: CredentialRejectionAccess): string =>
-  `The last deployment's model credential was rejected. ${credentialFixGrants(access, "deploy again")}`;
+  `Model authentication failed during a previous deployment. ${credentialFixGrants(access, "deploy again")}`;
 // The recorded failure once the Agent binds another credential than the failed version (D752).
 export const MODEL_CREDENTIAL_REJECTED_REPLACED =
-  "The model provider rejected this version's credential (HTTP 401 or 403). The Agent now uses a different credential, which the next deployment uses.";
+  "Model authentication failed when this version started. The draft's authentication settings have since changed.";
 export const SERVICE_ACCOUNT_NO_BACKEND_BINDING =
   "ChatGPT service-account authentication needs the Agent's Backend set to the Installation's ChatGPT Backend and an account credential issued there. Set the Agent's backendId, or bind a service account with an issued credential.";
 export const SERVICE_ACCOUNT_BACKEND_MISMATCH =
@@ -93,6 +93,3 @@ export const WITHDRAWAL_NO_ACTIVE_VERSION =
   "The Agent has no active version, so it has no credential withdrawals. Deploy the Agent first.";
 export const WITHDRAWAL_NOT_FOUND =
   "The Agent's active version has no withdrawal for this credential source: either the version does not use it, or no withdrawal was requested for it.";
-// Credential Gateway refusals that name the Installation setting and who changes it (D763).
-export const CREDENTIAL_SOURCE_DRIVER_CHANGED =
-  "The selected Credential Gateway Driver did not register this credential source. Bind a replacement registered through the selected driver. To update or delete this source, an Installation administrator must first re-select the driver that registered it.";

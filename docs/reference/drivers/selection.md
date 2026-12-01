@@ -49,7 +49,7 @@ in either mode.
 | Capability         | Shared contract                                                             | Selection boundary                                                                                                                                                                                     |
 | ------------------ | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `configuration`    | [ConfigurationDriver](configuration.md)                                     | Required in Installation YAML; bundled Kubernetes or installed package.                                                                                                                                |
-| `channel`          | [ChannelDriver](channel.md)                                                 | Controller-selected bundled Slack directory Driver; no Installation YAML selector.                                                                                                                     |
+| `channel`          | [ChannelDriver](channel.md)                                                 | Optional bundled `slack-channel`; see [Channel Driver selection](channel.md#installation-selection).                                                                                                   |
 | `iam`              | [IAMDriver](iam.md)                                                         | Required in Installation YAML; bundled native IAM or installed package.                                                                                                                                |
 | `compute`          | [ComputeDriver](compute.md)                                                 | Required in Installation YAML; bundled Kubernetes, bundled SSH, or installed package.                                                                                                                  |
 | `secret`           | [SecretDriver](secret.md)                                                   | Required in trusted Installation YAML, including SSH; bundled Kubernetes only.                                                                                                                         |
@@ -65,6 +65,13 @@ in either mode.
 Credential Gateway (`credential_gateway`) and Credential Refresh
 (`credential_refresh`) selections are retired and unsupported. Enroll managed
 credentials through TokenService instead.
+
+With OCC TokenService, an installed Sandbox package can return one registration
+for `sandbox` and `credential_proxy`. Select the package under
+`drivers.sandbox` and set `drivers.token_service.id` to `occ`. No separate
+delivery setting is needed. New staged credential deployments still require
+the bundled OpenShell policy check. To retire delivered Source copies, OCC
+needs the OpenShell Credential Proxy and the Sandbox placement.
 
 Installed packages run unsandboxed with control-plane authority and
 access to controller credentials, database state, and Kubernetes identity.

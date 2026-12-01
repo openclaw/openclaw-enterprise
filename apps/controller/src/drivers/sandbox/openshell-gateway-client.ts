@@ -240,16 +240,6 @@ export interface OpenShellProviderResponse {
   readonly resourceVersion: string;
 }
 
-/** Gateway refresh state without token values or refresh material. */
-export interface OpenShellRefreshStatus {
-  readonly status: string;
-  readonly expirationTime?: string;
-  readonly nextRefreshTime?: string;
-  readonly lastRefreshTime?: string;
-  readonly recoveryAction?: string;
-  readonly failureCode?: string;
-}
-
 export interface OpenShellProviderDesiredIdentity {
   readonly sandboxId: string;
   readonly sandbox: string;
@@ -619,13 +609,6 @@ export interface OpenShellGatewayClient
     signal: AbortSignal,
     receiptId?: string,
   ): Promise<OpenShellSandboxProviderStatus>;
-  /** Undefined when the provider or its refresh state does not exist. */
-  getProviderRefreshStatus(
-    workspace: string,
-    provider: string,
-    credentialKey: string,
-    signal: AbortSignal,
-  ): Promise<OpenShellRefreshStatus | undefined>;
   close(): void;
 }
 
@@ -640,7 +623,6 @@ type OpenShellMethod =
   | "GetSandboxPolicyStatus"
   | "UpdateConfig"
   | "GetDraftPolicy"
-  | "GetProviderRefreshStatus"
   | "GetProviderCredentials"
   | "Health"
   | "GetGatewayInfo"
@@ -1060,27 +1042,6 @@ function validProviderReceiptTimestamp(value: unknown): boolean {
     nanos >= 0 &&
     nanos <= 999_999_999
   );
-}
-
-function refreshStatus(value: unknown, operation: string): OpenShellRefreshStatus {
-  const status = asRecord(value);
-  if (typeof status?.status !== "string" || status.status.length === 0) {
-    throw new OpenShellGatewayFailure(`OpenShell ${operation} returned no refresh status.`);
-  }
-  const time = (field: unknown) => timestampText(field) ?? undefined;
-  const expirationTime = time(status.expiration_time);
-  const nextRefreshTime = time(status.next_refresh_time);
-  const lastRefreshTime = time(status.last_refresh_time);
-  return Object.freeze({
-    status: status.status,
-    ...(expirationTime === undefined ? {} : { expirationTime }),
-    ...(nextRefreshTime === undefined ? {} : { nextRefreshTime }),
-    ...(lastRefreshTime === undefined ? {} : { lastRefreshTime }),
-    ...(typeof status.recovery_action === "string"
-      ? { recoveryAction: status.recovery_action }
-      : {}),
-    ...(isNonEmptyString(status.failure_code) ? { failureCode: status.failure_code } : {}),
-  });
 }
 
 function sandboxLogLine(value: unknown): OpenShellSandboxLogLine {
@@ -2893,36 +2854,6 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     });
   }
 
-  async getProviderRefreshStatus(
-    workspace: string,
-    provider: string,
-    credentialKey: string,
-    signal: AbortSignal,
-  ): Promise<OpenShellRefreshStatus | undefined> {
-    let response: RecordValue;
-    try {
-      response = await this.unary(
-        "GetProviderRefreshStatus",
-        {
-          provider: nonempty(provider, "OpenShell provider name"),
-          credential_key: nonempty(credentialKey, "OpenShell credential key"),
-          workspace_scope: { workspace },
-        },
-        signal,
-      );
-    } catch (error) {
-      if (await this.isStatus(error, "NOT_FOUND")) {
-        return undefined;
-      }
-      throw error;
-    }
-    const credentials = Array.isArray(response.credentials) ? response.credentials : [];
-    const match = credentials.find(
-      (candidate) => asRecord(candidate)?.credential_key === credentialKey,
-    );
-    return match === undefined ? undefined : refreshStatus(match, "GetProviderRefreshStatus");
-  }
-
   close(): void {
     const current = this.client;
     this.client = undefined;
@@ -2991,8 +2922,8 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
             if (error !== null) {
               const details = asRecord(error)?.details;
               const code = statusCode(error);
-              // Credential reads must not expose private backend errors.
-              if (method === "GetProviderCredentials" || method === "GetProviderRefreshStatus") {
+              // Plaintext-read errors must not expose credential backend messages.
+              if (method === "GetProviderCredentials") {
                 reject(gatewayRequestFailure(method, error));
               } else if (
                 code === grpc.status.RESOURCE_EXHAUSTED &&

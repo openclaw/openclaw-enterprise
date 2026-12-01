@@ -18,6 +18,7 @@ import {
   type CredentialSourceReference,
   type CredentialSourceSnapshot,
   type HarnessAuthBinding,
+  type InspectedPluginPackage,
   type PluginDriver,
   type PluginDeploymentDescription,
   type RevisionHarnessDescriptor,
@@ -360,6 +361,7 @@ export function createAgentCredentialAccess({
     harness: RevisionHarnessDescriptor,
     compute: ComputeDriver,
     selected: readonly SelectedPluginBinding[],
+    releases?: Readonly<Record<string, InspectedPluginPackage>>,
   ) {
     const explicit = agent.credentialSources ?? [];
     if (sandbox === undefined && (explicit.length > 0 || selected.length > 0)) {
@@ -395,11 +397,12 @@ export function createAgentCredentialAccess({
       sources,
       agent.harnessAuth,
       plugin.templates,
+      releases,
     );
     const staged = selected.filter(({ sourceId }) => plugin.templates.has(sourceId));
     const descriptions =
       staged.length > 0
-        ? await describePluginBindings(driver, agent.plugins, staged, sources)
+        ? await describePluginBindings(driver, agent.plugins, staged, sources, releases)
         : new Map<string, PluginDeploymentDescription>();
     const snapshots: CredentialSourceSnapshot[] = [];
     for (const source of sources) {

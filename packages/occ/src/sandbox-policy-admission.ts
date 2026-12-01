@@ -4,6 +4,7 @@ import {
   validateSandboxNetworkGrants,
   type SandboxDriver,
   type SandboxNetworkGrant,
+  type SandboxNetworkPolicyScope,
   type SandboxPolicySnapshot,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -29,7 +30,7 @@ const sandboxPolicyRefused = () =>
 export function defaultDeploymentSandboxPolicy(
   sandbox: SandboxPolicyAdmissionDriver | undefined,
   version: number,
-  scope: { readonly repositoryCredentials: boolean },
+  scope: SandboxNetworkPolicyScope,
 ): SandboxPolicySnapshot | undefined {
   if (sandbox?.admitNetworkPolicy === undefined) {
     return undefined;
@@ -42,7 +43,7 @@ export function checkedSandboxPolicySnapshot(
   additions: readonly SandboxNetworkGrant[],
   version: number,
   defaults?: SandboxPolicySnapshot["defaults"],
-  scope?: { readonly repositoryCredentials: boolean },
+  scope?: SandboxNetworkPolicyScope,
 ): SandboxPolicySnapshot {
   let returned: SandboxPolicySnapshot;
   try {

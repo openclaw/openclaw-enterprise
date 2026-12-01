@@ -18,6 +18,7 @@ import {
   type ResourceRef,
 } from "../../packages/contracts/src/index.ts";
 import { normalizeRequestSecretBindings } from "../../packages/occ/src/agent-provisioning.ts";
+import { driverOperation } from "../../packages/occ/src/driver-operation.ts";
 import {
   AgentCredentialSourceBindingError,
   AgentDeletingError,
@@ -28,7 +29,6 @@ import {
   ChannelDirectoryError,
   ConfigurationGenerationConflictError,
   ConfigurationHarnessError,
-  CredentialSourceRegistrationConfigError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
   DedicatedOpenClawSandboxError,
@@ -69,6 +69,8 @@ import {
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
   StoredCredentialSourceConfigError,
+  TokenServiceSourceInputError,
+  type TokenServiceSourceInputReason,
 } from "../../packages/occ/src/index.ts";
 import {
   AGENT_DELETING,
@@ -358,20 +360,6 @@ const cases = [
     },
   ],
   [
-    "a config value refused at Gateway registration names its field",
-    new CredentialSourceRegistrationConfigError(
-      "token_url",
-      "The oauth2-client-credentials token_url host must not be a Kubernetes Pod name or a name in the OpenShell gateway's namespace.",
-    ),
-    {
-      status: 400,
-      code: "INVALID_REQUEST",
-      message:
-        "The oauth2-client-credentials token_url host must not be a Kubernetes Pod name or a name in the OpenShell gateway's namespace.",
-      details: [{ path: "/config/token_url", code: "INVALID_VALUE" }],
-    },
-  ],
-  [
     "a leftover service-account credential Secret is named with the doc's removal step",
     new ServiceAccountCredentialSecretExistsError(
       "oce-0123456789abcde",
@@ -580,6 +568,36 @@ const cases = [
     "other Configuration validation stays generic",
     new ConfigurationValidationError(INTERNAL),
     { status: 400, code: "INVALID_REQUEST", message: "The supplied configuration is invalid." },
+  ],
+  [
+    "TokenService source input rejection keeps fixed guidance without leaking driver text",
+    new TokenServiceSourceInputError(INTERNAL),
+    {
+      status: 400,
+      code: "INVALID_REQUEST",
+      message:
+        "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
+    },
+  ],
+  [
+    "TokenService line-break rejection names CR and LF without leaking driver text",
+    new TokenServiceSourceInputError(INTERNAL, "line_break_not_allowed"),
+    {
+      status: 400,
+      code: "INVALID_REQUEST",
+      message:
+        "Static credentials for this TokenService must not contain carriage returns (CR) or line feeds (LF).",
+    },
+  ],
+  [
+    "TokenService source input rejection ignores unrecognized reasons",
+    new TokenServiceSourceInputError(INTERNAL, INTERNAL as TokenServiceSourceInputReason),
+    {
+      status: 400,
+      code: "INVALID_REQUEST",
+      message:
+        "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
+    },
   ],
   [
     "a channel credential with the wrong token role",
@@ -1236,6 +1254,7 @@ const NOT_PROVISIONING_REFUSALS = [
   "INSTALLATION_EXISTS",
   "METHOD_NOT_ALLOWED",
   "NATIVE_ADMIN_RETURN_RATE_LIMITED",
+  "RATE_LIMITED",
   "REPOSITORY_OPTIONS_UNAVAILABLE",
   "UNKNOWN_OUTCOME",
 ];
@@ -1405,4 +1424,32 @@ test("the console shows a named denial unless the view names the grant itself", 
   const need = namespaceListNeed("Secrets");
   assert.equal(message(denial(named), false, need), namespaceListDenied("Secrets"));
   assert.equal(message({ ...denial(named), refusal: "View refusal." }), "View refusal.");
+});
+
+test("driverOperation preserves allowlisted TokenService input reasons while redacting driver text", async () => {
+  await assert.rejects(
+    driverOperation(async () => {
+      throw new TokenServiceSourceInputError(INTERNAL, "line_break_not_allowed");
+    }, "TokenService"),
+    (error: unknown) => {
+      assert.ok(error instanceof TokenServiceSourceInputError);
+      assert.equal(error.message, "The TokenService rejected the source input.");
+      assert.equal(error.reason, "line_break_not_allowed");
+      assert.equal(error.message.includes(INTERNAL), false);
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    driverOperation(async () => {
+      throw new TokenServiceSourceInputError(INTERNAL, INTERNAL as TokenServiceSourceInputReason);
+    }, "TokenService"),
+    (error: unknown) => {
+      assert.ok(error instanceof TokenServiceSourceInputError);
+      assert.equal(error.message, "The TokenService rejected the source input.");
+      assert.equal(error.reason, undefined);
+      assert.equal(error.message.includes(INTERNAL), false);
+      return true;
+    },
+  );
 });

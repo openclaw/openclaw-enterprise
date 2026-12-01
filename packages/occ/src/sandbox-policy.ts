@@ -39,6 +39,7 @@ import {
   type ErrorDetail,
   type ResourceRef,
   type SandboxDriver,
+  type SandboxNetworkPolicyScope,
   type SandboxFacet,
   type SandboxNetworkGrant,
   type RepositoryNetworkPolicyCeiling,
@@ -405,7 +406,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     input: unknown,
     version: number,
     defaults?: SandboxPolicySnapshot["defaults"],
-    scope?: { readonly repositoryCredentials: boolean },
+    scope?: SandboxNetworkPolicyScope,
   ): SandboxPolicySnapshot {
     const driver = sandboxDriver();
     if (driver?.networkPolicy === undefined || driver.admitNetworkPolicy === undefined) {
@@ -821,10 +822,9 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     principalId: string,
     agent: Pick<Agent, "id" | "namespaceId">,
     sandbox: SandboxDriver | undefined,
-    repositoryCredentials: boolean,
+    policyScope: SandboxNetworkPolicyScope,
     policyAlreadyAuthorized = false,
   ): Promise<SandboxPolicySnapshot | undefined> {
-    const policyScope = { repositoryCredentials };
     if (policy !== undefined && policy.additions.length > 0) {
       if (!policyAlreadyAuthorized) {
         await dependencies.authority.authorize(principalId, "read", {

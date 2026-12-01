@@ -163,7 +163,6 @@ function operatorGateway(): Gateway {
     getProviderCredential: unexpectedGatewayOperation,
     detachSandboxProvider: unexpectedGatewayOperation,
     getSandboxProviderStatus: unexpectedGatewayOperation,
-    getProviderRefreshStatus: unexpectedGatewayOperation,
     getSandboxLogs: unexpectedGatewayOperation,
   };
 }

@@ -49,8 +49,13 @@ test("OpenShell observes canonical staged model and exact Repository policies", 
   }
 });
 
-test("OpenShell qualifies and stages the managed MCP session and selected tool policy", async () => {
-  await stagedManagedMcpPolicy();
+test("OpenShell qualifies and stages the managed MCP session and selected tool policy", async (t) => {
+  await t.test("bundled release", async () => {
+    await stagedManagedMcpPolicy();
+  });
+  await t.test("imported release with a custom host, port and path", async () => {
+    await stagedManagedMcpPolicy(true);
+  });
 });
 
 test(

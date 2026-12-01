@@ -1,7 +1,7 @@
 import { parseRecord } from "./repository-runtime-material-observations.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runOpenClawRuntimeHelper } from "../helpers/plugin-runtime.mjs";
+import { runOpenClawRuntimeHelper } from "../helpers/plugin-runtime.ts";
 import {
   runtimeBinding,
   workloadPod,

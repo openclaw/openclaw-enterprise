@@ -19,8 +19,15 @@ import type {
   GitHubRepositoryCredentialBackendDefinition,
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import type { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { settled as waitForSiblings } from "../helpers/child-processes.mjs";
+import type {
+  reservePort as reserveStartupPort,
+  reservedPortArgs as startupReservedPortArgs,
+} from "../helpers/available-port.ts";
+import type {
+  createCredentialProxyInstallationConfiguration,
+  createInstallationDriverConfiguration,
+} from "../helpers/installation-driver-configuration.ts";
+import { settled as waitForSiblings } from "../helpers/child-processes.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type StartupFixture = (

@@ -13,7 +13,6 @@ type Scoped = { workspace_scope?: WorkspaceScope };
 type Named = { name?: string | undefined };
 type ScopedSandbox = Scoped & { sandbox?: string | undefined };
 type ScopedService = ScopedSandbox & Named;
-type ScopedProvider = Scoped & { provider?: string | undefined; credential_key?: string };
 type WireTime = { seconds?: string; nanos?: number };
 type Metadata = Named & {
   id?: string;
@@ -89,26 +88,10 @@ type ProviderProfile = {
     required?: boolean;
     auth_style?: string;
     header_name?: string;
-    refresh?: {
-      strategy?: string;
-      token_url?: string;
-      material?: { name?: string | undefined; required?: boolean; secret?: boolean }[];
-    };
   }[];
   files?: { path?: string; content?: string; env_var?: string }[];
   endpoints?: NetworkEndpoint[];
   binaries?: { path?: string }[];
-};
-type RefreshStatus = {
-  provider?: string | undefined;
-  credential_key?: string;
-  strategy?: string;
-  status?: string;
-  expiration_time?: WireTime;
-  next_refresh_time?: WireTime;
-  last_refresh_time?: WireTime;
-  recovery_action?: string;
-  failure_code?: string;
 };
 export type WireSandboxLogLine = {
   sandbox_id?: string;
@@ -228,7 +211,6 @@ type WireMethods = {
     },
     { detached?: boolean; receipt?: ProviderReceipt },
   ];
-  GetProviderRefreshStatus: [ScopedProvider, { credentials?: RefreshStatus[] }];
   GetSandboxLogs: [
     ScopedSandbox & { lines?: number; since_time?: WireTime },
     { logs?: WireSandboxLogLine[]; buffer_total?: number },

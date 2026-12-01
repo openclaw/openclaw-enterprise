@@ -1,10 +1,20 @@
 import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
+import {
+  admitStrandsBoxRepositoryCredentials,
+  strandsBoxAgentModelGrant,
+  supportsStrandsBoxCredentialDeployment,
+} from "./composition/strands-box-credential-admission.ts";
 import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
+import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { NamespaceLifecycleEvidence } from "@openclaw-enterprise/occ";
-import { supportsScopedRepositoryHistory } from "@openclaw-enterprise/occ";
+import type { NamespaceLifecycleEvidence, PersistedNamespace } from "@openclaw-enterprise/occ";
+import {
+  namespaceCleanupPlan,
+  participantCleanupSkippedDetail,
+  supportsScopedRepositoryHistory,
+} from "@openclaw-enterprise/occ";
 import {
   pluginRuntimeHarnessRequirement,
   credentialSourceMatchesSnapshot,
@@ -28,7 +38,7 @@ import {
 import { reconcileSandboxPolicy, failAbandonedSandboxPolicies } from "./worker/sandbox-policy.ts";
 import { timerDelayMs } from "./worker/timer-settings.ts";
 import { isSecretHarnessAuth, isServiceAccountHarnessAuth } from "@openclaw-enterprise/contracts";
-import { isPositiveSafeInteger } from "@openclaw-enterprise/utils";
+import { isPositiveSafeInteger, printableComputeFailureMessage } from "@openclaw-enterprise/utils";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { installSelectedSandboxDrivers } from "./composition/sandbox-drivers.ts";
@@ -565,6 +575,18 @@ type ClaimLossCause =
   | "CLAIM_LEASE_LAPSED"
   | "WORKER_STOPPING";
 
+/**
+ * A concurrent delete moved a Namespace out of provisioning after Compute completed its ensure.
+ * Participants must not provision into a deleting Namespace, so the stamp is abandoned and the
+ * pass settles the setup work as superseded.
+ */
+class NamespaceSetupSupersededError extends Error {
+  constructor() {
+    super("The Namespace left provisioning before participant setup ran.");
+    this.name = "NamespaceSetupSupersededError";
+  }
+}
+
 /** A claim lost around an external effect. Keeps the base error's name for its callers. */
 class ClaimLeaseLostError extends WorkClaimLostError {
   readonly lossCause: ClaimLossCause;
@@ -989,17 +1011,6 @@ function workOperation(claim: ControllerWork): string {
 const SAFE_COMPUTE_FAILURE_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const SAFE_COMPUTE_FAILURE_STAGE = /^[a-z][a-z0-9_]{0,63}$/;
 const SAFE_COMPUTE_FAILURE_CLASS = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
-const MAX_COMPUTE_FAILURE_MESSAGE_LENGTH = 256;
-
-function printableComputeFailureMessage(value: string): boolean {
-  return (
-    value.length <= MAX_COMPUTE_FAILURE_MESSAGE_LENGTH &&
-    [...value].every((character) => {
-      const codePoint = character.codePointAt(0)!;
-      return codePoint >= 32 && codePoint !== 127;
-    })
-  );
-}
 
 function validComputeFailureDiagnostic(
   value: ComputePrepareRevisionFailureDiagnostic | undefined,
@@ -2074,7 +2085,8 @@ export class ControllerWorker {
     if (this.configuration?.computeLifecycleHooks !== undefined) {
       lifecycleDrivers.push(this.configuration);
     }
-    const lifecycle = this.credentialDeliveryRegistration?.lifecycleDriver ?? this.sandbox;
+    const owner = this.credentialDeliveryRegistration;
+    const lifecycle = owner ? owner.lifecycleDriver : this.sandbox;
     if (lifecycle?.computeLifecycleHooks !== undefined) {
       lifecycleDrivers.push(lifecycle);
     }
@@ -2466,7 +2478,7 @@ export class ControllerWorker {
       if (previous === undefined) {
         continue;
       }
-      const retargeted = await this.state.transactWithQueue(async (unit, queue) => {
+      const stopResult = await this.state.transactWithQueue(async (unit, queue) => {
         const agent = scopedCandidate
           ? await this.fenceScopedDeployment(unit, claim, scopedCandidate)
           : await this.lockClaimAgent(unit, claim);
@@ -2488,17 +2500,24 @@ export class ControllerWorker {
         ) {
           // Release the live claim so the winning deployment can run immediately.
           await queue.defer(claim, { code: "PREDECESSOR_STOP_RETARGETED" });
-          return true;
+          return "retargeted" as const;
         }
-        await unit.agents.recordPredecessorReplacement(previous.namespaceId, previous.agentId, {
+        return unit.agents.recordPredecessorReplacement(previous.namespaceId, previous.agentId, {
           predecessorRevisionId: previous.id,
           candidateRevisionId: claim.revisionId,
           phase: "stopping",
         });
       }, queueOptions);
-      if (retargeted) {
+      if (stopResult === "retargeted") {
         // The transaction already released this claim and refunded its attempt.
         throw new WorkClaimLostError();
+      }
+      if (
+        stopResult?.phase === "stopping" &&
+        stopResult.predecessorRevisionId === previous.id &&
+        stopResult.candidateRevisionId === claim.revisionId
+      ) {
+        this.deployTimings.recordPredecessorStopping(claim.idempotencyKey, stopResult.stoppingAt);
       }
       await this.closeRevisionCredentials(claim, previous);
       if (drain === "wait") {
@@ -2564,6 +2583,16 @@ export class ControllerWorker {
     }
     await this.recheckRevokedCredentialSources(claim, revision);
     if (revision.credentialDeployment !== undefined) {
+      // Retained Box maintenance can update DNS grants but never configures
+      // credentials. Authorize even if the execution proves unready.
+      if (
+        context.existingHarnessOnly &&
+        revision.credentialDeployment.driver.implementation === "strands-box"
+      ) {
+        await this.withClaimHeartbeat(claim, (signal) =>
+          this.authorizedCredentialDeployment(claim, revision, signal),
+        );
+      }
       prepared = {
         ...prepared,
         configureCredentialDeployment: (expected, signal) =>
@@ -3278,10 +3307,12 @@ export class ControllerWorker {
       });
       return;
     }
-    let namespace: Readonly<Namespace> | undefined;
+    let namespace: Readonly<PersistedNamespace> | undefined;
     let result: NamespaceDispatchResult;
     try {
-      namespace = await this.state.read((view) => view.namespaces.findNamespace(claim.namespaceId));
+      namespace = await this.state.read((view) =>
+        view.namespaces.findNamespaceRecord(claim.namespaceId),
+      );
       if (namespace?.status !== expectedNamespaceStatus(claim.namespaceTarget)) {
         await this.finalize(claim, namespace, {
           outcome: "success",
@@ -3306,7 +3337,13 @@ export class ControllerWorker {
       ) {
         throw error;
       }
-      result = { outcome: "retry", code: "DEPENDENCY_UNAVAILABLE" };
+      // A delete claimed the Namespace after Compute completed its ensure, so there is nothing
+      // left to provision. Settle the setup work as superseded, exactly as the dispatch-time
+      // check above does, rather than spending a retry and reporting a dependency failure.
+      result =
+        error instanceof NamespaceSetupSupersededError
+          ? { outcome: "success", code: "SUPERSEDED_TARGET" }
+          : { outcome: "retry", code: "DEPENDENCY_UNAVAILABLE" };
     }
     await this.finalize(claim, namespace, result);
   }
@@ -3364,7 +3401,7 @@ export class ControllerWorker {
 
   private async observeNamespace(
     claim: ClaimedWork,
-    namespace: Readonly<Namespace>,
+    namespace: Readonly<PersistedNamespace>,
   ): Promise<NamespaceDispatchResult> {
     return this.withClaimHeartbeat(claim, async (signal) => {
       if (claim.namespaceTarget === "deleted") {
@@ -3382,12 +3419,15 @@ export class ControllerWorker {
         }
       }
       const namespaceParticipants: NamespaceLifecycleEvidence[] = [];
+      // The lifecycle decides participant cleanup from the persisted record, and its public
+      // projection keeps persistence-only facts out of every Driver-visible context.
+      const plan = namespaceCleanupPlan(namespace);
       const observe = () =>
         this.provisioningController!.observeNamespaceLifecycle(
-          namespace,
+          plan.namespace,
           claim.namespaceTarget ?? "ready",
           signal,
-          (evidence) => {
+          async (evidence) => {
             namespaceParticipants.push(evidence);
             this.emit({
               event: "worker.namespace-participant",
@@ -3396,7 +3436,14 @@ export class ControllerWorker {
               workId: claim.idempotencyKey,
               ...evidence,
             });
+            // Compute completed its ensure before any participant runs. Persist that durable
+            // fact now, in its own transaction, so a concurrent delete cannot drop it after a
+            // participant holds effects outside the backing namespace.
+            await this.recordParticipantsRan(claim, evidence);
           },
+          claim.namespaceTarget === "deleted" && plan.skipParticipantCleanup
+            ? { skipParticipantCleanup: true }
+            : undefined,
         );
       const observed = await captureNamespaceHint(observe);
       const { observation } = observed;
@@ -3424,6 +3471,41 @@ export class ControllerWorker {
     });
   }
 
+  /**
+   * Persist that participants may hold effects immediately after Compute completes its ensure,
+   * before any participant runs. A settle-time write would miss a delete that moves the Namespace
+   * out of provisioning while participant hooks still run. A Namespace already deleting or
+   * tombstoned must not accept participants, so this ends the pass without stamping.
+   */
+  private async recordParticipantsRan(
+    claim: ClaimedWork,
+    evidence: NamespaceLifecycleEvidence,
+  ): Promise<void> {
+    if (
+      evidence.actor !== "compute" ||
+      evidence.phase !== "ensure" ||
+      evidence.outcome !== "complete"
+    ) {
+      return;
+    }
+    await this.state.transactWithQueue(async (unit, queue) => {
+      requireClaimRenewal(await queue.heartbeat(claim));
+      const current = await unit.namespaces.lockNamespace(claim.namespaceId, {
+        includeDeleted: true,
+      });
+      if (
+        current === undefined ||
+        current.deletedAt !== undefined ||
+        current.status !== expectedNamespaceStatus("ready")
+      ) {
+        // Participants never ran, so leaving the stamp false is correct, and provisioning them
+        // into a deleting Namespace would leak effects the teardown no longer cleans up.
+        throw new NamespaceSetupSupersededError();
+      }
+      await unit.namespaces.noteParticipantsRan(current.id);
+    }, this.queueOptions);
+  }
+
   private async finalize(
     claim: ClaimedWork,
     namespace: Readonly<Namespace> | undefined,
@@ -3436,7 +3518,13 @@ export class ControllerWorker {
       : result;
     const pendingAudit =
       resolved.outcome === "pending" && resolved.observation !== undefined
-        ? JSON.stringify([claim.namespaceTarget, resolved.code, resolved.observation])
+        ? // A varying Driver reason must not defeat the once-a-minute pending-audit
+          // suppression, so the key keeps only the target, code, and failure class.
+          JSON.stringify([
+            claim.namespaceTarget,
+            resolved.code,
+            (({ reason: _reason, ...observation }) => observation)(resolved.observation),
+          ])
         : undefined;
     const { idempotencyKey, namespaceTarget } = claim;
     const { observation, code } = resolved;
@@ -3468,6 +3556,7 @@ export class ControllerWorker {
             );
           }
         } else if (outcome === "success") {
+          await unit.pluginReleases.purgeNamespace(current.id);
           await unit.namespaces.markNamespaceDeleted(current.id, new Date().toISOString());
           // No grant outlives its Namespace. The lifecycle event records what was removed.
           removedPolicy = await removeNamespacePolicy(unit, current.id);
@@ -3501,10 +3590,11 @@ export class ControllerWorker {
       this.auditedPendingLifecycle.set(idempotencyKey, pendingAudit);
     }
     this.passOutcome = outcome;
-    // The Compute Driver's bounded reason for a failed Namespace pass; the lifecycle audit
-    // and Namespace status keep only the failure class.
+    // A failed Namespace pass carries a bounded reason from Compute or the Sandbox
+    // composition hook. The Namespace status keeps only the failure class; a failed delete
+    // also records the reason next to the participant evidence in the lifecycle audit.
     const reason =
-      claim.namespaceTarget !== "ready" || resolved.observation?.failure === undefined
+      resolved.observation?.failure === undefined
         ? undefined
         : namespaceFailureReason(resolved.observation);
     this.emit({
@@ -3549,6 +3639,12 @@ export class ControllerWorker {
     if (observation === undefined) {
       return;
     }
+    // A failed delete keeps its bounded reason in the audit, and names which skip let OCC
+    // reach Compute teardown without participant cleanup.
+    const reason =
+      deleting && observation.failure !== undefined
+        ? namespaceFailureReason(observation)
+        : undefined;
     const details = {
       ...(result.namespaceParticipants === undefined
         ? {}
@@ -3558,6 +3654,8 @@ export class ControllerWorker {
         ? { namespaceReady: observation.namespaceReady }
         : { namespaceDeleted: observation.namespaceDeleted }),
       ...(observation.failure === undefined ? {} : { failure: observation.failure }),
+      ...(reason === undefined ? {} : { reason }),
+      ...participantCleanupSkippedDetail(result.namespaceParticipants ?? []),
       ...(result.outcome === "pending" ? { convergencePending: true } : {}),
       ...removedPolicyDetails(removedPolicy),
     };
@@ -3779,6 +3877,61 @@ export class ControllerWorker {
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
   ): Promise<void> {
+    // Box cannot detach staged credentials individually. Withdrawals remain pending
+    // until Compute confirms shutdown of the exact Pod and its projections.
+    const deployment = revision.credentialDeployment;
+    if (deployment?.driver.implementation === "strands-box") {
+      if (
+        revision.executionAdmission.version !== 8 ||
+        deployment.bindings.length === 0 ||
+        deployment.bindings.some(
+          (binding) => binding.sourceRef.namespaceId !== revision.namespaceId,
+        )
+      ) {
+        throw new Error("Unexpected credential scope for a retired Box execution.");
+      }
+      const sourceIds = [...new Set(deployment.bindings.map((binding) => binding.sourceRef.id))];
+      await this.state.transactWithQueue(async (unit, queue) => {
+        await this.lockClaimScope(unit, claim);
+        requireClaimRenewal(await queue.heartbeat(claim));
+        const at = new Date().toISOString();
+        const code = "WITHDRAWAL_REVISION_RETIRED";
+        const revokedSourceIds: string[] = [];
+        for (const sourceId of sourceIds) {
+          const recorded = await unit.credentialSources.recordCredentialWithdrawalAttempt(
+            revision.namespaceId,
+            revision.id,
+            sourceId,
+            { reason: code, at },
+          );
+          if (recorded === undefined) {
+            continue;
+          }
+          await unit.credentialSources.markCredentialWithdrawalRevoked(
+            revision.namespaceId,
+            revision.id,
+            sourceId,
+            at,
+          );
+          revokedSourceIds.push(sourceId);
+        }
+        if (revokedSourceIds.length === 0) {
+          return;
+        }
+        // Attribute retirement to the actor whose lifecycle operation stopped
+        // this execution, even if someone else requested withdrawal.
+        await this.appendCredentialWithdrawalAudit(
+          unit,
+          { ...claim, revisionId: revision.id },
+          {
+            actorId: claim.actorId,
+            outcome: "success",
+            code,
+            credentialSourceIds: revokedSourceIds,
+          },
+        );
+      }, this.queueOptions);
+    }
     const gatewaySources = gatewaySourceIds(revision);
     if (revision.egressPlan !== undefined) {
       // Preserve the existing enrollment-retirement transaction for revisions without
@@ -6464,6 +6617,33 @@ export class ControllerWorker {
       sources.set(source.id, source);
     }
     signal.throwIfAborted();
+    const modelBinding = policy.bindings.find(({ consumer }) => consumer.kind === "model");
+    const model = modelBinding && sources.get(modelBinding.sourceRef.id);
+    const agentGrant = strandsBoxAgentModelGrant({
+      agent: current,
+      sandbox: this.sandbox,
+      harness: current.harness,
+      source: model?.ownerCapability === "token_service" ? model : undefined,
+    });
+    const usesAgentSubject =
+      policy.networkAccessPolicy.allowed.some(({ subject }) => subject === "agent") ||
+      policy.injectionPolicies.some(({ allowedRequests }) =>
+        allowedRequests.some(({ subject }) => subject === "agent"),
+      );
+    if (
+      (agentGrant || usesAgentSubject) &&
+      (!agentGrant ||
+        !isDeepStrictEqual(current, revision) ||
+        !this.sandbox ||
+        !this.credentialDeploymentProxy ||
+        !supportsStrandsBoxCredentialDeployment({
+          sandbox: this.sandbox,
+          proxy: this.credentialDeploymentProxy,
+          policy,
+        }))
+    ) {
+      throw new DependencyUnavailableError("The whole-Agent model grant is no longer approved.");
+    }
     const bindings = policy.bindings.filter(({ sourceRef }) => sources.has(sourceRef.id));
     const repositoryBinding = bindings.find(({ consumer }) => consumer.kind === "repository");
     if (repositoryBinding) {
@@ -6481,14 +6661,24 @@ export class ControllerWorker {
         throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
       }
       await owner.assertCurrentGitHubAppSourceScope(source);
-      const matches = admitOpenShellRepositoryCredentials(
-        this.tokenServiceDrivers?.repositoryRegistry,
-        {
-          namespaceId: revision.namespaceId,
-          source,
-          bindings: repository.bindings,
-          grants,
-        },
+      const repositoryInput = {
+        namespaceId: revision.namespaceId,
+        source,
+        bindings: repository.bindings,
+        grants,
+        ceiling: this.tokenServiceDrivers?.installation.repositoryNetworkPolicyCeiling ?? [],
+        sandbox: this.sandbox,
+      };
+      const matches = (
+        this.sandbox instanceof StrandsBoxSandboxDriver
+          ? admitStrandsBoxRepositoryCredentials(
+              this.tokenServiceDrivers?.repositoryRegistry,
+              repositoryInput,
+            )
+          : admitOpenShellRepositoryCredentials(
+              this.tokenServiceDrivers?.repositoryRegistry,
+              repositoryInput,
+            )
       )?.credentialRequests;
       const injections = policy.injectionPolicies.filter(
         ({ bindingRef }) => bindingRef === repositoryBinding.bindingRef,
@@ -6760,6 +6950,7 @@ export class ControllerWorker {
     // Readiness callbacks must not delay Compute or the next claim renewal.
     // health() serializes its own updates and reports failures separately.
     void this.health(false);
+    let outcome: { ok: true; value: T } | { ok: false; error: unknown };
     try {
       // The worker is serial: Compute may end an optional in-pass wait early
       // when other Work could be claimed, instead of holding it back (D221).
@@ -6768,21 +6959,30 @@ export class ControllerWorker {
       // superseded version's own yielded stop, whose next pass just rechecks its drain; a
       // deployment whose predecessor's drain ended deploys next. Every wait that asks is optional and bounded, so this only lets it
       // run to its own end (findings 1093, 1090, 1108).
-      return await withComputeAbortSignal(operation.signal, () =>
+      const value = await withComputeAbortSignal(operation.signal, () =>
         withComputeWorkWaiting(
           (wait) => this.queue.claimableWorkWaiting({ except: this.stopYields.waiting(wait) }),
           () => effect(operation.signal),
         ),
       );
+      outcome = { ok: true, value };
+    } catch (error) {
+      outcome = { ok: false, error };
     } finally {
       clearInterval(heartbeat);
       this.abort.signal.removeEventListener("abort", stopping);
       await pending.catch(() => {});
       clearTimeout(lapse);
-      if (lost !== undefined) {
-        throw new ClaimLeaseLostError(lost);
-      }
     }
+    // A lost claim lease supersedes the effect outcome (whether it returned or
+    // failed/aborted after the lease lapsed).
+    if (lost !== undefined) {
+      throw new ClaimLeaseLostError(lost);
+    }
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+    return outcome.value;
   }
 
   /**

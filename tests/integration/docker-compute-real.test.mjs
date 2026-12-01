@@ -3,7 +3,8 @@ import { admitLoggingConfiguration } from "../../packages/contracts/src/index.ts
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { prepareWithAgentTimeoutDiagnostic } from "./docker-compute-agent-timeout.ts";
 import { composeCleanupCase, composeDevelopmentCase } from "./docker-compute-compose-cases.ts";
 import {
   containerCount,
@@ -119,7 +120,11 @@ for (const setupMode of executionModes) {
       });
       await driver.preflight();
       assert.equal((await driver.ensureNamespace(namespace)).namespaceReady, true);
-      assert.equal((await driver.prepareRevision(revision, { workspaceSetup: setup })).ready, true);
+      const prepared =
+        setupMode === "dedicated"
+          ? await prepareWithAgentTimeoutDiagnostic(driver, revision, { workspaceSetup: setup })
+          : await driver.prepareRevision(revision, { workspaceSetup: setup });
+      assert.equal(prepared.ready, true);
       const filters = [
         [LABEL_NAMESPACE, namespace.id],
         [LABEL_AGENT, agentId],

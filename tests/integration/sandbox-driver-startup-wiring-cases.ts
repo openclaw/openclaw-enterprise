@@ -23,7 +23,7 @@ import { ConfigurationHarnessError, OpenClawController } from "../../packages/oc
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { reservedPortArgs } from "../helpers/available-port.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.mjs";
+import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.ts";
 import { createSandboxCodexHarnessChecks } from "./sandbox-driver-codex-harness-cases.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { createSandboxHarnessLifecycleChecks } from "./sandbox-driver-harness-lifecycle-cases.ts";
@@ -166,13 +166,26 @@ export function registerSandboxDriverStartupWiringCases() {
   });
 
   test("startup refuses retired credential driver selections", async (t) => {
-    for (const key of ["credential_gateway", "credential_refresh", "credential_proxy"]) {
+    for (const [key, message] of [
+      [
+        "credential_gateway",
+        /drivers\.credential_gateway is retired\. Select TokenService and Credential Proxy/,
+      ],
+      [
+        "credential_refresh",
+        /drivers\.credential_refresh is retired\. Select TokenService and Credential Proxy/,
+      ],
+      [
+        "credential_proxy",
+        /legacy drivers\.credential_proxy startup setting is retired\. Select TokenService with the bundled OpenShell Sandbox/,
+      ],
+    ] as const) {
       await rejectsAtStartup(
         t,
         (configuration) => {
           Object.assign(configuration.drivers, { [key]: { id: "retired", configuration: {} } });
         },
-        new RegExp(key),
+        message,
       );
       await rejectsAtStartup(
         t,

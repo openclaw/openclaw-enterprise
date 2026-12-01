@@ -55,6 +55,21 @@ Agent revision. It does not save resolved Codex release metadata or app mappings
 A startup retry or restart can therefore resolve a later curated release for the
 same selection ID. See the [Agent lifecycle](../agent-plugins.md#lifecycle).
 
+### Hosted requests with a managed PAT
+
+When a dedicated Codex Agent selects an enabled hosted plugin, the Driver supplies the following exact requests on `chatgpt.com:443`. Paths start with `/backend-api/ps/`.
+
+| Method | Path                          | Purpose                                                          |
+| ------ | ----------------------------- | ---------------------------------------------------------------- |
+| GET    | `plugins/search`              | Find selected plugins by name.                                   |
+| GET    | `plugins/installed`           | Read the account installation state.                             |
+| GET    | `plugins/<remote-id>`         | Verify each saved selection and detect conflicting app policies. |
+| POST   | `plugins/<remote-id>/install` | Install an enabled selection.                                    |
+| POST   | `apps/batch`                  | Read app metadata.                                               |
+| POST   | `mcp`                         | Discover and invoke hosted tools.                                |
+
+The Driver uses its recorded catalog to resolve each exact remote ID. With either discovery source, deployment refuses an unrecorded or unavailable selection when an enabled plugin needs these grants. A model-only Agent or an Agent with only disabled selections receives no plugin routes. OCC uses the executable admitted for the Agent's model PAT and checks the Installation ceiling. Package downloads use separate read-only artifact rules and receive no PAT. The shared MCP endpoint accepts requests for multiple apps. Codex enforces the selected app, tool, and approval settings during normal Agent turns.
+
 ### Prepare and verify the runtime
 
 Compute starts Codex with an isolated `CODEX_HOME`. Before each startup it

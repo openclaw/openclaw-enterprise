@@ -37,7 +37,20 @@ Namespace control. Check each story at 1440, 1101, 1100, 1024 and 390 px.
    While the access check runs, Open draft is held with the page, and
    focus returns to it.
 6. Open **Pages / Agent detail / Copy Agent ID without clipboard access**. The
-   entire Agent ID is selected and "Copy selection" appears.
+   story simulates an unavailable clipboard. The entire Agent ID should be
+   selected and “Copy selection” should appear.
+
+   With the Console browser test prerequisites installed, run the command
+   below to check a delayed failure. The test selects a word in the Agent
+   name while the copy is pending. When the write fails, the word should
+   stay selected and “Copy the ID manually” should appear. If the selection
+   predates the copy and stays unchanged, the test checks that the Console
+   selects the ID for manual copying.
+
+   ```sh
+   node --test --test-name-pattern="Copy Agent ID gives manual copy instructions when clipboard writes are unavailable" tests/browser/console-page-header.test.ts
+   ```
+
 7. Open **Pages / Create Agent / Choose a starting point** and **Pages / Settings / Account**.
    Create Agent has ← Agents and the Namespace control under its title. Its
    card heading, **Your next teammate**, is a step smaller than the page title
@@ -54,15 +67,46 @@ deployment or clipboard permissions in a real browser profile.
 
 ## Return to Agents while the list refreshes
 
-1. Open **Pages / Agents / Row navigation** in its own tab. Open an Agent and return with **← Agents** or browser Back. Without moving focus during the return, check that focus returns to the Agent name and its row is visible.
+1. Open **Pages / Agents / Row navigation** in its own tab. Tab to an Agent name and press Enter. Use browser Back, Forward, and Back again. Each Back should focus the name and show its row. Press Enter to reopen the Agent. Also check **← Agents**.
 2. Sign in to a development Controller with enough Agents to scroll. Filter the Agents list, use the arrow keys to reach a row below the fold, and press Enter. Enable a browser network throttling profile with 1,500 ms latency for the return.
 3. From the top of the Agent page, press browser Back. Leave the keyboard and pointer alone until the list returns. The inert detail must stay in place. When **Still checking…** appears, it must be visible without shifting the heading or reading position. The list must restore the filter and show the focused Agent row. Repeat after scrolling the detail to Configuration, at desktop and phone widths.
 4. Repeat the slow return and press Tab until **Namespace** has focus while the list read is pending. Let the unchanged list load. Namespace must remain focused and visible, and the next Tab must continue from it. Repeat with browser Back and **← Agents** at desktop and phone widths.
+5. In **Pages / Agent detail / Page header with a long name**, use the keyboard to switch from Engineering to Research. Check that the Research Agents list opens.
+6. On a signed-in Controller, open an Agent from the West list. Switch to East and open an Agent there. Slow the West list read and switch back to West. The Agents heading takes focus immediately. East’s name, ID and copy button disappear. If the read takes long enough, **Loading…** appears. When the list returns, the West row should be focused and visible. Repeat and Tab to **Namespace** while waiting. On a phone, try Shift+Tab to **Open navigation** instead. Focus should stay where you moved it.
+7. On the signed-in Controller, repeat the West-to-East route. Slow the session check. In the browser’s Back history menu, choose the West Agent, skipping the East list. While the check is pending, switch to another browser tab and return. When the West Agent appears, its heading should have focus, and the first Tab should reach **Refresh**. Repeat and move focus to the **Agents** link in the sidebar while waiting. Focus should stay on that link. At 390 × 844, repeat and press Shift+Tab to focus the closed **Open navigation** button after returning to the browser tab, while the West Agent is still loading. When loading finishes, focus should stay on **Open navigation**, and the next Tab should reach the account button.
+8. On the signed-in Controller, open a saved Agent version and select **Edit current Configuration**. In the draft’s **Configuration** tab, edit a long JSON value, scroll within the editor, and select a word backwards. Use browser Back to return to the saved version, then Forward to the draft. While the session check is pending, switch to another browser tab and return. The editor should regain focus with its selection and scroll position intact. The first character you type should replace the selected word. Try both returning before the check finishes and waiting in the other tab until it finishes. At desktop and phone widths, move focus to the account button during the check. It should stay focused and in view.
+
+   Tab back to the unchanged editor and check that the selected word is visible before typing.
+
+Open **Pages / Agents / Refocus Same Deployment** in a fresh tab. Tab to
+**Latest deployment** on Research assistant. Open v1 and go Back. Focus should
+return to Latest deployment even though Current version opens the same URL.
+Repeat in **Refocus Replacement**. While the deployment read is pending, Enter
+should leave you on the list. When v2 arrives, check that the full focus ring is
+visible on the Agent name. Enter should open the Agent without selecting v2.
+
+Open **Pages / Agents / Latest deployment failed** on desktop or **Latest deployment failed on mobile** on a phone. Tab to v6 under **Current version**. Switch windows and return. Check that v6 still has focus before pressing Enter, then check that v6 opens. Repeat with v7 under **Latest deployment**. The story simulates an unchanged list.
+
+Open **Pages / Agents / Refocus after a replacement deployment** in its own tab.
+Try 1440 × 1000 and 390 × 844. Tab to **Latest deployment** for **Research assistant**.
+On a phone, scroll until the link is near the top and the name is above the screen.
+Switch tabs and return. **Apricot assistant** disappears. Press Enter while
+**Reading deployment…** has focus. You should stay on the list. Wait without
+scrolling. When v2 appears, the full focus ring should be visible on **Research assistant**.
+Repeat in **Refocus on the same deployment**. This time, focus should return to the v1
+deployment link. Press Enter to check that the focused link opens in each story.
+
+On a signed-in disposable Controller, focus either version link and switch tabs. Have another user add an Agent above that row. Return and check that focus comes back to the same link, even when both columns point to the same version. Enter should do nothing while the version is loading. If a different version replaces it, focus should move to the Agent name. If you move to **Search Agents** while waiting, focus should stay there.
+
+In a disposable Controller, filter the list. Press Down Arrow until a test Agent scrolls into view. Switch tabs while another test user deletes that Agent. Once deletion finishes, return. The **Agents** heading should have a visible focus ring. Enter should leave you on the list.
+
+Repeat after scrolling the focused name out of view before switching tabs. In a separate run, scroll to a different position while the list reloads and stay there. Neither run should jump to the heading. If you tab to **Namespace** while waiting, check that focus stays there.
 
 The stock Row navigation story has two rows and no built-in return delay. To check the slow return in the standalone story, supply extra rows and a delayed successful reply.
 
-The signed-in browser test holds the successful list response automatically. Install the Console browser test prerequisites before running it.
+The signed-in browser tests hold successful responses automatically. Install the Console browser test prerequisites before running them.
 
 ```sh
-node --test --test-name-pattern="Back keeps the keyboard-focused Agent in view when the filtered list changes" tests/browser/console-refocus-focus.test.ts
+node --test --test-name-pattern="Back keeps the keyboard-focused Agent in view when the filtered list changes|refocusing after a refused row|Agents list refocus" tests/browser/console-refocus-focus.test.ts
+node --test --test-name-pattern="Switching Namespace|Back across Namespaces" tests/browser/console-retained-revalidation.test.ts
 ```

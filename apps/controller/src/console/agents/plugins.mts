@@ -16,19 +16,22 @@ import {
   element,
   focusSaveOutcome,
   jsonObjectDiagnostic,
+  revealEditorError,
   revealStatus,
   setHidden,
+  setText,
   setUnavailable,
   statusBlock,
   validateFields,
 } from "../dom.mjs";
 import { type PluginDiscoveryContext, createPluginDiscovery } from "./plugin-discovery.mjs";
+import { pluginImportControl } from "../plugin-import.mjs";
 import {
   pluginConnectionControl,
   type PluginAccountSlot,
   type SlotConnection,
 } from "./plugin-connection.mjs";
-import { isPluginSelections } from "./plugin-fields.mjs";
+import { bindPluginAccount, isPluginSelections } from "./plugin-fields.mjs";
 import { createSlackApproverField } from "./slack-approvers.mjs";
 import {
   SAVE_REFUSALS,
@@ -126,6 +129,7 @@ interface PluginEditorOptions {
   onSaved(savedAgent: Readonly<Record<string, unknown>>): void;
   onReload(): void;
   savedNotice?: string;
+  cancelAnnouncement(status: Element): void;
   /** Why the permission answer refuses a save (Agent update, or its source grants). */
   saveDenied?: Promise<string | undefined> | null;
   /** Updates only the explanation while the save remains refused. */
@@ -196,6 +200,7 @@ export function pluginWarningText(warning: PluginDeploymentWarning) {
 export function renderAgentPlugins(
   context: PluginDiscoveryContext & {
     agentId: string;
+    publishPluginsAllowed?(): Promise<boolean | undefined>;
     drafts: Pick<DraftScope, "get" | "track" | "forget">;
   },
   {
@@ -207,6 +212,7 @@ export function renderAgentPlugins(
     onSaved,
     onReload,
     savedNotice = "",
+    cancelAnnouncement,
     saveDenied = null,
     followSaveReason,
   }: PluginEditorOptions,
@@ -259,7 +265,8 @@ export function renderAgentPlugins(
   let initialCapabilities: PluginCapabilities | undefined;
   // The failed capabilities read's reason, shown once under the policy controls.
   let catalogCapabilityError: "missing" | "unreadable" | undefined;
-  const codex = configuredHarnessId(snapshot.values) === "codex";
+  const harnessId = configuredHarnessId(snapshot.values);
+  const codex = harnessId === "codex";
   // The saved capabilities already resolve the OpenClaw Harness, including the default.
   let openClawDriver = false;
   // Codex serves curated plugins only to ChatGPT logins; an API-key Agent gets each
@@ -359,23 +366,9 @@ export function renderAgentPlugins(
       ) {
         return "The account was saved, but the plugin release changed. Reload its plugin selections.";
       }
-      const policy: Record<string, unknown> = {
-        ...selection.driverPolicy,
-        releaseSha256: slot.releaseSha256,
-      };
-      const credentials = responseFields(policy.credentials);
       const attachedSelection = { ...selection };
-      if (slot.toolDiscovery && credentials[slot.id] !== sourceId) {
-        delete policy.toolNames;
-        delete attachedSelection.tools;
-      }
-      const plugins = {
-        ...savedPlugins,
-        [slot.pluginId]: {
-          ...attachedSelection,
-          driverPolicy: { ...policy, credentials: { ...credentials, [slot.id]: sourceId } },
-        },
-      };
+      bindPluginAccount(attachedSelection, slot, sourceId);
+      const plugins = { ...savedPlugins, [slot.pluginId]: attachedSelection };
       pending = true;
       updateState();
       let patchAccepted = false;
@@ -428,6 +421,7 @@ export function renderAgentPlugins(
     context,
     input,
     savedAgent: true,
+    isCheckingCapabilities: () => !updateDenied && !catalogCapabilityChecked,
     catalogPath: `${path}/plugins`,
     requestBody: (body) => body,
     renderAccountConnection: (slot, stage) =>
@@ -474,8 +468,8 @@ export function renderAgentPlugins(
         ...options,
       }),
   });
+  const feedback = element("p", { className: "hint", role: "status" });
   // Refusals read as errors, as on Configuration saves, not in the muted status (finding 1864).
-  // Declared before the approver field, whose edits clear it.
   const saveError = statusBlock("danger", null, null);
   const defaultApprovers = createSlackApproverField({
     context,
@@ -485,10 +479,8 @@ export function renderAgentPlugins(
     getValue: () => pluginApprovers,
     onChange: (value) => {
       pluginApprovers = value;
-      saveError.textContent = "";
-      updateState();
+      onEdit();
     },
-    inheritedLabel: "Existing OpenClaw approval routing (no Agent default set)",
     allowInherit: true,
     lazyNames: true,
   });
@@ -498,7 +490,6 @@ export function renderAgentPlugins(
     discovery.fields.section.querySelector(".plugin-json"),
   );
   const pendingApprovers = element("div", { hidden: true });
-  const feedback = element("p", { className: "hint", role: "status" });
   const capabilitiesStatus = element("p", { className: "hint", role: "status" });
   const save = button("Save plugin selections", () => void savePlugins(), {
     tone: "primary",
@@ -532,6 +523,25 @@ export function renderAgentPlugins(
     feedback,
     saveError,
   );
+
+  let importVisible = false;
+  function showNamespaceImport(anchor: HTMLElement) {
+    if (agent.executionMode === "dedicated" && !importVisible) {
+      void context.publishPluginsAllowed?.().then((allowed) => {
+        if (context.isCurrent() && allowed === true && !importVisible) {
+          importVisible = true;
+          anchor.after(
+            pluginImportControl(context, () => {
+              discovery.reset();
+              if (!updateDenied) {
+                readCapabilities();
+              }
+            }),
+          );
+        }
+      });
+    }
+  }
 
   context.drafts.track("plugins", (): PluginDraft | undefined => {
     const dirty = input.value !== initialText || approversChanged();
@@ -568,7 +578,7 @@ export function renderAgentPlugins(
     );
   }
 
-  function updateState() {
+  function updateState({ showUnsaved = false } = {}) {
     const dirty = input.value !== initialText || approversChanged();
     renderPendingApprovers();
     onState({ dirty, saving: pending, outcomeUnknown, reloadRequired });
@@ -584,7 +594,9 @@ export function renderAgentPlugins(
       feedback.textContent = "Plugin selections changed. Reload this Agent before saving again.";
     } else if (!dirty && !pending) {
       // A caller who may not save reads the selections; nothing addresses an editor.
-      feedback.textContent = updateDenied ? "" : "No plugin changes to save.";
+      setText(feedback, updateDenied ? "" : "No plugin changes to save.");
+    } else if (showUnsaved && !saveUnavailable) {
+      setText(feedback, "Unsaved plugin changes.");
     }
     describeControls();
   }
@@ -597,11 +609,15 @@ export function renderAgentPlugins(
     setUnavailable(discard, discardUnavailable, feedback);
   }
 
+  function onEdit() {
+    cancelAnnouncement(feedback);
+    saveError.textContent = "";
+    updateState({ showUnsaved: true });
+  }
+
   input.addEventListener("input", () => {
     input.setCustomValidity("");
-    feedback.textContent = "";
-    saveError.textContent = "";
-    updateState();
+    onEdit();
   });
 
   async function savePlugins() {
@@ -617,15 +633,23 @@ export function renderAgentPlugins(
     }
     const diagnostic = jsonObjectDiagnostic(input.value);
     if (diagnostic.kind !== "valid") {
+      const offset = diagnostic.kind === "invalid-json" ? diagnostic.offset : undefined;
       input.setCustomValidity(
-        diagnostic.kind === "number-range"
+        diagnostic.kind === "number-range" || offset !== undefined
           ? diagnostic.message
           : "Enter a valid Plugin selections JSON object.",
       );
+      if (offset !== undefined) {
+        // validateFields focuses the editor, which scrolls the selected position into view.
+        input.setSelectionRange(offset, offset);
+      }
       // The error goes under the field, opening its section, without the browser's bubble; the
       // status line does not repeat it.
       validateFields([input]);
       feedback.textContent = "";
+      if (offset !== undefined) {
+        revealEditorError(input);
+      }
       return;
     }
     const plugins = diagnostic.value;
@@ -738,7 +762,7 @@ export function renderAgentPlugins(
     }
   }
 
-  updateState();
+  updateState({ showUnsaved: true });
   if (savedNotice) {
     feedback.textContent = savedNotice;
     describeControls();
@@ -770,6 +794,9 @@ export function renderAgentPlugins(
           catalogCredential = capabilities.discoveryCredential;
           openClawDriver = capabilities.driver?.implementation === "occ/openclaw-plugin";
           catalogCapabilityChecked = true;
+          if (openClawDriver) {
+            showNamespaceImport(discovery.fields.section);
+          }
           sourceNotice.hidden = !hasCodexAccount();
           apiKeyNotice.hidden = !apiKeyAuth();
           discovery.fields.setCapabilities(capabilities);
@@ -860,6 +887,15 @@ export function renderAgentPlugins(
       ),
       saveReason,
     );
+    // A reader cannot fetch Agent plugin capabilities. Without Agent or model settings,
+    // OCC defaults to OpenClaw. Incomplete model selections can still be saved as drafts.
+    const values = snapshot.values;
+    if (
+      harnessId === "openclaw" ||
+      (values !== undefined && values.agents === undefined && values.models === undefined)
+    ) {
+      showNamespaceImport(saveReason);
+    }
   });
   return section;
 }
