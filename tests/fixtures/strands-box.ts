@@ -12,10 +12,15 @@ import { providerEndpointFixture } from "./kubernetes-provider-endpoint.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
 
-export async function preparedHarness(
+export async function preparedHarness(): Promise<Context> {
+  return (await preparedHarnessFixture()).context;
+}
+
+/** Prepares a Strands revision, optionally admitting a custom Configuration through `configureWith`. */
+export async function preparedHarnessFixture(
   configuration?: OpenClawConfigurationDocument,
   configureWith?: StrandsBoxSandboxDriver,
-): Promise<Context> {
+) {
   // Capture the real Compute-generated launch description, including the
   // distinct model and transport keys in one revision-owned Secret.
   const fixture = providerEndpointFixture({
@@ -43,7 +48,7 @@ export async function preparedHarness(
   fixture.setSetupAvailable(true);
   fixture.observePods([fixture.pod("ready")]);
   assert.equal((await fixture.prepare()).ready, true);
-  return fixture.provisions[0]!;
+  return { context: fixture.provisions[0]! as Context, objects: fixture.objects };
 }
 
 export function selection(namespace?: string): StrandsBoxOptions {

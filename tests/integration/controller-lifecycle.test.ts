@@ -1232,6 +1232,14 @@ test("Strands admission binds Dedicated Codex to the revision listener", async (
     ],
     ["OpenAI model", openaiModelValues, "guardian", undefined],
     ["Disabled plugin", disabledPluginValues, "guardian", "on-request"],
+    // The runtime reads this variable only when appServer.mode is unset, so the
+    // generated mode takes precedence over it on the next deployment.
+    [
+      "Environment mode",
+      { ...codexSandboxConfiguration(), env: { vars: { OPENCLAW_CODEX_APP_SERVER_MODE: "yolo" } } },
+      "guardian",
+      undefined,
+    ],
   ] as const) {
     const target = await createDedicatedAgentForSandboxAdmission(
       controller,
@@ -1258,6 +1266,7 @@ test("Strands admission binds Dedicated Codex to the revision listener", async (
     assert.equal(Object.hasOwn(server, "networkProxy"), false);
     assert.equal(server.mode, expectedMode);
     assert.equal(server.approvalPolicy, expectedApprovalPolicy);
+    assert.deepEqual(revision.configuration.env, "env" in values ? values.env : undefined);
     const saved = await controller.getConfiguration(
       "principal-admin",
       target.namespaceId,

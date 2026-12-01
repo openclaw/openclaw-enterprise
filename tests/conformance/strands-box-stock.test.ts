@@ -21,8 +21,16 @@ import {
   validateConfiguration,
 } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
-import { preparedHarness, selection, stagedStockFixture } from "../fixtures/strands-box.ts";
-import { gatewayRouting, routedGatewayConfiguration } from "../helpers/kubernetes-routed-scenarios.mjs";
+import {
+  preparedHarness,
+  preparedHarnessFixture,
+  selection,
+  stagedStockFixture,
+} from "../fixtures/strands-box.ts";
+import {
+  gatewayRouting,
+  routedGatewayConfiguration,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
 
@@ -480,7 +488,7 @@ test("a held stock revision projects material only on its launcher and refuses m
   }
 });
 
-test("custom Dedicated Codex configurations render cleanly in stock and receiver modes", async () => {
+test("custom Dedicated Codex configurations reach the revision listener in stock and receiver modes", async () => {
   const driver = new StrandsBoxSandboxDriver(selection("oce-tenant"), {
     id: "strands",
     authentication: { mode: "inCluster" },
@@ -534,7 +542,32 @@ test("custom Dedicated Codex configurations render cleanly in stock and receiver
   ];
 
   for (const [, raw, expectedApprovalLine] of cases) {
-    const context = await preparedHarness(raw, driver);
+    const { context, objects } = await preparedHarnessFixture(raw, driver);
+    // Compute renders the Gateway's document from the revision: only references to the
+    // listener, its token and its certificate, and no caller header on that connection.
+    const gatewayDocument = [...objects.values()].find(
+      (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+    );
+    assert.ok(gatewayDocument);
+    const { codex } = JSON.parse(gatewayDocument.data["openclaw.json"]).plugins.entries;
+    // Compute adds its own native hook relay to the same block.
+    const { nativeHookRelay: _relay, ...appServer } = codex.config.appServer;
+    assert.deepEqual(
+      [codex.enabled, appServer],
+      [
+        true,
+        {
+          ...(expectedApprovalLine !== undefined && { approvalPolicy: "on-request" }),
+          mode: "guardian",
+          transport: "websocket",
+          url: "${APP_SERVER_URL}",
+          authToken: "${APP_SERVER_TOKEN}",
+          tlsPeerCertificate: "${OPENCLAW_HARNESS_TLS_PEER_CERTIFICATE}",
+          sandbox: "danger-full-access",
+          approvalsReviewer: "user",
+        },
+      ],
+    );
     const configToml = context.requirements.files.find((file) => file.name === "config.toml");
     assert.ok(configToml);
     if (expectedApprovalLine === undefined) {
