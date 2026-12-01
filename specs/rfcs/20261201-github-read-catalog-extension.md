@@ -33,19 +33,27 @@ intermediary service.
 All paths below start with `/repos/{verified-owner}/{verified-repository}`.
 Permit `GET` and its `HEAD` equivalent only:
 
-| Path                        | Additional effective read authority |
-| --------------------------- | ----------------------------------- |
-| `/pulls/{number}`           | PR                                  |
-| `/pulls/{number}/reviews`   | PR                                  |
-| `/pulls/{number}/comments`  | PR                                  |
-| `/issues/{number}/comments` | Issues                              |
-| `/commits/{sha}/check-runs` | CI and `checks`                     |
-| `/commits/{sha}/status`     | CI and `statuses`                   |
+| Path                                    | Additional effective read authority |
+| --------------------------------------- | ----------------------------------- |
+| `/pulls/{number}`                       | PR                                  |
+| `/pulls/{number}/reviews`               | PR                                  |
+| `/pulls/{number}/comments`              | PR                                  |
+| `/issues/{number}/comments`             | Issues                              |
+| `/commits/{admittedHeadSha}/check-runs` | CI and `checks`                     |
+| `/commits/{admittedHeadSha}/status`     | CI and `statuses`                   |
 
-Match positive decimal numbers of 1–19 digits without leading zeros and
-40-character hexadecimal SHAs. Read the PR head, query CI for that SHA, then
-recheck the head. Pagination cannot change the repository, path, or SHA.
-Exclude collections, GraphQL, log downloads, merge, and additional writes.
+Match positive decimal numbers of 1–19 digits without leading zeros. CI opt-in
+selects one PR. Repository admission verifies its base repository ID and current
+40-hex head SHA with GitHub through the selected Source, then saves
+`{repositoryId, pullRequestNumber, headSha}` in the Agent revision. Compile the
+two CI paths for that exact SHA, not a 40-hex pattern or caller-supplied value.
+
+This authorizes the head observed at admission, not every commit or a promise
+that the PR head stays unchanged. After the head advances, a new admission must
+verify and save the new tuple. The caller must report pinned results as stale
+when the live head differs. Renewal cannot replace the tuple. Pagination cannot
+change the repository, path, or SHA. Exclude collections, GraphQL, log downloads,
+merge, and additional writes.
 
 Admission requires Agent Repository Read/Write, current IAM access to the exact
 Source, and matching Namespace and verified Source permissions for each
@@ -71,8 +79,9 @@ saved Git/C6 rules; catalog upgrades require a new deployment.
 
 ### APIs
 
-Add catalog opt-in and `ci: none | read` to Repository selection/API-limit
-inputs. Both default off/none. No standalone endpoint or write API is added.
+Add catalog opt-in, a CI PR selection, and `ci: none | read` to Repository
+selection/API-limit inputs. Defaults are off/none; GitHub supplies the verified
+head tuple. No standalone endpoint or write API is added.
 
 ### IAM
 
@@ -81,7 +90,8 @@ Sandbox shares the Agent revision's authority, not a chat user's identity.
 
 ### Database entities
 
-Save catalog ID/version and effective CI limits in the immutable Agent revision.
+Save catalog ID/version, the verified CI head tuple, and effective CI limits
+in the immutable Agent revision.
 Old rows remain opted out. Review schema placement within the existing RFC;
 introduce no new platform resource.
 
@@ -104,7 +114,9 @@ simplifications are proposed.
   from the selected Sandbox/Proxy images and an authorized disposable repository.
 - **AC-2:** Deny absent opt-in/CI authority, explicit `none`, another repository,
   host or redirect, invalid segments, encoded traversal, and mutation methods.
-  Verify repository identity through rename/name reuse and a wider App scope.
+  Reject a valid same-repository SHA other than the pinned head, including a new
+  PR head before a new admission. Verify identity through rename/name reuse
+  and a wider App scope.
 - **AC-3:** Native negative tests reject matching plaintext requests and invalid
   upstream certificates. Positive TLS/injection must pass on the same pair.
   Controlled issuer tests or source review alone do not satisfy this criterion.
