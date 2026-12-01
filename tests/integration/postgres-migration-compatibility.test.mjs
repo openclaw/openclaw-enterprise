@@ -1697,6 +1697,7 @@ async function canonicalData(db) {
     ],
     agent_revisions: ["gateway_managed_mode"],
     controller_work: ["work_kind", "audit_attempt_id"],
+    namespaces: ["participants_ran"],
   };
   const hasPresets =
     (await db.app.query("SELECT to_regclass('occ.presets') AS relation")).rows[0].relation !== null;
@@ -1822,8 +1823,9 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
-      [103, "preInstallationNetworkPolicyCeiling"],
-      [104, "preDynamicInstallationNetworkPolicyCeiling"],
+      [103, "preNamespaceParticipantsRan"],
+      [104, "preInstallationNetworkPolicyCeiling"],
+      [105, "preDynamicInstallationNetworkPolicyCeiling"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2629,8 +2631,9 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
-      [103, "preInstallationNetworkPolicyCeiling"],
-      [104, "preDynamicInstallationNetworkPolicyCeiling"],
+      [103, "preNamespaceParticipantsRan"],
+      [104, "preInstallationNetworkPolicyCeiling"],
+      [105, "preDynamicInstallationNetworkPolicyCeiling"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -2767,6 +2770,14 @@ test(
           });
           assert.deepEqual(await runHistoryMigration(db), { ok: true, history });
           await assertSourceOwners?.();
+          if (history === "preNamespaceParticipantsRan") {
+            // A populated predecessor has unknown participant history and must keep cleanup.
+            const { rows } = await db.app.query(
+              "SELECT participants_ran FROM occ.namespaces WHERE id = $1",
+              [namespaceId],
+            );
+            assert.deepEqual(rows, [{ participants_ran: true }]);
+          }
           if (prefix === 94) {
             const { rows } = await db.app.query(
               "SELECT repository_access FROM occ.agents WHERE namespace_id=$1",
@@ -4461,8 +4472,9 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
-      [103, "preInstallationNetworkPolicyCeiling"],
-      [104, "preDynamicInstallationNetworkPolicyCeiling"],
+      [103, "preNamespaceParticipantsRan"],
+      [104, "preInstallationNetworkPolicyCeiling"],
+      [105, "preDynamicInstallationNetworkPolicyCeiling"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -4611,8 +4623,9 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
-      [103, "preInstallationNetworkPolicyCeiling"],
-      [104, "preDynamicInstallationNetworkPolicyCeiling"],
+      [103, "preNamespaceParticipantsRan"],
+      [104, "preInstallationNetworkPolicyCeiling"],
+      [105, "preDynamicInstallationNetworkPolicyCeiling"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -4799,8 +4812,9 @@ test(
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
-      [103, "preInstallationNetworkPolicyCeiling"],
-      [104, "preDynamicInstallationNetworkPolicyCeiling"],
+      [103, "preNamespaceParticipantsRan"],
+      [104, "preInstallationNetworkPolicyCeiling"],
+      [105, "preDynamicInstallationNetworkPolicyCeiling"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -4829,7 +4843,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [104, "ALTER TABLE"],
+                [105, "ALTER TABLE"],
+                [104, "GRANT"],
                 [103, "GRANT"],
                 [102, "CREATE FUNCTION"],
                 [101, "ALTER TABLE"],
@@ -4872,6 +4887,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (prefix === 103) {
+          // Abort the final grant after 0104 backfills the existing Namespace.
+          failAt =
+            "IF NOT EXISTS (SELECT 1 FROM occ.namespaces WHERE participants_ran) THEN RETURN; END IF;";
         } else if (prefix === 101) {
           // Abort 0102 after creating the release table and restricted purge function.
           failAt = "IF to_regclass('occ.plugin_releases') IS NULL THEN RETURN; END IF;";

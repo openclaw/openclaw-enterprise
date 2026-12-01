@@ -59,7 +59,7 @@ export const platformReadMethods = deepFreeze({
     "getBootstrapActor",
     "getSandboxNetworkPolicyCeiling",
   ],
-  namespaces: ["findNamespace", "listNamespaces"],
+  namespaces: ["findNamespace", "listNamespaces", "findNamespaceRecord"],
   configurations: ["findConfiguration"],
   presets: ["findPreset", "listPresets", "listPresetSummaries"],
   pluginReleases: ["find", "list"],

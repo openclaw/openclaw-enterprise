@@ -727,14 +727,21 @@
       "idx": 104,
       "version": "7",
       "when": 1787000000104,
-      "tag": "0104_installation_network_policy_ceiling",
+      "tag": "0104_namespace_participants_ran",
       "breakpoints": true
     },
     {
       "idx": 105,
       "version": "7",
       "when": 1787000000105,
-      "tag": "0105_dynamic_installation_network_policy_ceiling",
+      "tag": "0105_installation_network_policy_ceiling",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1787000000106,
+      "tag": "0106_dynamic_installation_network_policy_ceiling",
       "breakpoints": true
     }
   ]

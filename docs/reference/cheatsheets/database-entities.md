@@ -43,6 +43,7 @@ Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes 
 - `status`
 - `created_at`
 - `deleted_at`
+- `participants_ran`
 
 ### `agents`
 

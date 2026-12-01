@@ -7,6 +7,7 @@ import {
   reconcileNamespaceLifecycle,
   type NamespaceLifecycleBinding,
   type NamespaceLifecycleEvidence,
+  type NamespaceLifecycleOptions,
 } from "./namespace-lifecycle.ts";
 import { createNamespaceOperations, type NamespaceOperations } from "./namespace-operations.ts";
 import {
@@ -272,6 +273,7 @@ interface ControllerDispatch
     target: "ready" | "deleted",
     signal: AbortSignal,
     record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult | NamespaceDeleteResult>;
 }
 function validatedInstallation(installation: Installation): Readonly<Installation> {
@@ -848,8 +850,8 @@ export function createControllerComposition(
     iamPolicy,
     presets,
     record: workRecorder.record,
-    observeLifecycle: (namespace, target, signal, record) =>
-      publicController.observeNamespaceLifecycle(namespace, target, signal, record),
+    observeLifecycle: (namespace, target, signal, record, options) =>
+      publicController.observeNamespaceLifecycle(namespace, target, signal, record, options),
     selectedCompute,
     selectedIAMId: () => publicController.selectedDriver("iam").id,
     allocateNamespaceId: () => resourceValues.nextIdentifier("namespace"),
@@ -1208,9 +1210,18 @@ export function createControllerComposition(
     target: "ready" | "deleted",
     signal: AbortSignal,
     record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult | NamespaceDeleteResult> {
     const { compute, participants } = drivers.namespaceLifecycle(selectedCompute);
-    return reconcileNamespaceLifecycle(compute, participants, namespace, target, signal, record);
+    return reconcileNamespaceLifecycle(
+      compute,
+      participants,
+      namespace,
+      target,
+      signal,
+      record,
+      options,
+    );
   }
   function pendingOperations(): readonly Readonly<ReconciliationOperation>[] {
     if (platformState instanceof InMemoryPlatformState) {

@@ -120,7 +120,7 @@ The selected file requires `OPENAI_API_KEY` and `OCC_TEST_OPENAI_MODEL`. The QA
 entry point requires `OCC_TEST_QA_OPENAI_KEY_FILE`, `OCC_TEST_QA_OPENAI_MODEL` and
 `OCC_TEST_QA_SANDBOX_ENV`, with the `OpenClaw` preset and Kubernetes installation.
 It also checks pending setup, graceful worker restart, IAM denial and revocation,
-quota refusal, unavailable gateway cleanup, and deletion of an unclaimed external
-Namespace while preserving its operator-owned resources. Active database-lease
+quota refusal, unavailable gateway cleanup, deletion without tenant RoleBindings,
+and deletion of an unclaimed external Namespace while preserving its operator-owned resources. Active database-lease
 loss remains outside this live case. See the [implementation plan](../../specs/plans/0035-namespace-driver-lifecycle.md)
 for recorded run results and remaining delivery checks.

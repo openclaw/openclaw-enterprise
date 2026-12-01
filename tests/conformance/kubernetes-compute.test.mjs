@@ -225,6 +225,7 @@ import {
 import {
   checkSandboxCleanupBeforeNamespaceDeletion,
   checkNamespaceDeletionPermissionHint,
+  checkNeverReadyNamespaceDeletion,
   checkRepositoryWorkloadPermissionHint,
   checkBrokerIngressDenialHasNoTenantHint,
   checkExistingNamespaceAdoption,
@@ -3636,6 +3637,11 @@ test(
 test(
   "a Namespace deletion refused with HTTP 403 reports the tenant access hint",
   checkNamespaceDeletionPermissionHint,
+);
+
+test(
+  "a never-ready OCC-owned Namespace deletes without tenant grants or participant cleanup",
+  checkNeverReadyNamespaceDeletion,
 );
 
 test(
