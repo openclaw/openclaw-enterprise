@@ -18,15 +18,13 @@ import {
   diagnosticDeadlineMs,
   productionGatewayMemoryLimit,
   withinDiagnosticDeadline,
-} from "./kubernetes-real.mjs";
+} from "./kubernetes-real.ts";
+import { readCodexPolicyThread } from "./codex-policy-thread-evidence.ts";
 import { runGatewayInstallation } from "./openshell-installation.ts";
 
-import {
-  appServerUrlShape,
-  nativeFailureMarker,
-  observeConnectedOperation,
-  rememberKubectlOutcome,
-} from "./egress-connected-failure.mjs";
+import { parseJson, record } from "./egress-observation-values.ts";
+import { appServerUrlShape, nativeFailureMarker } from "./egress-native-exec-observation.ts";
+import { observeConnectedOperation, rememberKubectlOutcome } from "./egress-connected-failure.ts";
 
 const execute = promisify(execFile);
 const kubectlKillSignal = "SIGKILL";
@@ -151,8 +149,8 @@ function safeKubectlFailure(error, child, signal, nativeTag) {
 
 // The pinned Kubernetes driver, not policy.process, owns workload identity.
 // This k3d fixture leaves sandbox_uid/gid and OpenShift namespace ranges unset:
-// NVIDIA/OpenShell f3d976590d3eb1379690a2abaf0f0e26c21d487d
-// crates/openshell-driver-kubernetes/src/config.rs:476,754-785.
+// NVIDIA/OpenShell ce58cf8e9b953281352d98a637e41616295b1318
+// crates/openshell-driver-kubernetes/src/config.rs:487,789-824.
 export const OPENSHELL_KUBERNETES_WORKLOAD_IDENTITY = Object.freeze({ uid: 10001, gid: 10001 });
 
 // Compute's dedicated Codex Harness categories: the workspace, generated images, and Codex
@@ -232,7 +230,15 @@ export class OpenShellDeploymentFailedError extends Error {
 }
 
 export function waitForOpenShellRevisionActivation(
-  waitFor,
+  /** @type {(description: string | (() => string), read: () => Promise<unknown>) => Promise<unknown>} */ waitFor,
+  /** @type {{
+   *   request: (method: "GET", path: string) => Promise<{status: number, data: unknown}>,
+   *   agentPath: string,
+   *   revisionId: string,
+   *   workerEvents?: readonly Readonly<Record<string, unknown>>[],
+   *   checkDeploymentBeforeActivation?: boolean,
+   *   reportDeploymentStatusOnTimeout?: boolean,
+   * }} */
   {
     request,
     agentPath,
@@ -352,6 +358,11 @@ export function modelAtCapacityOutcome(error) {
 // condition, not the product's. A turn that had begun a command keeps its unknown outcome and
 // is never run again. Either way an at-capacity failure says so on its first line, since the
 // kubectl failure itself starts with the command line; any other failure is thrown at once.
+/**
+ * @template Result
+ * @param {() => Promise<Result>} turn
+ * @param {{ attempts?: number, firstDelayMs?: number, sleep?: (ms: number) => Promise<unknown>, log?: (message: string) => void }} [options]
+ */
 export async function retryModelAtCapacity(
   turn,
   {
@@ -402,6 +413,7 @@ export function openshellHash(value, length = 12) {
   return sha256Hex(value, length);
 }
 
+/** @param {string} agentId */
 export function openShellAgentName(agentId) {
   return `agent-${openshellHash(agentId)}`;
 }
@@ -410,10 +422,21 @@ export function openShellGatewayName(agentId) {
   return `gateway-${openshellHash(agentId)}`;
 }
 
+/** @param {{agentId: string, id: string}} revision */
 export function openShellRevisionName(revision) {
   return `${openShellAgentName(revision.agentId)}-rev-${openshellHash(revision.id)}`;
 }
 
+/**
+ * @param {string} namespace
+ * @param {{namespaceId: string, agentId: string, id: string}} revision
+ * @param {{apiVersion: string, metadata: {namespace: string, name: string, uid: string, labels?: Record<string, string>}}} sandbox
+ * @param {Required<Pick<import("../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js").V1Pod, "metadata">> &
+ *   {spec: Pick<import("../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js").V1PodSpec,
+ *     "serviceAccountName" | "automountServiceAccountToken" | "volumes">}} pod
+ * @param {string} [profile] Untrusted profile names are rejected by this oracle.
+ * @param {string} [configuredServiceAccountName]
+ */
 export function assertOpenShellHarnessBinding(
   namespace,
   revision,
@@ -609,12 +632,11 @@ const openshellCodexBinaries = Object.freeze([
   "/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-arm64/node_modules/@openai/codex/vendor/aarch64-unknown-linux-musl/bin/codex",
 ]);
 
-export function createOpenShellInstallationConfiguration({
+function createOpenShellSandboxConfiguration({
   authentication,
   platformNamespace,
   gatewayImage,
   codexImage,
-  openShellRuntimeClass = "openshell-sandbox",
   cluster,
 }) {
   const configuration = createKubernetesInstallationConfiguration({
@@ -651,16 +673,9 @@ export function createOpenShellInstallationConfiguration({
       type: "openshell",
       // The fixture gateway is in-cluster HTTP isolated by the suite's NetworkPolicies.
       configuration: { endpoint: "http://127.0.0.1:1", insecureTransport: "network-policy" },
-      drivers: {
-        sandbox: "sandbox-openshell-kubernetes",
-        credential_gateway: "credential-gateway-openshell-kubernetes",
-      },
+      drivers: { sandbox: "sandbox-openshell-kubernetes" },
     },
   ];
-  configuration.drivers.credential_gateway = {
-    id: "credential-gateway-openshell-kubernetes",
-    configuration: { binaries: [...openshellCodexBinaries] },
-  };
   configuration.sandboxNetworkPolicyCeiling = [
     {
       id: "python-demo",
@@ -672,8 +687,8 @@ export function createOpenShellInstallationConfiguration({
   configuration.drivers.sandbox = {
     id: "sandbox-openshell-kubernetes",
     configuration: {
+      integrationMode: "legacy",
       gateway: {
-        workspaceMode: "operator",
         readiness: {
           serviceName: "openshell-gateway",
           podSelector: { "app.kubernetes.io/name": "openshell" },
@@ -684,7 +699,6 @@ export function createOpenShellInstallationConfiguration({
         networkPolicyResources: [],
       },
       kubernetes: {
-        runtimeClassName: openShellRuntimeClass,
         // Match the Compute-owned Harness budget. The cluster's 1 GiB default
         // can OOM-kill a real worker while it installs the Gateway bundle.
         agentResources: structuredClone(
@@ -728,6 +742,23 @@ export function createOpenShellInstallationConfiguration({
     "ephemeral-storage"
   ] = "1Gi";
   return configuration;
+}
+
+export function createOpenShellTokenServiceInstallationConfiguration(options) {
+  const installation = createOpenShellSandboxConfiguration(options);
+  installation.drivers.token_service = { id: "occ", configuration: {} };
+  return installation;
+}
+
+// TODO(TokenService qualification): port the upstream outage and native lifecycle fixtures.
+export function createOpenShellInstallationConfiguration(options) {
+  const installation = createOpenShellSandboxConfiguration(options);
+  installation.backend[0].drivers.credential_gateway = "credential-gateway-openshell-kubernetes";
+  installation.drivers.credential_gateway = {
+    id: "credential-gateway-openshell-kubernetes",
+    configuration: { binaries: [...openshellCodexBinaries] },
+  };
+  return installation;
 }
 
 export function openShellChartImageValues(prefix, image) {
@@ -917,6 +948,17 @@ export function openShellGatewayNetworkPolicies(namespace, apiPeers) {
   };
 }
 
+/**
+ * @param {Parameters<typeof createRealKubernetesFixture>[0] & {
+ *   codexCommandGraceMs?: number | undefined,
+ *   modelAtCapacityRetry?: Parameters<typeof retryModelAtCapacity>[1],
+ *   openShellGatewayImage?: string | undefined, openShellSandboxImage?: string | undefined,
+ *   openShellSupervisorImage?: string | undefined,
+ *   openShellHelmPath?: string | undefined, openShellHelmChart?: string | undefined,
+ *   openShellWorkspaceHelmChart?: string | undefined, openShellChartVersion?: string | undefined,
+ *   commandTimeoutMs?: number | undefined, signal?: AbortSignal | undefined,
+ * }} options
+ */
 export function createOpenShellKubernetesFixture({
   kubeconfigPath,
   kubernetesContext,
@@ -931,11 +973,10 @@ export function createOpenShellKubernetesFixture({
   openShellGatewayImage,
   openShellSandboxImage,
   openShellSupervisorImage,
-  openShellRuntimeClass = "openshell-sandbox",
   openShellHelmPath,
   openShellHelmChart,
   openShellWorkspaceHelmChart,
-  openShellChartVersion = "0.1.8",
+  openShellChartVersion = "0.1.9",
   commandTimeoutMs,
   signal,
 }) {
@@ -1026,7 +1067,6 @@ export function createOpenShellKubernetesFixture({
       maxBuffer: 1024 * 1024,
     });
     const kubeconfig = await base.validatePrerequisites();
-    await kubectl("get", "runtimeclass", openShellRuntimeClass, "-o", "json");
     const resources = await kubectl("api-resources", "--api-group=agents.x-k8s.io", "-o", "name");
     assert.match(
       resources,
@@ -1169,15 +1209,36 @@ export function createOpenShellKubernetesFixture({
     }
   }
 
+  async function applyTrustBundle(namespace, name, pem) {
+    const directory = await mkdtemp(join(tmpdir(), "openshell-gateway-trust-"));
+    const path = join(directory, "configmap.json");
+    try {
+      await writeFile(
+        path,
+        JSON.stringify({
+          apiVersion: "v1",
+          kind: "ConfigMap",
+          metadata: { name, namespace },
+          data: { "ca.crt": pem },
+        }),
+        { mode: 0o600 },
+      );
+      // The bundle exceeds what client-side apply can record in its annotation.
+      await kubectl("apply", "--server-side", "--namespace", namespace, "-f", path);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
   /**
    * Installs the Namespace's gateway. `extraTrustPem` adds a private CA through the chart's
    * extra volume settings. The gateway image sets SSL_CERT_FILE to its CA bundle, so its TLS
    * stack reads only that file: the mount replaces it with the public roots plus the CA, and a
-   * gateway-owned refresh can then reach an issuer whose certificate that CA signs.
+   * the gateway can then verify the HTTPS issuer used for the native policy scope checks.
    */
   async function installOpenShellGateway(
     namespace,
-    { sandboxServiceAccountName, extraTrustPem } = {},
+    { sandboxServiceAccountName, extraTrustPem, upstreamProxy } = {},
   ) {
     await kubectl(
       "label",
@@ -1199,6 +1260,7 @@ export function createOpenShellKubernetesFixture({
       `--set-string=gateway.networkPolicy.podSelector.app\\.kubernetes\\.io/instance=${instance}`,
     ];
     function installChart(release, chart, values) {
+      assert.ok(openShellHelmPath, "the Gateway installation requires Helm");
       return execute(
         openShellHelmPath,
         [
@@ -1235,7 +1297,6 @@ export function createOpenShellKubernetesFixture({
         "--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
         "--set=workspaceResources.enabled=false",
         "--set=podSecurityContext.seccompProfile.type=RuntimeDefault",
-        `--set-string=server.defaultRuntimeClassName=${openShellRuntimeClass}`,
         ...chartImageValues("gateway.image", openShellGatewayImage),
         ...chartImageValues("sandboxRuntime.image", openShellSandboxImage),
         ...chartImageValues("supervisor.image", openShellSupervisorImage),
@@ -1244,26 +1305,21 @@ export function createOpenShellKubernetesFixture({
         values.push("--set=sandboxServiceAccount.create=false");
         values.push(`--set-string=sandboxServiceAccount.name=${sandboxServiceAccountName}`);
       }
+      if (upstreamProxy) {
+        // Only this disposable release trusts the controlled MCP provider. The supervisor still
+        // verifies the upstream TLS certificate and applies its normal request policy.
+        const configMap = "test-mcp-provider-ca";
+        await applyTrustBundle(namespace, configMap, upstreamProxy.caPem);
+        values.push(
+          "--set-string=upstreamProxy.url=" + upstreamProxy.url,
+          "--set-json=upstreamProxy.noProxy=" + JSON.stringify(upstreamProxy.noProxy),
+          "--set=upstreamProxy.connectByHostname=true",
+          "--set-string=upstreamProxy.caBundle.configMapName=" + configMap,
+        );
+      }
       if (extraTrustPem !== undefined) {
         const trust = "oce-gateway-extra-trust";
-        const directory = await mkdtemp(join(tmpdir(), "openshell-gateway-trust-"));
-        const path = join(directory, "configmap.json");
-        try {
-          await writeFile(
-            path,
-            JSON.stringify({
-              apiVersion: "v1",
-              kind: "ConfigMap",
-              metadata: { name: trust, namespace },
-              data: { "ca.crt": [...rootCertificates, extraTrustPem].join("\n") },
-            }),
-            { mode: 0o600 },
-          );
-          // The bundle exceeds what client-side apply can record in its annotation.
-          await kubectl("apply", "--server-side", "--namespace", namespace, "-f", path);
-        } finally {
-          await rm(directory, { recursive: true, force: true });
-        }
+        await applyTrustBundle(namespace, trust, [...rootCertificates, extraTrustPem].join("\n"));
         values.push(
           `--set-string=server.extraVolumes[0].name=${trust}`,
           `--set-string=server.extraVolumes[0].configMap.name=${trust}`,
@@ -1644,12 +1700,65 @@ export function createOpenShellKubernetesFixture({
     assert.equal(claims.sub, `system:serviceaccount:${namespace}:${pod.spec.serviceAccountName}`);
   }
 
-  function assertApprovedOpenShellPrivileges(pod) {
+  async function assertRestrictedPodSecurity(namespace) {
+    const tenant = await base.resource("namespace", namespace);
     assert.equal(
-      pod.spec.runtimeClassName,
-      openShellRuntimeClass,
-      "OpenShell Pods must use the trusted RuntimeClass selected for the admission exemption.",
+      tenant.metadata.labels?.["pod-security.kubernetes.io/enforce"],
+      "restricted",
+      "admission proof must use the actual restricted Agent tenant, without relabeling it",
     );
+    const directory = await mkdtemp(join(tmpdir(), "openshell-tenant-psa-"));
+    try {
+      // Admission must reject valid API input for both forbidden privilege paths
+      // in the same tenant where this journey admits real OpenShell workloads.
+      for (const privileged of [true, false]) {
+        const name = privileged ? "privileged" : "capability";
+        const path = join(directory, `${name}.json`);
+        await writeFile(
+          path,
+          JSON.stringify({
+            apiVersion: "v1",
+            kind: "Pod",
+            metadata: { name: `openshell-psa-${name}`, namespace },
+            spec: {
+              restartPolicy: "Never",
+              securityContext: {
+                runAsNonRoot: true,
+                runAsUser: 10001,
+                seccompProfile: { type: "RuntimeDefault" },
+              },
+              containers: [
+                {
+                  name: "probe",
+                  image: openShellSandboxImage,
+                  command: ["sh", "-c", "true"],
+                  securityContext: privileged
+                    ? { privileged: true, capabilities: { drop: ["ALL"] } }
+                    : {
+                        allowPrivilegeEscalation: false,
+                        capabilities: { drop: ["ALL"], add: ["NET_ADMIN"] },
+                      },
+                },
+              ],
+            },
+          }),
+          { mode: 0o600 },
+        );
+        await assert.rejects(
+          () => kubectl("apply", "--namespace", namespace, "--dry-run=server", "-f", path),
+          (error) =>
+            /violates PodSecurity ["']restricted/.test(`${error.stderr ?? ""}\n${error.message}`),
+          `the Agent tenant must reject the ${name} probe through restricted PSA, not API validation or RBAC`,
+        );
+      }
+    } finally {
+      // Server-side dry runs persist no Pods; only local manifest files need cleanup.
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  function assertApprovedOpenShellPrivileges(pod) {
+    assert.equal(pod.spec.runtimeClassName, undefined, "OCE must not select a runtime class.");
     const initCapabilities = new Set(
       (pod.spec.initContainers ?? []).flatMap(
         (container) => container.securityContext?.capabilities?.add ?? [],
@@ -1727,6 +1836,7 @@ export function createOpenShellKubernetesFixture({
     // so Node's own startup diagnostics cannot accidentally contain a valid frame.
     const nativeTag = gatewayTurn && commandTimeoutMs !== undefined ? randomUUID() : undefined;
     const script = String.raw`
+      const WebSocket = require("ws");
       const nativeTag = ${JSON.stringify(nativeTag)};
       let timeout, socket;
       let urlShape = "unknown", tokenPresent = null;
@@ -2049,7 +2159,12 @@ export function createOpenShellKubernetesFixture({
             entry.resolve(message.result);
           }
         } else if (method === "item/completed") {
-          if (item?.type === "agentMessage") assistant = item.text ?? "";
+          if (item?.type === "agentMessage" && (!${gatewayTurn} ||
+              (message.id === undefined && typeof threadId === "string" && threadId &&
+               turnId && lastAcknowledged === "turn/start" &&
+               params.threadId === threadId && params.turnId === turnId))) {
+            assistant = item.text ?? "";
+          }
         } else if (message.method === "turn/completed") {
           if (${gatewayTurn && observeFailure} &&
               (message.id !== undefined || typeof threadId !== "string" || !threadId ||
@@ -2101,7 +2216,7 @@ export function createOpenShellKubernetesFixture({
           fail(error);
         }
       });
-      socket.addEventListener("error", () => {
+      socket.addEventListener("error", (event) => {
         if (finished) return;
         if (commandDeadline) return unknownCommandOutcome("websocket-error");
         fail(new Error("Codex harness connection failed"), "websocket-error");
@@ -2130,15 +2245,15 @@ export function createOpenShellKubernetesFixture({
         modelAtCapacityRetry,
       );
       try {
-        return JSON.parse(output);
+        return parseJson(output);
       } catch (error) {
-        if (commandTimeoutMs !== undefined && gatewayTurn) {
+        if (error instanceof Error && commandTimeoutMs !== undefined && gatewayTurn) {
           rememberKubectlOutcome(error, {
             outcome: "exit",
             exitCode: 0,
             signal: null,
             killed: null,
-            signalAborted: signal?.aborted === true,
+            signalAborted: record(signal).aborted === true,
           });
         }
         throw error;
@@ -2147,11 +2262,20 @@ export function createOpenShellKubernetesFixture({
     return gatewayTurn ? observeConnectedOperation("gateway-codex-exec", run) : run();
   }
 
+  /**
+   * @param {{ namespace: string, gatewayPod: string, threadId: string }} input
+   */
   async function readCodexThreadFromGatewayPod({ namespace, gatewayPod, threadId }) {
     assert.ok(typeof threadId === "string" && threadId.length > 0);
-    return requestCodexFromPod({ namespace, pod: gatewayPod, readThreadId: threadId });
+    const thread = await requestCodexFromPod({
+      namespace,
+      pod: gatewayPod,
+      readThreadId: threadId,
+    });
+    return readCodexPolicyThread(thread, threadId);
   }
 
+  /** @param {{ namespace: string, gatewayPod: string, container?: string | undefined, providerModel?: string | undefined, prompt?: string | undefined, observeFailure?: boolean | undefined, timeoutMs?: number | undefined }} options */
   async function requestCodexTurnFromGatewayPod({
     namespace,
     gatewayPod,
@@ -2211,6 +2335,7 @@ export function createOpenShellKubernetesFixture({
     assertWorkspaceMounts,
     assertServicePrincipalTokenProjection,
     assertApprovedOpenShellPrivileges,
+    assertRestrictedPodSecurity,
     assertGatewayBootstrapPolicies,
     assertNoSecretBytes,
     requestCodexTurnFromGatewayPod,

@@ -42,6 +42,12 @@ They do not backfill an existing Installation, recreate a deleted Namespace,
 or overwrite configuration. Additional named Namespaces remain available
 through `POST /namespaces`.
 
+**Search Namespaces** finds readable Namespaces by name or ID, regardless of
+letter case. **Clear search** shows the full readable list. **No matching
+Namespaces** reports an empty search result. A separate message appears when
+you have no readable Namespaces. Back from a Namespace's Agents returns focus
+to that Namespace if it remains visible and readable.
+
 In the console, open **Namespaces → Create Namespace**, enter a unique name,
 and submit. The confirmation offers **Open Agents** for the new scope;
 provisioning continues asynchronously. See the
@@ -86,9 +92,13 @@ tenant-local RoleBindings must already be in place; see
 Docker and external Compute Drivers reject this option with
 `409`; ordinary creation without the option remains supported. Creating a
 Configuration in an explicitly selected external Namespace returns
-`409 NAMESPACE_NOT_READY` until worker provisioning completes. Deleting the
-OCC Namespace leaves its tenant markers on the Kubernetes namespace, so
-selecting that namespace again ends `failed` until an operator clears them; see
+`409 NAMESPACE_NOT_READY` until worker provisioning completes. After OCC deletes
+the Namespace, its tenant markers remain on the operator-owned Kubernetes
+namespace. Selecting it again ends in status `failed` while those markers remain. Before
+clearing markers for reuse, verify that all tenant markers present identify the
+same earlier OCC Namespace and that OCC finished deleting that exact Namespace.
+A `202` response or `deleting` status doesn't establish completion. If the
+markers disagree or deletion is unconfirmed, leave them in place. See
 [Namespace admission](security.md#namespace-admission-and-resource-isolation).
 
 The API reports `failed` without a cause. Check the worker's `worker.completed`
@@ -156,6 +166,19 @@ Deleting a tenant preserves its discovered, operator-owned Kubernetes namespace
 and external resources, removing only OCC-owned infrastructure. Driver-owned
 Kubernetes namespaces are deleted normally.
 
+An OCC-owned Namespace recorded as never having run participants (`participants_ran` false)
+skips participant cleanup. Participants run only after the Compute ensure
+completes, so they never ran when that ensure never finished: nothing was
+provisioned outside the OCC-owned backing namespace, which is deleted wholesale.
+This lets an operator delete a Namespace whose tenant RoleBindings were never
+created. An adopted `existingNamespace` keeps full participant cleanup, and so
+does a Namespace whose participants ran (its Compute ensure completed) even if it
+never reached `ready`. Unknown history keeps full cleanup. Migration 0104 marks
+existing Namespaces as having run participants, so a pre-upgrade
+Namespace stuck in `deleting` recovers by granting the tenant RoleBindings and
+repeating `DELETE`, which then completes participant cleanup
+([retry behavior](#failure-semantics-and-limitations)).
+
 A Namespace containing any Agent, Configuration, Preset, service account, Secret,
 or [credential source](credential-sources.md) cannot be deleted and returns
 `409 NAMESPACE_NOT_EMPTY`. The error message lists the kinds that remain and
@@ -215,13 +238,23 @@ workload is ready.
   `provisioning` or `deleting`. Infrastructure readiness is asynchronous.
 - Teardown that fails permanently, exhausts its retries, or misses the worker's
   convergence deadline leaves the Namespace `deleting`. Correct the cause, for
-  example a stuck Kubernetes finalizer, then have the caller who started
-  deletion repeat `DELETE`. That requeues the teardown and adds an audit event.
-  Another caller receives `403` while the initiator still holds delete
-  permission; once it lost permission (for example, it was offboarded), another
-  permitted caller takes over as the work's actor, audited as `takeover`. The
-  original deadline still applies, so the retried pass succeeds only once the
-  Compute namespace is gone.
+  example a stuck Kubernetes finalizer, then have the deletion work's current
+  actor repeat `DELETE`. This requeues permanently failed work and adds an
+  audit event. Another caller receives `403` while the current actor still
+  has delete permission. If that actor loses permission, another permitted
+  caller can take over by repeating `DELETE`. The audit records the
+  `takeover`. The worker's `worker.completed` line for `namespace.delete` and
+  the lifecycle audit include a bounded `reason` when the failure supplies
+  one, such as a refused Sandbox cleanup. A `KUBERNETES_TENANT_ACCESS_DENIED`
+  hint identifies missing tenant access.
+
+  Retrying does not reset the deadline. At or after the deadline, the worker
+  can still confirm completion. If it reports teardown pending, the work
+  fails permanently again. Preserve the operator-owned Kubernetes
+  namespace. If an earlier tenant's markers block deletion of a later failed
+  selection, follow the [reuse checks](#ownership-and-supported-operations).
+  Only after confirming the earlier tenant's deletion may the operator clear
+  its stale markers. Then retry `DELETE` for the failed selection.
 
 ## Related
 
@@ -234,7 +267,7 @@ workload is ready.
 - [IAM](authorization.md)
 - [Controller configuration](settings.md)
 - [Platform architecture](../design.md)
-- [Namespace lifecycle implementation](../../packages/occ/src/index.ts)
+- [Namespace lifecycle implementation](../../packages/occ/src/namespace-operations.ts)
 - [Local testing](../testing/local.md)
 
 ## Manual Notes
@@ -243,6 +276,7 @@ workload is ready.
 
 ## Changelog
 
+- 2026-11-30 12:00: A Namespace whose participants never ran deletes without participant cleanup; failed delete passes report a bounded reason. (fix-4929)
 - 2026-11-04 12:00: With a configured `ownerRole`, the creator of a Namespace owns it; creating a Namespace writes the configured Group bindings that name it. (claude/session_01HzmRt1DGB79VEnEWHt7PRy)
 - 2026-10-18 21:10: The console names a Namespace's status where Agent creation starts and disables creation only where the API refuses new Agents. (ux-a5)
 - 2026-10-06 18:55: The worker log names why a Namespace failed; the API still does not. (fix-d521)

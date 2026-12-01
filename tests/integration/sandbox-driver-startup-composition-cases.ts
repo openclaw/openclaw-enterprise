@@ -3,7 +3,6 @@ import { spawnSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { OpenShellCredentialGatewayDriver } from "../../apps/controller/src/drivers/credential-gateway/openshell.ts";
 import type { OpenShellSandboxExecRequest } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import type {
@@ -14,13 +13,8 @@ import type {
   SandboxNamespaceContext,
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
-import { makeStructuralRefusal } from "./sandbox-driver-installation-fixture.ts";
-import {
-  buildSandboxInstallation,
-  rejectsAtStartup,
-} from "./sandbox-driver-startup-installation-fixture.ts";
+import { buildSandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
 import type {
   kubernetesObjectClient as makeKubernetesObjectClient,
   KubernetesMutation,
@@ -30,35 +24,6 @@ import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 type Installation = ReturnType<typeof buildSandboxInstallation>;
 type SandboxInput = Installation["drivers"]["sandbox"]["configuration"];
 type GatewayClient = ReturnType<typeof workspaceGatewayClient>;
-export async function verifySharedBackendComposition(t: TestContext) {
-  // An explicit hard_requirement composes like the omitted default above.
-  const configuration = buildSandboxInstallation();
-  Object.assign(configuration.drivers.sandbox.configuration.policy, {
-    landlockCompatibility: "hard_requirement",
-  });
-  const createdDriver = await loadInstallationFile(t, configuration);
-
-  assert.ok(createdDriver?.credentialGatewayDriver instanceof OpenShellCredentialGatewayDriver);
-  assert.equal(createdDriver.credentialGatewayDriver.id, "openshell-credentials");
-  assert.equal(createdDriver.installation.drivers.credential_gateway?.implementation, "openshell");
-  assert.deepEqual(createdDriver.installation.backend?.[0]?.drivers, {
-    sandbox: createdDriver.sandboxDriver?.id,
-    credential_gateway: createdDriver.credentialGatewayDriver.id,
-  });
-}
-
-export function verifyRejectedCredentialGatewayExecutable(t: TestContext): Promise<void> {
-  return rejectsAtStartup(
-    t,
-    (configuration) => {
-      Object.assign(configuration.drivers.credential_gateway.configuration, {
-        toolBinaries: ["bin/curl"],
-      });
-    },
-    makeStructuralRefusal("/toolBinaries/0", "pattern", "INVALID_FORMAT"),
-  );
-}
-
 export function verifyDedicatedHarnessSelection({
   configureAgent,
 }: {
@@ -106,8 +71,29 @@ export async function verifyWorkspaceWrapperDiagnostics({
   const root = await temporaryDirectory(t, "openshell-workspace-wrapper-");
   const workspace = join(root, "workspace");
   await mkdir(workspace);
-  const wrapped = (payload: object, environment: NodeJS.ProcessEnv = {}, runnerExit?: number) => {
+  const wrapped = (
+    payload: object,
+    environment: NodeJS.ProcessEnv = {},
+    runnerExit?: number,
+    afterLongWait = false,
+  ) => {
     let program = wrapper;
+    if (afterLongWait) {
+      // Advance only elapsed time after the real flock succeeds.
+      program =
+        `{
+        const cp = require("node:child_process");
+        const spawn = cp.spawnSync;
+        const now = performance.now.bind(performance);
+        let elapsed = 0;
+        Object.defineProperty(performance, "now", {value: () => now() + elapsed});
+        cp.spawnSync = (command, ...args) => {
+          const result = spawn(command, ...args);
+          if (command === "/usr/bin/flock" && result.status === 0) elapsed = 30000;
+          return result;
+        };
+      }\n` + program;
+    }
     if (runnerExit !== undefined) {
       // Only the nested initializer's result is synthetic; the wrapper and flock run.
       program =
@@ -136,6 +122,11 @@ export async function verifyWorkspaceWrapperDiagnostics({
   // A completed setup whose workspace has no record refuses on every retry.
   const { files: _files, ...record } = setup;
   assert.equal(wrapped({ ...record, completed: true }).status, 2);
+  // A fresh owner reaches image validation. A late owner without a marker
+  // must defer before starting setup, even if the first owner already exited.
+  const unsupportedImage = { OPENCLAW_EXECUTABLE: process.execPath };
+  assert.equal(wrapped(setup, unsupportedImage).status, 2);
+  assert.equal(wrapped(setup, unsupportedImage, undefined, true).status, 1);
   // A missing runtime may be back on a retry; a workspace path the wrapper rejects exits 1.
   assert.equal(wrapped(setup).status, 1);
   assert.equal(wrapped(setup, { OPENCLAW_WORKSPACE_DIR: "relative" }).status, 1);
@@ -160,7 +151,7 @@ export async function verifyManagedNamespaceRejectsMutation({
 }) {
   const events: KubernetesMutation[] = [];
   const configuration = sandboxInstallation().drivers.sandbox.configuration;
-  configuration.gateway.workspaceMode = "managed";
+  configuration.integrationMode = "service";
   Object.assign(configuration.gateway, {
     operatorWorkspaceResources: [
       { apiVersion: "v1", kind: "ServiceAccount", metadata: { name: "must-not-be-applied" } },
@@ -173,7 +164,7 @@ export async function verifyManagedNamespaceRejectsMutation({
 
   await assert.rejects(
     driver.ensureNamespace(context),
-    /managed workspace mode is not implemented; cannot ensure a Namespace/,
+    /service integration requires the service Sandbox implementation; cannot ensure a Namespace/,
   );
   assert.deepEqual(events, []);
   assert.deepEqual(gatewayClient.calls, []);

@@ -15,8 +15,9 @@ Run Agent plugin tests for API, Driver, persistence, and runtime behavior from t
 | Coverage                 | Command                                                                                                                                                                          |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | API and contracts        | `pnpm test:conformance` and `node --test tests/integration/occ-api.test.mjs`                                                                                                     |
-| Driver and startup       | `node --test tests/conformance/plugin-driver.test.mjs tests/integration/plugin-driver-startup.test.ts`                                                                           |
-| Compute boundaries       | `node --test tests/conformance/plugin-compute.test.mjs tests/conformance/plugin-compute-codex-install.test.ts tests/conformance/ssh-compute.test.mjs`                            |
+| Plugin discovery         | `node --test tests/integration/plugin-discovery-api.test.ts`                                                                                                                     |
+| Driver and startup       | `node --test tests/conformance/plugin-driver.test.ts tests/integration/plugin-driver-startup.test.ts`                                                                            |
+| Compute boundaries       | `node --test tests/conformance/plugin-compute.test.ts tests/conformance/plugin-compute-codex-install.test.ts tests/conformance/ssh-compute.test.ts`                              |
 | Persistence and recovery | Run the prepared `postgres-application` and `postgres-platform` lanes using the [PostgreSQL procedure](postgresql.md#revision-worker-tests); each lane needs its own state file. |
 
 The discovery fixture uses simulated provider responses. These checks do not prove a live provider or native runtime.
@@ -26,10 +27,28 @@ The discovery fixture uses simulated provider responses. These checks do not pro
 Prepare a [disposable Kubernetes fixture](kubernetes.md), a worker node, and a migrated `openclaw_k8s_*` database. Set `OCC_TEST_KUBERNETES_KUBECONFIG`, `OCC_TEST_KUBERNETES_CONTEXT`, `OCC_TEST_KUBERNETES_IMAGE`, `OCC_TEST_DATABASE_URL`, and `OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS` to the comma-separated API-server proxy source CIDRs from the [networking reference](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).
 
 ```sh
-node --test tests/integration/kubernetes-plugin-status-real.test.mjs
+node --test tests/integration/kubernetes-plugin-status-real.test.ts
 ```
 
 This checks status transport and restart behavior with controlled producers. It does not prove native plugin compatibility.
+
+## Imported plugins on dedicated OpenClaw
+
+Use a dedicated Kubernetes OpenClaw Agent with the OpenShell Sandbox for hosted
+MCP. [Import a package](../guides/topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent)
+and record the release digest, Agent revision and runtime image digest.
+
+- For skills, check a supporting file from a fresh turn. Restart and repeat
+  without the upload archive. Verify a new release changes the result only after
+  a new deployment. A workspace skill with the same name can take precedence.
+- For a hosted server, enable one harmless tool and leave another disabled.
+  Check the provider's request count. The selected tool must reach the server,
+  and the disabled tool must produce zero requests. Withdraw the Source, restart
+  the worker and check again. Repeat both paths for a mixed release.
+
+The [delivery plan](../../specs/plans/20261105-dedicated-openclaw-plugin-import.md#verification)
+distinguishes earlier runs with patched Gateways from this runtime. A Console
+preview or saved release is insufficient evidence of deployment.
 
 ## Native startup metadata reads
 
@@ -38,7 +57,7 @@ After credential authorization under the [contribution policy](../../CONTRIBUTIN
 ```sh
 OCC_TEST_CODEX_STARTUP_READS_REAL=1 node --test \
   --test-name-pattern='native Codex app-server' \
-  tests/integration/codex-plugin-startup-reads-real.test.mjs
+  tests/integration/codex-plugin-startup-reads-real.test.ts
 ```
 
 The test removes its container. It checks the authenticated metadata protocol, not a model turn or connector call.

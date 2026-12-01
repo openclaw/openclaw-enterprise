@@ -1,30 +1,44 @@
-import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.mjs";
+import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
+import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
-import pg from "pg";
-import { createDevelopmentComputeDriver } from "../helpers/development.mjs";
-import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import { reconcileSandboxPolicy } from "../../apps/controller/src/worker/sandbox-policy.ts";
+import { promisify } from "node:util";
 import {
-  DriverConfigurationRegistry,
   InstalledDriver,
   OpenClawController,
-  PostgresWorkQueue,
   ResourceStateConflictError,
-  ScopeViolationError,
 } from "../../packages/occ/src/index.ts";
-import { waitFor } from "../helpers/wait-for.mjs";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
+import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import {
+  editStoredRepositoryGrants,
+  rejectStaleRepositoryPolicySave,
+  verifyScopedDeploymentTransition,
+  verifyChannelPolicyHandoff,
+  verifyDeploymentAuthorityAfterWait,
+} from "./postgres-state-repository-network-policy-case.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
-import { expireWorkLease } from "../helpers/postgres-worker-revision-support.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { callerDenied, GRANT_EXCEEDS_CEILING } from "../helpers/refusal-text.mjs";
+import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { registerSandboxPolicyWorkerRecovery } from "./postgres-agent-sandbox-policy-worker-recovery-cases.ts";
 
-async function createPolicyApp(t, recordOperations = false, { laxDriver = false } = {}) {
+// These app instances share one durable TokenService owner, so they must share its custody store.
+const channelSourceSecretDriver = createTestSecretDriver({ id: "sandbox-policy-pg-secret" });
+
+async function createPolicyApp(
+  t,
+  recordOperations = false,
+  { laxDriver = false, poolOptions, channelSources = false } = {},
+) {
   const grant = {
     id: "python-demo",
     binary: "/usr/bin/python3.11",
@@ -40,9 +54,9 @@ async function createPolicyApp(t, recordOperations = false, { laxDriver = false 
   // The real Driver validates and freezes policy; this case proves HTTP/IAM/PostgreSQL admission,
   // while the OpenShell runtime lane proves enforcement and loaded-version application.
   const sandboxConfiguration = {
-    gateway: { workspaceMode: "operator" },
+    integrationMode: "legacy",
+    gateway: {},
     kubernetes: {
-      runtimeClassName: "openshell-sandbox",
       serviceAccount: { mode: "gatewayConfigured" },
       sandboxDataMount: {
         subPath: "workspace",
@@ -69,7 +83,7 @@ async function createPolicyApp(t, recordOperations = false, { laxDriver = false 
       drivers: { sandbox: "policy-openshell", credential_gateway: "policy-credentials" },
       client: new OpenShellGateway(
         { serviceName: "openshell-gateway" },
-        { gatewayClient: openShellWorkspaceProtocol() },
+        { gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()) },
       ),
     },
   });
@@ -101,9 +115,18 @@ async function createPolicyApp(t, recordOperations = false, { laxDriver = false 
     label: "sandbox-policy",
     authSecret: "sandbox-policy-postgres-session-secret-32-characters",
     sandboxDriver,
+    poolOptions,
+    ...(channelSources ? { secretDriver: channelSourceSecretDriver } : {}),
     controllerOptions: {
       sandboxNetworkPolicyCeiling: [grant, providerRefusalGrant],
       recordOperations,
+      // Controlled admission qualification; the cases below prove PostgreSQL/IAM ordering.
+      ...(channelSources
+        ? {
+            gatewayStartupSourceDelivery: (compute, owner) =>
+              compute.id === "sandbox-policy-pg-compute" && owner instanceof OCCTokenServiceDriver,
+          }
+        : {}),
       driverConfigurations: [
         {
           capability: "sandbox",
@@ -206,7 +229,7 @@ test(
         }
         if (scenario.protected) {
           const proxyConfiguration = { middlewareName: "integrity", authorityScope: "execution" };
-          const proxy = new OpenShellCredentialProxyDriver(proxyConfiguration, {
+          const proxy = new OpenShellLegacyEgressProxyDriver(proxyConfiguration, {
             id: sandboxDriver.id,
             sandbox: sandboxDriver,
             backend: {
@@ -824,9 +847,16 @@ test(
   "live apply saves edits and enqueues their exact snapshot atomically",
   requiresPostgres,
   async (t) => {
-    const { state, pool, inject, deployAgent, grant, principal } = await createPolicyApp(t, true);
+    const { app, state, pool, inject, deployAgent, grant, providerRefusalGrant } =
+      await createPolicyApp(t, true);
+    const directory = await temporaryDirectory(t, "oce-policy-cli-");
+    const cli = join(directory, "occ");
+    const execute = promisify(execFile);
+    await execute("go", ["build", "-trimpath", "-o", cli, "./cmd/occ"]);
+    const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+    const replacement = { ...providerRefusalGrant, id: "ports-demo", ports: grant.ports };
     for (const { name, additions, incompatibleDefaults } of [
-      { name: "add a grant", additions: [grant] },
+      { name: "replace saved grants", additions: [replacement] },
       { name: "clear saved grants", additions: [] },
       {
         name: "roll back edits refused by frozen defaults",
@@ -834,59 +864,80 @@ test(
         incompatibleDefaults: true,
       },
     ]) {
-      await t.test(name, async () => {
-        const { namespace, agent, revision } = await deployAgent("Atomic policy application");
-        const targetRevision = await state.transact(async (unit) => {
+      await t.test(name, async (t) => {
+        const {
+          namespace,
+          agent,
+          revision: previous,
+        } = await deployAgent("Atomic policy application");
+        await state.transact(async (unit) => {
           await unit.namespaces.lockNamespace(namespace.id);
-          // Model a persisted revision whose frozen rule name the current OpenShell Driver reserves.
-          const target = incompatibleDefaults
-            ? await unit.revisions.createRevision({
-                ...revision,
-                id: `rev_${randomUUID()}`,
-                revision: revision.revision + 1,
-                sandboxPolicy: {
-                  ...revision.sandboxPolicy,
-                  defaults: {
-                    "oce-agent-legacy": revision.sandboxPolicy.defaults["python-default"],
-                  },
-                },
-              })
-            : revision;
-          const active = await unit.agents.compareAndSetActiveRevision(
+          const selected = await unit.agents.compareAndSetActiveRevision(
             namespace.id,
             agent.id,
             undefined,
+            previous.id,
+          );
+          assert.equal(selected?.activeRevisionId, previous.id);
+        });
+        const revision = await state.transact(async (unit) => {
+          await unit.namespaces.lockNamespace(namespace.id);
+          const target = await unit.revisions.createRevision({
+            ...previous,
+            id: `rev_${randomUUID()}`,
+            revision: previous.revision + 1,
+            // The rollback case models a persisted rule name the current Driver reserves.
+            sandboxPolicy: incompatibleDefaults
+              ? {
+                  ...previous.sandboxPolicy,
+                  defaults: {
+                    "oce-agent-legacy": previous.sandboxPolicy.defaults["python-default"],
+                  },
+                }
+              : previous.sandboxPolicy,
+          });
+          const selected = await unit.agents.compareAndSetActiveRevision(
+            namespace.id,
+            agent.id,
+            previous.id,
             target.id,
           );
-          assert.equal(active?.activeRevisionId, target.id);
+          assert.equal(selected?.activeRevisionId, target.id);
           return target;
         });
-        const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
+        const namespacePath = `/namespaces/${namespace.id}`;
+        const path = `${namespacePath}/agents/${agent.id}/sandbox-policy/networking`;
         const enabled = await inject("PATCH", `${path}/editing`, { enabled: true });
         assert.equal(enabled.statusCode, 200, enabled.body);
-        if (additions.length === 0) {
-          const saved = await inject("PUT", path, { expectedVersion: 1, additions: [grant] });
-          assert.equal(saved.statusCode, 200, saved.body);
-        }
+        const seeded = await inject("PUT", path, { expectedVersion: 1, additions: [grant] });
+        assert.equal(seeded.statusCode, 200, seeded.body);
         const readPolicy = () =>
           state.read((view) => view.sandboxPolicies.find(namespace.id, agent.id));
         const before = await readPolicy();
-        const work = () =>
-          pool.query(
-            "SELECT state, actor_id FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND agent_target='sandbox_policy'",
-            [namespace.id, agent.id],
-          );
+        assert.deepEqual(before.additions, [grant]);
+        const work = async () =>
+          (
+            await pool.query(
+              `SELECT idempotency_key, work_kind, namespace_id, agent_id, revision_id,
+                      namespace_target, agent_target, actor_id, state, attempt_count,
+                      encode(sha256(convert_to(to_jsonb(work)::text, 'UTF8')), 'hex') AS row_digest
+               FROM occ.controller_work AS work WHERE namespace_id=$1
+               ORDER BY idempotency_key`,
+              [namespace.id],
+            )
+          ).rows;
         const audits = () =>
           pool.query(
             "SELECT id FROM occ.audit_events WHERE kind='mutation' AND outcome='success' AND resource_id=$1 ORDER BY id",
             [before.id],
           );
-        const auditBefore = (await audits()).rows;
         if (incompatibleDefaults) {
+          const workBefore = await work();
+          const auditBefore = (await audits()).rows;
           const body = { expectedVersion: before.version, additions };
           const refused = await inject("POST", `${path}/apply`, {
             ...body,
-            revisionId: targetRevision.id,
+            revisionId: revision.id,
           });
           assert.equal(refused.statusCode, 409, refused.body);
           assert.equal(
@@ -894,7 +945,7 @@ test(
             "The Sandbox Driver cannot enforce the complete requested policy.",
           );
           assert.deepEqual(await readPolicy(), before);
-          assert.deepEqual((await work()).rows, []);
+          assert.deepEqual(await work(), workBefore);
           assert.deepEqual((await audits()).rows, auditBefore);
           // The same edit commits through ordinary save, which admits against current defaults.
           const saved = await inject("PUT", path, body);
@@ -903,292 +954,127 @@ test(
           assert.deepEqual(saved.json().data.additions, additions);
           return;
         }
-        for (const target of [
-          { expectedVersion: before.version, revisionId: `rev_${randomUUID()}` },
-          { expectedVersion: before.version + 1, revisionId: revision.id },
+        const iamPath = `${namespacePath}/iam`;
+        const caller = await inject("POST", `${iamPath}/service-principals`, {});
+        assert.equal(caller.statusCode, 201, caller.body);
+        const callerId = caller.json().data.id;
+        const role = await inject("POST", `${iamPath}/roles`, {
+          permissions: [
+            { action: "manage_policy", resourceKind: "agent" },
+            { action: "read", resourceKind: "sandbox_policy" },
+            { action: "update", resourceKind: "sandbox_policy" },
+          ],
+        });
+        assert.equal(role.statusCode, 201, role.body);
+        for (const [resourceKind, resourceId] of [
+          ["agent", agent.id],
+          ["sandbox_policy", before.id],
         ]) {
-          const refused = await inject("POST", `${path}/apply`, { ...target, additions });
-          assert.equal(refused.statusCode, 409, refused.body);
+          const binding = await inject("POST", `${iamPath}/access-bindings`, {
+            subjectKind: "identity",
+            subjectId: callerId,
+            roleId: role.json().data.id,
+            resourceKind,
+            resourceId,
+          });
+          assert.equal(binding.statusCode, 201, binding.body);
+        }
+        const issued = await inject("POST", "/api/auth/service-keys", {
+          servicePrincipalId: callerId,
+          namespaceId: namespace.id,
+          name: "policy-cli",
+          expiresIn: 86_400,
+        });
+        assert.equal(issued.statusCode, 201, "issue the Namespace service key");
+        const keyId = issued.json().data.id;
+        t.after(async () => {
+          const revoked = await inject("DELETE", `/api/auth/service-keys/${keyId}`);
+          assert.equal(revoked.statusCode, 200, "revoke the Namespace service key");
+        });
+        const keyFile = join(directory, `${namespace.id}-key.json`);
+        const policyFile = join(directory, `${namespace.id}-policy.json`);
+        await writeFile(keyFile, issued.body, { mode: 0o600 });
+        const applyFromFile = async (target) => {
+          await writeFile(policyFile, JSON.stringify({ ...target, additions }), { mode: 0o600 });
+          return execute(cli, [
+            "--url",
+            origin,
+            "--namespace",
+            namespace.id,
+            "--service-key-file",
+            keyFile,
+            "--output",
+            "json",
+            "agent",
+            "policy",
+            "apply",
+            agent.id,
+            "--file",
+            policyFile,
+          ]);
+        };
+        const workBefore = await work();
+        const auditBefore = (await audits()).rows;
+        for (const target of [
+          { expectedVersion: before.version, revisionId: previous.id },
+          { expectedVersion: before.version - 1, revisionId: revision.id },
+        ]) {
+          await assert.rejects(applyFromFile(target), {
+            code: 1,
+            stderr: /HTTP 409.*The Agent, revision, editing setting, or policy changed/,
+          });
           assert.deepEqual(await readPolicy(), before);
-          assert.deepEqual((await work()).rows, []);
+          assert.deepEqual(await work(), workBefore);
           assert.deepEqual((await audits()).rows, auditBefore);
         }
-        const accepted = await inject("POST", `${path}/apply`, {
+        const { stdout } = await applyFromFile({
           expectedVersion: before.version,
           revisionId: revision.id,
-          additions,
         });
-        assert.equal(accepted.statusCode, 202, accepted.body);
-        const returned = accepted.json().data;
+        const returned = JSON.parse(stdout);
         const version = before.version + 1;
         assert.equal(returned.version, version);
         assert.deepEqual(returned.additions, additions);
         assert.equal(returned.application.state, "pending");
         assert.equal(returned.application.revisionId, revision.id);
         assert.equal(returned.application.policyVersion, version);
-        assert.equal(returned.application.requestedBy, principal.id);
+        assert.equal(returned.application.requestedBy, callerId);
         const stored = await readPolicy();
-        assert.equal(stored.application.id, returned.application.id);
+        const { snapshot, ...application } = stored.application;
+        assert.deepEqual(application, returned.application);
         assert.equal(stored.version, version);
         assert.deepEqual(stored.additions, additions);
-        assert.deepEqual(stored.application.snapshot, {
+        assert.deepEqual(snapshot, {
           ...revision.sandboxPolicy,
           version,
           additions,
         });
-        assert.deepEqual((await work()).rows, [{ state: "queued", actor_id: principal.id }]);
+        const key = `agent:${agent.id}:reconcile:sandbox_policy:${application.id}`;
+        const queued = await work();
+        assert.deepEqual(
+          queued.filter((row) => row.idempotency_key !== key),
+          workBefore,
+        );
+        const added = queued.filter((row) => row.idempotency_key === key);
+        assert.equal(added.length, 1);
+        assert.partialDeepStrictEqual(added[0], {
+          idempotency_key: key,
+          work_kind: "lifecycle",
+          namespace_id: namespace.id,
+          agent_id: agent.id,
+          revision_id: null,
+          namespace_target: null,
+          agent_target: "sandbox_policy",
+          actor_id: callerId,
+          state: "queued",
+          attempt_count: 0,
+        });
       });
     }
   },
 );
 
-test(
-  "interrupted terminal policy recovery rolls back queue failure and a restarted worker finalizes it",
-  requiresPostgres,
-  async (t) => {
-    const { pool, state, controller, computeDriver, sandboxDriver, inject, deployAgent, grant } =
-      await createPolicyApp(t, true);
-    const { namespace, agent, revision } = await deployAgent("Interrupted policy recovery");
-    await state.transact(async (unit) => {
-      await unit.namespaces.lockNamespace(namespace.id);
-      await unit.agents.compareAndSetActiveRevision(namespace.id, agent.id, undefined, revision.id);
-    });
-    const queue = new PostgresWorkQueue(pool, { maxAttempts: 1, leaseDurationMs: 50 });
-    // Prior lifecycle work has completed; the active revision is the exact application target.
-    for (let claim = await queue.claim(); claim !== undefined; claim = await queue.claim()) {
-      await queue.complete(claim);
-    }
-    const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
-    assert.equal((await inject("PATCH", `${path}/editing`, { enabled: true })).statusCode, 200);
-    assert.equal(
-      (await inject("PUT", path, { expectedVersion: 1, additions: [grant] })).statusCode,
-      200,
-    );
-    const admitted = await inject("POST", `${path}/apply`, {
-      expectedVersion: 2,
-      revisionId: revision.id,
-    });
-    assert.equal(admitted.statusCode, 202, admitted.body);
-    const applicationRole = await pool.query("SELECT current_user AS role");
-    assert.equal(applicationRole.rows[0].role, "occ_app");
-    const readCustody = async (applicationId) => {
-      const policy = await pool.query(
-        "SELECT * FROM occ.sandbox_policies WHERE namespace_id=$1 AND agent_id=$2",
-        [namespace.id, agent.id],
-      );
-      const work = await pool.query("SELECT * FROM occ.controller_work WHERE idempotency_key=$1", [
-        `agent:${agent.id}:reconcile:sandbox_policy:${applicationId}`,
-      ]);
-      const audit = await pool.query(
-        "SELECT count(*) AS count FROM occ.audit_events WHERE namespace_id=$1",
-        [namespace.id],
-      );
-      assert.equal(policy.rowCount, 1);
-      assert.equal(work.rowCount, 1);
-      return { policy: policy.rows[0], work: work.rows[0], auditCount: audit.rows[0].count };
-    };
-    const rejectRemoval = async (label, policy) => {
-      const before = await readCustody(policy.application.id);
-      assert.equal(before.policy.document.application.state, "pending");
-      const { application: _application, ...withoutApplication } = policy;
-      const rollback = new Error("Rollback unexpected pending application removal");
-      await t.test(`${label}: repository preserves pending application custody`, async () => {
-        try {
-          await assert.rejects(
-            state.transact(async (unit) => {
-              await unit.sandboxPolicies.save(withoutApplication, policy.version);
-              // Keep the baseline probe reversible if the guard is missing.
-              throw rollback;
-            }),
-            ScopeViolationError,
-          );
-        } finally {
-          assert.deepEqual(await readCustody(policy.application.id), before);
-        }
-      });
-      await t.test(
-        `${label}: application-role SQL preserves pending application custody`,
-        async () => {
-          const client = await pool.connect();
-          try {
-            await client.query("BEGIN");
-            await assert.rejects(
-              client.query(
-                "UPDATE occ.sandbox_policies SET document=document-'application' WHERE namespace_id=$1 AND agent_id=$2 AND version=$3",
-                [namespace.id, agent.id, policy.version],
-              ),
-              { code: "23514" },
-            );
-          } finally {
-            await client.query("ROLLBACK");
-            client.release();
-            assert.deepEqual(await readCustody(policy.application.id), before);
-          }
-        },
-      );
-    };
-    await rejectRemoval("admitted", admitted.json().data);
-    // The pending application applies its snapshot of version 2: neither a save nor a second
-    // application may replace that policy until it finishes.
-    for (const [method, url, body, message] of [
-      [
-        "PUT",
-        path,
-        { expectedVersion: 2, additions: [] },
-        "The policy changed or an application is still pending. Reload before editing.",
-      ],
-      [
-        "POST",
-        `${path}/apply`,
-        { expectedVersion: 2, revisionId: revision.id },
-        "A policy application is already pending.",
-      ],
-    ]) {
-      const refused = await inject(method, url, body);
-      assert.equal(refused.statusCode, 409, refused.body);
-      assert.equal(refused.json().error.message, message);
-    }
-    const claim = await queue.claim();
-    assert.equal(claim.agentTarget, "sandbox_policy");
-    await expireWorkLease(pool, claim.idempotencyKey);
-
-    const blocker = await pool.connect();
-    await blocker.query("BEGIN");
-    await blocker.query("SELECT id FROM occ.sandbox_policies WHERE agent_id=$1 FOR UPDATE", [
-      agent.id,
-    ]);
-    const workers = [];
-    const start = async () => {
-      const name = `policy-recovery-${randomUUID()}`;
-      const worker = createControllerWorker({
-        pool: new pg.Pool({ connectionString: databaseUrl, application_name: name }),
-        computeDriver: createDevelopmentComputeDriver(),
-        maxAttempts: 1,
-        pollIntervalMs: 30_000,
-        emit() {},
-      });
-      workers.push(worker);
-      await worker.start();
-      return { worker, name };
-    };
-    try {
-      const interrupted = await start();
-      // Hold finalization after the terminal queue UPDATE. Terminating that real PostgreSQL
-      // session simulates losing the worker between writes, without replacing queue behavior.
-      const pid = await waitFor("policy finalization blocked after queue recovery", async () => {
-        const result = await pool.query(
-          "SELECT pid FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock' AND query LIKE '%sandbox_policies%'",
-          [interrupted.name],
-        );
-        return result.rows[0]?.pid;
-      });
-      await pool.query("SELECT pg_terminate_backend($1)", [pid]);
-      await interrupted.worker.stop();
-      assert.equal(
-        (await queue.findWork(claim.idempotencyKey)).state,
-        "claimed",
-        "the interrupted transaction must preserve recoverable work",
-      );
-      assert.equal((await inject("GET", path)).json().data.policy.application.state, "pending");
-      await blocker.query("ROLLBACK");
-
-      const recovered = await start();
-      await waitFor("restarted worker finalizes abandoned application", async () => {
-        const policy = (await inject("GET", path)).json().data.policy;
-        return policy.application.state === "failed" ? policy : undefined;
-      });
-      await recovered.worker.stop();
-      assert.equal((await queue.findWork(claim.idempotencyKey)).state, "failed_permanent");
-      const audit = await pool.query(
-        "SELECT actor_id FROM occ.audit_events WHERE action='openclaw.agents.sandbox_policy.application' AND resource_id=$1",
-        [admitted.json().data.id],
-      );
-      assert.equal(audit.rowCount, 1, "terminal recovery emits one attributable policy failure");
-      assert.equal(audit.rows[0].actor_id, claim.actorId);
-      const next = await inject("PUT", path, { expectedVersion: 2, additions: [] });
-      assert.equal(next.statusCode, 200, next.body);
-      const applying = await inject("POST", `${path}/apply`, {
-        expectedVersion: 3,
-        revisionId: revision.id,
-      });
-      assert.equal(applying.statusCode, 202, applying.body);
-      const application = (await readCustody(applying.json().data.application.id)).policy.document
-        .application;
-      const configurations = new DriverConfigurationRegistry();
-      configurations.register({
-        capability: "sandbox",
-        driverId: sandboxDriver.id,
-        implementation: sandboxDriver.implementation,
-        definition: OpenShellSandboxDriver,
-      });
-      let providerApplied = false;
-      // Only provider observation and mutation are simulated. The owning worker,
-      // state transactions, queue, IAM checks and audit writes remain real.
-      sandboxDriver.observeNetworkPolicy = async () => ({
-        resourceVersion: "provider-cas-1",
-        policyVersion: providerApplied ? "provider-policy-2" : "provider-policy-1",
-        state: "applied",
-        matches: providerApplied,
-      });
-      sandboxDriver.applyNetworkPolicy = async (_context, request) => {
-        assert.equal(request.operationId, application.id);
-        assert.equal(request.expectedProviderVersion, "provider-cas-1");
-        assert.deepEqual(request.snapshot, application.snapshot);
-        const persisted = await readCustody(application.id);
-        assert.equal(
-          persisted.policy.document.application.expectedProviderVersion,
-          "provider-cas-1",
-        );
-        providerApplied = true;
-      };
-      const workOptions = {
-        configurations,
-        state,
-        queueOptions: {},
-        driver: sandboxDriver,
-        compute: computeDriver,
-        iam: controller.selectedDriver("iam"),
-        installationId: controller.installation.id,
-        ceiling: [grant],
-        signal: new AbortController().signal,
-        maxAttempts: 5,
-        deadlineMs: 60_000,
-        leaseDurationMs: 5_000,
-      };
-      const policyQueue = new PostgresWorkQueue(pool);
-      const first = await policyQueue.claim();
-      assert.equal(
-        first.idempotencyKey,
-        `agent:${agent.id}:reconcile:sandbox_policy:${application.id}`,
-      );
-      assert.equal(await reconcileSandboxPolicy(workOptions, first), "pending");
-      const withProviderCas = (await readCustody(application.id)).policy.document;
-      assert.equal(withProviderCas.application.expectedProviderVersion, "provider-cas-1");
-      assert.equal(providerApplied, false, "the first pass only persists the provider CAS");
-      await rejectRemoval("provider CAS persisted", withProviderCas);
-      const second = await waitFor("deferred policy application is claimable", () =>
-        policyQueue.claim(),
-      );
-      assert.equal(second.idempotencyKey, first.idempotencyKey);
-      assert.equal(await reconcileSandboxPolicy(workOptions, second), "success");
-      const completed = await readCustody(application.id);
-      assert.equal(completed.policy.document.application.id, application.id);
-      assert.equal(completed.policy.document.application.state, "applied");
-      assert.equal(completed.policy.document.applied.providerVersion, "provider-policy-2");
-      assert.equal(completed.work.state, "succeeded");
-      const afterApplied = await inject("PUT", path, { expectedVersion: 3, additions: [grant] });
-      assert.equal(afterApplied.statusCode, 200, afterApplied.body);
-      assert.equal(afterApplied.json().data.version, 4);
-      assert.equal(afterApplied.json().data.application, undefined);
-    } finally {
-      await blocker.query("ROLLBACK");
-      blocker.release();
-      for (const worker of workers) {
-        await worker.stop();
-      }
-    }
-  },
-);
+registerSandboxPolicyWorkerRecovery(createPolicyApp);
 
 test(
   "a looser Driver contribution cannot widen the shared grant rules or the ceiling",
@@ -1394,5 +1280,60 @@ test(
       ).rows,
       jobs.rows,
     );
+  },
+);
+
+test(
+  "Agent policy HTTP preserves and withdraws stored repository grants",
+  requiresPostgres,
+  async (t) => {
+    const fixture = await createPolicyApp(t);
+    await editStoredRepositoryGrants(fixture, fixture.grant);
+  },
+);
+
+test(
+  "scoped deployment refuses an Agent with unscoped history after confirmed retirement",
+  requiresPostgres,
+  async (t) => {
+    await verifyScopedDeploymentTransition(await createPolicyApp(t, true));
+  },
+);
+
+test(
+  "Channel credential handoff respects a concurrent Source permission revocation",
+  requiresPostgres,
+  async (t) => {
+    await verifyChannelPolicyHandoff(await createPolicyApp(t, false, { channelSources: true }));
+  },
+);
+
+for (const boundary of /** @type {const} */ (["channel", "admission"])) {
+  test(
+    `scoped deployment ${boundary} observes IAM revocation after the writer lock`,
+    requiresPostgres,
+    async (t) => {
+      const fixture = await createPolicyApp(t, true, {
+        poolOptions: { options: "-c default_transaction_isolation=repeatable\\ read" },
+        channelSources: true,
+      });
+      Object.assign(fixture.sandboxDriver, { admitRepositoryNetworkPolicy: () => ({}) });
+      await verifyDeploymentAuthorityAfterWait(fixture, boundary);
+    },
+  );
+}
+
+test(
+  "PostgreSQL rejects scoped SandboxPolicy saves after IAM revocation during an advisory lock wait",
+  requiresPostgres,
+  async (t) => {
+    const label = "repository-policy-lock";
+    const fixture = await createPolicyApp(t, false, {
+      poolOptions: {
+        application_name: label,
+        options: "-c default_transaction_isolation=repeatable\\ read",
+      },
+    });
+    await rejectStaleRepositoryPolicySave(t, fixture, label);
   },
 );

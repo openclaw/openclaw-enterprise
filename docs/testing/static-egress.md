@@ -25,8 +25,7 @@ With installed workspace dependencies, run the focused source suites:
 
 ```sh
 pnpm test:files -- tests/integration/static-egress.test.mjs \
-  tests/integration/egress-prepared-github-metadata.test.mjs \
-  tests/integration/egress-installation-exchange.test.mjs
+  tests/integration/egress-installation-exchange.test.ts
 ```
 
 This selects literal files without provisioning dependencies or preventing skips.
@@ -39,12 +38,12 @@ provider and cluster credentials are unnecessary:
   umask 077
   PG_PLATFORM_RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oce-postgres-platform.XXXXXX")"
   printf 'PostgreSQL run directory: %s\n' "$PG_PLATFORM_RUN_DIR"
-  trap 'pg_run_status=$?; node scripts/ci/cleanup.mjs --state "$PG_PLATFORM_RUN_DIR/state.json" || pg_run_status=1; exit "$pg_run_status"' EXIT
+  trap 'pg_run_status=$?; node scripts/ci/cleanup.ts --state "$PG_PLATFORM_RUN_DIR/state.json" || pg_run_status=1; exit "$pg_run_status"' EXIT
 
-  node scripts/ci/prepare.mjs --lane postgres-platform \
+  node scripts/ci/prepare.ts --lane postgres-platform \
     --state "$PG_PLATFORM_RUN_DIR/state.json" \
     --github-env "$PG_PLATFORM_RUN_DIR/owner.env"
-  node scripts/ci/run-tests.mjs run postgres-platform \
+  node scripts/ci/run-tests.ts run postgres-platform \
     --state "$PG_PLATFORM_RUN_DIR/state.json" \
     --results "$PG_PLATFORM_RUN_DIR/results.json"
 )
@@ -77,7 +76,7 @@ credential reflection, rejection fencing and withdrawal. Sequential requests exc
 blocked Secret reads fill the 1,024 active slots, which delivery releases.
 
 The digest regression reads in-memory committed authorization without sending.
-`postgres-egress-send-receipts.test.mjs` uses PostgreSQL, a fault proxy and a byte-counting
+`postgres-egress-send-receipts.test.ts` uses PostgreSQL, a fault proxy and a byte-counting
 origin. It drops the second COMMIT reply after reservation, verifies no permit or
 origin arrival, then reconstructs the Forwarder before the deadline to exclude
 replacement sends. Policy, material and acceptance remain synthetic. Other cases
@@ -115,7 +114,7 @@ request/stream retries observed one request and a failed CLI turn, not provider-
 Run the startup coordination integration separately:
 
 ```sh
-node --test tests/integration/egress-enrollment.test.mjs
+node --test tests/integration/egress-enrollment.test.ts
 ```
 
 The generated entrypoint uses the real Sandbox service client against local HTTP
@@ -143,7 +142,7 @@ synthetic fixtures, not one installed Sandbox.
 With a migrated disposable database selected through `OCC_TEST_DATABASE_URL`, run:
 
 ```sh
-node --test tests/integration/postgres-static-egress.test.mjs
+node --test tests/integration/postgres-static-egress.test.ts
 ```
 
 Follow [database setup](postgresql.md): migrate with `occ_migrator`, run with `occ_app`.
@@ -180,7 +179,7 @@ middleware. Independent loopback wire and production Kubernetes packaging checks
 
 ```sh
 node --test --test-name-pattern='OpenShell mTLS|OpenShell service transport never' \
-  tests/conformance/openshell-gateway-wire.test.mjs
+  tests/conformance/openshell-gateway-wire.test.ts
 OCC_HELM_BIN=/absolute/bin/helm node --test --test-name-pattern='protected authority' \
   tests/integration/production-kubernetes-packaging.test.mjs
 ```
@@ -212,7 +211,7 @@ supervisor enforcement or bypass prevention.
 ## Check connected request admission without a runtime
 
 ```sh
-node --test tests/integration/egress-connected-preflight.test.mjs \
+node --test tests/integration/egress-connected-preflight.test.ts \
   tests/integration/egress-connected-lifecycle-preflight.test.ts
 ```
 
@@ -242,7 +241,7 @@ mapping, loaded-enforcement readiness, finite Responses protection and zero
 automatic retries, including the startup probe. Missing contracts and legacy
 gateway-copy setups cannot qualify.
 
-Bind supplier source implementing [custody events](../../tests/helpers/egress-supplier-custody-transitions.mjs)
+Bind supplier source implementing [custody events](../../tests/helpers/egress-supplier-custody-transitions.ts)
 to its image receipt. Reject missing producer code; source presence,
 enforcement capabilities and native replies cannot prove installed delivery.
 
@@ -253,7 +252,7 @@ The [validator](../../tests/helpers/egress-connected-inputs.mjs) rejects missing
 | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `version`, `namespaceId`, `model`                                                                    | Version `2`, the existing `ns_*` tenant ID and explicit Codex model name.                                                                                                                                                                    |
 | `apiOrigin`                                                                                          | The controller's literal `127.0.0.1` origin with an explicit port above 1024.                                                                                                                                                                |
-| `kubeconfigPath`, `kubernetesContext`, `runtimeClass`                                                | Explicit kubeconfig, disposable `k3d-*` context and approved OpenShell RuntimeClass.                                                                                                                                                         |
+| `kubeconfigPath`, `kubernetesContext`                                                                | Explicit kubeconfig and disposable `k3d-*` context.                                                                                                                                                                                          |
 | `controllerNamespace`, `controllerSelector`, `openShellGatewayNamespace`, `openShellGatewaySelector` | Exact namespaces and selectors for the prepared controller (both API and worker) and supplier gateway Pods.                                                                                                                                  |
 | `oceCommit`, `harnessCommit`, `supplierCommit`                                                       | Full product, test-checkout and supplier commits. Retain independent image build receipts.                                                                                                                                                   |
 | `images`                                                                                             | Digest-pinned references under `agent`, `controller`, `gateway`, `openShellGateway`, `sandbox`, and `supervisor`, imported and registered in k3s. Use the exact references rendered in Pod specs.                                            |
@@ -296,7 +295,7 @@ With those prerequisites ready, select a fresh result directory:
 run_dir="$PWD/.build/egress-connected/run-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$run_dir"
 node --env-file=/absolute/path/to/private/connected.env \
-  scripts/ci/run-tests.mjs run egress-connected \
+  scripts/ci/run-tests.ts run egress-connected \
   --state "$run_dir/state.json" --results "$run_dir/results.json"
 ```
 

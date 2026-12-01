@@ -7,87 +7,185 @@ import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { isOpenShellInstallerFile } from "../../scripts/ci/openshell-full-integration.ts";
+import {
+  readFileEvidence,
+  splitCaseFailure,
+  type FileEvidence,
+} from "../../scripts/ci/runner-reporter-output.ts";
 import {
   createRunnerFixture,
   laneArgs,
+  requireTestResult,
   runnerEnv,
   runRunnerAsync,
   runRunnerSync,
+  writeCleanupFixture,
   writeRunnerManifest,
   writeSingleFileRunnerLane,
 } from "../helpers/ci-runner-fixture.ts";
+import {
+  parseRunnerRecord,
+  runnerArray,
+  runnerNamedRows,
+  runnerRecord,
+  runnerRecords,
+  runnerText,
+} from "./ci-runner-result-records.ts";
 
-const runnerPath = fileURLToPath(new URL("../../scripts/ci/run-tests.mjs", import.meta.url));
-const progressUrl = new URL("../../scripts/ci/openshell-progress.mjs", import.meta.url);
-
-interface RunSummary {
-  status: string;
-  exitCode: number;
-  counts: { passed: number; failed: number; skipped: number; todo: number; total: number };
-  issues: { code: string }[];
-  files: {
-    status: string;
-    nodeExitCode: number;
-    measurements?: unknown[];
-    cleanup: { status: string };
-    fileFailure?: unknown;
-    tests: { name: string; status: string; error?: { message?: string } }[];
-  }[];
-}
+const runnerPath = fileURLToPath(new URL("../../scripts/ci/run-tests.ts", import.meta.url));
+const firstAgentFile = "tests/integration/local-first-agent-openshell-real.test.mjs";
+const progressUrl = new URL("../../scripts/ci/openshell-progress.ts", import.meta.url);
 
 async function readSummary(path: string) {
-  return JSON.parse(await readFile(path, "utf8")) as RunSummary;
+  const artifact = await readFile(path, "utf8");
+  const summary = parseRunnerRecord(artifact, "run summary");
+  return { artifact, summary, files: runnerRecords(summary.files, "summary files") };
 }
 
-function onlyFile(summary: RunSummary) {
-  const [file] = summary.files;
-  assert.ok(file && summary.files.length === 1, "expected one file result");
+function onlyFile(files: readonly Record<string, unknown>[]) {
+  const [file] = files;
+  assert.ok(file && files.length === 1, "expected one file result");
   return file;
 }
 
-async function writeCleanupFixture(root: string) {
-  await writeFile(
-    join(root, "scripts/ci/prepare.mjs"),
-    [
-      'import { appendFile } from "node:fs/promises";',
-      "export async function prepareFile({ file, statePath }) {",
-      '  return { cleanup: async () => appendFile(statePath, file.path + "\\n") };',
-      "}",
-      "",
-    ].join("\n"),
-  );
+function fileTests(file: Record<string, unknown>) {
+  return runnerNamedRows(file.tests, "file tests");
+}
+
+function testError(value: unknown) {
+  return value === undefined ? undefined : runnerRecord(value, "test error");
+}
+
+function expectedTitles(value: unknown) {
+  return runnerArray(value, "expectedTests").map((title) => runnerText(title, "expected title"));
+}
+
+function isDuration(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+async function checkUpstreamInstallationPhases(root: string) {
+  const file = "tests/integration/openshell-upstream-real.test.ts";
+  const title = "OpenShell model and tool upstream outages fail closed";
+  const repositoryUrl = new URL("../../", import.meta.url);
+  const installationModule = new URL("tests/helpers/openshell-installation.ts", repositoryUrl).href;
+  const stageModule = new URL("tests/helpers/openshell-stage.ts", repositoryUrl).href;
+  const privateValue = "/fixture/installation-phase-value";
+  const failure = "synthetic gateway Helm failure";
+  const child = `import assert from "node:assert/strict";
+import test from "node:test";
+import { runGatewayInstallation } from ${JSON.stringify(installationModule)};
+import { runOpenShellStage } from ${JSON.stringify(stageModule)};
+test(${JSON.stringify(title)}, async (t) => {
+  const failure = new Error(${JSON.stringify(failure)});
+  await runOpenShellStage(t, "installation", async () => {
+    try {
+      await runGatewayInstallation(
+        async () => {},
+        async () => ${JSON.stringify(privateValue)},
+        async (value) => {
+          assert.equal(value, ${JSON.stringify(privateValue)});
+          throw failure;
+        },
+        async () => assert.fail("readiness must not run after failed Helm"),
+      );
+    } catch (error) {
+      assert.equal(error, failure);
+      throw error;
+    }
+  });
+});`;
+
+  await writeCleanupFixture(root);
+  // Run the real phase producer in the same test runner with harmless installation operations.
+  for (const [lane, files, recordedFile] of [
+    ["openshell", [firstAgentFile], firstAgentFile],
+    ["openshell-policy", [firstAgentFile], firstAgentFile],
+    ["progress", [file], undefined],
+    ["openshell-installers", [firstAgentFile, file], file],
+  ] as const) {
+    const state = `state/${lane}-installation.jsonl`;
+    const results = join(root, `results/${lane}-installation.json`);
+    for (const path of files) {
+      await writeFile(join(root, path), child);
+    }
+    await writeRunnerManifest(root, {
+      lanes: { [lane]: { files: files.map((path) => ({ path, expectedTests: [title] })) } },
+    });
+    const result = await runRunnerAsync(laneArgs(root, lane, state, results));
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.signal, null);
+    const cleaned = await readFile(join(root, state), "utf8");
+    assert.deepEqual(cleaned.trimEnd().split("\n").sort(), [...files].sort());
+    const { artifact, summary, files: entries } = await readSummary(results);
+    assert.equal(summary.exitCode, result.status);
+    const paths = entries.map(({ path }) => runnerText(path, "file path"));
+    assert.deepEqual(paths.sort(), [...files].sort());
+    for (const text of [artifact, result.stdout, result.stderr]) {
+      assert.equal(text.includes(privateValue), false);
+    }
+    for (const entry of entries) {
+      assert.equal(entry.nodeExitCode, 1);
+      assert.deepEqual(entry.cleanup, { status: "passed" });
+      assert.deepEqual(
+        fileTests(entry).map(({ name, status, error }) => [
+          name,
+          status,
+          testError(error)?.message,
+        ]),
+        [[title, "failed", failure]],
+      );
+      if (entry.path !== recordedFile) {
+        assert.equal(Object.hasOwn(entry, "installationPhases"), false, `${lane}: ${entry.path}`);
+        continue;
+      }
+      const progress = runnerRecord(entry.installationPhases, `${lane}: ${entry.path} phases`);
+      assert.equal(progress.truncated, false);
+      const phases = runnerRecords(progress.phases, "installation phases").map(
+        ({ enteredMs, elapsedMs, ...phase }) => {
+          assert.ok(isDuration(enteredMs));
+          assert.ok(isDuration(elapsedMs));
+          return phase;
+        },
+      );
+      assert.deepEqual(phases, [
+        { invocation: 1, stage: "workspace-helm", outcome: "passed" },
+        { invocation: 1, stage: "gateway-helm", outcome: "failed" },
+      ]);
+    }
+  }
 }
 
 test("run preserves nonzero child Node exits and rejects zero-case files", async (t) => {
   const root = await createRunnerFixture(t);
+  const exitsFile = "tests/integration/exits.test.mjs";
+  const emptyFile = "tests/integration/empty.test.mjs";
   await writeRunnerManifest(root, {
-    lanes: {
-      exits: {
-        files: [{ path: "tests/integration/exits.test.mjs" }],
-      },
-      empty: {
-        files: [{ path: "tests/integration/empty.test.mjs" }],
-      },
-    },
+    lanes: { exits: { files: [{ path: exitsFile }] }, empty: { files: [{ path: emptyFile }] } },
   });
-  await writeFile(join(root, "tests/integration/exits.test.mjs"), "process.exit(42);\n");
-  await writeFile(join(root, "tests/integration/empty.test.mjs"), "process.exit(0);\n");
+  await writeFile(join(root, exitsFile), "process.exit(42);\n");
+  await writeFile(join(root, emptyFile), "process.exit(0);\n");
 
   const exits = runRunnerSync(laneArgs(root, "exits", "state/exits.jsonl", "results/exits.json"));
   assert.ifError(exits.error);
   assert.equal(exits.signal, null);
+  assert.ok(typeof exits.status === "number");
   assert.notEqual(exits.status, 0);
-  const exitSummary = await readSummary(join(root, "results/exits.json"));
-  assert.equal(onlyFile(exitSummary).nodeExitCode, exits.status);
-  assert.equal(exitSummary.exitCode, exits.status);
+  const { summary, files } = await readSummary(join(root, "results/exits.json"));
+  assert.equal(onlyFile(files).nodeExitCode, exits.status);
+  assert.equal(summary.exitCode, exits.status);
 
   const empty = runRunnerSync(laneArgs(root, "empty", "state/empty.jsonl", "results/empty.json"));
   assert.equal(empty.status, 1);
-  const emptySummary = await readSummary(join(root, "results/empty.json"));
+  const { summary: emptySummary } = await readSummary(join(root, "results/empty.json"));
   assert.deepEqual(
-    emptySummary.issues.map((entry) => entry.code),
+    runnerRecords(emptySummary.issues, "empty run issues").map((entry) => entry.code),
     ["selected-zero"],
   );
+
+  await checkUpstreamInstallationPhases(root);
 });
 
 test(
@@ -98,28 +196,41 @@ test(
     const first = "first.test.mjs";
     const second = "second.test.mjs";
     const files = [first, second].map((path) => ({ path }));
+    const state = "state/lane.jsonl";
     const resultsPath = join(root, "results/sample.json");
     await writeCleanupFixture(root);
-    await writeRunnerManifest(root, { lanes: { sample: { files } }, groups: {} });
-    await writeFile(
-      join(root, first),
-      'import test from "node:test";\ntest("private-case-canary", () => { throw new Error("::warning::private-message-canary"); });\n',
-    );
-    // Hold another failing file open to distinguish live reporting from a final summary.
+    await writeRunnerManifest(root, {
+      lanes: { sample: { files, fileConcurrency: 2, parallelFiles: [first, second] } },
+      groups: {},
+    });
+    const failingCase = `import test from "node:test";
+test("private-case-canary", () => {
+  throw Object.assign(new Error("::warning::private-message-canary"), {
+    openclawCiDiagnostic: { kind: "native-first-agent-proof", failureStage: "exec-proof" },
+  });
+});`;
+    const passingCase = 'import test from "node:test";\ntest("passing case", () => {});\n';
+    await writeFile(join(root, second), failingCase);
+    // Hold manifest file 1 open so file 2 fails first and reports while the lane is live.
     const release = join(root, "release");
     await writeFile(
-      join(root, second),
+      join(root, first),
       `import { existsSync } from "node:fs";
      import { setTimeout } from "node:timers/promises";
      import test from "node:test";
-     test("second failure", {timeout: 20000}, async () => {
+     test("later failure", {timeout: 20000}, async () => {
        while (!existsSync(${JSON.stringify(release)})) await setTimeout(50);
-       throw new Error("second failure");
+       throw new Error("later failure");
      });\n`,
     );
-    const args = laneArgs(root, "sample", "state/lane.jsonl", resultsPath);
+    const args = laneArgs(root, "sample", state, resultsPath);
+    const env = {
+      GITHUB_ACTIONS: "true",
+      CI_RUNNER_FILE_CONCURRENCY: "2",
+      OCC_CI_SUITE_VIEW: "default",
+    };
     const child = spawn(process.execPath, [runnerPath, ...args], {
-      env: runnerEnv({ GITHUB_ACTIONS: "true" }),
+      env: runnerEnv(env),
     });
     let stderr = "";
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
@@ -128,29 +239,281 @@ test(
     const closed = new Promise<number | null>((resolve, reject) => {
       child.once("error", reject).once("close", resolve);
     });
+    const failureCommand =
+      "::error title=Test lane failure::A test file reported failed tests and its cleanup passed. Final lane results will follow.";
+    const ordinalHint =
+      "::notice title=Test lane first failed file hint::Original manifest file ordinal";
+    const commands = (output: string) => output.match(/^::[^\n]*(?=\n)/gm) ?? [];
+    const firstFailureCommands = [failureCommand, `${ordinalHint} 2.`];
     let code: number | null;
-    const commands = () => stderr.match(/^::.*$/gm) ?? [];
     try {
-      // Match the entire workflow command: no child-controlled text or extra commands.
       const deadline = Date.now() + 10_000;
-      while (!/^::.*\n/m.test(stderr) && Date.now() < deadline) {
+      while (commands(stderr).length < firstFailureCommands.length && Date.now() < deadline) {
         await setTimeout(50);
       }
-      assert.match(stderr, /^::.*\n/m, "live workflow command");
-      assert.deepEqual(commands(), [
-        "::error title=Test lane failure::A test file reported failed tests and its cleanup passed. Final lane results will follow.",
-      ]);
+      assert.equal(commands(stderr)[0], failureCommand);
+      // This is file 2's cleanup, while the lane and its later cleanup are still pending.
+      assert.equal(await readFile(join(root, state), "utf8"), `${second}\n`);
       assert.equal(child.exitCode, null);
       assert.equal(existsSync(resultsPath), false);
+      assert.deepEqual(commands(stderr), firstFailureCommands);
     } finally {
       await writeFile(release, "");
       code = await closed;
     }
     assert.equal(code, 1);
-    assert.equal(commands().length, 1);
-    assert.equal(await readFile(join(root, "state/lane.jsonl"), "utf8"), `${first}\n${second}\n`);
-    const result = await readSummary(resultsPath);
-    assert.equal(result.counts.failed, 2);
+    // Match entire commands to exclude child-controlled text and repeated hints.
+    assert.deepEqual(commands(stderr), firstFailureCommands);
+    assert.equal(await readFile(join(root, state), "utf8"), `${second}\n${first}\n`);
+    const { summary } = await readSummary(resultsPath);
+    assert.equal(runnerRecord(summary.counts, "sample counts").failed, 2);
+
+    const namedLaneArgs = (lane: string, label: string) =>
+      laneArgs(root, lane, `state/${label}.jsonl`, `results/${label}.json`);
+    const runFocused = (label: string) =>
+      runRunnerAsync([...namedLaneArgs("sample", label), "--file", second], env);
+    const unknownOrdinalCommands = [failureCommand, `${ordinalHint} UNKNOWN.`];
+    const focused = await runFocused("focused");
+    assert.ifError(focused.error);
+    assert.equal(focused.status, 1);
+    assert.deepEqual(commands(focused.stderr), unknownOrdinalCommands);
+
+    await writeFile(join(root, second), passingCase);
+    const green = await runFocused("green");
+    assert.ifError(green.error);
+    assert.equal(green.status, 0, green.stderr);
+    assert.deepEqual(commands(green.stderr), []);
+
+    // Put the policy file after the installers so its split position differs from its original position.
+    const suiteUrl = new URL("../../scripts/ci/test-suites/openshell.json", import.meta.url);
+    const suite = parseRunnerRecord(await readFile(suiteUrl, "utf8"), "OpenShell suite");
+    const canonicalFiles = runnerRecords(suite.files, "OpenShell suite files").map((file) => ({
+      path: runnerText(file.path, "suite file path"),
+      expectedTests: file.expectedTests,
+    }));
+    const suiteFile = (path: string) => {
+      const file = canonicalFiles.find((entry) => entry.path === path);
+      assert.ok(file);
+      return file;
+    };
+    const installerFailure = suiteFile(firstAgentFile);
+    const installerTitles = expectedTitles(installerFailure.expectedTests);
+    const [parentCase, nativeCase] = installerTitles;
+    assert.ok(parentCase && nativeCase);
+    const policyFile = suiteFile("tests/integration/openshell-withdrawal-real.test.ts");
+    const [policyCase] = expectedTitles(policyFile.expectedTests);
+    assert.ok(policyCase);
+    const policyPath = join(root, policyFile.path);
+    await writeFile(
+      policyPath,
+      `import test from "node:test";
+test(${JSON.stringify(policyCase)}, () => { throw new Error("private-policy-canary"); });
+`,
+    );
+    const installers = canonicalFiles
+      .filter(({ path }) => isOpenShellInstallerFile(path))
+      .map((file) =>
+        file === installerFailure
+          ? { path: file.path, expectedTests: installerTitles }
+          : { path: file.path },
+      );
+    await writeRunnerManifest(root, {
+      lanes: {
+        openshell: {
+          files: [...installers, { path: policyFile.path, expectedTests: [policyCase] }],
+        },
+      },
+      groups: { full: ["openshell"] },
+    });
+    const splitEnv = { ...env, OCC_CI_SUITE_VIEW: "full-integration" };
+    const splitHint =
+      "::notice title=Test lane first failed split file hint::Split-lane file position";
+    const policyRun = async (label: string, status: 0 | 1, ...args: string[]) => {
+      const argsForLane = namedLaneArgs("openshell-policy", label);
+      const run = await runRunnerAsync([...argsForLane, ...args], splitEnv);
+      assert.ifError(run.error);
+      assert.equal(run.status, status, run.stderr);
+      return commands(run.stderr);
+    };
+    const splitCommands = await policyRun("split", 1);
+    const split = await readSummary(join(root, "results/split.json"));
+    assert.equal(runnerRecord(split.summary.counts, "split counts").failed, 1);
+    const failedPolicy = onlyFile(split.files);
+    assert.equal(failedPolicy.path, policyFile.path);
+    assert.equal(runnerRecord(failedPolicy.cleanup, "policy cleanup").status, "passed");
+    assert.deepEqual(splitCommands, [...unknownOrdinalCommands, `${splitHint} 1.`]);
+
+    // Even selecting the only policy file explicitly is a focused run.
+    assert.deepEqual(
+      await policyRun("split-focused", 1, "--file", policyFile.path),
+      unknownOrdinalCommands,
+    );
+
+    for (const { path } of installers) {
+      await writeFile(join(root, path), passingCase);
+    }
+    // The wrapper imports the declaration just as the Compose installer does, so
+    // Node reports the actual declaration as the nested terminal's source.
+    await writeFile(
+      join(root, installerFailure.path),
+      'await import("./local-first-agent-real.test.mjs");\n',
+    );
+    const nativeDeclaration = join(root, "tests/integration/local-first-agent-real.test.mjs");
+    const proofModule = new URL("../helpers/local-first-agent-native.mjs", import.meta.url).href;
+    const controller = join(root, "controller-proof");
+    await writeFile(
+      controller,
+      `#!${process.execPath}
+process.stdout.write('OCE_NATIVE_FIRST_AGENT_PROOF {"verified":false,"stage":"model-outcome","modelPhase":"initial","detail":"private-controller-proof"}\\n');
+process.exitCode = 1;
+`,
+      { mode: 0o700 },
+    );
+    await writeFile(
+      nativeDeclaration,
+      `
+import test from "node:test";
+import { assertNativeWorkerProofInController } from ${JSON.stringify(proofModule)};
+function reportFailure(failureStage) {
+  throw Object.assign(new Error("::warning::private-proof-canary"), {
+    openclawCiDiagnostic: { kind: "native-first-agent-proof", failureStage },
+  });
+}
+test(${JSON.stringify(parentCase)}, async (t) => {
+  const options = {
+    stateDirectory: ${JSON.stringify(root)},
+    state: {
+      containerEngine: ${JSON.stringify(controller)},
+      repository: ${JSON.stringify(root)},
+      composeProject: "test-only",
+    },
+    environment: {},
+  };
+  await t.test("different proof stage", () => reportFailure("exec-proof"));
+  await t.test("initial proof sibling", (context) =>
+    assertNativeWorkerProofInController(context, options));
+  await t.test(${JSON.stringify(nativeCase)}, (context) =>
+    assertNativeWorkerProofInController(context, {
+      ...options,
+      session: { key: "private-session-key", sessionId: "private-session-id" },
+    }),
+  );
+});`,
+    );
+    const installerResults = join(root, "results/split-installers.json");
+    const installerSplit = await runRunnerAsync(
+      laneArgs(root, "openshell-installers", "state/split-installers.jsonl", installerResults),
+      splitEnv,
+    );
+    assert.ifError(installerSplit.error);
+    assert.equal(installerSplit.status, 1, installerSplit.stderr);
+    const installer = await readSummary(installerResults);
+    assert.equal(installer.summary.exitCode, 1);
+    assert.deepEqual(
+      installer.files.map(({ path, status }) => [path, status]),
+      installers.map(({ path }) => [path, path === installerFailure.path ? "failed" : "passed"]),
+    );
+    const installerOutcome = installer.files.find(({ path }) => path === installerFailure.path);
+    assert.ok(installerOutcome);
+    assert.equal(installerOutcome.nodeExitCode, 1);
+    assert.deepEqual(installerOutcome.cleanup, { status: "passed" });
+    assert.deepEqual(commands(installerSplit.stderr), [
+      ...unknownOrdinalCommands,
+      `${splitHint} 2.`,
+      "::notice title=Native first-Agent proof failure::The registered native redeployment case reported a failure at proof stage model-outcome.",
+      "::notice title=Native first-Agent model-outcome phase::The registered native redeployment case reported a model-outcome failure during its resumed proof.",
+    ]);
+    const modelOutcome = { kind: "native-first-agent-proof", failureStage: "model-outcome" };
+    assert.deepEqual(
+      fileTests(installerOutcome).map(({ name, status, error }) => [
+        name,
+        status,
+        testError(error)?.diagnostic,
+      ]),
+      [
+        [
+          "different proof stage",
+          "failed",
+          { kind: "native-first-agent-proof", failureStage: "exec-proof" },
+        ],
+        ["initial proof sibling", "failed", { ...modelOutcome, modelPhase: "initial" }],
+        [nativeCase, "failed", { ...modelOutcome, modelPhase: "resumed" }],
+        [parentCase, "failed", undefined],
+      ],
+    );
+
+    // Feed the runner's real evidence reader terminal events. Keep the siblings
+    // first to detect attribution to a sibling when the named case has no usable diagnostic.
+    const failure = (name: string, diagnostic: unknown) => ({
+      type: "test:fail",
+      data: {
+        file: nativeDeclaration,
+        line: 1,
+        name,
+        nesting: 1,
+        testType: "test",
+        error: { location: {}, diagnostic },
+      },
+    });
+    const siblings = [
+      failure("different proof stage", { ...modelOutcome, failureStage: "exec-proof" }),
+      failure("initial proof sibling", { ...modelOutcome, modelPhase: "initial" }),
+    ];
+    const selected = (
+      diagnostic: unknown,
+      relativePath = installerFailure.path,
+      interrupted = false,
+    ) => {
+      const events = [
+        ...siblings,
+        failure(nativeCase, diagnostic),
+        ...(interrupted ? [{ type: "test:interrupted", data: {} }] : []),
+      ];
+      const stdout = events.map((event) => JSON.stringify(event)).join("\n");
+      const evidence: FileEvidence = {
+        measurements: [],
+        testRunExercised: false,
+        tests: [],
+        skippedSuites: [],
+      };
+      readFileEvidence(
+        { stdout, status: 1, signal: null },
+        {
+          root,
+          absolutePath: join(root, relativePath),
+          relativePath,
+          laneName: "openshell-installers",
+          expectedTests: [nativeCase],
+          env,
+          focused: false,
+        },
+        evidence,
+        [],
+      );
+      return evidence[splitCaseFailure];
+    };
+    const resumed = { ...modelOutcome, modelPhase: "resumed" };
+    const initial = { ...modelOutcome, modelPhase: "initial" };
+    assert.deepEqual(selected(initial), initial);
+    assert.deepEqual(
+      selected(resumed, "tests/integration/local-first-agent-openshell-k3d-real.test.mjs"),
+      modelOutcome,
+    );
+    assert.equal(selected(resumed, installerFailure.path, true), undefined);
+    assert.equal(selected(undefined), undefined);
+    assert.equal(
+      selected({ ...modelOutcome, failureStage: "private\n::warning::stage" }),
+      undefined,
+    );
+    for (const modelPhase of [undefined, "resumed\n::warning::private-phase-canary"]) {
+      assert.deepEqual(selected({ ...modelOutcome, modelPhase }), modelOutcome);
+    }
+
+    await writeFile(
+      policyPath,
+      `import test from "node:test";\ntest(${JSON.stringify(policyCase)}, () => {});\n`,
+    );
+    assert.deepEqual(await policyRun("split-green", 0), []);
   },
 );
 
@@ -211,12 +574,12 @@ syncBuiltinESMExports();
   assert.ifError(result.error);
   assert.equal(result.signal, null);
   assert.equal(await readFile(injected, "utf8"), "faulted");
-  const artifact = await readFile(resultPath, "utf8");
-  const summary = JSON.parse(artifact) as RunSummary;
-  const outcome = onlyFile(summary);
-  assert.equal(outcome.cleanup.status, "passed");
+  const { artifact, summary, files } = await readSummary(resultPath);
+  const outcome = onlyFile(files);
+  assert.equal(runnerRecord(outcome.cleanup, "pipe cleanup").status, "passed");
   assert.equal(await readFile(state, "utf8"), `${file}\n`);
   // The runner preserves native child exit codes, including failures other than 1.
+  assert.ok(typeof result.status === "number");
   assert.notEqual(result.status, 0);
   assert.equal(result.status, outcome.nodeExitCode);
   assert.equal(result.status, summary.exitCode);
@@ -243,16 +606,16 @@ test("run records a sanitized file failure after all reported cases pass", async
   );
 
   const result = runRunnerSync(laneArgs(root, "failure", "state/file-failure.jsonl", resultsPath));
-  const artifact = await readFile(resultsPath, "utf8");
-  const summary = JSON.parse(artifact) as RunSummary;
-  const file = onlyFile(summary);
+  const { artifact, summary, files } = await readSummary(resultsPath);
+  const file = onlyFile(files);
   assert.equal(result.status, 1);
   assert.equal(file.status, "failed");
   assert.equal(file.nodeExitCode, result.status);
-  assert.equal(summary.counts.passed, 2);
-  assert.equal(summary.counts.failed, 0);
+  const counts = runnerRecord(summary.counts, "file failure counts");
+  assert.equal(counts.passed, 2);
+  assert.equal(counts.failed, 0);
   assert.deepEqual(
-    file.tests.map(({ name, status }) => [name, status]),
+    fileTests(file).map(({ name, status }) => [name, status]),
     [
       ["first pass", "passed"],
       ["second pass", "passed"],
@@ -294,12 +657,13 @@ test("run records failed, skipped, todo, and passed dispositions separately", as
     laneArgs(root, "dispositions", "state/dispositions.jsonl", resultsPath),
   );
 
+  assert.ok(typeof result.status === "number");
   assert.notEqual(result.status, 0);
-  const summary = await readSummary(resultsPath);
+  const { summary, files } = await readSummary(resultsPath);
   assert.equal(summary.status, "failed");
   assert.deepEqual(summary.counts, { passed: 1, failed: 1, skipped: 1, todo: 1, total: 4 });
   assert.deepEqual(
-    onlyFile(summary).tests.map((entry) => [entry.name, entry.status]),
+    fileTests(onlyFile(files)).map(({ name, status }) => [name, status]),
     [
       ["passes", "passed"],
       ["fails", "failed"],
@@ -307,6 +671,81 @@ test("run records failed, skipped, todo, and passed dispositions separately", as
       ["todo case", "todo"],
     ],
   );
+});
+
+test("run reports only settled released-controller history statuses", async (t) => {
+  const root = await createRunnerFixture(t);
+  const resultsPath = join(root, "results/released-history.json");
+  const helper = new URL("../helpers/released-controller-history.ts", import.meta.url);
+  const kind = "released-controller-history";
+  const privateValue = "synthetic-private-command-output";
+  const malformed = `{"kind":${JSON.stringify(kind)},"status":${JSON.stringify(privateValue)}`;
+  const completed = JSON.stringify({
+    event: "migration.checked",
+    history: "completed",
+    extra: privateValue,
+  });
+  const refused = JSON.stringify({
+    event: "migration.failed",
+    code: "MIGRATION_HISTORY_UNSUPPORTED",
+    extra: privateValue,
+  });
+  const outcomes = [
+    { code: 0, stdout: completed },
+    { code: 1, stderr: `${privateValue}\n${refused}\n` },
+    { code: 0, stdout: `${completed}\n${completed}` },
+    { code: 0, stdout: `{"event":${privateValue}` },
+    { code: 0, stderr: completed },
+    { code: 0, stdout: completed, stderr: refused },
+    { code: 1, stderr: `${privateValue} text containing ${refused}` },
+    { code: 1, stdout: completed, stderr: refused },
+    { code: 1, stderr: `${refused}\n${refused}` },
+    // Valid-looking events cannot establish a result after interruption or Docker failure.
+    { code: 0, killed: true, stdout: completed },
+    { code: 1, signal: "SIGTERM", stderr: refused },
+    { code: "ABORT_ERR", stdout: completed },
+    { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", stdout: completed },
+    ...[124, 125, 126, 127, 137, 143].map((code) => ({ code, stdout: completed })),
+  ];
+  await writeSingleFileRunnerLane(
+    root,
+    "released-history",
+    "tests/integration/released-history.test.ts",
+    `import test from "node:test";
+import { releasedControllerHistoryStatus } from ${JSON.stringify(helper.href)};
+test("released history measurements", (t) => {
+  const prefix = "openclaw-ci-measurement ";
+  const kind = ${JSON.stringify(kind)};
+  const privateValue = ${JSON.stringify(privateValue)};
+  for (const outcome of ${JSON.stringify(outcomes)}) {
+    const status = releasedControllerHistoryStatus({
+      killed: false, signal: null, stdout: "", stderr: "", ...outcome,
+    });
+    if (status !== undefined) {
+      t.diagnostic(prefix + JSON.stringify({ kind, status, argv: privateValue }));
+    }
+  }
+  t.diagnostic(prefix + JSON.stringify({ kind, status: privateValue }));
+  t.diagnostic(prefix + ${JSON.stringify(malformed)});
+});`,
+  );
+  const result = runRunnerSync(
+    laneArgs(root, "released-history", "state/released-history.jsonl", resultsPath),
+  );
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.signal, null);
+  const { artifact, files } = await readSummary(resultsPath);
+  assert.deepEqual(
+    onlyFile(files).measurements,
+    ["current", "unsupported", ...Array.from({ length: 7 }, () => "unconfirmed")].map((status) => ({
+      kind,
+      status,
+    })),
+  );
+  for (const output of [result.stdout, result.stderr, artifact]) {
+    assert.equal(output.includes(privateValue), false);
+  }
 });
 
 test("run keeps the enrollment operation pending when the parent is interrupted", async (t) => {
@@ -361,27 +800,28 @@ test("run keeps the enrollment operation pending when the parent is interrupted"
   const run = runRunnerSync(laneArgs(root, "enrollment", "state/enrollment.jsonl", results));
   assert.ifError(run.error);
   assert.equal(run.status, 1);
-  const summary = await readSummary(join(root, results));
-  assert.equal(summary.files.length, modes.length);
+  const { files: outcomes } = await readSummary(join(root, results));
+  assert.equal(outcomes.length, modes.length);
   assert.equal(await readFile(join(root, "late-body-finished"), "utf8"), "yes");
   for (const [index, mode] of modes.entries()) {
-    const file = summary.files[index];
+    const file = outcomes[index];
     assert.ok(file);
+    assert.equal(file.path, files[index]?.path);
     assert.equal(file.nodeExitCode, mode === "passed" ? 0 : 1);
-    assert.equal(file.tests.length, 2);
+    const tests = fileTests(file);
+    assert.equal(tests.length, 2);
+    const row = requireTestResult(tests, "row");
+    const parent = requireTestResult(tests, "parent");
     if (mode === "rejected") {
-      assert.equal(
-        file.tests.find(({ name }) => name === "row")?.error?.message,
-        "synthetic fixture error",
-      );
+      assert.equal(testError(row.error)?.message, "synthetic fixture error");
     } else if (mode !== "passed") {
       assert.match(
-        file.tests.find(({ name }) => name === "parent")?.error?.message ?? "",
+        runnerText(testError(parent.error)?.message, "timeout message"),
         /test timed out after 100ms/,
       );
     }
     assert.deepEqual(
-      file.measurements ?? [],
+      file.measurements === undefined ? [] : file.measurements,
       mode === "body" || mode === "cleanup"
         ? [
             {

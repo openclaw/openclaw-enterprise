@@ -22,8 +22,8 @@ import {
   WORKSPACE_DEFAULTS,
   WORKSPACE_DEFAULTS_ID,
   WORKSPACE_DEFAULTS_VERSION,
-} from "../../packages/contracts/src/workspace-defaults.mjs";
-import { temporaryDirectorySync } from "../helpers/temporary-directory.mjs";
+} from "../../packages/contracts/src/index.ts";
+import { temporaryDirectorySync } from "../helpers/temporary-directory.ts";
 
 const executable = process.env.OCC_TEST_WORKSPACE_OPENCLAW_PATH;
 const image = executable === undefined ? process.env.OCC_TEST_RUNTIME_IMAGE : undefined;
@@ -323,9 +323,22 @@ test(
     const copied = f.execute(
       `const fs = require("node:fs");
        const path = require("node:path");
-       let root = path.dirname(fs.realpathSync(process.env.OPENCLAW_EXECUTABLE));
-       while (JSON.parse(fs.readFileSync(path.join(root, "package.json"))).name !== "openclaw") {
-         root = path.dirname(root);
+       let directory = path.dirname(fs.realpathSync(process.env.OPENCLAW_EXECUTABLE));
+       let root;
+       for (let depth = 0; depth < 4; depth++) {
+         const manifest = path.join(directory, "package.json");
+         if (fs.existsSync(manifest) && JSON.parse(fs.readFileSync(manifest, "utf8")).name === "openclaw") {
+           root = directory;
+           break;
+         }
+         const parent = path.dirname(directory);
+         if (parent === directory) {
+           break;
+         }
+         directory = parent;
+       }
+       if (root === undefined) {
+         throw new Error("Could not locate the openclaw package from the runtime executable");
        }
        const target = ${JSON.stringify(changedRuntime)};
        fs.mkdirSync(target);

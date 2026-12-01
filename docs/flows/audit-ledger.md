@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-11-12"
-last_updated_session: "authoring-run/09158870-8481-4ef1-9ff0-f1e2d5ae4df9"
+updated: "2026-11-24"
+last_updated_session: "authoring-run/57f5eb0a-0165-4fce-afd2-db468006930b"
 ---
 
 # Audit ledger flow
@@ -94,7 +94,34 @@ The event action is
 This includes rejections from request validation and authentication before the
 handler starts.
 
-Both records carry the API-generated request ID, registered operation,
+During graceful shutdown, OCC waits for covered non-streaming handlers and any
+in-flight result audit attempts to settle before closing State, even if the
+client disconnects. This includes early rejections already writing their result
+and HTTP `503` refusals returned when a request reaches a handler while a drain
+is active. This wait excludes admitted Agent chat handlers, which can take over
+the socket. If requests remain after sockets close, `http.audit_drain_started`
+reports their count and the oldest pending request and operation IDs. On
+completion, `http.audit_drain_finished` reports the elapsed milliseconds and an
+outcome.
+
+- `recorded` means OCC saved the result audits for this wait. Requests can
+  still have failed.
+- `reconcile` warns that at least one outcome needs investigation. It names
+  the first affected request. `AUDIT_RESULT_UNCONFIRMED` means OCC could
+  not confirm the audit append. `COMMIT_OUTCOME_UNKNOWN` means PostgreSQL
+  may still commit the change, even after the API exits.
+
+For `occ-api` records, the Collector exports `request.id` when present and
+`occ.audit_drain.pending` at the start. At the end it exports
+`occ.audit_drain.outcome`, either warning code in `occ.code` when applicable,
+and `duration_ms` for waits up to ten minutes. The operation ID stays local.
+
+Check `http.audit_append_failed` and `http.commit_outcome_unknown` for
+other affected requests. A forced stop can leave no finish event. Keep
+writers stopped during maintenance until outstanding transactions settle.
+Check the resource and mutation audit before retrying a write.
+
+The admission and result records carry the API-generated request ID, registered operation,
 HTTP method, and Installation ID. The result adds the HTTP status. The hook
 uses the authenticated actor when identity resolution succeeded. A result
 describes the response OCC prepared. If its append fails, the hook logs
@@ -102,7 +129,7 @@ describes the response OCC prepared. If its append fails, the hook logs
 handler still owns its own permission checks and any audit record for a change.
 If a separate authorization-denial record fails to save on a covered route,
 the API logs the write failure and usually sends the selected refusal.
-A [device login scope denial](credential-source-refresh.md) requires its own
+A [device login scope denial](credential-source-lifecycle.md#device-authorization-and-configuration) requires its own
 record and returns HTTP `503` if that write fails. A permission denial that
 uses HTTP `404` to conceal a resource still records outcome `denied`.
 
@@ -145,10 +172,11 @@ The caller can append alongside resource changes in one unit of work. The
 standalone PostgreSQL audit sink opens its own transaction. With Control Plane
 audit enabled, PostgreSQL limits each statement and lock wait in the API's
 standalone audit write to two seconds. Separately, the work queue commits queue
-and claim events with the corresponding change. The queue event records the API
-request ID when a request started the work. The claim event carries a distinct
-attempt ID. That ID also identifies later evidence for the same claim. A claim
-insert failure leaves the job available.
+and claim events with the corresponding change. When the API supplies a request
+ID, the queue event records it from
+`packages/occ/src/controller-work-recorder.ts:record`.
+The claim event carries a distinct attempt ID. That ID also identifies later
+evidence for the same claim. A claim insert failure leaves the job available.
 
 The worker uses `transactWithQueue` for some transitions. It also calls pool-backed
 stale-work recovery, which issues two separate SQL statements. Each statement is
@@ -159,8 +187,17 @@ work `failed_permanent`) are ordinary details, not reserved metadata.
 
 ### 4. The transaction owner finishes or fails
 
-`packages/occ/src/state/postgres-state.ts:PostgresPlatformState` and
+`packages/occ/src/controller-transactions.ts:createControllerTransactions`,
+`packages/occ/src/state/postgres-state.ts:PostgresPlatformState`, and
 `packages/occ/src/ports/transaction.ts:RepositoryTransactionLifetime`
+
+Nested controller mutations use the current unit of work. The transaction scope
+keeps any registered compensation callbacks with that unit. Definite failures
+run compensation. OCC propagates an unknown commit before invoking these callbacks.
+
+PostgreSQL binds the read projection directly to the transaction lifetime.
+A write binds the unit of work and registers it for audit and Native IAM
+operations on the same client.
 
 After the callback returns, State closes admission to repository operations and
 waits for already admitted operations to settle before committing. On failure it
@@ -205,8 +242,8 @@ copies and array are immutable.
 
 ### 6. The Agent audit API saves a disclosure for each page
 
-`apps/controller/src/http/agent-audit.ts:createAgentAuditReader` and
-`packages/occ/src/index.ts:OpenClawController.listAgentAuditEvents`, and
+`apps/controller/src/http/agent-audit.ts:createAgentAuditReader`,
+`packages/occ/src/agent-audit-reader.ts:listAgentAuditEvents`, and
 `apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
 
 When audit is enabled, composition supplies the PostgreSQL audit reader. The
@@ -235,7 +272,7 @@ to the same session, Agent, and window.
   Namespace mismatch, or reserved persistence metadata. Invalid persisted event
   values or JSON can make the entire internal list fail.
 - The `postgres-platform` test lane checks request records, Agent result scope,
-  failed admission writes, and refusals during an audit outage in
+  shutdown after a client disconnects, failed admission writes, and refusals during an audit outage in
   `tests/integration/postgres-api-request-audit.test.ts`. It checks
   worker claim writes in `tests/integration/postgres-worker-audit.test.ts`.
 - `tests/integration/postgres-agent-audit-read.test.ts` exercises the Agent
@@ -259,6 +296,8 @@ to the same session, Agent, and window.
 
 ## Changelog
 
+- 2026-11-24 01:02: Describe how shutdown waits for request result audits after a disconnect. (authoring-run/57f5eb0a-0165-4fce-afd2-db468006930b - 04dc50d43cda589166b395f130b01b5a60015c20)
+- 2026-11-22 10:38: Trace how PostgreSQL binds repository methods for read and write transactions. (authoring-run/11295583-8a4b-4157-9cd9-4c7a768ae999 - b766b8ed991110ad86ce9e44adb59215ddb91293)
 - 2026-11-12 16:19: Explain how Native IAM counts Agent audit grants for account and key management. (authoring-run/09158870-8481-4ef1-9ff0-f1e2d5ae4df9 - 9912bddae4ac3d94e9f4d22c6283d957a4cf1e9a)
 - 2026-11-12 16:19: Trace how composition supplies the Agent audit reader and verifies its IAM Driver. (authoring-run/0262148b-40f3-48c2-a3e1-546feb2e265b - 9912bddae4ac3d94e9f4d22c6283d957a4cf1e9a)
 - 2026-11-12 15:31: Trace how a successful Agent read saves the verified Agent and Namespace IDs. (authoring-run/bb7f16b1-d73b-4957-b5bb-212692e7ada9 - 8658496ea654b960bebabca40d18c7d71994db50)

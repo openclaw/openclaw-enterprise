@@ -45,14 +45,17 @@ func startupError(stage string, err error) error {
 }
 
 func startupFailureDetails(err error) (string, bool) {
-	// Inspect only the selected primary wrapper. Searching an errors.Join tree
-	// could misattribute an unclassified primary to a tagged cleanup failure.
-	if failure, ok := err.(*startupFailure); ok {
-		switch failure.stage {
-		case "canceled", "deadline", "controller-image-import", "routing", "network-verification", "network-cleanup", "registry-detach", "platform-namespace", "openshell-preparation", "rollback":
-			return failure.stage, failure.cleanupFailed
+	// Inspect only the selected primary wrapper and ordinary single-error
+	// wrapping. Searching an errors.Join tree could misattribute an
+	// unclassified primary to a tagged cleanup failure.
+	for current := err; current != nil; current = errors.Unwrap(current) {
+		if failure, ok := current.(*startupFailure); ok {
+			switch failure.stage {
+			case "canceled", "deadline", "controller-image-import", "codex-sandbox-preparation", "routing", "network-verification", "network-cleanup", "registry-detach", "platform-namespace", "openshell-preparation", "rollback":
+				return failure.stage, failure.cleanupFailed
+			}
+			return "unknown", failure.cleanupFailed
 		}
-		return "unknown", failure.cleanupFailed
 	}
 	if singleStartupCause(err) == context.Canceled {
 		return "canceled", false

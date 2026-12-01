@@ -20,7 +20,7 @@ exactly one lane. The same audit covers `tests/conformance/`, `tests/browser/`,
 and `tests/docs/`. Check registration without running tests or provisioning resources:
 
 ```sh
-node scripts/ci/run-tests.mjs audit
+node scripts/ci/run-tests.ts audit
 ```
 
 The audit fails for unmapped files, duplicate ownership, missing files, or invalid
@@ -28,11 +28,18 @@ lane/group definitions. Registration does not mean a test runs on every PR:
 the check pages distinguish ordinary CI, manual/advisory workflows, and lanes
 with [no GitHub workflow](../manual-tests.md). Each manifest is the exact file and selector inventory.
 
+On eligible pull requests and main pushes, Checks and Conformance 2 emits a test-graph
+advisory after the required workspace typecheck. It reports owner hints for indexed TypeScript and runtime changes in ordinary and Full Integration-only lanes,
+index coverage, fallback reasons, and zero test omissions. The notice is untrusted
+evidence from the tested checkout. Type-only edges can overselect; JavaScript and
+runtime relationships remain incomplete. CI Impact still selects actual checks. If
+the graph is missing or incomplete, retain ordinary coverage.
+
 To find the owning lane for a file name or path fragment, run from the repository root:
 
 ```sh
 node --input-type=module - local-first-agent <<'JS'
-import { loadTestSuites } from './scripts/ci/test-suites.mjs';
+import { loadTestSuites } from './scripts/ci/test-suites.ts';
 
 const { lanes } = loadTestSuites('scripts/ci/test-suites.json');
 
@@ -90,7 +97,7 @@ artifact from the same workflow run and source. If that artifact has expired,
 rerun the producer as well. Local runs without an artifact selection keep their
 source-building path.
 
-The producer's build has a provisional 180-minute limit within a 240-minute job.
+The producer's build has a 40-minute limit within a 60-minute job.
 These limits allow measurement of cold builds; they are not expected build times.
 The **CI runtime image timing** notice measures source argument preparation,
 the Buildx build and OCI export. Local image verification follows the notice.
@@ -142,17 +149,17 @@ gh api --paginate "repos/$REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100
       {id, name, expired, expires_at, digest, size_in_bytes, workflow_run}'
 ```
 
-Require one image artifact and, for the small download below, one receipt artifact,
-with `expired: false`, a future `expires_at`, and
-`workflow_run.id` / `workflow_run.head_sha` matching the selected run and source.
-Record both artifact IDs and digests. These artifacts expire after **one day**;
-an absent or expired artifact cannot satisfy this lookup. The API `digest`
-identifies the downloaded artifact ZIP, not the image manifest. If the separate
-receipt upload is missing, the image archive also contains `receipt.json`; inspect
-it during a separately verified image transfer.
+CI keeps the runtime archive for **one day** and uploads a separate receipt for
+**seven days**. If you saved `runtime.tar` locally, you can still check its digest
+after the archive expires. A job that needs the expired archive must rerun the
+producer. If the separate receipt upload failed, the image artifact also
+includes `receipt.json` while that artifact remains available.
 
-Download only the small receipt into a fresh directory to inspect the platform
-and image identities before transferring the image:
+For each artifact you download, require exactly one match for the selected attempt.
+Check that `expired` is `false`, `expires_at` is in the future, and
+`workflow_run.id` and `workflow_run.head_sha` match the selected run and source.
+Record the artifact ID and ZIP digest. To inspect the receipt without downloading
+the image, use a fresh directory.
 
 ```bash
 RECEIPT_DIR="$(mktemp -d)"
@@ -164,12 +171,13 @@ jq '{sourceSha, runId, producerAttempt, platform, archiveSha256,
 
 Compare `sourceSha` with the intended Enterprise commit, `runId` with `RUN_ID`,
 `producerAttempt` with the successful `PRODUCER_ATTEMPT`, and `platform` with the
-local target platform. Its `archiveSha256` covers `runtime.tar`. Discovery and a matching receipt
-alone do not verify downloaded image bytes, native behavior or installed
-acceptance. The existing runtime-artifact helper accepts only same-workflow
-consumers; there is no supported local import command. Do not set `GITHUB_*`
-variables to bypass that check. Retain this evidence when planning separately
-verified local reuse or a source build. For release-qualified image transfer,
+local target platform. Compare the SHA-256 of your saved `runtime.tar` with
+`archiveSha256`. A match verifies the archive bytes. It cannot tell you which
+image a job ran or whether that image works on your installation.
+
+The runtime artifact helper accepts only same-workflow consumers. Do not set
+`GITHUB_*` variables to bypass that check. There is no supported local import
+command. For release-qualified image transfer,
 follow [native image checks](../../release/containers.md#check-native-images-without-publication).
 
 ## Results and cleanup
@@ -206,7 +214,7 @@ clean up a lane with one command. Its parent directory must already exist, belon
 to the runner's user, and deny group and other write access:
 
 ```sh
-node scripts/ci/run-tests.mjs run checks-baseline-1 --lifecycle complete \
+node scripts/ci/run-tests.ts run checks-baseline-1 --lifecycle complete \
   --attempt "$HOME/oce-profile-wire-attempt-1" \
   --file tests/conformance/openshell-provider-profile-wire.test.ts
 ```
@@ -227,7 +235,7 @@ before the runner starts Docker. If pnpm reports a stale installation, run
 runner’s `--root` option does not change the directory pnpm checks.
 
 ```sh
-corepack pnpm exec node scripts/ci/run-tests.mjs run postgres-platform --lifecycle complete \
+corepack pnpm exec node scripts/ci/run-tests.ts run postgres-platform --lifecycle complete \
   --attempt "$HOME/oce-postgres-idle-attempt-1" \
   --file tests/integration/postgres-connection-auth.test.ts \
   --test-name 'the pool survives PostgreSQL terminating an idle backend'
@@ -276,6 +284,13 @@ share a 30-minute deadline unless `CI_RUNNER_DEADLINE_MS` supplies an absolute U
 millisecond deadline. Cleanup has its own `CI_RUNNER_CLEANUP_TIMEOUT_MS` allowance
 (default 120 seconds). This mode does not promise immediate interruption.
 
+After preparation succeeds, complete mode keeps `state.json` until final cleanup,
+including when the journal has no resources. If the expected journal disappears,
+the result reports `cleanup-state-missing` and `reconciliation-required`. The
+runner stops automatic cleanup after it confirms the loss. Retain the attempt
+directory and reconcile the ownership and status of remaining resources before
+acting. Preparation can fail before creating a journal.
+
 A timeout, lost phase result or unconfirmed process termination produces
 `reconciliation-required` and prevents a later cleanup phase. Command owners stop
 their process groups when their phase loses its parent. Retain the attempt,
@@ -283,8 +298,8 @@ confirm its processes have stopped, then use the existing cleanup command below
 with its `state.json`. Do not remove another attempt's resources. SIGKILL or host
 failure can prevent a final result; a missing result is not cleanup evidence.
 
-The [runner](../../../scripts/ci/run-tests.mjs) starts each phase through a private IPC channel.
-[Preparation](../../../scripts/ci/prepare.mjs) and
+The [runner](../../../scripts/ci/run-tests.ts) starts each phase through a private IPC channel.
+[Preparation](../../../scripts/ci/prepare.ts) and
 [cleanup](../../../scripts/ci/cleanup.ts) report their owned command groups.
 The runner checks that these groups have stopped before it starts cleanup.
 
@@ -298,15 +313,15 @@ From the checkout root on a disposable host, prepare the lane and keep its priva
 state file until cleanup completes.
 
 ```sh
-corepack pnpm exec node scripts/ci/prepare.mjs --lane <lane> --state <private-state-file>
-node scripts/ci/run-tests.mjs run <lane> --state <private-state-file> --results <results-file>
-node scripts/ci/cleanup.mjs --state <private-state-file>
+corepack pnpm exec node scripts/ci/prepare.ts --lane <lane> --state <private-state-file>
+node scripts/ci/run-tests.ts run <lane> --state <private-state-file> --results <results-file>
+node scripts/ci/cleanup.ts --state <private-state-file>
 ```
 
 Run cleanup after preparation or test failures too. See [local browser diagnostics](../local.md#browser-failure-diagnostics) and the [CI flow](../../flows/github-actions-testing.md) for failure evidence.
 
 For focused local proof, first validate the exact manifest path with
-`node scripts/ci/run-tests.mjs check-selection <lane> --file <manifest-path>`.
+`node scripts/ci/run-tests.ts check-selection <lane> --file <manifest-path>`.
 Then prepare the lane and pass the same `--file` argument to `run`. The `run`
 command also accepts `--test-name` for the top-level cases described
 above; `check-selection` validates only the file. Omit both selection arguments

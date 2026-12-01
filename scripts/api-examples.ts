@@ -110,12 +110,16 @@ const source = {
   id: id("cs"),
   namespaceId,
   name: "Model credentials",
-  type: "openai",
-  config: {},
-  secrets: { api_key: secretRef },
-  ownerCapability: "credential_gateway",
+  type: "static",
+  config: { provider_preset: "openai" },
   state: "ready",
+  createdAt: time,
   ref: { kind: "credential_source", namespaceId, id: id("cs") },
+};
+const codexAccountSource = {
+  kind: "credential_source",
+  namespaceId,
+  id: "cs_123e4567-e89b-42d3-a456-426614174004",
 };
 const account = { id: id("sa"), namespaceId, name: "Model service account" };
 const role = {
@@ -152,7 +156,7 @@ const provisioning = {
 };
 const device = {
   status: "pending",
-  session: secretRef,
+  session: { namespaceId, id: "sec_123e4567-e89b-42d3-a456-426614174001" },
   userCode: "ABCD-EFGH",
   verificationUrl: "https://auth.example.com/device",
   expiresAt: "2026-10-01T12:15:00.000Z",
@@ -163,6 +167,18 @@ const plugin = {
   name: "Documentation",
   description: "Search the documentation service.",
   tools: null,
+};
+const pluginPackageArchive =
+  "H4sIAAAAAAACA+3UzU7EIBQFYNZ9ioa4tPzEjpPwBsbZzROQGdKihRKgLjS+u0wxYzJ7GxPPt6G5t7QL7iFMy2A9e0mzJ79FFI99v67F7Srkbnd9XutSyIc9aQXZwJKyjuX35H/6oHfpNBqnqaJjziEpzvVgfO7COhmJzXHg9ZXEJRNM8NphtbiODr2nXjtTvhFNmGO2fiilNxOTLU1F1330k8Bfk17tNCVej40fn58OB+bOG+df9jf5l/tyJSD/G+i6rrlEV7V1BJqzSadoQy7BVe1xcU5H+25a/d1nzWXHTz2P5tpBmgAAAAAAAAAAAAAAAAAAAAC29wVtDqOTACgAAA==";
+const publishedPluginRelease = {
+  archiveSha256: "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
+  name: "reporting",
+  version: "1.0.0",
+  format: "agent-plugins",
+  digest: "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
+  skills: ["report"],
+  mcpServers: [],
+  unsupported: [],
 };
 const catalog = { plugins: [plugin], nextCursor: null };
 const repository = {
@@ -192,16 +208,58 @@ const authAccount = {
 const sessionKey = "example-session-binding-not-a-credential";
 
 const connectionTemplateId = id("ctp");
+const inferenceConnectionTemplateId = "ctp_223e4567-e89b-42d3-a456-426614174000";
+const modelProviderSettings = {
+  displayName: "Research inference",
+  baseUrl: "https://inference.example.com/v1",
+  protocol: "openai-responses",
+  models: [{ id: "research-model" }],
+  defaultModelId: "research-model",
+  connectionTemplateId: inferenceConnectionTemplateId,
+};
+const modelProvider = {
+  ...modelProviderSettings,
+  id: id("mpr"),
+  settingsFingerprint: "a".repeat(64),
+};
+const inferenceConfigurationId = "cfg_223e4567-e89b-42d3-a456-426614174000";
+const inferenceModelReference = "codex/research-model";
+const inferenceConfiguration = {
+  ...configuration,
+  agents: {
+    defaults: {
+      model: inferenceModelReference,
+      models: { [inferenceModelReference]: { agentRuntime: { id: "codex" } } },
+    },
+  },
+  models: {
+    providers: {
+      codex: {
+        ...configuration.models.providers.codex,
+        models: [{ id: "research-model", name: "research-model" }],
+      },
+    },
+  },
+};
+const inferenceAgent = {
+  ...agent,
+  id: "agt_223e4567-e89b-42d3-a456-426614174000",
+  name: "Research assistant",
+  configurationId: inferenceConfigurationId,
+  servicePrincipalId: "principal-research-agent",
+  modelProviderId: modelProvider.id,
+};
 const oauthClientId = id("ccr");
 const oauthClientInput = {
+  namespaceId,
   displayName: "Example provider client",
   clientId: "example-client",
+  issuer: "https://accounts.example.com",
   tokenEndpointAuthMethod: "client_secret_basic",
 };
 const oauthClient = {
   ...oauthClientInput,
-  issuer: "https://accounts.example.com",
-  tokenUrl: "https://accounts.example.com/token",
+  kind: "oauth2",
   id: oauthClientId,
   createdAt: time,
 };
@@ -209,12 +267,11 @@ const connectionTemplateInput = {
   mode: "manual",
   issuer: oauthClient.issuer,
   authorizationUrl: "https://accounts.example.com/authorize",
-  tokenUrl: oauthClient.tokenUrl,
-  oauthClientId,
+  tokenUrl: "https://accounts.example.com/token",
   scopes: ["profile.read"],
   destinations: [{ host: "api.example.com", port: 443, path: "/profile" }],
 };
-const connectionTemplate = {
+const createdConnectionTemplate = {
   id: connectionTemplateId,
   namespaceId,
   displayName: "Example account",
@@ -223,9 +280,14 @@ const connectionTemplate = {
     ...connectionTemplateInput,
     templateId: connectionTemplateId,
     authorizationParameters: {},
+    issuerVerification: { tokenEndpointAuthMethods: ["client_secret_basic"] },
     version: 1,
     createdAt: time,
   },
+};
+const connectionTemplate = {
+  ...createdConnectionTemplate,
+  current: { ...createdConnectionTemplate.current, version: 2 },
 };
 const mcpServerUrl = "https://tools.example.com/mcp";
 const discovered = {
@@ -234,35 +296,48 @@ const discovered = {
   issuers: [oauthClient.issuer],
   issuer: oauthClient.issuer,
   authorizationUrl: connectionTemplateInput.authorizationUrl,
-  tokenUrl: oauthClient.tokenUrl,
+  tokenUrl: connectionTemplateInput.tokenUrl,
   requestedScopes: ["profile.read"],
   resourceScopes: ["profile.read"],
   tokenEndpointAuthMethods: ["client_secret_basic"],
 };
 
-const savedAccount = {
-  issuer: oauthClient.issuer,
-  tokenUrl: oauthClient.tokenUrl,
-  oauthClientId,
-  clientId: oauthClient.clientId,
-  destinations: connectionTemplateInput.destinations,
-  requestedScopes: connectionTemplateInput.scopes,
-  grantedScopes: connectionTemplateInput.scopes,
+const oauthSourceId = "cs_123e4567-e89b-42d3-a456-426614174001";
+const oauthSource = {
+  id: oauthSourceId,
   namespaceId,
-  credentialSourceId: source.id,
-  ownerPrincipalId: userId,
+  name: "Example account",
+  type: "oauth2-refresh-token",
+  state: "ready",
   connectionTemplateId,
-  connectionTemplateVersion: 1,
   createdAt: time,
+  ref: { kind: "credential_source", namespaceId, id: oauthSourceId },
+  consent: {
+    kind: "connection_template",
+    version: 2,
+    oauthClientId,
+    ownerPrincipalId: userId,
+    requestedScopes: connectionTemplateInput.scopes,
+    grantedScopes: connectionTemplateInput.scopes,
+    issuer: oauthClient.issuer,
+    tokenUrl: connectionTemplateInput.tokenUrl,
+    clientId: oauthClient.clientId,
+    destinations: connectionTemplateInput.destinations,
+  },
 };
 
 export const parameterExamples = {
+  automationId: "cron-example",
+  expectedConfigRevision: "revision-1",
+  modelProviderId: modelProvider.id,
   "x-occ-session-key": "s".repeat(43),
   origin: "https://console.example.com",
   oauthClientId,
+  credentialClientId: oauthClientId,
   connectionTemplateId,
   key: "review-1",
   expectedConfigurationId: configurationId,
+  expectedActiveRevisionId: revisionId,
   expectedGeneration: "1",
   harnessOverrides: "{}",
   namespaceId,
@@ -271,6 +346,7 @@ export const parameterExamples = {
   revisionId,
   deploymentId: revisionId,
   secretId: secret.id,
+  sessionId: device.session.id,
   credentialSourceId: source.id,
   serviceAccountId: account.id,
   presetId: preset.id,
@@ -294,6 +370,7 @@ export const parameterExamples = {
   download: "false",
   tailLines: "100",
   sinceSeconds: "300",
+  offset: "0",
   limit: "20",
   cursor: "opaque-cursor-from-the-previous-response",
   code: "example-provider-code",
@@ -304,9 +381,25 @@ export const parameterExamples = {
 };
 
 export const requestExamples = {
+  createAgentAutomation: {
+    name: "Morning report",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
+    prompt: "Prepare a report.",
+  },
+  updateAgentAutomation: { expectedConfigRevision: "revision-1", enabled: false },
+  chatWithAgent: {
+    messages: [{ role: "user", content: "Reply with a short greeting." }],
+    stream: false,
+  },
   launchAgentNativeAdmin: {},
   confirmAgentNativeAdmin: { intentId: uuid, challenge: "c".repeat(43) },
-  startNamespaceConnection: { connectionTemplateId },
+  startNamespaceConnection: { connectionTemplateId, oauthClientId },
+  createModelProvider: modelProviderSettings,
+  updateModelProvider: {
+    ...modelProviderSettings,
+    expectedSettingsFingerprint: modelProvider.settingsFingerprint,
+  },
   createConnectionTemplate: {
     ...connectionTemplateInput,
     namespaceId,
@@ -314,13 +407,12 @@ export const requestExamples = {
   },
   updateConnectionTemplate: { displayName: "Engineering account" },
   discoverConnectionTemplate: { serverUrl: mcpServerUrl },
-  createOAuthClient: {
+  createCredentialClient: {
+    kind: "oauth2",
     ...oauthClientInput,
-    connectionTemplateId,
-    connectionTemplateVersion: 1,
     clientSecret: "example-client-secret",
   },
-  rotateOAuthClientSecret: { clientSecret: "replacement-example-client-secret" },
+  rotateCredentialClient: { kind: "oauth2", clientSecret: "replacement-example-client-secret" },
   deployAgent: {},
   deployAgentFirst: {
     key: "review-1",
@@ -329,9 +421,14 @@ export const requestExamples = {
   },
   bootstrapInstallation: { name: "Engineering" },
   createNamespace: { name: namespace.name },
-  createConfiguration: { kind: "agent", values: configuration },
+  createConfiguration: { kind: "agent", values: inferenceConfiguration },
   updateConfiguration: { expectedGeneration: 1, values: configuration },
-  createAgent: { name: agent.name, configurationId, executionMode: "dedicated", harnessAuth },
+  createAgent: {
+    name: inferenceAgent.name,
+    configurationId: inferenceConfigurationId,
+    modelProviderId: modelProvider.id,
+    executionMode: "dedicated",
+  },
   updateAgent: { configurationId, executionMode: "dedicated", harnessAuth },
   provisionAgent: {
     name: agent.name,
@@ -351,10 +448,11 @@ export const requestExamples = {
   createCredentialSource: {
     name: source.name,
     type: source.type,
-    config: {},
-    secrets: source.secrets,
+    config: source.config,
+    secret: "replace-with-your-authorized-model-key",
   },
-  updateCredentialSource: { adoption: "live", secrets: source.secrets },
+  updateCredentialSource: { secret: "replace-with-your-rotated-model-key" },
+  pushAgentCredentials: { sources: [source.id] },
   createServiceAccount: { name: account.name },
   createServiceAccountCredential: {},
   updateServiceAccountCredential: {
@@ -378,11 +476,26 @@ export const requestExamples = {
     authMethod: "api_key",
     apiKey: "replace-with-your-authorized-model-key",
   },
-  discoverAgentPlugins: { harnessId: "codex", secretRef },
-  discoverAgentPluginDetails: { harnessId: "codex", secretRef, pluginId: plugin.id },
+  previewPluginRelease: { archiveBase64: pluginPackageArchive },
+  publishPluginRelease: {
+    archiveBase64: pluginPackageArchive,
+    digest: publishedPluginRelease.digest,
+    archiveSha256: publishedPluginRelease.archiveSha256,
+  },
+  discoverAgentPlugins: { harnessId: "codex", credentialSource: codexAccountSource },
+  discoverAgentPluginDetails: {
+    harnessId: "codex",
+    credentialSource: codexAccountSource,
+    pluginId: plugin.id,
+  },
   discoverSavedAgentPlugins: {},
   discoverSavedAgentPluginDetails: { pluginId: plugin.id },
-  lookupChannelDirectory: { kind: "channels", secretId: secret.id, query: "engineering" },
+  lookupChannelDirectory: {
+    provider: "slack",
+    kind: "channels",
+    sourceId: source.id,
+    query: "engineering",
+  },
   startAgentDeviceAuthorization: { harnessId: "codex" },
   startSavedAgentDeviceAuthorization: { harnessId: "codex" },
   pollAgentDeviceAuthorization: {},
@@ -422,21 +535,57 @@ export const requestExamples = {
 
 // Values below are data members. The generator adds the common meta envelope.
 export const responseExamples = {
+  createAgentAutomation: {
+    id: "cron-example",
+    configRevision: "revision-1",
+    name: "Morning report",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
+    payload: { kind: "agentTurn", message: "Prepare a report." },
+  },
+  getAgentAutomation: {
+    id: "cron-example",
+    configRevision: "revision-1",
+    name: "Morning report",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
+  },
+  updateAgentAutomation: {
+    id: "cron-example",
+    configRevision: "revision-2",
+    name: "Morning report",
+    enabled: false,
+  },
+  listAgentAutomations: { jobs: [], total: 0, nextOffset: null },
+  listAgentAutomationRuns: { entries: [], total: 0, nextOffset: null },
+  createModelProvider: modelProvider,
+  updateModelProvider: modelProvider,
+  getModelProvider: modelProvider,
+  listModelProviders: [modelProvider],
+  listUsableModelProviders: [modelProvider],
+  chatWithAgent: {
+    id: "chatcmpl-example",
+    object: "chat.completion",
+    created: 1792411200,
+    model: "openclaw:main",
+    choices: [
+      { index: 0, message: { role: "assistant", content: "Hello." }, finish_reason: "stop" },
+    ],
+  },
   listUsableConnectionTemplates: [connectionTemplate],
-  listNamespaceConnections: [savedAccount],
+  listEligibleOAuthClients: [oauthClient],
   startNamespaceConnection: {
-    credentialSourceId: source.id,
     authorizationUrl: "https://accounts.example.com/authorize?state=example-state",
     expiresAt: time,
   },
   listConnectionTemplates: [connectionTemplate],
   getConnectionTemplate: connectionTemplate,
-  createConnectionTemplate: connectionTemplate,
+  createConnectionTemplate: createdConnectionTemplate,
   updateConnectionTemplate: { ...connectionTemplate, displayName: "Engineering account" },
   discoverConnectionTemplate: discovered,
-  listOAuthClients: [oauthClient],
-  createOAuthClient: oauthClient,
-  rotateOAuthClientSecret: oauthClient,
+  listCredentialClients: [oauthClient],
+  createCredentialClient: oauthClient,
+  rotateCredentialClient: oauthClient,
   getInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
   bootstrapInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
   getInstallationDeploymentInventory: {
@@ -465,11 +614,11 @@ export const responseExamples = {
   deleteNamespace: { ...namespace, status: "deleting" },
   listAgents: [agent],
   getAgent: agent,
-  createAgent: agent,
+  createAgent: inferenceAgent,
   updateAgent: agent,
   deleteAgent: { ...agent, status: "deleting" },
   stopAgent: agent,
-  createConfiguration: config,
+  createConfiguration: { ...config, id: inferenceConfigurationId, values: inferenceConfiguration },
   getConfiguration: config,
   updateConfiguration: { ...config, generation: 2 },
   deployAgentFirst: {
@@ -610,6 +759,7 @@ export const responseExamples = {
     },
   },
   getNamespaceCallerPermissions: {
+    publishPlugins: true,
     delete: true,
     agents: { create: true },
     installation: { administer: true },
@@ -622,6 +772,8 @@ export const responseExamples = {
   pollAgentDeviceAuthorization: device,
   pollSavedAgentDeviceAuthorization: device,
   discoverAgentModels: [{ id: "gpt-5.1-codex", name: "gpt-5.1-codex" }],
+  previewPluginRelease: publishedPluginRelease,
+  publishPluginRelease: publishedPluginRelease,
   discoverAgentPlugins: catalog,
   discoverSavedAgentPlugins: catalog,
   discoverAgentPluginDetails: plugin,
@@ -642,6 +794,8 @@ export const responseExamples = {
     editingEnabled: true,
     protectedExecution: false,
     ceiling: [],
+    repositoryNetworkPolicyCeiling: [],
+    repositoryNetworkPolicySaveSupported: false,
     defaults: null,
     capability: null,
   },
@@ -661,6 +815,7 @@ export const responseExamples = {
   validateAgentSandboxPolicy: { success: true, data: [] },
   getAgentSandboxRecommendations: { recommendations: [], truncated: false },
   withdrawAgentCredentialSource: withdrawal,
+  pushAgentCredentials: { results: [{ sourceId: source.id, outcome: "succeeded" }] },
   getAgentCredentialWithdrawal: withdrawal,
   getAgentWorkspaceFile: {
     name: "AGENTS.md",
@@ -688,11 +843,11 @@ export const responseExamples = {
     },
     callerPermissions: { update: true, delete: true },
   },
-  listCredentialSources: [source],
+  listCredentialSources: [source, oauthSource],
   createCredentialSource: source,
-  getCredentialSource: source,
+  getCredentialSource: oauthSource,
   updateCredentialSource: source,
-  rotateCredentialSource: source,
+  rotateCredentialSource: oauthSource,
   deleteServiceAccount: { id: account.id, namespaceId, revocation: "skipped" },
   listServiceAccounts: [account],
   createServiceAccount: account,
@@ -771,12 +926,15 @@ export const errorExamples = {
   401: ["UNAUTHENTICATED", "The caller did not provide valid credentials."],
   403: ["FORBIDDEN", "The caller is not allowed to perform this operation."],
   404: ["NOT_FOUND", "The requested platform resource was not found."],
+  408: ["REQUEST_TIMEOUT", "The request body deadline expired."],
   409: ["RESOURCE_CONFLICT", "The requested operation conflicts with the current resource state."],
   413: ["PAYLOAD_TOO_LARGE", "The request body exceeds the permitted size."],
+  422: ["INVALID_REQUEST", "The uploaded plugin package cannot be inspected."],
   415: ["UNSUPPORTED_MEDIA_TYPE", "The request content type is not supported."],
   429: ["RATE_LIMITED", "Too many requests. Retry later."],
   500: ["INTERNAL_ERROR", "The platform request could not be completed."],
   501: ["NOT_IMPLEMENTED", "The selected Driver does not support this operation."],
+  502: ["BAD_GATEWAY", "The Agent request was interrupted."],
   503: ["DEPENDENCY_UNAVAILABLE", "A required dependency is unavailable."],
   504: ["GATEWAY_TIMEOUT", "The runtime request timed out."],
 } satisfies Record<number, readonly [string, string]>;
