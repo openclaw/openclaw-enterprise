@@ -23,7 +23,6 @@ export function supervisorPeerLabels(revisionId) {
 }
 
 export function providerReadinessFixture({
-  credentialGatewayDriver,
   provisionHarness,
   harnessEndpoint,
   providerNetwork = {
@@ -76,7 +75,6 @@ export function providerReadinessFixture({
     }),
     {
       lifecycleDrivers,
-      credentialGatewayDriver,
       nodeEnrollment: nodeEnrollment ?? {
         async isConnected() {
           return true;

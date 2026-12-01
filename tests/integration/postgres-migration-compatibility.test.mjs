@@ -1272,6 +1272,7 @@ async function assertCompletedHistory(db, previous = [], selectedRepositories = 
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
+      ["occ.purge_namespace_plugin_releases(text)", true],
       ["occ.record_repository_standing_execution(text,text,text,text,text)", true],
       ["occ.remove_sandbox_policy_access()", false, "search_path=pg_catalog, occ"],
       ["occ.retry_failed_agent_deletion(text,text,text,text)", true],
@@ -1818,6 +1819,7 @@ test(
       [98, "preGatewayStartupCredentials"],
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
+      [101, "preNamespacePluginReleases"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2316,6 +2318,7 @@ test(
       [98, "preGatewayStartupCredentials"],
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
+      [101, "preNamespacePluginReleases"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -2350,6 +2353,68 @@ test(
       );
       subtests.push(subtest);
     }
+    subtests.push(
+      context.test(
+        "Namespace publication upgrades only unmodified administrator Roles",
+        async (child) => {
+          const db = await historyDatabase(child, fixture, "publisher_roles", { prefix: 101 });
+          // Freeze the pre-0102 seed. Editing any grant must opt a Role out of the new authority.
+          const permissions = [
+            ["installation", ["administer", "read"]],
+            ["namespace", ["create", "read", "delete"]],
+            ...["configuration", "service_account", "secret", "preset"].map((kind) => [
+              kind,
+              ["create", "read", "update", "delete"],
+            ]),
+            ["sandbox_policy", ["read", "update"]],
+            ["secret", ["operate"]],
+            ["credential_source", ["create", "read", "update", "delete", "operate"]],
+            [
+              "agent",
+              [
+                "create",
+                "read",
+                "update",
+                "delete",
+                "deploy",
+                "operate",
+                "administer",
+                "manage_policy",
+              ],
+            ],
+            ["agent_revision", ["read"]],
+          ].flatMap(([resourceKind, actions]) =>
+            actions.map((action) => ({ resourceKind, action })),
+          );
+          const custom = permissions.filter((item) => item.action !== "delete");
+          const standardId = `role_admin_${randomUUID()}`;
+          const customId = `role_admin_${randomUUID()}`;
+          await db.app.query(
+            `INSERT INTO occ.iam_roles (id, name, permissions)
+           VALUES ($1, 'Installation administrator', $2::jsonb),
+                  ($3, 'Installation administrator', $4::jsonb)`,
+            [standardId, JSON.stringify(permissions), customId, JSON.stringify(custom)],
+          );
+          assert.deepEqual(await runHistoryMigration(db, "production"), {
+            ok: true,
+            history: "preNamespacePluginReleases",
+          });
+          const roles = new Map(
+            (
+              await db.app.query("SELECT id, permissions FROM occ.iam_roles WHERE id IN ($1, $2)", [
+                standardId,
+                customId,
+              ])
+            ).rows.map(({ id, permissions: grants }) => [id, grants]),
+          );
+          assert.deepEqual(roles.get(standardId), [
+            ...permissions,
+            { resourceKind: "namespace", action: "publish_plugins" },
+          ]);
+          assert.deepEqual(roles.get(customId), custom);
+        },
+      ),
+    );
     for (const [prefix, history] of histories) {
       const subtest = context.test(`populated canonical ${history}`, async (child) => {
         const db = await historyDatabase(child, fixture, "main", { prefix });
@@ -4067,6 +4132,7 @@ test(
       [98, "preGatewayStartupCredentials"],
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
+      [101, "preNamespacePluginReleases"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -4213,6 +4279,7 @@ test(
       [98, "preGatewayStartupCredentials"],
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
+      [101, "preNamespacePluginReleases"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -4397,6 +4464,7 @@ test(
       [98, "preGatewayStartupCredentials"],
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
+      [101, "preNamespacePluginReleases"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -4425,6 +4493,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [101, "ALTER TABLE"],
                 [95, "CREATE FUNCTION"],
                 [94, "ALTER TABLE"],
                 [93, "CREATE TRIGGER"],
@@ -4464,6 +4533,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (prefix === 101) {
+          // Abort 0102 after creating the release table and restricted purge function.
+          failAt = "IF to_regclass('occ.plugin_releases') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 100) {
           // Reject the second replacement after the request validator accepts Agent subjects.
           failAt = `IF NOT occ.deployment_request_matches_have_valid_shape(

@@ -11,7 +11,7 @@ import {
   type InspectedWorkspaceNodeRoute,
 } from "../sandbox/openshell-workspace-node-policy.ts";
 import type { OpenShellPreparedGitInstalled } from "./openshell-prepared-git-provider.ts";
-import { wirePolicy } from "./openshell-wire-policy.ts";
+import { wirePolicy } from "../sandbox/openshell-middleware/openshell-wire-policy.ts";
 
 /** Expected composition of an OCE-owned profile, before it is attached to a Sandbox. */
 export function openShellExpectedProviderRule(

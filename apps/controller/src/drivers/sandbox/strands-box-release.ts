@@ -10,6 +10,7 @@ export type LauncherStatus = {
   versions: Record<string, string>;
   released: boolean;
   challenge: string;
+  materialProof: string;
   configHash: string;
   policyHash: string;
 };
@@ -26,6 +27,8 @@ export function launcherStatus(report: Readiness, source: string, policy: string
       typeof staged.released !== "boolean" ||
       typeof staged.challenge !== "string" ||
       !/^[a-f0-9]{64}$/u.test(staged.challenge) ||
+      typeof staged.materialProof !== "string" ||
+      !/^[a-f0-9]{64}$/u.test(staged.materialProof) ||
       staged.policyHash !== sha256Hex(policy) ||
       staged.configHash !== sha256Hex(config) ||
       !versions ||
@@ -38,6 +41,7 @@ export function launcherStatus(report: Readiness, source: string, policy: string
     }
     status = {
       challenge: staged.challenge,
+      materialProof: staged.materialProof,
       released: staged.released,
       policyHash: staged.policyHash,
       configHash: staged.configHash,
@@ -61,7 +65,7 @@ export function executionRelease(
   },
   status: LauncherStatus,
 ) {
-  const { released: _released, ...receipt } = status;
+  const { released: _released, materialProof: _proof, ...receipt } = status;
   const release = {
     ...receipt,
     sandboxId: target.configuration.targetRef.sandboxId,
