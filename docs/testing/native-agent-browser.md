@@ -75,6 +75,11 @@ full Gateway Routing lane. To focus it, use the commands above with
 `tests/integration/native-profile-upgrade-k3d-real.test.ts` as `file` and a new state path.
 A selected run must pass without skips. Missing baseline inputs fail preparation.
 
+If this case fails in Full Integration, open `gateway-routing.json` in
+`attempt-<attempt>-full-results-gateway-routing`. For the failed case,
+`files[].tests[].error.diagnostic.stage`, when present, names the last stage
+the test entered. The job log and the separate diagnostics artifact omit this field.
+
 Preparation builds the previous controller and runtime from the detached source
 `28593a5b76bbb2afaf86ae2972853fd5d734b0ff`, the native-profile feature's first
 parent on main, using the checkout's object store and upstream Node binaries.
