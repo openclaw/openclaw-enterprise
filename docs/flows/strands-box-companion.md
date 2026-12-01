@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-11-30"
-last_updated_session: "authoring-run/48531768-fa15-4722-a9a0-d22e9da72392"
+updated: "2026-12-01"
+last_updated_session: "authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9"
 ---
 
 # Run the Strands Box companion
@@ -131,6 +131,37 @@ the connection. In both cases it exits without launching Box. After launch,
 it forwards shutdown to Box.
 The key remains a startup snapshot.
 
+### Managed Source startup
+
+The [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source)
+keeps the workload stopped while the Worker authenticates the idle launcher
+and projects the selected Source. Only the trusted launcher mounts the
+credential. Through the pinned diagnostic listener, it reports the Source
+version, a fresh challenge and hashes of the input files `policy.dw` and
+`box.toml`. It also computes an HMAC over the challenge and the key it will
+pass to Box. The HMAC uses a fresh random key delivered in the same Secret.
+The Worker verifies the HMAC through the pinned listener. Neither the proof
+nor its key appears in the release ConfigMap. Verify the procfs masks separately.
+
+The Credential Proxy checks a successful create reply and reads the stored
+Secret even if the reply was lost. On adoption it reads the existing Secret
+without replacing it. TokenService checks the projected value against its
+own copy at the same Source version. The Worker rechecks authority. Compute
+checks readiness, and the Sandbox repeats the material check before creating
+or accepting the release.
+
+Immediately before it calls the Kubernetes SDK to create the Secret or the
+release ConfigMap, the Worker checks that the same Sandbox, Credential Proxy
+delivery Driver and TokenService are still selected, and that the projection
+verifier and material observer are unchanged. This check runs synchronously.
+A mismatch stops the call. Selection can change after the call starts. The
+check does not lock the Source during the write or revoke material already
+delivered.
+
+A replacement launcher may mount the existing Secret but cannot reuse the
+release. Retirement must confirm the Pod and credential copy are gone before
+settling withdrawal.
+
 ## Kubernetes startup convergence
 
 Before you deploy a controller that reports `gateway-state-lock` from
@@ -157,6 +188,38 @@ The Driver converts the live NetworkPolicy to its [wire representation](../../ap
 
 If a Deployment already exists, the Driver checks its metadata, refreshes the policy and checks the exact identity of the diagnostic Service it reads or creates. It does not render the ConfigMap again or compare the full Deployment template. The checks run on separate API responses. Another writer can change resources between checks. A refusal leaves stored mutations and existing workloads in place. Other policies can also grant traffic.
 
+## Inspect standalone Git routes
+
+The installed stock launcher still refuses Git grants. To inspect the Box files
+for a standalone workload, run
+[`render-strands-box-git.ts`](../../scripts/render-strands-box-git.ts) from the repository root.
+
+```sh
+node scripts/render-strands-box-git.ts policy.json delegation.json layout.json
+```
+
+Use three nonsecret inputs:
+
+- `policy.json` is the saved Strands `SandboxPolicySnapshot` with empty defaults
+  and additions and a canonical `repositoryNetworkPolicy`. API grants are unsupported.
+- `delegation.json` sets `subject` to `"agent"` and supplies the Installation's
+  `repositoryNetworkPolicyCeiling`. The operator must authorize the whole Agent,
+  including its children. The command checks the supplied ceiling locally.
+- `layout.json` sets `name`, `workspace`, `command` (one absolute executable in
+  an array), and the `read`, `write` and `exec` path arrays.
+
+The command prints `box.toml` and `policy.dw` as JSON. It configures only Git
+over HTTPS to `github.com:443`, with a `credsd://github` token for Basic auth.
+It starts no workload, issues no credential and leaves saved revisions unchanged.
+Before launch, verify that workload mounts and links cannot reach the policy
+under `/etc/strands-box`, state under `/run/strands-box`, or the issuer socket.
+
+Read and write both use `GET /{owner}/{repo}.git/info/refs`. The query selects
+the Git service, but the Box rule matches the path. Read permits the
+`git-upload-pack` POST. Write adds the `git-receive-pack` POST. Every push to
+that repository uses the same endpoint regardless of which refs it updates.
+Configure branch and repository rules at the Git host.
+
 ## Debugging and Verification
 
 Run `node --test tests/conformance/strands-box-transport.test.ts` for channel limits, proxy handling and shutdown. When startup stalls, check for a refused native handshake, a failed child, or missing projected files. An HTTP 401 on the native listener indicates missing or invalid transport credentials. Inspect revision and Pod status without logging bearer headers or Secret values.
@@ -172,4 +235,8 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-01 06:08: Describe the ownership checks before the Secret and release writes (authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9 - df757447344833435247b8d64dc0dde91cb2ac3c)
+- 2026-12-01 02:35: Trace how the Worker verifies the cached model key before release (authoring-run/a658c926-e1e3-4413-b923-bb31dabaa5ff - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
+- 2026-12-01 00:42: Group standalone Git inspection with operational checks, separate from launcher startup (authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6 - 413964d4ea554a104839de4b63ab8ca6e251974c)
+- 2026-12-01 00:28: Document standalone Git rendering, discovery and provider ref rules (authoring-run/1ae7df3d-6aeb-43c1-811b-31004738748f - 9d2501a79232db02708dca0ba50a6d4631f5aa67)
 - 2026-11-30 21:29: Organized the companion startup trace, diagrammed listener discovery and linked the configuration and Harness flows (authoring-run/48531768-fa15-4722-a9a0-d22e9da72392 - 599515e2e0b9da76c6aea17a04a8922dec267e5b)

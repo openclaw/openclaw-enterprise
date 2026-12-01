@@ -229,7 +229,12 @@ export async function composePostgresDevelopment(
       controller.registerDriver(drivers.secretDriver);
       controller.selectDriver("secret", drivers.secretDriver.id);
     }
-    const tokenService = await installTokenServiceDriver(controller, drivers, state);
+    const tokenService = await installTokenServiceDriver(
+      controller,
+      drivers,
+      state,
+      config.logger === undefined ? undefined : { logger: config.logger },
+    );
     controller.installPluginDrivers(drivers?.pluginDrivers ?? []);
     if (drivers?.repositoryPolicy !== undefined) {
       const driver = drivers.repositoryPolicy;

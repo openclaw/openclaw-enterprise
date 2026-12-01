@@ -40,6 +40,17 @@ Port 18791 accepts only the revision readiness request. Port 18790 accepts the
 Gateway upgrade. Both reach the same supervisor TLS server. The file node and
 contained workload receive neither the listener key nor the revision bearer.
 
+With the `standard-codex` preset, enter the model ID without the `codex/` prefix. For a custom Configuration, use the full model reference.
+
+- With `codex/<model>`, set the model’s `agentRuntime.id` to `codex`. You can omit the Codex plugin block.
+- With `openai/<model>`, selecting the Codex runtime also requires you to set `plugins.entries.codex.enabled` to `true` and `plugins.entries.codex.config.appServer.transport` to `websocket`. OCE checks this prerequisite before calling Strands.
+
+Strands sets `appServer.transport`, `url`, `authToken` and `tlsPeerCertificate` on the revision to connect the Gateway to its own listener, even if you supply different values. You can omit the URL, token reference and peer certificate in both cases. Strands also omits `appServer.headers` from this connection so custom headers cannot change the listener hostname or authorization token. The saved Configuration keeps your original settings. Deployment still requires separate Harness authentication for model access. The Gateway transport bearer does not authenticate the model.
+
+If you omit `appServer.mode`, new Strands revisions use the preset’s `guardian` mode. This also applies if your Configuration already specifies all connection fields. With full execution and no explicit approval policy, the default changes from `never` to `on-request`. Strands copies any explicit mode and approval policy into the revision. The runtime applies its own policy checks.
+
+An `OPENCLAW_CODEX_APP_SERVER_MODE` variable under the Configuration's `env` or `env.vars` is not an explicit mode. The generated `appServer.mode` takes precedence over it, so an Agent that ran unattended in `yolo` mode from that variable can wait for approval after its next deployment. Existing revisions keep their settings until then. Before you redeploy an existing Strands Agent, check whether its Configuration leaves `plugins.entries.codex.config.appServer.mode` unset. To keep the current behavior, set `appServer.mode`, and `appServer.approvalPolicy` if you rely on one. After deployment, the revision's `configuration` from `getAgentRevision` shows the mode and approval policy Strands applied.
+
 A replacement Pod or restarted supervisor cannot reuse the recorded execution
 identity. Admit a new revision to resume after execution loss. Use API key
 authentication for the model and workspace workflow.
@@ -216,11 +227,9 @@ the Agent a placeholder and substitutes the key only for HTTPS
 Agent can use this route. The caller chooses the model, body and hosted tools.
 Set spending limits on the dedicated provider project.
 
-The saved revision uses a distinct Sandbox identity and ordinary
-`unprotected` admission. Git, GitHub App issuance, staged Sources, additional
-endpoints, standalone search and managed plugins are unavailable. The preview
-has no managed credential issuer or per-Agent grant to withdraw.
-
+The dedicated-key revision uses a distinct Sandbox identity and ordinary
+`unprotected` admission. Git, GitHub App issuance, additional endpoints,
+standalone search and managed plugins are unavailable in either stock mode.
 Before switching launchers, stop the old Agent and confirm retirement with the
 original Worker. Keep that Worker available for cleanup, which can revisit
 earlier revisions, including previews that used the ordinary Driver ID. Use a
@@ -229,4 +238,45 @@ fresh Agent and key for the stock preview. Revoke any previously exposed key.
 Stop ends that Agent’s execution. Prevent redeployment with the same key if
 you intend to end its access. To rotate the key, replace it after retirement
 and deploy a new revision. For immediate cutoff, revoke the key at OpenAI.
-Revocation affects everyone who uses that key.
+Revocation affects everyone who uses that key. Omit `stockLauncher` to keep the receiver.
+
+### Use a managed OpenAI Source
+
+If you already use a managed Source, keep the original API, Worker, grant and
+companion in place. Stop the Agent and verify that its Pod and credential copy
+are gone before upgrading. The new launcher requires a proof key in the
+material Secret, and the new Worker requires a proof from the launcher.
+
+For a new installation or after retirement, use an OCE-managed Namespace
+and the `occ` TokenService. Apply migration 0101 after approval if needed.
+Upgrade all API and Worker instances together. Rebuild the matching companion
+and pin its image digest in the installation and admission policy before
+enabling the grant.
+
+Save a dedicated Codex Agent with one static OpenAI Source. Keep it stopped.
+The deployer and Agent each need `credential_source:operate` on the Source.
+
+Add one grant under `kubernetes.stockLauncher`, using the saved IDs.
+
+```yaml
+agentGrants:
+  - agentId: <saved Agent ID>
+    sourceId: <OpenAI Source ID>
+    profile: openai-responses
+```
+
+Configure the API and Worker identically, then deploy. Only the named Agent
+can use this Source and Responses endpoint under v8 `standalone` admission
+and staged delivery. Leave other network and repository ceilings empty.
+Executable-specific rules cannot authorize a whole Agent.
+
+Withdrawal blocks new OCE HTTP chats. Running processes can still send new
+requests until an authorized operator stops the Agent. Keep the original API,
+Worker and grant until Stop confirms retirement. Removing the pair disables
+its checks for retained copies.
+
+After retirement, rotate the key by updating the Source and deploying a new
+revision under the same registration. To end access, keep the Agent stopped
+or remove the grant before redeploying. When changing registrations, plan
+to use a new Agent. Deployment and Stop revisit earlier revisions and can
+fail if their registration differs.

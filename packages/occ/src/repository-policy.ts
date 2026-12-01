@@ -53,9 +53,11 @@ import {
 } from "@openclaw-enterprise/utils";
 import {
   normalizedRepositoryAccess,
+  repositoryAccessAuthorizesStagedRevision,
   validAdmittedRepositoryBindings,
   validRepositoryAccess,
   validRepositoryRevisionState,
+  type ResolveStagedRepositoryBinding,
 } from "./repository-credential-validation.ts";
 import {
   DependencyUnavailableError,
@@ -140,6 +142,7 @@ interface RepositoryPolicyDependencies {
   readonly repositoryCredentialAdmission: StagedRepositoryCredentialAdmission | undefined;
   readonly stagedRepositoryCeiling: StagedRepositoryCeiling | undefined;
   readonly prepareStagedRepositorySource: PrepareStagedRepositorySource | undefined;
+  readonly resolveStagedRepositoryBinding: ResolveStagedRepositoryBinding | undefined;
   readonly validateDeploymentGitHubAppClient: (
     namespaceId: string,
     clientId: string,
@@ -967,21 +970,38 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
         agent.activeRevisionId,
       );
       const admitted = revision?.repositoryCredentials;
-      if (
-        revision &&
-        admitted &&
-        !admitted.standingApprovalId &&
-        admitted.bindings.some(
-          (member) =>
-            includesBinding(repositoryAccessSelections(agent.repositoryAccess), member) &&
-            !includesBinding(updatedBindings, member),
-        )
-      ) {
-        await state.repositorySessions.withdrawFinite(
-          { namespaceId: agent.namespaceId, agentId: agent.id, revisionId: revision.id },
-          dependencies.timestamp(),
-          dependencies.requestAuditId(),
-        );
+      if (revision && admitted && !admitted.standingApprovalId) {
+        let shouldWithdraw: boolean;
+        if (admitted.authorization === "credential_source") {
+          const repositoryBinding = revision.credentialDeployment?.bindings.find(
+            ({ consumer }) => consumer.kind === "repository",
+          );
+          const source = repositoryBinding
+            ? await state.credentialSources.findCredentialSource(
+                revision.namespaceId,
+                repositoryBinding.sourceRef.id,
+              )
+            : undefined;
+          shouldWithdraw = !repositoryAccessAuthorizesStagedRevision(
+            updated.repositoryAccess,
+            revision,
+            source,
+            dependencies.resolveStagedRepositoryBinding,
+          );
+        } else {
+          shouldWithdraw = admitted.bindings.some(
+            (member) =>
+              includesBinding(repositoryAccessSelections(agent.repositoryAccess), member) &&
+              !includesBinding(updatedBindings, member),
+          );
+        }
+        if (shouldWithdraw) {
+          await state.repositorySessions.withdrawFinite(
+            { namespaceId: agent.namespaceId, agentId: agent.id, revisionId: revision.id },
+            dependencies.timestamp(),
+            dependencies.requestAuditId(),
+          );
+        }
       }
     }
     const activeApprovals = (

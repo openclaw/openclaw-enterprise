@@ -95,15 +95,6 @@ function isGatewayAuthMode(mode: string | undefined, preview = false): boolean {
   return mode === "mtls" || (!preview && mode === "bearerTokenFile");
 }
 
-export function isOpenShellGatewayEligible(
-  backend: OpenShellBackendDefinition | undefined,
-): boolean {
-  return (
-    isHttpsEndpoint(backend?.configuration.endpoint) &&
-    isGatewayAuthMode(backend?.configuration.auth?.mode)
-  );
-}
-
 /**
  * `repository.openShell` needs prepared custody, the bundled Kubernetes/OpenShell pair and an
  * authenticated HTTPS gateway. Each unmet requirement names its own field and never echoes a

@@ -246,14 +246,12 @@ export async function composeProduction(
       config.drivers.channelDrivers ?? createChannelProviders(undefined, { expectProxy: true }),
     );
     installSelectedSandboxDrivers(controller, config.drivers);
-    const tokenService = await installTokenServiceDriver(
-      controller,
-      config.drivers,
-      state,
-      dependencies.githubAppIssuerOptions === undefined
-        ? undefined
-        : { githubAppIssuerOptions: dependencies.githubAppIssuerOptions },
-    );
+    const tokenService = await installTokenServiceDriver(controller, config.drivers, state, {
+      ...(dependencies.githubAppIssuerOptions === undefined
+        ? {}
+        : { githubAppIssuerOptions: dependencies.githubAppIssuerOptions }),
+      ...(config.logger === undefined ? {} : { logger: config.logger }),
+    });
     controller.registerDriver(configurationDriver);
     controller.selectDriver("configuration", configurationDriver.id);
     config.serviceAccountDriverFactory?.(controller, state);

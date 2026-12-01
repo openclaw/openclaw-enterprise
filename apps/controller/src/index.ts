@@ -440,6 +440,13 @@ function authorizesBeforeBody(operation: OccApiRoute): boolean {
   );
 }
 
+function isPluginReleaseUpload(operation: OccApiRoute): boolean {
+  return (
+    operation.operationId === "previewPluginRelease" ||
+    operation.operationId === "publishPluginRelease"
+  );
+}
+
 function operationTarget(
   operation: RequestOperation,
   installationId: string,
@@ -556,13 +563,18 @@ function clientInstallation(
   };
 }
 
-// Fastify closes the listener before this child hook runs. Disconnected handlers can
-// still be committing. Keep State alive until their result audit attempts settle.
+// Fastify closes the listener before this child hook runs. Disconnected handlers and
+// in-flight result audits can still need State. Keep it alive until they settle.
 function requestAuditDrain(routes: FastifyInstance) {
   const pending = new Map<string, string>();
   type Uncertain = "COMMIT_OUTCOME_UNKNOWN" | "AUDIT_RESULT_UNCONFIRMED";
   let closing:
-    | { done: () => void; started: number; reconcile?: { requestId: string; code: Uncertain } }
+    | {
+        done: () => void;
+        finished: boolean;
+        started: number;
+        reconcile?: { requestId: string; code: Uncertain };
+      }
     | undefined;
 
   function report(level: "info" | "warn", event: Record<string, unknown>) {
@@ -573,12 +585,13 @@ function requestAuditDrain(routes: FastifyInstance) {
     }
   }
   routes.addHook("onClose", (_instance, done) => {
-    closing = { done, started: performance.now() };
     const first = pending.entries().next();
     if (first.done) {
+      closing = { done, finished: true, started: performance.now() };
       done();
       return;
     }
+    closing = { done, finished: false, started: performance.now() };
     const [requestId, operationId] = first.value;
     report("info", {
       event: "http.audit_drain_started",
@@ -591,6 +604,11 @@ function requestAuditDrain(routes: FastifyInstance) {
   return {
     start(requestId: string, operationId: string) {
       if (closing !== undefined) {
+        if (!closing.finished) {
+          // Fastify still runs onSend for this 503 response. Hold State open until
+          // its result audit settles so it cannot race State cleanup.
+          pending.set(requestId, operationId);
+        }
         throw dependencyUnavailable();
       }
       // Chat can hijack the response and bypass onSend.
@@ -598,8 +616,13 @@ function requestAuditDrain(routes: FastifyInstance) {
         pending.set(requestId, operationId);
       }
     },
+    beginResult(requestId: string, operationId: string) {
+      if (!closing?.finished) {
+        pending.set(requestId, operationId);
+      }
+    },
     finish(requestId: string, saved: boolean, commitUnknown: boolean) {
-      if (!pending.delete(requestId) || closing === undefined) {
+      if (!pending.delete(requestId) || closing === undefined || closing.finished) {
         return;
       }
       if (commitUnknown || !saved) {
@@ -609,6 +632,7 @@ function requestAuditDrain(routes: FastifyInstance) {
         };
       }
       if (pending.size === 0) {
+        closing.finished = true;
         const event = {
           event: "http.audit_drain_finished",
           durationMs: Math.round(performance.now() - closing.started),
@@ -2014,6 +2038,38 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       });
       reply.header("cache-control", "no-store");
       reply.send({ data: models, meta: { requestId: request.id } });
+      return;
+    }
+
+    if (isPluginReleaseUpload(operation)) {
+      const result = await controller.importPluginRelease(
+        context.actorId,
+        namespaceId,
+        {
+          archiveBase64: body?.archiveBase64 as string,
+          ...(body?.marketplaceEntry === undefined
+            ? {}
+            : { marketplaceEntry: body.marketplaceEntry as string }),
+        },
+        operation.operationId === "publishPluginRelease"
+          ? {
+              digest: body?.digest as string,
+              archiveSha256: body?.archiveSha256 as string,
+              audit: (digest: string) =>
+                event(
+                  operation,
+                  request,
+                  { kind: "namespace", id: namespaceId, namespaceId },
+                  "mutation",
+                  context,
+                  undefined,
+                  { outcome: "success", details: { digest } },
+                ),
+            }
+          : undefined,
+      );
+      reply.header("cache-control", "no-store");
+      reply.send({ data: result, meta: { requestId: request.id } });
       return;
     }
 
@@ -3465,6 +3521,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         handler,
       });
     }
+    const pluginUploadRateLimit = new RequestRateLimiter(20, 1 / 3);
     const drain = requestAuditDrain(routes);
 
     for (const operation of occApiRoutes) {
@@ -3489,23 +3546,27 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           ? { security: [{ sessionCookie: [] }] }
           : {}),
       } as DocumentedFastifySchema;
-      routes.route<RouteGenericInterface, { auditManagementRequest?: true }>({
+      const route: Parameters<
+        typeof routes.route<RouteGenericInterface, { auditManagementRequest?: true }>
+      >[0] = {
         method: operation.method as HTTPMethods,
         url: operation.path,
         ...(routeAuditSink === undefined ? {} : { config: { auditManagementRequest: true } }),
         ...(operation.operationId === "chatWithAgent" ? { bodyLimit: AGENT_CHAT_BODY_LIMIT } : {}),
         ...(operation.operationId === "putAgentWorkspaceFile"
           ? { bodyLimit: WORKSPACE_FILE_BODY_LIMIT }
-          : operation.operationId === "createAgent" ||
-              operation.operationId === "validateAgentCreate" ||
-              operation.operationId === "provisionAgent"
-            ? { bodyLimit: options.maxBodyBytes ?? AGENT_CREATE_BODY_LIMIT }
-            : operation.operationId === "createPreset" || operation.operationId === "updatePreset"
-              ? { bodyLimit: options.maxBodyBytes ?? PRESET_BODY_LIMIT }
-              : operation.operationId === "createConfiguration" ||
-                  operation.operationId === "updateConfiguration"
-                ? { bodyLimit: options.maxBodyBytes ?? CONFIGURATION_BODY_LIMIT }
-                : {}),
+          : isPluginReleaseUpload(operation)
+            ? { bodyLimit: options.maxBodyBytes ?? 4 * Math.ceil((16 * 1024 * 1024) / 3) + 1024 }
+            : operation.operationId === "createAgent" ||
+                operation.operationId === "validateAgentCreate" ||
+                operation.operationId === "provisionAgent"
+              ? { bodyLimit: options.maxBodyBytes ?? AGENT_CREATE_BODY_LIMIT }
+              : operation.operationId === "createPreset" || operation.operationId === "updatePreset"
+                ? { bodyLimit: options.maxBodyBytes ?? PRESET_BODY_LIMIT }
+                : operation.operationId === "createConfiguration" ||
+                    operation.operationId === "updateConfiguration"
+                  ? { bodyLimit: options.maxBodyBytes ?? CONFIGURATION_BODY_LIMIT }
+                  : {}),
         schema,
         onRequest: async (request) => {
           await admit(request, operation);
@@ -3538,7 +3599,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             throw unstorable;
           }
         },
-        ...(authorizesBeforeBody(operation)
+        ...(authorizesBeforeBody(operation) || isPluginReleaseUpload(operation)
           ? {}
           : { preHandler: async (request: FastifyRequest) => resolveIdentity(request, operation) }),
         handler: async (request, reply) => {
@@ -3548,7 +3609,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           // Admission here means the request can enter the handler. The handler still
           // checks the caller's permission for the exact operation and target.
           const audit = requestAuditState.get(request);
-          if (controller !== undefined && audit !== undefined) {
+          if (controller !== undefined && audit !== undefined && !audit.resultSelected) {
             drain.start(request.id, operation.operationId);
             if (
               !(await appendRequestAudit(routeAuditSink, request, operation, {
@@ -3595,6 +3656,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 // Preserve the selected response if the append fails. The handler may have
                 // committed its change or already denied the request.
                 let saved = false;
+                drain.beginResult(request.id, operation.operationId);
                 try {
                   saved = await appendRequestAudit(routeAuditSink, request, operation, {
                     action: API_REQUEST_AUDIT_ACTIONS.result,
@@ -3611,7 +3673,42 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 return payload;
               },
             }),
-      });
+      };
+      if (isPluginReleaseUpload(operation)) {
+        const { method: _method, url: _url, handler, onRequest: _onRequest, ...shared } = route;
+        routes.post<
+          RouteGenericInterface,
+          { auditManagementRequest?: true; rateLimit: RequestRateLimiter }
+        >(
+          operation.path,
+          {
+            ...shared,
+            config: { ...shared.config, rateLimit: pluginUploadRateLimit },
+            onRequest: async (request, reply) => {
+              await admit(request, operation);
+              await resolveIdentity(request, operation);
+              const context = contexts.get(request)!;
+              const retryAfter = request.routeOptions.config.rateLimit.consume(context.actorId);
+              if (retryAfter !== undefined) {
+                reply.header("retry-after", String(retryAfter));
+                throw failure(
+                  429,
+                  "RATE_LIMITED",
+                  "Too many plugin upload requests. Wait before retrying.",
+                );
+              }
+              if (controller === undefined) {
+                throw failure(404, "NOT_FOUND", "The requested platform resource was not found.");
+              }
+              const params = request.params as Record<string, string>;
+              await controller.authorizePluginPublication(context.actorId, params.namespaceId!);
+            },
+          },
+          handler,
+        );
+      } else {
+        routes.route(route);
+      }
     }
   });
 
