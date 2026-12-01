@@ -608,7 +608,7 @@ test("Agent repository tab without a Repo Driver names the setup step and offers
   );
   assert.equal(
     await status.getByRole("link", { name: "Set up repository access" }).getAttribute("href"),
-    "https://github.com/openclaw/openclaw-enterprise/blob/main/docs/guides/repository-credentials/team-runbook.md",
+    "https://github.com/openclaw/openclaw-enterprise/blob/main/docs/guides/repository-credentials/openshell-git-push.md",
   );
   assert.doesNotMatch(await status.innerText(), /Retry|Try again/);
   assert.equal(await page.getByRole("button", { name: "Retry repository choices" }).count(), 0);

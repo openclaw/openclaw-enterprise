@@ -203,6 +203,10 @@ export const GitHubClient = {
   ...story("createGitHubClient"),
   name: "GitHub repository access with a registered App",
 };
+export const GitHubMultiRepositoryClient = {
+  ...story("createGitHubMultiRepositoryClient"),
+  name: "Multiple repositories under one GitHub App",
+};
 export const GitHubClientNoClients = {
   ...story("createGitHubClientNoClients"),
   name: "GitHub repository access without a registered App",

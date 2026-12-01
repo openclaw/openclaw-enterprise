@@ -136,6 +136,14 @@ registered in Engineering. Select **Engineering repository App** and save the
 draft. This story simulates the Console. It does not mint a token or deploy a
 Source.
 
+Open **Multiple repositories under one GitHub App**
+(`createGitHubMultiRepositoryClient`). Application starts at **Read-only Git**;
+tooling starts at **Read/write Git**. Choose **Engineering repository App**,
+change tooling to Read-only and back, then save. Check that `repositoryAccess`
+contains one Client ID and both repository references with their own access
+levels. The story uses simulated discovery and save responses; it does not prove
+GitHub token issuance or OpenShell delivery.
+
 Open **Set permissions on a saved draft** under **Pages / Agent detail**
 (`repositoryPermissionsDraft`). Read the conditional warning before **Deploy new
 version**, then follow **Set repository permissions**. This story has a profile

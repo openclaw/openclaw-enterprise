@@ -508,7 +508,7 @@ test("Agent creation distinguishes unavailable repository choices from denied Ag
   const setupGuide = unavailablePage.getByRole("link", { name: "Set up repository access" });
   assert.equal(
     await setupGuide.getAttribute("href"),
-    "https://github.com/openclaw/openclaw-enterprise/blob/main/docs/guides/repository-credentials/team-runbook.md",
+    "https://github.com/openclaw/openclaw-enterprise/blob/main/docs/guides/repository-credentials/openshell-git-push.md",
   );
   await waitForCreateFormReads(unavailablePage);
   await waitForEnabled(unavailablePage.getByRole("button", { name: "Create Agent" }));

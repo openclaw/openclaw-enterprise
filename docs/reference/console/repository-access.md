@@ -36,6 +36,15 @@ to choose a custom level or **Use Agent default** to restore inheritance. Custom
 fixed when the default changes, even if they matched it. Invalid combinations stay
 visible and must be repaired or removed before saving. Overrides never widen silently.
 
+For **Per-repository access**, select up to 16 repositories under one GitHub App
+Client. Set **Read-only Git** or **Read/write Git** on each selected repository.
+The Client and repository set are saved on the Agent; deployment creates or
+reuses one Source for the exact set. The Namespace registry must authorize one
+common GitHub App token permission map for that set; the Agent's access level
+can differ by repository. Draft PR creation is
+available for a writable repository only when the App, Source, and policy grant
+it; it is not a separate Agent access level.
+
 The server resolves selections against current Namespace policy on save and
 deployment. Push and PR permissions remain bundled; see
 [access levels](../repository-credentials/access-levels.md) for token permissions,

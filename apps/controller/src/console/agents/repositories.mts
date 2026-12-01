@@ -49,7 +49,7 @@ const REPOSITORY_ACCESS_NOT_CONFIGURED =
 // refuses it otherwise, and audits each refusal (finding 2909).
 const REPOSITORY_CHOICES_HELD = "Repository choices load after your permission check.";
 const REPOSITORY_SETUP_GUIDE =
-  "https://github.com/openclaw/openclaw-enterprise/blob/main/docs/guides/repository-credentials/team-runbook.md";
+  "https://github.com/openclaw/openclaw-enterprise/blob/main/docs/guides/repository-credentials/openshell-git-push.md";
 
 interface SearchState {
   query: string;
@@ -702,7 +702,7 @@ export function createRepositoryFields(
         !state.options.some(githubLimit));
     mode.disabled = state.disabled;
     scopeHint.textContent = scoped()
-      ? "Read-only Git allows cloning and fetching. Read/write Git also allows pushing. Opening pull requests requires Read/write Git, pull request write permission from the GitHub App and Credential Source, and repository policy approval. The Agent must be able to read every repository in the Source. Repository policy can allow public metadata reads for selected repositories without credentials. Pull request creation is the only authenticated GitHub REST operation this policy can grant."
+      ? "Select up to 16 repositories under one GitHub App Client. Set Read-only or Read/write Git on each repository. Read-only allows cloning and fetching; Read/write also allows pushing. Opening pull requests requires Read/write Git, pull request write permission from the GitHub App and Credential Source, and repository policy approval. The Agent must be able to read every repository in the Source. Repository policy can allow public metadata reads for selected repositories without credentials. Pull request creation is the only authenticated GitHub REST operation this policy can grant."
       : "After deploying with access profiles, you need a new Agent to switch to Per-repository access.";
     const help = section.querySelector<HTMLElement>(".repository-access-details");
     if (help) {

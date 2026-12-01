@@ -54,14 +54,31 @@ replace it later; existing installation tokens keep their own expiry.
 ## 2. Grant the Agent access and deploy
 
 1. In the Agent draft's **Repositories** settings, choose the registered
-   Client and approved test repository. Select **Read/write Git**. Selecting
-   or changing the Client requires Installation administration.
+   Client and approved test repository. Select **Read/write Git**. To bind more
+   repositories, select each one under the same Client and set its Read-only or
+   Read/write level. The Namespace registry must authorize one common GitHub App
+   token permission map for every selected repository. The Agent's access level
+   can differ by repository. Selecting or changing the Client requires
+   Installation administration.
 2. Select the Agent's model Source and save. If the Agent is running, stop it and
    wait until it has no active revision. Deploy the saved draft. The deployer
    needs permission to use a matching Git Source or create one in the Namespace.
 3. Wait for deployment to succeed and confirm that the Agent's `activeRevisionId`
    matches the deployed Agent revision. Send a model request through the running
    Agent and verify the reply before running Git.
+
+If deployment returns `503 GitHub access could not be prepared`, TokenService
+could not complete GitHub Source registration. Check that the Client key belongs
+to the approved App and that its installation includes every selected repository
+and the required permissions. If those settings are correct, check TokenService
+network access to GitHub and retry. This response does not distinguish GitHub
+refusal from an upstream request failure or timeout. If deployment remains at
+`CREDENTIAL_ACTIVATION_PENDING`, inspect the
+[Credential Proxy delivery status](../../reference/drivers/credential-proxy.md#troubleshooting)
+and [Sandbox logs](../../reference/drivers/openshell-sandbox.md#sandbox-log-reads).
+`REPOSITORY_GIT_MATERIAL_PENDING` describes the separate prepared Git route. If
+it appears during this workflow, check which repository credential path the
+Installation selected.
 
 <a id="3-push-the-first-empty-commit-through-openclaw"></a>
 
