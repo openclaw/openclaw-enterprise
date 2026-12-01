@@ -15368,45 +15368,46 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         chatOwnership,
         namespace,
       );
-      chatOperations.push(
-        () => this.reconcile(chatService, chatOwnership, namespace),
-        () =>
-          this.reconcile(
-            {
-              ...chatRoute,
-              metadata: {
-                ...chatRoute.metadata,
-                annotations: {
-                  ...chatRoute.metadata.annotations,
-                  [AGENT_REVISION_ID_ANNOTATION]: revision.id,
-                  [AGENT_REVISION_ANNOTATION]: String(revision.revision),
-                },
-              },
-              spec: {
-                hostnames: [gatewayRoutingHostname(routing)],
-                parentRefs: [
-                  {
-                    group: "gateway.networking.k8s.io",
-                    kind: "Gateway",
-                    namespace: routing.gatewayNamespace,
-                    name: routing.gatewayName,
-                    sectionName: GATEWAY_LISTENER_SECTION,
-                  },
-                ],
-                rules: [
-                  this.gatewayRewriteRouteRule(chatName, {
-                    access: "chat",
-                    method: "POST",
-                    path: new URL(chatEndpoint.url).pathname,
-                    target: "/v1/chat/completions",
-                  }),
-                ],
+      // The chat HTTPRoute references the chat Service as its backend, so publish the
+      // route only after the Service write succeeds. The pair still overlaps the rest of the wave.
+      chatOperations.push(async () => {
+        await this.reconcile(chatService, chatOwnership, namespace);
+        await this.reconcile(
+          {
+            ...chatRoute,
+            metadata: {
+              ...chatRoute.metadata,
+              annotations: {
+                ...chatRoute.metadata.annotations,
+                [AGENT_REVISION_ID_ANNOTATION]: revision.id,
+                [AGENT_REVISION_ANNOTATION]: String(revision.revision),
               },
             },
-            chatOwnership,
-            namespace,
-          ),
-      );
+            spec: {
+              hostnames: [gatewayRoutingHostname(routing)],
+              parentRefs: [
+                {
+                  group: "gateway.networking.k8s.io",
+                  kind: "Gateway",
+                  namespace: routing.gatewayNamespace,
+                  name: routing.gatewayName,
+                  sectionName: GATEWAY_LISTENER_SECTION,
+                },
+              ],
+              rules: [
+                this.gatewayRewriteRouteRule(chatName, {
+                  access: "chat",
+                  method: "POST",
+                  path: new URL(chatEndpoint.url).pathname,
+                  target: "/v1/chat/completions",
+                }),
+              ],
+            },
+          },
+          chatOwnership,
+          namespace,
+        );
+      });
     }
     const publishedRoute = this.gatewayRoute(revision, ownership, namespace, service);
     const reconcileOperatorRoute = async () => {

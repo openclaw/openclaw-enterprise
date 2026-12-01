@@ -7,6 +7,7 @@ import {
   currentComputeAbortSignal,
   withComputeAbortSignal,
 } from "../../apps/controller/src/drivers/compute/operation-context.ts";
+import { routedGatewayConfiguration } from "../helpers/kubernetes-routed-options.ts";
 import type { DedicatedDeployFixture } from "./kubernetes-dedicated-deploy-fixture.ts";
 
 type FixtureFactory = (options?: Record<string, unknown>) => DedicatedDeployFixture;
@@ -255,6 +256,70 @@ export async function checkParallelManifestReconciliation(
     `expected NetworkPolicy/allow-node-gateway (end=${nodeGatewayPolicyWrite.endMs.toFixed(1)}ms) ` +
       `to finish before Agent Deployment patch (start=${agentDeploymentWrite.startMs.toFixed(1)}ms)`,
   );
+}
+
+/**
+ * Proves that the per-revision chat HTTPRoute is written only after the chat Service
+ * it routes to, even though both run in a concurrent preparation wave. A route written
+ * without its Service backend makes the Gateway answer that chat path with errors.
+ */
+export async function checkChatServiceBeforeChatRoute(createFixture: FixtureFactory) {
+  const chatFixture = () => {
+    const fixture = createFixture({ statusProxy: true });
+    // Publish the routed chat completions endpoint for this revision.
+    const routedGateway = routedGatewayConfiguration();
+    const gateway = fixture.revision.configuration.gateway as Record<string, unknown>;
+    const auth = gateway.auth as Record<string, unknown>;
+    fixture.revision.configuration = {
+      ...fixture.revision.configuration,
+      gateway: {
+        ...gateway,
+        ...routedGateway,
+        auth: {
+          ...routedGateway.auth,
+          trustedProxy: {
+            ...routedGateway.auth.trustedProxy,
+            ...(auth.trustedProxy as Record<string, unknown>),
+          },
+        },
+      },
+    } as typeof fixture.revision.configuration;
+    // Without an available endpoint no chat objects are written and the case proves nothing.
+    assert.equal(fixture.driver.getChatCompletionsEndpoint(fixture.revision).status, "available");
+    return fixture;
+  };
+  const chatWrite = (records: readonly ApiRecord[], kind: string) =>
+    records.filter(
+      (entry) => entry.op === "write" && entry.kind === kind && entry.name.startsWith("chat-"),
+    );
+
+  // 1. The chat Service write finishes before the chat HTTPRoute write starts.
+  const fixture = chatFixture();
+  const trace = instrumentClients(fixture.clients, { delayMs: 25 });
+  await fixture.prepare();
+  const [serviceWrite] = chatWrite(trace.records, "Service");
+  const [routeWrite] = chatWrite(trace.records, "HTTPRoute");
+  assert.ok(serviceWrite !== undefined, "expected a chat Service write");
+  assert.ok(routeWrite !== undefined, "expected a chat HTTPRoute write");
+  assert.ok(
+    serviceWrite.endMs <= routeWrite.startMs,
+    `expected Service/${serviceWrite.name} (end=${serviceWrite.endMs.toFixed(1)}ms) to finish ` +
+      `before HTTPRoute/${routeWrite.name} starts (start=${routeWrite.startMs.toFixed(1)}ms)`,
+  );
+
+  // 2. A refused chat Service write fails the pass without publishing a route to a missing backend.
+  const refused = chatFixture();
+  const forbidden = Object.assign(new Error("forbidden"), { statusCode: 403 });
+  const refusedTrace = instrumentClients(refused.clients, {
+    delayMs: 25,
+    beforeCall: async ({ method, kind, name }) => {
+      if (kind === "Service" && name.startsWith("chat-") && method.startsWith("patch")) {
+        throw forbidden;
+      }
+    },
+  });
+  await assert.rejects(refused.prepare(), (error) => error === forbidden);
+  assert.deepEqual(chatWrite(refusedTrace.records, "HTTPRoute"), []);
 }
 
 /**

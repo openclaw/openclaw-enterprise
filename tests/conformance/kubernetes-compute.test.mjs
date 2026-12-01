@@ -107,6 +107,7 @@ import {
   checkQuotaWorkloadTopology,
 } from "./kubernetes-workload-pending-cases.ts";
 import {
+  checkChatServiceBeforeChatRoute,
   checkParallelManifestFailureAndCancellation,
   checkParallelManifestReconciliation,
 } from "./kubernetes-parallel-preparation-cases.ts";
@@ -7923,3 +7924,6 @@ test("prepareRevision reconciles independent pre-Deployment manifests concurrent
 
 test("prepareRevision surfaces parallel wave failures and caller cancellations cleanly without unhandled rejections", () =>
   checkParallelManifestFailureAndCancellation(dedicatedFirstDeployFixture));
+
+test("prepareRevision writes the chat Service before publishing its chat HTTPRoute", () =>
+  checkChatServiceBeforeChatRoute(dedicatedFirstDeployFixture));
