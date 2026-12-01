@@ -235,18 +235,13 @@ export function stagedCredentialPolicies(
     }
     const isPublic = !("provider" in route);
     const metadata = isPublic && metadataRoutes.has(route);
-    if (isPublic && !metadata) {
-      const repositoryScoped = actionsDownloadRoutes.has(route);
-      if (
-        repositoryScoped &&
-        activeBindingRefs !== undefined &&
-        !activeBindingRefs.has("repository")
-      ) {
+    if (isPublic && actionsDownloadRoutes.has(route)) {
+      if (activeBindingRefs !== undefined && !activeBindingRefs.has("repository")) {
         continue;
       }
       const denyRules = publicRouteDenyRules(route);
       const groupKey = JSON.stringify([
-        repositoryScoped,
+        true,
         route.binary,
         route.port,
         route.path,
@@ -256,7 +251,7 @@ export function stagedCredentialPolicies(
       let group = groupedPublicRoutes.get(groupKey);
       if (!group) {
         group = {
-          repositoryScoped,
+          repositoryScoped: true,
           binary: route.binary,
           port: route.port,
           path: route.path,
