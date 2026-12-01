@@ -16,6 +16,7 @@ import {
   strandsBoxResources,
   strandsBoxStaticNetworkPolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
+import { compileStockRoutes } from "../../apps/controller/src/drivers/sandbox/strands-box-config.ts";
 import { validateConfiguration } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
 import { preparedHarness, selection, stagedStockFixture } from "../fixtures/strands-box.ts";
@@ -738,9 +739,9 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
   assert.ok(toml.includes('"/usr/bin/git"'));
   assert.ok(toml.includes('"/usr/local/bin/gh"'));
   assert.ok(toml.includes('"/usr/bin/curl"'));
-  assert.ok(toml.includes('"/opt/oce/strands-box/git-credential-box.mjs"'));
+  assert.ok(toml.includes('secret.prefix = "token "'));
   assert.ok(toml.includes("[agent.env]"));
-  assert.ok(toml.includes('GIT_CONFIG_GLOBAL = "/run/strands-files/gitconfig"'));
+  assert.ok(toml.includes('GIT_CONFIG_GLOBAL = "/home/node/tmp/gitconfig"'));
   assert.ok(toml.includes('GH_CONFIG_DIR = "/home/node/tmp/gh"'));
   assert.ok(toml.includes('TMPDIR = "/home/node/tmp"'));
   assert.doesNotMatch(toml, /strands-material|strands-release|strands-refresh/u);
@@ -771,16 +772,9 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
   assert.ok(policy.includes('@id("oce_skills")'));
   assert.ok(policy.includes('context.input.path like "/usr/local/lib/oce/skills/*"'));
 
-  // Gitconfig is projected via inputs ConfigMap and GIT_ASKPASS avoids /bin/sh.
-  const gitconfigKey = Object.keys(data).find((key) =>
-    data[key]?.includes('[credential "https://github.com"]'),
-  );
-  assert.ok(gitconfigKey);
-  assert.ok(!data[gitconfigKey]!.includes("git-credential-box.mjs"));
-  assert.equal(workload.environment.GIT_CONFIG_GLOBAL, "/run/strands-files/gitconfig");
-  assert.equal(workload.environment.GIT_ASKPASS, "/opt/oce/strands-box/git-credential-box.mjs");
+  // inner.mjs writes /home/node/tmp/gitconfig with phantom Basic extraHeader (no /bin/sh).
+  assert.equal(workload.environment.GIT_CONFIG_GLOBAL, "/home/node/tmp/gitconfig");
   assert.equal(workload.environment.GIT_TERMINAL_PROMPT, "0");
-  assert.ok(toml.includes('GIT_ASKPASS = "/opt/oce/strands-box/git-credential-box.mjs"'));
   assert.ok(toml.includes('GIT_TERMINAL_PROMPT = "0"'));
   assert.equal(workload.environment.GITHUB_TOKEN, undefined);
   assert.equal(workload.environment.VENDOR_API_KEY, undefined);
@@ -958,70 +952,79 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
   }
 });
 
-test("git-credential-box helper returns phantom only for https://github.com on GIT_ASKPASS and get", () => {
-  const helper = join(process.cwd(), "deploy/runtime/strands-box/git-credential-box.mjs");
-  const env = { ...process.env, OCE_GITHUB_GIT_AUTH: "strands_box_0123456789abcdef" };
-
-  // Primary GIT_ASKPASS path (invoked directly by git via execve without /bin/sh).
-  const askUser = spawnSync(process.execPath, [helper, "Username for 'https://github.com': "], {
-    encoding: "utf8",
-    env,
+test("compileStockRoutes deduplicates trailing-slash equivalent paths without dropping both", () => {
+  const { routes } = compileStockRoutes({
+    driver: { id: "strands-box-sandbox", implementation: "strands-box" },
+    proxyDriverId: "strands-box-sandbox",
+    networkAccessPolicy: {
+      allowed: [
+        {
+          subject: "agent",
+          host: "api.openai.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+        },
+        {
+          subject: "agent",
+          host: "api.vendor.test",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method: "GET", path: "/v1/items" },
+        },
+        {
+          subject: "agent",
+          host: "api.vendor.test",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method: "POST", path: "/v1/items/" },
+        },
+      ],
+    },
+    bindings: [
+      {
+        bindingRef: "model",
+        consumer: { kind: "model", target: "responses" },
+        sourceRef: { kind: "credential_source", namespaceId: "ns-1", id: "src-model" },
+        projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+      },
+      {
+        bindingRef: "plugin:vendor:key",
+        consumer: { kind: "plugin", pluginId: "vendor", requirement: "key", connection: "default" },
+        sourceRef: { kind: "credential_source", namespaceId: "ns-1", id: "src-vendor" },
+        projection: { environment: "VENDOR_KEY", presentation: "bearer" },
+      },
+    ],
+    injectionPolicies: [
+      {
+        bindingRef: "model",
+        allowedRequests: [
+          {
+            subject: "agent",
+            host: "api.openai.com",
+            ports: [{ from: 443, to: 443 }],
+            requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+          },
+        ],
+      },
+      {
+        bindingRef: "plugin:vendor:key",
+        allowedRequests: [
+          {
+            subject: "agent",
+            host: "api.vendor.test",
+            ports: [{ from: 443, to: 443 }],
+            requestPolicy: { type: "http", method: "GET", path: "/v1/items" },
+          },
+          {
+            subject: "agent",
+            host: "api.vendor.test",
+            ports: [{ from: 443, to: 443 }],
+            requestPolicy: { type: "http", method: "POST", path: "/v1/items/" },
+          },
+        ],
+      },
+    ],
   });
-  assert.equal(askUser.status, 0);
-  assert.equal(askUser.stdout, "x-access-token\n");
-
-  const askPass = spawnSync(
-    process.execPath,
-    [helper, "Password for 'https://x-access-token@github.com': "],
-    { encoding: "utf8", env },
-  );
-  assert.equal(askPass.status, 0);
-  assert.equal(askPass.stdout, "strands_box_0123456789abcdef\n");
-
-  const askEvil = spawnSync(
-    process.execPath,
-    [helper, "Password for 'https://x-access-token@evil.example': "],
-    { encoding: "utf8", env },
-  );
-  assert.equal(askEvil.status, 0);
-  assert.equal(askEvil.stdout, "");
-
-  // Reject non-phantom values.
-  const askRealToken = spawnSync(
-    process.execPath,
-    [helper, "Password for 'https://x-access-token@github.com': "],
-    { encoding: "utf8", env: { ...process.env, OCE_GITHUB_GIT_AUTH: "ghs_real_token_nope" } },
-  );
-  assert.equal(askRealToken.status, 0);
-  assert.equal(askRealToken.stdout, "");
-
-  // Secondary `get` path.
-  const ok = spawnSync(process.execPath, [helper, "get"], {
-    input: "protocol=https\nhost=github.com\n\n",
-    encoding: "utf8",
-    env,
-  });
-  assert.equal(ok.status, 0);
-  assert.equal(
-    ok.stdout,
-    "protocol=https\nhost=github.com\nusername=x-access-token\npassword=strands_box_0123456789abcdef\n\n",
-  );
-
-  const wrongHost = spawnSync(process.execPath, [helper, "get"], {
-    input: "protocol=https\nhost=evil.example\n\n",
-    encoding: "utf8",
-    env,
-  });
-  assert.equal(wrongHost.status, 0);
-  assert.equal(wrongHost.stdout, "");
-
-  const store = spawnSync(process.execPath, [helper, "store"], {
-    input: "protocol=https\nhost=github.com\n\n",
-    encoding: "utf8",
-    env,
-  });
-  assert.equal(store.status, 0);
-  assert.equal(store.stdout, "");
+  const egress = routes.map((r) => r.egress).join("");
+  assert.ok(egress.includes('destinations = ["api.vendor.test:443/v1/items"]'));
 });
 
 test("admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload", () => {

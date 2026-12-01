@@ -560,33 +560,15 @@ export function strandsBoxResources(
     read.push(identity.token.mountPath);
   }
   if (hasRepository) {
-    if (seen.has("GIT_CONFIG_GLOBAL") || seen.has("GIT_ASKPASS") || seen.has("GIT_TERMINAL_PROMPT")) {
+    if (seen.has("GIT_CONFIG_GLOBAL") || seen.has("GIT_TERMINAL_PROMPT")) {
       refuse();
     }
-    // Use GIT_ASKPASS (direct execve from git without /bin/sh) instead of credential.helper,
-    // which invokes /bin/sh absent from Box's exec grants.
-    data["file-gitconfig"] = [
-      "[credential]",
-      "\thelper =",
-      '[credential "https://github.com"]',
-      "\tusername = x-access-token",
-      "[http]",
-      "\tsslVerify = true",
-      "\tfollowRedirects = false",
-      "",
-    ].join("\n");
-    environment.GIT_CONFIG_GLOBAL = "/run/strands-files/gitconfig";
-    environment.GIT_ASKPASS = "/opt/oce/strands-box/git-credential-box.mjs";
+    // inner.mjs writes /home/node/tmp/gitconfig with a phantom Basic extraHeader
+    // scoped to https://github.com/ so git 2.39+ sends the phantom preemptively
+    // on request #1 without /bin/sh or a credential helper binary.
+    environment.GIT_CONFIG_GLOBAL = "/home/node/tmp/gitconfig";
     environment.GIT_TERMINAL_PROMPT = "0";
-    mounts.push({
-      name: "inputs",
-      mountPath: "/run/strands-files/gitconfig",
-      subPath: "file-gitconfig",
-      readOnly: true,
-    });
-    read.push("/run/strands-files/gitconfig");
     seen.add("GIT_CONFIG_GLOBAL");
-    seen.add("GIT_ASKPASS");
     seen.add("GIT_TERMINAL_PROMPT");
   }
   if (hasRepository || hasPlugin) {
@@ -627,7 +609,6 @@ export function strandsBoxResources(
           "/usr/lib/git-core",
           "/usr/local/bin/gh",
           "/usr/bin/curl",
-          ...(hasRepository ? ["/opt/oce/strands-box/git-credential-box.mjs"] : []),
           ...(hasPlugin ? ["/usr/local/lib/oce/plugins"] : []),
         ]
       : [];
@@ -638,8 +619,7 @@ export function strandsBoxResources(
           ...(hasRepository
             ? {
                 GH_CONFIG_DIR: "/home/node/tmp/gh",
-                GIT_ASKPASS: "/opt/oce/strands-box/git-credential-box.mjs",
-                GIT_CONFIG_GLOBAL: "/run/strands-files/gitconfig",
+                GIT_CONFIG_GLOBAL: "/home/node/tmp/gitconfig",
                 GIT_TERMINAL_PROMPT: "0",
               }
             : {}),

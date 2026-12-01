@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, readFileSync, mkdirSync } from "node:fs";
+import { lstatSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer, connect } from "node:net";
 import { spawn } from "node:child_process";
 import {
@@ -60,6 +60,30 @@ if (manifest.stockTransport !== undefined) {
     ].some((path) => lstatSync(path, { throwIfNoEntry: false }))
   ) {
     throw new Error("Exposed stock Strands Box launch files");
+  }
+  if (expectedPhantoms.has("OCE_GITHUB_GIT_AUTH")) {
+    const gitConfigPath = manifest.environment.GIT_CONFIG_GLOBAL;
+    if (gitConfigPath !== "/home/node/tmp/gitconfig") {
+      throw new Error("Invalid Strands Box Git configuration path");
+    }
+    mkdirSync("/home/node/tmp", { recursive: true, mode: 0o700 });
+    const basicAuth = Buffer.from(`x-access-token:${process.env.OCE_GITHUB_GIT_AUTH}`).toString(
+      "base64",
+    );
+    writeFileSync(
+      gitConfigPath,
+      [
+        "[credential]",
+        "\thelper =",
+        "[http]",
+        "\tsslVerify = true",
+        "\tfollowRedirects = false",
+        '[http "https://github.com/"]',
+        `\textraHeader = Authorization: Basic ${basicAuth}`,
+        "",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
   }
 }
 const boxProxy = new URL(process.env.HTTPS_PROXY);

@@ -138,7 +138,7 @@ function renderCredsdEgress(
   destinations: readonly string[],
   credential: string,
   environment: string,
-  placement?: "basic_auth",
+  options?: { readonly placement?: "basic_auth"; readonly prefix?: string },
 ): string {
   const lines = [
     "",
@@ -148,8 +148,11 @@ function renderCredsdEgress(
     'secret.type = "token"',
     `secret.env = ${JSON.stringify(environment)}`,
   ];
-  if (placement) {
-    lines.push(`secret.placement = ${JSON.stringify(placement)}`);
+  if (options?.placement) {
+    lines.push(`secret.placement = ${JSON.stringify(options.placement)}`);
+  }
+  if (options?.prefix) {
+    lines.push(`secret.prefix = ${JSON.stringify(options.prefix)}`);
   }
   lines.push('secret.inject = "phantom"', "");
   return lines.join("\n");
@@ -298,19 +301,21 @@ export function compileStockRoutes(
             httpDestinations(gitRequests),
             "github_git",
             GITHUB_GIT_ENV,
-            "basic_auth",
+            { placement: "basic_auth" },
           ),
         );
         credsd.push("github_git");
         expectedPhantomEnvs.push(GITHUB_GIT_ENV);
       }
       if (apiRequests.length > 0) {
+        // gh CLI sends `Authorization: token <GITHUB_TOKEN>` on REST API calls.
         egressBlocks.push(
           renderCredsdEgress(
             "github_api",
             httpDestinations(apiRequests),
             "github_api",
             binding.projection.environment,
+            { prefix: "token " },
           ),
         );
         credsd.push("github_api");
