@@ -582,9 +582,26 @@ test("Image Runtime Startup terminal notices fit one step and require canonical 
   );
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "");
+  const setup = async (entry: string) => {
+    const clock = await spawnResult(
+      process.execPath,
+      [fileURLToPath(noticeModule), startupLane, entry, "101.02"],
+      { env: startupNoticeEnv },
+    );
+    assert.equal(clock.status, 0, clock.stderr);
+    assert.equal(clock.stdout, "");
+    return clock.stderr;
+  };
+  const entryNotice = await setup("99.99");
+  assert.equal(
+    entryNotice,
+    `${startupBinding.replace(" preparation::", " setup::")} phase=entry-to-prepare event=finish outcome=success elapsed_ms=1030\n`,
+  );
+  assert.equal(await setup("99.999"), "");
   assert.ok(
-    result.stderr.split("\n").filter((line) => line.startsWith("::notice ")).length <= 10,
-    "all six phase outcomes must fit the Actions step's notice limit",
+    (entryNotice + result.stderr).split("\n").filter((line) => line.startsWith("::notice "))
+      .length <= 10,
+    "setup and preparation must fit the Actions step's notice limit",
   );
   assert.equal(
     result.stderr,
@@ -2334,7 +2351,7 @@ if (args[0] === "pull") {
   test("OpenShell prepares the source selection once and passes the resulting inputs to a gateway file", async (t) => {
     const root = await fixture(t);
     const lane = "openshell";
-    const file = "tests/integration/openshell-refresh-real.test.ts";
+    const file = "tests/integration/openshell-withdrawal-real.test.ts";
     const sourceRevision = "a".repeat(40);
     const baseEnv = {
       OPENAI_API_KEY: "synthetic-fixture-credential",
@@ -2414,17 +2431,14 @@ if (args[0] === "pull") {
            assert.equal(prepared.env[key], value);
          }
          const application = new URL(prepared.env.OCC_TEST_DATABASE_URL);
-         const migration = new URL(prepared.env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL);
          assert.equal(application.username, "occ_app");
-         assert.equal(migration.username, "occ_migrator");
-         assert.equal(migration.host, application.host);
-         assert.equal(migration.pathname, application.pathname);
+         assert.equal(prepared.env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL, undefined);
          await prepared.cleanup();`,
         statePath,
         {
           ...baseEnv,
           ...env,
-          // Main's stock scratch case retains its PAT path; the candidate refresh uses API keys.
+          // The stock scratch case uses its PAT. The candidate withdrawal uses an API key.
           ...(name === "stock"
             ? { OPENAI_API_KEY: "", CODEX_ACCESS_TOKEN: "synthetic-fixture-credential" }
             : {}),
