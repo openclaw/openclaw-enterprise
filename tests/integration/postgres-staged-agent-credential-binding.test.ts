@@ -40,6 +40,7 @@ import type {
 import {
   DependencyUnavailableError,
   OpenClawController,
+  PostgresWorkQueue,
   ResourceStateConflictError,
 } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
@@ -3103,6 +3104,82 @@ test(
         );
         assert.equal(active?.activeRevisionId, revision.id);
         assert.ok(Reflect.set(box.computeDriver, "apiClients", Reflect.get(compute, "apiClients")));
+        const next = await inject(
+          "POST",
+          `${base}/credential-sources`,
+          {
+            name: "Replacement model",
+            type: "static",
+            config: { provider_preset: "openai" },
+            secret: randomUUID(),
+          },
+          boxApp,
+        );
+        assert.equal(next.statusCode, 201, next.body);
+        // A saved draft selects the next deployment. Maintenance still authorizes the
+        // active revision before asking Compute to inspect its (here, missing) target.
+        const draft = await inject(
+          "PATCH",
+          approvedPath,
+          {
+            configurationId: approved.configurationId,
+            harnessAuth: { method: "credential_source", sourceId: next.json().data.id },
+            credentialSources: [{ sourceId: next.json().data.id }],
+          },
+          boxApp,
+        );
+        assert.equal(draft.statusCode, 200, draft.body);
+        const refusedDraft = await inject("POST", `${approvedPath}/deploy`, {}, boxApp);
+        assert.equal(refusedDraft.statusCode, 409, refusedDraft.body);
+        const queue = new PostgresWorkQueue(pool);
+        agentGrant.sourceId = next.json().data.id;
+        const changedGrant = await loadInstallationFile(t, staged);
+        assert.ok(changedGrant);
+        assert.ok(
+          Reflect.set(changedGrant.computeDriver, "apiClients", Reflect.get(compute, "apiClients")),
+        );
+        for (const [index, drivers] of [box, changedGrant].entries()) {
+          const maintenanceKey = `agent_revision:${revision.id}:maintenance:${index}`;
+          await queue.enqueue({
+            idempotencyKey: maintenanceKey,
+            namespaceId,
+            agentId: approved.id,
+            revisionId: revision.id,
+            actorId: principal.id,
+          });
+          const prepare = t.mock.method(drivers.computeDriver, "prepareRevision");
+          const maintenanceWorker = createControllerWorker({
+            pool: new pg.Pool({ connectionString: databaseUrl }),
+            drivers: withCustody(drivers),
+            pollIntervalMs: 15,
+            maxAttempts: 1,
+            emit() {},
+          });
+          try {
+            await maintenanceWorker.start();
+            await waitFor("maintenance to settle", async () => {
+              const work = await queue.findWork(maintenanceKey);
+              return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
+            });
+            const call: (typeof prepare.mock.calls)[number] | undefined = prepare.mock.calls.find(
+              ({ arguments: [saved] }) => saved.id === revision.id,
+            );
+            if (drivers === changedGrant) {
+              assert.equal(
+                call,
+                undefined,
+                "a grant for the draft must not authorize the serving revision",
+              );
+              continue;
+            }
+            assert.ok(call, "the serving grant must let maintenance reach Compute");
+            assert.deepEqual(call.arguments[0].harnessAuth, revision.harnessAuth);
+            assert.equal(call.arguments[1]?.existingHarnessOnly, true);
+          } finally {
+            await maintenanceWorker.stop();
+            prepare.mock.restore();
+          }
+        }
         const selectChat = () => boxed.resolveAgentChat(principal.id, approved.id, namespaceId);
         assert.equal((await selectChat()).revision?.id, revision.id);
         const request = await inject(
@@ -3163,20 +3240,7 @@ test(
         } finally {
           await worker.stop();
         }
-        const next = await inject(
-          "POST",
-          `${base}/credential-sources`,
-          {
-            name: "Replacement model",
-            type: "static",
-            config: { provider_preset: "openai" },
-            secret: randomUUID(),
-          },
-          boxApp,
-        );
-        assert.equal(next.statusCode, 201, next.body);
         agentGrant.agentId = other.id;
-        agentGrant.sourceId = next.json().data.id;
         const replacement = await loadInstallationFile(t, staged);
         assert.ok(replacement);
         assert.throws(

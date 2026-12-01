@@ -6703,9 +6703,9 @@ export class ControllerWorker {
     const modelBinding = policy.bindings.find(({ consumer }) => consumer.kind === "model");
     const model = modelBinding && sources.get(modelBinding.sourceRef.id);
     const agentGrant = strandsBoxAgentModelGrant({
-      agent,
+      agent: current,
       sandbox: this.sandbox,
-      harness: revision.harness,
+      harness: current.harness,
       source: model?.ownerCapability === "token_service" ? model : undefined,
     });
     const usesAgentSubject =
@@ -6716,6 +6716,7 @@ export class ControllerWorker {
     if (
       (agentGrant || usesAgentSubject) &&
       (!agentGrant ||
+        !isDeepStrictEqual(current, revision) ||
         !this.sandbox ||
         !this.credentialDeploymentProxy ||
         !supportsStrandsBoxCredentialDeployment({
