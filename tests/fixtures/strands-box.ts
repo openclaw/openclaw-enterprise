@@ -5,15 +5,40 @@ import {
   type StrandsBoxOptions,
 } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
+import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
+import { agentRuntimeConfiguration } from "../../packages/occ/src/agent-harness-topology.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { providerEndpointFixture } from "./kubernetes-provider-endpoint.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
 
 export async function preparedHarness(): Promise<Context> {
+  return (await preparedHarnessFixture()).context;
+}
+
+/** Prepares a Strands revision, optionally admitting a custom Configuration through `configureWith`. */
+export async function preparedHarnessFixture(
+  configuration?: OpenClawConfigurationDocument,
+  configureWith?: StrandsBoxSandboxDriver,
+) {
   // Capture the real Compute-generated launch description, including the
   // distinct model and transport keys in one revision-owned Secret.
-  const fixture = providerEndpointFixture({ servicePrincipalCredentials: { mode: "disabled" } });
+  const fixture = providerEndpointFixture({
+    servicePrincipalCredentials: { mode: "disabled" },
+    ...(configuration !== undefined && { revisionOverrides: { configuration } }),
+  });
+  if (configuration !== undefined && configureWith !== undefined) {
+    // Admit the Configuration as the Agent workflow does, through the Sandbox Driver.
+    Object.assign(fixture.revision, {
+      configuration: agentRuntimeConfiguration(
+        configuration,
+        fixture.revision.harness,
+        fixture.driver,
+        configureWith,
+        "info",
+      ),
+    });
+  }
   Object.assign(fixture.sandbox, { implementation: "strands-box" });
   Object.assign(fixture.revision.compute, {
     admission: fixture.driver.admitRevision(fixture.revision),
@@ -23,7 +48,7 @@ export async function preparedHarness(): Promise<Context> {
   fixture.setSetupAvailable(true);
   fixture.observePods([fixture.pod("ready")]);
   assert.equal((await fixture.prepare()).ready, true);
-  return fixture.provisions[0]!;
+  return { context: fixture.provisions[0]! as Context, objects: fixture.objects };
 }
 
 export function selection(namespace?: string): StrandsBoxOptions {
