@@ -3553,8 +3553,10 @@ test(
             const config = harness.getObject<V1ConfigMap>("ConfigMap", harness.harnessName);
             const boxToml = config?.data?.["box.toml"] ?? "";
             const policyDw = config?.data?.["policy.dw"] ?? "";
+            assert.ok(boxToml.includes("[experimental-features]\nsecret-sources = true\n"));
             assert.ok(boxToml.includes("[egress.api_0]"));
-            assert.ok(boxToml.includes('secret.ref = "env://OCE_DIRECT_API_0"'));
+            assert.ok(boxToml.includes('secret.ref = "credsd://api_0"'));
+            assert.ok(boxToml.includes('secret.type = "token"'));
             assert.ok(boxToml.includes('secret.env = "STRIPE_API_KEY"'));
             assert.ok(boxToml.includes("[egress.api_1]"));
             assert.ok(boxToml.includes('secret.ref = "credsd://api_1"'));

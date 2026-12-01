@@ -292,10 +292,13 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   `agent.credentialSources` with safe placeholder environment names, list each
   exact DNS host on port `443` in `policy.network.endpoints` (IPv4 literals and
   wildcards are rejected), and keep destination prefixes disjoint across all
-  bindings and public routes. Box enables `/usr/bin/curl`, isolates static
-  direct keys behind launcher-only `env://OCE_DIRECT_API_<N>` entries mapped to
-  the child `secret.env`, verifies all static deliveries in `materialProof`, and
-  serves rotating OAuth direct Sources over `credsd://`.
+  bindings and public routes. Box enables `/usr/bin/curl` and
+  `[experimental-features] secret-sources = true`, routes both static and
+  rotating direct API Sources over `credsd://api_<N>` (`secret.type = "token"`,
+  `secret.env = "<admitted>"`, zero direct API keys in outer launcher env),
+  verifies all static deliveries in `materialProof`, omits `expires_at` for
+  static entries so Box 0.3.3 binds them as `BoundSecret::Fixed` without a
+  `-refresh` Secret, and hot-reloads rotating OAuth direct Sources via `-refresh`.
 - **Node seccomp profile:** Regenerate the node seccomp profile with
   [`seccomp.py`](../../../deploy/runtime/strands-box/profiles/seccomp.py) or
   [`generate-strands-box-seccomp.ts`](../../../scripts/generate-strands-box-seccomp.ts)

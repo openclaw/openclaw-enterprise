@@ -400,7 +400,6 @@ export function strandsBoxResources(
     ...(stagedSources?.flatMap((source) => [
       source.environment,
       ...(source.presentation === "github_repository" ? [GITHUB_GIT_ENV] : []),
-      ...(source.launcherEnvironment ? [source.launcherEnvironment] : []),
     ]) ?? []),
   ]);
   const seen = new Set<string>();
@@ -433,7 +432,7 @@ export function strandsBoxResources(
       // an independent credential for its private native hop.
       continue;
     }
-    if (entry.name === "APP_TOKEN_SHA" || /^OCE_DIRECT_API_[0-9]+$/u.test(entry.name)) {
+    if (entry.name === "APP_TOKEN_SHA") {
       refuse();
     }
     if ("value" in entry) {

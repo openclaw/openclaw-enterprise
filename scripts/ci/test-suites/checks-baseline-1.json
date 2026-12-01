@@ -426,7 +426,7 @@
         "stock configuration rejects overlapping destinations and foreign profiles",
         "stock rendering refuses credential aliases, extra authorities and another tenant",
         "a held stock revision projects material only on its launcher and refuses mismatched policies",
-        "staged Box with allowManagedApiSources isolates static env:// keys, routes rotating OAuth via credsd://, permits /usr/bin/curl, and refuses prefix overlaps"
+        "staged Box with allowManagedApiSources routes static and rotating direct APIs via credsd://, permits /usr/bin/curl, and refuses prefix overlaps"
       ]
     },
     {

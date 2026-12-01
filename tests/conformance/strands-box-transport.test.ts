@@ -1689,7 +1689,7 @@ test(
 );
 
 test(
-  "stock staging isolates direct static launcher envs, binds multi-static materialProof, and inner.mjs blocks OCE_DIRECT_API_* leaks",
+  "stock staging routes direct static and rotating Sources to credsd, binds multi-static materialProof, and inner.mjs enforces phantoms",
   { timeout: 10000 },
   async (t) => {
     const tls = await harnessTlsFixture(t);
@@ -1725,9 +1725,9 @@ test(
           sourceId: staticDirectId,
           bindingRef: `credential_source:${staticDirectId}`,
           environment: "STRIPE_API_KEY",
-          launcherEnvironment: "OCE_DIRECT_API_0",
           presentation: "bearer",
           rotating: false,
+          credsd: ["api_0"],
         },
         {
           sourceId: oauthDirectId,
@@ -1815,15 +1815,26 @@ test(
       JSON.stringify({ ...owner, challenge, configHash, policyHash, versions }),
     );
     const held = await pending;
+    // Outer launcher env holds ONLY OPENAI_API_KEY; direct static and OAuth keys go exclusively to stock-credsd.
     assert.deepEqual(held.env, {
       OPENAI_API_KEY: modelDelivery.value,
-      OCE_DIRECT_API_0: staticDelivery.value,
     });
     assert.equal(Object.hasOwn(held.env, "STRIPE_API_KEY"), false);
-    assert.deepEqual(held.rotating, [
+    assert.deepEqual(held.credsd, [
+      {
+        credential: "api_0",
+        sourceId: staticDirectId,
+        rotating: false,
+        format: "bearer",
+        initial: {
+          version: staticDelivery.version,
+          value: staticDelivery.value,
+        },
+      },
       {
         credential: "api_1",
         sourceId: oauthDirectId,
+        rotating: true,
         format: "bearer",
         initial: {
           version: oauthDelivery.version,
@@ -1833,25 +1844,32 @@ test(
       },
     ]);
 
-    // Reject missing or non-OCE_DIRECT_API_* launcherEnvironment on non-model static descriptors.
-    for (const badLauncherEnv of [undefined, "HOME", "PATH", "STRIPE_API_KEY", "CREDSD_SOCKET"]) {
-      const { launcher: badControl } = await controlPair(`bad-${String(badLauncherEnv)}.sock`);
-      const badTarget = {
-        ...target,
-        sources: [
+    // Reject non-model descriptors lacking credsd or duplicating credsd credential names.
+    for (const [label, badSources] of [
+      [
+        "missing-credsd",
+        [
           target.sources[0]!,
           {
-            ...target.sources[1]!,
-            ...(badLauncherEnv === undefined
-              ? { launcherEnvironment: undefined }
-              : { launcherEnvironment: badLauncherEnv }),
+            sourceId: staticDirectId,
+            bindingRef: `credential_source:${staticDirectId}`,
+            environment: "STRIPE_API_KEY",
+            presentation: "bearer",
+            rotating: false,
           },
         ],
-      };
+      ],
+      ["empty-credsd", [target.sources[0]!, { ...target.sources[1]!, credsd: [] }]],
+      [
+        "dup-credsd",
+        [target.sources[0]!, target.sources[1]!, { ...target.sources[2]!, credsd: ["api_0"] }],
+      ],
+    ] as const) {
+      const { launcher: badControl } = await controlPair(`bad-${label}.sock`);
       await assert.rejects(
         holdStockCredentials(
           badControl,
-          badTarget,
+          { ...target, sources: badSources },
           owner.podUid,
           "box-config",
           "box-policy",
@@ -1862,7 +1880,7 @@ test(
       );
     }
 
-    // inner.mjs enforces phantom format on direct envs and rejects any OCE_DIRECT_API_* leak.
+    // inner.mjs enforces phantom format on direct envs and rejects CREDSD_SOCKET or manifest overrides.
     const manifestPath = join(directory, "direct-workload.json");
     const validPhantoms = {
       OPENAI_API_KEY: `strands_box_${"a".repeat(64)}`,
@@ -1875,10 +1893,10 @@ test(
       { env: { OPENAI_API_KEY: validPhantoms.OPENAI_API_KEY }, environment: {} },
       // Raw secret instead of phantom on direct env
       { env: { ...validPhantoms, STRIPE_API_KEY: secretValue }, environment: {} },
-      // Outer launcher key leaked into child process.env
-      { env: { ...validPhantoms, OCE_DIRECT_API_0: secretValue }, environment: {} },
-      // Outer launcher key present in manifest.environment
-      { env: validPhantoms, environment: { OCE_DIRECT_API_0: secretValue } },
+      // CREDSD_SOCKET leaked into child process.env
+      { env: { ...validPhantoms, CREDSD_SOCKET: "/run/strands-box/credsd.sock" }, environment: {} },
+      // CREDSD_SOCKET present in manifest.environment
+      { env: validPhantoms, environment: { CREDSD_SOCKET: "/run/strands-box/credsd.sock" } },
       // Direct env overridden in manifest.environment
       { env: validPhantoms, environment: { STRIPE_API_KEY: secretValue } },
     ]) {

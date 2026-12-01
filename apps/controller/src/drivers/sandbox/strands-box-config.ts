@@ -24,7 +24,6 @@ export interface StockStagedSourceDescriptor {
   readonly sourceId: string;
   readonly bindingRef: string;
   readonly environment: string;
-  readonly launcherEnvironment?: string;
   readonly presentation: string;
   readonly rotating: boolean;
   readonly credsd?: readonly string[];
@@ -130,18 +129,13 @@ function renderEnvEgress(
   destinations: readonly string[],
   environment: string,
   presentation: string,
-  launcherEnvironment?: string,
 ): string {
-  const refKey = launcherEnvironment ?? environment;
   const lines = [
     "",
     `[egress.${section}]`,
     `destinations = ${JSON.stringify(destinations)}`,
-    `secret.ref = ${JSON.stringify(`env://${refKey}`)}`,
+    `secret.ref = ${JSON.stringify(`env://${environment}`)}`,
   ];
-  if (launcherEnvironment && launcherEnvironment !== environment) {
-    lines.push(`secret.env = ${JSON.stringify(environment)}`);
-  }
   if (presentation === "x-api-key") {
     lines.push('secret.header = "x-api-key"', 'secret.prefix = ""');
   }
@@ -247,7 +241,11 @@ export function compileStockRoutes(
   policy: DeploymentPolicy,
   credentialSources?: readonly CredentialSourceSnapshot[],
 ): {
-  readonly routes: readonly { readonly policy: string; readonly egress: string }[];
+  readonly routes: readonly {
+    readonly policy: string;
+    readonly egress: string;
+    readonly secretSources?: boolean;
+  }[];
   readonly descriptors: readonly StockStagedSourceDescriptor[];
   readonly expectedPhantomEnvs: readonly string[];
 } {
@@ -358,49 +356,31 @@ export function compileStockRoutes(
       });
     } else if (binding.consumer.kind === "credential_source") {
       const snapshot = snapshotsBySourceId.get(binding.sourceRef.id);
-      const index = directApiIndex++;
-      const section = `api_${index}`;
-      if (snapshot?.sourceType === "static") {
-        const launcherEnvironment = `OCE_DIRECT_API_${index}`;
-        egressBlocks.push(
-          renderEnvEgress(
-            section,
-            httpDestinations(allowed),
-            binding.projection.environment,
-            binding.projection.presentation,
-            launcherEnvironment,
-          ),
-        );
-        descriptors.push({
-          sourceId: binding.sourceRef.id,
-          bindingRef: binding.bindingRef,
-          environment: binding.projection.environment,
-          launcherEnvironment,
-          presentation: binding.projection.presentation,
-          rotating: false,
-        });
-        expectedPhantomEnvs.push(binding.projection.environment);
-      } else if (snapshot?.sourceType === "oauth2-refresh-token") {
-        egressBlocks.push(
-          renderCredsdEgress(
-            section,
-            httpDestinations(allowed),
-            section,
-            binding.projection.environment,
-          ),
-        );
-        descriptors.push({
-          sourceId: binding.sourceRef.id,
-          bindingRef: binding.bindingRef,
-          environment: binding.projection.environment,
-          presentation: binding.projection.presentation,
-          rotating: true,
-          credsd: [section],
-        });
-        expectedPhantomEnvs.push(binding.projection.environment);
-      } else {
+      if (snapshot?.sourceType !== "static" && snapshot?.sourceType !== "oauth2-refresh-token") {
         throw new Error("Unsupported Strands Box direct credential source type.");
       }
+      const rotating = snapshot.sourceType === "oauth2-refresh-token";
+      const section = `api_${directApiIndex++}`;
+      // Box 0.3.3 requires env:// secret.env to match the outer env name, whereas credsd://
+      // supports arbitrary admitted secret.env names with zero direct keys in launcher env.
+      // Static entries omit expires_at in stock-credsd so Box binds them as BoundSecret::Fixed.
+      egressBlocks.push(
+        renderCredsdEgress(
+          section,
+          httpDestinations(allowed),
+          section,
+          binding.projection.environment,
+        ),
+      );
+      descriptors.push({
+        sourceId: binding.sourceRef.id,
+        bindingRef: binding.bindingRef,
+        environment: binding.projection.environment,
+        presentation: binding.projection.presentation,
+        rotating,
+        credsd: [section],
+      });
+      expectedPhantomEnvs.push(binding.projection.environment);
     } else {
       throw new Error("Unsupported Strands Box credential binding.");
     }
@@ -426,9 +406,11 @@ export function compileStockRoutes(
     );
   }
 
+  const usesCredsd = descriptors.some((descriptor) => (descriptor.credsd?.length ?? 0) > 0);
   const routes = policies.map((item, idx) => ({
     policy: item,
     egress: idx === 0 ? egressBlocks.join("") : "",
+    ...(idx === 0 && usesCredsd ? { secretSources: true } : {}),
   }));
   return { routes, descriptors, expectedPhantomEnvs };
 }

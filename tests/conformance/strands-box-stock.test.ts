@@ -1075,6 +1075,16 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
           expiresAt: "2026-12-01T01:00:00.000Z",
         },
       },
+      {
+        credential: "api_0",
+        sourceId: "src-stripe",
+        rotating: false,
+        format: "bearer",
+        initial: {
+          version: "v1",
+          value: "sk_live_static_token_123456",
+        },
+      },
     ],
   });
 
@@ -1101,8 +1111,19 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
       credentials: [
         { credential: "github_git", kind: "access_token" },
         { credential: "github_api", kind: "access_token" },
+        { credential: "api_0", kind: "access_token" },
       ],
     });
+    const staticResult = (await rpc({ method: "credential/get", params: { credential: "api_0" } }))
+      .result as Record<string, unknown>;
+    assert.deepEqual(staticResult, {
+      material: {
+        type: "access_token",
+        token: "sk_live_static_token_123456",
+        token_type: "Bearer",
+      },
+    });
+    assert.equal(Object.hasOwn(staticResult, "expires_at"), false);
     assert.deepEqual(
       (await rpc({ method: "credential/get", params: { credential: "github_git" } })).result,
       {
@@ -1126,7 +1147,8 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
       },
     );
 
-    // Renewed token written to tokens.json is immediately picked up.
+    // Renewed token written to tokens.json is immediately picked up for rotating credentials,
+    // while static credentials ignore refreshPath and never expire.
     await writeFile(
       refreshPath,
       JSON.stringify({
@@ -1134,6 +1156,11 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
           "src-gh": {
             version: "v2",
             value: "ghs_renewedtoken0987654321",
+            expiresAt: "2026-12-01T02:00:00.000Z",
+          },
+          "src-stripe": {
+            version: "v2",
+            value: "sk_live_should_never_replace_static",
             expiresAt: "2026-12-01T02:00:00.000Z",
           },
         },
@@ -1158,10 +1185,42 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
       "CREDENTIAL_NOT_FOUND",
     );
 
-    // Expired credential returns REAUTH_REQUIRED.
+    // Expired rotating credential returns REAUTH_REQUIRED, while static credential stays fixed.
     nowMs = Date.parse("2026-12-01T02:00:01.000Z");
     const expired = await rpc({ method: "credential/get", params: { credential: "github_api" } });
     assert.equal((expired.error as { data?: { code?: string } }).data?.code, "REAUTH_REQUIRED");
+    assert.deepEqual(
+      (await rpc({ method: "credential/get", params: { credential: "api_0" } })).result,
+      {
+        material: {
+          type: "access_token",
+          token: "sk_live_static_token_123456",
+          token_type: "Bearer",
+        },
+      },
+    );
+
+    // Static entries with expiresAt are rejected.
+    await assert.rejects(
+      startStockCredsd({
+        socketPath: join(dir, "bad-credsd.sock"),
+        refreshPath: "",
+        credentials: [
+          {
+            credential: "api_0",
+            sourceId: "src-stripe",
+            rotating: false,
+            format: "bearer",
+            initial: {
+              version: "v1",
+              value: "sk_live_static_token_123456",
+              expiresAt: "2026-12-01T01:00:00.000Z",
+            },
+          },
+        ],
+      }),
+      /Invalid stock-credsd credential entry/u,
+    );
   } finally {
     server.close();
   }
@@ -1310,7 +1369,7 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
   }
 });
 
-test("staged Box with allowManagedApiSources isolates static env:// keys, routes rotating OAuth via credsd://, permits /usr/bin/curl, and refuses prefix overlaps", async () => {
+test("staged Box with allowManagedApiSources routes static and rotating direct APIs via credsd://, permits /usr/bin/curl, and refuses prefix overlaps", async () => {
   const { staged, stagedOptions, route, deployment, sourceId, configurationId } =
     await stagedStockFixture();
   const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
@@ -1401,8 +1460,8 @@ test("staged Box with allowManagedApiSources isolates static env:// keys, routes
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
   const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
 
-  // Static-only direct Source: renders isolated env://OCE_DIRECT_API_0 + secret.env, /usr/bin/curl
-  // without git/gh, and NO stock-refresh Secret.
+  // Static-only direct Source: renders credsd://api_0 + secret.type = "token" + secret.env,
+  // enables secret-sources = true, grants /usr/bin/curl without git/gh, and mounts NO stock-refresh Secret.
   const staticOnlyDeployment = {
     ...deployment,
     bindings: [deployment.bindings[0]!, staticDirectBinding],
@@ -1440,9 +1499,11 @@ test("staged Box with allowManagedApiSources isolates static env:// keys, routes
   const staticRendered = render(staticOnlyContext, apiOptions);
   const staticToml = staticRendered.data["box.toml"]!;
   const staticPolicy = staticRendered.data["policy.dw"]!;
+  assert.ok(staticToml.includes("[experimental-features]\nsecret-sources = true\n"));
   assert.ok(staticToml.includes("[egress.api_0]"));
   assert.ok(staticToml.includes('destinations = ["api.stripe.com:443/v1/charges"]'));
-  assert.ok(staticToml.includes('secret.ref = "env://OCE_DIRECT_API_0"'));
+  assert.ok(staticToml.includes('secret.ref = "credsd://api_0"'));
+  assert.ok(staticToml.includes('secret.type = "token"'));
   assert.ok(staticToml.includes('secret.env = "STRIPE_API_KEY"'));
   assert.ok(staticToml.includes('"/usr/bin/curl"'));
   assert.equal(staticToml.includes('"/usr/bin/git"'), false);
@@ -1451,7 +1512,6 @@ test("staged Box with allowManagedApiSources isolates static env:// keys, routes
   assert.ok(staticPolicy.includes('context.input.program_path == "/usr/bin/curl"'));
   assert.equal(staticPolicy.includes('"/usr/bin/git"'), false);
   assert.equal(staticRendered.workload.environment.STRIPE_API_KEY, undefined);
-  assert.equal(staticRendered.workload.environment.OCE_DIRECT_API_0, undefined);
   assert.equal(
     staticRendered.pod.volumes!.some((v) => v.name === "stock-refresh"),
     false,
@@ -1471,34 +1531,15 @@ test("staged Box with allowManagedApiSources isolates static env:// keys, routes
         sourceId: staticDirectId,
         bindingRef: staticDirectBinding.bindingRef,
         environment: "STRIPE_API_KEY",
-        launcherEnvironment: "OCE_DIRECT_API_0",
         presentation: "bearer",
         rotating: false,
+        credsd: ["api_0"],
       },
     ],
   });
 
-  // Compute supplying OCE_DIRECT_API_0 in requirements.environment is refused.
-  assert.throws(
-    () =>
-      render(
-        {
-          ...staticOnlyContext,
-          requirements: {
-            ...staticOnlyContext.requirements,
-            environment: [
-              ...staged.requirements.environment,
-              { name: "OCE_DIRECT_API_0", value: "injected" },
-            ],
-          },
-        },
-        apiOptions,
-      ),
-    { code: "SANDBOX_HARNESS_UNSUPPORTED" },
-  );
-
-  // Combined static + rotating OAuth direct Sources: api_0 uses env://OCE_DIRECT_API_0,
-  // api_1 uses credsd://api_1 with stock-refresh Secret mounted RO only on box-workload.
+  // Combined static + rotating OAuth direct Sources: api_0 uses credsd://api_0 (fixed, rotating: false),
+  // api_1 uses credsd://api_1 (rotating: true) with stock-refresh Secret mounted RO only on box-workload.
   const combinedDeployment = {
     ...staticOnlyDeployment,
     bindings: [...staticOnlyDeployment.bindings, oauthDirectBinding],
@@ -1528,8 +1569,9 @@ test("staged Box with allowManagedApiSources isolates static env:// keys, routes
   };
   const combinedRendered = render(combinedContext, apiOptions);
   const combinedToml = combinedRendered.data["box.toml"]!;
+  assert.ok(combinedToml.includes("[experimental-features]\nsecret-sources = true\n"));
   assert.ok(combinedToml.includes("[egress.api_0]"));
-  assert.ok(combinedToml.includes('secret.ref = "env://OCE_DIRECT_API_0"'));
+  assert.ok(combinedToml.includes('secret.ref = "credsd://api_0"'));
   assert.ok(combinedToml.includes('secret.env = "STRIPE_API_KEY"'));
   assert.ok(combinedToml.includes("[egress.api_1]"));
   assert.ok(combinedToml.includes('secret.ref = "credsd://api_1"'));

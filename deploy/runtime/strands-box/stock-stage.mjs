@@ -11,8 +11,6 @@ function digest(value) {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
 }
 
-const DIRECT_LAUNCHER_ENV = /^OCE_DIRECT_API_[0-9]+$/u;
-
 function envName(value) {
   return typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/u.test(value);
 }
@@ -45,7 +43,8 @@ function normalizeTargetSources(target) {
     throw new Error("Invalid stock Strands Box target sources");
   }
   const normalized = [];
-  const seenOuterEnvs = new Set();
+  const seenCredsd = new Set();
+  let seenModel = false;
   for (const entry of target.sources) {
     if (
       !entry ||
@@ -56,30 +55,37 @@ function normalizeTargetSources(target) {
       typeof entry.presentation !== "string" ||
       !entry.presentation.length ||
       typeof entry.rotating !== "boolean" ||
-      (entry.launcherEnvironment !== undefined &&
-        (entry.rotating ||
-          typeof entry.launcherEnvironment !== "string" ||
-          !DIRECT_LAUNCHER_ENV.test(entry.launcherEnvironment))) ||
       (entry.credsd !== undefined &&
-        (!Array.isArray(entry.credsd) || entry.credsd.some((c) => !id(c))))
+        (!Array.isArray(entry.credsd) ||
+          entry.credsd.length === 0 ||
+          entry.credsd.some((c) => !id(c))))
     ) {
       throw new Error("Invalid stock Strands Box source descriptor");
     }
-    if (!entry.rotating) {
-      const outerKey = entry.launcherEnvironment ?? entry.environment;
+    if (entry.sourceId === target.sourceId) {
       if (
-        (entry.sourceId === target.sourceId
-          ? entry.environment !== "OPENAI_API_KEY" || entry.launcherEnvironment !== undefined
-          : !DIRECT_LAUNCHER_ENV.test(entry.launcherEnvironment ?? "")) ||
-        seenOuterEnvs.has(outerKey)
+        seenModel ||
+        entry.rotating ||
+        entry.environment !== "OPENAI_API_KEY" ||
+        entry.credsd !== undefined
       ) {
         throw new Error("Invalid stock Strands Box source descriptor");
       }
-      seenOuterEnvs.add(outerKey);
+      seenModel = true;
+    } else {
+      if (!entry.credsd || entry.credsd.length === 0) {
+        throw new Error("Invalid stock Strands Box source descriptor");
+      }
+      for (const name of entry.credsd) {
+        if (seenCredsd.has(name)) {
+          throw new Error("Invalid stock Strands Box source descriptor");
+        }
+        seenCredsd.add(name);
+      }
     }
     normalized.push(entry);
   }
-  if (!normalized.some((entry) => entry.sourceId === target.sourceId)) {
+  if (!seenModel) {
     throw new Error("Invalid stock Strands Box model source");
   }
   return normalized;
@@ -213,27 +219,28 @@ export async function holdStockCredentials(
     control.write('"released"\n');
 
     const env = {};
-    const rotating = [];
+    const credsd = [];
     for (const descriptor of sources) {
       const resolved = resolvedBySource.get(descriptor.sourceId);
-      if (!descriptor.rotating) {
-        env[descriptor.launcherEnvironment ?? descriptor.environment] = resolved.value;
-      } else {
-        for (const credential of descriptor.credsd ?? []) {
-          rotating.push({
+      if (descriptor.credsd !== undefined) {
+        for (const credential of descriptor.credsd) {
+          credsd.push({
             credential,
             sourceId: descriptor.sourceId,
+            rotating: descriptor.rotating,
             format: credential === "github_git" ? "github_basic" : "bearer",
             initial: {
               version: resolved.version,
               value: resolved.value,
-              expiresAt: resolved.expiresAt,
+              ...(descriptor.rotating ? { expiresAt: resolved.expiresAt } : {}),
             },
           });
         }
+      } else {
+        env[descriptor.environment] = resolved.value;
       }
     }
-    return { env, rotating };
+    return { env, credsd };
   } finally {
     control.off("data", interrupt);
     control.off("error", interrupt);
