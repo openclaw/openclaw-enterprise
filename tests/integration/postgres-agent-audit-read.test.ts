@@ -6,7 +6,7 @@ import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.mjs";
 import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, withPool } from "../helpers/postgres-database.mjs";
 import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
@@ -230,6 +230,7 @@ test(
     assert.equal((await inject("GET", `${peerPath}/audit-events`)).statusCode, 403);
 
     const workKey = `agent_revision:${deploymentId}:reconcile`;
+    const peerWorkKey = `agent_revision:${peerDeployment.json().data.id}:reconcile`;
     const worker = createControllerWorker({
       pool: new pg.Pool({ connectionString: databaseUrl }),
       pollIntervalMs: 20,
@@ -240,55 +241,59 @@ test(
     });
     await worker.start();
     try {
-      await waitUntil("the deployed revision to finish", async () => {
+      // Both revisions share a Namespace. A worker can hold its row until commit,
+      // and an audit read must refuse to wait for a concurrent writer.
+      await waitUntil("both deployed revisions to finish", async () => {
         const result = await pool.query(
-          "SELECT state FROM occ.controller_work WHERE idempotency_key = $1",
-          [workKey],
+          "SELECT state FROM occ.controller_work WHERE idempotency_key = ANY($1::text[])",
+          [[workKey, peerWorkKey]],
         );
-        return result.rows[0]?.state === "failed_permanent";
+        return (
+          result.rowCount === 2 && result.rows.every((row) => row.state === "failed_permanent")
+        );
       });
-      const response = await inject("GET", auditPath);
-      assert.equal(response.statusCode, 200, response.body);
-      const page: AgentAuditPage = response.json().data;
-      const lifecycle = page.events.filter((entry) => entry.event === "agent_lifecycle");
-      const created = lifecycle.find((entry) => entry.requestId === createRequestId);
-      assert.equal(created?.action, "openclaw.agents.create");
-      assert.equal(created.actorId, principal.id);
-      assert.equal(created.agentRevisionId, undefined);
-      const admitted = lifecycle.find(
-        (entry) =>
-          entry.action === "openclaw.agents.deploy" && entry.agentRevisionId === deploymentId,
-      );
-      assert.equal(admitted?.outcome, "success");
-      assert.equal(admitted.actorId, principal.id);
-      assert.equal(admitted.requestId, deploy.json().meta.requestId);
-      const peerRequestIds = [peer.json().meta.requestId, peerDeployment.json().meta.requestId];
-      assert.ok(page.events.every((entry) => !peerRequestIds.includes(entry.requestId)));
-      const queued = page.events.find(
-        (entry) =>
-          entry.event === "work_queued" && entry.requestId === deploy.json().meta.requestId,
-      );
-      assert.ok(queued?.event === "work_queued" && queued.workId);
-      const claimed = page.events.find(
-        (entry) => entry.event === "work_claimed" && entry.workId === queued.workId,
-      );
-      const completed = page.events.find(
-        (entry) => entry.event === "work_result" && entry.workId === queued.workId,
-      );
-      assert.ok(claimed?.event === "work_claimed");
-      assert.ok(completed?.event === "work_result");
-      assert.equal(claimed?.workState, "claimed");
-      assert.equal(claimed?.attemptId, claimed?.id);
-      assert.equal(completed?.workState, "failed_permanent");
-      assert.equal(completed?.outcome, "failure");
-      assert.equal(completed?.attemptId, claimed?.attemptId);
-      assert.ok(!JSON.stringify([queued, claimed, completed]).includes(deploymentId));
-      assert.ok(!response.body.includes(workKey));
-      assert.ok(!response.body.includes("SECRET_DRIVER_MISMATCH"));
-      assert.ok(!response.body.includes(readOther.json().meta.requestId));
     } finally {
       await worker.stop();
     }
+
+    const response = await inject("GET", auditPath);
+    assert.equal(response.statusCode, 200, response.body);
+    const page: AgentAuditPage = response.json().data;
+    const lifecycle = page.events.filter((entry) => entry.event === "agent_lifecycle");
+    const created = lifecycle.find((entry) => entry.requestId === createRequestId);
+    assert.equal(created?.action, "openclaw.agents.create");
+    assert.equal(created.actorId, principal.id);
+    assert.equal(created.agentRevisionId, undefined);
+    const admitted = lifecycle.find(
+      (entry) =>
+        entry.action === "openclaw.agents.deploy" && entry.agentRevisionId === deploymentId,
+    );
+    assert.equal(admitted?.outcome, "success");
+    assert.equal(admitted.actorId, principal.id);
+    assert.equal(admitted.requestId, deploy.json().meta.requestId);
+    const peerRequestIds = [peer.json().meta.requestId, peerDeployment.json().meta.requestId];
+    assert.ok(page.events.every((entry) => !peerRequestIds.includes(entry.requestId)));
+    const queued = page.events.find(
+      (entry) => entry.event === "work_queued" && entry.requestId === deploy.json().meta.requestId,
+    );
+    assert.ok(queued?.event === "work_queued" && queued.workId);
+    const claimed = page.events.find(
+      (entry) => entry.event === "work_claimed" && entry.workId === queued.workId,
+    );
+    const completed = page.events.find(
+      (entry) => entry.event === "work_result" && entry.workId === queued.workId,
+    );
+    assert.ok(claimed?.event === "work_claimed");
+    assert.ok(completed?.event === "work_result");
+    assert.equal(claimed?.workState, "claimed");
+    assert.equal(claimed?.attemptId, claimed?.id);
+    assert.equal(completed?.workState, "failed_permanent");
+    assert.equal(completed?.outcome, "failure");
+    assert.equal(completed?.attemptId, claimed?.attemptId);
+    assert.ok(!JSON.stringify([queued, claimed, completed]).includes(deploymentId));
+    assert.ok(!response.body.includes(workKey));
+    assert.ok(!response.body.includes("SECRET_DRIVER_MISMATCH"));
+    assert.ok(!response.body.includes(readOther.json().meta.requestId));
 
     let recovered: Awaited<ReturnType<typeof checkGatewayAudit>> | undefined;
     await t.test("the Gateway can write only for its registered Agent revision", async (child) => {

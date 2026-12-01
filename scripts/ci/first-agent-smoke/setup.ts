@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createSecureContext } from "node:tls";
 import type { AgentAuditPage } from "../../../packages/contracts/src/index.ts";
-import { configureModelProviderDNS } from "../../../tests/helpers/runtime-model-provider.mjs";
+import { configureModelProviderDNS } from "../../../tests/helpers/runtime-model-provider.ts";
 import {
   minute,
   modelAddress,

@@ -91,7 +91,6 @@
     "tests/conformance/oauth-connection.test.ts",
     "tests/conformance/openshell-managed-bootstrap.test.ts",
     "tests/conformance/openshell-oauth-wire.test.ts",
-    "tests/conformance/openshell-codex-device.test.ts",
     "tests/conformance/token-service-codex-device.test.ts",
     "tests/conformance/openshell-harness-status.test.ts",
     "tests/conformance/strands-box-adoption.test.ts",
@@ -160,7 +159,7 @@
     "tests/integration/openshell-observed-request-hook.test.ts",
     "tests/integration/credential-free-metadata-grant.test.ts",
     "tests/integration/agent-grant-rehearsal.test.ts",
-    "tests/integration/egress-enrollment.test.mjs",
+    "tests/integration/egress-enrollment.test.ts",
     "tests/integration/protected-driver-registration.test.ts",
     "tests/integration/credential-policy-recovery.test.ts",
     "tests/conformance/kubernetes-prepared-repository.test.ts",
@@ -391,9 +390,6 @@
     },
     {
       "path": "tests/conformance/openshell-oauth-wire.test.ts"
-    },
-    {
-      "path": "tests/conformance/openshell-codex-device.test.ts"
     },
     {
       "path": "tests/conformance/token-service-codex-device.test.ts"
@@ -1065,7 +1061,7 @@
       ]
     },
     {
-      "path": "tests/integration/egress-enrollment.test.mjs"
+      "path": "tests/integration/egress-enrollment.test.ts"
     },
     {
       "path": "tests/conformance/kubernetes-prepared-repository.test.ts"

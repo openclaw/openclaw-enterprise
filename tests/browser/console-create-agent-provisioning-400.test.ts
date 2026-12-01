@@ -46,7 +46,7 @@ import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { installDeviceTokenService } from "../helpers/device-token-service.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import {
@@ -63,7 +63,7 @@ import {
   openShellNamespaceObjects,
   openShellWorkspaceProtocol,
 } from "../helpers/openshell-workspace-protocol.ts";
-import { credentialGatewayOverProviders } from "../integration/sandbox-driver-credential-fixture.ts";
+import { openShellProviderStoreClient } from "../integration/sandbox-driver-credential-fixture.ts";
 import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
 import {
   buildSandboxInstallation,
@@ -1985,7 +1985,7 @@ test("Replacing an OpenAI Source with a fixed Codex Source drops the prior model
     computeId: "console-pat-replacement-compute",
     tokenServiceId: "occ",
     core,
-    gatewayClient: completeOpenShellGatewayClient(credentialGatewayOverProviders().client),
+    gatewayClient: completeOpenShellGatewayClient(openShellProviderStoreClient()),
   });
   assert.ok(Reflect.set(runtime.secretDriver, "client", Promise.resolve(core)));
   let state: PlatformStateStore | undefined;
