@@ -726,9 +726,24 @@ for arches, baseline_key in [
     custom = {digest_of(linux["seccomp"]): seccomp.BASELINES[baseline_key]}
     generated = seccomp.generate(linux, baselines=custom)
     assert generated["architectures"] == arches
+    assert generated["defaultAction"] == "SCMP_ACT_ERRNO"
     added = generated["syscalls"][1:]
-    names = {rule["names"][0] for rule in added}
+    names = {name for rule in added for name in rule["names"]}
     assert names == {"unshare", "mount", "pivot_root", "umount2"}
+    # Only the reviewed flag combinations may be granted, including CLONE_NEWPID
+    # (0x20000000) for isolation and the writable, executable tool remount (0x1026).
+    for name, index, expected_flags in [
+        ("unshare", 0, {0x10000000, 0x4C020000, 0x20000000}),
+        ("mount", 3, {0x7, 0xE, 0xF, 0x1000, 0x1026, 0x1027, 0x102A, 0x102E, 0x102F, 0x5000, 0x44000}),
+    ]:
+        flags = set()
+        for rule in generated["syscalls"]:
+            if name in rule["names"]:
+                assert rule["action"] == "SCMP_ACT_ALLOW" and len(rule.get("args", [])) == 1, rule
+                arg = rule["args"][0]
+                assert arg["index"] == index and arg["op"] == "SCMP_CMP_EQ", rule
+                flags.add(arg["value"])
+        assert flags == expected_flags, (arches, name, flags ^ expected_flags)
     assert len(linux["seccomp"]["syscalls"]) == 1
 
     wrong_key = amd64_digest if baseline_key == arm64_digest else arm64_digest
