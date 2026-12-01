@@ -1,0 +1,36 @@
+---
+rfc: index.md
+---
+
+# Vault storage and recovery
+
+Use a dedicated, operator-controlled KV v2 mount with CAS required, one retained version and no automatic expiry. Check the mount at startup and the effective settings for each key before mutation. A per-key override can retain additional versions or schedule expiry. Hold the operation on drift. Operators must fence writers before changing retention or key metadata.
+
+Grant only the required settings/metadata reads and read/create/update on the Installation’s data prefix. Deny list, metadata changes, version deletion, destroy and undelete to controller identities. Agents, Gateway, Harness and Proxy receive no Vault token, address or read grant. Restrict network access to the controllers. Vault administrators and backup operators remain trusted. Physical destruction of backups follows the operator’s retention policy.
+
+Route all custody and recovery operations to the active primary. A lagging performance standby or replication secondary can return a superseded credential or a false absence. Bound failover and fail closed until the active route is available. [Vault consistency](https://developer.hashicorp.com/vault/docs/enterprise/consistency)
+
+A single Driver owns the Vault client, so registration as a shared OCE Backend adds no shared capability in this release. [Vault KV v2 API](https://developer.hashicorp.com/vault/api-docs/secret/kv/kv-v2) · [Vault Kubernetes authentication](https://developer.hashicorp.com/vault/api-docs/auth/kubernetes) · [Backend contract](../../../docs/reference/backends.md)
+
+## Identity, writes and retirement
+
+Use the existing [private store contract](../../../packages/contracts/src/drivers/secret/index.ts). TokenService supplies an Installation ID and an opaque owner address that includes the Source or Client scope. Allocate one nonsecret ID when OCC first reserves the logical record in PostgreSQL. Keep it stable across reads, replacements and retirement. Commit the reservation before contacting Vault. Derive the Vault key under the Installation prefix from a collision-resistant hash of the length-delimited Installation ID, owner address and allocation ID. Verify the allocation and owner envelope on every access. Never accept a caller-selected path.
+
+Pin the key-level `created_time` from the KV metadata endpoint at first confirmed creation and use it to reject a deleted and recreated key. A Vault version alone can repeat after metadata deletion. The operator must fence controllers during administrative remount, restore or purge. A compromised Vault administrator can replace custody data and is outside this guarantee.
+
+| Operation                  | Required behavior                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Create                     | Write with `cas=0` at the reserved key. On conflict or lost reply, verify the exact reservation and write identifier before accepting the result. A different record is a conflict.                                                                                                                                                                                                                                   |
+| Read                       | Verify store, owner, generation and live state. Pass bytes transiently to the authorized callback. Apply cancellation and an absolute deadline across auth, reads and retries. Keep values and Vault errors out of metadata, logs and audit.                                                                                                                                                                          |
+| Replace / compare-and-swap | Read the current owned value and KV version. For CAS, compare the expected bytes and write at that version. An intervening write loses the comparison. Report transport uncertainty separately. Ordinary update must surface a conflict rather than overwrite a newer winner on retry.                                                                                                                                |
+| Delete                     | After the owner retires its bindings and copies, CAS-write a value-free retirement marker at the observed version. Verify that metadata shows every earlier material version destroyed or pruned before confirming retirement. A soft-deleted version can still be recovered. A matching retired allocation is idempotent. Reserve a new allocation for re-enrollment. The controller never deletes metadata by path. |
+
+Before each mutation, commit a pending operation with its unique write ID and expected KV version in PostgreSQL. Include that ID in the Vault envelope. Hold subsequent mutations, new material resolutions and dispatches that depend on this pending value until the owner confirms the outcome. Serving copies already released to an Agent or Proxy follow their separate withdrawal policy.
+
+After timeout or an unknown database commit, re-read the committed reservation and exact Vault record. Finalize a matching write, retry a confirmed unapplied operation if the caller still has authority and the value is available, or report recovery required. Never reconstruct bytes from audit, discard a newer write or clean up by name. Retain mismatches for operator investigation. A confirmed abandoned create can retire only its proven allocation.
+
+After a timed-out create, an empty read can race the original request. Install a value-free fence using `cas=0` at that allocation. If create won the race, verify the write ID and retire its exact version. Keep the reservation until either fence is confirmed. An unexplained missing live generation blocks cleanup. Align the receipt with the proposed [private Client custody receipt](https://github.com/openclaw/openclaw-enterprise/pull/7391) if adopted.
+
+## Store identity and rollback
+
+Keep the [existing store identity marker](../../../apps/controller/src/composition/token-service.ts). API bootstraps it once, including concurrent startup. Worker only reads it. A changed physical store must not adopt the old TokenService instance. Refuse switching or rolling back a populated Installation across stores while registrations, live bindings, pending writes or delivery copies still depend on it. Initially support fresh or fully drained Installations. No import, dual write, Vault dynamic engines, lease brokering, standalone Proxy mode or out-of-band credential rotation is proposed.
