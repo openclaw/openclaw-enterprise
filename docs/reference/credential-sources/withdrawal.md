@@ -35,7 +35,17 @@ idempotently queueing durable finite withdrawal if none was recorded yet—until
 detaching the withdrawn Sandbox. Authorized peers resume renewal automatically
 once detachment completes; independent per-peer refresh while another peer's withdrawal is pending
 is tracked as a follow-up. With OpenShell custody, the authoritative Provider and profile remain
-until Source deletion.
+until Source deletion. Direct template-associated `credential_source` bindings on OpenShell
+also support live per-binding withdrawal (including alongside an active `repository` binding)
+without stopping the Agent, and OAuth renewal rechecks each recipient Agent's live
+`servicePrincipalId` `credential_source:operate` grant, consent state, and withdrawal state before
+pushing refreshed tokens.
+
+For Strands Box whole-Agent revisions, withdrawing a direct `credential_source` binding records
+`pending`, immediately blocks new starts (`CREDENTIAL_WITHDRAWN`) and rotating OAuth `-refresh`
+renewals even while the Worker is offline, keeps static `PATCH` blocked (`409`) while active or
+retained, leaves `POST /chat` unblocked for non-model bindings, and requires Stop to retire the Pod
+and record `revoked`.
 
 For other supported delivery paths, the Worker detaches the Source from the version's Sandbox. The
 Worker records `revoked` only after the selected delivery owner confirms revocation. While confirmation

@@ -12,6 +12,7 @@ import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 import { limitRepositoryApi } from "../repo/access/delivery.ts";
 import { githubPullRequestCreationRequest } from "../repo/github/access/registry.ts";
 import {
+  compileOpenShellCredentialPolicy,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
   type OpenShellCredentialRoute,
 } from "../sandbox/openshell-credential-policy.ts";
@@ -153,6 +154,30 @@ export function narrowOpenShellRepositoryRoutes(
   });
 }
 
+function stripPortsFromRanges(
+  ports: readonly { readonly from: number; readonly to: number }[],
+  removed: ReadonlySet<number>,
+): { readonly from: number; readonly to: number }[] {
+  let ranges = [...ports];
+  for (const port of removed) {
+    const next: { readonly from: number; readonly to: number }[] = [];
+    for (const range of ranges) {
+      if (port < range.from || port > range.to) {
+        next.push(range);
+        continue;
+      }
+      if (range.from < port) {
+        next.push({ from: range.from, to: port - 1 });
+      }
+      if (port < range.to) {
+        next.push({ from: port + 1, to: range.to });
+      }
+    }
+    ranges = next;
+  }
+  return ranges;
+}
+
 /** Compose the Proxy's exact Repository rules with the Sandbox-owned baseline and other bindings. */
 export function openShellRepositoryDeploymentPolicy(
   revision: Readonly<AgentRevision>,
@@ -164,11 +189,31 @@ export function openShellRepositoryDeploymentPolicy(
   readonly combined: Readonly<Record<string, unknown>>;
 } {
   const snapshot = revision.sandboxPolicy;
+  const deployment = revision.credentialDeployment;
   const repositoryRoutes = routes.filter(({ binding }) => binding.consumer.kind === "repository");
-  if (!snapshot || repositoryRoutes.length === 0) {
+  if (!snapshot || !deployment || repositoryRoutes.length === 0) {
     throw new Error("The admitted Repository policy is unavailable.");
   }
-  const additions = openShellAgentNetworkRules(snapshot.additions);
+  const admittedNonRepoRoutes = compileOpenShellCredentialPolicy(
+    deployment,
+    snapshot.defaults,
+  ).credentialRoutes.filter(({ binding }) => binding.consumer.kind !== "repository");
+  const unreplacedAdditions = snapshot.additions.flatMap((grant) => {
+    const replacedPorts = new Set(
+      admittedNonRepoRoutes
+        .filter(
+          (route) =>
+            route.binary === grant.binary && route.host.toLowerCase() === grant.host.toLowerCase(),
+        )
+        .map(({ port }) => port),
+    );
+    if (replacedPorts.size === 0) {
+      return [grant];
+    }
+    const remaining = stripPortsFromRanges(grant.ports, replacedPorts);
+    return remaining.length > 0 ? [{ ...grant, ports: remaining }] : [];
+  });
+  const additions = openShellAgentNetworkRules(unreplacedAdditions);
   if (repositoryRoutes.some((route) => openShellNetworkRouteMayOverlap(additions, route))) {
     throw new Error("A generic network grant overlaps the Repository credential route.");
   }

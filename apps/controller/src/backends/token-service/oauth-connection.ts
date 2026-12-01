@@ -374,6 +374,32 @@ export class OAuthGrantStore {
     signal.throwIfAborted();
     await this.secrets.delete(custody.secret);
   }
+
+  verifyProjection(
+    custody: OAuthConnectionCustody,
+    projected: { version: string; credential: string },
+    matchesCredential: (actual: string, candidate: string) => boolean,
+    signal: AbortSignal,
+  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+    signal.throwIfAborted();
+    return this.secrets.withValue(custody.secret, async (value) => {
+      signal.throwIfAborted();
+      const stored = material(value);
+      if (stored.phase === "failed") {
+        return { conflict: "The OAuth credential is unavailable." };
+      }
+      if (projected.version !== stored.version) {
+        return { version: "changed" as const };
+      }
+      if (stored.phase !== "ready" && stored.phase !== "renewing") {
+        return { conflict: "The OAuth credential is unavailable." };
+      }
+      if (!matchesCredential(stored.accessToken, projected.credential)) {
+        return { conflict: "The projected OAuth credential does not match its Source." };
+      }
+      return { version: "current" as const };
+    });
+  }
 }
 
 function eligibleToken(
@@ -535,6 +561,66 @@ export class OAuthAccountTokens {
   async status(ref: OAuthCustodyRef, signal: AbortSignal): Promise<OAuthConnectionStatus> {
     const custody = await this.custody(ref);
     return custody ? (await this.grants.observe(custody, signal)).status : { state: "pending" };
+  }
+
+  async currentVersion(ref: OAuthCustodyRef, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    const custody = await this.activeCustody(ref);
+    if (!custody) {
+      throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+    }
+    const observed = await this.grants.observe(custody, signal);
+    if (!observed.version || (observed.phase !== "ready" && observed.phase !== "renewing")) {
+      throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+    }
+    const active = await this.activeCustody(ref);
+    if (!active) {
+      throw new ResourceStateConflictError("The OAuth credential is unavailable.");
+    }
+    return observed.version;
+  }
+
+  async verifyProjection(
+    ref: OAuthCustodyRef,
+    projected: { version: string; credential: string },
+    matchesCredential: (actual: string, candidate: string) => boolean,
+    signal: AbortSignal,
+  ): Promise<{ version: "current" | "changed" } | { conflict: string }> {
+    signal.throwIfAborted();
+    let custody: OAuthTokenCustody | undefined;
+    try {
+      custody = await this.activeCustody(ref);
+    } catch (error) {
+      if (error instanceof ResourceStateConflictError) {
+        return { conflict: error.message };
+      }
+      throw error;
+    }
+    if (!custody) {
+      return { conflict: "The OAuth credential is unavailable." };
+    }
+    const result = await this.grants.verifyProjection(
+      custody,
+      projected,
+      matchesCredential,
+      signal,
+    );
+    if ("version" in result && result.version === "current") {
+      // Disconnect can commit while the Secret Driver reads an otherwise usable token.
+      let active: OAuthTokenCustody | undefined;
+      try {
+        active = await this.activeCustody(ref);
+      } catch (error) {
+        if (error instanceof ResourceStateConflictError) {
+          return { conflict: error.message };
+        }
+        throw error;
+      }
+      if (!active) {
+        return { conflict: "The OAuth credential is unavailable." };
+      }
+    }
+    return result;
   }
 
   async retire(ref: OAuthCustodyRef, signal: AbortSignal) {

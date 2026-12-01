@@ -24,6 +24,7 @@ export interface StockStagedSourceDescriptor {
   readonly sourceId: string;
   readonly bindingRef: string;
   readonly environment: string;
+  readonly launcherEnvironment?: string;
   readonly presentation: string;
   readonly rotating: boolean;
   readonly credsd?: readonly string[];
@@ -62,7 +63,7 @@ function cedarPathPredicate(path: string): string {
   return `(context.input.path == ${JSON.stringify(base)} || context.input.path like ${JSON.stringify(`${base}/*`)})`;
 }
 
-function boxDestinationPattern(host: string, port: number, path: string): string {
+export function boxDestinationPattern(host: string, port: number, path: string): string {
   if (!path.endsWith("/**")) {
     return `${host}:${port}${path}`;
   }
@@ -129,13 +130,18 @@ function renderEnvEgress(
   destinations: readonly string[],
   environment: string,
   presentation: string,
+  launcherEnvironment?: string,
 ): string {
+  const refKey = launcherEnvironment ?? environment;
   const lines = [
     "",
     `[egress.${section}]`,
     `destinations = ${JSON.stringify(destinations)}`,
-    `secret.ref = ${JSON.stringify(`env://${environment}`)}`,
+    `secret.ref = ${JSON.stringify(`env://${refKey}`)}`,
   ];
+  if (launcherEnvironment && launcherEnvironment !== environment) {
+    lines.push(`secret.env = ${JSON.stringify(environment)}`);
+  }
   if (presentation === "x-api-key") {
     lines.push('secret.header = "x-api-key"', 'secret.prefix = ""');
   }
@@ -175,7 +181,7 @@ function normalizeDestinationPath(path: string): string {
   return path.endsWith("/") ? path.slice(0, -1) : path;
 }
 
-function pathPrefixCovers(prefix: string, candidate: string): boolean {
+export function pathPrefixCovers(prefix: string, candidate: string): boolean {
   const normalizedPrefix = normalizeDestinationPath(prefix);
   const normalizedCandidate = normalizeDestinationPath(candidate);
   if (normalizedPrefix === "/") {
@@ -239,7 +245,7 @@ export function httpDestinations(matches: readonly DeploymentRequestMatch[]): st
 /** Compile all admitted whole-Agent routes into Cedar permits, Box egress blocks, and descriptors. */
 export function compileStockRoutes(
   policy: DeploymentPolicy,
-  _credentialSources?: readonly CredentialSourceSnapshot[],
+  credentialSources?: readonly CredentialSourceSnapshot[],
 ): {
   readonly routes: readonly { readonly policy: string; readonly egress: string }[];
   readonly descriptors: readonly StockStagedSourceDescriptor[];
@@ -285,6 +291,11 @@ export function compileStockRoutes(
   const egressBlocks: string[] = [];
   const descriptors: StockStagedSourceDescriptor[] = [];
   const expectedPhantomEnvs: string[] = [];
+
+  const snapshotsBySourceId = new Map(
+    (credentialSources ?? []).map((snapshot) => [snapshot.sourceId, snapshot]),
+  );
+  let directApiIndex = 0;
 
   for (const binding of policy.bindings) {
     const allowed = injections.get(binding.bindingRef) ?? [];
@@ -345,12 +356,60 @@ export function compileStockRoutes(
         rotating: true,
         credsd,
       });
+    } else if (binding.consumer.kind === "credential_source") {
+      const snapshot = snapshotsBySourceId.get(binding.sourceRef.id);
+      const index = directApiIndex++;
+      const section = `api_${index}`;
+      if (snapshot?.sourceType === "static") {
+        const launcherEnvironment = `OCE_DIRECT_API_${index}`;
+        egressBlocks.push(
+          renderEnvEgress(
+            section,
+            httpDestinations(allowed),
+            binding.projection.environment,
+            binding.projection.presentation,
+            launcherEnvironment,
+          ),
+        );
+        descriptors.push({
+          sourceId: binding.sourceRef.id,
+          bindingRef: binding.bindingRef,
+          environment: binding.projection.environment,
+          launcherEnvironment,
+          presentation: binding.projection.presentation,
+          rotating: false,
+        });
+        expectedPhantomEnvs.push(binding.projection.environment);
+      } else if (snapshot?.sourceType === "oauth2-refresh-token") {
+        egressBlocks.push(
+          renderCredsdEgress(
+            section,
+            httpDestinations(allowed),
+            section,
+            binding.projection.environment,
+          ),
+        );
+        descriptors.push({
+          sourceId: binding.sourceRef.id,
+          bindingRef: binding.bindingRef,
+          environment: binding.projection.environment,
+          presentation: binding.projection.presentation,
+          rotating: true,
+          credsd: [section],
+        });
+        expectedPhantomEnvs.push(binding.projection.environment);
+      } else {
+        throw new Error("Unsupported Strands Box direct credential source type.");
+      }
     } else {
       throw new Error("Unsupported Strands Box credential binding.");
     }
   }
 
   const hasRepository = policy.bindings.some((binding) => binding.consumer.kind === "repository");
+  const hasManagedApi = policy.bindings.some(
+    (binding) => binding.consumer.kind === "credential_source",
+  );
   if (hasRepository) {
     const spawnMatch = ["/usr/bin/git", "/usr/local/bin/gh", "/usr/bin/curl"]
       .map((programPath) => `context.input.program_path == ${JSON.stringify(programPath)}`)
@@ -360,6 +419,10 @@ export function compileStockRoutes(
     );
     policies.push(
       '@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == "/usr/local/lib/oce/skills" || context.input.path like "/usr/local/lib/oce/skills/*" };',
+    );
+  } else if (hasManagedApi) {
+    policies.push(
+      `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { context.input.program_path == ${JSON.stringify("/usr/bin/curl")} };`,
     );
   }
 
@@ -373,8 +436,9 @@ export function compileStockRoutes(
 export function compileStockPolicy(
   policy: DeploymentPolicy,
   workspace = "/home/node/workspace",
+  credentialSources?: readonly CredentialSourceSnapshot[],
 ): string {
-  const { routes } = compileStockRoutes(policy);
+  const { routes } = compileStockRoutes(policy, credentialSources);
   return workspacePolicy(
     routes.map((route) => route.policy),
     workspace,

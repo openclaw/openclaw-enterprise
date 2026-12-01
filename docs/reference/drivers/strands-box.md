@@ -268,6 +268,7 @@ agentGrants:
     sourceId: <OpenAI Source ID>
     profile: openai-responses
     allowRepositoryAccess: true # optional: GitHub App Git + PR publication
+    allowManagedApiSources: true # optional: direct template-associated REST API Sources
 ```
 
 Configure the API and Worker identically, then deploy. Only the named Agent
@@ -275,7 +276,7 @@ can use this Source and Responses endpoint under v8 `standalone` admission
 and staged delivery. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins
 remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 
-#### Opt-in GitHub repository access
+#### Opt-in repository and managed API Sources
 
 - **Repository access (`allowRepositoryAccess: true`):** Attach a ready GitHub
   App Source and canonical repository grants within `repositoryNetworkPolicyCeiling`.
@@ -286,6 +287,15 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   permissions, Namespace repository policy coverage across the Source, and
   `api.github.com:443` in `policy.network.endpoints`. Without
   `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
+- **Managed API Sources (`allowManagedApiSources: true`):** Attach direct
+  `static_bearer` or verified `manual` OAuth template-associated Sources in
+  `agent.credentialSources` with safe placeholder environment names, list each
+  exact DNS host on port `443` in `policy.network.endpoints` (IPv4 literals and
+  wildcards are rejected), and keep destination prefixes disjoint across all
+  bindings and public routes. Box enables `/usr/bin/curl`, isolates static
+  direct keys behind launcher-only `env://OCE_DIRECT_API_<N>` entries mapped to
+  the child `secret.env`, verifies all static deliveries in `materialProof`, and
+  serves rotating OAuth direct Sources over `credsd://`.
 - **Node seccomp profile:** Regenerate the node seccomp profile with
   [`seccomp.py`](../../../deploy/runtime/strands-box/profiles/seccomp.py) or
   [`generate-strands-box-seccomp.ts`](../../../scripts/generate-strands-box-seccomp.ts)
@@ -294,17 +304,19 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 
 #### Rotation and retirement limits
 
-- **Live rotation (`credsd://`):** Rotating GitHub App Sources refresh in-place
-  through the revision `-refresh` Secret and in-Pod `credsd` socket without
-  restarting the Pod. Static model keys remain startup snapshots; rotate them by
-  updating the Source after retirement and deploying a new revision under the
-  same registration.
+- **Live rotation (`credsd://`):** Rotating GitHub App and direct OAuth Sources
+  refresh in-place through the revision `-refresh` Secret (guarded by
+  `resourceVersion` CAS) and in-Pod `credsd` socket without restarting the Pod.
+  Static model and direct API keys remain startup snapshots (`PATCH` returns
+  `409` while active or retained); rotate them after retirement and deploy a new
+  revision under the same registration.
 - **Withdrawal and Stop:** Withdrawing a Source, requesting Stop, or revoking
-  IAM/grant access blocks new OCE HTTP chats and immediately blocks token
-  issuance, renewal, and `-refresh` delivery — even while the Worker is offline.
+  IAM/grant access immediately blocks token issuance, renewal, and `-refresh`
+  delivery — even while the Worker is offline. Model withdrawals also block new
+  OCE HTTP chats, while non-model direct withdrawals keep `POST /chat` unblocked.
   Running processes can still use already-projected static keys or already-cached
   short-lived rotating tokens (until natural expiry) until an authorized operator
-  stops the Agent and confirms retirement. Keep the original API, Worker and
+  stops the Agent and confirms retirement (`revoked`). Keep the original API, Worker and
   grant until cleanup finishes. Removing the pair disables its checks for
   retained copies. When changing registrations, plan to use a new Agent because
   deployment and Stop revisit earlier revisions.

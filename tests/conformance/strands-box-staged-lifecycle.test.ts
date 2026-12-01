@@ -1559,3 +1559,498 @@ test("Strands Box staged repository revision skips OpenShell inspectedWorkspace 
     /Staged repository credentials require a valid managed Workspace route\./,
   );
 });
+
+test("staged Box direct static + rotating OAuth sources verify multi-static materialProof, hot-reload -refresh with CAS, and require Stop for withdrawal", async (t) => {
+  const { staged, stagedOptions, sourceId, deployment } = await stagedStockFixture();
+  const staticDirectId = "cs_" + randomUUID();
+  const oauthDirectId = "cs_" + randomUUID();
+  const namespaceId = staged.revision.namespaceId;
+  const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
+  const options = {
+    ...stagedOptions,
+    kubernetes: {
+      ...stagedOptions.kubernetes,
+      stockLauncher: {
+        ...stagedOptions.kubernetes.stockLauncher!,
+        agentGrants: [{ ...grant, allowManagedApiSources: true }],
+      },
+    },
+    policy: {
+      ...stagedOptions.policy,
+      network: {
+        endpoints: [
+          { host: "api.openai.com", ports: [443] },
+          { host: "api.stripe.com", ports: [443] },
+          { host: "api.linear.app", ports: [443] },
+        ],
+      },
+    },
+  };
+  const stripeGet = {
+    subject: "agent" as const,
+    host: "api.stripe.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/charges/**" },
+  };
+  const linearPost = {
+    subject: "agent" as const,
+    host: "api.linear.app",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST" as const, path: "/graphql" },
+  };
+  const staticDirectBinding = {
+    bindingRef: `credential_source:${staticDirectId}`,
+    sourceRef: { kind: "credential_source" as const, namespaceId, id: staticDirectId },
+    consumer: { kind: "credential_source" as const, sourceId: staticDirectId },
+    projection: { environment: "STRIPE_API_KEY", presentation: "bearer" as const },
+  };
+  const oauthDirectBinding = {
+    bindingRef: `credential_source:${oauthDirectId}`,
+    sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthDirectId },
+    consumer: { kind: "credential_source" as const, sourceId: oauthDirectId },
+    projection: { environment: "LINEAR_TOKEN", presentation: "bearer" as const },
+  };
+  const directDeployment = {
+    ...deployment,
+    bindings: [deployment.bindings[0]!, staticDirectBinding, oauthDirectBinding],
+    injectionPolicies: [
+      deployment.injectionPolicies[0]!,
+      { bindingRef: staticDirectBinding.bindingRef, allowedRequests: [stripeGet] },
+      { bindingRef: oauthDirectBinding.bindingRef, allowedRequests: [linearPost] },
+    ],
+    networkAccessPolicy: {
+      allowed: [...deployment.networkAccessPolicy.allowed, stripeGet, linearPost],
+    },
+  };
+  assert.equal(staged.revision.harnessAuth?.method, "credential_source");
+  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+
+  const driver = new StrandsBoxSandboxDriver(options, {
+    id: deployment.driver.id,
+    authentication: { mode: "inCluster" },
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    routing: gatewayRouting,
+  });
+  const proxy = new StrandsBoxCredentialProxyDriver(driver);
+
+  const podUid = randomUUID();
+  const dir = await temporaryDirectory(t, "strands-direct-lifecycle-");
+  const keyPath = `${dir}/key.pem`;
+  const certPath = `${dir}/cert.pem`;
+  const context = {
+    ...staged,
+    revision: {
+      ...staged.revision,
+      credentialDeployment: directDeployment,
+      credentialSources: [
+        { sourceId, sourceType: "static" as const, tokenServiceInstanceId },
+        {
+          sourceId: staticDirectId,
+          sourceType: "static" as const,
+          tokenServiceInstanceId,
+          connectionTemplate: { id: "tpl_stripe", version: 1 },
+        },
+        {
+          sourceId: oauthDirectId,
+          sourceType: "oauth2-refresh-token" as const,
+          tokenServiceInstanceId,
+          connectionTemplate: { id: "tpl_linear", version: 1 },
+        },
+      ],
+    },
+    signal: t.signal,
+  };
+  const { resourceName: name, namespaceName: namespace } = driver.harnessResource(context);
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:P-256",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      `/CN=${podUid}`,
+      "-addext",
+      "basicConstraints=critical,CA:FALSE",
+      "-addext",
+      `subjectAltName=DNS:localhost,DNS:${name}.${namespace}.svc,DNS:${name}-status.${namespace}.svc`,
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+    ],
+    { stdio: "ignore" },
+  );
+  const cert = readFileSync(certPath, "utf8");
+  const key = readFileSync(keyPath);
+
+  const resources = new Map<string, KubernetesObject>();
+  const pods: KubernetesObject[] = [];
+  let rv = 1;
+  const keyOf = (ref: KubernetesObject) => `${ref.kind}/${ref.metadata!.name}`;
+  const deserialize = <T extends KubernetesObject>(obj: T): T => {
+    const copy = structuredClone(obj);
+    if (copy.kind === "NetworkPolicy" || copy.kind === "ConfigMap") {
+      return ObjectSerializer.deserialize(copy, `V1${copy.kind}`) as T;
+    }
+    return copy;
+  };
+  const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
+    async read(ref: KubernetesObject) {
+      const found = resources.get(keyOf(ref));
+      if (!found) {
+        throw Object.assign(new Error("not found"), { statusCode: 404, code: 404 });
+      }
+      return deserialize(found);
+    },
+    async create(ref: KubernetesObject) {
+      const k = keyOf(ref);
+      if (resources.has(k)) {
+        throw Object.assign(new Error("exists"), { statusCode: 409, code: 409 });
+      }
+      const serialized =
+        ref.kind === "NetworkPolicy"
+          ? JSON.parse(JSON.stringify(ObjectSerializer.serialize(ref, "V1NetworkPolicy")))
+          : structuredClone(ref);
+      const created = {
+        ...serialized,
+        metadata: { ...serialized.metadata, uid: randomUUID(), resourceVersion: String(rv++) },
+      };
+      resources.set(k, created);
+      return deserialize(created);
+    },
+    async patch(ref: KubernetesObject) {
+      const k = keyOf(ref);
+      const existing = resources.get(k);
+      if (!existing) {
+        throw Object.assign(new Error("not found"), { statusCode: 404, code: 404 });
+      }
+      if (
+        ref.metadata?.resourceVersion &&
+        ref.metadata.resourceVersion !== existing.metadata?.resourceVersion
+      ) {
+        throw Object.assign(new Error("conflict"), { statusCode: 409, code: 409 });
+      }
+      const updated = structuredClone({
+        ...existing,
+        ...ref,
+        metadata: { ...existing.metadata, ...ref.metadata, resourceVersion: String(rv++) },
+      });
+      resources.set(k, updated);
+      return deserialize(updated);
+    },
+    async delete(ref: KubernetesObject) {
+      resources.delete(keyOf(ref));
+    },
+    async list(_apiVersion: string, kind: string) {
+      if (kind === "Pod") {
+        return { items: structuredClone(pods) };
+      }
+      return {
+        items: [...resources.values()]
+          .filter((r) => r.kind === kind)
+          .map((r) => structuredClone(r)),
+      };
+    },
+  });
+  Object.assign(driver, {
+    observer: Promise.resolve(objects),
+    endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
+    gatewayRoute: async () => ({ host: "gateway.oce.svc", port: 18789, egress: {} }),
+  });
+
+  let receipt: Record<string, unknown> | undefined;
+  const server = createServer({ key, cert }, (_req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify(
+        receipt
+          ? { state: receipt.released ? "serving" : "starting", staged: receipt }
+          : { state: "starting" },
+      ),
+    );
+  });
+  const port = await listen(t, server);
+  Object.assign(driver, {
+    harnessServiceAddress: async () => `localhost:${port}`,
+  });
+
+  const revisionLabels = {
+    "openclaw.dev/namespace": namespaceId,
+    "openclaw.dev/agent": context.revision.agentId,
+    "openclaw.dev/revision": context.revision.id,
+  };
+  const transportEntry = context.requirements.environment.find(
+    (entry) => entry.name === "APP_SERVER_TOKEN",
+  );
+  assert.ok(transportEntry && "valueFrom" in transportEntry);
+  const transportRef = transportEntry.valueFrom.secretKeyRef;
+  const transportSecret: V1Secret = {
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: { name: transportRef.name, namespace, uid: randomUUID(), labels: revisionLabels },
+    data: { [transportRef.key]: Buffer.from("transport-token").toString("base64") },
+  };
+  resources.set(`Secret/${transportRef.name}`, transportSecret);
+  const provisioned = await driver.provisionStagedHarness({
+    ...context,
+    kubernetes: objects,
+  });
+  const expected = {
+    targetRef: provisioned,
+    configurationId: context.revision.configurationId,
+  };
+  const deploymentObj = resources.get(`Deployment/${name}`)!;
+  const rsUid = randomUUID();
+  resources.set(`ReplicaSet/${name}-rs`, {
+    apiVersion: "apps/v1",
+    kind: "ReplicaSet",
+    metadata: {
+      name: `${name}-rs`,
+      namespace,
+      uid: rsUid,
+      ownerReferences: [
+        {
+          apiVersion: "apps/v1",
+          kind: "Deployment",
+          name,
+          uid: deploymentObj.metadata!.uid!,
+          controller: true,
+        },
+      ],
+    },
+  });
+  const podObj: KubernetesObject & { status: Record<string, unknown> } = {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: {
+      name: `${name}-pod`,
+      namespace,
+      uid: podUid,
+      labels: {
+        ...(deploymentObj.metadata?.labels ?? {}),
+      },
+      ownerReferences: [
+        {
+          apiVersion: "apps/v1",
+          kind: "ReplicaSet",
+          name: `${name}-rs`,
+          uid: rsUid,
+          controller: true,
+        },
+      ],
+    },
+    status: {
+      phase: "Running",
+      conditions: [{ type: "Ready", status: "True" }],
+      initContainerStatuses: [
+        {
+          name: "initialize-listener",
+          ready: true,
+          restartCount: 0,
+          state: { terminated: { exitCode: 0, message: cert } },
+        },
+      ],
+      containerStatuses: [
+        {
+          name: "agent",
+          ready: true,
+          restartCount: 0,
+          state: { running: { startedAt: new Date() } },
+        },
+        {
+          name: "box-workload",
+          ready: true,
+          restartCount: 0,
+          state: { running: { startedAt: new Date() } },
+        },
+      ],
+    },
+  };
+  pods.push(podObj);
+  await driver.harnessStatus({
+    ...context,
+    kubernetes: objects,
+    transportToken: "transport-token",
+  });
+
+  const modelVer = randomUUID();
+  const staticDirectVer = randomUUID();
+  let oauthDirectVer = randomUUID();
+  const currentVersions: Record<string, string> = {
+    [sourceId]: modelVer,
+    [staticDirectId]: staticDirectVer,
+    [oauthDirectId]: oauthDirectVer,
+  };
+  proxy.bindProjectionVerifier(async (source, projected) => ({
+    version: currentVersions[source.sourceRef.id] === projected.version ? "current" : "changed",
+    checkSelection: () => undefined,
+  }));
+
+  const modelSecret = "sk-model-direct-test-1234";
+  const stripeSecret = "sk-stripe-direct-test-5678";
+  const oauthInitialSecret = "lin-oauth-direct-test-9012";
+  const { credentialProjections } = await proxy.configureDeployment(context, {
+    ...expected,
+    injectionPolicies: directDeployment.injectionPolicies,
+    bindings: [
+      {
+        binding: directDeployment.bindings[0]!,
+        resolveCredential: async () => ({ credential: modelSecret, version: modelVer }),
+      },
+      {
+        binding: directDeployment.bindings[1]!,
+        resolveCredential: async () => ({ credential: stripeSecret, version: staticDirectVer }),
+      },
+      {
+        binding: directDeployment.bindings[2]!,
+        resolveCredential: async () => ({
+          credential: oauthInitialSecret,
+          version: oauthDirectVer,
+          expiresAt: "2026-12-01T01:00:00.000Z",
+        }),
+      },
+    ],
+  });
+
+  const data = (resources.get(`ConfigMap/${name}`) as V1ConfigMap).data!;
+  const materialSecret = resources.get(`Secret/${name}-material`) as V1Secret;
+  const materialPayload = JSON.parse(
+    Buffer.from(materialSecret.data!["material.json"]!, "base64").toString("utf8"),
+  );
+  const challenge = "d".repeat(64);
+  const baseReport = {
+    challenge,
+    released: false,
+    versions: {
+      [sourceId]: modelVer,
+      [staticDirectId]: staticDirectVer,
+      [oauthDirectId]: oauthDirectVer,
+    },
+    policyHash: sha256Hex(data["policy.dw"]!),
+    configHash: sha256Hex(data["box.toml"]!),
+  };
+
+  // Single-model proof (omitting static direct key) or tampered direct static key must fail closed!
+  receipt = {
+    ...baseReport,
+    materialProof: createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
+      .update(challenge)
+      .update(modelSecret)
+      .digest("hex"),
+  };
+  await assert.rejects(proxy.getDeploymentStatus(context, expected), /does not match/i);
+
+  receipt = {
+    ...baseReport,
+    materialProof: createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
+      .update(challenge)
+      .update("\0")
+      .update(sourceId)
+      .update("\0")
+      .update(modelSecret)
+      .update("\0")
+      .update(staticDirectId)
+      .update("\0")
+      .update("sk-tampered-direct-value")
+      .digest("hex"),
+  };
+  await assert.rejects(proxy.getDeploymentStatus(context, expected), /does not match/i);
+
+  // Exact multi-static HMAC proof succeeds and releases the launcher!
+  const validProof = createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
+    .update(challenge)
+    .update("\0")
+    .update(sourceId)
+    .update("\0")
+    .update(modelSecret)
+    .update("\0")
+    .update(staticDirectId)
+    .update("\0")
+    .update(stripeSecret)
+    .digest("hex");
+  receipt = { ...baseReport, materialProof: validProof };
+  const driverContext = { ...context, kubernetes: objects };
+  assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  await driver.prepareStagedHarness(driverContext, credentialProjections);
+  await driver.activateStagedHarness(driverContext);
+  receipt = { ...baseReport, materialProof: validProof, released: true };
+  await driver.activateStagedHarness(driverContext);
+
+  // Rotating direct OAuth Source hot-reloads via -refresh Secret when renewalAuthorizer allows.
+  let renewalAllowed = true;
+  proxy.bindRenewalAuthorizer(async (sourceRef) => {
+    assert.equal(sourceRef.id, oauthDirectId);
+    return renewalAllowed;
+  });
+  oauthDirectVer = randomUUID();
+  currentVersions[oauthDirectId] = oauthDirectVer;
+  await proxy.notifyCredentialUpdated(
+    { sourceRef: oauthDirectBinding.sourceRef },
+    async () => ({
+      credential: "lin-oauth-direct-renewed-3456",
+      version: oauthDirectVer,
+      expiresAt: "2026-12-01T02:00:00.000Z",
+    }),
+    context.signal,
+  );
+  const refreshSecret = resources.get(`Secret/${name}-refresh`) as V1Secret;
+  assert.ok(refreshSecret);
+  const refreshTokens = JSON.parse(
+    Buffer.from(refreshSecret.data!["tokens.json"]!, "base64").toString("utf8"),
+  );
+  assert.deepEqual(refreshTokens.tokens[oauthDirectId], {
+    version: oauthDirectVer,
+    value: "lin-oauth-direct-renewed-3456",
+    expiresAt: "2026-12-01T02:00:00.000Z",
+  });
+  assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+
+  // Direct OAuth renewal fails closed BEFORE resolve() when renewalAuthorizer denies.
+  renewalAllowed = false;
+  await assert.rejects(
+    proxy.notifyCredentialUpdated(
+      { sourceRef: oauthDirectBinding.sourceRef },
+      async () => assert.fail("Denied direct OAuth renewal must never resolve"),
+      context.signal,
+    ),
+    { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
+  );
+
+  // Direct static Source update and per-binding withdrawal both require runtime retirement (Stop).
+  await assert.rejects(
+    proxy.notifyCredentialUpdated(
+      { sourceRef: staticDirectBinding.sourceRef },
+      async () => assert.fail("Direct static Box update must never resolve"),
+      context.signal,
+    ),
+    { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
+  );
+  await assert.rejects(
+    proxy.removeDeployment(context, {
+      targetRef: expected.targetRef,
+      bindingRefs: [staticDirectBinding.bindingRef],
+    }),
+    { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
+  );
+  await assert.rejects(
+    proxy.removeDeployment(context, {
+      targetRef: expected.targetRef,
+      bindingRefs: [oauthDirectBinding.bindingRef],
+    }),
+    { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
+  );
+
+  // Stop cleanup retires the Pod and removes -material, -refresh, and -release cleanly.
+  pods.pop();
+  await driver.cleanup(driverContext);
+  await proxy.removeDeployment(context, { targetRef: expected.targetRef });
+  assert.equal(resources.has(`Secret/${name}-material`), false);
+  assert.equal(resources.has(`Secret/${name}-refresh`), false);
+  assert.equal(resources.has(`ConfigMap/${name}-release`), false);
+});

@@ -17,8 +17,12 @@ import {
 const manifest = JSON.parse(readFileSync(process.argv[2], "utf8"));
 if (manifest.stockTransport !== undefined) {
   const expectedPhantoms = new Set(["OPENAI_API_KEY"]);
+  const forbiddenLauncherEnvs = new Set();
   if (Array.isArray(manifest.stockStaged?.sources)) {
     for (const source of manifest.stockStaged.sources) {
+      if (typeof source?.launcherEnvironment === "string") {
+        forbiddenLauncherEnvs.add(source.launcherEnvironment);
+      }
       if (source?.presentation === "github_repository") {
         if (Array.isArray(source.credsd) && source.credsd.includes("github_git")) {
           expectedPhantoms.add("OCE_GITHUB_GIT_AUTH");
@@ -36,9 +40,17 @@ if (manifest.stockTransport !== undefined) {
       /^strands_box_[0-9a-f]{64}$/u.test(process.env[name] ?? "") &&
       !Object.hasOwn(manifest.environment, name),
   );
+  const directLauncherEnv = /^OCE_DIRECT_API_[0-9]+$/u;
+  const hasForbiddenLauncherEnv =
+    [...forbiddenLauncherEnvs].some(
+      (name) => Object.hasOwn(process.env, name) || Object.hasOwn(manifest.environment, name),
+    ) ||
+    Object.keys(process.env).some((name) => directLauncherEnv.test(name)) ||
+    Object.keys(manifest.environment ?? {}).some((name) => directLauncherEnv.test(name));
   if (
     manifest.stockTransport !== true ||
     !phantomsValid ||
+    hasForbiddenLauncherEnv ||
     Object.hasOwn(process.env, "OCE_STRANDS_OPENAI_KEY") ||
     Object.hasOwn(process.env, "CREDSD_SOCKET") ||
     Object.hasOwn(manifest.environment, "OCE_STRANDS_OPENAI_KEY") ||

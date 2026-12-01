@@ -3470,6 +3470,7 @@ test(
       agentId: string;
       sourceId: string;
       allowRepositoryAccess?: boolean;
+      allowManagedApiSources?: boolean;
     }) => {
       const installation = {
         ...baseInstallation,
@@ -3735,6 +3736,7 @@ test(
 
     // (a) Revoked IAM grant immediately blocks renewal while Worker is offline.
     const iamDriver = active.boxed.selectedDriver("iam");
+    const originalAuthorizeDescriptor = Object.getOwnPropertyDescriptor(iamDriver, "authorize");
     const originalAuthorize = iamDriver.authorize.bind(iamDriver);
     Object.assign(iamDriver, {
       async authorize(input: Parameters<typeof originalAuthorize>[0]) {
@@ -3749,7 +3751,11 @@ test(
       false,
       "Revoked IAM access must block renewal while Worker is offline",
     );
-    Object.assign(iamDriver, { authorize: originalAuthorize });
+    if (originalAuthorizeDescriptor) {
+      Object.defineProperty(iamDriver, "authorize", originalAuthorizeDescriptor);
+    } else {
+      Reflect.deleteProperty(iamDriver, "authorize");
+    }
     assert.equal(
       await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
       true,
@@ -3787,6 +3793,97 @@ test(
       await renewalAuthorizer!(repoBinding.sourceRef, agentId, revisionId, t.signal),
       false,
       "Pending Source withdrawal must block renewal while Worker is offline",
+    );
+
+    // Coexistence on api.github.com:443 with a direct credential_source binding on Strands Box:
+    // disjoint /user succeeds with allowManagedApiSources: true, while overlapping /repos/<repo>/** fails (409).
+    const ghUserTemplate = await active.request("POST", "/connection-templates", {
+      namespaceId,
+      displayName: "GitHub User Direct API",
+      mode: "static_bearer",
+      destinations: [{ host: "api.github.com", port: 443, path: "/user", method: "GET" }],
+    });
+    assert.equal(ghUserTemplate.statusCode, 201, ghUserTemplate.body);
+    const ghUserSource = await active.request("POST", `${base}/credential-sources`, {
+      name: "GitHub User Direct Source",
+      type: "static",
+      connectionTemplateId: ghUserTemplate.json().data.id,
+      secret: `ghp-user-direct-${randomUUID()}`,
+    });
+    assert.equal(ghUserSource.statusCode, 201, ghUserSource.body);
+
+    const ghOverlapTemplate = await active.request("POST", "/connection-templates", {
+      namespaceId,
+      displayName: "GitHub Repo Overlap Direct API",
+      mode: "static_bearer",
+      destinations: [
+        {
+          host: "api.github.com",
+          port: 443,
+          path: `/repos/${fixtureRepository}/**`,
+          method: "GET",
+        },
+      ],
+    });
+    assert.equal(ghOverlapTemplate.statusCode, 201, ghOverlapTemplate.body);
+    const ghOverlapSource = await active.request("POST", `${base}/credential-sources`, {
+      name: "GitHub Overlap Direct Source",
+      type: "static",
+      connectionTemplateId: ghOverlapTemplate.json().data.id,
+      secret: `ghp-overlap-direct-${randomUUID()}`,
+    });
+    assert.equal(ghOverlapSource.statusCode, 201, ghOverlapSource.body);
+
+    // Clear the synthetic active revision from the offline renewal checks above so we can deploy
+    // successor revisions exercising api.github.com:443 coexistence on Strands Box.
+    await pool.query(
+      `UPDATE occ.agents
+         SET active_revision_id = NULL, desired_runtime_state = 'stopped'
+       WHERE namespace_id = $1 AND id = $2`,
+      [namespaceId, agentId],
+    );
+
+    const coexistBox = await makeBoxRuntime({
+      profile: "openai-responses",
+      agentId,
+      sourceId: modelSourceId,
+      allowRepositoryAccess: true,
+      allowManagedApiSources: true,
+    });
+    // Overlapping /repos/<repo>/** against repository PR/metadata routes is refused (409).
+    const patchOverlap = await coexistBox.request("PATCH", `${base}/agents/${agentId}`, {
+      configurationId: configRes.json().data.id,
+      credentialSources: [
+        { sourceId: modelSourceId },
+        { sourceId: ghOverlapSource.json().data.id, environment: "DIRECT_OVERLAP_TOKEN" },
+      ],
+    });
+    assert.equal(patchOverlap.statusCode, 200, patchOverlap.body);
+    const deployOverlap = await coexistBox.request("POST", `${base}/agents/${agentId}/deploy`, {});
+    assert.equal(deployOverlap.statusCode, 409, deployOverlap.body);
+    assert.match(
+      deployOverlap.json().error.message,
+      /cannot enforce the credential source policy/u,
+      deployOverlap.body,
+    );
+
+    // Disjoint /user on api.github.com:443 coexists cleanly alongside repository PR & metadata!
+    const patchDisjoint = await coexistBox.request("PATCH", `${base}/agents/${agentId}`, {
+      configurationId: configRes.json().data.id,
+      credentialSources: [
+        { sourceId: modelSourceId },
+        { sourceId: ghUserSource.json().data.id, environment: "DIRECT_USER_TOKEN" },
+      ],
+    });
+    assert.equal(patchDisjoint.statusCode, 200, patchDisjoint.body);
+    const deployCoexist = await coexistBox.request("POST", `${base}/agents/${agentId}/deploy`, {});
+    assert.equal(deployCoexist.statusCode, 202, deployCoexist.body);
+    const coexistRev = await coexistBox.boxed.transact((unit) =>
+      unit.revisions.findRevision(namespaceId, agentId, deployCoexist.json().data.id),
+    );
+    assert.deepEqual(
+      coexistRev?.credentialDeployment?.bindings.map(({ consumer }) => consumer.kind).sort(),
+      ["credential_source", "model", "repository"],
     );
   },
 );

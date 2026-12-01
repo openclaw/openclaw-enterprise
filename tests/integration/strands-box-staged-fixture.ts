@@ -121,13 +121,26 @@ async function startStagedBoxReadinessListener(
         Buffer.from(materialSecret.data["material.json"], "base64").toString("utf8"),
       ) as {
         proofKey: string;
-        deliveries: Array<{ sourceId: string; version: string; value: string }>;
+        deliveries: Array<{
+          sourceId: string;
+          version: string;
+          value: string;
+          expiresAt?: string;
+        }>;
       };
-      const delivery = parsed.deliveries[0]!;
-      const materialProof = createHmac("sha256", Buffer.from(parsed.proofKey, "hex"))
-        .update(challenge)
-        .update(delivery.value)
-        .digest("hex");
+      const staticDeliveries = parsed.deliveries.filter((entry) => entry.expiresAt === undefined);
+      const proofHmac = createHmac("sha256", Buffer.from(parsed.proofKey, "hex")).update(challenge);
+      if (staticDeliveries.length === 1) {
+        proofHmac.update(staticDeliveries[0]!.value);
+      } else {
+        for (const entry of staticDeliveries) {
+          proofHmac.update("\0").update(entry.sourceId).update("\0").update(entry.value);
+        }
+      }
+      const materialProof = proofHmac.digest("hex");
+      const versions = Object.fromEntries(
+        parsed.deliveries.map((entry) => [entry.sourceId, entry.version]),
+      );
       const released = transport.objects.has(transport.key("ConfigMap", `${harnessName}-release`));
       res.end(
         JSON.stringify({
@@ -136,7 +149,7 @@ async function startStagedBoxReadinessListener(
             challenge,
             materialProof,
             released,
-            versions: { [delivery.sourceId]: delivery.version },
+            versions,
             policyHash: sha256Hex(config.data["policy.dw"]!),
             configHash: sha256Hex(config.data["box.toml"]!),
           },

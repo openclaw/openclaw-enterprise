@@ -80,7 +80,10 @@ function profileFor(binding: DeploymentCredentialBinding): OpenShellProviderProf
   if (
     (binding.consumer.kind !== "model" &&
       binding.consumer.kind !== "plugin" &&
-      binding.consumer.kind !== "repository") ||
+      binding.consumer.kind !== "repository" &&
+      binding.consumer.kind !== "credential_source") ||
+    (binding.consumer.kind === "credential_source" &&
+      binding.consumer.sourceId !== binding.sourceRef.id) ||
     (binding.consumer.kind === "repository"
       ? binding.projection.presentation !== "github_repository"
       : binding.projection.presentation !== "bearer") ||

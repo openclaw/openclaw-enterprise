@@ -100,7 +100,7 @@ function isValidExpiry(value: unknown): value is string {
 }
 
 function isRotatingSourceType(sourceType: string | undefined): boolean {
-  return sourceType === "github-app-installation";
+  return sourceType === "github-app-installation" || sourceType === "oauth2-refresh-token";
 }
 
 function bindingSourceType(
@@ -242,21 +242,26 @@ function matchesSecret(secret: V1Secret, desired: ReturnType<typeof material>) {
 }
 
 // The immutable Pod-owned Secret records the intended versions and a one-time
-// proof key. The launcher's HMAC proves it read this Secret's exact model value
+// proof key. The launcher's HMAC proves it read this Secret's exact static values
 // for the current diagnostic challenge without exposing secret bytes on the wire.
 function matchesLauncher(
   status: NonNullable<Target["status"]>,
   versions: Record<string, string>,
   proofKey: string,
-  modelCredential: string,
+  staticDeliveries: readonly Pick<DeliveryEntry, "sourceId" | "value">[],
 ) {
-  if (!isDeepStrictEqual(status.versions, versions)) {
+  if (staticDeliveries.length === 0 || !isDeepStrictEqual(status.versions, versions)) {
     return false;
   }
-  const proof = createHmac("sha256", Buffer.from(proofKey, "hex"))
-    .update(status.challenge)
-    .update(modelCredential)
-    .digest();
+  const hmac = createHmac("sha256", Buffer.from(proofKey, "hex")).update(status.challenge);
+  if (staticDeliveries.length === 1) {
+    hmac.update(staticDeliveries[0]!.value);
+  } else {
+    for (const entry of staticDeliveries) {
+      hmac.update("\0").update(entry.sourceId).update("\0").update(entry.value);
+    }
+  }
+  const proof = hmac.digest();
   const reported = Buffer.from(status.materialProof, "hex");
   return proof.length === reported.length && timingSafeEqual(proof, reported);
 }
@@ -327,10 +332,13 @@ function inspectMaterial(
     ({ consumer }) => consumer.kind === "model",
   )?.sourceRef.id;
   const modelDelivery = deliveries.find((entry) => entry.sourceId === modelSourceId);
-  if (!modelDelivery) {
+  const staticDeliveries = deliveries.filter(
+    (entry) => !isRotatingSourceType(bindingSourceType(context, entry.sourceId)),
+  );
+  if (!modelDelivery || !staticDeliveries.some((entry) => entry.sourceId === modelSourceId)) {
     return undefined;
   }
-  if (target.status && !matchesLauncher(target.status, versions, proofKey, modelDelivery.value)) {
+  if (target.status && !matchesLauncher(target.status, versions, proofKey, staticDeliveries)) {
     return undefined;
   }
   return { uid, deliveries, versions };

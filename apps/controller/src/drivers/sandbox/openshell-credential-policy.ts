@@ -1,19 +1,21 @@
 import {
   importedPluginDigest,
+  isAllowedDirectCredentialEnvironment,
+  isStandardHttpMethod,
   pathCovered,
   validRequestPath,
   type DeploymentCredentialBinding,
   type DeploymentPolicy,
   type DeploymentRequestMatch,
 } from "@openclaw-enterprise/contracts";
-import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
+import { asRecord, numericLastLabel, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { openShellProviderName } from "../../backends/openshell.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../plugin/hosted-catalog.ts";
 import { importedMcpInstall, managedMcpInstalls } from "../plugin/managed-catalog.ts";
 import { managedMcpRule } from "./openshell-managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./openshell-sandbox-errors.ts";
-import { openShellNetworkRouteMayOverlap } from "./openshell-policy.ts";
+import { openShellHostMayOverlap, openShellNetworkRouteMayOverlap } from "./openshell-policy.ts";
 
 export { OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX } from "./openshell-policy.ts";
 
@@ -47,13 +49,16 @@ type McpCredentialRoute = OpenShellCredentialRouteBase & {
 
 export type OpenShellCredentialRoute = RestCredentialRoute | McpCredentialRoute;
 
-/** OpenShell treats HEAD as GET. Deny it on hosted reads without changing retained model policies. */
+/** OpenShell treats HEAD as GET. Deny it on hosted reads and direct credential source routes without changing retained model policies. */
 export function openShellHostedPluginMethodLimits(route: OpenShellCredentialRoute) {
+  const denyHeadWhenGetOnly =
+    (route.binding.consumer.kind === "model" &&
+      route.host === CODEX_HOSTED_PLUGIN_API.host &&
+      route.port === CODEX_HOSTED_PLUGIN_API.port &&
+      route.path.startsWith(CODEX_HOSTED_PLUGIN_API.pathPrefix)) ||
+    route.binding.consumer.kind === "credential_source";
   if (
-    route.binding.consumer.kind === "model" &&
-    route.host === CODEX_HOSTED_PLUGIN_API.host &&
-    route.port === CODEX_HOSTED_PLUGIN_API.port &&
-    route.path.startsWith(CODEX_HOSTED_PLUGIN_API.pathPrefix) &&
+    denyHeadWhenGetOnly &&
     route.protocol === "rest" &&
     route.rules.some(({ allow }) => allow.method === "GET") &&
     !route.rules.some(({ allow }) => allow.method === "HEAD")
@@ -331,10 +336,14 @@ export function compileOpenShellCredentialPolicy(
       !requests?.length ||
       (binding.consumer.kind !== "model" &&
         binding.consumer.kind !== "plugin" &&
-        binding.consumer.kind !== "repository") ||
+        binding.consumer.kind !== "repository" &&
+        binding.consumer.kind !== "credential_source") ||
       binding.sourceRef.kind !== "credential_source" ||
       !binding.sourceRef.id ||
       !binding.sourceRef.namespaceId ||
+      (binding.consumer.kind === "credential_source" &&
+        (binding.consumer.sourceId !== binding.sourceRef.id ||
+          !isAllowedDirectCredentialEnvironment(environment))) ||
       (binding.consumer.kind === "repository"
         ? binding.projection.presentation !== "github_repository"
         : binding.projection.presentation !== "bearer") ||
@@ -353,6 +362,17 @@ export function compileOpenShellCredentialPolicy(
       requireExecutable(request);
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
+      if (binding.consumer.kind === "credential_source") {
+        if (
+          protocol !== "rest" ||
+          port !== 443 ||
+          !isStandardHttpMethod(method) ||
+          !validRequestPath(path, true) ||
+          numericLastLabel(request.host)
+        ) {
+          credentialPolicyFailure();
+        }
+      }
       // OCC has intersected each selected server's requests with its approved Template.
       // An imported binding names exactly one server and one HTTPS transport endpoint.
       // Derive its projection from the release and slot, never from a caller-supplied env.
@@ -499,7 +519,7 @@ export function compileOpenShellCredentialPolicy(
     }
     for (const route of stagedRoutes) {
       if (
-        route.host.toLowerCase() !== grant.host.toLowerCase() ||
+        !openShellHostMayOverlap(grant.host, route.host) ||
         !grant.ports.some(({ from, to }) => from <= route.port && route.port <= to)
       ) {
         continue;
@@ -517,10 +537,11 @@ export function compileOpenShellCredentialPolicy(
         !model ||
         (route.binary === grant.binary &&
           (!("binding" in route) || route.binding.bindingRef !== model.binding.bindingRef)) ||
+        ("binding" in route && route.binding.consumer.kind === "credential_source") ||
         policy.networkAccessPolicy.allowed.filter(
           (candidate) =>
             candidate.requestPolicy === undefined &&
-            candidate.host.toLowerCase() === model.host.toLowerCase() &&
+            openShellHostMayOverlap(candidate.host, model.host) &&
             candidate.ports.some(({ from, to }) => from <= model.port && model.port <= to),
         ).length !== 1
       ) {

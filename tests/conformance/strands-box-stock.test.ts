@@ -1309,3 +1309,416 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
     assert.match(receiver.data["box.toml"]!, /container-agent = true/u);
   }
 });
+
+test("staged Box with allowManagedApiSources isolates static env:// keys, routes rotating OAuth via credsd://, permits /usr/bin/curl, and refuses prefix overlaps", async () => {
+  const { staged, stagedOptions, route, deployment, sourceId, configurationId } =
+    await stagedStockFixture();
+  const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
+  const apiOptions = {
+    ...stagedOptions,
+    kubernetes: {
+      ...stagedOptions.kubernetes,
+      stockLauncher: {
+        ...stagedOptions.kubernetes.stockLauncher!,
+        agentGrants: [{ ...grant, allowManagedApiSources: true }],
+      },
+    },
+    policy: {
+      ...stagedOptions.policy,
+      network: {
+        endpoints: [
+          { host: "api.openai.com", ports: [443] },
+          { host: "api.stripe.com", ports: [443] },
+          { host: "api.linear.app", ports: [443] },
+        ],
+      },
+    },
+  };
+  assert.deepEqual(validateConfiguration(apiOptions), []);
+
+  // Without allowManagedApiSources, custom DNS endpoints are rejected; with it, IPv4/wildcards/non-443 are rejected.
+  assert.notEqual(
+    validateConfiguration({
+      ...apiOptions,
+      kubernetes: {
+        ...apiOptions.kubernetes,
+        stockLauncher: { ...apiOptions.kubernetes.stockLauncher!, agentGrants: [grant] },
+      },
+    }).length,
+    0,
+  );
+  for (const invalidEndpoint of [
+    { host: "10.0.0.10", ports: [443] },
+    { host: "127.0.0.1", ports: [443] },
+    { host: "*.stripe.com", ports: [443] },
+    { host: "api.stripe.com", ports: [8443] },
+  ]) {
+    assert.notEqual(
+      validateConfiguration({
+        ...apiOptions,
+        policy: {
+          network: { endpoints: [{ host: "api.openai.com", ports: [443] }, invalidEndpoint] },
+        },
+      }).length,
+      0,
+    );
+  }
+
+  const namespaceId = staged.revision.namespaceId;
+  const staticDirectId = "cs_direct_static_1";
+  const oauthDirectId = "cs_direct_oauth_1";
+  const stripeGet = {
+    subject: "agent" as const,
+    host: "api.stripe.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/charges/**" },
+  };
+  const stripePost = {
+    subject: "agent" as const,
+    host: "api.stripe.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST" as const, path: "/v1/charges" },
+  };
+  const linearPost = {
+    subject: "agent" as const,
+    host: "api.linear.app",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST" as const, path: "/graphql" },
+  };
+  const staticDirectBinding = {
+    bindingRef: `credential_source:${staticDirectId}`,
+    sourceRef: { kind: "credential_source" as const, namespaceId, id: staticDirectId },
+    consumer: { kind: "credential_source" as const, sourceId: staticDirectId },
+    projection: { environment: "STRIPE_API_KEY", presentation: "bearer" as const },
+  };
+  const oauthDirectBinding = {
+    bindingRef: `credential_source:${oauthDirectId}`,
+    sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthDirectId },
+    consumer: { kind: "credential_source" as const, sourceId: oauthDirectId },
+    projection: { environment: "LINEAR_TOKEN", presentation: "bearer" as const },
+  };
+
+  assert.equal(staged.revision.harnessAuth?.method, "credential_source");
+  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+
+  // Static-only direct Source: renders isolated env://OCE_DIRECT_API_0 + secret.env, /usr/bin/curl
+  // without git/gh, and NO stock-refresh Secret.
+  const staticOnlyDeployment = {
+    ...deployment,
+    bindings: [deployment.bindings[0]!, staticDirectBinding],
+    injectionPolicies: [
+      deployment.injectionPolicies[0]!,
+      { bindingRef: staticDirectBinding.bindingRef, allowedRequests: [stripeGet, stripePost] },
+    ],
+    networkAccessPolicy: {
+      allowed: [{ ...route, subject: "agent" as const }, stripeGet, stripePost],
+    },
+  };
+  const staticOnlyContext: Context = {
+    ...staged,
+    revision: {
+      ...staged.revision,
+      credentialDeployment: staticOnlyDeployment,
+      credentialSources: [
+        { sourceId, sourceType: "static", tokenServiceInstanceId },
+        {
+          sourceId: staticDirectId,
+          sourceType: "static",
+          tokenServiceInstanceId,
+          connectionTemplate: { id: "tpl_stripe", version: 1 },
+        },
+      ],
+    },
+    requirements: {
+      ...staged.requirements,
+      environment: [
+        ...staged.requirements.environment,
+        { name: "STRIPE_API_KEY", value: "should-be-stripped" },
+      ],
+    },
+  };
+  const staticRendered = render(staticOnlyContext, apiOptions);
+  const staticToml = staticRendered.data["box.toml"]!;
+  const staticPolicy = staticRendered.data["policy.dw"]!;
+  assert.ok(staticToml.includes("[egress.api_0]"));
+  assert.ok(staticToml.includes('destinations = ["api.stripe.com:443/v1/charges"]'));
+  assert.ok(staticToml.includes('secret.ref = "env://OCE_DIRECT_API_0"'));
+  assert.ok(staticToml.includes('secret.env = "STRIPE_API_KEY"'));
+  assert.ok(staticToml.includes('"/usr/bin/curl"'));
+  assert.equal(staticToml.includes('"/usr/bin/git"'), false);
+  assert.equal(staticToml.includes('"/usr/local/bin/gh"'), false);
+  assert.ok(staticPolicy.includes('@id("admitted_tools")'));
+  assert.ok(staticPolicy.includes('context.input.program_path == "/usr/bin/curl"'));
+  assert.equal(staticPolicy.includes('"/usr/bin/git"'), false);
+  assert.equal(staticRendered.workload.environment.STRIPE_API_KEY, undefined);
+  assert.equal(staticRendered.workload.environment.OCE_DIRECT_API_0, undefined);
+  assert.equal(
+    staticRendered.pod.volumes!.some((v) => v.name === "stock-refresh"),
+    false,
+  );
+  assert.deepEqual(staticRendered.workload.stockStaged, {
+    sourceId,
+    configurationId,
+    sources: [
+      {
+        sourceId,
+        bindingRef: "model",
+        environment: "OPENAI_API_KEY",
+        presentation: "bearer",
+        rotating: false,
+      },
+      {
+        sourceId: staticDirectId,
+        bindingRef: staticDirectBinding.bindingRef,
+        environment: "STRIPE_API_KEY",
+        launcherEnvironment: "OCE_DIRECT_API_0",
+        presentation: "bearer",
+        rotating: false,
+      },
+    ],
+  });
+
+  // Compute supplying OCE_DIRECT_API_0 in requirements.environment is refused.
+  assert.throws(
+    () =>
+      render(
+        {
+          ...staticOnlyContext,
+          requirements: {
+            ...staticOnlyContext.requirements,
+            environment: [
+              ...staged.requirements.environment,
+              { name: "OCE_DIRECT_API_0", value: "injected" },
+            ],
+          },
+        },
+        apiOptions,
+      ),
+    { code: "SANDBOX_HARNESS_UNSUPPORTED" },
+  );
+
+  // Combined static + rotating OAuth direct Sources: api_0 uses env://OCE_DIRECT_API_0,
+  // api_1 uses credsd://api_1 with stock-refresh Secret mounted RO only on box-workload.
+  const combinedDeployment = {
+    ...staticOnlyDeployment,
+    bindings: [...staticOnlyDeployment.bindings, oauthDirectBinding],
+    injectionPolicies: [
+      ...staticOnlyDeployment.injectionPolicies,
+      { bindingRef: oauthDirectBinding.bindingRef, allowedRequests: [linearPost] },
+    ],
+    networkAccessPolicy: {
+      allowed: [...staticOnlyDeployment.networkAccessPolicy.allowed, linearPost],
+    },
+  };
+  const combinedContext: Context = {
+    ...staticOnlyContext,
+    revision: {
+      ...staticOnlyContext.revision,
+      credentialDeployment: combinedDeployment,
+      credentialSources: [
+        ...staticOnlyContext.revision.credentialSources!,
+        {
+          sourceId: oauthDirectId,
+          sourceType: "oauth2-refresh-token",
+          tokenServiceInstanceId,
+          connectionTemplate: { id: "tpl_linear", version: 2 },
+        },
+      ],
+    },
+  };
+  const combinedRendered = render(combinedContext, apiOptions);
+  const combinedToml = combinedRendered.data["box.toml"]!;
+  assert.ok(combinedToml.includes("[egress.api_0]"));
+  assert.ok(combinedToml.includes('secret.ref = "env://OCE_DIRECT_API_0"'));
+  assert.ok(combinedToml.includes('secret.env = "STRIPE_API_KEY"'));
+  assert.ok(combinedToml.includes("[egress.api_1]"));
+  assert.ok(combinedToml.includes('secret.ref = "credsd://api_1"'));
+  assert.ok(combinedToml.includes('secret.type = "token"'));
+  assert.ok(combinedToml.includes('secret.env = "LINEAR_TOKEN"'));
+  assert.equal(
+    combinedRendered.pod.volumes!.some((v) => v.name === "stock-refresh"),
+    true,
+  );
+  assert.deepEqual(combinedRendered.workload.stockStaged.sources[2], {
+    sourceId: oauthDirectId,
+    bindingRef: oauthDirectBinding.bindingRef,
+    environment: "LINEAR_TOKEN",
+    presentation: "bearer",
+    rotating: true,
+    credsd: ["api_1"],
+  });
+
+  // Policy admission refusals: missing allowManagedApiSources, unlisted host, and cross-binding prefix overlaps.
+  assert.equal(
+    supportsStockPolicy(combinedDeployment, {
+      endpoints: apiOptions.policy.network.endpoints,
+      allowManagedApiSources: false,
+    }),
+    false,
+  );
+  assert.equal(
+    supportsStockPolicy(combinedDeployment, {
+      endpoints: [
+        { host: "api.openai.com", ports: [443] },
+        { host: "api.stripe.com", ports: [443] },
+      ],
+      allowManagedApiSources: true,
+    }),
+    false,
+  );
+  // Same path / different HTTP methods across two direct bindings must be refused (Box egress cannot split by method).
+  const conflictingMethodBinding = {
+    bindingRef: "credential_source:cs_conflict",
+    sourceRef: { kind: "credential_source" as const, namespaceId, id: "cs_conflict" },
+    consumer: { kind: "credential_source" as const, sourceId: "cs_conflict" },
+    projection: { environment: "STRIPE_CONFLICT_KEY", presentation: "bearer" as const },
+  };
+  const stripeDelete = {
+    subject: "agent" as const,
+    host: "api.stripe.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "DELETE" as const, path: "/v1/charges/ch_1" },
+  };
+  assert.equal(
+    supportsStockPolicy(
+      {
+        ...staticOnlyDeployment,
+        bindings: [...staticOnlyDeployment.bindings, conflictingMethodBinding],
+        injectionPolicies: [
+          ...staticOnlyDeployment.injectionPolicies,
+          { bindingRef: conflictingMethodBinding.bindingRef, allowedRequests: [stripeDelete] },
+        ],
+        networkAccessPolicy: {
+          allowed: [...staticOnlyDeployment.networkAccessPolicy.allowed, stripeDelete],
+        },
+      },
+      { endpoints: apiOptions.policy.network.endpoints, allowManagedApiSources: true },
+    ),
+    false,
+  );
+  // Direct binding overlapping model prefix on api.openai.com is refused.
+  const openaiOverlap = {
+    subject: "agent" as const,
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/**" },
+  };
+  assert.equal(
+    supportsStockPolicy(
+      {
+        ...deployment,
+        bindings: [deployment.bindings[0]!, staticDirectBinding],
+        injectionPolicies: [
+          deployment.injectionPolicies[0]!,
+          { bindingRef: staticDirectBinding.bindingRef, allowedRequests: [openaiOverlap] },
+        ],
+        networkAccessPolicy: {
+          allowed: [{ ...route, subject: "agent" as const }, openaiOverlap],
+        },
+      },
+      { endpoints: apiOptions.policy.network.endpoints, allowManagedApiSources: true },
+    ),
+    false,
+  );
+  // Coexistence on api.github.com with repository + public metadata: disjoint /user allowed, overlapping /repos/acme/** refused.
+  const ghEndpoints = [
+    { host: "api.openai.com", ports: [443] },
+    { host: "github.com", ports: [443] },
+    { host: "api.github.com", ports: [443] },
+  ];
+  const gitInfo = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "GET" as const,
+      path: "/acme/app.git/info/refs",
+    },
+  };
+  const ghPrCreate = {
+    subject: "agent" as const,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "POST" as const,
+      path: "/repos/acme/app/pulls",
+    },
+  };
+  const ghMeta = {
+    subject: "agent" as const,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/repos/acme/app" },
+  };
+  const repoBinding = {
+    bindingRef: "repository",
+    sourceRef: { kind: "credential_source" as const, namespaceId, id: "cs_repo_1" },
+    consumer: { kind: "repository" as const },
+    projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+  };
+  const ghDirectUser = {
+    subject: "agent" as const,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/user" },
+  };
+  assert.equal(
+    supportsStockPolicy(
+      {
+        ...deployment,
+        bindings: [deployment.bindings[0]!, repoBinding, staticDirectBinding],
+        injectionPolicies: [
+          deployment.injectionPolicies[0]!,
+          { bindingRef: "repository", allowedRequests: [gitInfo, ghPrCreate] },
+          { bindingRef: staticDirectBinding.bindingRef, allowedRequests: [ghDirectUser] },
+        ],
+        networkAccessPolicy: {
+          allowed: [
+            { ...route, subject: "agent" as const },
+            gitInfo,
+            ghPrCreate,
+            ghMeta,
+            ghDirectUser,
+          ],
+        },
+      },
+      { endpoints: ghEndpoints, allowRepositoryAccess: true, allowManagedApiSources: true },
+    ),
+    true,
+  );
+  for (const badGhPath of ["/repos/acme/**", "/repos/acme/app", "/repos/acme/app/pulls/1"]) {
+    const ghBadDirect = {
+      subject: "agent" as const,
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http" as const, method: "GET" as const, path: badGhPath },
+    };
+    assert.equal(
+      supportsStockPolicy(
+        {
+          ...deployment,
+          bindings: [deployment.bindings[0]!, repoBinding, staticDirectBinding],
+          injectionPolicies: [
+            deployment.injectionPolicies[0]!,
+            { bindingRef: "repository", allowedRequests: [gitInfo, ghPrCreate] },
+            { bindingRef: staticDirectBinding.bindingRef, allowedRequests: [ghBadDirect] },
+          ],
+          networkAccessPolicy: {
+            allowed: [
+              { ...route, subject: "agent" as const },
+              gitInfo,
+              ghPrCreate,
+              ghMeta,
+              ghBadDirect,
+            ],
+          },
+        },
+        { endpoints: ghEndpoints, allowRepositoryAccess: true, allowManagedApiSources: true },
+      ),
+      false,
+      `Expected prefix overlap refusal for ${badGhPath}`,
+    );
+  }
+});

@@ -169,7 +169,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     this.sourceNamespaceResolver ??= resolve;
   }
 
-  /** The Proxy needs the admitted Agent policy to acknowledge a refreshed Git delivery. */
+  /** The Proxy needs the admitted Agent policy to recheck recipients before pushing updates. */
   bindSourceRevisionResolver(
     resolve: (
       sourceRef: CredentialSourceReference,
@@ -295,6 +295,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const { client, workspace, signal } = input;
     const repositoryProvider =
       input.name === openShellProjectedCredentialProviderName(input.sourceRef.id, "GITHUB_TOKEN");
+    const checkRecipients = repositoryProvider || this.sourceRevisionResolver !== undefined;
     const listRecipients = async () => {
       if (!client.listSandboxes) {
         throw new OpenShellCredentialDeliveryRefusedError();
@@ -322,10 +323,16 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       }
       return recipients;
     };
-    const recipients = repositoryProvider ? await listRecipients() : undefined;
+    const recipients = checkRecipients ? await listRecipients() : undefined;
     for (const { sandbox } of recipients ?? []) {
       if (sandbox.configurationActivated !== false) {
-        await this.authorizedRepositoryTarget(input.namespace, input.sourceRef, sandbox, signal);
+        await this.authorizedDeliveryTarget(
+          input.namespace,
+          input.sourceRef,
+          input.name,
+          sandbox,
+          signal,
+        );
       }
     }
 
@@ -455,9 +462,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         if (!client.getSandboxConfig || !client.getSandboxPolicyStatus) {
           throw new OpenShellCredentialDeliveryRefusedError();
         }
-        const { context, routes } = await this.authorizedRepositoryTarget(
+        const { context, routes } = await this.authorizedDeliveryTarget(
           input.namespace,
           input.sourceRef,
+          input.name,
           sandbox,
           signal,
         );
@@ -496,9 +504,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     }
   }
 
-  private async authorizedRepositoryTarget(
+  private async authorizedDeliveryTarget(
     namespace: Readonly<Namespace>,
     sourceRef: CredentialSourceReference,
+    providerName: string,
     sandbox: OpenShellSandboxResponse,
     signal: AbortSignal,
   ) {
@@ -522,10 +531,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       this.sandbox.harnessResource?.(context)?.resourceName !== sandbox.name ||
       !deployment ||
       !deployment.bindings.some(
-        ({ bindingRef, sourceRef: bound, consumer }) =>
-          activeBindingRefs.has(bindingRef) &&
-          consumer.kind === "repository" &&
-          isDeepStrictEqual(bound, sourceRef),
+        (binding) =>
+          activeBindingRefs.has(binding.bindingRef) &&
+          isDeepStrictEqual(binding.sourceRef, sourceRef) &&
+          this.providerName(binding) === providerName,
       )
     ) {
       throw new OpenShellCredentialDeliveryRefusedError();

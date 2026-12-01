@@ -198,6 +198,7 @@
         "Strands congested channel releases both ends and restores supervisor capacity",
         "Strands terminal delivery is bounded and stops closed on loss or channel ID reuse",
         "Strands policy channel releases both sockets when its first write fails",
+        "stock staging isolates direct static launcher envs, binds multi-static materialProof, and inner.mjs blocks OCE_DIRECT_API_* leaks",
         "stock control waits for its pin, connects once and stops the child on loss",
         "a missing pin or a replacement Pod cannot activate stock control",
         "stock bootstrap refuses missing or overridden placeholders without logging credentials",

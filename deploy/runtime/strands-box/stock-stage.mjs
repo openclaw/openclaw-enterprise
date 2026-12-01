@@ -11,6 +11,8 @@ function digest(value) {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
 }
 
+const DIRECT_LAUNCHER_ENV = /^OCE_DIRECT_API_[0-9]+$/u;
+
 function envName(value) {
   return typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/u.test(value);
 }
@@ -43,6 +45,7 @@ function normalizeTargetSources(target) {
     throw new Error("Invalid stock Strands Box target sources");
   }
   const normalized = [];
+  const seenOuterEnvs = new Set();
   for (const entry of target.sources) {
     if (
       !entry ||
@@ -53,10 +56,26 @@ function normalizeTargetSources(target) {
       typeof entry.presentation !== "string" ||
       !entry.presentation.length ||
       typeof entry.rotating !== "boolean" ||
+      (entry.launcherEnvironment !== undefined &&
+        (entry.rotating ||
+          typeof entry.launcherEnvironment !== "string" ||
+          !DIRECT_LAUNCHER_ENV.test(entry.launcherEnvironment))) ||
       (entry.credsd !== undefined &&
         (!Array.isArray(entry.credsd) || entry.credsd.some((c) => !id(c))))
     ) {
       throw new Error("Invalid stock Strands Box source descriptor");
+    }
+    if (!entry.rotating) {
+      const outerKey = entry.launcherEnvironment ?? entry.environment;
+      if (
+        (entry.sourceId === target.sourceId
+          ? entry.environment !== "OPENAI_API_KEY" || entry.launcherEnvironment !== undefined
+          : !DIRECT_LAUNCHER_ENV.test(entry.launcherEnvironment ?? "")) ||
+        seenOuterEnvs.has(outerKey)
+      ) {
+        throw new Error("Invalid stock Strands Box source descriptor");
+      }
+      seenOuterEnvs.add(outerKey);
     }
     normalized.push(entry);
   }
@@ -162,6 +181,12 @@ export async function holdStockCredentials(
       throw new Error("Invalid stock Strands Box delivery");
     }
     const modelDelivery = resolvedBySource.get(target.sourceId);
+    const staticDeliveries = validatedDeliveries.filter(
+      (entry) => !expectedBySource.get(entry.sourceId),
+    );
+    if (!modelDelivery || staticDeliveries.length === 0) {
+      throw new Error("Invalid stock Strands Box delivery");
+    }
     const receipt = {
       versions,
       challenge: randomBytes(32).toString("hex"),
@@ -170,10 +195,15 @@ export async function holdStockCredentials(
     };
     // Only the pinned diagnostic channel needs this proof. Keep it out of the
     // ConfigMap and never expose the one-time proof key outside the Secret.
-    const materialProof = createHmac("sha256", Buffer.from(proofKey, "hex"))
-      .update(receipt.challenge)
-      .update(modelDelivery.value)
-      .digest("hex");
+    const proofHmac = createHmac("sha256", Buffer.from(proofKey, "hex")).update(receipt.challenge);
+    if (staticDeliveries.length === 1) {
+      proofHmac.update(staticDeliveries[0].value);
+    } else {
+      for (const entry of staticDeliveries) {
+        proofHmac.update("\0").update(entry.sourceId).update("\0").update(entry.value);
+      }
+    }
+    const materialProof = proofHmac.digest("hex");
     control.write(JSON.stringify({ ...receipt, materialProof }) + "\n");
     const release = await projection(control, releasePath, signal);
     if (control.destroyed || !isDeepStrictEqual(release, { ...owner, ...receipt })) {
@@ -187,7 +217,7 @@ export async function holdStockCredentials(
     for (const descriptor of sources) {
       const resolved = resolvedBySource.get(descriptor.sourceId);
       if (!descriptor.rotating) {
-        env[descriptor.environment] = resolved.value;
+        env[descriptor.launcherEnvironment ?? descriptor.environment] = resolved.value;
       } else {
         for (const credential of descriptor.credsd ?? []) {
           rotating.push({

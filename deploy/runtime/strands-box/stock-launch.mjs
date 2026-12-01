@@ -71,6 +71,11 @@ async function main() {
     if (rotating.length > 0) {
       credsd = await startStockCredsd({ credentials: rotating });
     }
+    for (const key of Object.keys(credentialEnv)) {
+      if (key !== "OPENAI_API_KEY" && !/^OCE_DIRECT_API_[0-9]+$/u.test(key)) {
+        throw new Error("Invalid stock Strands Box launcher credential environment");
+      }
+    }
     const box = spawn(executable, ["run", "--config", config], {
       env: {
         ...env,

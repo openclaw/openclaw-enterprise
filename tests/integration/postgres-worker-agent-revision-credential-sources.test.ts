@@ -1403,8 +1403,12 @@ function recordingActiveGateway(
   workspace: string,
   sandboxId: string,
   sourceId: string,
+  options?: {
+    readonly sandboxName?: string;
+    readonly annotations?: Record<string, string>;
+  },
 ) {
-  const sandboxName = "active-source-sandbox";
+  const sandboxName = options?.sandboxName ?? "active-source-sandbox";
   const providerName = openShellProviderName(sourceId);
   const workspaceId = randomUUID();
   const attachmentEpoch = randomUUID();
@@ -1421,7 +1425,7 @@ function recordingActiveGateway(
     name: sandboxName,
     workspace,
     labels: {},
-    annotations: {},
+    annotations: { ...(options?.annotations ?? {}) },
     serviceUrls: {},
     spec: { providers: [] as string[], provider_attachment_epoch: attachmentEpoch },
     configurationActivated: true,
@@ -1858,7 +1862,23 @@ async function attachActiveSource(
     sourceRef: source.ref,
     tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
   };
-  const gateway = recordingActiveGateway(namespaceId, placedName, sandboxId, source.id);
+  const sandboxDriver = controller.selectedDriver("sandbox");
+  const sandboxName = sandboxDriver.harnessResource?.({
+    namespace: {
+      id: namespaceId,
+      name: placedName,
+      status: "ready",
+      createdAt: new Date(0).toISOString(),
+    },
+    revision,
+  })?.resourceName;
+  const gateway = recordingActiveGateway(namespaceId, placedName, sandboxId, source.id, {
+    ...(sandboxName ? { sandboxName } : {}),
+    annotations: {
+      "openclaw.dev/agent-id": revision.agentId,
+      "openclaw.dev/revision-id": revision.id,
+    },
+  });
   Object.assign(gatewayTransport, gateway.client);
   const preparedProvider = await prepareOccTokenServiceProviderCopy({
     client: gateway.client,
