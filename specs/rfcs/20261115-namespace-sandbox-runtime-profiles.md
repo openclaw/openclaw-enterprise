@@ -33,9 +33,10 @@ authority to approve executable code for the Installation.
 
 ## Motivation
 
-Teams need the same CLIs, validation tools, and language versions in their Agent
-Harness as they use locally and in continuous integration. Examples include
-Jira CLI, `gh`, `kubectl`, `pytest`, Go 1.26, and Python 3.13.
+Teams need their development and CI toolchains in the Agent Harness. Plugin
+releases already cover small scripts and hosted tools. A full image may be
+needed for system packages, large binaries, or language runtimes such as a
+different Go or Python version.
 
 Today Kubernetes Compute reads digest-pinned `images.agent` and `images.gateway`
 from Installation configuration. `HarnessWorkloadRequirements.image` carries
@@ -50,7 +51,7 @@ that trust decision with Installation administrators.
 
 ## Goals
 
-- Let Namespaces use different toolchains in one Installation.
+- Let Namespaces use toolchains that plugin scripts or hosted tools cannot supply.
 - Let teams manage profiles while Installation administrators approve executable
   image digests.
 - Save each selection in the Agent revision so profile edits cannot change it.
@@ -64,8 +65,7 @@ that trust decision with Installation administrators.
   image contains a CLI.
 - Building a second signature, software bill of materials, or vulnerability
   policy engine in OCC.
-- Supporting embedded OpenClaw in the initial implementation. Its Gateway and Harness
-  share one image and need a separate trust and lifecycle decision.
+- Embedded OpenClaw, whose Gateway and Harness share one image.
 
 <a id="design"></a>
 
@@ -321,10 +321,9 @@ prove installed-runtime outcomes.
 
 ## Simplifications
 
-One approved platform tuple makes the current OpenShell Pod selector sufficient
-for initial delivery. Existing Agent revision, Compute, Sandbox, and upgrade
-owners retain their responsibilities. This proposal removes no existing
-infrastructure.
+If plugin OCI artifacts cover the required toolchains, omit this profile
+resource. Otherwise, one approved platform tuple fits OpenShell's Pod selector.
+This proposal removes no existing infrastructure.
 
 <a id="rationale-and-alternatives"></a>
 
@@ -339,18 +338,19 @@ Exact-digest approval makes the trust decision explicit.
 **A raw image field in Agent Configuration** has no reusable ownership,
 approval, or revision snapshot boundary.
 
-**OCI image volumes** keep the OCE runtime image unchanged and mount a read-only
-tool artifact at a fixed path. They could support relocatable toolchains without
-a complete runtime variant. Kubernetes image volumes are stable from Kubernetes
-1.36, but OpenShell does not currently expose caller-specified image volumes.
-OpenShell issue [#5463](https://github.com/NVIDIA/OpenShell/issues/5463) tracks
-that dependency. An artifact-backed profile can reuse the Agent selection and
-revision snapshot model if that dependency becomes available.
+**[Imported plugin releases](../../docs/reference/namespace-plugin-releases.md)**
+already pin Namespace skill scripts and hosted MCP servers to Agent revisions.
+Use them for small tools. Skill files reach the Gateway and worker with limits
+of 1 MiB per file and 8 MiB combined; they do not install a general Harness
+toolchain. The bundled Google CLI ships in the Installation image. Workspace
+skills can shadow imports.
 
-**An init container and writable volume** supports older clusters but copies
-content into mutable storage and adds ownership, cleanup, capacity, and
-verification behavior. A sidecar or remote execution service changes CLI
-process, filesystem, and workspace semantics.
+**Plugin OCI artifacts** could mount relocatable tools under the stock runtime
+and reuse release publication and selection. OpenShell lacks caller-specified
+image mounts ([issue #5463](https://github.com/NVIDIA/OpenShell/issues/5463)),
+though Kubernetes supports image volumes from 1.36. Prefer this path if it
+covers the toolchain; use full images only for dependencies it cannot supply.
+Init copying adds mutable storage and cleanup.
 
 ## References
 
