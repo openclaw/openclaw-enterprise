@@ -193,6 +193,22 @@ The phases also use different proxy configurations and deployment concurrency.
 These samples cannot identify the cause of a failed read, establish continuous
 availability, or determine exact downtime.
 
+For `channel-proxy-move-deploy`, the `peer file check` line checks Agent B
+while only Agent A changes its proxy. The script saves a different `USER.md`
+marker for each Agent before the paired deployment. It requires B's exact marker
+before A's solo deployment and again after that deployment succeeds. If an A
+read is unconfirmed while the solo deployment is still running, the script
+starts one B read and continues sampling A. `during=confirmed-inside-action`
+means B returned its own exact marker before the deployment action ended. A
+can recover before B replies.
+`during=not-attempted` means no qualifying A read triggered the B sample, and
+`during=confirmed-late` means B's matching response arrived after the action
+ended.
+Neither establishes B's availability during A's unconfirmed read. An attempted
+B read that is unconfirmed or mismatched fails the phase, even if A recovers.
+`peerReadCompletedMs` records the B response completion offset, or `-1` if no
+sample was attempted. These checks establish sampled responses only.
+
 For tests with real model providers and browser interaction, use [QA Matrix Advisory](qa-advisory.md).
 A skipped job does not verify the installed Agent workflow.
 
