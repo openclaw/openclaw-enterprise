@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import pg from "pg";
 import {
   AgentDeploymentStatusResponse,
@@ -9,7 +9,7 @@ import {
   AgentResponse,
   AgentRevisionResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import type { ProvisionAgentBody } from "../../packages/contracts/src/index.ts";
+import type { ProvisionAgentBody, SandboxDriver } from "../../packages/contracts/src/index.ts";
 import type { AgentProvisioningRecord, ControllerWorkState } from "../../packages/occ/src/index.ts";
 import { provisioningConfigurationId } from "./postgres-agent-provisioning-retry-cases.ts";
 import type {
@@ -21,6 +21,7 @@ import { handedOff, readPendingEffect, required } from "./postgres-agent-provisi
 
 import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { assertApiError } from "../helpers/api-error.ts";
+import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter, withNamespaceLockHeld } from "../helpers/postgres-locks.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -199,6 +200,69 @@ async function handoffCheckpoints(pool: pg.Pool, workId: string) {
   return result.rowCount;
 }
 
+async function expectDeletionToWait(
+  context: TestContext,
+  fixture: Fixture,
+  computeDriver: Omit<
+    ReturnType<typeof createRuntimeComputeDriver>,
+    "provisionAgentRuntimeCredentials" | "deleteAgentRuntimeCredentials"
+  >,
+  targetId: string,
+  computeConfiguration: Record<string, unknown> = { runtime: { transportSecretPrefix: "other-" } },
+) {
+  let observed: WorkerEvent | undefined;
+  const other = await createFixture(context, {
+    computeDriver,
+    configurationDriver: fixture.configurationDriver,
+    secretDriver: fixture.secretDriver,
+    computeConfiguration,
+    leaseDurationMs: 3_000,
+    stopWorkerAfter(event) {
+      if (
+        event.event !== "worker.completed" ||
+        event.agentId !== targetId ||
+        event.operation !== "agent.delete"
+      ) {
+        return false;
+      }
+      observed = event;
+      return true;
+    },
+  });
+  await other.startWorker();
+  const deferred = await waitFor("the replacement to leave cleanup pending", async () => observed);
+  await other.stopWorker();
+  assert.equal(deferred.code, "PROVISIONING_EFFECT_PENDING");
+  assert.equal(deferred.outcome, "pending");
+  assert.equal(
+    computeDriver.calls.some(
+      ({ operation, agentId }) =>
+        operation === "deleteAgentRuntimeCredentials" && agentId === targetId,
+    ),
+    false,
+  );
+}
+
+async function finishOriginalDeletion(fixture: Fixture, namespaceId: string, agentId: string) {
+  await fixture.startWorker();
+  try {
+    await waitFor(
+      "the original destination to finish deletion",
+      async () => {
+        const read = await fixture.request("GET", `/namespaces/${namespaceId}/agents/${agentId}`);
+        if (read.status === 404) {
+          return true;
+        }
+        assert.equal(read.status, 200, JSON.stringify(read.body));
+        return undefined;
+      },
+      20_000,
+    );
+  } finally {
+    await fixture.stopWorker();
+  }
+}
+
 export function registerStopAndDeleteCases() {
   test(
     "Guarded stop protects a queued successor and stops the exact deployed Agent",
@@ -329,6 +393,30 @@ export function registerStopAndDeleteCases() {
 
       await settleLateTransport(stopFixture, stopTarget);
       reportStoredCredentials = true;
+      // A Worker that cannot manage the saved credential must not move cleanup past the
+      // first revision by admitting a manual deployment under the same Driver identity.
+      const {
+        provisionAgentRuntimeCredentials: _create,
+        deleteAgentRuntimeCredentials: _remove,
+        requiresAgentRuntimeCredentials: _requires,
+        ...withoutCredentials
+      } = stopFixture.computeDriver;
+      const replacement = await createFixture(context, {
+        computeDriver: withoutCredentials,
+        configurationDriver: stopFixture.configurationDriver,
+        secretDriver: stopFixture.secretDriver,
+      });
+      const refused = await replacement.request(
+        "POST",
+        `/namespaces/${stopTarget.namespace.id}/agents/${stopTarget.failed.agentId}/deploy`,
+      );
+      assertApiError(refused, 503, "DEPENDENCY_UNAVAILABLE");
+      assert.deepEqual(
+        await stopFixture.state.read((view) =>
+          view.revisions.listRevisions(stopTarget.namespace.id, stopTarget.failed.agentId),
+        ),
+        [],
+      );
       const deployed = await stopFixture.requestChecked(
         AgentRevisionResponse,
         "POST",
@@ -381,6 +469,28 @@ export function registerStopAndDeleteCases() {
         `/namespaces/${deleteTarget.namespace.id}/agents/${deleteTarget.failed.agentId}/deploy`,
       );
       assert.equal(blockedDeploy.status, 409, JSON.stringify(blockedDeploy.body));
+      // The receipt arrived after cancellation. It still names a Secret at the original destination.
+      // A replacement can support cleanup without provisioning. It must leave Delete pending
+      // for the original owner instead of spending the retry budget on a capability error.
+      const { provisionAgentRuntimeCredentials: _provision, ...cleanupOnly } =
+        deleteFixture.computeDriver;
+      await expectDeletionToWait(context, deleteFixture, cleanupOnly, deleteTarget.failed.agentId);
+      // Matching the saved settings is insufficient if this Worker cannot remove the Secret.
+      const { deleteAgentRuntimeCredentials: _delete, ...neither } = cleanupOnly;
+      await expectDeletionToWait(context, deleteFixture, neither, deleteTarget.failed.agentId, {});
+      await finishOriginalDeletion(
+        deleteFixture,
+        deleteTarget.namespace.id,
+        deleteTarget.failed.agentId,
+      );
+      assert.equal(
+        deleteFixture.computeDriver.calls.filter(
+          ({ operation, agentId }) =>
+            operation === "deleteAgentRuntimeCredentials" &&
+            agentId === deleteTarget.failed.agentId,
+        ).length,
+        1,
+      );
     },
   );
 
@@ -415,6 +525,24 @@ export function registerStopAndDeleteCases() {
           ),
           false,
         );
+        await fixture.stopWorker();
+        // After the lease, a different transport destination must still defer. The absence
+        // of a Secret under the new prefix cannot settle a write to the old one.
+        await waitFor("the original lease to expire", async () => {
+          const expired = await fixture.pool.query(
+            "SELECT 1 FROM occ.agent_provisioning_work WHERE work_id = $1 AND updated_at + interval '3 seconds' < clock_timestamp()",
+            [target.admitted.data.provisioning.workId],
+          );
+          return expired.rowCount === 1 ? true : undefined;
+        });
+        await expectDeletionToWait(context, fixture, computeDriver, target.failed.agentId);
+        assert.equal(
+          required(
+            await provisioningEffectState(fixture.pool, target.admitted.data.provisioning.workId),
+          ).receipt,
+          null,
+        );
+        await fixture.startWorker();
         await waitFor(
           "the Agent deletion to finish",
           async () => {
@@ -461,9 +589,82 @@ export function registerStopAndDeleteCases() {
   );
 }
 
+function replacementSandbox(): SandboxDriver {
+  return {
+    id: "sandbox-after-transport",
+    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
+    capability: "sandbox",
+    implementation: "openshell",
+    facets: ["networking", "filesystem", "process"],
+    async provisionHarness() {
+      assert.fail("the replacement must not launch the Agent");
+    },
+    async cleanup() {},
+  };
+}
+
 export function registerTransportCases() {
   const cancelledWriteMessage =
     "The Agent's cancelled provisioning may still be writing its runtime credentials. Try again in a few seconds, or delete the Agent.";
+
+  test(
+    "a replacement Sandbox cannot settle the original pending transport write before the provisioning fence",
+    { ...requiresPostgres, timeout: 90_000 },
+    async (context) => {
+      let visible = false;
+      const computeDriver = failingTransportDriver(() => visible);
+      const original = await createFixture(context, { computeDriver });
+      const { namespace, admitted, failed } = await createFailedPreHandoffAgent(original);
+      const { workId, url } = admitted.data.provisioning;
+      original.cancelProvisioningAtTeardown(namespace.id, failed.agentId);
+
+      // The write reached its original destination, but its acknowledgment was lost. A
+      // replacement Worker could see a positive status and settle the wrong owner's effect.
+      visible = true;
+      const retry = await original.request("POST", `${url}/retry`);
+      assert.equal(retry.status, 202, JSON.stringify(retry.body));
+      const before = [...computeDriver.calls];
+      let completed: WorkerEvent | undefined;
+      const switched = await createFixture(context, {
+        computeDriver,
+        configurationDriver: original.configurationDriver,
+        secretDriver: original.secretDriver,
+        sandboxDriver: replacementSandbox(),
+        stopWorkerAfter(event) {
+          if (event.event !== "worker.completed" || event.workId !== workId) {
+            return false;
+          }
+          completed = event;
+          return true;
+        },
+      });
+      await switched.startWorker();
+      const refusal = await waitFor(
+        "the replacement to leave the original write pending",
+        async () => completed,
+      );
+      await switched.stopWorker();
+      assert.equal(refusal.code, "PROVISIONING_OUTCOME_UNKNOWN");
+      assert.deepEqual(computeDriver.calls, before);
+      assert.equal(required(await provisioningEffectState(original.pool, workId)).receipt, null);
+
+      await original.startWorker();
+      const restored = await waitFor(
+        "the original owner to confirm its write and hand off",
+        async () => {
+          const job = await provisioningJob(original.pool, workId);
+          return job.revision_id === null ? undefined : job;
+        },
+      );
+      assert.equal(restored.agent_id, failed.agentId);
+      assert.equal(
+        computeDriver.calls.filter(
+          ({ operation }) => operation === "provisionAgentRuntimeCredentials",
+        ).length,
+        1,
+      );
+    },
+  );
 
   test(
     "Stop during an interrupted runtime-credential write lets the Agent deploy once the claim's lease ends",
@@ -575,6 +776,23 @@ export function registerTransportCases() {
       const stopped = await fixture.requestChecked(AgentResponse, "POST", `${agentPath}/stop`);
       assert.equal(stopped.status, 202, JSON.stringify(stopped.body));
 
+      // A later manual deployment can settle the cancelled write only on its original
+      // registration. The new default cannot mark that effect complete.
+      const switched = await createFixture(context, {
+        computeDriver: fixture.computeDriver,
+        configurationDriver: fixture.configurationDriver,
+        secretDriver: fixture.secretDriver,
+        sandboxDriver: replacementSandbox(),
+      });
+      const refused = await switched.request("POST", `${agentPath}/deploy`);
+      assert.equal(refused.status, 503, JSON.stringify(refused.body));
+      assert.equal(
+        required(
+          await provisioningEffectState(fixture.pool, target.admitted.data.provisioning.workId),
+        ).receipt,
+        null,
+      );
+
       // Every attempt's write had ended before the job failed, so Deploy settles the pending
       // write at once instead of refusing with 409 forever (finding 1384). The failed write had
       // stored the credentials, and deploy admission now observes them.
@@ -597,6 +815,21 @@ export function registerTransportCases() {
         owner: required(target.pendingEffect.owner),
         targetId: target.failed.agentId,
       });
+
+      // The manual deployment owns the Agent now. The settled provisioning row still has
+      // no revision ID, but the next Compute need not support provisioning to edit the Agent.
+      const { provisionAgentRuntimeCredentials: _provision, ...editCompute } =
+        fixture.computeDriver;
+      const editing = await createFixture(context, {
+        computeDriver: editCompute,
+        configurationDriver: fixture.configurationDriver,
+        secretDriver: fixture.secretDriver,
+        sandboxDriver: replacementSandbox(),
+      });
+      const saved = await editing.request("PATCH", agentPath, {
+        body: { configurationId: required(target.failed.configurationId) },
+      });
+      assert.equal(saved.status, 200, JSON.stringify(saved.body));
     },
   );
 
@@ -1037,6 +1270,16 @@ export function registerDeploymentHandoffCases() {
       assert.equal(status.data.status, "failed");
       assert.equal(status.data.error?.code, "PROVISIONING_CANCELLED");
       assert.equal(status.data.revisionId, undefined);
+
+      // Checkpointing cleared the pending effect, but the completed write still needs cleanup.
+      const agentId = required(finished.agent_id);
+      const deletion = await fixture.request(
+        "DELETE",
+        `/namespaces/${namespace.id}/agents/${agentId}`,
+      );
+      assert.equal(deletion.status, 202, JSON.stringify(deletion.body));
+      await expectDeletionToWait(context, fixture, fixture.computeDriver, agentId);
+      await finishOriginalDeletion(fixture, namespace.id, agentId);
     },
   );
 

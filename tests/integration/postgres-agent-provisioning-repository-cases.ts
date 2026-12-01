@@ -47,6 +47,7 @@ import {
   provisioningBody,
   provisioningError,
   provisioningRow,
+  requestId,
 } from "./postgres-agent-provisioning-setup.ts";
 
 // The GitHub repository policy the provisioning tests compose: one repository, `project`,
@@ -550,11 +551,8 @@ export function registerRepositoryCases() {
     },
   );
 
-  // Finding 2350: a Codex network proxy setting that blocks the repository credential broker is
-  // refused at the provisioning request, and the worker and retry repeat the check for the stored
-  // record. A Sandbox Driver with its own repository path carries the broker traffic instead, so
-  // the request is accepted while one is selected; when the Installation then drops that Sandbox
-  // Driver, the stored record would send it through the blocking proxy and is refused.
+  // Once the Sandbox path disappears, accepted work must stop at its owner check. A new
+  // request still reaches the broker proxy rule and identifies the incompatible setting.
   test(
     "a stored provisioning record whose Codex proxy blocks the repository broker is refused after its Sandbox repository path goes away",
     { ...requiresPostgres, timeout: 60_000 },
@@ -615,18 +613,27 @@ export function registerRepositoryCases() {
       );
       assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
 
-      // The Installation now has no Sandbox Driver: the Codex network proxy carries the broker
-      // traffic, and the stored setting blocks it.
       computeDriver.validateRepositoryCredentials =
         withoutSandbox.validateRepositoryCredentials.bind(withoutSandbox);
       const switched = await compose();
-      const failed = await workerFailure(switched, namespace.id, body.requestId, "Codex proxy");
-      assert.equal(failed.status, "failed");
-      assert.equal(failed.agent_id, null, "the refusal comes before the work creates its Agent");
-      // Retry names the setting, as Agent save and the request do.
-      const retried = await switched.request("POST", `${admitted.data.provisioning.url}/retry`);
-      assertApiError(retried, 400, "INVALID_REQUEST");
-      assert.equal(provisioningError(retried).message, BROKER_PROXY_DISABLED);
+      const { url, workId } = admitted.data.provisioning;
+      switched.cancelQueuedWorkAtTeardown(workId, "the original Sandbox was removed");
+      const refused = await workerFailure(
+        switched,
+        namespace.id,
+        body.requestId,
+        "missing Sandbox",
+      );
+      assert.equal(refused.progress.error?.code, "PROVISIONING_DEPENDENCY_UNAVAILABLE");
+      assert.equal(refused.agent_id, null);
+      const retried = await switched.request("POST", `${url}/retry`);
+      assertApiError(retried, 503, "DEPENDENCY_UNAVAILABLE");
+
+      const fresh = await switched.request("POST", `/namespaces/${namespace.id}/agents/provision`, {
+        body: { ...body, requestId: requestId() },
+      });
+      assertApiError(fresh, 400, "INVALID_REQUEST");
+      assert.equal(provisioningError(fresh).message, BROKER_PROXY_DISABLED);
     },
   );
 }

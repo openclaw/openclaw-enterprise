@@ -223,6 +223,31 @@ export function installationDriverConfigurations(
   });
 }
 
+/** The settings that bind queued execution and transport cleanup to the same destination. */
+export function provisioningExecutionConfiguration(
+  installation: InstallationStartupConfiguration | undefined,
+) {
+  if (installation === undefined) {
+    return undefined;
+  }
+  const { compute, sandbox } = installation.drivers;
+  const selection = ({
+    id,
+    implementation,
+    package: pkg,
+    configuration,
+  }: SelectedDriverConfiguration) => ({ id, implementation, package: pkg, configuration });
+  return {
+    compute: selection(compute),
+    sandbox: sandbox && selection(sandbox),
+    backend:
+      sandbox &&
+      installation.backend.find(
+        ({ drivers }) => "sandbox" in drivers && drivers.sandbox === sandbox.id,
+      ),
+  };
+}
+
 /**
  * Controller options supplied by the Installation and its selected Repository registry. API
  * compositions spread them unchanged, so a startup setting cannot be dropped before OCC.
@@ -232,6 +257,7 @@ export function installationControllerOptions(
   repositoryRegistry?: GitHubRepositoryRegistry,
 ): Pick<
   ControllerOptions,
+  | "provisioningExecutionConfiguration"
   | "driverConfigurations"
   | "sandboxNetworkPolicyCeiling"
   | "repositoryNetworkPolicyCeiling"
@@ -282,6 +308,7 @@ export function installationControllerOptions(
       }
     },
     supportsCredentialDeployment: supportsOpenShellCredentialDeployment,
+    provisioningExecutionConfiguration: provisioningExecutionConfiguration(installation),
     driverConfigurations: installationDriverConfigurations(installation),
     sandboxNetworkPolicyCeiling: installation?.sandboxNetworkPolicyCeiling ?? [],
     repositoryNetworkPolicyCeiling: installation?.repositoryNetworkPolicyCeiling ?? [],

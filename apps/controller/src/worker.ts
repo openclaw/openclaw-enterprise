@@ -21,6 +21,7 @@ import { closeResources } from "./composition/close-resources.ts";
 import {
   credentialSourceDeliveryBinding,
   installationDriverConfigurations,
+  provisioningExecutionConfiguration,
 } from "./composition/installation-config.ts";
 import {
   DriverConfigurationRegistry,
@@ -1708,6 +1709,9 @@ export class ControllerWorker {
       preparedTokens: this.preparedTokens,
       state: this.state,
       sandboxNetworkPolicyCeiling: this.policyCeiling,
+      provisioningExecutionConfiguration: provisioningExecutionConfiguration(
+        this.tokenServiceDrivers?.installation,
+      ),
       driverConfigurations: this.driverConfigurations,
       backends: this.backends,
       recordOperations: true,
@@ -3954,6 +3958,19 @@ export class ControllerWorker {
         return await this.finalizeAgentDeletion(claim, {
           outcome: "permanent",
           code: "COMPUTE_DRIVER_MISMATCH",
+        });
+      }
+      // A receipt confirms the write, not cleanup. Until the first actual revision (including
+      // one from manual deployment), only the accepted execution can find the original Secret.
+      if (
+        provisioning !== undefined &&
+        revisions.length === 0 &&
+        (typeof this.compute.deleteAgentRuntimeCredentials !== "function" ||
+          !this.provisioningController?.ownsProvisioningCleanup(provisioning.plan))
+      ) {
+        return await this.finalizeAgentDeletion(claim, {
+          outcome: "pending",
+          code: "PROVISIONING_EFFECT_PENDING",
         });
       }
       if (

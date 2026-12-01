@@ -161,6 +161,8 @@ import { createConfigurationOperations } from "./configuration-operations.ts";
 import { createServiceAccountOperations } from "./service-account-operations.ts";
 
 export interface ControllerOptions {
+  /** Trusted startup inputs whose digest binds provisioning to its execution destination. */
+  readonly provisioningExecutionConfiguration?: unknown;
   readonly oauthIssuer?: OAuthIssuerOperations;
   /** Key material for sealed authentication-state payloads (device-login challenge and handle). */
   readonly authenticationStateEncryptionSecret?: string;
@@ -1088,6 +1090,9 @@ export function createControllerComposition(
     gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
   });
   const provisioningRequests = createProvisioningRequests({
+    selectedCompute,
+    sandboxSelection: () => drivers.selection("sandbox"),
+    executionConfiguration: options.provisioningExecutionConfiguration,
     installationId: admittedInstallation.id,
     resourceValues,
     requestAuditId: currentRequestAuditId,
@@ -1113,6 +1118,7 @@ export function createControllerComposition(
     nextId: resourceValues.nextIdentifier,
     transactions,
     authorizeRecord: provisioningRequests.authorizeProvisioningRecord,
+    ownsExecution: provisioningRequests.ownsProvisioningExecution,
     bindCreator: iamPolicy.bindCreator,
     ensureAgentOperateGrants: agentCredentialAccess.ensureAgentOperateGrants,
     backendId: (ref) => resolveAgentBackendId(backendMap, ref),
