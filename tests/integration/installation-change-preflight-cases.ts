@@ -287,6 +287,28 @@ export async function gatewayRoutingCase(
       assert.equal(accepted.stdout, "installation-startup-ready\n");
     }
 
+    if (callbacks === undefined) {
+      // A chart from before the channels listener renders no channels hostname. That means no
+      // listener: startup accepts it, and still refuses an Installation that selects one.
+      const expectation: Record<string, unknown> = JSON.parse(
+        environment.OCC_CHART_GATEWAY_ROUTING!,
+      );
+      delete expectation.channelsHostname;
+      const older = () => ({ OCC_CHART_GATEWAY_ROUTING: JSON.stringify(expectation) });
+      const accepted = await runCheck(t, configuration, {}, older);
+      assert.equal(accepted.status, 0, accepted.stderr);
+      const selected = structuredClone(configuration);
+      selected.drivers.compute.configuration.gatewayRouting.channels = {
+        hostname: "teams.callbacks.example",
+      };
+      const refused = await runCheck(t, selected, {}, older);
+      assert.equal(refused.status, 1, refused.stderr);
+      assert.match(refused.stderr, /\(CHART_LISTENER_MISMATCH\)/);
+      assert.ok(
+        refused.stderr.includes("drivers.compute.configuration.gatewayRouting.channels.hostname"),
+      );
+    }
+
     // Each mismatch previously passed startup, then sent Agent routes or clients to a
     // different Gateway. Refuse it before the upgrade replaces the serving API Pod.
     const mismatches: Mismatch[] = [
