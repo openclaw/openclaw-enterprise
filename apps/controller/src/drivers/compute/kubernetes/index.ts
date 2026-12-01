@@ -1,10 +1,5 @@
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
-import {
-  admitsInspectedOpenClawWorkspace,
-  admitsInspectedWorkspace,
-  hasInspectedOpenClawImage,
-  hasInspectedWorkspaceImages,
-} from "../../sandbox/inspected-workspace-release.ts";
+import { admitsRepositoryWorkspace } from "../../sandbox/repository-workspace.ts";
 import { enabledChannelEntries } from "@openclaw-enterprise/occ";
 import { resolveChannelRouting } from "../../channel/routing.ts";
 import {
@@ -4872,12 +4867,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     ) {
       return;
     }
-    if (
-      this.stagedRepositoryComposition(sandboxDriverId) &&
-      (hasInspectedWorkspaceImages(this.options.images) ||
-        (this.selectedHarness instanceof ManagedOpenShellHarnessRuntime &&
-          hasInspectedOpenClawImage(this.options.images.gateway)))
-    ) {
+    if (this.stagedRepositoryComposition(sandboxDriverId)) {
       return;
     }
     if (this.sandboxDriver !== undefined) {
@@ -4902,15 +4892,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (this.stagedRepositoryComposition(sandboxDriverId)) {
       if (
         harness.mode === "dedicated" &&
-        ((harness.id === "codex" && hasInspectedWorkspaceImages(this.options.images)) ||
+        (harness.id === "codex" ||
           (harness.id === "openclaw" &&
-            this.selectedHarness instanceof ManagedOpenShellHarnessRuntime &&
-            hasInspectedOpenClawImage(this.options.images.gateway)))
+            this.selectedHarness instanceof ManagedOpenShellHarnessRuntime))
       ) {
         return;
       }
       throw new ConfigurationFailure(
-        "Staged repository credentials require a qualified dedicated Harness image.",
+        "Staged repository credentials require a supported dedicated Harness.",
       );
     }
     if (!(
@@ -6700,11 +6689,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (
       this.sandboxDriver?.implementation !== "openshell" ||
       !this.appliesWorkspaceNodeAtRuntime() ||
-      !admitsInspectedWorkspace(
-        this.options.images,
-        placement,
-        this.getGatewayEndpoint(placement) + "/node",
-      )
+      !admitsRepositoryWorkspace(placement, this.getGatewayEndpoint(placement) + "/node")
     ) {
       return false;
     }
@@ -13398,8 +13383,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       !input.setupFile &&
       input.revision?.sandboxPolicy?.repositoryNetworkPolicy !== undefined &&
       (!input.native ||
-        admitsInspectedOpenClawWorkspace(
-          this.options.images,
+        admitsRepositoryWorkspace(
           input.revision,
           required(this.getGatewayEndpoint(input.revision), "Workspace Gateway route") + "/node",
         ))
@@ -16043,12 +16027,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     const mode =
       this.selectedHarness instanceof ManagedOpenShellHarnessRuntime ? "service" : "legacy";
     const inspectedWorkspace =
-      revision.harness.id === "openclaw"
-        ? mode === "service" && admitsInspectedOpenClawWorkspace({ gateway, agent }, revision, url)
-        : admitsInspectedWorkspace({ gateway, agent }, revision, url);
+      (revision.harness.id !== "openclaw" || mode === "service") &&
+      admitsRepositoryWorkspace(revision, url);
     if (stagedRepository && !inspectedWorkspace) {
       throw new ConfigurationFailure(
-        "Staged repository credentials require a qualified inspected Workspace route and image.",
+        "Staged repository credentials require a valid managed Workspace route.",
       );
     }
     return {
