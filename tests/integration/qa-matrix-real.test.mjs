@@ -450,7 +450,7 @@ test(
       );
     }
     if (selection.linearRead) {
-      const { verifyOpenShellLinearRead } = await import("../helpers/openshell-linear-read.mjs");
+      const { verifyOpenShellLinearRead } = await import("../helpers/openshell-linear-read.ts");
       await stage(
         context,
         "kubernetes/Codex/OpenShell",
