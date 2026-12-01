@@ -51,6 +51,20 @@ function architectureLibraryPaths(arch: string | undefined): readonly string[] {
   refuse();
 }
 
+// Box v0.3.3 rejects /usr/lib64 in [agent.filesystem].exec (error[B0102]: grant
+// is too broad); on Debian bookworm amd64, /usr/lib64/ld-linux-x86-64.so.2 is a
+// symlink into /usr/lib/x86_64-linux-gnu, so only the multiarch directory is
+// listed in exec while sharedImagePaths keeps usr/lib64 for sidecar mounts.
+function architectureExecLibraryPaths(arch: string | undefined): readonly string[] {
+  if (arch === "arm64") {
+    return ["/usr/lib/aarch64-linux-gnu"];
+  }
+  if (arch === "amd64") {
+    return ["/usr/lib/x86_64-linux-gnu"];
+  }
+  refuse();
+}
+
 function sharedImagePaths(libraryPaths: readonly string[]): readonly string[] {
   return [
     "usr/local/bin/node",
@@ -228,6 +242,9 @@ export function strandsBoxResources(
 ): readonly KubernetesObject[] {
   const r = context.requirements;
   const libraryPaths = architectureLibraryPaths(
+    options.kubernetes.nodeSelector["kubernetes.io/arch"],
+  );
+  const execLibraryPaths = architectureExecLibraryPaths(
     options.kubernetes.nodeSelector["kubernetes.io/arch"],
   );
   const sharedPaths = sharedImagePaths(libraryPaths);
@@ -630,7 +647,7 @@ export function strandsBoxResources(
         "/usr/bin/tini",
         "/usr/bin/env",
         "/usr/local/bin/node",
-        ...libraryPaths.map((path) => `/${path}`),
+        ...execLibraryPaths,
         "/app/node_modules",
         "/opt/oce/runtime",
         ...extraExec,

@@ -350,7 +350,7 @@ test("amd64 rendering selects x86-64 library paths while arm64 stays byte-identi
   const armExec =
     'exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/aarch64-linux-gnu", "/app/node_modules", "/opt/oce/runtime"]';
   const amdExec =
-    'exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/app/node_modules", "/opt/oce/runtime"]';
+    'exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/x86_64-linux-gnu", "/app/node_modules", "/opt/oce/runtime"]';
 
   assert.ok(armStock.data["box.toml"]!.includes(armExec));
   assert.ok(armReceiver.data["box.toml"]!.includes(armExec));
@@ -360,6 +360,7 @@ test("amd64 rendering selects x86-64 library paths while arm64 stays byte-identi
   assert.ok(amdStock.data["box.toml"]!.includes(amdExec));
   assert.ok(amdReceiver.data["box.toml"]!.includes(amdExec));
   assert.ok(!amdStock.data["box.toml"]!.includes("/usr/lib/aarch64-linux-gnu"));
+  assert.ok(!amdStock.data["box.toml"]!.includes("/usr/lib64"));
   assert.equal(amdStock.pod.nodeSelector?.["kubernetes.io/arch"], "amd64");
   assert.ok(!amdStock.pod.initContainers!.some(({ name }) => name === "prepare-shared-runtime"));
 
