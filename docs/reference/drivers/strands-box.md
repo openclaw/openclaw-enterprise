@@ -40,6 +40,17 @@ Port 18791 accepts only the revision readiness request. Port 18790 accepts the
 Gateway upgrade. Both reach the same supervisor TLS server. The file node and
 contained workload receive neither the listener key nor the revision bearer.
 
+With the `standard-codex` preset, enter the model ID without the `codex/` prefix. For a custom Configuration, use the full model reference.
+
+- With `codex/<model>`, set the model’s `agentRuntime.id` to `codex`. You can omit the Codex plugin block.
+- With `openai/<model>`, selecting the Codex runtime also requires you to set `plugins.entries.codex.enabled` to `true` and `plugins.entries.codex.config.appServer.transport` to `websocket`. OCE checks this prerequisite before calling Strands.
+
+Strands sets `appServer.transport`, `url`, `authToken` and `tlsPeerCertificate` on the revision to connect the Gateway to its own listener, even if you supply different values. You can omit the URL, token reference and peer certificate in both cases. Strands also omits `appServer.headers` from this connection so custom headers cannot change the listener hostname or authorization token. The saved Configuration keeps your original settings. Deployment still requires separate Harness authentication for model access. The Gateway transport bearer does not authenticate the model.
+
+If you omit `appServer.mode`, new Strands revisions use the preset’s `guardian` mode. This also applies if your Configuration already specifies all connection fields. With full execution and no explicit approval policy, the default changes from `never` to `on-request`. Strands copies any explicit mode and approval policy into the revision. The runtime applies its own policy checks.
+
+An `OPENCLAW_CODEX_APP_SERVER_MODE` variable under the Configuration's `env` or `env.vars` is not an explicit mode. The generated `appServer.mode` takes precedence over it, so an Agent that ran unattended in `yolo` mode from that variable can wait for approval after its next deployment. Existing revisions keep their settings until then. Before you redeploy an existing Strands Agent, check whether its Configuration leaves `plugins.entries.codex.config.appServer.mode` unset. To keep the current behavior, set `appServer.mode`, and `appServer.approvalPolicy` if you rely on one. After deployment, the revision's `configuration` from `getAgentRevision` shows the mode and approval policy Strands applied.
+
 A replacement Pod or restarted supervisor cannot reuse the recorded execution
 identity. Admit a new revision to resume after execution loss. Use API key
 authentication for the model and workspace workflow.
@@ -72,7 +83,9 @@ Credential Proxy and repository credentials unconfigured.
    masked `/proc`. [Box #482](https://github.com/strands-agents/box/pull/482)
    supplies the experimental launcher. Set `drivers.compute.configuration.images.agent`
    to the companion image digest.
-2. Select Linux ARM64 nodes that support Pod user namespaces. Install the
+2. Select Linux ARM64 nodes that support Pod user namespaces. The receiver build
+   runs only on Linux AArch64; Linux x86-64 (`amd64`) nodes require the
+   [stock launcher](#stock-launcher-preview). Install the
    [Strands seccomp profile](../../../scripts/generate-strands-box-seccomp.ts)
    generated from the node’s RuntimeDefault. If the node enforces AppArmor,
    the receiver’s profile must permit the mount operations that Box uses to
@@ -170,9 +183,10 @@ namespace (`SANDBOX_HARNESS_UNSUPPORTED`).
    exemption.
 3. Configure `drivers.compute.configuration` and the `strands-box-sandbox`
    Driver in the Installation. Keep the required Compute settings, the
-   `network.providerHarness` supervisor route above, the node selector, and the
-   control-plane peer. Replace `oce-0123456789abcde` with your exact Kubernetes
-   namespace name:
+   `network.providerHarness` supervisor route above, the node selector
+   (`kubernetes.io/arch` set to `arm64` or `amd64` matching the companion image
+   and node-qualified seccomp profile), and the control-plane peer. Replace
+   `oce-0123456789abcde` with your exact Kubernetes namespace name:
 
 ```yaml
 drivers:
@@ -204,8 +218,10 @@ OpenAI defaults, or use the values shown above. The custom `baseUrl` in the
 default receiver example is incompatible with the stock launcher.
 
 Select a dedicated Codex Agent with a static, dedicated OpenAI API key and the
-Responses endpoint. The preview targets unmodified Box 0.3.3. Before enabling
-it, verify the release distribution and requalify the profiles in the
+Responses endpoint. The preview targets unmodified Box 0.3.3 on Linux ARM64 or
+Linux x86-64; OCE's launchers set `EXPERIMENTAL_LINUX_SUPPORT=TRUE` for Box
+0.3.3 Linux support. Before enabling it, verify the release distribution and
+requalify the profiles in the
 [deployment and isolation requirements](../../flows/strands-box-companion.md#stock-launcher).
 
 The trusted launcher reads the key from the revision Secret and passes it to
@@ -216,11 +232,9 @@ the Agent a placeholder and substitutes the key only for HTTPS
 Agent can use this route. The caller chooses the model, body and hosted tools.
 Set spending limits on the dedicated provider project.
 
-The saved revision uses a distinct Sandbox identity and ordinary
-`unprotected` admission. Git, GitHub App issuance, staged Sources, additional
-endpoints, standalone search and managed plugins are unavailable. The preview
-has no managed credential issuer or per-Agent grant to withdraw.
-
+The dedicated-key revision uses a distinct Sandbox identity and ordinary
+`unprotected` admission. In dedicated-key mode, Git, GitHub App issuance,
+additional endpoints, standalone search and managed plugins remain unavailable.
 Before switching launchers, stop the old Agent and confirm retirement with the
 original Worker. Keep that Worker available for cleanup, which can revisit
 earlier revisions, including previews that used the ordinary Driver ID. Use a
@@ -229,4 +243,68 @@ fresh Agent and key for the stock preview. Revoke any previously exposed key.
 Stop ends that Agent’s execution. Prevent redeployment with the same key if
 you intend to end its access. To rotate the key, replace it after retirement
 and deploy a new revision. For immediate cutoff, revoke the key at OpenAI.
-Revocation affects everyone who uses that key.
+Revocation affects everyone who uses that key. Omit `stockLauncher` to keep the receiver.
+
+### Use a managed OpenAI Source
+
+If you already use a managed Source, keep the original API, Worker, grant and
+companion in place. Stop the Agent and verify that its Pod and credential copies
+are gone before upgrading. The new launcher requires a proof key in the
+material Secret, and the new Worker requires a proof from the launcher.
+
+For a new installation or after retirement, use an OCE-managed Namespace
+and the `occ` TokenService. Apply migration 0103 after approval if needed.
+Upgrade all API and Worker instances together. Rebuild the matching companion
+and pin its image digest in the installation and admission policy before
+enabling the grant.
+Save a dedicated Codex Agent with one static OpenAI Source. Keep it stopped.
+The deployer and Agent each need `credential_source:operate` on each attached Source.
+
+Add one grant under `kubernetes.stockLauncher`, using the saved IDs.
+
+```yaml
+agentGrants:
+  - agentId: <saved Agent ID>
+    sourceId: <OpenAI Source ID>
+    profile: openai-responses
+    allowRepositoryAccess: true # optional: GitHub App Git + PR publication
+```
+
+Configure the API and Worker identically, then deploy. Only the named Agent
+can use this Source and Responses endpoint under v8 `standalone` admission
+and staged delivery. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins
+remain unavailable. Executable-specific rules cannot authorize a whole Agent.
+
+#### Opt-in GitHub repository access
+
+- **Repository access (`allowRepositoryAccess: true`):** Attach a ready GitHub
+  App Source and canonical repository grants within `repositoryNetworkPolicyCeiling`.
+  Add `github.com:443` to `policy.network.endpoints`. Pull request creation
+  (`POST /repos/{owner}/{repo}/pulls`) and repository metadata reads
+  (`GET /repos/{owner}/{repo}`) are derived automatically when the Agent has
+  repository `Write` access, verified GitHub App Source pull-request
+  permissions, Namespace repository policy coverage across the Source, and
+  `api.github.com:443` in `policy.network.endpoints`. Without
+  `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
+- **Node seccomp profile:** Regenerate the node seccomp profile with
+  [`seccomp.py`](../../../deploy/runtime/strands-box/profiles/seccomp.py) or
+  [`generate-strands-box-seccomp.ts`](../../../scripts/generate-strands-box-seccomp.ts)
+  so `mount` permits flags `0x1026` (`4134`, `MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV`)
+  required by `LeafBox` `shell:spawn` when running admitted tools (`git`, `gh`, `curl`).
+
+#### Rotation and retirement limits
+
+- **Live rotation (`credsd://`):** Rotating GitHub App Sources refresh in-place
+  through the revision `-refresh` Secret and in-Pod `credsd` socket without
+  restarting the Pod. Static model keys remain startup snapshots; rotate them by
+  updating the Source after retirement and deploying a new revision under the
+  same registration.
+- **Withdrawal and Stop:** Withdrawing a Source, requesting Stop, or revoking
+  IAM/grant access blocks new OCE HTTP chats and immediately blocks token
+  issuance, renewal, and `-refresh` delivery — even while the Worker is offline.
+  Running processes can still use already-projected static keys or already-cached
+  short-lived rotating tokens (until natural expiry) until an authorized operator
+  stops the Agent and confirms retirement. Keep the original API, Worker and
+  grant until cleanup finishes. Removing the pair disables its checks for
+  retained copies. When changing registrations, plan to use a new Agent because
+  deployment and Stop revisit earlier revisions.

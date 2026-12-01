@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-11-30
-last_updated_session: authoring-run/2ae7ef4c-6245-41d1-846c-78ff86110d42
+updated: 2026-12-01
+last_updated_session: authoring-run/c448e5dd-0e62-4da9-a453-19e3e8bf47b9
 ---
 
 # Credential source lifecycle flow
@@ -85,7 +85,11 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 `packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-The caller selects a ready Source in the same Namespace for Harness authentication. OCC verifies ownership, caller and Agent permissions, and either the Source's built-in provider preset or its current `static_bearer` Connection Template version. For a `static_bearer` Template model Source, OCC verifies that the Template belongs to the Installation or exact Namespace and approves the resolved `{ baseUrl, protocol }`, narrows to the single exact `POST` inference path, and records `{ id, version }` on the revision's Source snapshot. Admission uses a valid saved network grant or derives [approved model requests](../reference/credential-sources/managed-static.md#native-model-requests) within the Installation ceiling. The revision stores the Source reference, network policy, and per-binding injection policies. OCC checks Plugin Driver requests against the current Source Template. The [native qualifier](../../apps/controller/src/composition/openshell-credential-admission.ts) compiles that policy against Sandbox defaults. OCC rejects ambiguous or unsupported policy before saving or queuing the revision.
+OCC checks the ready Source’s owner, Namespace and caller and Agent permissions. Saved grants or derived [model requests](../reference/credential-sources/managed-static.md#native-model-requests) must fit the Installation ceiling. Models require preset or Template approval. Plugins require current Template approval. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies.
+
+[PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks the model’s static Bearer Template version through commit or returns `409`. The revision freezes the version and exact POST.
+
+[Strands Box](strands-box-companion.md#managed-source-startup) `agentGrants` pairs the dedicated Codex Agent with its preset OpenAI Source. Both policies grant [Responses](../../apps/controller/src/drivers/sandbox/strands-box-model.ts) to `subject: "agent"`. Worker authenticates the launcher before delivery and rechecks access before release.
 
 <a id="4-resolve-the-source-at-dispatch"></a>
 <a id="pending-native-integration"></a>
@@ -117,6 +121,8 @@ On Stop, Compute deletes the Sandbox and retains the saved target until Proxy co
 `packages/occ/src/agent-credential-withdrawal.ts:withdrawAgentCredentialSource`, `apps/controller/src/worker.ts:processCredentialWithdrawal`, `apps/controller/src/drivers/compute/kubernetes/index.ts:withdrawCredentialSource`, `apps/controller/src/drivers/credential-proxy/openshell.ts:removeDeployment`
 
 OCC checks exact `agent:operate`, records pending withdrawals, and queues reconciliation. Worker rechecks the requester. Sandbox verifies the reduced injection policy and preserves independent, non-overlapping network grants. An overlapping retained grant prevents confirmed native reduction. Proxy detaches the binding from its recorded target and confirms a `REVOKED` receipt or Sandbox absence. Unconfirmed removal remains pending with `DEPENDENCY_UNAVAILABLE`.
+
+In the Box preview, withdrawing the model Source blocks new HTTP chats through OCC. Running processes can still use the route until an operator stops the Agent. Withdrawal remains pending until the Pod and credential copy are gone.
 
 Worker derives active bindings from the revision and confirmed withdrawals, omitting revoked optional Plugin bindings. Pending withdrawal, a missing required model, or failed readiness blocks activation. Proxy remains pending until the loaded policy and Provider fingerprint agree.
 
@@ -195,6 +201,10 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 
 ## Changelog
 
+- 2026-12-01 19:31: Check model Template versions. (authoring-run/c448e5dd-0e62-4da9-a453-19e3e8bf47b9 - b0c2443501edaa95cab35a2506ba73bd905c6b49)
+
+- 2026-12-01 19:12: Distinguish Template admission from whole-Agent grants. (authoring-run/3bc4e7cf-4800-4f1d-8562-da2aa8c04d2b - 31fc7480fd7f7a6d378938f41959ef417135a58e)
+
 - 2026-11-30 23:35: Admit `static_bearer` Connection Template Sources for Dedicated Codex and Dedicated OpenClaw model authentication, pinning the approved Template version and narrowing to the exact inference request within the Installation ceiling. (authoring-run/2ae7ef4c-6245-41d1-846c-78ff86110d42 - bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db)
 
 - 2026-11-30 16:10: Link selected hosted plugin requests to their deployment flow. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - a65a873c4208b6a452b9f58d51b219e920dc4bd7)
@@ -208,6 +218,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 - 2026-11-25 13:09: Trace Client continuity during GitHub Source persistence. (authoring-run/2f7e175f-ccea-4569-8017-cb40f1852076 - 1fdc956c0c6f8e9c2d94f22adf220cc4dec92d19)
 - 2026-11-25 11:27: Trace Credential Client persistence and direct GitHub issuance before the Source save transaction. (authoring-run/4cdd2925-8687-45e2-8e5f-6bc296f9f54c - b29bb40f04d07fb306f87aa8c1c260bb2a6e1e19)
 - 2026-11-25 06:13: Trace generic native static custody and binding-specific placeholder delivery. (authoring-run/8d6879f5-e9be-4828-a054-6fb620189dfb - 2ed738ba4cb4c54802879a4c41ca98221f9716e8)
+
+- 2026-11-25 03:35: Trace Agent grants and model Source withdrawal in the Strands Box preview. (authoring-run/83fdae3f-2140-4db1-967e-5da6bd61d976 - 4f3d75d53b467001be8a590a231c8be3e0485ba4)
 
 - 2026-11-24 15:22: Verify GitHub installation and mint by name. (authoring-run/2fff43ca-53a8-4cd9-a462-25f833fec902 - 83575ae57607ec1302aa119523df6e3b39a53c50)
 

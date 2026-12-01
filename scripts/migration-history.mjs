@@ -177,6 +177,18 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 99 && completedCount > 99) {
     return "preNativeGitHubPullRequestPublication";
   }
+  if (count === 100 && completedCount > 100) {
+    return "preAgentDeploymentSubjects";
+  }
+  if (count === 101 && completedCount > 101) {
+    return "preNamespacePluginReleases";
+  }
+  if (count === 102 && completedCount > 102) {
+    return "preStrandsBoxAgentGitHubPr";
+  }
+  if (count === 103 && completedCount > 103) {
+    return "preNamespaceParticipantsRan";
+  }
   if (count === completedCount) {
     return "completed";
   }

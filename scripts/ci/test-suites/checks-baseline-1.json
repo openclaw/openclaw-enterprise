@@ -66,6 +66,8 @@
     "tests/integration/profile-public-github-read.test.ts",
     "tests/integration/profile-preflight-chart-parity.test.ts",
     "tests/conformance/runtime-logs-content.test.ts",
+    "tests/conformance/log-redaction-redos-budget.test.ts",
+    "tests/conformance/github-acl-property-fuzz.test.ts",
     "tests/conformance/runtime-logs-container-wire.test.ts",
     "tests/conformance/node-enrollment-client.test.ts",
     "tests/integration/startup-ipv6-loopback.test.ts",
@@ -78,6 +80,7 @@
     "tests/integration/eks-address-inventory.test.ts",
     "tests/integration/production-image-upgrade.test.ts",
     "tests/integration/production-upgrade-chart-inputs.test.ts",
+    "tests/conformance/record-walkthrough.test.ts",
     "tests/conformance/test-files.test.ts",
     "tests/conformance/local-first-agent-profile.test.ts",
     "tests/conformance/update-contributors.test.ts",
@@ -92,12 +95,13 @@
     "tests/conformance/openshell-provider-profile-wire.test.ts",
     "tests/conformance/oauth-connection.test.ts",
     "tests/conformance/openshell-managed-bootstrap.test.ts",
-    "tests/conformance/openshell-oauth-wire.test.ts",
     "tests/conformance/token-service-codex-device.test.ts",
     "tests/conformance/openshell-harness-status.test.ts",
+    "tests/integration/strands-box-git.test.ts",
     "tests/conformance/strands-box-adoption.test.ts",
     "tests/conformance/strands-box-status.test.ts",
     "tests/conformance/strands-box-stock.test.ts",
+    "tests/conformance/strands-box-staged-lifecycle.test.ts",
     "tests/integration/secret-driver-startup.test.ts",
     "tests/conformance/kubernetes-configuration.test.ts",
     "tests/conformance/occ-read.test.ts",
@@ -350,6 +354,12 @@
       "path": "tests/conformance/runtime-logs-content.test.ts"
     },
     {
+      "path": "tests/conformance/log-redaction-redos-budget.test.ts"
+    },
+    {
+      "path": "tests/conformance/github-acl-property-fuzz.test.ts"
+    },
+    {
       "path": "tests/conformance/runtime-logs-container-wire.test.ts"
     },
     {
@@ -391,13 +401,16 @@
       "path": "tests/conformance/openshell-managed-bootstrap.test.ts"
     },
     {
-      "path": "tests/conformance/openshell-oauth-wire.test.ts"
-    },
-    {
       "path": "tests/conformance/token-service-codex-device.test.ts"
     },
     {
       "path": "tests/conformance/openshell-harness-status.test.ts"
+    },
+    {
+      "path": "tests/integration/strands-box-git.test.ts",
+      "expectedTests": [
+        "stock Git destinations match real smart HTTP and the remote decides which refs may change"
+      ]
     },
     {
       "path": "tests/conformance/strands-box-adoption.test.ts"
@@ -409,8 +422,16 @@
       "path": "tests/conformance/strands-box-stock.test.ts",
       "expectedTests": [
         "only the stock supervisor receives the API key and unmasked procfs",
+        "standalone stock Git renders only admitted repositories and refuses executable grants",
         "stock configuration rejects overlapping destinations and foreign profiles",
-        "stock rendering refuses credential aliases, extra authorities and another tenant"
+        "stock rendering refuses credential aliases, extra authorities and another tenant",
+        "a held stock revision projects material only on its launcher and refuses mismatched policies"
+      ]
+    },
+    {
+      "path": "tests/conformance/strands-box-staged-lifecycle.test.ts",
+      "expectedTests": [
+        "Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears"
       ]
     },
     {
@@ -443,6 +464,9 @@
     },
     {
       "path": "tests/conformance/service-account-driver.test.ts"
+    },
+    {
+      "path": "tests/conformance/record-walkthrough.test.ts"
     },
     {
       "path": "tests/conformance/test-files.test.ts"

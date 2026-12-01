@@ -336,6 +336,7 @@ export function createSandboxStartupGuardChecks({
           namespaceId: tenant.id,
           namespaceDeleted: false,
           failure: "permanent",
+          reason: refusal("UNAUTHENTICATED"),
         },
       );
     },

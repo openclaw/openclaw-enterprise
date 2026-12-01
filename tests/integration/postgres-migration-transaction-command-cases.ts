@@ -470,13 +470,13 @@ export function registerPostgresMigrationTransactionCommandCases({
         assert.deepEqual(await historySnapshot(db), before);
       }
 
-      // Plain SELECT acquires ACCESS SHARE, which does not conflict with EXCLUSIVE MODE NOWAIT.
-      // Migrations 0097+ do not alter occ.namespaces, so an open reader must not block apply.
+      // Plain SELECT on an unchanged table takes ACCESS SHARE, which is compatible with
+      // the maintenance lock. A table changed by the migration needs ACCESS EXCLUSIVE.
       await db.app.query("BEGIN READ ONLY");
       try {
         const readable = await db.app.query<{ id: string }>(
-          "SELECT id FROM occ.namespaces WHERE id = $1",
-          [namespaceId],
+          "SELECT id FROM occ.installation WHERE id = $1",
+          [installationId],
         );
         assert.equal(readable.rowCount, 1);
         assert.deepEqual(

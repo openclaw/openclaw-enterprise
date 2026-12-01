@@ -25,8 +25,8 @@ enforces HTTPS.
 
 ### Custom OpenAI-compatible endpoints
 
-A static Source enrolled with an approved `static_bearer` Connection Template can
-authenticate a Dedicated Codex or Dedicated OpenClaw Agent against a custom HTTPS
+On OpenShell, a static Source enrolled with an approved `static_bearer` Connection
+Template can authenticate a Dedicated Codex or Dedicated OpenClaw Agent against a custom HTTPS
 OpenAI-compatible endpoint whose base URL ends in `/v1`. The Template must be
 Installation-wide or belong to the Agent's Namespace.
 
@@ -36,14 +36,14 @@ deployment returns `409`. The [native transport limits](../credential-sources.md
 apply to Template-backed Sources too: a matching plaintext request can receive
 the key until native substitution enforces HTTPS.
 
-At deployment admission, OCC checks the Template's current version against the
-resolved `{ baseUrl, protocol }`, derives the single exact `POST` inference
-request (`/v1/responses` or `/v1/chat/completions`), pins `{ id, version }` on the
-revision's Source snapshot, and projects `OPENAI_API_KEY` as a Bearer credential.
-Any wildcard destination such as `/v1/**` in the Template is narrowed to that exact
-inference path. The Installation `sandboxNetworkPolicyCeiling` must allow that
-request for one unambiguous executable (one stock Codex binary, `/usr/local/bin/node`,
-or one saved Agent network grant for a custom OpenClaw runtime).
+At deployment, OCC appends `/responses` or `/chat/completions` to the configured
+base path, depending on the protocol. For example, a Responses base URL ending in
+`/api/v1` requires `POST /api/v1/responses`. OCC checks the exact request against
+the current Template, narrows any matching wildcard to that request, records
+`{ id, version }` on the revision's Source snapshot, and projects `OPENAI_API_KEY`
+as a Bearer credential. The Installation `sandboxNetworkPolicyCeiling` must allow
+that request for one unambiguous executable (one stock Codex binary,
+`/usr/local/bin/node`, or one saved Agent network grant for a custom OpenClaw runtime).
 
 - **Dedicated Codex** uses `openai-responses` on any approved HTTPS port, resolved
   from Installation `runtime.modelProvider` or deployment `harnessOverrides.modelProvider`.
@@ -89,6 +89,12 @@ In a ready Namespace, send `POST /namespaces/:namespaceId/credential-sources` wi
 ```
 
 To associate a Source with a Connection Template, supply `connectionTemplateId` in the POST. OCC checks create authority and requires a ready Namespace, then accepts a `static_bearer` Template available Installation-wide or in that Namespace. A malformed ID or unsupported version field returns `400`; an unavailable or foreign Template returns `404`; a different mode returns `409`. OCC rejects an invalid selection before TokenService takes custody.
+
+Before you enroll a model key, check who can edit the Template. A Template
+administrator can approve a new destination for that key on a future deployment
+without asking you to enroll it again. Removing a destination does not revoke
+access in an existing Agent revision. To remove that access,
+[withdraw the Source](withdrawal.md) or stop the Agent.
 
 Omit `connectionTemplateId` for a Source that uses a Harness provider preset, as in the example above. A Template-associated Source cannot also use `config.provider_preset`; POST or PATCH returns `409` before changing custody or configuration.
 

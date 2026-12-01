@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-11-25"
-last_updated_session: authoring-run/54f2bbef-5382-4917-8b10-9f9feba47c47
+updated: "2026-11-30"
+last_updated_session: authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13
 ---
 
 # Managed OpenShell workload flow
@@ -169,12 +169,11 @@ its service for the app-server transport.
 
 ### 3. Select storage paths and connect the node
 
-For a saved native Git grant, OCC checks the selected Sandbox and Credential Proxy, then asks Kubernetes Compute to qualify the Harness. Compute freezes the inspected image and the Agent's Gateway node URL. `repositoryRuntimeInputs` also admits staged
+For a saved native Git grant, OCC checks the selected Sandbox and Credential Proxy, then asks Kubernetes Compute to validate the Dedicated Harness. Compute freezes the configured immutable image and the Agent's Gateway node URL. `repositoryRuntimeInputs` admits staged
 version 8 for Dedicated Codex or OpenClaw when the selected managed Sandbox,
-Credential Proxy, canonical Repository binding, immutable image and inspected
-Workspace route agree. A missing release pin or changed route blocks deployment;
-Codex qualifies the Gateway/Harness image pair, while OpenClaw qualifies its
-Gateway image in the Agent worker role. The Sandbox verifies the node setup
+Credential Proxy, canonical Repository binding, immutable image and managed
+Workspace route agree. A changed image or route blocks deployment. OpenClaw also
+requires service mode. The Sandbox verifies the node setup
 against that URL and checks the exact Workspace rule during policy readback.
 For staged Repository delivery, its creation digest binds the fixed baseline
 while excluding Proxy-owned dynamic rules; observation separately verifies the
@@ -274,6 +273,8 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-11-30 17:43: Remove the obsolete native Git release-pin requirement. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - bb80049225cc00b968c723d8bf25726ec157db72)
 
 - 2026-11-26 11:37: Trace Credential Proxy policy reduction before managed Sandbox Provider detachment. (authoring-run/9e7eba0e-3ac2-4ff9-acbb-585d79e9b823 - 601dde30e759198c4db615a105846c4f3c0e6ad7)
 
