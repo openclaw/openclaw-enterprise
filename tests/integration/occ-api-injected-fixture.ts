@@ -44,8 +44,8 @@ import {
 } from "../helpers/auth-session.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 
 type ControllerOptions = NonNullable<ConstructorParameters<typeof OpenClawController>[1]>;
 type FixturePlatformState = NonNullable<ControllerOptions["state"]>;

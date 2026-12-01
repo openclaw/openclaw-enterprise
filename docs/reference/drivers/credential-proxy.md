@@ -38,6 +38,10 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 | `id`, `implementation`                       | Required    | Identify the selected Driver and its implementation.  |
 | <a id="property-capability"></a>`capability` | Required    | `credential_proxy_delivery`; native managed delivery. |
 
+Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
+
+Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. Sandbox enforces the full network policy and Proxy enforces each binding's request limits. OpenShell requires executable grants. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) accepts an Agent grant only for OpenAI Responses.
+
 ### Methods
 
 | Method                                                               | Requirement | Caller and behavior                                                                                                                                                                                    |

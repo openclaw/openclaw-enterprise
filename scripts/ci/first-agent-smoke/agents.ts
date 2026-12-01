@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { defaultAgentModel } from "../../../apps/controller/src/console/agents/starter-model.mts";
-import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.ts";
 import {
   channelProxyDeploymentStep,
   isChannelProxyDeployment,
@@ -571,8 +571,8 @@ export async function readCodexWorkspaceFile(
 }
 
 export async function checkCodexWorkspaceFile(
-  stack: SmokeStack,
-  agent: SmokeAgent,
+  stack: Pick<SmokeStack, "api" | "namespaceId">,
+  agent: Pick<SmokeAgent, "id">,
   content: string,
   { write = false } = {},
 ) {

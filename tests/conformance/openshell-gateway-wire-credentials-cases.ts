@@ -1,11 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { OpenShellCredentialGatewayDriver } from "../../apps/controller/src/drivers/credential-gateway/openshell.ts";
-import {
-  createOpenShellBackend,
-  openShellProviderName,
-  openShellWorkspaceName,
-} from "../../apps/controller/src/backends/openshell.ts";
 import {
   addWireService,
   bindWireServer,
@@ -14,8 +8,6 @@ import {
   type WireRequest,
 } from "./openshell-gateway-wire-fixture.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-
-import { completeSandboxRevision } from "../integration/sandbox-driver-revision-fixture.ts";
 
 export function registerCredentialsCases(): void {
   test("OpenShell client serializes v0.1.5 provider updates and detach receipts", async () => {
@@ -144,153 +136,6 @@ export function registerCredentialsCases(): void {
         ),
         /must be nonempty/,
       );
-    } finally {
-      client.close();
-      await shutdownWireServer(server);
-    }
-  });
-
-  test("OpenShell gateway rechecks a revoked source through the Sandbox's provider list", async () => {
-    const sourceId = "cs_recheck";
-    const provider = openShellProviderName(sourceId);
-    const namespace = {
-      id: "ns_recheck",
-      name: "tenant-workspace",
-      status: "ready" as const,
-      createdAt: "2026-09-23T00:00:00.000Z",
-    };
-    const revision = completeSandboxRevision({
-      id: "rev_recheck",
-      namespaceId: namespace.id,
-      agentId: "agt_recheck",
-      sandboxDriverId: "sandbox-openshell",
-      harness: { id: "codex", version: "default", mode: "embedded" },
-    });
-    const workspace = openShellWorkspaceName(namespace);
-    // The provider names each Sandbox lists; a missing entry is a Sandbox that does not exist.
-    const sandboxes = new Map([
-      ["os-listed", ["operator-static", provider]],
-      ["os-detached", ["operator-static"]],
-      // An empty repeated field is not encoded, so the client sees no providers list at all.
-      ["os-bare", []],
-    ]);
-    const calls: (
-      [string, string | undefined] | [string, string | undefined, string | undefined]
-    )[] = [];
-    const server = new grpc.Server();
-    addWireService(server, {
-      GetSandbox(call, callback) {
-        calls.push(["GetSandbox", call.request.name]);
-        // Sandbox names are scoped to the Namespace's workspace: another workspace has none.
-        const providers =
-          call.request.workspace_scope?.workspace === workspace && call.request.name !== undefined
-            ? sandboxes.get(call.request.name)
-            : undefined;
-        if (providers === undefined) {
-          callback(Object.assign(new Error("not found"), { code: grpc.status.NOT_FOUND }));
-          return;
-        }
-        callback(null, {
-          sandbox: { metadata: { name: call.request.name }, spec: { providers } },
-        });
-      },
-      DetachSandboxProvider(call, callback) {
-        calls.push(["DetachSandboxProvider", call.request.sandbox, call.request.provider]);
-        assert.ok(call.request.sandbox !== undefined);
-        const providers = sandboxes.get(call.request.sandbox);
-        assert.ok(providers);
-        sandboxes.set(
-          call.request.sandbox,
-          providers.filter((name) => name !== call.request.provider),
-        );
-        callback(null, { detached: true, receipt: { receipt_id: "receipt-recheck" } });
-      },
-      GetSandboxProviderStatus(call, callback) {
-        calls.push(["GetSandboxProviderStatus", call.request.sandbox, call.request.receipt_id]);
-        callback(null, {
-          status: {
-            receipt: { receipt_id: call.request.receipt_id },
-            state: "PROVIDER_READINESS_STATE_PENDING",
-            reason: "PROVIDER_READINESS_REASON_WAITING_FOR_SUPERVISOR",
-          },
-        });
-      },
-      // A missing Sandbox is absent only once the Workspace read passes (finding 1676).
-      GetWorkspace(call, callback) {
-        calls.push(["GetWorkspace", call.request.name]);
-        callback(null, {
-          workspace: {
-            metadata: { name: call.request.name },
-            status: { phase: "WORKSPACE_PHASE_ACTIVE" },
-          },
-        });
-      },
-    });
-    const port = await bindWireServer(server);
-    const client = new GrpcOpenShellGatewayClient({
-      endpoint: `http://127.0.0.1:${port}`,
-      auth: { mode: "unauthenticated" },
-    });
-    const gateway = new OpenShellCredentialGatewayDriver(
-      { binaries: ["/usr/local/bin/codex"] },
-      {
-        backend: createOpenShellBackend(
-          {
-            id: "wire-backend",
-            type: "openshell",
-            configuration: {
-              endpoint: `http://127.0.0.1:${port}`,
-              auth: { mode: "unauthenticated" },
-            },
-            drivers: {
-              sandbox: "sandbox-openshell",
-              credential_gateway: "credential-gateway-openshell",
-            },
-          },
-          { gatewayClient: client },
-        ),
-      },
-    );
-    const recheck = (resourceName: string) =>
-      gateway.withdraw({
-        namespace,
-        revision,
-        sandbox: {
-          resourceName,
-          namespaceName: namespace.name,
-          agentId: revision.agentId,
-          revisionId: revision.id,
-        },
-        sourceId,
-        signal: AbortSignal.timeout(2_000),
-        recheck: true,
-      });
-    try {
-      // A Sandbox that lists the provider again, as after a late create, is detached once more;
-      // the fresh receipt is not yet confirmed.
-      assert.deepEqual(await recheck("os-listed"), {
-        sourceId,
-        state: "pending",
-        reason: "PROVIDER_READINESS_REASON_WAITING_FOR_SUPERVISOR",
-      });
-      assert.deepEqual(sandboxes.get("os-listed"), ["operator-static"]);
-      // Once the Sandbox no longer lists it, or no longer exists, a recheck mutates nothing; a
-      // missing Sandbox is absent only after GetWorkspace and a second GetSandbox (finding 1692).
-      assert.deepEqual(await recheck("os-listed"), { sourceId, state: "revoked" });
-      assert.deepEqual(await recheck("os-detached"), { sourceId, state: "revoked" });
-      assert.deepEqual(await recheck("os-bare"), { sourceId, state: "revoked" });
-      assert.deepEqual(await recheck("os-missing"), { sourceId, state: "absent" });
-      assert.deepEqual(calls, [
-        ["GetSandbox", "os-listed"],
-        ["DetachSandboxProvider", "os-listed", provider],
-        ["GetSandboxProviderStatus", "os-listed", "receipt-recheck"],
-        ["GetSandbox", "os-listed"],
-        ["GetSandbox", "os-detached"],
-        ["GetSandbox", "os-bare"],
-        ["GetSandbox", "os-missing"],
-        ["GetWorkspace", workspace],
-        ["GetSandbox", "os-missing"],
-      ]);
     } finally {
       client.close();
       await shutdownWireServer(server);

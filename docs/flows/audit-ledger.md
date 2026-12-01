@@ -94,12 +94,15 @@ The event action is
 This includes rejections from request validation and authentication before the
 handler starts.
 
-During graceful shutdown, OCC waits for covered non-streaming handlers to
-finish their result audit attempt before closing State, even if the client
-disconnects. This wait excludes Agent chat, which can take over the socket.
-If requests remain after sockets close, `http.audit_drain_started` reports
-their count and the oldest pending request and operation IDs. On completion,
-`http.audit_drain_finished` reports the elapsed milliseconds and an outcome.
+During graceful shutdown, OCC waits for covered non-streaming handlers and any
+in-flight result audit attempts to settle before closing State, even if the
+client disconnects. This includes early rejections already writing their result
+and HTTP `503` refusals returned when a request reaches a handler while a drain
+is active. This wait excludes admitted Agent chat handlers, which can take over
+the socket. If requests remain after sockets close, `http.audit_drain_started`
+reports their count and the oldest pending request and operation IDs. On
+completion, `http.audit_drain_finished` reports the elapsed milliseconds and an
+outcome.
 
 - `recorded` means OCC saved the result audits for this wait. Requests can
   still have failed.

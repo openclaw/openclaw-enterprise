@@ -150,7 +150,7 @@ and browser-key headers. HTTP and WebSocket administrative operations must
 still fail. Reconnect and replacement of the test Agent's Gateway Pod with
 retained storage must preserve both profiles and their attribution.
 
-Related `native-admin-k3d-real.test.mjs` cases cover administrator access, Agent
+Related `native-admin-k3d-real.test.ts` cases cover administrator access, Agent
 boundaries, workspace persistence, and dedicated redeployment. They require
 withdrawal to close the affected real stream within 30 seconds while another
 person completes a model turn. Regrant as an operator must retain the profile

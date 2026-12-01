@@ -2,10 +2,8 @@ import type { KubernetesObject } from "@kubernetes/client-node";
 import type { SandboxHarnessContext } from "@openclaw-enterprise/contracts";
 import { sha256Hex } from "@openclaw-enterprise/utils";
 import { posix } from "node:path";
-import {
-  harnessWorkspacePreparationScript,
-  type KubernetesGatewayRoutingOptions,
-} from "../compute/kubernetes/index.ts";
+import type { KubernetesGatewayRoutingOptions } from "../compute/kubernetes/index.ts";
+import { harnessWorkspacePreparationScript } from "../compute/kubernetes/harness/workspace-preparation.ts";
 import {
   NATIVE_HOOK_CREDENTIAL_DIRECTORY,
   RUNTIME_WRAPPER_COMMAND,
@@ -24,7 +22,7 @@ import {
   receiverEndpointPermits,
   refuse,
   responsesRoute,
-  stockModelKey,
+  stockModelDelivery,
 } from "./strands-box-model.ts";
 import type { StrandsBoxOptions } from "./strands-box.ts";
 
@@ -148,16 +146,15 @@ export type StrandsBoxGateway = {
 };
 
 /** Static routes depend on prepared inputs, including enrollment intent even after its Secret is retired. */
-export function strandsBoxStaticNetworkPolicy(
-  context: SandboxHarnessContext,
+export function strandsBoxStaticNetworkPolicySpec(
+  context: Pick<SandboxHarnessContext, "namespace" | "revision">,
   options: StrandsBoxOptions,
   labels: Readonly<Record<string, string>>,
   dns: Parameters<typeof resolverEgress>[0],
   routing: KubernetesGatewayRoutingOptions,
+  port: number,
+  gateway: boolean,
 ) {
-  const gateway = context.requirements.environment.some(
-    ({ name }) => name === "OPENCLAW_NODE_SETUP_CODE",
-  );
   return {
     podSelector: { matchLabels: labels },
     policyTypes: ["Ingress", "Egress"],
@@ -174,7 +171,7 @@ export function strandsBoxStaticNetworkPolicy(
             },
           },
         ],
-        ports: [{ protocol: "TCP", port: harnessPort(context) }],
+        ports: [{ protocol: "TCP", port }],
       },
       {
         from: [
@@ -194,6 +191,29 @@ export function strandsBoxStaticNetworkPolicy(
   };
 }
 
+export function strandsBoxResourceInputs(
+  context: SandboxHarnessContext,
+  options: StrandsBoxOptions,
+  labels: Readonly<Record<string, string>>,
+  dns: Parameters<typeof resolverEgress>[0],
+  routing: KubernetesGatewayRoutingOptions,
+) {
+  const gateway = context.requirements.environment.some(
+    ({ name }) => name === "OPENCLAW_NODE_SETUP_CODE",
+  );
+  const stock = stockModelDelivery(context, options);
+  const networkPolicy = strandsBoxStaticNetworkPolicySpec(
+    context,
+    options,
+    labels,
+    dns,
+    routing,
+    harnessPort(context),
+    gateway,
+  );
+  return { stock, networkPolicy };
+}
+
 /** Prepared revision inputs drive projections; Box config contains no Secret values. */
 export function strandsBoxResources(
   context: SandboxHarnessContext,
@@ -203,7 +223,7 @@ export function strandsBoxResources(
   hash: string,
   transportHash: string,
   gateway: StrandsBoxGateway | undefined,
-  networkPolicy: ReturnType<typeof strandsBoxStaticNetworkPolicy>,
+  { stock, networkPolicy }: ReturnType<typeof strandsBoxResourceInputs>,
   endpointEgress: readonly ReturnType<typeof strandsBoxEndpointEgress>[],
 ): readonly KubernetesObject[] {
   const r = context.requirements;
@@ -260,9 +280,19 @@ export function strandsBoxResources(
   ) {
     refuse();
   }
-  const modelKey = stockModelKey(context, options);
+  const staged = stock?.staged;
+  const material = `${name}-material`;
   if (
-    modelKey &&
+    staged &&
+    (r.workspaceSetup?.secretKeyRef.name === material ||
+      r.environment.some(
+        (entry) => "valueFrom" in entry && entry.valueFrom.secretKeyRef.name === material,
+      ))
+  ) {
+    refuse();
+  }
+  if (
+    stock &&
     (!roles ||
       literal("CODEX_LOGIN_MODE") !== "api_key" ||
       literal("CODEX_HOME") !== "/home/node/.codex" ||
@@ -271,7 +301,7 @@ export function strandsBoxResources(
     refuse();
   }
   const model = literal("OPENCLAW_HARNESS_MODEL");
-  if (modelKey && (!model || !/^(?:openai|codex)\/[a-zA-Z0-9._:-]{1,256}$/u.test(model))) {
+  if (stock && (!model || !/^(?:openai|codex)\/[a-zA-Z0-9._:-]{1,256}$/u.test(model))) {
     refuse();
   }
   const environment: Record<string, string> = {};
@@ -279,14 +309,14 @@ export function strandsBoxResources(
   const volumes: Record<string, unknown>[] = [
     { name: "inputs", configMap: { name } },
     { name: "listener-identity", emptyDir: { medium: "Memory", sizeLimit: "1Mi" } },
-    modelKey
+    stock
       ? { name: "stock-control", emptyDir: { medium: "Memory", sizeLimit: "1Mi" } }
       : { name: "shared-runtime", emptyDir: { sizeLimit: "4Gi" } },
     { name: "private-home", emptyDir: { sizeLimit: "2Gi" } },
     { name: "box-state", emptyDir: { sizeLimit: "256Mi" } },
     { name: "temporary", emptyDir: { sizeLimit: "64Mi" } },
   ];
-  if (modelKey) {
+  if (stock) {
     // Pinning follows listener initialization. Mount the optional directory
     // (no subPath) so the listener sees the immutable receipt once created.
     volumes.push({
@@ -312,6 +342,34 @@ export function strandsBoxResources(
   const read = ["/app", "/opt/oce", `${ROOT}/workload.json`, "/etc/ssl/certs", ...PRIVATE];
   const write = [...PRIVATE];
   const data: Record<string, string> = {};
+  if (staged) {
+    // A staged Pod starts held. Kubelet publishes each immutable projection
+    // after admission without a restart. Neither path is in the child grants.
+    volumes.push(
+      {
+        name: "stock-material",
+        secret: {
+          secretName: material,
+          optional: true,
+          items: [{ key: "material.json", path: "material.json" }],
+          defaultMode: 0o440,
+        },
+      },
+      {
+        name: "stock-release",
+        configMap: {
+          name: `${name}-release`,
+          optional: true,
+          items: [{ key: "release", path: "release" }],
+        },
+      },
+    );
+    mounts.push(
+      { name: "stock-material", mountPath: "/run/strands-material", readOnly: true },
+      { name: "stock-release", mountPath: "/run/strands-release", readOnly: true },
+    );
+    data.transportRef = JSON.stringify(transport.valueFrom.secretKeyRef);
+  }
   const seen = new Set<string>();
   for (const [index, entry] of r.environment.entries()) {
     if (
@@ -322,7 +380,7 @@ export function strandsBoxResources(
       refuse();
     }
     seen.add(entry.name);
-    if (modelKey && entry.name === OPENAI_RESPONSES.key) {
+    if (stock && entry.name === OPENAI_RESPONSES.key) {
       // Box supplies the child environment entry through its credential proxy.
       continue;
     }
@@ -373,7 +431,7 @@ export function strandsBoxResources(
     absolute(mount.mountPath);
     relative(mount.subPath);
     if (
-      modelKey &&
+      stock &&
       ![
         "/home/node/workspace",
         "/home/node/.openclaw-node",
@@ -458,9 +516,10 @@ export function strandsBoxResources(
   const manifest = {
     port,
     transportHash,
-    ...(modelKey && { stockTransport: true }),
+    ...(stock && { stockTransport: true }),
+    ...(staged && { stockStaged: staged }),
     // The split workspace node needs Gateway egress, but the nested Agent needs no tunnel.
-    ...(gateway && !modelKey ? { gateway } : {}),
+    ...(gateway && !stock ? { gateway } : {}),
     command: roles ? roles.codex : r.command.slice(workloadStart),
     revisionId: context.revision.id,
     statusPort: STRANDS_STATUS_PORT,
@@ -471,6 +530,8 @@ export function strandsBoxResources(
     privateDirectories: PRIVATE,
   };
   data["workload.json"] = JSON.stringify(manifest);
+  // File subPath projections avoid the atomic symlink generation directory that
+  // the Box config protection masks. Secret references remain private files.
   Object.assign(
     data,
     boxConfigFiles({
@@ -494,7 +555,7 @@ export function strandsBoxResources(
         "/app/node_modules",
         "/opt/oce/runtime",
       ],
-      network: modelKey
+      network: stock
         ? { routes: [responsesRoute()] }
         : { receiver: receiverEndpointPermits(options.policy.network) },
     }),
@@ -531,7 +592,7 @@ export function strandsBoxResources(
       securityContext,
     },
   ];
-  if (!modelKey) {
+  if (!stock) {
     initContainers.push({
       name: "prepare-shared-runtime",
       image: r.image,
@@ -604,7 +665,7 @@ mv -T preparing image`,
   // Only the two-container receiver needs shared executable identities.
   const workloadMounts = [
     ...mounts.filter((mount) => !roles || mount.mountPath !== statePath),
-    ...(modelKey
+    ...(stock
       ? [{ name: "stock-control", mountPath: "/run/strands-stock", readOnly: true }]
       : sharedPaths.map((path) => ({
           name: "shared-runtime",
@@ -688,7 +749,7 @@ mv -T preparing image`,
     spec: {
       enableServiceLinks: false,
       hostUsers: false,
-      ...(modelKey && { runtimeClassName: "oce-strands-box" }),
+      ...(stock && { runtimeClassName: "oce-strands-box" }),
       shareProcessNamespace: false,
       automountServiceAccountToken: false,
       ...(identity ? { serviceAccountName: identity.serviceAccountName } : {}),
@@ -717,7 +778,7 @@ mv -T preparing image`,
           ],
           env: [{ name: "HOME", value: "/home/node" }],
           volumeMounts: [
-            ...(modelKey
+            ...(stock
               ? [
                   {
                     name: "inputs",
@@ -756,21 +817,33 @@ mv -T preparing image`,
         {
           name: "box-workload",
           image: r.image,
-          command: modelKey
+          command: stock
             ? ["/usr/local/bin/node", "--jitless", "/opt/oce/strands-box/stock-launch.mjs"]
             : [
                 "/opt/strands-box/strands-box-contain-trampoline",
                 "--receive-container",
                 "/run/strands-box/state/private/container.sock",
               ],
-          ...(modelKey && {
-            env: [{ name: OPENAI_RESPONSES.launcherKey, valueFrom: { secretKeyRef: modelKey } }],
+          ...(stock && {
+            env: staged
+              ? [
+                  {
+                    name: "OCE_STRANDS_POD_UID",
+                    valueFrom: { fieldRef: { fieldPath: "metadata.uid" } },
+                  },
+                ]
+              : [
+                  {
+                    name: OPENAI_RESPONSES.launcherKey,
+                    valueFrom: { secretKeyRef: stock.secretKeyRef },
+                  },
+                ],
           }),
           volumeMounts: workloadMounts,
           securityContext: {
             ...securityContext,
             // The released launcher mounts private procfs in a nested PID namespace.
-            ...(modelKey && {
+            ...(stock && {
               procMount: "Unmasked",
               appArmorProfile: { type: "Localhost", localhostProfile: STOCK_BOX_PROFILE },
             }),

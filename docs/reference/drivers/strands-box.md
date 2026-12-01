@@ -221,11 +221,9 @@ the Agent a placeholder and substitutes the key only for HTTPS
 Agent can use this route. The caller chooses the model, body and hosted tools.
 Set spending limits on the dedicated provider project.
 
-The saved revision uses a distinct Sandbox identity and ordinary
-`unprotected` admission. Git, GitHub App issuance, staged Sources, additional
-endpoints, standalone search and managed plugins are unavailable. The preview
-has no managed credential issuer or per-Agent grant to withdraw.
-
+The dedicated-key revision uses a distinct Sandbox identity and ordinary
+`unprotected` admission. Git, GitHub App issuance, additional endpoints,
+standalone search and managed plugins are unavailable in either stock mode.
 Before switching launchers, stop the old Agent and confirm retirement with the
 original Worker. Keep that Worker available for cleanup, which can revisit
 earlier revisions, including previews that used the ordinary Driver ID. Use a
@@ -234,4 +232,36 @@ fresh Agent and key for the stock preview. Revoke any previously exposed key.
 Stop ends that Agent’s execution. Prevent redeployment with the same key if
 you intend to end its access. To rotate the key, replace it after retirement
 and deploy a new revision. For immediate cutoff, revoke the key at OpenAI.
-Revocation affects everyone who uses that key.
+Revocation affects everyone who uses that key. Omit `stockLauncher` to keep the receiver.
+
+### Use a managed OpenAI Source
+
+Use an OCE-managed Namespace and the `occ` TokenService. After approval,
+apply migration 0101 and upgrade every API and Worker before enabling grants.
+Save a dedicated Codex Agent with one static OpenAI Source. Keep it stopped.
+The deployer and Agent each need `credential_source:operate` on the Source.
+
+Add one grant under `kubernetes.stockLauncher`, using the saved IDs.
+
+```yaml
+agentGrants:
+  - agentId: <saved Agent ID>
+    sourceId: <OpenAI Source ID>
+    profile: openai-responses
+```
+
+Configure the API and Worker identically, then deploy. Only the named Agent
+can use this Source and Responses endpoint under v8 `standalone` admission
+and staged delivery. Leave other network and repository ceilings empty.
+Executable-specific rules cannot authorize a whole Agent.
+
+Withdrawal blocks new OCE HTTP chats. Running processes can still send new
+requests until an authorized operator stops the Agent. Keep the original API,
+Worker and grant until Stop confirms retirement. Removing the pair disables
+its checks for retained copies.
+
+After retirement, rotate the key by updating the Source and deploying a new
+revision under the same registration. To end access, keep the Agent stopped
+or remove the grant before redeploying. When changing registrations, plan
+to use a new Agent. Deployment and Stop revisit earlier revisions and can
+fail if their registration differs.
