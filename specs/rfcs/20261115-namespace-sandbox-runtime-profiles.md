@@ -21,42 +21,39 @@ author: eranco74
 
 ## Summary
 
-Add Namespace-owned sandbox runtime profiles. A profile selects an immutable
-image digest for a dedicated Agent Harness. An Installation administrator must
-approve its exact generation, digest, runtime release, and platform before a team
-can deploy it.
+Teams need different development and CI toolchains in their dedicated Agent
+Harnesses. Today an Installation selects the Harness image. Imported plugin
+releases deliver skill scripts and hosted MCP tools, but system packages, large
+binaries, and alternate language runtimes may need another delivery path. An
+Installation image change for one team affects other teams.
 
-The Installation Agent image remains the default. OCE continues to own the Gateway
-image, Sandbox Driver, workload command, containment policy, credentials, and
-network admission. Teams can manage their toolchain images without gaining
-authority to approve executable code for the Installation.
+The decision is how to deliver these toolchains: use current plugin releases,
+extend them with OCI tool artifacts, or allow approved full Harness images. The
+selected path must keep Agent revision selections stable and preserve Sandbox,
+credential, and network controls. The full-image profile design below is a
+candidate, not an accepted choice.
 
 ## Motivation
-
-Teams need their development and CI toolchains in the Agent Harness. Plugin
-releases already cover small scripts and hosted tools. A full image may be
-needed for system packages, large binaries, or language runtimes such as a
-different Go or Python version.
 
 Today Kubernetes Compute reads digest-pinned `images.agent` and `images.gateway`
 from Installation configuration. `HarnessWorkloadRequirements.image` carries
 the Agent image into OpenShell. Agent Configuration and revisions have no team
 image selection.
 
-An Installation-wide image couples team dependency changes. An unrestricted
-Agent image field would let Namespace users replace runtime code. Approval keeps
-that trust decision with Installation administrators.
+A raw Agent image field would let Namespace users replace runtime code without
+separate approval.
 
 <a id="scope"></a>
 
 ## Goals
 
-- Let Namespaces use toolchains that plugin scripts or hosted tools cannot supply.
-- Let teams manage profiles while Installation administrators approve executable
-  image digests.
-- Save each selection in the Agent revision so profile edits cannot change it.
-- Preserve Sandbox filesystem, process, credential, and network enforcement.
-- Report the profiles that require new approval before a runtime fleet upgrade.
+- Let teams deliver their required toolchains without an Installation-wide image
+  change for each team dependency.
+- Reuse imported plugin releases where their content and delivery limits allow.
+- Pin each selection to an Agent revision for deployment and recovery.
+- Preserve Namespace authorization and Sandbox filesystem, process, credential,
+  and network enforcement.
+- Identify toolchain incompatibilities before a runtime fleet upgrade.
 
 ## Non-goals
 
@@ -70,6 +67,9 @@ that trust decision with Installation administrators.
 <a id="design"></a>
 
 ## Proposal
+
+The following full-image profile design is a candidate for dependencies that
+plugin delivery cannot supply. It remains subject to the delivery-path decision.
 
 ### Namespace resource and Agent selection
 
@@ -321,9 +321,8 @@ prove installed-runtime outcomes.
 
 ## Simplifications
 
-If plugin OCI artifacts cover the required toolchains, omit this profile
-resource. Otherwise, one approved platform tuple fits OpenShell's Pod selector.
-This proposal removes no existing infrastructure.
+If plugin OCI artifacts cover the required toolchains, this profile resource is
+unnecessary. Otherwise, one approved platform tuple fits OpenShell's Pod selector.
 
 <a id="rationale-and-alternatives"></a>
 
@@ -348,8 +347,8 @@ skills can shadow imports.
 **Plugin OCI artifacts** could mount relocatable tools under the stock runtime
 and reuse release publication and selection. OpenShell lacks caller-specified
 image mounts ([issue #5463](https://github.com/NVIDIA/OpenShell/issues/5463)),
-though Kubernetes supports image volumes from 1.36. Prefer this path if it
-covers the toolchain; use full images only for dependencies it cannot supply.
+though Kubernetes supports image volumes from 1.36. Evaluate this path before
+adding profiles; full images remain an option for dependencies it cannot supply.
 Init copying adds mutable storage and cleanup.
 
 ## References
