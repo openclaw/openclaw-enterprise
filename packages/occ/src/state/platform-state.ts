@@ -505,6 +505,35 @@ export function credentialSourcesMatch(
   if (!explicit.every((sourceId, index) => frozen[index] === sourceId)) {
     return false;
   }
+  const modelSourceId =
+    owner.harnessAuth?.method === "credential_source" ? owner.harnessAuth.sourceId : undefined;
+  const expectedDirect = new Map<string, string>();
+  for (const entry of owner.credentialSources ?? []) {
+    if (entry.environment === undefined) {
+      continue;
+    }
+    if (entry.sourceId === modelSourceId || expectedDirect.has(entry.sourceId)) {
+      return false;
+    }
+    expectedDirect.set(entry.sourceId, entry.environment);
+  }
+  const directBindings = (revision.credentialDeployment?.bindings ?? []).filter(
+    (binding) => binding.consumer.kind === "credential_source",
+  );
+  for (const binding of directBindings) {
+    if (
+      binding.consumer.kind !== "credential_source" ||
+      binding.sourceRef.namespaceId !== owner.namespaceId ||
+      binding.consumer.sourceId !== binding.sourceRef.id ||
+      expectedDirect.get(binding.consumer.sourceId) !== binding.projection.environment ||
+      !expectedDirect.delete(binding.consumer.sourceId)
+    ) {
+      return false;
+    }
+  }
+  if (expectedDirect.size !== 0) {
+    return false;
+  }
   const bindings = (revision.credentialDeployment?.bindings ?? []).filter(
     (binding) => binding.consumer.kind === "plugin",
   );

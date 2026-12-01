@@ -4,6 +4,7 @@ import { managedCredentialAliasesEnvironment } from "./openshell-plugin-runtime.
 export function stagedHarnessSupervisor(
   command: readonly string[],
   workerRepositories?: readonly string[],
+  forwardDirectPlaceholders = false,
 ): string {
   return String.raw`
 const fs = require("node:fs");
@@ -15,6 +16,7 @@ const socketPath = path.join(process.env.HOME, ".oce-staged-harness.sock");
 const planPath = path.join(process.env.HOME, ".oce-staged-harness.json");
 const command = ${JSON.stringify(command)};
 const workerRepositories = ${JSON.stringify(workerRepositories ?? null)};
+const forwardDirectPlaceholders = ${JSON.stringify(forwardDirectPlaceholders)};
 fs.mkdirSync(process.env.HOME, { recursive: true, mode: 0o700 });
 fs.writeFileSync(planPath, JSON.stringify({ state: "idle", command }), { mode: 0o600 });
 let child;
@@ -38,6 +40,8 @@ const server = net.createServer((peer) => {
       delete environment.OCE_CODEX_CHATGPT_ACCOUNT;
       delete environment[${JSON.stringify(managedCredentialAliasesEnvironment)}];
       const pluginAliases = {};
+      let workerExecution;
+      const directCredentialPlaceholders = new Map();
       for (const projection of plan.projections) {
         if (projection.runtimeEnvironment !== undefined) {
           delete environment[projection.runtimeEnvironment];
@@ -55,15 +59,53 @@ const server = net.createServer((peer) => {
         environment[projection.environment] = value;
         if (workerRepositories && projection.environment === "GITHUB_TOKEN") {
           if (projection.placeholder.kind !== "runtime" || projection.runtimeEnvironment !== undefined || !/^openshell:resolve:env:s[0-9a-f]{64}_GITHUB_TOKEN$/.test(value)) throw new Error();
-          environment.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify({
+          workerExecution = {
+            ...(workerExecution ?? {}),
             gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig",
-            toolData: { gitRepositories: workerRepositories.join(" "), gitPlaceholder: value },
-          });
+            toolData: {
+              ...(workerExecution?.toolData ?? {}),
+              gitRepositories: workerRepositories.join(" "),
+              gitPlaceholder: value,
+            },
+          };
+        }
+        if (forwardDirectPlaceholders && projection.direct === true) {
+          if (
+            projection.plugin === true ||
+            typeof projection.environment !== "string" ||
+            !/^[A-Z][A-Z0-9_]{0,127}$/.test(projection.environment) ||
+            projection.environment === "OPENAI_API_KEY" ||
+            projection.environment === "CODEX_ACCESS_TOKEN" ||
+            projection.environment === "GITHUB_TOKEN" ||
+            /^(?:OPENCLAW_|CODEX_|OCE_|GIT_|GH_)/.test(projection.environment) ||
+            projection.placeholder.kind !== "runtime" ||
+            !/^openshell:resolve:env:(?:v[0-9]+|s[0-9a-f]{64})_[A-Z][A-Z0-9_]*$/.test(value) ||
+            directCredentialPlaceholders.has(projection.environment)
+          ) {
+            throw new Error();
+          }
+          directCredentialPlaceholders.set(projection.environment, value);
         }
         if (projection.account !== undefined) {
           if (projection.environment !== "CODEX_ACCESS_TOKEN") throw new Error();
           environment.OCE_CODEX_CHATGPT_ACCOUNT = JSON.stringify(projection.account);
         }
+      }
+      if (directCredentialPlaceholders.size > 0) {
+        const orderedPlaceholders = {};
+        for (const key of [...directCredentialPlaceholders.keys()].sort()) {
+          orderedPlaceholders[key] = directCredentialPlaceholders.get(key);
+        }
+        workerExecution = {
+          ...(workerExecution ?? {}),
+          toolData: {
+            ...(workerExecution?.toolData ?? {}),
+            directCredentialPlaceholders: JSON.stringify(orderedPlaceholders),
+          },
+        };
+      }
+      if (workerExecution !== undefined) {
+        environment.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify(workerExecution);
       }
       if (Object.keys(pluginAliases).length > 0) {
         environment[${JSON.stringify(managedCredentialAliasesEnvironment)}] = JSON.stringify(pluginAliases);

@@ -1,4 +1,8 @@
-import { isOpenClawBlockedEnvironmentVariable } from "@openclaw-enterprise/contracts";
+import {
+  OPENCLAW_NORMALIZED_ENV_ALIASES,
+  OPENCLAW_PORTABLE_ENV_NAME,
+  isOpenClawBlockedEnvironmentVariable,
+} from "@openclaw-enterprise/contracts";
 import { environmentReferenceNames } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 
@@ -14,11 +18,6 @@ import { asRecord } from "@openclaw-enterprise/utils";
 // commits, update openclaw-host-env-policy.ts and this module, then the commit below; a
 // conformance test fails until then.
 export const OPENCLAW_CONFIG_ENVIRONMENT_COMMIT = "67f29364a94a82f93ca37e28f7e2d980ae05205a";
-
-// `normalizeEnvVarKey(key, { portable: true })` in src/infra/host-env-security.ts.
-const PORTABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-// normalizeZaiEnv in src/infra/env.ts: a set Z_AI_API_KEY also sets ZAI_API_KEY.
-const NORMALIZED_ALIASES: Readonly<Record<string, string>> = { Z_AI_API_KEY: "ZAI_API_KEY" };
 
 function appliesConfigVariable(name: string, value: string): boolean {
   return (
@@ -48,13 +47,13 @@ export function openClawConfigEnvironmentNames(configuration: unknown): Readonly
     const name = rawName.trim();
     if (
       typeof value === "string" &&
-      PORTABLE_NAME.test(name) &&
+      OPENCLAW_PORTABLE_ENV_NAME.test(name) &&
       appliesConfigVariable(name, value)
     ) {
       names.add(name);
     }
   }
-  for (const [alias, name] of Object.entries(NORMALIZED_ALIASES)) {
+  for (const [alias, name] of Object.entries(OPENCLAW_NORMALIZED_ENV_ALIASES)) {
     if (names.has(alias)) {
       names.add(name);
     }

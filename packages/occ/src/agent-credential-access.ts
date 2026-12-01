@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import type { CredentialSourceDrivers } from "./credential-source-drivers.ts";
 import { validatePluginCredentialSources } from "./agent-plugin-validation.ts";
 import {
@@ -10,6 +11,8 @@ import {
   MAX_AGENT_CREDENTIAL_SOURCES,
   isAllowedDirectCredentialEnvironment,
   isSecretHarnessAuth,
+  isStandardHttpMethod,
+  validRequestPath,
   type AccessBinding,
   type Agent,
   type AgentCredentialSourceBinding,
@@ -21,6 +24,7 @@ import {
   type CredentialSourceSnapshot,
   type HarnessAuthBinding,
   type InspectedPluginPackage,
+  type OAuthConnectionTemplateVersion,
   type PluginDriver,
   type PluginDeploymentDescription,
   type RevisionHarnessDescriptor,
@@ -45,6 +49,26 @@ import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 
 type AgentOperateSource = SecretReference | CredentialSourceReference;
+
+const directTemplateDnsHostPattern =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function isDirectTemplateDnsHost(host: string): boolean {
+  return (
+    typeof host === "string" &&
+    host.length > 0 &&
+    host.length <= 253 &&
+    !host.startsWith("*.") &&
+    isIP(host) === 0 &&
+    directTemplateDnsHostPattern.test(host)
+  );
+}
+
+export interface DirectTemplateCredentialBinding {
+  readonly binding: AgentCredentialSourceBinding & { readonly environment: string };
+  readonly source: Readonly<Extract<StoredCredentialSource, { ownerCapability: "token_service" }>>;
+  readonly template: ConnectionTemplateVersion;
+}
 
 interface AgentCredentialAccessDependencies {
   readonly authority: Pick<
@@ -93,7 +117,7 @@ export function parseAgentCredentialSources(
           !isAllowedDirectCredentialEnvironment(record.environment) ||
           seenEnvironments.has(record.environment)
         ) {
-          throw new ScopeViolationError("The Agent credential sources are invalid.");
+          throw new AgentCredentialSourceBindingError("The Agent credential sources are invalid.");
         }
         seenEnvironments.add(record.environment);
         return Object.freeze({ sourceId, environment: record.environment });
@@ -188,9 +212,14 @@ export function createAgentCredentialAccess({
     namespaceId: string,
     bindings: readonly AgentCredentialSourceBinding[],
     harnessAuth: HarnessAuthBinding | null | undefined,
-  ): Promise<readonly StoredCredentialSource[]> {
+  ): Promise<{
+    readonly sources: readonly StoredCredentialSource[];
+    readonly directBindings: readonly DirectTemplateCredentialBinding[];
+  }> {
     const sources: StoredCredentialSource[] = [];
-    for (const { sourceId } of bindings) {
+    const directBindings: DirectTemplateCredentialBinding[] = [];
+    for (const binding of bindings) {
+      const { sourceId, environment } = binding;
       await authorizeSourceOperate(principalId, namespaceId, sourceId);
       const source = await state.credentialSources.lockCredentialSource(namespaceId, sourceId);
       if (source === undefined || source.state !== "ready") {
@@ -208,24 +237,59 @@ export function createAgentCredentialAccess({
       if (isManagedTokenServiceSource(source)) {
         requireTokenServiceOwner(source.tokenServiceInstanceId);
         if (source.type === "github-app-installation") {
+          if (environment !== undefined) {
+            throw new AgentCredentialSourceBindingError(
+              "A GitHub App credential source cannot specify a custom environment variable.",
+            );
+          }
           sources.push(source);
           continue;
         }
-        if (
-          source.connectionTemplateId !== undefined ||
-          (source.type !== "static" &&
-            (source.type !== "oauth2-refresh-token" || source.consent.kind !== "builtin_codex"))
-        ) {
-          throw new ResourceStateConflictError(
-            "Template-associated Source admission is not implemented.",
-          );
-        }
-        if (harnessAuth?.method !== "credential_source" || harnessAuth.sourceId !== source.id) {
+        const isModelSource =
+          harnessAuth?.method === "credential_source" && harnessAuth.sourceId === source.id;
+        if (isModelSource) {
+          if (environment !== undefined) {
+            throw new AgentCredentialSourceBindingError(
+              "The Harness authentication credential source cannot specify a custom environment variable.",
+            );
+          }
+          if (
+            source.connectionTemplateId !== undefined ||
+            (source.type !== "static" &&
+              (source.type !== "oauth2-refresh-token" || source.consent.kind !== "builtin_codex"))
+          ) {
+            throw new ResourceStateConflictError(
+              "Template-associated Source admission is not implemented.",
+            );
+          }
+        } else if (source.connectionTemplateId !== undefined) {
+          if (environment === undefined) {
+            throw new AgentCredentialSourceBindingError(
+              "A direct template-associated credential source requires an environment variable.",
+            );
+          }
+          const template = await qualifyTemplateCredentialSource(state, namespaceId, source);
+          directBindings.push({
+            binding: { sourceId, environment },
+            source,
+            template,
+          });
+        } else {
+          if (environment !== undefined) {
+            throw new AgentCredentialSourceBindingError(
+              "Only direct template-associated credential sources may specify an environment variable.",
+            );
+          }
           throw new ResourceStateConflictError(
             "This TokenService source must authenticate the selected Agent Harness.",
           );
         }
       } else {
+        if (environment !== undefined) {
+          throw new AgentCredentialSourceBindingError(
+            "Only direct template-associated credential sources may specify an environment variable.",
+          );
+        }
         if (source.ownerCapability !== "credential_proxy" || source.egress === undefined) {
           throw new ResourceStateConflictError("Re-enroll this credential with TokenService.");
         }
@@ -234,7 +298,7 @@ export function createAgentCredentialAccess({
       sources.push(source);
     }
     assertHarnessSourceListed(bindings, harnessAuth);
-    return sources;
+    return { sources, directBindings };
   }
 
   /** An unrelated draft edit retains staged placement only while the Agent can use every selected Source. */
@@ -282,21 +346,25 @@ export function createAgentCredentialAccess({
     return staged;
   }
 
-  /** Qualify readable Plugin Source metadata without using its credential. */
-  async function qualifyPluginCredentialSource(
+  /** Shared metadata and consent qualification for template-associated TokenService Sources. */
+  async function qualifyAssociatedTemplate(
     state: PlatformReadView,
     namespaceId: string,
     source: Readonly<CredentialSource>,
-  ): Promise<ConnectionTemplateVersion> {
+    label: string,
+  ): Promise<{
+    readonly current: ConnectionTemplateVersion;
+    readonly consent?: OAuthConnectionTemplateVersion;
+  }> {
     if (source.namespaceId !== namespaceId || source.state !== "ready") {
       throw new ResourceStateConflictError(
-        "The Plugin connection requires a ready TokenService Source.",
+        `The ${label} connection requires a ready TokenService Source.`,
       );
     }
     requireTokenServiceOwner(source.tokenServiceInstanceId);
     if (source.connectionTemplateId === undefined) {
       throw new ResourceStateConflictError(
-        "The Plugin Source requires an associated Connection Template.",
+        `The ${label} Source requires an associated Connection Template.`,
       );
     }
     const template = await state.connectionTemplates.findConnectionTemplate(
@@ -304,17 +372,17 @@ export function createAgentCredentialAccess({
     );
     if (!template || (template.namespaceId !== undefined && template.namespaceId !== namespaceId)) {
       throw new ResourceStateConflictError(
-        "The Plugin Source's Connection Template is unavailable.",
+        `The ${label} Source's Connection Template is unavailable.`,
       );
     }
     const current = template.current;
     if (source.type === "static") {
       if (current.mode !== "static_bearer") {
         throw new ResourceStateConflictError(
-          "The static Plugin Source requires a static bearer Connection Template.",
+          `The static ${label} Source requires a static bearer Connection Template.`,
         );
       }
-      return current;
+      return { current };
     }
     if (
       current.mode === "static_bearer" ||
@@ -324,7 +392,7 @@ export function createAgentCredentialAccess({
       source.consent.revokedAt !== undefined
     ) {
       throw new ResourceStateConflictError(
-        "The Plugin Source requires active consent for an OAuth Connection Template.",
+        `The ${label} Source requires active consent for an OAuth Connection Template.`,
       );
     }
     const consent =
@@ -336,7 +404,7 @@ export function createAgentCredentialAccess({
           );
     if (!consent) {
       throw new ResourceStateConflictError(
-        "The Plugin Source's original OAuth consent version is unavailable.",
+        `The ${label} Source's original OAuth consent version is unavailable.`,
       );
     }
     if (
@@ -345,18 +413,86 @@ export function createAgentCredentialAccess({
       current.tokenUrl !== consent.tokenUrl
     ) {
       throw new ResourceStateConflictError(
-        "Reconnect the Plugin Source after its Connection Template mode, issuer, or token endpoint changes.",
+        `Reconnect the ${label} Source after its Connection Template mode, issuer, or token endpoint changes.`,
       );
     }
+    return { current, consent };
+  }
+
+  /** Qualify readable Plugin Source metadata without using its credential. */
+  async function qualifyPluginCredentialSource(
+    state: PlatformReadView,
+    namespaceId: string,
+    source: Readonly<CredentialSource>,
+  ): Promise<ConnectionTemplateVersion> {
+    const { current, consent } = await qualifyAssociatedTemplate(
+      state,
+      namespaceId,
+      source,
+      "Plugin",
+    );
     if (
       current.mode === "mcp_discovery" &&
       (!current.mcp ||
-        !consent.mcp ||
+        !consent?.mcp ||
         current.mcp.resource !== consent.mcp.resource ||
         current.mcp.serverUrl !== consent.mcp.serverUrl)
     ) {
       throw new ResourceStateConflictError(
         "The Plugin Source's MCP resource and server URL must match its original consent.",
+      );
+    }
+    return current;
+  }
+
+  /** Qualify a direct template-associated Credential Source against its approved Template. */
+  async function qualifyTemplateCredentialSource(
+    state: PlatformReadView,
+    namespaceId: string,
+    source: Readonly<CredentialSource>,
+  ): Promise<ConnectionTemplateVersion> {
+    const { current } = await qualifyAssociatedTemplate(state, namespaceId, source, "direct");
+    if (current.mode === "mcp_discovery") {
+      throw new ResourceStateConflictError(
+        "Direct Credential Source attachment does not support MCP discovery Connection Templates.",
+      );
+    }
+    if (current.mode === "static_bearer") {
+      if (
+        current.destinations.length === 0 ||
+        current.destinations.some(
+          (destination) =>
+            !isDirectTemplateDnsHost(destination.host) ||
+            destination.port !== 443 ||
+            !validRequestPath(destination.path, true) ||
+            !isStandardHttpMethod(destination.method),
+        )
+      ) {
+        throw new ResourceStateConflictError(
+          "Direct static bearer Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and standard HTTP methods.",
+        );
+      }
+      return current;
+    }
+    if (current.issuerVerification === undefined) {
+      throw new ResourceStateConflictError(
+        "Direct OAuth Credential Sources require a manual Connection Template with verified endpoints.",
+      );
+    }
+    if (
+      current.destinations.length === 0 ||
+      current.destinations.some(
+        (destination) =>
+          !isDirectTemplateDnsHost(destination.host) ||
+          destination.port !== 443 ||
+          !validRequestPath(destination.path, true) ||
+          destination.methods === undefined ||
+          destination.methods.length === 0 ||
+          !destination.methods.every(isStandardHttpMethod),
+      )
+    ) {
+      throw new ResourceStateConflictError(
+        "Direct manual OAuth Connection Templates require DNS hostnames on port 443 with canonical HTTP paths and explicit standard HTTP methods.",
       );
     }
     return current;
@@ -413,7 +549,10 @@ export function createAgentCredentialAccess({
     }
     const attached =
       explicit.length === 0
-        ? []
+        ? {
+            sources: [] as readonly StoredCredentialSource[],
+            directBindings: [] as readonly DirectTemplateCredentialBinding[],
+          }
         : await authorizeAgentCredentialSources(
             state,
             principalId,
@@ -421,13 +560,16 @@ export function createAgentCredentialAccess({
             explicit,
             agent.harnessAuth,
           );
+    const directTemplates = new Map(
+      attached.directBindings.map(({ source, template }) => [source.id, template]),
+    );
     const plugin = await authorizePluginCredentialSources(
       state,
       principalId,
       agent.namespaceId,
       selected,
       (sourceId) => state.credentialSources.lockCredentialSource(agent.namespaceId, sourceId),
-      attached,
+      attached.sources,
     );
     const { sources } = plugin;
     if (sources.length > MAX_AGENT_CREDENTIAL_SOURCES) {
@@ -456,7 +598,7 @@ export function createAgentCredentialAccess({
       });
       compute.validateHarnessCredentialSources?.(harness, [source]);
       if (isManagedTokenServiceSource(source)) {
-        const current = plugin.templates.get(sourceId);
+        const current = plugin.templates.get(sourceId) ?? directTemplates.get(sourceId);
         snapshots.push({
           sourceId,
           tokenServiceInstanceId: source.tokenServiceInstanceId,
@@ -477,6 +619,7 @@ export function createAgentCredentialAccess({
       snapshots: immutableCopy(snapshots),
       descriptions,
       templates: plugin.templates,
+      directBindings: attached.directBindings,
     };
   }
 
@@ -677,6 +820,7 @@ export function createAgentCredentialAccess({
     authorizeAgentCredentialSources,
     authorizePluginCredentialSources,
     qualifyPluginCredentialSource,
+    qualifyTemplateCredentialSource,
     savedStagedPluginIds,
     admitCredentialSources,
     ensureAgentOperateGrants,

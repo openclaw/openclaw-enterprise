@@ -6695,7 +6695,9 @@ export class ControllerWorker {
       );
       if (
         withdrawal?.state === "revoked" &&
-        (consumer.kind === "plugin" || consumer.kind === "repository")
+        (consumer.kind === "plugin" ||
+          consumer.kind === "repository" ||
+          consumer.kind === "credential_source")
       ) {
         continue;
       }

@@ -72,6 +72,8 @@ import {
   loadSelectedOpenShellAgentInstallation,
 } from "./sandbox-driver-installation-fixture.ts";
 import { attachStagedBoxKubernetesHarness } from "./strands-box-staged-fixture.ts";
+import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
+import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 type Wire = Record<string, unknown>;
 
@@ -3488,6 +3490,1316 @@ test(
         } finally {
           assert.ok(Reflect.set(compute, "apiClients", retirementClients));
         }
+      },
+    );
+
+    await t.test(
+      "direct template-associated Credential Sources enforce AC-1 admission and isolation",
+      async (sub) => {
+        const issuer = "https://oauth.direct.example";
+        const tokenUrl = `${issuer}/token`;
+        const oauthIssuer = oauthIssuerWithTransport({
+          resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
+          async fetchMetadata(value) {
+            const url = new URL(String(value));
+            if (url.origin === issuer) {
+              return Response.json({
+                issuer,
+                authorization_endpoint: `${issuer}/authorize`,
+                token_endpoint: tokenUrl,
+                revocation_endpoint: `${issuer}/revoke`,
+                response_types_supported: ["code"],
+                token_endpoint_auth_methods_supported: [
+                  "none",
+                  "client_secret_basic",
+                  "client_secret_post",
+                ],
+              });
+            }
+            return new Response(null, { status: 404 });
+          },
+        });
+
+        const createdDirectNamespace = await inject("POST", "/namespaces", {
+          name: `Direct ${randomUUID()}`,
+        });
+        assert.equal(createdDirectNamespace.statusCode, 201, createdDirectNamespace.body);
+        const directNamespaceId: string = createdDirectNamespace.json().data.id;
+        await controller.handleNamespaceLifecycle(principal.id, directNamespaceId, "ready");
+        const directBase = `/namespaces/${directNamespaceId}`;
+        const directKubeNs = core.addNamespace(directNamespaceId);
+        Object.assign(core.namespaces.get(directKubeNs)!, {
+          apiVersion: "v1",
+          kind: "Namespace",
+        });
+
+        const openclawConfigValues = createHarnessConfiguration("openclaw", "gpt-4.1");
+        const openclawConfigRes = await inject("POST", `${directBase}/configurations`, {
+          kind: "agent",
+          values: openclawConfigValues,
+        });
+        assert.equal(openclawConfigRes.statusCode, 201, openclawConfigRes.body);
+        const openclawConfigurationId: string = openclawConfigRes.json().data.id;
+
+        const codexConfigRes = await inject("POST", `${directBase}/configurations`, {
+          kind: "agent",
+          values: createHarnessConfiguration("codex", "gpt-5.4"),
+        });
+        assert.equal(codexConfigRes.statusCode, 201, codexConfigRes.body);
+        const codexConfigurationId: string = codexConfigRes.json().data.id;
+
+        const crmGrant = {
+          id: "crm-api",
+          binary: "/usr/bin/curl",
+          host: "api.crm.example",
+          ports: [{ from: 80, to: 445 }],
+        };
+        const crmAlternateGrant = {
+          id: "crm-api-alt",
+          binary: "/usr/local/bin/node",
+          host: "api.crm.example",
+          ports: [{ from: 443, to: 443 }],
+        };
+        const crmWildcardGrant = {
+          id: "crm-wildcard",
+          binary: "/usr/bin/curl",
+          host: "*.crm.example",
+          ports: [{ from: 443, to: 443 }],
+        };
+        const billingGrant = {
+          id: "billing-api",
+          binary: "/usr/bin/curl",
+          host: "api.billing.example",
+          ports: [{ from: 443, to: 443 }],
+        };
+        const directInstallation = {
+          ...buildSandboxInstallation(),
+          sandboxNetworkPolicyCeiling: [
+            {
+              id: "openclaw-model",
+              binary: "/usr/local/bin/node",
+              host: "api.openai.com",
+              ports: [{ from: 443, to: 443 }],
+            },
+            {
+              id: "codex-model",
+              binary: OPEN_SHELL_CODEX_BINARIES[0],
+              host: "api.openai.com",
+              ports: [{ from: 443, to: 443 }],
+            },
+            crmGrant,
+            crmAlternateGrant,
+            crmWildcardGrant,
+            billingGrant,
+            slackGrant,
+          ],
+          runtime: { nativeWorkerSupport: "custom-image" },
+        };
+        const directBaseline =
+          directInstallation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
+        directBaseline.name = "baseline";
+        directBaseline.endpoints[0]!.host = "baseline.example.test";
+
+        const directTransport = await controlledRetirementTransport(
+          sub,
+          directNamespaceId,
+          directKubeNs,
+        );
+        const directRuntime = await loadSelectedOpenShellAgentInstallation(sub, {
+          installation: directInstallation,
+          computeId: controller.selectedDriver("compute").id,
+          tokenServiceId: "occ",
+          core,
+          gatewayClient: directTransport.client,
+        });
+
+        function buildStagedController(overrides: {
+          readonly supportsCredentialDeployment?: NonNullable<
+            ConstructorParameters<typeof OpenClawController>[1]
+          >["supportsCredentialDeployment"];
+          readonly agentModelGrant?: NonNullable<
+            ConstructorParameters<typeof OpenClawController>[1]
+          >["agentModelGrant"];
+        }) {
+          const staged = new OpenClawController(controller.installation, {
+            state,
+            ...installationControllerOptions(directRuntime.installation),
+            oauthIssuer,
+            credentialSourceDelivery: credentialSourceDeliveryBinding(directRuntime),
+            namespaceLifecycleBindings: directRuntime.namespaceLifecycleBindings,
+            backends: directRuntime.installation.backend,
+            recordOperations: true,
+            ...(overrides.supportsCredentialDeployment === undefined
+              ? {}
+              : { supportsCredentialDeployment: overrides.supportsCredentialDeployment }),
+            ...(overrides.agentModelGrant === undefined
+              ? {}
+              : { agentModelGrant: overrides.agentModelGrant }),
+          });
+          for (const capability of ["iam", "configuration", "secret"] as const) {
+            const selected = controller.selectedDriver(capability);
+            staged.registerDriver(selected);
+            staged.selectDriver(capability, selected.id);
+          }
+          staged.registerDriver(directRuntime.computeDriver);
+          staged.selectDriver("compute", directRuntime.computeDriver.id);
+          installSelectedSandboxDrivers(staged, directRuntime);
+          staged.registerDriver(owner);
+          staged.selectDriver("token_service", owner.id);
+          staged.installPluginDrivers([new OCCPluginDriver()]);
+          return staged;
+        }
+
+        const defaultOpenShellController = buildStagedController({});
+        assert.equal(
+          await defaultOpenShellController.activateTokenServiceInstance(owner.id, storeIdentity),
+          instanceId,
+        );
+        const defaultOpenShellApp = createApp(defaultOpenShellController);
+
+        const admissionController = buildStagedController({
+          supportsCredentialDeployment: () => true,
+        });
+        assert.equal(
+          await admissionController.activateTokenServiceInstance(owner.id, storeIdentity),
+          instanceId,
+        );
+        const admissionApp = createApp(admissionController);
+
+        const wholeAgentController = buildStagedController({
+          agentModelGrant: () => STOCK_RESPONSES_MATCH,
+          supportsCredentialDeployment: () => true,
+        });
+        assert.equal(
+          await wholeAgentController.activateTokenServiceInstance(owner.id, storeIdentity),
+          instanceId,
+        );
+        const wholeAgentApp = createApp(wholeAgentController);
+
+        const directRequest = async (
+          method: string,
+          path: string,
+          body: object | undefined,
+          expectedStatus: number,
+          targetApp = admissionApp,
+        ) => {
+          const res = await inject(method, path, body, targetApp);
+          assert.equal(res.statusCode, expectedStatus, `${method} ${path}: ${res.body}`);
+          return expectedStatus === 204 ? undefined : res.json();
+        };
+
+        const createDirectStaticSource = async (
+          name: string,
+          options: { config?: object; connectionTemplateId?: string },
+        ) => {
+          const secret = randomUUID();
+          material.push(secret);
+          return (
+            await directRequest(
+              "POST",
+              `${directBase}/credential-sources`,
+              { name, type: "static", ...options, secret },
+              201,
+            )
+          ).data;
+        };
+
+        // 1. Create model Source (OpenAI preset).
+        const modelSource = await createDirectStaticSource("Direct Model Source", {
+          config: { provider_preset: "openai" },
+        });
+
+        // 2. Create static_bearer Template (v1 -> bumped to v2) and enroll static direct Source.
+        const crmTemplateV1 = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: directNamespaceId,
+              displayName: "CRM API",
+              mode: "static_bearer",
+              destinations: [{ method: "GET", host: "api.crm.example", port: 443, path: "/v1/**" }],
+            },
+            201,
+          )
+        ).data;
+        const crmTemplateV2 = (
+          await directRequest(
+            "PATCH",
+            `/connection-templates/${crmTemplateV1.id}`,
+            {
+              mode: "static_bearer",
+              destinations: [
+                { method: "GET", host: "api.crm.example", port: 443, path: "/v1/contacts/**" },
+                { method: "POST", host: "api.crm.example", port: 443, path: "/v1/contacts" },
+              ],
+            },
+            200,
+          )
+        ).data;
+        assert.equal(crmTemplateV2.current.version, 2);
+        const crmSource = await createDirectStaticSource("CRM Direct Source", {
+          connectionTemplateId: crmTemplateV1.id,
+        });
+
+        // 3. Create verified manual OAuth Template with explicit HTTP methods and active consent Source.
+        const oauthClient = (
+          await directRequest(
+            "POST",
+            "/credential-clients",
+            {
+              namespaceId: directNamespaceId,
+              kind: "oauth2",
+              displayName: "Billing Client",
+              issuer,
+              clientId: `client-${randomUUID()}`,
+              tokenEndpointAuthMethod: "client_secret_post",
+              clientSecret: randomUUID(),
+            },
+            201,
+          )
+        ).data;
+        const billingTemplate = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: directNamespaceId,
+              displayName: "Billing Manual OAuth API",
+              mode: "manual",
+              issuer,
+              authorizationUrl: `${issuer}/authorize`,
+              tokenUrl,
+              scopes: ["billing:read", "billing:write"],
+              authorizationParameters: {},
+              destinations: [
+                {
+                  host: "api.billing.example",
+                  port: 443,
+                  path: "/v2/invoices/**",
+                  methods: ["GET", "POST"],
+                },
+              ],
+            },
+            201,
+          )
+        ).data;
+        assert.ok(billingTemplate.current.issuerVerification);
+        const billingSource = await owner.createSource(
+          {
+            type: "oauth2-refresh-token",
+            namespaceId: directNamespaceId,
+            name: "Billing OAuth Direct Source",
+            connectionTemplateId: billingTemplate.id,
+            consent: {
+              kind: "connection_template",
+              version: billingTemplate.current.version,
+              oauthClientId: oauthClient.id,
+              ownerPrincipalId: principal.id,
+            },
+            grant: {
+              accessToken: randomUUID(),
+              refreshToken: randomUUID(),
+              expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+              requestedScopes: ["billing:read"],
+              grantedScopes: ["billing:read"],
+            },
+          },
+          AbortSignal.timeout(5_000),
+        );
+
+        // 4. Negative Templates & Sources for qualification tests.
+        const wildcardMethodTemplate = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: directNamespaceId,
+              displayName: "Wildcard Method Static",
+              mode: "static_bearer",
+              destinations: [{ method: "*", host: "api.crm.example", port: 443, path: "/v1/**" }],
+            },
+            201,
+          )
+        ).data;
+        const wildcardMethodSource = await createDirectStaticSource("Wildcard Method Source", {
+          connectionTemplateId: wildcardMethodTemplate.id,
+        });
+
+        const non443Template = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: directNamespaceId,
+              displayName: "Non-443 Static",
+              mode: "static_bearer",
+              destinations: [
+                { method: "GET", host: "api.crm.example", port: 8443, path: "/v1/**" },
+              ],
+            },
+            201,
+          )
+        ).data;
+        const non443Source = await createDirectStaticSource("Non-443 Source", {
+          connectionTemplateId: non443Template.id,
+        });
+
+        const ipv4Template = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: directNamespaceId,
+              displayName: "IPv4 Static",
+              mode: "static_bearer",
+              destinations: [{ method: "GET", host: "10.0.0.10", port: 443, path: "/v1/**" }],
+            },
+            201,
+          )
+        ).data;
+        const ipv4Source = await createDirectStaticSource("IPv4 Source", {
+          connectionTemplateId: ipv4Template.id,
+        });
+
+        const pluginOnlyOAuthTemplate = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: directNamespaceId,
+              displayName: "Plugin-Only Manual OAuth",
+              mode: "manual",
+              issuer,
+              authorizationUrl: `${issuer}/authorize`,
+              tokenUrl,
+              scopes: ["read"],
+              authorizationParameters: {},
+              destinations: [{ host: "api.billing.example", port: 443, path: "/v2/**" }],
+            },
+            201,
+          )
+        ).data;
+        const pluginOnlyOAuthSource = await owner.createSource(
+          {
+            type: "oauth2-refresh-token",
+            namespaceId: directNamespaceId,
+            name: "Plugin-Only OAuth Source",
+            connectionTemplateId: pluginOnlyOAuthTemplate.id,
+            consent: {
+              kind: "connection_template",
+              version: pluginOnlyOAuthTemplate.current.version,
+              oauthClientId: oauthClient.id,
+              ownerPrincipalId: principal.id,
+            },
+            grant: {
+              accessToken: randomUUID(),
+              refreshToken: randomUUID(),
+              expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+              requestedScopes: ["read"],
+              grantedScopes: ["read"],
+            },
+          },
+          AbortSignal.timeout(5_000),
+        );
+
+        const unverifiedOAuthTemplate = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: directNamespaceId,
+              displayName: "Unverified Manual OAuth",
+              mode: "manual",
+              issuer,
+              authorizationUrl: `${issuer}/authorize`,
+              tokenUrl,
+              scopes: ["read"],
+              authorizationParameters: {},
+              destinations: [
+                { host: "api.billing.example", port: 443, path: "/v2/**", methods: ["GET"] },
+              ],
+            },
+            201,
+          )
+        ).data;
+        const unverifiedOAuthSource = await owner.createSource(
+          {
+            type: "oauth2-refresh-token",
+            namespaceId: directNamespaceId,
+            name: "Unverified OAuth Source",
+            connectionTemplateId: unverifiedOAuthTemplate.id,
+            consent: {
+              kind: "connection_template",
+              version: unverifiedOAuthTemplate.current.version,
+              oauthClientId: oauthClient.id,
+              ownerPrincipalId: principal.id,
+            },
+            grant: {
+              accessToken: randomUUID(),
+              refreshToken: randomUUID(),
+              expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+              requestedScopes: ["read"],
+              grantedScopes: ["read"],
+            },
+          },
+          AbortSignal.timeout(5_000),
+        );
+        await state.transact((unit) =>
+          unit.connectionTemplates.updateConnectionTemplate(unverifiedOAuthTemplate.id, {
+            version: {
+              templateId: unverifiedOAuthTemplate.id,
+              version: 2,
+              mode: "manual",
+              issuer,
+              authorizationUrl: `${issuer}/authorize`,
+              tokenUrl,
+              scopes: ["read"],
+              authorizationParameters: {},
+              destinations: [
+                { host: "api.billing.example", port: 443, path: "/v2/**", methods: ["GET"] },
+              ],
+              createdAt: new Date().toISOString(),
+            },
+          }),
+        );
+
+        const mcpTemplateId = `ctp_${randomUUID()}`;
+        const mcpTemplate = await state.transact((unit) =>
+          unit.connectionTemplates.createConnectionTemplate({
+            id: mcpTemplateId,
+            namespaceId: directNamespaceId,
+            displayName: "MCP Discovery Template",
+            createdAt: new Date().toISOString(),
+            current: {
+              templateId: mcpTemplateId,
+              version: 1,
+              mode: "mcp_discovery",
+              issuer,
+              authorizationUrl: `${issuer}/authorize`,
+              tokenUrl,
+              scopes: ["read"],
+              authorizationParameters: {},
+              destinations: [{ host: "mcp.example.test", port: 443, path: "/mcp" }],
+              mcp: {
+                serverUrl: "https://mcp.example.test/mcp",
+                resource: "https://mcp.example.test",
+              },
+              observed: {
+                serverUrl: "https://mcp.example.test/mcp",
+                resource: "https://mcp.example.test",
+                issuers: [issuer],
+                requestedScopes: ["read"],
+                issuer,
+                authorizationUrl: `${issuer}/authorize`,
+                tokenUrl,
+              },
+              issuerVerification: { tokenEndpointAuthMethods: ["client_secret_post"] },
+              createdAt: new Date().toISOString(),
+            },
+          }),
+        );
+        const mcpSource = await owner.createSource(
+          {
+            type: "oauth2-refresh-token",
+            namespaceId: directNamespaceId,
+            name: "MCP Discovery Source",
+            connectionTemplateId: mcpTemplate.id,
+            consent: {
+              kind: "connection_template",
+              version: 1,
+              oauthClientId: oauthClient.id,
+              ownerPrincipalId: principal.id,
+            },
+            grant: {
+              accessToken: randomUUID(),
+              refreshToken: randomUUID(),
+              expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+              requestedScopes: ["read"],
+              grantedScopes: ["read"],
+            },
+          },
+          AbortSignal.timeout(5_000),
+        );
+
+        // 5. Draft validation & authorization rejection checks.
+        const directRoleId = `role-${randomUUID()}`;
+        await pool.query(
+          "INSERT INTO occ.iam_roles (id,name,permissions) VALUES ($1,$2,$3::jsonb)",
+          [
+            directRoleId,
+            "Limited direct author",
+            JSON.stringify([
+              { action: "create", resourceKind: "agent" },
+              { action: "read", resourceKind: "configuration" },
+              { action: "read", resourceKind: "namespace" },
+            ]),
+          ],
+        );
+        const memberEmail = `direct-member-${randomUUID()}@example.test`;
+        const memberPassword = randomUUID();
+        const memberAccount = (
+          await directRequest(
+            "POST",
+            "/api/auth/accounts",
+            {
+              name: "Direct member",
+              email: memberEmail,
+              password: memberPassword,
+              roleId: directRoleId,
+            },
+            201,
+            app,
+          )
+        ).data;
+        await pool.query(
+          "INSERT INTO occ.iam_access_bindings (id,namespace_id,identity_subject_id,role_id) VALUES ($1,$2,$3,$4)",
+          [`binding-${randomUUID()}`, directNamespaceId, memberAccount.principalId, directRoleId],
+        );
+        const memberSession = await signInToControllerApp(admissionApp, {
+          email: memberEmail,
+          password: memberPassword,
+        });
+        const unauthorizedDraft = await admissionApp.inject({
+          method: "POST",
+          url: `${directBase}/agents`,
+          headers: {
+            host: new URL(memberSession.origin).host,
+            ...authenticatedHeaders(memberSession),
+          },
+          payload: {
+            name: `Unauthorized direct ${randomUUID()}`,
+            configurationId: openclawConfigurationId,
+            executionMode: "dedicated",
+            credentialSources: [{ sourceId: crmSource.id, environment: "CRM_API_TOKEN" }],
+          },
+        });
+        assert.equal(unauthorizedDraft.statusCode, 403, unauthorizedDraft.body);
+
+        // Missing environment on direct template Source -> 400.
+        await directRequest(
+          "POST",
+          `${directBase}/agents`,
+          {
+            name: `Missing env ${randomUUID()}`,
+            configurationId: openclawConfigurationId,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+            credentialSources: [{ sourceId: modelSource.id }, { sourceId: crmSource.id }],
+          },
+          400,
+        );
+
+        // Duplicate environment across two direct Sources -> 400.
+        await directRequest(
+          "POST",
+          `${directBase}/agents`,
+          {
+            name: `Duplicate env ${randomUUID()}`,
+            configurationId: openclawConfigurationId,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+            credentialSources: [
+              { sourceId: modelSource.id },
+              { sourceId: crmSource.id, environment: "SHARED_TOKEN" },
+              { sourceId: billingSource.id, environment: "SHARED_TOKEN" },
+            ],
+          },
+          400,
+        );
+
+        // Denylisted environment names -> 400.
+        for (const blockedEnv of [
+          "PATH",
+          "LD_PRELOAD",
+          "OCE_DIRECT_API_0",
+          "GITHUB_TOKEN",
+          "OPENAI_API_KEY",
+          "OPENCLAW_STATE_DIR",
+          "GIT_SSH_COMMAND",
+        ]) {
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Blocked env ${blockedEnv} ${randomUUID()}`,
+              configurationId: openclawConfigurationId,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [
+                { sourceId: modelSource.id },
+                { sourceId: crmSource.id, environment: blockedEnv },
+              ],
+            },
+            400,
+          );
+        }
+
+        // Forbidden environment on harnessAuth.sourceId (preset model Source AND template-associated Source) -> 400.
+        await directRequest(
+          "POST",
+          `${directBase}/agents`,
+          {
+            name: `Env on preset model ${randomUUID()}`,
+            configurationId: openclawConfigurationId,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+            credentialSources: [{ sourceId: modelSource.id, environment: "MODEL_ALIAS" }],
+          },
+          400,
+        );
+        await directRequest(
+          "POST",
+          `${directBase}/agents`,
+          {
+            name: `Env on template model ${randomUUID()}`,
+            configurationId: openclawConfigurationId,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: crmSource.id },
+            credentialSources: [{ sourceId: crmSource.id, environment: "CRM_API_TOKEN" }],
+          },
+          400,
+        );
+
+        // Invalid Templates rejected on draft save (409).
+        for (const [label, badSource] of [
+          ["wildcard method", wildcardMethodSource],
+          ["non-443 port", non443Source],
+          ["IPv4 host", ipv4Source],
+          ["manual OAuth without methods", pluginOnlyOAuthSource],
+          ["unverified manual OAuth", unverifiedOAuthSource],
+          ["mcp_discovery", mcpSource],
+        ] as const) {
+          const res = await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Bad template ${label} ${randomUUID()}`,
+              configurationId: openclawConfigurationId,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [
+                { sourceId: modelSource.id },
+                { sourceId: badSource.id, environment: "BAD_TEMPLATE_TOKEN" },
+              ],
+            },
+            409,
+          );
+          assert.equal(res.error.code, "RESOURCE_CONFLICT", label);
+        }
+
+        // Configuration secretBindings env collision on createAgent (409) & updateAgent (409).
+        const secretBindingConfig = (
+          await directRequest(
+            "POST",
+            `${directBase}/configurations`,
+            {
+              kind: "agent",
+              values: { ...openclawConfigValues, cron: { webhookToken: "${CRM_API_TOKEN}" } },
+              secretBindings: {
+                CRM_API_TOKEN: {
+                  source: {
+                    kind: "credential_source",
+                    namespaceId: directNamespaceId,
+                    id: modelSource.id,
+                  },
+                },
+              },
+            },
+            201,
+          )
+        ).data;
+        await directRequest(
+          "POST",
+          `${directBase}/agents`,
+          {
+            name: `Secret binding collision ${randomUUID()}`,
+            configurationId: secretBindingConfig.id,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+            credentialSources: [
+              { sourceId: modelSource.id },
+              { sourceId: crmSource.id, environment: "CRM_API_TOKEN" },
+            ],
+          },
+          409,
+        );
+
+        // 6. Save valid Dedicated OpenClaw draft with static (v2) + manual OAuth (v1) direct Sources.
+        const openclawAgent = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Direct OpenClaw ${randomUUID()}`,
+              configurationId: openclawConfigurationId,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [
+                { sourceId: modelSource.id },
+                { sourceId: crmSource.id, environment: "CRM_API_TOKEN" },
+                { sourceId: billingSource.id, environment: "BILLING_API_TOKEN" },
+              ],
+            },
+            201,
+          )
+        ).data;
+        assert.deepEqual(openclawAgent.credentialSources, [
+          { sourceId: modelSource.id },
+          { sourceId: crmSource.id, environment: "CRM_API_TOKEN" },
+          { sourceId: billingSource.id, environment: "BILLING_API_TOKEN" },
+        ]);
+
+        // Switching harnessAuth onto a retained direct Source with environment via PATCH -> 400.
+        await directRequest(
+          "PATCH",
+          `${directBase}/agents/${openclawAgent.id}`,
+          {
+            configurationId: openclawConfigurationId,
+            harnessAuth: { method: "credential_source", sourceId: crmSource.id },
+          },
+          400,
+        );
+
+        // Updating to a Configuration whose secretBindings collide with retained direct env -> 409.
+        await directRequest(
+          "PATCH",
+          `${directBase}/agents/${openclawAgent.id}`,
+          { configurationId: secretBindingConfig.id },
+          409,
+        );
+
+        // Sandbox policy editing is allowed for direct-template drafts without a staged model source.
+        const directOnlyDraft = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Direct only draft ${randomUUID()}`,
+              configurationId: openclawConfigurationId,
+              executionMode: "dedicated",
+              harnessAuth: null,
+              credentialSources: [{ sourceId: crmSource.id, environment: "CRM_API_TOKEN" }],
+            },
+            201,
+          )
+        ).data;
+        await directRequest(
+          "PATCH",
+          `${directBase}/agents/${directOnlyDraft.id}/sandbox-policy/networking/editing`,
+          { enabled: true },
+          200,
+        );
+        const savedDirectOnlyPolicy = (
+          await directRequest(
+            "PUT",
+            `${directBase}/agents/${directOnlyDraft.id}/sandbox-policy/networking`,
+            { expectedVersion: 1, additions: [crmGrant] },
+            200,
+          )
+        ).data;
+        assert.equal(savedDirectOnlyPolicy.additions.length, 1);
+
+        // 7. OpenShell executable-scoped admission rejections (missing grant, wildcard, multi-binary).
+        const networkingPath = `${directBase}/agents/${openclawAgent.id}/sandbox-policy/networking`;
+        await directRequest("PATCH", `${networkingPath}/editing`, { enabled: true }, 200);
+
+        const missingGrant = await directRequest(
+          "POST",
+          `${directBase}/agents/${openclawAgent.id}/deploy`,
+          {},
+          409,
+        );
+        assert.match(
+          missingGrant.error.message,
+          /one exact, unambiguous network grant on port 443/,
+        );
+
+        await directRequest(
+          "PUT",
+          networkingPath,
+          { expectedVersion: 1, additions: [crmWildcardGrant, billingGrant] },
+          200,
+        );
+        const wildcardDenied = await directRequest(
+          "POST",
+          `${directBase}/agents/${openclawAgent.id}/deploy`,
+          {},
+          409,
+        );
+        assert.match(wildcardDenied.error.message, /wildcard host additions/);
+
+        await directRequest(
+          "PUT",
+          networkingPath,
+          { expectedVersion: 2, additions: [crmGrant, crmAlternateGrant, billingGrant] },
+          200,
+        );
+        const multiBinaryDenied = await directRequest(
+          "POST",
+          `${directBase}/agents/${openclawAgent.id}/deploy`,
+          {},
+          409,
+        );
+        assert.match(
+          multiBinaryDenied.error.message,
+          /one exact, unambiguous network grant on port 443/,
+        );
+
+        await directRequest(
+          "PUT",
+          networkingPath,
+          { expectedVersion: 3, additions: [crmGrant, billingGrant] },
+          200,
+        );
+
+        // Default OpenShell composition without PR 3 driver support fails closed cleanly (409).
+        const unsupportedPair = await directRequest(
+          "POST",
+          `${directBase}/agents/${openclawAgent.id}/deploy`,
+          {},
+          409,
+          defaultOpenShellApp,
+        );
+        assert.match(unsupportedPair.error.message, /cannot enforce the credential source policy/);
+
+        // Configuration.values.env collisions at admission (exact, space-padded, and normalized alias) -> 409.
+        for (const [label, envValues] of [
+          ["exact env.vars key", { vars: { CRM_API_TOKEN: "colliding-value" } }],
+          ["space-padded env.vars key", { vars: { " CRM_API_TOKEN ": "configured-value" } }],
+        ] as const) {
+          const envCollisionConfig = (
+            await directRequest(
+              "POST",
+              `${directBase}/configurations`,
+              {
+                kind: "agent",
+                values: {
+                  ...openclawConfigValues,
+                  env: envValues,
+                },
+              },
+              201,
+            )
+          ).data;
+          await directRequest(
+            "PATCH",
+            `${directBase}/agents/${openclawAgent.id}`,
+            { configurationId: envCollisionConfig.id },
+            200,
+          );
+          const envCollision = await directRequest(
+            "POST",
+            `${directBase}/agents/${openclawAgent.id}/deploy`,
+            {},
+            409,
+          );
+          assert.match(envCollision.error.message, /distinct environment variables/, label);
+        }
+        await directRequest(
+          "PATCH",
+          `${directBase}/agents/${openclawAgent.id}`,
+          { configurationId: openclawConfigurationId },
+          200,
+        );
+
+        // Normalized OpenClaw env alias (Z_AI_API_KEY -> ZAI_API_KEY) collides with direct ZAI_API_KEY -> 409.
+        const zaiAliasConfig = (
+          await directRequest(
+            "POST",
+            `${directBase}/configurations`,
+            {
+              kind: "agent",
+              values: {
+                ...openclawConfigValues,
+                env: { " Z_AI_API_KEY ": "configured-value" },
+              },
+            },
+            201,
+          )
+        ).data;
+        const zaiAliasAgent = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `ZAI alias collision ${randomUUID()}`,
+              configurationId: zaiAliasConfig.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [
+                { sourceId: modelSource.id },
+                { sourceId: crmSource.id, environment: "ZAI_API_KEY" },
+              ],
+            },
+            201,
+          )
+        ).data;
+        await directRequest(
+          "PATCH",
+          `${directBase}/agents/${zaiAliasAgent.id}/sandbox-policy/networking/editing`,
+          { enabled: true },
+          200,
+        );
+        await directRequest(
+          "PUT",
+          `${directBase}/agents/${zaiAliasAgent.id}/sandbox-policy/networking`,
+          { expectedVersion: 1, additions: [crmGrant] },
+          200,
+        );
+        const zaiAliasCollision = await directRequest(
+          "POST",
+          `${directBase}/agents/${zaiAliasAgent.id}/deploy`,
+          {},
+          409,
+        );
+        assert.match(zaiAliasCollision.error.message, /distinct environment variables/);
+
+        // Plugin env collision at admission -> 409.
+        const slackTemplate = (
+          await directRequest(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId: directNamespaceId,
+              displayName: "Slack Static MCP",
+              mode: "static_bearer",
+              destinations: [
+                {
+                  method: "POST",
+                  host: slack.endpoint.host,
+                  port: slack.endpoint.port,
+                  path: slack.endpoint.path,
+                },
+              ],
+            },
+            201,
+          )
+        ).data;
+        const slackSource = await createDirectStaticSource("Slack MCP Source", {
+          connectionTemplateId: slackTemplate.id,
+        });
+        const pluginCollisionAgent = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Plugin env collision ${randomUUID()}`,
+              configurationId: openclawConfigurationId,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [
+                { sourceId: modelSource.id },
+                { sourceId: crmSource.id, environment: slack.credentialEnvironment },
+              ],
+              plugins: {
+                [slack.id]: {
+                  enabled: true,
+                  driverPolicy: {
+                    releaseSha256: slack.releaseSha256,
+                    credentials: { [slack.slotId]: slackSource.id },
+                  },
+                },
+              },
+            },
+            201,
+          )
+        ).data;
+        await directRequest(
+          "PATCH",
+          `${directBase}/agents/${pluginCollisionAgent.id}/sandbox-policy/networking/editing`,
+          { enabled: true },
+          200,
+        );
+        await directRequest(
+          "PUT",
+          `${directBase}/agents/${pluginCollisionAgent.id}/sandbox-policy/networking`,
+          { expectedVersion: 1, additions: [crmGrant] },
+          200,
+        );
+        const pluginEnvCollision = await directRequest(
+          "POST",
+          `${directBase}/agents/${pluginCollisionAgent.id}/deploy`,
+          {},
+          409,
+        );
+        assert.match(pluginEnvCollision.error.message, /distinct environment variables/);
+
+        // 8. Admit Dedicated OpenClaw revision into real PostgreSQL 18.6 (migration 0104!).
+        const admittedOpenClaw = (
+          await directRequest("POST", `${directBase}/agents/${openclawAgent.id}/deploy`, {}, 202)
+        ).data;
+        const storedOpenClaw = await state.read((view) =>
+          view.revisions.findRevision(directNamespaceId, openclawAgent.id, admittedOpenClaw.id),
+        );
+        assert.ok(storedOpenClaw?.credentialDeployment);
+        assert.equal(storedOpenClaw.executionAdmission.version, 8);
+        assert.equal(storedOpenClaw.executionAdmission.mode, "standalone");
+
+        assert.deepEqual(
+          storedOpenClaw.credentialSources?.find(({ sourceId }) => sourceId === crmSource.id),
+          {
+            sourceId: crmSource.id,
+            sourceType: "static",
+            tokenServiceInstanceId: instanceId,
+            connectionTemplate: { id: crmTemplateV1.id, version: 2 },
+          },
+        );
+        assert.deepEqual(
+          storedOpenClaw.credentialSources?.find(({ sourceId }) => sourceId === billingSource.id),
+          {
+            sourceId: billingSource.id,
+            sourceType: "oauth2-refresh-token",
+            tokenServiceInstanceId: instanceId,
+            connectionTemplate: { id: billingTemplate.id, version: 1 },
+          },
+        );
+
+        assert.deepEqual(
+          storedOpenClaw.credentialDeployment.bindings.filter(
+            ({ consumer }) => consumer.kind === "credential_source",
+          ),
+          [
+            {
+              bindingRef: `credential_source:${crmSource.id}`,
+              sourceRef: {
+                kind: "credential_source",
+                namespaceId: directNamespaceId,
+                id: crmSource.id,
+              },
+              consumer: { kind: "credential_source", sourceId: crmSource.id },
+              projection: { environment: "CRM_API_TOKEN", presentation: "bearer" },
+            },
+            {
+              bindingRef: `credential_source:${billingSource.id}`,
+              sourceRef: {
+                kind: "credential_source",
+                namespaceId: directNamespaceId,
+                id: billingSource.id,
+              },
+              consumer: { kind: "credential_source", sourceId: billingSource.id },
+              projection: { environment: "BILLING_API_TOKEN", presentation: "bearer" },
+            },
+          ],
+        );
+
+        const networkAllowed = storedOpenClaw.credentialDeployment.networkAccessPolicy.allowed;
+        assert.equal(
+          networkAllowed.some(
+            (rule) => rule.host === "api.billing.example" && rule.requestPolicy === undefined,
+          ),
+          false,
+          "port 443 L4 addition for api.billing.example must be fully replaced",
+        );
+        assert.deepEqual(
+          networkAllowed.filter(
+            (rule) => rule.host === "api.crm.example" && rule.requestPolicy === undefined,
+          ),
+          [
+            {
+              binary: "/usr/bin/curl",
+              host: "api.crm.example",
+              ports: [
+                { from: 80, to: 442 },
+                { from: 444, to: 445 },
+              ],
+            },
+          ],
+        );
+        assert.deepEqual(
+          storedOpenClaw.credentialDeployment.injectionPolicies.find(
+            ({ bindingRef }) => bindingRef === `credential_source:${crmSource.id}`,
+          ),
+          {
+            bindingRef: `credential_source:${crmSource.id}`,
+            allowedRequests: [
+              {
+                binary: "/usr/bin/curl",
+                host: "api.crm.example",
+                ports: [{ from: 443, to: 443 }],
+                requestPolicy: { type: "http", method: "POST", path: "/v1/contacts" },
+              },
+              {
+                binary: "/usr/bin/curl",
+                host: "api.crm.example",
+                ports: [{ from: 443, to: 443 }],
+                requestPolicy: { type: "http", method: "GET", path: "/v1/contacts/**" },
+              },
+            ],
+          },
+        );
+        assert.deepEqual(
+          storedOpenClaw.credentialDeployment.injectionPolicies.find(
+            ({ bindingRef }) => bindingRef === `credential_source:${billingSource.id}`,
+          ),
+          {
+            bindingRef: `credential_source:${billingSource.id}`,
+            allowedRequests: [
+              {
+                binary: "/usr/bin/curl",
+                host: "api.billing.example",
+                ports: [{ from: 443, to: 443 }],
+                requestPolicy: { type: "http", method: "GET", path: "/v2/invoices/**" },
+              },
+              {
+                binary: "/usr/bin/curl",
+                host: "api.billing.example",
+                ports: [{ from: 443, to: 443 }],
+                requestPolicy: { type: "http", method: "POST", path: "/v2/invoices/**" },
+              },
+            ],
+          },
+        );
+
+        // 9. Admit Dedicated Codex draft with OpenShell executable-scoped direct bindings.
+        const codexAgent = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Direct Codex ${randomUUID()}`,
+              configurationId: codexConfigurationId,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [
+                { sourceId: modelSource.id },
+                { sourceId: crmSource.id, environment: "CRM_API_TOKEN" },
+                { sourceId: billingSource.id, environment: "BILLING_API_TOKEN" },
+              ],
+            },
+            201,
+          )
+        ).data;
+        await directRequest(
+          "PATCH",
+          `${directBase}/agents/${codexAgent.id}/sandbox-policy/networking/editing`,
+          { enabled: true },
+          200,
+        );
+        await directRequest(
+          "PUT",
+          `${directBase}/agents/${codexAgent.id}/sandbox-policy/networking`,
+          { expectedVersion: 1, additions: [crmGrant, billingGrant] },
+          200,
+        );
+        const admittedCodex = (
+          await directRequest("POST", `${directBase}/agents/${codexAgent.id}/deploy`, {}, 202)
+        ).data;
+        const storedCodex = await state.read((view) =>
+          view.revisions.findRevision(directNamespaceId, codexAgent.id, admittedCodex.id),
+        );
+        assert.equal(
+          storedCodex?.credentialDeployment?.bindings.filter(
+            ({ consumer }) => consumer.kind === "credential_source",
+          ).length,
+          2,
+        );
+
+        // 10. Strands Box whole-Agent admission (subject: "agent") into real PostgreSQL 18.6.
+        const boxAgent = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Direct Strands Box ${randomUUID()}`,
+              configurationId: codexConfigurationId,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [
+                { sourceId: modelSource.id },
+                { sourceId: crmSource.id, environment: "CRM_API_TOKEN" },
+                { sourceId: billingSource.id, environment: "BILLING_API_TOKEN" },
+              ],
+            },
+            201,
+            wholeAgentApp,
+          )
+        ).data;
+        const admittedBox = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents/${boxAgent.id}/deploy`,
+            {},
+            202,
+            wholeAgentApp,
+          )
+        ).data;
+        const storedBox = await state.read((view) =>
+          view.revisions.findRevision(directNamespaceId, boxAgent.id, admittedBox.id),
+        );
+        assert.ok(storedBox?.credentialDeployment);
+        assert.deepEqual(
+          storedBox.credentialDeployment.injectionPolicies.find(
+            ({ bindingRef }) => bindingRef === `credential_source:${crmSource.id}`,
+          ),
+          {
+            bindingRef: `credential_source:${crmSource.id}`,
+            allowedRequests: [
+              {
+                subject: "agent",
+                host: "api.crm.example",
+                ports: [{ from: 443, to: 443 }],
+                requestPolicy: { type: "http", method: "POST", path: "/v1/contacts" },
+              },
+              {
+                subject: "agent",
+                host: "api.crm.example",
+                ports: [{ from: 443, to: 443 }],
+                requestPolicy: { type: "http", method: "GET", path: "/v1/contacts/**" },
+              },
+            ],
+          },
+        );
+        assert.equal(
+          storedBox.credentialDeployment.networkAccessPolicy.allowed.every(
+            (rule) => rule.subject === "agent",
+          ),
+          true,
+        );
+
+        // 11. Embedded OpenClaw & No-Sandbox Kubernetes fail closed (409).
+        const embeddedAgent = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Direct Embedded ${randomUUID()}`,
+              configurationId: openclawConfigurationId,
+              executionMode: "embedded",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [
+                { sourceId: modelSource.id },
+                { sourceId: crmSource.id, environment: "CRM_API_TOKEN" },
+              ],
+            },
+            201,
+            app,
+          )
+        ).data;
+        const embeddedSandboxRefused = await directRequest(
+          "POST",
+          `${directBase}/agents/${embeddedAgent.id}/deploy`,
+          {},
+          400,
+          admissionApp,
+        );
+        assert.match(embeddedSandboxRefused.error.message, /only dedicated Harness execution/i);
+        const embeddedNoSandboxRefused = await directRequest(
+          "POST",
+          `${directBase}/agents/${embeddedAgent.id}/deploy`,
+          {},
+          409,
+          app,
+        );
+        assert.match(embeddedNoSandboxRefused.error.message, /Sandbox/i);
+        const noSandboxRefused = await directRequest(
+          "POST",
+          `${directBase}/agents/${openclawAgent.id}/deploy`,
+          {},
+          409,
+          app,
+        );
+        assert.match(noSandboxRefused.error.message, /Sandbox/i);
       },
     );
 
