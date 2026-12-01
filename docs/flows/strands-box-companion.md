@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-11-30"
-last_updated_session: "authoring-run/48531768-fa15-4722-a9a0-d22e9da72392"
+updated: "2026-12-01"
+last_updated_session: "authoring-run/1ae7df3d-6aeb-43c1-811b-31004738748f"
 ---
 
 # Run the Strands Box companion
@@ -131,6 +131,38 @@ the connection. In both cases it exits without launching Box. After launch,
 it forwards shutdown to Box.
 The key remains a startup snapshot.
 
+## Inspect standalone Git routes
+
+The installed stock launcher still refuses Git grants. To inspect the Box files
+for a standalone workload, run
+[`render-strands-box-git.ts`](../../scripts/render-strands-box-git.ts) from the repository root.
+
+```sh
+node scripts/render-strands-box-git.ts policy.json delegation.json layout.json
+```
+
+Use three nonsecret inputs:
+
+- `policy.json` is the saved Strands `SandboxPolicySnapshot` with empty defaults
+  and additions and a canonical `repositoryNetworkPolicy`. API grants are unsupported.
+- `delegation.json` sets `subject` to `"agent"` and supplies the Installation's
+  `repositoryNetworkPolicyCeiling`. The operator must authorize the whole Agent,
+  including its children. The command checks the supplied ceiling locally.
+- `layout.json` sets `name`, `workspace`, `command` (one absolute executable in
+  an array), and the `read`, `write` and `exec` path arrays.
+
+The command prints `box.toml` and `policy.dw` as JSON. It configures only Git
+over HTTPS to `github.com:443`, with a `credsd://github` token for Basic auth.
+It starts no workload, issues no credential and leaves saved revisions unchanged.
+Before launch, verify that workload mounts and links cannot reach the policy
+under `/etc/strands-box`, state under `/run/strands-box`, or the issuer socket.
+
+Read and write both use `GET /{owner}/{repo}.git/info/refs`. The query selects
+the Git service, but the Box rule matches the path. Read permits the
+`git-upload-pack` POST. Write adds the `git-receive-pack` POST. Every push to
+that repository uses the same endpoint regardless of which refs it updates.
+Configure branch and repository rules at the Git host.
+
 ## Kubernetes startup convergence
 
 Before you deploy a controller that reports `gateway-state-lock` from
@@ -172,4 +204,5 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-01 00:28: Document standalone Git rendering, discovery and provider ref rules (authoring-run/1ae7df3d-6aeb-43c1-811b-31004738748f - 9d2501a79232db02708dca0ba50a6d4631f5aa67)
 - 2026-11-30 21:29: Organized the companion startup trace, diagrammed listener discovery and linked the configuration and Harness flows (authoring-run/48531768-fa15-4722-a9a0-d22e9da72392 - 599515e2e0b9da76c6aea17a04a8922dec267e5b)
