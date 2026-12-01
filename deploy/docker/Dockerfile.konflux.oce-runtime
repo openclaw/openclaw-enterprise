@@ -563,6 +563,8 @@ COPY --chmod=0444 deploy/runtime/openshell-worker.gitconfig /usr/local/lib/oce/o
 COPY --chmod=0555 deploy/runtime/openshell-git-credential.cjs /usr/local/lib/oce/openshell-git-credential.cjs
 RUN install -d -m 1777 -o root -g root /opt/oce/managed
 COPY --from=openclaw-runtime-assets /source/ /app/node_modules/openclaw/
+# Keep the public launcher inside the package so workspace setup can find its templates.
+COPY --chmod=0755 deploy/runtime/workspace-gateway.mts /app/node_modules/openclaw/.oce/openclaw.mjs
 # Both gateway plugins and the Dedicated Harness resolve the same pinned Codex.
 RUN mkdir -p node_modules/.bin \
     && ln -s openclaw/node_modules/ws node_modules/ws \
@@ -578,7 +580,7 @@ mkdir -p node_modules/openclaw/dist/extensions ./plugin-skills /etc/openclaw /ho
 chown node:node /home/node/.codex /home/node/.codex/generated_images
 chmod 700 /home/node/.codex /home/node/.codex/generated_images
 cp -R node_modules/openclaw/dist/extensions/slack/skills/. ./plugin-skills/
-ln -s node_modules/openclaw/openclaw.mjs ./openclaw.mjs
+ln -s node_modules/openclaw/.oce/openclaw.mjs ./openclaw.mjs
 ln -s node_modules/openclaw/dist ./dist
 cp -R node_modules/openclaw/skills ./skills
 find /app -type d ! -perm -0555 -exec chmod a+rx {} +
