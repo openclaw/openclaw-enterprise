@@ -18,9 +18,9 @@ Move Secret Driver out of the top-level credential resource model:
 - **Administrators manage Credential Clients** for OAuth client secrets and GitHub App signing keys used to issue or renew Source credentials.
 - **OCC TokenService uses Secret Driver privately** to store Source and Client material. Secret Driver remains an Installation-selected Driver, but no longer exposes a separate user-managed Secret resource. Other TokenService implementations own their storage.
 
-**Breaking change:** After consumers switch, discard pre-1.0 Namespace Secrets and their values. Users must recreate credentials as Sources and update their bindings. No automatic import or compatibility path is planned.
+**Breaking changes:** After consumers switch, discard pre-1.0 Namespace Secrets and their values. Users recreate credentials as Sources and update their bindings. Dedicated Codex without a Sandbox and Credential Proxy is deferred from 1.0. This includes its direct API-key and imported PAT startup paths.
 
-**Tradeoff:** Gateway startup delivery creates a usable copy. Workload managers in the Gateway namespace can mount it. Embedded OpenClaw is for testing because Gateway and Harness share one Pod and its usable credentials. Use dedicated execution when Harness credentials require Credential Proxy isolation. Managed redeploy picks up Source changes. Revocation blocks later managed starts, and Stop removes the running workload and its copy.
+**Tradeoff:** Gateway startup delivery creates a usable copy of a static value. Workload managers in the Gateway namespace can mount it. Embedded OpenClaw is for testing because Gateway and Harness share one Pod and its usable credentials. Use dedicated execution with Credential Proxy isolation for Harness model access. Managed redeploy picks up Source changes. Revocation blocks later managed starts, and Stop removes the running workload and its copy.
 
 ## Public resources and private storage
 
@@ -41,11 +41,9 @@ Public and private Secrets can both use Kubernetes Secrets as their physical sto
 | Upstream channel proxy Basic authorization value                        | Static Source selected by `networkProxy`                                              | Envoy's proxy credential slot                            |
 | Legacy Secret-backed issuer inputs                                      | Complete [approved legacy Sender retirement](20261124-credential-design-1-0/index.md) | Retired                                                  |
 
-Dedicated OpenAI credentials and Codex PATs already support Sources. Embedded OpenClaw uses the same Source selection and exact authorization, with direct delivery to its Gateway Pod. Preserve its supported model providers, authentication, endpoints, and transports. Existing Plugin OAuth and repository delivery already use Sources.
+Dedicated OpenAI credentials and Codex PATs already support Sources through the paired Sandbox and Credential Proxy. Embedded OpenClaw uses the same Source selection and exact authorization, with static values delivered to its Gateway Pod. Preserve the embedded providers, endpoints, and transports that support static credentials. Existing Plugin OAuth and Source-backed repository delivery keep their runtime paths.
 
-Keep dedicated Kubernetes Codex without an OpenShell Sandbox. Its current
-model credential uses the Namespace Secret API. Qualify its replacement before
-removing that API.
+Users of the deferred no-Sandbox Codex profile can move model access to a supported Sandbox and Credential Proxy pair. The prepared repository sender and restricted anonymous public GitHub reads require the deferred topology. Keep cleanup available for their existing revisions. Slack deployment on installations that currently rely on no-Sandbox Codex also requires a supported dedicated topology after the cutover.
 
 ## Authorization and delivery
 
@@ -84,44 +82,23 @@ the same revision use its staged copy. Source withdrawal blocks a managed
 start with that Source. Stop or retirement removes the Pod and its copy
 before Worker records revocation.
 
-### Dedicated Kubernetes Codex without OpenShell
+### Dedicated Codex admission
 
-- **OpenShell:** The Harness sends the placeholder to the provider's address.
-  OpenShell applies the Sandbox policy and substitutes the real credential on
-  approved requests.
-- **Standalone Kubernetes:** Codex calls the Credential Proxy's private HTTPS
-  endpoint with a short-lived Kubernetes workload token bound to its Pod and
-  scoped to the Proxy. Any process in that Pod can use the approved routes. The
-  Proxy matches the token's verified Pod identity and the connection peer to
-  the live Compute-owned Pod. It checks the Agent revision and route before it
-  resolves the Source through TokenService and adds upstream auth.
-  Compute owns the Codex Deployment and prepared Git delivery.
+For 1.0, deploy dedicated Codex model access through a supported Sandbox and
+Credential Proxy pair. With OpenShell, Codex presents a placeholder and Proxy
+substitutes the credential on admitted requests. Static keys, imported PATs,
+device login, and issued ServiceAccounts remain subject to their existing
+profile checks. Keep renewable OAuth and Git material on their managed runtime
+paths. Defer the standalone Proxy and Kubernetes Pod credential target.
 
-Add a Pod-backed variant to `CredentialDeploymentTarget`. The Namespace,
-Agent, and revision identify the deployment. Compute identifies its live
-Harness Pod by UID. The OpenShell variant identifies its Sandbox by `sandboxId`.
-Admission pins the Proxy registration, model Source, and approved routes.
-The Proxy prepares the endpoint and trust information before Compute starts
-Codex. It accepts the startup probe while Worker holds the preparing revision's
-claim and serves requests from the active revision while the Agent's desired
-runtime state is running. When Compute replaces a Pod, the replacement uses the
-same revision target with a token bound to its own UID and verified peer. It
-receives access only while the revision remains eligible.
+Strands Box has a managed Source path and separate preview launchers that
+consume a Namespace Secret. Keep the managed Source path available. Resolve
+credential delivery for the preview launchers before removing their Secret
+input.
 
-The Proxy refuses new requests as soon as OCC commits Stop's desired runtime
-state of `stopped` or records Source withdrawal. This applies to open
-connections. A later Deploy keeps the old revision fenced through OCC's
-existing `stopping` predecessor state. Abandonment and retirement end
-authorization for the revision. Stop and retirement drain requests already
-admitted, then remove the target.
-
-Preserve both no-Sandbox model profiles. The API-key profile can use Codex's
-provider auth command to present the Pod token. The existing imported
-`codex_pat` profile reads an exact Namespace Secret and runs
-`codex login --with-access-token`. Its replacement uses a PAT Source and must
-preserve native account verification, model discovery, startup probe, and
-app-server inference. OCC-issued ServiceAccounts already use a separate issued
-Source binding.
+Reject unsupported dedicated Codex deployment before creating a revision or
+queuing work. Upgrade preflight checks this rule before stopping any Agent it
+would have to redeploy.
 
 ## Interface changes
 
@@ -155,15 +132,10 @@ See the [implementation plan](../plans/20261126-credential-source-consolidation.
 
 1. Complete Gateway Source delivery while preserving the current Slack Namespace Secret path.
 2. Switch Slack validation, bindings, directory APIs, Console callers, and generated contracts together. Qualify actual Gateway Slack startup before claiming support.
-3. Complete remaining model and upstream proxy replacements, then remove public Secrets after no supported runtime caller depends on them.
+3. Complete the supported model and upstream proxy replacements and enforce the dedicated Codex requirement. Remove public Secrets after every remaining supported caller has switched.
 
 ## Open decisions
 
-- **Dedicated Codex without OpenShell:** Verify the API-key and imported PAT
-  profiles with the shipped Codex binary. Exercise the startup probe and
-  app-server turn, HTTP streaming and supported upstream WebSockets, active
-  revision replacement, and Source withdrawal. The API-key loopback probe
-  does not establish PAT delivery or Kubernetes workload authorization.
 - **OpenShell:** Can Gateway export an OpenShell-owned Source? Decide operator certificate custody, authority, and Provider identity handling, then qualify the path. Do not enable export or silently fall back before that decision.
 
 ## Simplifications
@@ -173,7 +145,7 @@ Hiding the Secret page while retaining its API would still leave duplicate crede
 ## Acceptance Criteria
 
 - **Authorization:** Admission denial creates no revision or unauthorized provider request. A later Worker denial discards resolved values, stops delivery, and cleans an abandoned revision copy.
-- **Standalone Pod identity:** Replay a valid token from a different Pod with the same ServiceAccount. The Proxy refuses it before resolving the Source or forwarding a request. An eligible replacement Pod can use its own token. Verify denial after Stop or withdrawal, including for the old revision after a new Deploy.
+- **Dedicated Codex:** Deployment and guided provisioning without a qualified pair fail before creating a revision, queuing work, or using credential material. A supported paired deployment still uses its admitted model Source. Upgrade preflight refuses an unsupported automatic restart before stopping the Agent.
 - **Real callers:** Register regular Agent workflow integration for PostgreSQL Worker/Compute, Gateway Slack startup, model Proxy admission, authenticated channel egress, repair, and Namespace teardown.
 - **Embedded model:** On Kubernetes, run an embedded OpenClaw turn using a directly delivered Source. Verify the runtime receives the expected credential input and uses its configured endpoint. Verify a managed redeploy picks up a replacement, Stop clears the old copy, and another Agent can still use the Source.
 - **Lifecycle:** Verify redeploy, revocation, Stop, retirement, abandonment, and Pod-before-Secret cleanup. Distinguish fixtures or process-environment proof from native provider use; live Slack messages require separate authorization.
