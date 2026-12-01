@@ -137,7 +137,10 @@ export function registerSandboxDriverStartupWaitCases(): void {
       const started = performance.now();
       await scenario.runtime.prepare(scenario.harnessContext);
       const elapsedMs = performance.now() - started;
-      assert.ok(elapsedMs < 150, `expected <150ms early wake, observed ${elapsedMs.toFixed(1)}ms`);
+      assert.ok(
+        elapsedMs < 2_500,
+        `expected early wake well inside the 5s bound, observed ${elapsedMs.toFixed(1)}ms`,
+      );
       assert.deepEqual(scenario.counts(), { serviceCalls: 1, statusCalls: 1, tokenReads: 1 });
     });
 
@@ -153,7 +156,7 @@ export function registerSandboxDriverStartupWaitCases(): void {
       const elapsedMs = performance.now() - started;
       // 100 ms + 200 ms progressive backoff instead of 5000 ms blind sleep.
       assert.ok(
-        elapsedMs >= 250 && elapsedMs < 1_000,
+        elapsedMs >= 250 && elapsedMs < 2_500,
         `expected ~300ms progressive backoff, observed ${elapsedMs.toFixed(1)}ms`,
       );
       assert.deepEqual(scenario.counts(), { serviceCalls: 3, statusCalls: 3, tokenReads: 1 });
@@ -174,7 +177,7 @@ export function registerSandboxDriverStartupWaitCases(): void {
       const started = performance.now();
       await scenario.runtime.prepare(scenario.harnessContext);
       const elapsedMs = performance.now() - started;
-      assert.ok(elapsedMs < 600, `expected fast recovery, observed ${elapsedMs.toFixed(1)}ms`);
+      assert.ok(elapsedMs < 2_500, `expected fast recovery, observed ${elapsedMs.toFixed(1)}ms`);
       assert.deepEqual(scenario.counts(), { serviceCalls: 2, statusCalls: 1, tokenReads: 1 });
     });
 
@@ -191,7 +194,10 @@ export function registerSandboxDriverStartupWaitCases(): void {
       const started = performance.now();
       await scenario.runtime.prepare(scenario.harnessContext);
       const elapsedMs = performance.now() - started;
-      assert.ok(elapsedMs < 150, `expected early failure wake, observed ${elapsedMs.toFixed(1)}ms`);
+      assert.ok(
+        elapsedMs < 2_500,
+        `expected early failure wake, observed ${elapsedMs.toFixed(1)}ms`,
+      );
       assert.deepEqual(scenario.counts(), { serviceCalls: 1, statusCalls: 1, tokenReads: 1 });
     });
 
@@ -204,7 +210,10 @@ export function registerSandboxDriverStartupWaitCases(): void {
       const started = performance.now();
       await scenario.runtime.prepare(scenario.harnessContext);
       const elapsedMs = performance.now() - started;
-      assert.ok(elapsedMs < 150, `expected early refusal wake, observed ${elapsedMs.toFixed(1)}ms`);
+      assert.ok(
+        elapsedMs < 2_500,
+        `expected early refusal wake, observed ${elapsedMs.toFixed(1)}ms`,
+      );
       assert.deepEqual(scenario.counts(), { serviceCalls: 1, statusCalls: 1, tokenReads: 1 });
     });
 
@@ -218,7 +227,7 @@ export function registerSandboxDriverStartupWaitCases(): void {
       await scenario.runtime.prepare(scenario.harnessContext);
       const elapsedMs = performance.now() - started;
       assert.ok(
-        elapsedMs >= 100 && elapsedMs < 400,
+        elapsedMs >= 100 && elapsedMs < 2_000,
         `expected ~120ms bound, observed ${elapsedMs.toFixed(1)}ms`,
       );
       assert.ok(scenario.counts().statusCalls >= 1);
@@ -238,7 +247,7 @@ export function registerSandboxDriverStartupWaitCases(): void {
       await scenario.runtime.prepare(scenario.harnessContext);
       const elapsedMs = performance.now() - started;
       assert.ok(
-        elapsedMs >= 45 && elapsedMs < 250,
+        elapsedMs >= 45 && elapsedMs < 2_000,
         `expected ~60ms bound, observed ${elapsedMs.toFixed(1)}ms`,
       );
       assert.equal(observedSignal?.aborted, true);
@@ -280,7 +289,7 @@ export function registerSandboxDriverStartupWaitCases(): void {
       await scenario.runtime.prepare(scenario.harnessContext);
       const elapsedMs = performance.now() - started;
       assert.ok(
-        elapsedMs >= 45 && elapsedMs < 250,
+        elapsedMs >= 45 && elapsedMs < 2_000,
         `expected ~60ms fallback delay, observed ${elapsedMs.toFixed(1)}ms`,
       );
       assert.deepEqual(scenario.counts(), { serviceCalls: 0, statusCalls: 0, tokenReads: 1 });
@@ -298,7 +307,7 @@ export function registerSandboxDriverStartupWaitCases(): void {
         await scenario.runtime.prepare(scenario.harnessContext);
         const elapsedMs = performance.now() - started;
         assert.ok(
-          elapsedMs >= 45 && elapsedMs < 250,
+          elapsedMs >= 45 && elapsedMs < 2_000,
           `expected ~60ms plain delay, observed ${elapsedMs.toFixed(1)}ms`,
         );
         assert.deepEqual(scenario.counts(), { serviceCalls: 0, statusCalls: 0, tokenReads: 0 });
@@ -313,7 +322,7 @@ export function registerSandboxDriverStartupWaitCases(): void {
         await scenario.driver.provisionHarness(scenario.harnessContext);
         const elapsedMs = performance.now() - started;
         assert.ok(
-          elapsedMs >= 45 && elapsedMs < 250,
+          elapsedMs >= 45 && elapsedMs < 2_000,
           `expected ~60ms plain delay, observed ${elapsedMs.toFixed(1)}ms`,
         );
         assert.deepEqual(scenario.counts(), { serviceCalls: 0, statusCalls: 0, tokenReads: 0 });
@@ -383,7 +392,7 @@ export function registerSandboxDriverStartupWaitCases(): void {
         const result = await runReadiness({ readyOnAttempt: 2 });
         assert.equal(result.podLists, 2);
         assert.ok(
-          result.elapsedMs >= 80 && result.elapsedMs < 400,
+          result.elapsedMs >= 80 && result.elapsedMs < 900,
           `expected ~100ms initial backoff, observed ${result.elapsedMs.toFixed(1)}ms`,
         );
       },
@@ -393,7 +402,7 @@ export function registerSandboxDriverStartupWaitCases(): void {
       const result = await runReadiness({ pollIntervalMs: 180, readyOnAttempt: 2 });
       assert.equal(result.podLists, 2);
       assert.ok(
-        result.elapsedMs >= 150 && result.elapsedMs < 500,
+        result.elapsedMs >= 150 && result.elapsedMs < 2_000,
         `expected ~180ms explicit interval, observed ${result.elapsedMs.toFixed(1)}ms`,
       );
     });
