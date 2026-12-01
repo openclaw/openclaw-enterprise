@@ -378,6 +378,7 @@ export function createSlackDirectoryField({
   let nextCursor: string | null = null;
   let searchAsName = false;
   let activeOption = -1;
+  let placement: ResizeObserver | undefined;
   const values = () => [
     ...new Set(
       control.value
@@ -419,7 +420,10 @@ export function createSlackDirectoryField({
   }
   function close() {
     cancelSearch();
+    placement?.disconnect();
+    placement = undefined;
     panel.hidden = true;
+    addExact.hidden = true;
     search.setAttribute("aria-expanded", "false");
     search.removeAttribute("aria-activedescendant");
     activeOption = -1;
@@ -588,8 +592,33 @@ export function createSlackDirectoryField({
         : [...selected, id],
     );
   }
+  function approverPane() {
+    return field.closest(".slack-approver-field")?.closest(".plugin-detail");
+  }
+  function placePanel() {
+    const pane = approverPane();
+    if (!field.isConnected || !pane) {
+      placement?.disconnect();
+      placement = undefined;
+      return;
+    }
+    // The pane clips the menu. Keep opening below if neither side fits so it can scroll.
+    const top = pane.getBoundingClientRect().top + pane.clientTop;
+    const anchor = field.getBoundingClientRect();
+    const bounds = panel.getBoundingClientRect();
+    const needed = panel.hasAttribute("data-above")
+      ? anchor.top - bounds.top
+      : bounds.bottom - anchor.bottom;
+    const above = anchor.top - top;
+    const below = top + pane.clientHeight - anchor.bottom;
+    panel.toggleAttribute("data-above", needed > below && needed <= above);
+    if (activeOption >= 0 && document.activeElement === search) {
+      results.querySelector(".active")?.scrollIntoView({ block: "nearest" });
+    }
+  }
   function prepareSearch() {
     cancelSearch();
+    const addWasVisible = !panel.hidden && !addExact.hidden;
     panel.hidden = false;
     nameStatus.style.visibility = "hidden";
     search.setAttribute("aria-expanded", "true");
@@ -600,8 +629,28 @@ export function createSlackDirectoryField({
     errorText.textContent = "";
     const ids = manualValues();
     addExact.hidden = !ids.length || !ids.every(validManual);
-    addExact.textContent =
-      ids.length > 1 ? `Add ${ids.length} exact IDs` : `Add ${ids[0] || "exact ID"}`;
+    const addLabel = ids.length > 1 ? `Add ${ids.length} exact IDs` : `Add ${ids[0] || "exact ID"}`;
+    const pane = approverPane();
+    if (pane) {
+      // Keep the native action with the input while the results change size or switch sides.
+      if (addExact.parentElement === panel) {
+        field.insertBefore(addExact, panel);
+      }
+      addExact.textContent = ids.length > 1 ? `Add ${ids.length}` : "Add";
+      addExact.setAttribute("aria-label", addLabel);
+      addExact.title = addLabel;
+      if (!addWasVisible && !addExact.hidden) {
+        addExact.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+      if (!placement) {
+        placement = new ResizeObserver(placePanel);
+        for (const node of [pane, field, panel]) {
+          placement.observe(node);
+        }
+      }
+    } else {
+      addExact.textContent = addLabel;
+    }
     status.textContent = getSourceId()
       ? "Searching Slack directory…"
       : "Select a Slack bot token Credential Source to search by name. You can still paste exact IDs.";
@@ -746,9 +795,6 @@ export function createSlackDirectoryField({
           );
         }),
       );
-      if (activateFirst && candidates.length && document.activeElement === search) {
-        activateOption(0);
-      }
       status.textContent = wrongWorkspace
         ? `That ID belongs to workspace ${exactTarget.teamId}; this bot belongs to ${page.workspaceId}.`
         : candidates.length
@@ -759,6 +805,13 @@ export function createSlackDirectoryField({
       pagination.hidden = index === 0 && !hasNext;
       previous.disabled = index === 0;
       next.disabled = !hasNext;
+      if (activateFirst && candidates.length && document.activeElement === search) {
+        // Reveal the first option on the final side, before the resize callback runs.
+        if (placement) {
+          placePanel();
+        }
+        activateOption(0);
+      }
     } catch (cause) {
       if (!current(active, sourceId)) {
         return;
@@ -769,7 +822,9 @@ export function createSlackDirectoryField({
         return;
       }
       errorText.textContent = lookupError(error, cause);
-      status.textContent = "You can still add an exact ID above.";
+      status.textContent = approverPane()
+        ? "You can still add an exact ID."
+        : "You can still add an exact ID above.";
     }
   }
   search.addEventListener("focus", () => {

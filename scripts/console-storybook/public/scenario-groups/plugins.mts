@@ -419,6 +419,7 @@ export function pluginApproverScenarios(draft: string) {
       steps: [
         "Change Calendar to Inherit Agent default approvers and inspect Plugin selections JSON.",
         "Search Create event tool approvers people to distinguish the two Alex Chen results by their handles.",
+        "Reset the story. On desktop and phone, choose Selected Slack users for Calendar and move its people field near the lower edge of the plugin detail pane. Search Alex and check that both Alex Chen handles are fully readable. Replace Alex with UDEMO123 and use Add. Plugin selections JSON should contain the raw ID once. Close without saving.",
         "Open No Slack approvers hints and Preserved non-Slack approver for the hidden no-approvers sentences.",
       ],
       gap: overrideApproverGap,
