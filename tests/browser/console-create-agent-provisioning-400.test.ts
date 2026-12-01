@@ -35,7 +35,7 @@ import {
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
-import { openShellExchangeCapabilities } from "../../apps/controller/src/drivers/egress-proxy/openshell-exchange-capabilities.ts";
+import { openShellExchangeCapabilities } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-exchange-capabilities.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { openShellSandbox } from "../helpers/openshell-sandbox.mjs";
 
