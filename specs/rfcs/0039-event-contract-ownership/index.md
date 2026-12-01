@@ -82,12 +82,13 @@ requested it, yet cannot verify the tool call. For example, two tools may
 share a worker's turn credential. A call ID in a request cannot tell the
 Gateway which tool requested approval.
 
-The Installation operator chooses `controlPlaneAudit.approvalReporting`.
+When Control Plane audit is off, neither mode emits approval records.
+When it is on, the Installation operator chooses `controlPlaneAudit.approvalReporting`.
 
-| Setting | When the enforcement owner can verify the call | When it can verify only the turn and the human decision |
-| --- | --- | --- |
-| `call-only` (default) | Record the call decision. | Omit the decision. |
-| `include-turn` | Record the same call decision once. | Record `openclaw.runtime.turn_approval.resolved`. |
+| Setting               | When the enforcement owner can verify the call | When it can verify only the turn and the human decision |
+| --------------------- | ---------------------------------------------- | ------------------------------------------------------- |
+| `call-only` (default) | Record the call decision.                      | Omit the decision.                                      |
+| `include-turn`        | Record the same call decision once.            | Record `openclaw.runtime.turn_approval.resolved`.       |
 
 A turn record identifies the session, turn, approval, approval kind and
 authenticated reviewer. It contains the winning decision, its original
