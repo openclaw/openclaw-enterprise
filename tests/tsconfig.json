@@ -29,6 +29,8 @@
     "resolveJsonModule": true
   },
   "include": [
+    "integration/metrics-monitoring-readiness.test.ts",
+    "integration/occ-metrics-monitoring.test.ts",
     "integration/ci-prepare-advisory-cases.ts",
     "integration/docker-compute-compose-cases.ts",
     "integration/credential-source-endpoint-cases.ts",
@@ -145,6 +147,7 @@
     "integration/postgres-agent-provisioning-fixture.ts",
     "integration/postgres-agent-provisioning-refusal-cases.ts",
     "integration/postgres-agent-provisioning-transport-fixture.ts",
+    "integration/postgres-external-protected-git-support.ts",
     "integration/postgres-repository-broker-receipt-fencing-cases.ts",
     "integration/postgres-repository-broker-receipt-shutdown-cases.ts",
     "integration/runtime-image-seccomp-case.ts",
@@ -203,6 +206,7 @@
     "../scripts/console/record-walkthrough.ts",
     "../packages/contracts/prepack.ts",
     "../packages/utils/prepack.ts",
+    "helpers/child-processes.ts",
     "helpers/temporary-directory.ts",
     "helpers/production-chart-quantity-cases.ts",
     "helpers/production-chart-renderer-refusal-cases.ts",
@@ -225,6 +229,7 @@
     "integration/ci-runner-resource-diagnostics-cases.ts",
     "helpers/ci-runner-held-clock.ts",
     "helpers/ci-runner-kill-window.ts",
+    "fixtures/temporary-directory-file.ts",
     "fixtures/docker-token-retry/*.mts",
     "fixtures/docker-compute-wire.ts",
     "fixtures/driver-packages/external-sandbox-driver/index.ts",

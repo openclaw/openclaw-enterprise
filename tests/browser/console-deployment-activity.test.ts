@@ -1150,6 +1150,171 @@ test("View deployment opens the new latest revision without taking focus", async
   await assertDeploymentOpened(next.id);
 });
 
+for (const { name, foldWhileLoading } of [
+  {
+    name: "Refresh record stays under the pointer when a newer deployment appears",
+    foldWhileLoading: false,
+  },
+  {
+    name: "Deployment activity stays folded when the replacement arrives queued",
+    foldWhileLoading: true,
+  },
+]) {
+  test(name, (t) => replaceOpenDeployment(t, foldWhileLoading));
+}
+
+async function replaceOpenDeployment(t: TestContext, foldWhileLoading: boolean) {
+  const { fixture, namespace, agent, revisionId, url, control } = await deploymentFixture(t);
+  await fixture.activateRevision(namespace.id, agent.id, revisionId, undefined);
+  control.succeeded = true;
+  const { page } = await newPage(t, fixture, {
+    context: { viewport: { width: 1440, height: 900 } },
+  });
+  await trackSettledFetches(page);
+
+  // Let the first history read show v1, then hold the automatic terminal reread
+  // until another operator has queued v2. Both reads go to the real Controller.
+  const agentUrl = url.slice(0, url.lastIndexOf("/deployments/"));
+  const historyRequested = callbackGate("automatic history read started");
+  const releaseHistory = callbackGate("release automatic history read");
+  const nextCaptured = callbackGate("new deployment record received");
+  const releaseNext = callbackGate("release new deployment record");
+  let historyReads = 0;
+  await page.route(`${agentUrl}/revisions`, async (route) => {
+    if (++historyReads === 2) {
+      historyRequested.resolve();
+      await releaseHistory.reached();
+    }
+    await route.continue();
+  });
+
+  try {
+    await login(
+      page,
+      fixture,
+      detailUrl(fixture, namespace.id, agent.id, revisionId, "deployment"),
+    );
+    const selectedUrl = page.url();
+    await historyRequested.reached();
+    const activity = page.getByRole("region", { name: "Deployment activity" });
+    const details = activity.locator("details");
+    const isOpen = () => details.evaluate((element: HTMLDetailsElement) => element.open);
+    if (!(await isOpen())) {
+      await details.locator("summary").click();
+    }
+    const record = page.locator(".version-deployment-record");
+    const outcome = record.getByText("Recorded outcome: Completed", { exact: true });
+    const refresh = record.getByRole("button", { name: "Refresh record", exact: true });
+    // Read partway down the page, with the outcome just below the middle.
+    // Centering the button automatically can put a different element at the
+    // top of the viewport, which changes the browser's scroll anchor.
+    await outcome.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const scroll = await outcome.evaluate((line) => {
+      const delta = Math.round(line.getBoundingClientRect().top - innerHeight * 0.6);
+      return { delta, target: scrollY + delta };
+    });
+    await page.mouse.move(720, 450);
+    await page.mouse.wheel(0, scroll.delta);
+    await waitForCondition(
+      () => page.evaluate((target) => Math.abs(scrollY - target) <= 2, scroll.target),
+      "the reader reaches the selected record",
+    );
+    const line = await outcome.boundingBox();
+    assert.ok(line);
+    await page.mouse.click(line.x + line.width / 2, line.y + line.height / 2);
+
+    // Aim once. A locator click after the update would follow a displaced button.
+    const box = await refresh.boundingBox();
+    assert.ok(box);
+    const point = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) };
+    const hitsRefresh = () =>
+      refresh.evaluate(
+        (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+        point,
+      );
+    await page.mouse.move(point.x, point.y);
+    assert.equal(await hitsRefresh(), true, "the reader aims at Refresh record");
+    const originalHeight = await activity.evaluate((panel) => panel.getBoundingClientRect().height);
+
+    let recordReads = 0;
+    let writes = 0;
+    page.on("request", (request) => {
+      if (request.method() === "GET" && request.url() === url) {
+        recordReads++;
+      }
+      if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method())) {
+        writes++;
+      }
+    });
+    const next = await fixture.deployAgent(namespace.id, agent.id);
+    const nextUrl = `${agentUrl}/deployments/${next.id}`;
+    await page.route(
+      nextUrl,
+      (route) =>
+        nextCaptured.run(async () => {
+          const response = await route.fetch();
+          assert.equal(response.status(), 200);
+          const { data } = await response.json();
+          assert.equal(data.deploymentId, next.id);
+          assert.equal(data.status, "queued");
+          nextCaptured.resolve();
+          await releaseNext.reached();
+          await route.fulfill({ response });
+        }),
+      { times: 1 },
+    );
+    releaseHistory.resolve();
+    await nextCaptured.reached();
+    const latest = page
+      .getByRole("region", { name: "Agent state at a glance" })
+      .locator(".stat")
+      .filter({ hasText: "Latest visible deployment" });
+    // The summary names the new version before its record is available.
+    // Measure now, then let the request finish even on the failing implementation.
+    await latest.locator(".stat-value").filter({ hasText: /^v2 ·/ }).waitFor();
+    const hitWhileLoading = await hitsRefresh();
+    const loadingHeight = await activity.evaluate((panel) => panel.getBoundingClientRect().height);
+    const namesNewVersion = await activity
+      .getByText("Reading deployment details for v2…")
+      .isVisible();
+    if (foldWhileLoading) {
+      // Fold the replacement itself before the Controller's first queued response arrives.
+      await details.locator("summary").press("Enter");
+      assert.equal(await isOpen(), false, "the reader folded the loading row");
+    }
+    releaseNext.resolve();
+    await latest.getByRole("link", { name: "v2", exact: true }).waitFor();
+    await activity
+      .getByText("Recorded status: Queued", { exact: true })
+      .waitFor({ state: foldWhileLoading ? "attached" : "visible" });
+    await waitForIdleFetches(page);
+    assert.equal(hitWhileLoading, true, "the aimed click still reaches Refresh while v2 loads");
+    assert.ok(Math.abs(loadingHeight - originalHeight) <= 1, "the open panel did not collapse");
+    assert.equal(namesNewVersion, true, "the loading row identifies the new version");
+    assert.equal(recordReads, 0, "the background update did not refresh the selected record");
+    if (foldWhileLoading) {
+      assert.equal(await isOpen(), false, "the queued response preserves the reader's fold");
+    } else {
+      assert.equal(await hitsRefresh(), true, "Refresh still stays at that point after v2 arrives");
+      const refreshed = responseTo(page, "GET", url);
+      await page.mouse.click(point.x, point.y);
+      const response = await refreshed;
+      assert.equal(response.status(), 200);
+      assert.equal((await response.json()).data.deploymentId, revisionId);
+      await waitForIdleFetches(page);
+      assert.equal(recordReads, 1);
+    }
+    assert.equal(writes, 0);
+    assert.equal(page.url(), selectedUrl);
+    assert.equal(await page.getByLabel("Viewing version").inputValue(), revisionId);
+    await outcome.waitFor();
+  } finally {
+    releaseHistory.resolve();
+    releaseNext.resolve();
+  }
+}
+
 // A failed deploy keeps polling while its retire cleanup is pending. Its cleanup's progress and a
 // recovered read are routine: the reader's fold and focus stay; the cleanup's result reveals.
 test("a pending cleanup after a final outcome keeps the reader's fold until it ends", async (t) => {
