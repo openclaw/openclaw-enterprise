@@ -78,7 +78,9 @@ A selected run must pass without skips. Missing baseline inputs fail preparation
 If this case fails in Full Integration, open `gateway-routing.json` in
 `attempt-<attempt>-full-results-gateway-routing`. For the failed case,
 `files[].tests[].error.diagnostic.stage`, when present, names the last stage
-the test entered. The job log and the separate diagnostics artifact omit this field.
+the test entered. A failure before the first checkpoint, a teardown failure,
+or a test-runner timeout has no stage. The job log and the separate diagnostics
+artifact omit this field.
 
 Preparation builds the previous controller and runtime from the detached source
 `28593a5b76bbb2afaf86ae2972853fd5d734b0ff`, the native-profile feature's first
