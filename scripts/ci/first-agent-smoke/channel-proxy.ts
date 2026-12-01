@@ -714,23 +714,104 @@ async function callbackStatuses(
       ],
     },
   };
-  const { stdout } = await kubectl(
-    stack,
-    [
-      "-n",
-      stack.state.platformNamespace,
-      "run",
-      name,
-      "--rm",
-      "-i",
-      "--quiet",
-      "--restart=Never",
-      `--image=${image.trim()}`,
-      `--overrides=${JSON.stringify(overrides)}`,
-    ],
-    { timeout: 2 * minute },
-  );
+  let stdout: string;
+  try {
+    ({ stdout } = await kubectl(
+      stack,
+      [
+        "-n",
+        stack.state.platformNamespace,
+        "run",
+        name,
+        "--rm",
+        "-i",
+        "--quiet",
+        "--restart=Never",
+        `--image=${image.trim()}`,
+        `--overrides=${JSON.stringify(overrides)}`,
+      ],
+      { timeout: 2 * minute },
+    ));
+  } catch (error) {
+    // Name what the listener path looked like when the request failed.
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}\n${await callbackRouteState(stack, routing, service.trim())}`,
+      { cause: error },
+    );
+  }
   return JSON.parse(stdout.trim()) as { post: number; get: number };
+}
+
+// The Gateway listener, Teams routes, Envoy Service and NetworkPolicies behind the callback URL.
+async function callbackRouteState(
+  stack: SmokeStack,
+  routing: Record<string, unknown>,
+  service: string,
+): Promise<string> {
+  const envoyNamespace = String(routing.envoyNamespace);
+  const reads: [string, string[]][] = [
+    [
+      "Gateway listeners",
+      [
+        "-n",
+        String(routing.gatewayNamespace),
+        "get",
+        "gateway",
+        String(routing.gatewayName),
+        "-o",
+        "jsonpath={.status.listeners}",
+      ],
+    ],
+    [
+      "Teams HTTPRoutes",
+      [
+        "get",
+        "httproute",
+        "-A",
+        "-o",
+        'jsonpath={range .items[?(@.spec.parentRefs[0].sectionName=="channels")]}{.metadata.namespace}/{.metadata.name} {.status.parents}{"\\n"}{end}',
+      ],
+    ],
+    [
+      "Envoy Service ports",
+      ["-n", envoyNamespace, "get", "service", service, "-o", "jsonpath={.spec.ports}"],
+    ],
+    [
+      "Envoy endpoints",
+      [
+        "-n",
+        envoyNamespace,
+        "get",
+        "endpointslice",
+        "-l",
+        `kubernetes.io/service-name=${service}`,
+        "-o",
+        "jsonpath={range .items[*]}{.ports} {.endpoints[*].conditions}{end}",
+      ],
+    ],
+    [
+      "Envoy NetworkPolicies",
+      [
+        "-n",
+        envoyNamespace,
+        "get",
+        "networkpolicy",
+        "-o",
+        'jsonpath={range .items[*]}{.metadata.name}: {.spec.ingress}{"\\n"}{end}',
+      ],
+    ],
+  ];
+  const lines = [];
+  for (const [label, args] of reads) {
+    try {
+      lines.push(`${label}: ${(await kubectl(stack, args)).stdout.trim()}`);
+    } catch (error) {
+      lines.push(
+        `${label}: unavailable (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
+  }
+  return lines.join("\n");
 }
 
 async function rawConnect(

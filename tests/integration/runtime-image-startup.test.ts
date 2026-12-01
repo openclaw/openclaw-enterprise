@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rm } from "node:fs/promises";
+import { chmod, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -203,6 +203,12 @@ test(
     // Mount only the CA certificate and the leaf: without the CA key, code in the container
     // cannot mint a certificate that NODE_EXTRA_CA_CERTS would trust for another host.
     await rm(join(directory, "ca-key.pem"));
+    // The container runs as another user than the one that wrote these synthetic test files, so
+    // the directory and the remaining certificate and leaf key must be readable by any user.
+    await chmod(directory, 0o755);
+    for (const file of await readdir(directory)) {
+      await chmod(join(directory, file), 0o644);
+    }
     const repository = fileURLToPath(new URL("../../", import.meta.url));
     const result = await runDocker([
       "run",
