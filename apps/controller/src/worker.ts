@@ -3966,7 +3966,7 @@ export class ControllerWorker {
         provisioning !== undefined &&
         revisions.length === 0 &&
         (typeof this.compute.deleteAgentRuntimeCredentials !== "function" ||
-          !this.provisioningController?.ownsProvisioningExecution(provisioning.plan))
+          !this.provisioningController?.ownsProvisioningCleanup(provisioning.plan))
       ) {
         return await this.finalizeAgentDeletion(claim, {
           outcome: "pending",

@@ -188,12 +188,20 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     };
   }
 
-  function ownsProvisioningExecution(plan: Readonly<Record<string, unknown>>): boolean {
+  function matchesExecution(
+    plan: Readonly<Record<string, unknown>>,
+    compute: ComputeDriver,
+  ): boolean {
     // The old plan named only Compute. It cannot distinguish no Sandbox from an unknown owner.
-    return isDeepStrictEqual(
-      asRecord(plan.drivers)?.execution,
-      executionOwner(dependencies.selectedCompute()),
-    );
+    return isDeepStrictEqual(asRecord(plan.drivers)?.execution, executionOwner(compute));
+  }
+
+  function ownsProvisioningExecution(plan: Readonly<Record<string, unknown>>): boolean {
+    return matchesExecution(plan, runtimeCredentials.runtimeCredentialComputeDriver("provision"));
+  }
+
+  function ownsProvisioningCleanup(plan: Readonly<Record<string, unknown>>): boolean {
+    return matchesExecution(plan, dependencies.selectedCompute());
   }
 
   async function provisionAgent(
@@ -804,7 +812,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     const observedOnly = record.revisionId !== undefined || record.status === "cancelled";
     const acceptedCompute =
       asRecord(acceptedDrivers?.execution)?.compute ?? acceptedDrivers?.compute;
-    if (observedOnly ? acceptedCompute !== compute.id : !ownsProvisioningExecution(record.plan)) {
+    if (observedOnly ? acceptedCompute !== compute.id : !matchesExecution(record.plan, compute)) {
       throw new DependencyUnavailableError("The accepted provisioning Drivers are unavailable.");
     }
     await admitNetworkProxy(
@@ -1154,5 +1162,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     retryAgentProvisioning,
     authorizeProvisioningRecord,
     ownsProvisioningExecution,
+    ownsProvisioningCleanup,
   };
 }

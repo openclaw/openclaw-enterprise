@@ -549,8 +549,8 @@ export class OpenClawController {
   }
 
   /** @internal Check the same execution owner for cancelled work that Worker must retire. */
-  ownsProvisioningExecution(plan: Readonly<Record<string, unknown>>): boolean {
-    return this.composition.provisioningRequests.ownsProvisioningExecution(plan);
+  ownsProvisioningCleanup(plan: Readonly<Record<string, unknown>>): boolean {
+    return this.composition.provisioningRequests.ownsProvisioningCleanup(plan);
   }
 
   async getAgentProvisioning(

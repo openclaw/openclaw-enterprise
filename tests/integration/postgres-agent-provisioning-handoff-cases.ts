@@ -393,6 +393,30 @@ export function registerStopAndDeleteCases() {
 
       await settleLateTransport(stopFixture, stopTarget);
       reportStoredCredentials = true;
+      // A Worker that cannot manage the saved credential must not move cleanup past the
+      // first revision by admitting a manual deployment under the same Driver identity.
+      const {
+        provisionAgentRuntimeCredentials: _create,
+        deleteAgentRuntimeCredentials: _remove,
+        requiresAgentRuntimeCredentials: _requires,
+        ...withoutCredentials
+      } = stopFixture.computeDriver;
+      const replacement = await createFixture(context, {
+        computeDriver: withoutCredentials,
+        configurationDriver: stopFixture.configurationDriver,
+        secretDriver: stopFixture.secretDriver,
+      });
+      const refused = await replacement.request(
+        "POST",
+        `/namespaces/${stopTarget.namespace.id}/agents/${stopTarget.failed.agentId}/deploy`,
+      );
+      assertApiError(refused, 503, "DEPENDENCY_UNAVAILABLE");
+      assert.deepEqual(
+        await stopFixture.state.read((view) =>
+          view.revisions.listRevisions(stopTarget.namespace.id, stopTarget.failed.agentId),
+        ),
+        [],
+      );
       const deployed = await stopFixture.requestChecked(
         AgentRevisionResponse,
         "POST",
