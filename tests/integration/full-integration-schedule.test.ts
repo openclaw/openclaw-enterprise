@@ -6,6 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { decideAdmission } from "../../scripts/ci/full-integration-admission.ts";
+import { readScheduleHistory } from "../../scripts/ci/full-integration-schedule-history.ts";
 import {
   validateFullIntegrationPreflight,
   type GithubReader,
@@ -117,7 +119,14 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     const prefix = split ? "Execute / " : "";
     const suite = job(prefix + "OpenShell (openshell-policy)", null, finishedAgo);
     const jobs = [
-      ...(split ? [job("Dispatch Preflight", null, startedAgo + 1)] : []),
+      ...(split
+        ? [
+            {
+              ...job("Dispatch Preflight", null, startedAgo + 1),
+              started_at: earlier(startedAgo + 2),
+            },
+          ]
+        : []),
       job(prefix + "Dispatch Preflight", "Confirm full admission marker", startedAgo),
       suiteRunning
         ? {
@@ -572,6 +581,155 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     reason: "stale-event",
   });
 
+  // Simulate two equally short marker pages and a completed reusable lane.
+  const shortFinished = (
+    startedAgo: number,
+    finishedAgo: number,
+    step: Record<string, unknown> = {},
+  ): GithubReader => {
+    const history = previousRun({ startedAgo, finishedAgo, split: true, headSha: "b".repeat(40) });
+    return async (request) => {
+      const response = await history(request);
+      if ("artifacts" in response) {
+        return { ...response, total_count: 2 };
+      }
+      if ("jobs" in response) {
+        return {
+          ...response,
+          jobs: response.jobs.map((job) =>
+            job.name === "Execute / OpenShell (openshell-policy)"
+              ? {
+                  ...job,
+                  steps: [
+                    {
+                      name: "Run ./.github/actions/run-ci-lane",
+                      status: "completed",
+                      conclusion: "success",
+                      started_at: job.started_at,
+                      completed_at: job.completed_at,
+                      ...step,
+                    },
+                  ],
+                }
+              : job,
+          ),
+        };
+      }
+      return response;
+    };
+  };
+
+  await t.test(
+    "stable short pages prove only a bounded cooldown after completed suite work",
+    async (t) => {
+      const now = Date.parse("2026-06-15T12:00:00Z");
+      t.mock.method(Date, "now", () => now);
+      for (const [startedAgo, finishedAgo] of [
+        [60 - 1 / 60000, 30],
+        [100, 15 - 1 / 60000],
+      ] as const) {
+        assert.deepEqual(
+          await validateFullIntegrationPreflight({
+            env,
+            github: shortFinished(startedAgo, finishedAgo),
+          }),
+          skipped("cooldown"),
+        );
+      }
+      const attempt = "/actions/runs/99/attempts/1";
+      const mainRef = "/git/ref/heads/main";
+      // A saved partial result may still prevent a start, but expiry cannot admit
+      // the event or prove coverage. The API reads end with the second main ref.
+      const source = shortFinished(100, 5);
+      const calls: string[] = [];
+      const history = await readScheduleHistory(
+        async (path) => {
+          calls.push(path);
+          return source({ path, repository: env.GITHUB_REPOSITORY, token: env.GITHUB_TOKEN });
+        },
+        sha,
+        Number(env.GITHUB_RUN_ID),
+        now,
+      );
+      const markers = "/actions/artifacts?name=full-integration-admitted-v1&per_page=100";
+      assert.deepEqual(calls, [
+        mainRef,
+        markers,
+        markers,
+        attempt,
+        attempt + "/jobs?per_page=100",
+        attempt,
+        mainRef,
+      ]);
+      assert.equal(history.lastExercisedSha, null);
+      assert.deepEqual(decideAdmission({ ...history, eventSha: sha, now }), {
+        result: "skip",
+        reason: "cooldown",
+      });
+      assert.deepEqual(decideAdmission({ ...history, eventSha: sha, now: now + 10 * 60000 }), {
+        result: "hold",
+        reason: "uncertain-metadata",
+      });
+
+      const mutateRead = (
+        path: string,
+        nth: number,
+        fields: Record<string, unknown>,
+      ): GithubReader => {
+        const history = shortFinished(100, 5);
+        let seen = 0;
+        return async (request) => {
+          const response = await history(request);
+          if (request.path !== path || ++seen !== nth) {
+            return response;
+          }
+          assert.ok(response && typeof response === "object");
+          return { ...response, ...fields };
+        };
+      };
+      for (const [name, github] of [
+        ["at the start boundary", shortFinished(60, 30)],
+        ["at the finish boundary", shortFinished(100, 15)],
+        ["after both boundaries", shortFinished(101, 16)],
+        ["manual attempt", mutateRead(attempt, 1, { event: "workflow_dispatch" })],
+        ["future finish", shortFinished(100, -1)],
+        ["malformed finish", mutateRead(attempt, 1, { updated_at: "invalid" })],
+        [
+          "finish changed on recheck",
+          mutateRead(attempt, 2, { updated_at: new Date(now - 1).toISOString() }),
+        ],
+        [
+          "final main is invalid",
+          mutateRead(mainRef, 2, { object: { type: "commit", sha: "invalid" } }),
+        ],
+        [
+          "a late lane cannot extend the start clock",
+          shortFinished(100, 30, { started_at: new Date(now - 35 * 60000).toISOString() }),
+        ],
+        ["skipped lane", shortFinished(100, 5, { conclusion: "skipped" })],
+        [
+          "zero-duration lane",
+          shortFinished(100, 5, { started_at: new Date(now - 5 * 60000).toISOString() }),
+        ],
+        [
+          "reversed lane",
+          shortFinished(100, 5, { started_at: new Date(now - 4 * 60000).toISOString() }),
+        ],
+        [
+          "unfinished lane",
+          shortFinished(100, 5, { status: "in_progress", conclusion: null, completed_at: null }),
+        ],
+      ] as const) {
+        await t.test("holds " + name, async () => {
+          await assert.rejects(
+            validateFullIntegrationPreflight({ env, github }),
+            /could not verify admission metadata/,
+          );
+        });
+      }
+    },
+  );
+
   await t.test("CLI reports deliberately skipped ticks in the Actions summary", async (t) => {
     const now = Date.parse("2026-06-15T12:00:00Z");
     t.mock.method(Date, "now", () => now);
@@ -601,6 +759,13 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       [
         "cooldown after a failed attempt",
         previousRun({ startedAgo: 100, finishedAgo: 5 }),
+        "cooldown",
+        /scheduler is waiting/,
+        summary,
+      ],
+      [
+        "bounded cooldown from short pages",
+        shortFinished(100, 5),
         "cooldown",
         /scheduler is waiting/,
         summary,
@@ -677,7 +842,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
           assert.match(markdown, /Execute \/ Full Integration Aggregate/);
           assert.match(markdown, /actions\/workflows\/full-integration\.yml/);
           assert.doesNotMatch(markdown, /success|passed/i);
-          if (reason === "cooldown") {
+          if (name === "cooldown after a failed attempt") {
             assert.match(
               markdown,
               /The next scheduled full run can start no earlier than 2026-06-15T12:10:00\.000Z/,
