@@ -63,9 +63,11 @@ owns the root and relies on group write access, preserve the sticky bit
 
 The native bootstrap refuses a group- or world-writable root without the
 sticky bit (for example, `0777` or `2777`) before preparing retained state.
-Configure the provisioner for the selected StorageClass. Changing only
-`/sandbox/oce` leaves its parent writable. The sticky bit does not isolate
-processes that share the same UID.
+The bootstrap logs the mode on the workload's stderr before the node connects.
+Configure the provisioner for new volumes. Changing the selected StorageClass
+does not change a bound claim. For an existing claim, stop its writers and have
+the storage owner verify the retained data and correct the root permissions.
+The sticky bit does not isolate processes that share the same UID.
 
 For an OpenShell-managed namespace, allow its supervisor Pods to reach both
 the OpenShell gateway (TCP 8080) and the Envoy HTTPS listener (default target
