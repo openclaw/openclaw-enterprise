@@ -20,6 +20,7 @@ import {
   inferenceKeyDestination,
   isSourceProviderPresetId,
   sandboxNetworkGrantsWithinCeiling,
+  validRequestPath,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type Agent,
   type AgentRevision,
@@ -150,9 +151,19 @@ export interface ModelCredentialPreset {
   >["projection"];
 }
 
+/** Installation approval for one model request by every process of this Agent. */
+export type AgentModelGrant = (input: {
+  readonly sandbox: SandboxDriver | undefined;
+  readonly agent: Readonly<Agent>;
+  readonly source: Readonly<CredentialSource> | undefined;
+  readonly harness: RevisionHarnessDescriptor;
+}) => Extract<DeploymentRequestMatch, { subject: "agent" }> | undefined;
+
 interface PreparedModelCredentialDeployment {
+  readonly agentGrant: ReturnType<AgentModelGrant>;
   readonly source: Readonly<CredentialSource>;
   readonly preset: ModelCredentialPreset;
+  readonly hostedAccountRequests?: ReturnType<NonNullable<PluginDriver["hostedAccountRequests"]>>;
   readonly owner: InstalledDriver;
   readonly proxy: CredentialProxyDriver;
   readonly sandbox: SandboxDriver;
@@ -169,6 +180,7 @@ export interface DeploymentAdmissionDependencies {
     | "prepareOrdinaryDeploymentChannels"
     | "validatePreparedChannels"
     | "assertPreparedDeploymentDrivers"
+    | "assertEnabledChannelsInstalled"
   >;
   readonly harnessAuth: Pick<
     ReturnType<typeof createHarnessAuthOperations>,
@@ -237,6 +249,7 @@ export interface DeploymentAdmissionDependencies {
         readonly harness: RevisionHarnessDescriptor;
       }) => ModelCredentialPreset | undefined)
     | undefined;
+  readonly agentModelGrant: AgentModelGrant | undefined;
   readonly supportsCredentialDeployment:
     | ((input: {
         readonly sandbox: SandboxDriver;
@@ -309,12 +322,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   }
 
   function prepareModelCredentialDeployment(
+    agent: Readonly<Agent>,
     source: CredentialSource | undefined,
     presetId: SourceProviderPresetId | "builtin_codex" | undefined,
     harness: RevisionHarnessDescriptor,
     configuration: OpenClawConfigurationDocument,
     sandbox: SandboxDriver | undefined,
   ): PreparedModelCredentialDeployment | undefined {
+    const agentGrant = dependencies.agentModelGrant?.({ agent, source, harness, sandbox });
     if (!source || !presetId) {
       return undefined;
     }
@@ -330,12 +345,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         "The selected model has no matching approved source preset and explicit inference route.",
       );
     }
-    return { source, preset, ...delivery };
+    return { source, preset, agentGrant, ...delivery };
   }
 
   function admitModelCredentialBinding(
-    { source, preset }: PreparedModelCredentialDeployment,
-    networkGrants: readonly DeploymentRequestMatch[],
+    { source, preset, agentGrant, hostedAccountRequests = [] }: PreparedModelCredentialDeployment,
+    networkGrants: readonly SandboxNetworkGrant[],
   ) {
     const presetId = permittedModelCredentialPresetId(source);
     const fixedCodexModel = presetId === "builtin_codex" || presetId === "codex-pat";
@@ -347,6 +362,19 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         ports: [{ from: destination.port, to: destination.port }],
         requestPolicy: { type: "http", method: destination.method, path: destination.path },
       } satisfies Omit<DeploymentRequestMatch, "binary">;
+      if (agentGrant) {
+        if (
+          networkGrants.length !== 0 ||
+          preset.destinations.length !== 1 ||
+          !isDeepStrictEqual({ ...route, subject: "agent" }, agentGrant)
+        ) {
+          throw new ResourceStateConflictError(
+            "The whole-Agent model grant requires its exact route without other network grants.",
+          );
+        }
+        automaticNetwork.push(agentGrant);
+        return agentGrant;
+      }
       const destinationGrants = networkGrants.filter((grant) =>
         sandboxNetworkGrantsWithinCeiling([{ ...route, binary: grant.binary }], [grant]),
       );
@@ -388,6 +416,25 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       throw new ResourceStateConflictError(
         "The fixed Codex model requests must use the same approved executable.",
       );
+    }
+    for (const { host, port, method, path } of hostedAccountRequests) {
+      const accountRoute = requests.find(
+        (request) => request.host === host && request.ports[0]?.from === port,
+      );
+      if (
+        !accountRoute ||
+        !validRequestPath(path, false) ||
+        (method !== "GET" && method !== "POST")
+      ) {
+        throw new ResourceStateConflictError(
+          "The Plugin needs an exact request on an admitted Harness account origin.",
+        );
+      }
+      const request = { ...accountRoute, requestPolicy: { type: "http", method, path } } as const;
+      if (!sandboxNetworkGrantsWithinCeiling([request], networkGrants)) {
+        automaticNetwork.push(request);
+      }
+      requests.push(request);
     }
     const binding: DeploymentCredentialBinding = {
       bindingRef: "model",
@@ -438,7 +485,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     if (stagedModel !== undefined) {
       const { binding, injectionPolicy, automaticNetwork } = admitModelCredentialBinding(
         stagedModel,
-        network,
+        additions,
       );
       network.push(...automaticNetwork);
       bindings.push(binding);
@@ -516,7 +563,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     let supported = false;
     try {
       supported =
-        sandboxNetworkGrantsWithinCeiling(network, dependencies.sandboxNetworkPolicyCeiling) &&
+        sandboxNetworkGrantsWithinCeiling(
+          network,
+          stagedModel?.agentGrant
+            ? [stagedModel.agentGrant]
+            : dependencies.sandboxNetworkPolicyCeiling,
+        ) &&
         dependencies.supportsCredentialDeployment?.({
           sandbox: delivery.sandbox,
           proxy: delivery.proxy,
@@ -1153,6 +1205,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         configuration.values,
       );
       const stagedModel = prepareModelCredentialDeployment(
+        lockedAgent,
         modelSource,
         presetId,
         revisionHarness,
@@ -1244,6 +1297,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         admittedConfiguration,
         configuration.secretBindings,
       );
+      // After the Compute's own channel rules, which name more specific fixes; this refuses
+      // what a Compute that resolves no channels, such as SSH, would admit.
+      dependencies.channels.assertEnabledChannelsInstalled(configuration.values);
       // Every preparation attempt would refuse such a gateway setting and the deployment would
       // fail as an unavailable dependency, so refuse it here with the 409 provisioning answers.
       // Any other refusal stays with preparation, which checks the same document again.
@@ -1393,12 +1449,22 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const delivery =
         stagedModel ??
         (admittedSources.descriptions.size > 0 ? prepareCredentialDelivery(sandbox) : undefined);
+      const dedicatedCodex = revisionHarness.id === "codex" && revisionHarness.mode === "dedicated";
+      const hasEnabledPlugin = Object.values(pluginState?.plugins ?? {}).some(
+        ({ enabled }) => enabled,
+      );
+      const hostedAccountRequests =
+        fixedPat && dedicatedCodex && hasEnabledPlugin && pluginState
+          ? driver?.hostedAccountRequests?.(pluginState.plugins)
+          : undefined;
       const credentialDeployment =
         delivery === undefined
           ? undefined
           : admitCredentialPolicy(
               delivery,
-              stagedModel,
+              stagedModel && hostedAccountRequests
+                ? { ...stagedModel, hostedAccountRequests }
+                : stagedModel,
               admittedSources.descriptions,
               admittedSources.templates,
               policy?.additions ?? [],
@@ -1480,6 +1546,18 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       if (protectedSandbox) {
         assertSelectedRepositoryGrants(repositoryGrants, admittedRepository?.resolution);
       }
+      const policyScope = {
+        repositoryCredentials: repositoryCredentials !== undefined,
+        ...(dedicatedCodex &&
+          !protectedExecution &&
+          (fixedPat || !hasEnabledPlugin) && {
+            pluginArtifactConsumer: hostedAccountRequests?.length
+              ? (credentialDeployment?.injectionPolicies.find(
+                  ({ bindingRef }) => bindingRef === "model",
+                )?.allowedRequests[0]?.binary ?? null)
+              : null,
+          }),
+      };
       const sandboxSnapshot = await dependencies.sandboxPolicy.admitDeploymentSnapshot(
         policy,
         principalId,
@@ -1487,7 +1565,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         revisionHarness,
         sandbox,
         executionAdmission,
-        repositoryCredentials !== undefined,
+        policyScope,
         credentialDeployment !== undefined,
       );
       const { sandboxPolicy, ownerUnchanged } = admitDeploymentRepositoryPolicy(
@@ -1499,6 +1577,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         () =>
           admittedRepository?.stagedPolicy?.authority ??
           dependencies.repositoryPolicy.repositoryGrantAuthority(namespace.id),
+        "deploy",
+        policyScope,
       );
       const gatewayProxyAdmission = await admitNetworkProxy(
         compute,

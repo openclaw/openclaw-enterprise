@@ -427,6 +427,14 @@ test("channel proxy waits for both signals in one poll and reports each first ob
     },
     nextAttemptAt: null,
   };
+  const yielded = {
+    lastAttempt: {
+      at: "2026-03-02T07:00:00.000Z",
+      code: "PREDECESSOR_STOP_YIELDED",
+      message: "Waiting for the previous version's gateway",
+    },
+  };
+  const retryQueued = { ...yielded, nextAttemptAt: "2026-03-02T07:00:06.000Z" };
   const cases = [
     {
       // The active pointer can advance while the work is still running.
@@ -449,6 +457,24 @@ test("channel proxy waits for both signals in one poll and reports each first ob
         { status: "succeeded", active: revision, progress: null },
       ],
       observations: ["deployment-succeeded elapsedMs=0", "active-revision elapsedMs=2000"],
+    },
+    {
+      // Public status stays running across the retry claim. An omitted timestamp field
+      // gives no evidence about the work row, even with the same previous attempt.
+      samples: [
+        { status: "running", active: previous, progress: retryQueued },
+        { status: "running", active: previous, progress: yielded },
+        { status: "running", active: previous, progress: retryQueued },
+        { status: "running", active: previous, progress: { ...yielded, nextAttemptAt: null } },
+        { status: "succeeded", active: revision, progress: null },
+      ],
+      observations: [
+        "PREDECESSOR_STOP_YIELDED elapsedMs=0",
+        "predecessor-stop-retry-queued elapsedMs=0",
+        "predecessor-stop-retry-claimed elapsedMs=6000",
+        "active-revision elapsedMs=8000",
+        "deployment-succeeded elapsedMs=8000",
+      ],
     },
   ];
   for (const { samples, observations } of cases) {
@@ -497,7 +523,7 @@ test("channel proxy waits for both signals in one poll and reports each first ob
   }
 });
 
-test("channel proxy gateway timings report bounded intervals from the exact Ready Pod", async (t) => {
+test("gateway timings report bounded intervals from the exact Ready Pod", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "first-agent-smoke-gateway-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const calls = join(directory, "calls");
@@ -655,10 +681,17 @@ esac
     creationMs: 1875,
     snapshot: { name: configMap },
   };
+  const validSnapshot = {
+    name: configMap,
+    stdout: snapshotOutput,
+    fields: "revisionToGatewayConfigMapCreationMs=875 gatewayConfigMapToPodCreationMs=1000",
+  };
+  type GatewayTimingContext =
+    ChannelProxyDeployment | "reader-successor" | "codex-after-stop" | undefined;
   const observations: {
     label: string;
     items: unknown[];
-    context: ChannelProxyDeployment | undefined;
+    context: GatewayTimingContext;
     fields: string[];
     submitted?: { id: string; createdAt: unknown };
     creationMs?: number;
@@ -692,12 +725,17 @@ esac
       label: "Gateway precedes replacement Harness creation alongside the Ready predecessor",
       items: [oldPod, initialHarness, pod, movedHarness],
       harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
-      snapshot: {
-        name: configMap,
-        stdout: snapshotOutput,
-        fields: "revisionToGatewayConfigMapCreationMs=875 gatewayConfigMapToPodCreationMs=1000",
-      },
+      snapshot: validSnapshot,
     },
+    // Compare the same bounded fields before channel setup, even with a stale Ready Pod present.
+    ...(["reader-successor", "codex-after-stop"] as const).map((context) => ({
+      ...movedGatewayTiming,
+      label: context,
+      items: [oldPod, pod, movedHarness],
+      context,
+      harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
+      snapshot: validSnapshot,
+    })),
     ...invalidSnapshots.map(([label, stdout, stderr]) => ({
       ...movedGatewayTiming,
       label,
@@ -756,6 +794,13 @@ esac
       label: "unrelated call",
       items: [pod, movedHarness],
       context: undefined,
+      fields: [],
+      submitted,
+    },
+    {
+      label: "unrecognized label with a valid prefix",
+      items: [pod, movedHarness],
+      context: "reader-successor unlogged-timing-sentinel" as GatewayTimingContext,
       fields: [],
       submitted,
     },

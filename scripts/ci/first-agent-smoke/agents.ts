@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { defaultAgentModel } from "../../../apps/controller/src/console/agents/starter-model.mts";
-import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.ts";
 import {
   channelProxyDeploymentStep,
   isChannelProxyDeployment,
@@ -105,6 +105,15 @@ function deploymentWaitObserver(
         case "WORKSPACE_NODE_BINDING_PENDING":
           first(code, elapsed);
       }
+      if (code === "PREDECESSOR_STOP_YIELDED" && wireField(deployment, "status") === "running") {
+        // The field describes the work row at this poll.
+        const nextAttemptAt = wireField(progress, "nextAttemptAt");
+        if (typeof nextAttemptAt === "string") {
+          first("predecessor-stop-retry-queued", elapsed);
+        } else if (nextAttemptAt === null) {
+          first("predecessor-stop-retry-claimed", elapsed);
+        }
+      }
     } catch {
       // A diagnostic failure must not change the outcome of the poll.
     }
@@ -189,6 +198,8 @@ interface SubmittedAgentRevision {
   readonly createdAt: unknown;
 }
 
+type GatewayTimingContext = ChannelProxyDeployment | "reader-successor" | "codex-after-stop";
+
 function revisionTimestamp(value: unknown): number | undefined {
   // Local Setup serializes PostgreSQL revision times as UTC ISO strings with milliseconds.
   if (typeof value !== "string" || value.length !== 24) {
@@ -228,7 +239,7 @@ function podInterval(start: number | undefined, end: number | undefined): number
 }
 
 function logPodTiming(
-  context: ChannelProxyDeployment,
+  context: GatewayTimingContext,
   message: string,
   intervals: readonly [name: string, elapsed: number | undefined][],
 ) {
@@ -240,7 +251,7 @@ function logPodTiming(
   }
 }
 
-function logGatewayPodIntervals(pod: Pod, context: ChannelProxyDeployment) {
+function logGatewayPodIntervals(pod: Pod, context: GatewayTimingContext) {
   const created = kubernetesTimestamp(pod.metadata.creationTimestamp);
   const scheduled = podConditionTimestamp(pod, "PodScheduled");
   const containerStatuses = pod.status?.containerStatuses;
@@ -271,7 +282,7 @@ function logHarnessPodOffsets(
   agentId: string,
   revisionId: string,
   revisionCreated: number | undefined,
-  context: ChannelProxyDeployment,
+  context: GatewayTimingContext,
 ) {
   const harnesses = pods.filter(
     ({ metadata: { labels } }) =>
@@ -376,7 +387,7 @@ export async function readyGateway(
   stack: LocalSetup,
   agentId: string,
   revision: string | SubmittedAgentRevision,
-  context?: ChannelProxyDeployment,
+  context?: GatewayTimingContext,
 ): Promise<GatewayPod> {
   const revisionId = typeof revision === "string" ? revision : revision.id;
   const pods = await agentPods(stack, agentId);
@@ -397,7 +408,9 @@ export async function readyGateway(
   const gateway = gateways[0]!;
   const { namespace, name } = gateway.metadata;
   if (
-    isChannelProxyDeployment(context) &&
+    (context === "reader-successor" ||
+      context === "codex-after-stop" ||
+      isChannelProxyDeployment(context)) &&
     gateway.metadata.labels?.["openclaw.dev/agent"] === agentId
   ) {
     try {
@@ -517,13 +530,19 @@ export async function gatewayChat(
   return result;
 }
 
-export async function chatTurn(stack: SmokeStack, agent: SmokeAgent, revisionId: string) {
-  const gateway = await readyGateway(stack, agent.id, revisionId);
+export async function chatTurn(
+  stack: SmokeStack,
+  agent: SmokeAgent,
+  revision: string | SubmittedAgentRevision,
+  context?: "codex-after-stop",
+) {
+  const gateway = await readyGateway(stack, agent.id, revision, context);
   const nonce = `OCE_SMOKE_${randomUUID()}`;
   const prompt = `Reply with exactly this nonce and no other text: ${nonce}`;
   const result = await gatewayChat(stack, gateway, prompt);
   assertChatReply(result, nonce, agent.label);
   const transport = await assertModelAnswered(nonce, agent.label);
+  const revisionId = typeof revision === "string" ? revision : revision.id;
   log(`${agent.label}: chat turn on ${revisionId} answered over ${transport}`);
 }
 
@@ -798,10 +817,6 @@ export async function createCodexAgent(
   modelCredential: string,
 ): Promise<CodexAdmission> {
   const base = `/namespaces/${stack.namespaceId}`;
-  const secret = await stack.api("POST", `${base}/secrets`, {
-    name: `smoke-codex-${randomUUID()}`,
-    value: modelCredential,
-  });
   const configurationValues: unknown = createHarnessConfiguration("codex", defaultAgentModel);
   const values = configurationValues as CodexValues;
   if (reader) {
@@ -812,10 +827,20 @@ export async function createCodexAgent(
       domains: { [reader.peer.address]: "allow" },
     };
   }
-  const configuration = await stack.api("POST", `${base}/configurations`, {
-    kind: "agent",
-    values,
-  });
+  const [secret, configuration, role] = await Promise.all([
+    stack.api("POST", `${base}/secrets`, {
+      name: `smoke-codex-${randomUUID()}`,
+      value: modelCredential,
+    }),
+    stack.api("POST", `${base}/configurations`, {
+      kind: "agent",
+      values,
+    }),
+    stack.api("POST", `${base}/iam/roles`, {
+      name: `Smoke ${label} Secret operate`,
+      permissions: [{ action: "operate", resourceKind: "secret" }],
+    }),
+  ]);
   const configurationId = wireField(configuration, "id") as string;
   const created = await stack.api("POST", `${base}/agents`, {
     name: `smoke-${label}`,
@@ -823,22 +848,21 @@ export async function createCodexAgent(
     executionMode: "dedicated",
     harnessAuth: { method: "api_key", source: wireField(secret, "ref") },
   });
-  const role = await stack.api("POST", `${base}/iam/roles`, {
-    name: `Smoke ${label} Secret operate`,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
-  });
-  await stack.api("POST", `${base}/iam/access-bindings`, {
-    subjectKind: "identity",
-    subjectId: wireField(created, "servicePrincipalId"),
-    roleId: wireField(role, "id"),
-    resourceKind: "secret",
-    resourceId: wireField(secret, "id"),
-  });
   const agentId = wireField(created, "id") as string;
-  const credentials = await stack.api("GET", `${base}/agents/${agentId}/runtime-credentials`);
-  if (!wireField(credentials, "transportConfigured")) {
-    await stack.api("POST", `${base}/agents/${agentId}/runtime-credentials`, {});
-  }
+  await Promise.all([
+    stack.api("POST", `${base}/iam/access-bindings`, {
+      subjectKind: "identity",
+      subjectId: wireField(created, "servicePrincipalId"),
+      roleId: wireField(role, "id"),
+      resourceKind: "secret",
+      resourceId: wireField(secret, "id"),
+    }),
+    stack.api("GET", `${base}/agents/${agentId}/runtime-credentials`).then(async (credentials) => {
+      if (!wireField(credentials, "transportConfigured")) {
+        await stack.api("POST", `${base}/agents/${agentId}/runtime-credentials`, {});
+      }
+    }),
+  ]);
   const agent = { label, id: agentId };
   stack.agents.push(agent);
   const revisionId = await deployAgent(stack, agent);

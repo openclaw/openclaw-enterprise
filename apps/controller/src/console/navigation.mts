@@ -95,6 +95,7 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
     "credentials",
     "workspace",
     "policy",
+    "deployment",
     "logs",
     "access",
   ]);

@@ -7,9 +7,9 @@ import { authorizedPrincipal } from "./development-iam-state.ts";
 import {
   createBackendWorkerDrivers,
   createBackendController,
-  ensureInstallation,
-  requiresPostgres,
-} from "./postgres-backend-state.mjs";
+} from "./postgres-backend-runtime.mjs";
+import { ensureInstallation } from "./postgres-backend-state.ts";
+import { requiresPostgres } from "./postgres-database.mjs";
 import { waitFor } from "./wait-for.ts";
 import { installationDriverConfigurations } from "../../apps/controller/src/composition/installation-config.ts";
 import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
@@ -345,7 +345,7 @@ export function createWorkerRevisionFixtures(
     ] = await Promise.all([
       import("pg"),
       import("../../apps/controller/src/worker.ts"),
-      import("./development.mjs"),
+      import("./development.ts"),
       import("../../apps/controller/src/composition/production-harness.ts"),
       import("../../packages/occ/src/state/postgres-state.ts"),
       import("../../packages/occ/src/state/postgres-work-queue.ts"),

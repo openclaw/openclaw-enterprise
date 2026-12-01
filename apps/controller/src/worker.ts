@@ -1,5 +1,9 @@
 import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
+import {
+  strandsBoxAgentModelGrant,
+  supportsStrandsBoxCredentialDeployment,
+} from "./composition/strands-box-credential-admission.ts";
 import { admitOpenShellRepositoryCredentials } from "./composition/openshell-credential-admission.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -1813,8 +1817,8 @@ export class ControllerWorker {
     }
     this.closing = true;
     await this.stopLoop();
-    // A failed protected Driver close must not leave the database pool open.
-    await closeResources(this.protectedDriver, this.state);
+    // A failed Sandbox registration close must not leave the database pool open.
+    await closeResources(this.protectedDriver ?? this.credentialDeliveryRegistration, this.state);
     this.emit({ event: "worker.stopped" });
   }
 
@@ -2110,7 +2114,8 @@ export class ControllerWorker {
     if (this.configuration?.computeLifecycleHooks !== undefined) {
       lifecycleDrivers.push(this.configuration);
     }
-    const lifecycle = this.protectedDriver ? this.protectedDriver.lifecycleDriver : this.sandbox;
+    const owner = this.protectedDriver ?? this.credentialDeliveryRegistration;
+    const lifecycle = owner ? owner.lifecycleDriver : this.sandbox;
     if (lifecycle?.computeLifecycleHooks !== undefined) {
       lifecycleDrivers.push(lifecycle);
     }
@@ -2609,6 +2614,16 @@ export class ControllerWorker {
     }
     await this.recheckRevokedCredentialSources(claim, revision);
     if (revision.credentialDeployment !== undefined) {
+      // Retained Box maintenance can update DNS grants but never configures
+      // credentials. Authorize even if the execution proves unready.
+      if (
+        context.existingHarnessOnly &&
+        revision.credentialDeployment.driver.implementation === "strands-box"
+      ) {
+        await this.withClaimHeartbeat(claim, (signal) =>
+          this.authorizedCredentialDeployment(claim, revision, signal),
+        );
+      }
       prepared = {
         ...prepared,
         configureCredentialDeployment: (expected, signal) =>
@@ -3830,6 +3845,54 @@ export class ControllerWorker {
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
   ): Promise<void> {
+    // Box cannot detach its static model key. A withdrawal remains pending
+    // until Compute confirms shutdown of the exact Pod and its projection.
+    const deployment = revision.credentialDeployment;
+    if (deployment?.driver.implementation === "strands-box") {
+      const binding = deployment.bindings[0];
+      if (
+        revision.executionAdmission.version !== 8 ||
+        deployment.bindings.length !== 1 ||
+        binding?.consumer.kind !== "model" ||
+        binding.sourceRef.namespaceId !== revision.namespaceId
+      ) {
+        throw new Error("Unexpected credential scope for a retired Box execution.");
+      }
+      const sourceId = binding.sourceRef.id;
+      await this.state.transactWithQueue(async (unit, queue) => {
+        await this.lockClaimScope(unit, claim);
+        requireClaimRenewal(await queue.heartbeat(claim));
+        const at = new Date().toISOString();
+        const code = "WITHDRAWAL_REVISION_RETIRED";
+        const recorded = await unit.credentialSources.recordCredentialWithdrawalAttempt(
+          revision.namespaceId,
+          revision.id,
+          sourceId,
+          { reason: code, at },
+        );
+        if (recorded === undefined) {
+          return;
+        }
+        await unit.credentialSources.markCredentialWithdrawalRevoked(
+          revision.namespaceId,
+          revision.id,
+          sourceId,
+          at,
+        );
+        // Attribute retirement to the actor whose lifecycle operation stopped
+        // this execution, even if someone else requested withdrawal.
+        await this.appendCredentialWithdrawalAudit(
+          unit,
+          { ...claim, revisionId: revision.id },
+          {
+            actorId: claim.actorId,
+            outcome: "success",
+            code,
+            credentialSourceIds: [sourceId],
+          },
+        );
+      }, this.queueOptions);
+    }
     const gatewaySources = gatewaySourceIds(revision);
     if (revision.egressPlan !== undefined) {
       // Preserve the existing enrollment-retirement transaction for revisions without
@@ -6637,6 +6700,33 @@ export class ControllerWorker {
       sources.set(source.id, source);
     }
     signal.throwIfAborted();
+    const modelBinding = policy.bindings.find(({ consumer }) => consumer.kind === "model");
+    const model = modelBinding && sources.get(modelBinding.sourceRef.id);
+    const agentGrant = strandsBoxAgentModelGrant({
+      agent: current,
+      sandbox: this.sandbox,
+      harness: current.harness,
+      source: model?.ownerCapability === "token_service" ? model : undefined,
+    });
+    const usesAgentSubject =
+      policy.networkAccessPolicy.allowed.some(({ subject }) => subject === "agent") ||
+      policy.injectionPolicies.some(({ allowedRequests }) =>
+        allowedRequests.some(({ subject }) => subject === "agent"),
+      );
+    if (
+      (agentGrant || usesAgentSubject) &&
+      (!agentGrant ||
+        !isDeepStrictEqual(current, revision) ||
+        !this.sandbox ||
+        !this.credentialDeploymentProxy ||
+        !supportsStrandsBoxCredentialDeployment({
+          sandbox: this.sandbox,
+          proxy: this.credentialDeploymentProxy,
+          policy,
+        }))
+    ) {
+      throw new DependencyUnavailableError("The whole-Agent model grant is no longer approved.");
+    }
     const bindings = policy.bindings.filter(({ sourceRef }) => sources.has(sourceRef.id));
     const repositoryBinding = bindings.find(({ consumer }) => consumer.kind === "repository");
     if (repositoryBinding) {
@@ -6661,6 +6751,7 @@ export class ControllerWorker {
           source,
           bindings: repository.bindings,
           grants,
+          ceiling: this.tokenServiceDrivers?.installation.repositoryNetworkPolicyCeiling ?? [],
         },
       )?.credentialRequests;
       const injections = policy.injectionPolicies.filter(
@@ -6933,6 +7024,7 @@ export class ControllerWorker {
     // Readiness callbacks must not delay Compute or the next claim renewal.
     // health() serializes its own updates and reports failures separately.
     void this.health(false);
+    let outcome: { ok: true; value: T } | { ok: false; error: unknown };
     try {
       // The worker is serial: Compute may end an optional in-pass wait early
       // when other Work could be claimed, instead of holding it back (D221).
@@ -6941,21 +7033,30 @@ export class ControllerWorker {
       // superseded version's own yielded stop, whose next pass just rechecks its drain; a
       // deployment whose predecessor's drain ended deploys next. Every wait that asks is optional and bounded, so this only lets it
       // run to its own end (findings 1093, 1090, 1108).
-      return await withComputeAbortSignal(operation.signal, () =>
+      const value = await withComputeAbortSignal(operation.signal, () =>
         withComputeWorkWaiting(
           (wait) => this.queue.claimableWorkWaiting({ except: this.stopYields.waiting(wait) }),
           () => effect(operation.signal),
         ),
       );
+      outcome = { ok: true, value };
+    } catch (error) {
+      outcome = { ok: false, error };
     } finally {
       clearInterval(heartbeat);
       this.abort.signal.removeEventListener("abort", stopping);
       await pending.catch(() => {});
       clearTimeout(lapse);
-      if (lost !== undefined) {
-        throw new ClaimLeaseLostError(lost);
-      }
     }
+    // A lost claim lease supersedes the effect outcome (whether it returned or
+    // failed/aborted after the lease lapsed).
+    if (lost !== undefined) {
+      throw new ClaimLeaseLostError(lost);
+    }
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+    return outcome.value;
   }
 
   /**
