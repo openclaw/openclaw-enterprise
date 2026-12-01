@@ -61,6 +61,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     finishedAgo: number;
     active?: boolean;
     suiteRunning?: boolean;
+    finishedLane?: { startedAgo: number; step: Record<string, unknown> };
     headSha?: string;
     covered?: boolean;
     split?: boolean;
@@ -72,6 +73,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     finishedAgo,
     active = false,
     suiteRunning = false,
+    finishedLane,
     headSha = sha,
     covered = false,
     split = false,
@@ -118,6 +120,18 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     });
     const prefix = split ? "Execute / " : "";
     const suite = job(prefix + "OpenShell (openshell-policy)", null, finishedAgo);
+    if (finishedLane) {
+      suite.started_at = earlier(finishedLane.startedAgo);
+      const step = {
+        name: "Run ./.github/actions/run-ci-lane",
+        status: "completed",
+        conclusion: "success",
+        started_at: suite.started_at,
+        completed_at: suite.completed_at,
+        ...finishedLane.step,
+      };
+      suite.steps = [step];
+    }
     const jobs = [
       ...(split
         ? [
@@ -586,36 +600,18 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     startedAgo: number,
     finishedAgo: number,
     step: Record<string, unknown> = {},
+    laneStartedAgo = startedAgo,
   ): GithubReader => {
-    const history = previousRun({ startedAgo, finishedAgo, split: true, headSha: "b".repeat(40) });
+    const history = previousRun({
+      startedAgo,
+      finishedAgo,
+      split: true,
+      headSha: "b".repeat(40),
+      finishedLane: { startedAgo: laneStartedAgo, step },
+    });
     return async (request) => {
       const response = await history(request);
-      if ("artifacts" in response) {
-        return { ...response, total_count: 2 };
-      }
-      if ("jobs" in response) {
-        return {
-          ...response,
-          jobs: response.jobs.map((job) =>
-            job.name === "Execute / OpenShell (openshell-policy)"
-              ? {
-                  ...job,
-                  steps: [
-                    {
-                      name: "Run ./.github/actions/run-ci-lane",
-                      status: "completed",
-                      conclusion: "success",
-                      started_at: job.started_at,
-                      completed_at: job.completed_at,
-                      ...step,
-                    },
-                  ],
-                }
-              : job,
-          ),
-        };
-      }
-      return response;
+      return "artifacts" in response ? { ...response, total_count: 2 } : response;
     };
   };
 
@@ -702,10 +698,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
           "final main is invalid",
           mutateRead(mainRef, 2, { object: { type: "commit", sha: "invalid" } }),
         ],
-        [
-          "a late lane cannot extend the start clock",
-          shortFinished(100, 30, { started_at: new Date(now - 35 * 60000).toISOString() }),
-        ],
+        ["a late lane cannot extend the start clock", shortFinished(100, 30, {}, 35)],
         ["skipped lane", shortFinished(100, 5, { conclusion: "skipped" })],
         [
           "zero-duration lane",
