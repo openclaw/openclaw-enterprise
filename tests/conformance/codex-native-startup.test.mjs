@@ -1474,7 +1474,6 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
     );
     const supervisor = spawn(process.execPath, ["-e", launcher], {
       env: {
-        ...process.env,
         HOME: home,
         OPENCLAW_NODE_WORKER_EXECUTION: JSON.stringify({
           toolData: { directCredentialPlaceholders: '{"INHERITED":"bad"}' },
@@ -1489,12 +1488,12 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       5000,
     );
     const prepared = spawnSync(process.execPath, ["-e", STAGED_HARNESS_PREPARE], {
-      env: { ...process.env, HOME: home },
+      env: { HOME: home },
       input: JSON.stringify(projections),
     });
     assert.equal(prepared.status, 0);
     const activated = spawnSync(process.execPath, ["-e", STAGED_HARNESS_ACTIVATE], {
-      env: { ...process.env, HOME: home, ...activateEnv },
+      env: { HOME: home, ...activateEnv },
     });
     if (activated.status !== 0) {
       assert.equal(activated.status, 1);
@@ -1563,6 +1562,8 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
         },
       });
       assert.ok(outcome);
+      assert.equal(Object.hasOwn(outcome, "model"), false);
+      assert.equal(Object.hasOwn(outcome, "billing"), false);
       assert.deepEqual(JSON.parse(outcome.workerExecution), {
         gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig",
         toolData: {
@@ -1587,6 +1588,8 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       });
       assert.ok(outcome);
       assert.equal(outcome.crm, crmPlaceholder);
+      assert.equal(Object.hasOwn(outcome, "model"), false);
+      assert.equal(Object.hasOwn(outcome, "billing"), false);
       assert.equal(outcome.workerExecution, null);
     },
   );
@@ -1631,7 +1634,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
         projections,
         activateEnv,
       });
-      assert.equal(outcome, undefined);
+      assert.ok(outcome === undefined);
     });
   }
 });

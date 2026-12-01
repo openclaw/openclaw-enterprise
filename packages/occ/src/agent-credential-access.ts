@@ -621,6 +621,27 @@ export function createAgentCredentialAccess({
         snapshots.push({ sourceId, credentialProxyId: proxy.id, sourceType: source.type });
       }
     }
+    // Recheck only after collecting every direct and Plugin version. Versions only advance,
+    // and each locked Source keeps its Template alive through the foreign key. A match means
+    // all versions were current between the two passes. Locking Templates here would invert
+    // the order used by DELETE, which locks the Template before checking its Sources.
+    const checked = new Map<string, number>();
+    for (const { templateId, version } of [
+      ...directTemplates.values(),
+      ...plugin.templates.values(),
+    ]) {
+      if (!checked.has(templateId)) {
+        const template = await state.connectionTemplates.findConnectionTemplate(templateId);
+        if (template) {
+          checked.set(templateId, template.current.version);
+        }
+      }
+      if (checked.get(templateId) !== version) {
+        throw new ResourceStateConflictError(
+          "A Connection Template changed during deployment. Review the Agent before deploying.",
+        );
+      }
+    }
     return {
       snapshots: immutableCopy(snapshots),
       descriptions,

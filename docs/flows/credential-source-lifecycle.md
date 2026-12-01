@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-01
-last_updated_session: authoring-run/1260974e-b0f3-400d-90f0-83052b0db30f
+last_updated_session: authoring-run/2fb279e1-b5be-40fa-b186-7d6427699eea
 ---
 
 # Credential source lifecycle flow
@@ -87,7 +87,7 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 OCC checks Source readiness, Namespace, ownership and caller and Agent permissions. For Harness authentication, it verifies the destination and uses a saved grant or [preset model requests](../reference/credential-sources/managed-static.md#native-model-requests) within the Installation ceiling.
 
-OCC saves the current approved Template version for Plugin and direct bindings. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) can serve `HEAD` under a Plugin `GET` rule. For manual OAuth, OCC refuses admission unless the Template covers `HEAD` across that host, port and full path.
+OCC rechecks every Plugin and direct Template after reading the last binding. If a version changed, deployment returns a conflict. Otherwise the saved versions were all current together during admission. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) can serve `HEAD` under a Plugin `GET` rule. For manual OAuth, OCC refuses admission unless the Template covers `HEAD` across that host, port and full path.
 
 [Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and a static Bearer or verified manual OAuth Template with explicit methods, DNS hosts and port 443. OCC rejects `credentialSources[].environment` names that collide with reserved names, Secret bindings or normalized Configuration variables, including aliases.
 
@@ -204,6 +204,8 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 19:44: Check that the selected Template versions were current together. (authoring-run/2fb279e1-b5be-40fa-b186-7d6427699eea - d5c79f182af7c0433248562f00370c478e5df823)
 
 - 2026-12-01 18:43: Clarify Plugin HEAD coverage and direct Source admission. (authoring-run/1260974e-b0f3-400d-90f0-83052b0db30f - 5ec377898f4d85f6e69f18cf2671a56e6f6e1371)
 
