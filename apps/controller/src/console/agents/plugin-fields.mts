@@ -67,6 +67,13 @@ export interface ApproverFieldOptions {
   lazyNames?: boolean;
 }
 
+type ApproverField = HTMLElement & {
+  refreshNames?(): void;
+  pauseNames?(): void;
+  isCurrent?(): boolean;
+  setLabel?(value: string): void;
+};
+
 export interface PluginFieldsOptions {
   input: HTMLTextAreaElement;
   catalog?: PluginFieldCatalog | null;
@@ -85,10 +92,7 @@ export interface PluginFieldsOptions {
     stage: (sourceId: string) => boolean,
   ) => HTMLElement | null;
   saveHint?: string;
-  createApproverField?: (options: ApproverFieldOptions) => HTMLElement & {
-    refreshNames?(): void;
-    pauseNames?(): void;
-  };
+  createApproverField?: (options: ApproverFieldOptions) => ApproverField;
 }
 
 // The editor changes a freshly parsed copy; API contracts remain read-only.
@@ -253,6 +257,7 @@ export function createPluginFields({
   const tabs = [newTabState(), newTabState()] as const;
   let renderedTab: PluginTabState | null = null;
   let renderedPlugin: string | null = null;
+  let renderedApprovers: { field: ApproverField; draft: string } | undefined;
 
   function newTabState(): PluginTabState {
     return { activeId: null, query: "", toolQuery: "", expanded: new Set() };
@@ -829,10 +834,14 @@ export function createPluginFields({
     };
   }
 
-  function updateDetailDisabled(invalidSelection: boolean) {
+  function updateDetailDisabled(invalidSelection: boolean, retainedApprovers?: HTMLElement) {
     for (const node of detail.querySelectorAll<
       HTMLInputElement | HTMLSelectElement | HTMLButtonElement
     >("input, select, button")) {
+      // The live directory owns its paging buttons, including while a lookup is pending.
+      if (retainedApprovers?.contains(node)) {
+        continue;
+      }
       node.disabled =
         disabled ||
         (invalidSelection && node.dataset.discovery !== "true") ||
@@ -1244,6 +1253,13 @@ export function createPluginFields({
       clearDetails(tabs[1]);
     }
     const samePlugin = renderedTab === tabState() && renderedPlugin === tabState().activeId;
+    const currentCard = samePlugin
+      ? detail.querySelector<HTMLDivElement>(":scope > .plugin-card")
+      : null;
+    const previousApprovers = renderedApprovers;
+    renderedApprovers = undefined;
+    let retainedApprovers: ApproverField | undefined;
+    let approverSlot: HTMLElement | undefined;
     renderedTab = tabState();
     renderedPlugin = renderedTab.activeId;
     const open = renderedTab.expanded;
@@ -1562,9 +1578,41 @@ export function createPluginFields({
           createApproverField &&
           capabilities?.approvers?.plugin === true
         ) {
-          details.append(
-            createApproverField({
-              label: `${entry.name} plugin approvers`,
+          const label = `${entry.name} plugin approvers`;
+          const eligible =
+            savedAgent &&
+            dialog.open &&
+            !disabled &&
+            !focusRefusal &&
+            catalog?.canLoad &&
+            (catalog.status === "loading" || catalog.status === "ready") &&
+            !catalog.access &&
+            !catalog.checkingCapabilities &&
+            !reloadRequired &&
+            selected.enabled &&
+            entry.available !== false &&
+            !entry.toolError;
+          // Only discovery redrew the same saved draft. Leave its directory connected so
+          // the lookup, selection and native edit continue under their original owner.
+          if (
+            eligible &&
+            previousCatalog &&
+            previousApprovers &&
+            previousApprovers.draft === input.value &&
+            previousApprovers.field.parentElement === currentCard &&
+            previousApprovers.field.isConnected &&
+            !previousApprovers.field.closest("[inert]") &&
+            previousApprovers.field.isCurrent?.() &&
+            previousApprovers.field.setLabel
+          ) {
+            previousApprovers.field.setLabel(label);
+            retainedApprovers = previousApprovers.field;
+            renderedApprovers = previousApprovers;
+            approverSlot = element("div");
+            details.append(approverSlot);
+          } else {
+            const field = createApproverField({
+              label,
               getValue: () => selections()?.[entry.id]?.approvers,
               onChange: (approvers) =>
                 updateSelection(entry.id, (selection) => {
@@ -1575,8 +1623,12 @@ export function createPluginFields({
                   }
                 }),
               inheritedLabel: "Inherit Agent default approvers",
-            }),
-          );
+            });
+            details.append(field);
+            if (eligible) {
+              renderedApprovers = { field, draft: input.value };
+            }
+          }
         }
         const driverFields: HTMLElement[] = [];
         const properties = capabilities?.driverPolicySchema.properties;
@@ -1840,8 +1892,7 @@ export function createPluginFields({
       const sameEntry = previousEntry === entry;
       const finishedLoading =
         previousEntry?.toolStatus === "loading" && entry.toolStatus === "loaded";
-      const card =
-        samePlugin &&
+      const pressCard =
         (sameEntry || finishedLoading) &&
         !entry.toolError &&
         entry.available !== false &&
@@ -1850,7 +1901,7 @@ export function createPluginFields({
         !focusRefusal &&
         !catalog?.access &&
         !reloadRequired
-          ? detail.querySelector<HTMLDivElement>(":scope > .plugin-card")
+          ? currentCard
           : null;
       const pressed =
         (focusedToolDisclosure ||
@@ -1859,7 +1910,7 @@ export function createPluginFields({
             selected?.enabled &&
             capabilities?.tools.enabled)) &&
         focusedPlugin === entry.id &&
-        card?.contains(active) &&
+        pressCard?.contains(active) &&
         active?.matches(":active")
           ? active.closest<HTMLDetailsElement>(
               ".plugin-tool-row:not([hidden], [data-tool-unavailable])",
@@ -1888,8 +1939,8 @@ export function createPluginFields({
         !previousCatalog.reloadRequired &&
         previousEntry?.available !== false &&
         !previousEntry?.toolError &&
-        card?.dataset.plugin === entry.id
-          ? card.querySelector<HTMLInputElement>(
+        pressCard?.dataset.plugin === entry.id
+          ? pressCard.querySelector<HTMLInputElement>(
               ":scope > .plugin-controls > .plugin-toggle:active > input:enabled",
             )
           : null;
@@ -1903,24 +1954,26 @@ export function createPluginFields({
       const nextControls =
         pressedControls && details.querySelector(":scope > .plugin-controls:has(> .plugin-toggle)");
       const kept = retained ?? (nextControls && pressedControls);
-      if (kept && card) {
-        for (const child of [...card.children]) {
-          if (child !== kept) {
+      if ((kept || retainedApprovers) && currentCard) {
+        for (const child of [...currentCard.children]) {
+          if (child !== kept && child !== retainedApprovers) {
             child.remove();
           }
         }
-        let before: Element | null = kept;
+        let before = currentCard.firstElementChild;
         for (const child of [...details.children]) {
-          if (child === nextControls) {
+          if (child === nextControls && kept) {
             // Both actions read the current selection by plugin ID.
             patchChildren(kept, [...child.childNodes]);
-            before = null;
+            before = kept.nextElementSibling;
+          } else if (child === approverSlot && retainedApprovers) {
+            before = retainedApprovers.nextElementSibling;
           } else {
-            card.insertBefore(child, before);
+            currentCard.insertBefore(child, before);
           }
         }
-        card.style.minBlockSize = "";
-        details = card;
+        currentCard.style.minBlockSize = "";
+        details = currentCard;
       }
       let insertBefore = retained;
       for (const tool of tools.values()) {
@@ -1945,7 +1998,7 @@ export function createPluginFields({
         }
       }
       filterTools();
-      if (!kept) {
+      if (details !== currentCard) {
         detail.replaceChildren(details);
       }
     } else if (configuredOnly && values === null) {
@@ -1959,7 +2012,10 @@ export function createPluginFields({
         ),
       );
     }
-    updateDetailDisabled(values === null);
+    if (previousApprovers && !retainedApprovers) {
+      previousApprovers.field.pauseNames?.();
+    }
+    updateDetailDisabled(values === null, retainedApprovers);
     if (active?.hasAttribute("data-recheck-accounts") && catalog?.access === "checking") {
       recheckAccess.focus();
     } else if (active === recheckAccess && accessActions.hidden && !focusRefusal) {
@@ -1981,7 +2037,10 @@ export function createPluginFields({
       }
     } else if ((focusedHeading || focusedBack) && focusedPlugin === tabState().activeId) {
       detail.querySelector<HTMLElement>(focusedBack ? ".plugin-back" : "h3")?.focus();
-    } else if (focused || focusedToolDisclosure || focusedToolControl) {
+    } else if (
+      (focused || focusedToolDisclosure || focusedToolControl) &&
+      !retainedApprovers?.contains(active)
+    ) {
       // Discovery can change a tool's name while one of its controls has focus.
       const selector = focusedToolDisclosure
         ? ".plugin-tool-row:not([hidden]) > summary"
@@ -2034,6 +2093,10 @@ export function createPluginFields({
     refresh: () => render(),
     setDisabled(value: boolean) {
       disabled = value;
+      if (value) {
+        renderedApprovers?.field.pauseNames?.();
+        renderedApprovers = undefined;
+      }
       // The selections JSON stays readable, focusable and copyable; the rest goes inert.
       for (const child of section.children) {
         if (child !== json) {
