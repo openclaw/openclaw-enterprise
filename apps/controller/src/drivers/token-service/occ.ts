@@ -19,6 +19,7 @@ import type {
   PrivateSecretRef,
   PrivateSecretStore,
   JSONSchema,
+  RepositoryNetworkPolicyCeiling,
   ResolvedCredential,
   SourceLifecycleConfig,
   SourceRefreshOperation,
@@ -59,6 +60,7 @@ import {
   admitGitHubAppSourceScope,
   decodeGitHubAppSourceCredential,
   isGitHubAppSourceScopeCurrent,
+  qualifyGitHubAppSourceScopeWithCeiling,
   resolveGitHubAppSourceCredential,
 } from "./github-app-source.ts";
 
@@ -69,6 +71,7 @@ const githubAppRenewalLeadMs = 45_000;
 
 interface GitHubAppEnrollment {
   readonly registry: GitHubRepositoryRegistry;
+  readonly repositoryNetworkPolicyCeiling: RepositoryNetworkPolicyCeiling;
 }
 
 function checkLifecycle(config: SourceLifecycleConfig): void {
@@ -270,19 +273,18 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     let authority: string;
     if (
       kind === "oauth2" &&
-      /^https:\/\/[^/?#@\s\\]+(?:[/?][^#\s\\]*)?$/.test(client.tokenUrl) &&
-      URL.canParse(client.tokenUrl)
+      /^https:\/\/[^/?#@\s\\]+(?:\/[^?#\s\\]*)?$/.test(client.issuer) &&
+      URL.canParse(client.issuer)
     ) {
       purpose = "oauth_client";
-      authority = client.tokenUrl;
+      authority = client.issuer;
     } else if (kind === "github-app" && parseGitHubNumericId(client.appId) !== undefined) {
       purpose = "github_app_client";
       authority = client.appId;
     } else {
       throw new ScopeViolationError("The client secret authority is invalid.");
     }
-    // Keep existing opaque addresses. OAuth Installations already use an explicit empty
-    // Namespace slot. A Namespace registration always includes its actual Namespace.
+    // A Namespace registration always includes its actual Namespace.
     const owner = kind === "github-app" && namespaceId === undefined ? [] : [namespaceId ?? null];
     return {
       installationId: this.installationId,
@@ -440,7 +442,11 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       source.tokenServiceInstanceId !== this.tokenServiceInstanceId ||
       source.state !== "ready" ||
       this.githubApp === undefined ||
-      !isGitHubAppSourceScopeCurrent(source, this.githubApp.registry)
+      !isGitHubAppSourceScopeCurrent(
+        source,
+        this.githubApp.registry,
+        this.githubApp.repositoryNetworkPolicyCeiling,
+      )
     ) {
       throw new ResourceStateConflictError("The GitHub App Source scope is no longer approved.");
     }
@@ -467,7 +473,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (githubApp === undefined) {
       throw new ResourceStateConflictError("GitHub App Source enrollment is unavailable.");
     }
-    const scope = admitGitHubAppSourceScope(input, githubApp.registry);
+    const scope = qualifyGitHubAppSourceScopeWithCeiling(
+      admitGitHubAppSourceScope(input, githubApp.registry),
+      githubApp.repositoryNetworkPolicyCeiling,
+    );
     const client = await this.state.read(async ({ namespaces, credentialClients }) => {
       const namespace = await namespaces.findNamespace(ref.namespaceId);
       if (namespace?.status !== "ready") {
@@ -495,6 +504,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       createdAt: new Date().toISOString(),
     };
     try {
+      this.assertCurrentGitHubAppRegistryScope(source);
       return await this.state.transact(async (state) => {
         const namespace = await state.namespaces.lockNamespace(ref.namespaceId);
         if (namespace?.status !== "ready") {

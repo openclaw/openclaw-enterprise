@@ -416,7 +416,13 @@ globalThis.fetch = async (url) => {
   if ([dispatch, recovery, "main"].some(head => path.endsWith("/compare/" + sha + "..." + head))) return Response.json({status:"ahead"});
   if (path.endsWith("/workflows/release-oce.yml")) return Response.json({ id:2, path:".github/workflows/release-oce.yml", state:"active" });
   if (path.endsWith("/runs/123")) return Response.json({id:123, path:".github/workflows/release-oce.yml", workflow_id:2, event:"workflow_dispatch", head_branch:"main", head_sha:dispatch, repository:repo, head_repository:repo, run_attempt:1, status:"completed", conclusion:"failure"});
-  if (path.endsWith("/runs/123/attempts/1/jobs")) return Response.json({jobs:["Approve release", "Verify approval", "Full Integration / Full Integration Aggregate", "Record qualified release"].map(name=>({name, head_sha:dispatch, status:"completed", conclusion:"success"}))});
+  if (path.endsWith("/runs/123/attempts/1/jobs")) {
+    const completed = name => ({name, head_sha:dispatch, status:"completed", conclusion:"success"});
+    const jobs = ["Approve release", "Verify approval"].map(completed);
+    if (process.env.IMAGES_ONLY === "true") jobs.push({...completed("Publish images only (Full Integration skipped) / Publish images"), conclusion:"failure"});
+    else jobs.push(...["Full Integration / Full Integration Aggregate", "Record qualified release"].map(completed));
+    return Response.json({jobs});
+  }
   if (process.env.GITHUB_WORKFLOW_REF?.includes("/release-oce.yml@") && path.includes("/actions/")) {
     throw new Error("Release OCE requested unexpected Actions metadata: " + path);
   }
@@ -508,6 +514,75 @@ process.exit(result.status ?? 1);
       CONTROLLER_DIGEST: controller.currentDigest,
       RUNTIME_DIGEST: runtime.currentDigest,
     };
+    // Publish only the two native image archives. The public alias for either
+    // package must stay on the previous image until both new source tags exist.
+    const imageOnlyEnv = {
+      ...releaseEnv,
+      IMAGES_ONLY: "true",
+      IMAGE_TAG: "",
+      IMAGE_CONTROLLER: controller.currentDigest,
+      IMAGE_RUNTIME: runtime.currentDigest,
+      GHCR_CONTROLLER_IMAGE: "ghcr.io/openclaw/images-only-controller",
+      GHCR_RUNTIME_IMAGE: "ghcr.io/openclaw/images-only-runtime",
+    };
+    await writeFile(
+      imageOnlyEnv.GITHUB_EVENT_PATH,
+      JSON.stringify({ inputs: { source_sha: sourceSha, images_only: "true", publish: "true" } }),
+    );
+    for (const image of records) {
+      seed(image.image, `openclaw/images-only-${image.image}:latest`);
+    }
+    const publishImages = (phase: string, changed: NodeJS.ProcessEnv = {}) =>
+      execFileSync(
+        process.execPath,
+        ["--import", preload, "scripts/ci/release-registry.ts", phase, directory],
+        { env: { ...imageOnlyEnv, ...changed }, stdio: "pipe" },
+      );
+    publishImages("image-baseline");
+    assert.throws(
+      () =>
+        publishImages("publish-images", {
+          INTERRUPT_AFTER: "docker://" + imageOnlyEnv.GHCR_RUNTIME_IMAGE + ":" + runtime.sourceTag,
+        }),
+      /Interrupted after registry transfer/,
+    );
+    for (const image of records) {
+      const repo = `openclaw/images-only-${image.image}`;
+      await inspectTag(registry, repo, image.sourceTag, image.currentDigest);
+      await inspectTag(registry, repo, "latest", image.oldDigest);
+    }
+    // Recover in a new dispatch from the original run's archives and baseline.
+    // A later publication must not be overwritten, even after a partial write.
+    git("update-ref", "HEAD", recoverySha);
+    const retry = {
+      GITHUB_RUN_ID: "701",
+      GITHUB_SHA: recoverySha,
+      GITHUB_WORKFLOW_SHA: recoverySha,
+    };
+    await writeFile(
+      imageOnlyEnv.GITHUB_EVENT_PATH,
+      JSON.stringify({
+        inputs: {
+          source_sha: sourceSha,
+          images_only: "true",
+          publish: "true",
+          recovery_run_id: "123",
+        },
+      }),
+    );
+    seed("controller", "openclaw/images-only-runtime:latest");
+    assert.throws(() => publishImages("publish-images", retry), /Refusing to move/);
+    await inspectTag(registry, "openclaw/images-only-controller", "latest", controller.oldDigest);
+    seed("runtime", "openclaw/images-only-runtime:latest");
+    publishImages("publish-images", retry);
+    git("update-ref", "HEAD", dispatchSha);
+    for (const image of records) {
+      const repo = `openclaw/images-only-${image.image}`;
+      await inspectTag(registry, repo, "latest", image.currentDigest);
+      const tags = await fetch(`${registry}/v2/${repo}/tags/list`);
+      assert.deepEqual((await tags.json()).tags.sort(), ["latest", image.sourceTag]);
+    }
+
     const chart = await withEnvironment(gitEnv, () =>
       prepareReleaseChart(join(directory, "chart"), releaseEnv),
     );
@@ -527,7 +602,10 @@ process.exit(result.status ?? 1);
         }),
       );
     let run = 123;
-    const execute = (phase: "preflight" | "immutable" | "aliases", interruptAfter?: string) => {
+    const execute = (
+      phase: "preflight" | "immutable" | "chart" | "aliases",
+      interruptAfter?: string,
+    ) => {
       const head = run === 123 ? dispatchSha : recoverySha;
       git("update-ref", "HEAD", head);
       return execFileSync(
@@ -546,6 +624,8 @@ process.exit(result.status ?? 1);
       );
     };
     await dispatch("");
+    // A qualified dispatch cannot enter image-only mode to move aliases before the CLI.
+    assert.throws(() => publishImages("publish-images"), /Unexpected release mode/);
     execute("preflight");
 
     // Fail immediately after each real transfer. Every fresh run has only
@@ -559,13 +639,18 @@ process.exit(result.status ?? 1);
         await dispatch("123");
       }
     }
-    assert.throws(() => execute("immutable", "chart"), /Interrupted after registry transfer/);
-    run++;
     execute("immutable");
-    const chartManifest = await fetch(
-      `${registry}/v2/openclaw/charts/openclaw-enterprise/manifests/${chart.version}`,
-      { headers: { Accept: manifestMediaType } },
-    );
+    const chartManifestUrl = `${registry}/v2/openclaw/charts/openclaw-enterprise/manifests/${chart.version}`;
+    const chartHeaders = { Accept: manifestMediaType };
+    // Publishing versioned images must not release the chart or move a public alias.
+    assert.equal((await fetch(chartManifestUrl, { headers: chartHeaders })).status, 404);
+    for (const image of records) {
+      await inspectTag(registry, image.repo, "release-candidate", image.oldDigest);
+    }
+    assert.throws(() => execute("chart", "chart"), /Interrupted after registry transfer/);
+    run++;
+    execute("chart");
+    const chartManifest = await fetch(chartManifestUrl, { headers: chartHeaders });
     assert.equal(chartManifest.status, 200);
     const remote: unknown = await chartManifest.json();
     assert.ok(
@@ -617,20 +702,40 @@ assert.equal(remoteTagDigest(image, ${JSON.stringify(record.sourceTag)}, undefin
       { env, stdio: "pipe" },
     );
 
-    function publish(tag: string) {
+    function publish(tag: string, workflow: string) {
       execFileSync(
         process.execPath,
         ["--import", preload, "scripts/ci/container-release.ts", "publish", directory],
-        { env: { ...env, CI_RUN_ID: "456", CI_ATTEMPT: "1", IMAGE_TAG: tag }, stdio: "pipe" },
+        {
+          env: {
+            ...env,
+            CI_RUN_ID: "456",
+            CI_ATTEMPT: "1",
+            IMAGE_TAG: tag,
+            GITHUB_WORKFLOW_REF: `openclaw/openclaw-enterprise/.github/workflows/${workflow}@refs/heads/main`,
+          },
+          stdio: "pipe",
+        },
       );
     }
-    publish("");
+    publish("", "container-publish.yml");
     for (const record of records) {
       await inspectTag(registry, record.repo, "latest", record.currentDigest);
       await inspectTag(registry, record.repo, record.sourceTag, record.currentDigest);
       await inspectTag(registry, record.repo, "candidate", record.oldDigest);
     }
-    publish("candidate");
+    // A direct image-only dispatch has its own workflow identity. Its custom
+    // alias must resolve to the same two native-tested source images.
+    git("update-ref", "HEAD", dispatchSha);
+    Object.assign(env, gitEnv, { GITHUB_SHA: dispatchSha, GITHUB_WORKFLOW_SHA: dispatchSha });
+    // Reusing the source commit's prepared receipts would misidentify this newer dispatch.
+    assert.throws(() => publish("candidate", "publish-oce-images.yml"), /workflowSha/);
+    for (const image of records) {
+      const seal = join(directory, `container-${image.image}-110-1`, "metadata.json");
+      const metadata = JSON.parse(await readFile(seal, "utf8"));
+      await writeFile(seal, JSON.stringify({ ...metadata, workflowSha: dispatchSha }));
+    }
+    publish("candidate", "publish-oce-images.yml");
     for (const record of records) {
       await inspectTag(registry, record.repo, "candidate", record.currentDigest);
       await inspectTag(registry, record.repo, "latest", record.currentDigest);

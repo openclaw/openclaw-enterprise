@@ -2977,7 +2977,17 @@ const MANAGED_MCP_POLICY_PATH = "/usr/local/lib/oce/platform-plugins/" + MANAGED
 // outside the operator-selectable catalog. Only a selection containing Ask needs it.
 function configureManagedMcpPolicy(config, installs) {
   const mcp = installs.flatMap(({ mcp }) => mcp ? [mcp] : []);
-  if (!mcp.some(({ approvalToolNames }) => approvalToolNames.length > 0)) return;
+  if (!mcp.some(({ approvalToolNames }) => approvalToolNames.length > 0)) {
+    // The Agent's registry can still discover the extension after the last Ask
+    // rule is removed. Disable it without config so native startup does not
+    // validate a missing servers map. Preserve an explicit operator entry.
+    if (process.env.OPENCLAW_NATIVE_WORKER_PROFILE !== undefined) {
+      const plugins = config.plugins ??= {};
+      const entries = plugins.entries ??= {};
+      entries[MANAGED_MCP_POLICY_ID] ??= { enabled: false };
+    }
+    return;
+  }
   const manifest = JSON.parse(pluginReadFileSync(MANAGED_MCP_POLICY_PATH + "/openclaw.plugin.json", "utf8"));
   const pkg = JSON.parse(pluginReadFileSync(MANAGED_MCP_POLICY_PATH + "/package.json", "utf8"));
   if (manifest.id !== MANAGED_MCP_POLICY_ID || pkg.name !== MANAGED_MCP_POLICY_ID ||
@@ -5407,6 +5417,7 @@ ${
   PATH: harnessPath,
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: configPath,
+  OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: "1",
   OPENCLAW_NO_AUTO_UPDATE: "1",
 };
 if (process.env.OPENCLAW_NODE_CA_PEM) {
@@ -5476,7 +5487,7 @@ function holdUnverifiableStateLock(check) {
     console.error(${JSON.stringify(unverifiableStateLockLine("Harness"))} + holders.join(" "));
     check = "gateway-state-lock";
   }
-  holdStartupFailure(check, "UNAVAILABLE");
+  ${role === "file-node" ? "publishWorkspaceOutcome(check);\n  " : ""}holdStartupFailure(check, "UNAVAILABLE");
 }
 // The node state on the Agent's workspace claim outlives runtime image upgrades.
 // Native setup and both children open it, so Doctor migrates it first, with the
@@ -5485,7 +5496,7 @@ function holdUnverifiableStateLock(check) {
 (async () => {
 const outdatedDatabases = outdatedOpenClawDatabases(state);
 if ((outdatedDatabases.length > 0 || openClawMaintenancePending(state)) && !(await migrateOpenClawState(state, outdatedDatabases, nodeEnv))) {
-  ${role === "file-node" ? 'publishWorkspaceOutcome("state-migration");\n  ' : ""}holdUnverifiableStateLock("state-migration");
+  holdUnverifiableStateLock("state-migration");
   return;
 }
 // The workspace belongs to the Harness. Native setup creates missing defaults
@@ -5536,7 +5547,7 @@ if (baseline.error || baseline.status !== 0) {
       ") " + workspaceBaselineReport(baselineResultPath) +
       " Codex was not started. Fix the cause, then deploy the Agent again.",
   );
-  ${role === "file-node" ? 'publishWorkspaceOutcome("workspace-baseline");\n  ' : ""}holdUnverifiableStateLock("workspace-baseline");
+  holdUnverifiableStateLock("workspace-baseline");
   return;
 }
 logStartupPhase("workspace-baseline", baselineStartedAt);
@@ -6163,7 +6174,13 @@ const nodeEnv = {
   ...(pluginBins.length > 0 && { PATH: [...pluginBins, process.env.PATH].filter(Boolean).join(require("node:path").delimiter) }),
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: workerConfigPath,
+  OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: "1",
 };
+if (pluginBins.length > 0) {
+  // Only verified installation directories can satisfy the Agent's tool lookup configuration.
+  const execution = JSON.parse(nodeEnv.OPENCLAW_NODE_WORKER_EXECUTION ?? "{}");
+  nodeEnv.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify({ ...execution, pathPrepend: pluginBins });
+}
 const gatewayCa = process.env.OPENCLAW_NODE_CA_PEM || (
   process.env.OPENCLAW_NODE_CA_PATH
     ? readFileSync(process.env.OPENCLAW_NODE_CA_PATH, "utf8")
@@ -6189,6 +6206,7 @@ const doctorEnv = {
   TMPDIR: temporary,
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: workerConfigPath,
+  OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF: nodeEnv.OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF,
   OPENCLAW_NO_AUTO_UPDATE: "1",
   ...(nodeEnv.NODE_EXTRA_CA_CERTS === undefined ? {} : { NODE_EXTRA_CA_CERTS: nodeEnv.NODE_EXTRA_CA_CERTS }),
 };

@@ -419,13 +419,28 @@ export class PluginDiscoveryError extends Error {
 
 /** Safe channel-directory outcomes contain no upstream response or token. */
 export class ChannelDirectoryError extends Error {
+  /** `invalid_request`: caller input that the provider refuses, such as context or a cursor. */
   readonly reason:
-    "credentials_rejected" | "missing_scope" | "rate_limited" | "invalid_response" | "unavailable";
+    | "invalid_request"
+    | "credentials_rejected"
+    | "missing_scope"
+    | "rate_limited"
+    | "invalid_response"
+    | "unavailable";
 
-  constructor(reason: ChannelDirectoryError["reason"]) {
+  /** For `invalid_request`: the refused request fields. */
+  readonly details?: readonly import("@openclaw-enterprise/contracts").ErrorDetail[];
+
+  constructor(
+    reason: ChannelDirectoryError["reason"],
+    details?: readonly import("@openclaw-enterprise/contracts").ErrorDetail[],
+  ) {
     super("Channel directory lookup failed.");
     this.name = "ChannelDirectoryError";
     this.reason = reason;
+    if (details !== undefined) {
+      this.details = details;
+    }
   }
 }
 
@@ -451,8 +466,18 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
   }
 }
 
+export type TokenServiceSourceInputReason = "line_break_not_allowed";
+
 /** A submitted source field failed validation by the selected TokenService. */
-export class TokenServiceSourceInputError extends ScopeViolationError {}
+export class TokenServiceSourceInputError extends ScopeViolationError {
+  readonly reason: TokenServiceSourceInputReason | undefined;
+
+  constructor(message: string, reason?: TokenServiceSourceInputReason) {
+    super(message);
+    this.name = "TokenServiceSourceInputError";
+    this.reason = reason;
+  }
+}
 
 /** This registration was refused before the TokenService attempted any material write. */
 
@@ -1436,14 +1461,12 @@ export class SandboxGatewayUnauthorizedError extends Error {
 }
 
 /**
- * A Credential Gateway cannot attach this exact AgentRevision's credential sources: two of them
- * would place their placeholders in the same Sandbox environment variable. The revision's
- * source list and each source's config are fixed, so retrying cannot change the outcome; the
- * worker fails the deployment with `code`. The message stays in the controller; status shows a
- * fixed text.
+ * Credential sources cannot be delivered for this exact AgentRevision. The admitted delivery
+ * cannot succeed without changing the bindings or source material, so the worker fails the
+ * deployment with `code`. The message stays in the controller; status shows fixed text.
  */
 export class CredentialSourceRevisionError extends Error {
-  readonly code: "CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT";
+  readonly code: "CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT" | "GATEWAY_CREDENTIAL_DELIVERY_REFUSED";
 
   constructor(code: CredentialSourceRevisionError["code"], message: string) {
     super(message);

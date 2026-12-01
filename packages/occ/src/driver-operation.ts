@@ -20,7 +20,11 @@ export async function driverOperation<T>(
         throw new CredentialDeliveryFailedError();
       }
       if (error instanceof TokenServiceSourceInputError) {
-        throw new TokenServiceSourceInputError("The TokenService rejected the source input.");
+        const reason = error.reason === "line_break_not_allowed" ? error.reason : undefined;
+        throw new TokenServiceSourceInputError(
+          "The TokenService rejected the source input.",
+          reason,
+        );
       }
       if (error instanceof ResourceStateConflictError) {
         throw new ResourceStateConflictError(
