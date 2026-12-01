@@ -54,7 +54,6 @@ import {
   ConfigurationValidationError,
 } from "../../packages/contracts/src/index.ts";
 import { spawnSync } from "node:child_process";
-import { reservedPortArgs, reservePort } from "../helpers/available-port.ts";
 import { captureChild, concurrencyLimit, settled } from "../helpers/child-processes.ts";
 import { fileCompileCache } from "../helpers/compile-cache.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
