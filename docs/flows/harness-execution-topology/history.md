@@ -8,6 +8,8 @@ This record preserves the dated changes to the harness execution topology flow. 
 
 ## Changelog
 
+- 2026-12-01 00:08: Trace concurrent Kubernetes preparation waves, barriers, sibling cancellation, and caller-abort precedence. (authoring-run/24ca23a6-13fd-42ce-8150-78b5ef20e853 - 7e980484ef65ddc370486d9262ebb8906da3d6e0)
+
 - 2026-11-26 00:44: Trace Gateway Source admission, Worker resolution and Compute delivery in the accompanying implementation. (authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce - b120ae9c861223e56109dd28f477efa28866ad4d)
 
 - 2026-11-24 10:41: Describe placeholder-backed Codex account launch through the native HTTPS provider. (authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3 - 219356409a900924f407bb247b6bc064710a218a)

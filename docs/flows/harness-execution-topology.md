@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
 updated: 2026-12-01
-last_updated_session: authoring-run/24ca23a6-13fd-42ce-8150-78b5ef20e853
+last_updated_session: authoring-run/209f3db5-5cb1-4ff2-8325-86ca4cde9ccc
 ---
 
 # Harness Execution Topology Flow
@@ -106,18 +106,19 @@ The Strands supervisor and workload share read-only runtime objects. `listenerCe
 reads or execution updates. Refusal requires a new deployment. `runtimeAdmission`
 separately reads saved launch facts for cleanup and public-reader withdrawal.
 
-`runPreparationWave` runs independent preparation reads and reconciles concurrently in
-ordered waves: baseline Namespace NetworkPolicies and `allow-dns` updates; pre-Gateway
+`runPreparationWave` runs independent reads and reconciles concurrently in
+ordered waves: baseline NetworkPolicies and `allow-dns` updates; pre-Gateway
 setup and Gateway observation before `observeGatewayPreparation`; pre-Deployment
 manifests (ConfigMaps, ServiceAccount, gateway NetworkPolicies, repository ingress,
-PVCs, and parallel-read Secret delivery); `reconcileGatewayDeployment` prerequisites
+PVCs, and Secret delivery); `reconcileGatewayDeployment` prerequisites
 (trust, channel egress, node binding) before Gateway Deployment patches;
-`reconcileGatewayRoute` (`SecurityPolicy` and sandbox NetworkPolicy before each
-`HTTPRoute`) overlapped in dedicated mode with Agent ServiceAccount, Service/Harness
-route, and Agent NetworkPolicies before Gateway or Harness workloads; and post-Harness
-plugin status policies. Waves link `AbortSignal` to `currentComputeAbortSignal()`,
-cancel siblings on first failure, await `Promise.allSettled` before rethrowing the
-triggering stage-tagged error, and preserve caller-abort precedence.
+`reconcileGatewayRoute` (`SecurityPolicy`, sandbox NetworkPolicy and chat Service
+before dependent `HTTPRoute`s) overlapped in dedicated mode with Agent
+ServiceAccount, Service/Harness route and NetworkPolicies before the Harness
+workload (and the Gateway Deployment only on a first Codex deploy);
+and post-Harness plugin-status policies. Waves link `AbortSignal` to `currentComputeAbortSignal()`,
+cancel siblings on first failure, await `Promise.allSettled`, then rethrow the
+stage-tagged error, and preserve caller-abort precedence.
 
 For Secret-based authentication, Kubernetes prepares versioned Harness Secrets;
 dedicated Gateways receive no keys through that Harness binding. Staged Codex account delivery instead
@@ -349,6 +350,6 @@ removal.
 
 ## Changelog
 
-- 2026-12-01 00:08: Trace concurrent Kubernetes preparation waves, barriers, sibling cancellation, and caller-abort precedence. (authoring-run/24ca23a6-13fd-42ce-8150-78b5ef20e853 - 7e980484ef65ddc370486d9262ebb8906da3d6e0)
+- 2026-12-01 02:04: Order chat Service before route; scope Gateway barrier. (authoring-run/209f3db5-5cb1-4ff2-8325-86ca4cde9ccc - f2bd40792fe5550caef0348157cd6b9e80d7ee89)
 
 [Harness execution topology documentation history](harness-execution-topology/history.md) preserves the older dated entries.
