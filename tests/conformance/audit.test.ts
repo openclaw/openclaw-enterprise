@@ -230,6 +230,43 @@ test("tool content withholds assignments but keeps a reason that names a variabl
   }
 });
 
+test("tool content withholds structured data and credential labels but keeps ordinary reasons", () => {
+  for (const value of [
+    "Denied: reading /workspace/notes.txt would expose private data.",
+    "The command uses the clientSecret and accessToken variable names.",
+    "/workspace/reports/check-in.txt",
+    "The process can read files in /workspace.",
+  ]) {
+    assert.equal(permittedRuntimeToolText(value), value);
+  }
+
+  // Different tools can serialize the same credential as a JSON object,
+  // escaped text, a header, or an unquoted field in the review reason.
+  for (const value of [
+    'Denied: {"clientSecret":"fixture-value"}',
+    'Denied: {"accessToken":"fixture-value"}',
+    'Denied: {"opaqueFieldName":"fixture-value"}',
+    JSON.stringify(JSON.stringify({ clientSecret: "fixture-value" })),
+    'Request: "accessToken": "fixture-value"',
+    "Denied: ClIeNtSeCrEt: fixture-value",
+    "Denied: namedField: fixture-value",
+    "Denied: custom_field: fixture-value",
+    "Denied: auth: fixture-value",
+    "Denied: ACCESS_TOKEN＝fixture-value",
+    "Rejected: client.secret: fixture-value",
+    "Denied: access_token: fixture-value",
+    "Denied: X-Access-Token: fixture-value",
+    "Denied: client secret: fixture-value",
+    "Denied: accessTokenValue: fixture-value",
+    "Denied: accessToken%3Afixture-value",
+    "Denied: clieＮtＳecret： fixture-value",
+    "Rejected: client\u0053ecret: fixture-value",
+    'Rejected: ["opaqueFieldName", "fixture-value"]',
+  ]) {
+    assert.ok(permittedRuntimeToolText(value) === undefined);
+  }
+});
+
 test("tool content withholds credential flags and retains safe flag explanations", () => {
   const safe = "The command only requests --help for the read-only tool.";
   assert.equal(permittedRuntimeToolText(safe), safe);

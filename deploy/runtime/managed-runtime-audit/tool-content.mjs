@@ -1,10 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { runtimeAuditReference } from "./runtime-reference.ts";
 import { permittedRuntimeToolText, runtimeToolArgumentSummary } from "./runtime-tool-content.ts";
 
 const toolNamePattern = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$/u;
 const maxLinks = 4096;
+const maxUnconfirmedNames = 8;
 // chat.message.get displays the last 16 reviews. It uses UTF-16 code units
 // for field limits and discards any review without a label and valid status.
 const displayedReviewCount = 16;
@@ -27,8 +28,8 @@ function exact(value) {
 export function createToolContentLinks(sink, normalizeToolName) {
   const sent = new Set();
 
-  function reviewKey({ sessionId, turnId, toolCallId, toolName }, approvalId) {
-    return JSON.stringify([sessionId, turnId, toolCallId, toolName, approvalId]);
+  function reviewKey({ sessionId, turnId, toolCallId }, approvalId) {
+    return JSON.stringify([sessionId, turnId, toolCallId, approvalId]);
   }
 
   function emitLink(row) {
@@ -50,31 +51,70 @@ export function createToolContentLinks(sink, normalizeToolName) {
     sink.emit(row);
   }
 
-  // Store only the hash of the review key and the first candidate address.
-  // A candidate can arrive before a trusted decision, even across restarts.
-  // Neither raw text nor the ID of an unconfirmed review enters the queue.
-  function observeReview(identity, approvalId, decision, candidate) {
+  function addCandidate(claim, candidate) {
+    const first = claim.first;
+    if (
+      candidate.ambiguous ||
+      (first && (first.messageId !== candidate.messageId || first.status !== candidate.status))
+    ) {
+      claim.ambiguous = true;
+    }
+    claim.first ??= candidate;
+  }
+
+  // The sink hashes the review key before persistence. Until the runtime
+  // supplies a verified tool name, keep transcript addresses separate by
+  // name hash. An orphan cannot supply the identity for an approval.
+  function observeReview(identity, approvalId, approval, candidate) {
     const { sessionId, turnId, toolCallId, toolName } = identity;
     const key = reviewKey(identity, approvalId);
-    sink.updateReview?.(
+    let bound = false;
+    sink.updateReview(
       key,
       (state) => {
-        if (decision) {
-          if (state.decision && state.decision !== decision) {
+        if (state.toolName && toolName && state.toolName !== toolName) {
+          return false;
+        }
+        if (candidate && !state.toolName) {
+          const hash = createHash("sha256").update(toolName).digest("hex");
+          const names = (state.pending ??= {});
+          if (!names[hash] && Object.keys(names).length >= maxUnconfirmedNames) {
+            return false;
+          }
+          addCandidate((names[hash] ??= {}), candidate);
+          return;
+        }
+        if (approval) {
+          if (!state.toolName && !toolName) {
+            return false;
+          }
+          if (!state.toolName) {
+            state.toolName = toolName;
+            const hash = createHash("sha256").update(toolName).digest("hex");
+            const claim = state.pending?.[hash];
+            if (claim) {
+              state.first = claim.first;
+              state.ambiguous = claim.ambiguous;
+            }
+            delete state.pending;
+          }
+          bound = true;
+          const verdicts = (state.verdicts ??= []);
+          if (!verdicts.some(({ decision }) => decision === approval.decision)) {
+            verdicts.push({
+              decision: approval.decision,
+              reviewTrigger: approval.reviewTrigger,
+              ...(identity.messageId ? { messageId: identity.messageId } : {}),
+              eventId: randomUUID(),
+              occurredAt: approval.occurredAt ?? new Date().toISOString(),
+            });
+          }
+          if (verdicts.length > 1) {
             state.ambiguous = true;
           }
-          state.decision ??= decision;
         }
         if (candidate) {
-          const first = state.first;
-          if (
-            candidate.ambiguous ||
-            (first &&
-              (first.messageId !== candidate.messageId || first.status !== candidate.status))
-          ) {
-            state.ambiguous = true;
-          }
-          state.first ??= candidate;
+          addCandidate(state, candidate);
         }
         const first = state.first;
         // Revoke an already issued link even if a second message contains
@@ -84,7 +124,7 @@ export function createToolContentLinks(sink, normalizeToolName) {
           !state.ambiguous &&
           !state.delivery &&
           first?.eligible &&
-          verdictStatus.get(state.decision) === first.status;
+          verdictStatus.get(state.verdicts[0].decision) === first.status;
         if (conflict || ready) {
           state.delivery = {
             status: conflict ? "conflict" : first.status,
@@ -93,25 +133,43 @@ export function createToolContentLinks(sink, normalizeToolName) {
           };
         }
       },
-      ({ first, delivery }) => ({
-        action: "openclaw.runtime.tool_content.linked",
-        sessionId,
-        turnId,
-        toolCallId,
-        toolName,
-        observedBy: "runtime",
-        transcriptMessageId: first.messageId,
-        contentKind: "classifierReason",
-        approvalId,
-        reviewStatus: delivery.status,
-        eventId: delivery.eventId,
-        occurredAt: delivery.occurredAt,
-      }),
+      ({ toolName: verifiedName, verdicts = [], first, delivery }) => {
+        if (!verifiedName) {
+          return [];
+        }
+        const header = {
+          sessionId,
+          turnId,
+          toolCallId,
+          toolName: verifiedName,
+          observedBy: "runtime",
+          approvalId,
+        };
+        const events = verdicts.map((verdict) => ({
+          action: "openclaw.runtime.approval.resolved",
+          ...header,
+          reviewerType: "auto",
+          ...verdict,
+        }));
+        if (delivery) {
+          events.push({
+            action: "openclaw.runtime.tool_content.linked",
+            ...header,
+            transcriptMessageId: first.messageId,
+            contentKind: "classifierReason",
+            reviewStatus: delivery.status,
+            eventId: delivery.eventId,
+            occurredAt: delivery.occurredAt,
+          });
+        }
+        return events;
+      },
     );
+    return bound;
   }
 
-  function acceptReview(identity, approvalId, decision) {
-    observeReview(identity, approvalId, decision);
+  function acceptReview(identity, approval) {
+    return observeReview(identity, approval.approvalId, approval);
   }
 
   function observeTranscript({ target, messageId, message, runId, sessionId: reportedSession }) {

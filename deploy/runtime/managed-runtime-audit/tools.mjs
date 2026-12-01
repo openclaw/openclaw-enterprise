@@ -126,6 +126,12 @@ export function createToolAudit(
   function approve(call, approval) {
     const { approvalId, decision, occurredAt, policy, reviewerType, reviewTrigger, reviewerId } =
       approval;
+    // A different verdict for an existing review must reach the durable
+    // record. An in-memory "resolved" flag would hide the conflict.
+    if (decision && reviewerType === "auto") {
+      acceptReview(call.identity, approval);
+      return;
+    }
     const key = approvalStageKey(approvalId, decision, reviewerType);
     if (call.approvals.has(key) || call.approvals.size >= maxPendingApprovals) {
       return;
@@ -154,9 +160,6 @@ export function createToolAudit(
       ...(decision ? { decision } : {}),
       ...(decision && reviewerType === "human" && isReference(reviewerId) ? { reviewerId } : {}),
     });
-    if (decision && reviewerType === "auto") {
-      acceptReview(call.identity, approvalId, decision);
-    }
   }
 
   function normalizedToolName(toolName) {
@@ -216,8 +219,10 @@ export function createToolAudit(
     if (call.requestQueued) {
       sink.emit(request);
     }
-    for (const approval of pendingApprovals.get(key)?.values() ?? []) {
-      approve(call, approval);
+    for (const stage of pendingApprovals.get(key)?.values() ?? []) {
+      for (const approval of stage.values()) {
+        approve(call, approval);
+      }
     }
     pendingApprovals.delete(key);
     return call;
@@ -270,10 +275,29 @@ export function createToolAudit(
       approve(call, approval);
       return;
     }
+    // Guardian can replay a verdict after restart or cache eviction without
+    // repeating the tool start. Only a previous verified verdict can supply
+    // the missing name. A transcript alone never establishes this binding.
+    if (
+      reviewerType === "auto" &&
+      decision &&
+      toolName === undefined &&
+      acceptReview(
+        { sessionId: scope.sessionId, turnId: scope.runId, toolCallId: scope.toolCallId },
+        approval,
+      )
+    ) {
+      return;
+    }
     const pending = pendingApprovals.get(key) ?? new Map();
     const stage = approvalStageKey(approvalId, decision, reviewerType);
-    if (pending.size < maxPendingApprovals && !pending.has(stage)) {
-      pending.set(stage, approval);
+    // Preserve each distinct automatic verdict even when they both arrive
+    // before the call. The number of possible decisions is bounded above.
+    const decisions = pending.get(stage) ?? new Map();
+    const slot = reviewerType === "auto" ? decision : undefined;
+    if (!decisions.has(slot) && (pending.has(stage) || pending.size < maxPendingApprovals)) {
+      decisions.set(slot, approval);
+      pending.set(stage, decisions);
       remember(pendingApprovals, key, pending);
     }
   }

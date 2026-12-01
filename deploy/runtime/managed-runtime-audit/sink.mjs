@@ -196,6 +196,18 @@ function openReviewLinks(directory) {
         metadata TEXT NOT NULL CHECK (json_valid(metadata)),
         PRIMARY KEY (revision_id, review_hash)
       ) STRICT, WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS review_outbox (
+        scope TEXT NOT NULL,
+        revision_id TEXT NOT NULL,
+        review_hash BLOB NOT NULL,
+        source TEXT NOT NULL CHECK (source IN ('openclaw', 'codex')),
+        endpoint TEXT NOT NULL,
+        body TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 4096),
+        verifier TEXT NOT NULL CHECK (length(verifier) = 43),
+        signature TEXT NOT NULL CHECK (length(signature) = 86)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS pending_review_endpoint ON review_outbox(endpoint);
+      CREATE INDEX IF NOT EXISTS pending_review_identity ON review_outbox(revision_id, review_hash);
     `);
     const get = db.prepare(
       "SELECT metadata FROM review_links WHERE revision_id=? AND review_hash=?",
@@ -204,37 +216,103 @@ function openReviewLinks(directory) {
       INSERT INTO review_links (revision_id, review_hash, metadata) VALUES (?, ?, ?)
       ON CONFLICT (revision_id, review_hash) DO UPDATE SET metadata=excluded.metadata
     `);
-    const ack = db.prepare(`
-      UPDATE review_links SET metadata = ?
-      WHERE revision_id=? AND review_hash=? AND metadata=?
+    const add = db.prepare(`
+      INSERT INTO review_outbox
+        (scope, revision_id, review_hash, source, endpoint, body, verifier, signature)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
+    const retract = db.prepare(`
+      DELETE FROM review_outbox WHERE revision_id = ? AND review_hash = ?
+        AND json_extract(body, '$.action') = 'openclaw.runtime.tool_content.linked'
+        AND json_extract(body, '$.reviewStatus') <> 'conflict'
+    `);
+    const next = db.prepare(`
+      SELECT rowid, scope, revision_id, source, endpoint, body, verifier, signature
+      FROM review_outbox WHERE endpoint = ?
+        AND scope NOT IN (SELECT value FROM json_each(?))
+      ORDER BY rowid LIMIT 1
+    `);
+    const remove = db.prepare("DELETE FROM review_outbox WHERE rowid=?");
+    function transaction(work) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = work();
+        db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        if (db.isTransaction) {
+          db.exec("ROLLBACK");
+        }
+        throw error;
+      }
+    }
     return {
-      update(revisionId, key, fold, publish) {
+      update(revisionId, key, fold, eventsFor, signed) {
         const hash = createHash("sha256").update(key).digest();
-        let state;
-        let encoded;
-        // Serialize comparisons across Gateways. Commit the pending delivery
-        // first, so a restart cannot forget the scope of an already sent link.
-        db.exec("BEGIN IMMEDIATE");
-        try {
+        // A verified decision and its pending link must survive or fail
+        // together. Candidate metadata alone never enters the outbox.
+        return transaction(() => {
           const saved = get.get(revisionId, hash)?.metadata;
-          state = saved ? JSON.parse(saved) : {};
-          fold(state);
-          encoded = JSON.stringify(state);
+          const state = saved ? JSON.parse(saved) : {};
+          if (fold(state) === false) {
+            return false;
+          }
+          const seen = new Set(state.stagedIds);
+          let added = false;
+          for (const event of eventsFor(state)) {
+            if (!event.eventId || !event.occurredAt) {
+              throw new Error("A review delivery needs a stable ID and timestamp.");
+            }
+            if (seen.has(event.eventId)) {
+              continue;
+            }
+            if (event.reviewStatus === "conflict") {
+              // If the old link has not left this file, do not publish it
+              // while waiting for the conflict marker behind it.
+              retract.run(revisionId, hash);
+            }
+            const row = signed(event);
+            add.run(
+              row.scope,
+              revisionId,
+              hash,
+              row.source,
+              row.endpoint,
+              row.body,
+              row.verifier,
+              row.signature,
+            );
+            seen.add(event.eventId);
+            added = true;
+          }
+          if (added) {
+            state.stagedIds = [...seen];
+          }
+          const encoded = JSON.stringify(state);
           if (saved !== encoded) {
             upsert.run(revisionId, hash, encoded);
           }
-          db.exec("COMMIT");
-        } catch (error) {
-          db.exec("ROLLBACK");
-          throw error;
-        }
-        if (state.delivery && !state.delivery.sent && publish(state)) {
-          state.delivery.sent = true;
-          // Another writer can discover a conflict while we enqueue the link.
-          // An old acknowledgement cannot replace the conflict.
-          ack.run(JSON.stringify(state), revisionId, hash, encoded);
-        }
+          return added;
+        });
+      },
+      transfer(endpoint, enqueue) {
+        // One batch bounds synchronous work. Skip a full revision so its
+        // predecessor cannot starve a new one. Never hold a lock across HTTP.
+        return transaction(() => {
+          const blocked = [];
+          for (let i = 0; i < 16; ++i) {
+            const row = next.get(endpoint, JSON.stringify(blocked));
+            if (!row) {
+              break;
+            }
+            if (!enqueue(row)) {
+              blocked.push(row.scope);
+              continue;
+            }
+            remove.run(row.rowid);
+          }
+          return { blocked: blocked.length > 0, remaining: !!next.get(endpoint, "[]") };
+        });
       },
       close: () => db.close(),
     };
@@ -307,6 +385,10 @@ export function createAuditDelivery(destination, ca, token, directory) {
     SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM observations) < ?
       AND (SELECT count(*) FROM observations WHERE scope = ?) < ?
   `);
+  const alreadyQueued = db.prepare(`
+    SELECT 1 FROM observations
+    WHERE scope = ? AND body = ? AND verifier = ? AND signature = ? LIMIT 1
+  `);
   const next = db.prepare(
     `SELECT rowid, scope, revision_id, source, endpoint, body, verifier, signature
      FROM observations WHERE endpoint = ? AND held_status IS NULL
@@ -328,6 +410,8 @@ export function createAuditDelivery(destination, ca, token, directory) {
   let nativeStorageFailed = false;
   let reviewLinks;
   let reviewStorageWarned = false;
+  let reviewBacklogWarned = false;
+  let pendingReviews = false;
   let deliveryDelayed = false;
   let retryTimer;
   let globalRetryAt = 0;
@@ -384,6 +468,92 @@ export function createAuditDelivery(destination, ca, token, directory) {
     return post(new URL(endpoint.href + "/replay"), headers, ca, body, signal);
   }
 
+  function warnReviewStorage() {
+    if (!reviewStorageWarned) {
+      reviewStorageWarned = true;
+      process.emitWarning(
+        "Review link storage unavailable. New decisions, links and conflict records can be missing.",
+      );
+    }
+  }
+
+  function signedObservation(event) {
+    const body = encode(event);
+    if (Buffer.byteLength(body) > maxEventBytes) {
+      throw new Error("Runtime audit observation exceeds the queue limit.");
+    }
+    const { verifier, signature } = signReplay({
+      revisionId,
+      source,
+      endpoint: endpoint.href,
+      body,
+    });
+    return {
+      scope,
+      revision_id: revisionId,
+      source,
+      endpoint: endpoint.href,
+      body,
+      verifier,
+      signature,
+    };
+  }
+
+  function enqueueSigned(row) {
+    return (
+      enqueue.run(
+        row.scope,
+        row.revision_id,
+        row.source,
+        row.endpoint,
+        row.body,
+        row.verifier,
+        row.signature,
+        totalCapacity,
+        row.scope,
+        scopeCapacity,
+      ).changes === 1
+    );
+  }
+
+  function transferReviews(checkDisk = false) {
+    if (closed || (!pendingReviews && !checkDisk)) {
+      return;
+    }
+    try {
+      if (!reviewLinks) {
+        const path = join(directory ?? queueDirectory, "review-links.sqlite");
+        if (!existsSync(path)) {
+          return;
+        }
+        reviewLinks = openReviewLinks(directory);
+      }
+      const { blocked, remaining } = reviewLinks.transfer(endpoint.href, (row) => {
+        // The queue and outbox commit separately. A crash between those
+        // commits leaves an exact signed duplicate, never a new event.
+        try {
+          return (
+            !!alreadyQueued.get(row.scope, row.body, row.verifier, row.signature) ||
+            enqueueSigned(row)
+          );
+        } catch {
+          // A refusal for one scope must not suppress a different revision.
+          return false;
+        }
+      });
+      pendingReviews = remaining;
+      if (blocked && !reviewBacklogWarned) {
+        reviewBacklogWarned = true;
+        process.emitWarning("The Gateway could not queue some review records. It will retry.");
+      } else if (!blocked) {
+        reviewBacklogWarned = false;
+      }
+    } catch {
+      pendingReviews = true;
+      warnReviewStorage();
+    }
+  }
+
   async function drain() {
     if (sending || closed) {
       return;
@@ -423,6 +593,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
         }
         // Only a 204 confirms the original observation was committed.
         remove.run(row.scope, row.rowid, row.body);
+        transferReviews();
         if (deferredScopes.size === 0) {
           deliveryDelayed = false;
         }
@@ -440,35 +611,12 @@ export function createAuditDelivery(destination, ca, token, directory) {
 
   function enqueueObservation(event) {
     if (closed) {
-      return false;
+      return;
     }
     try {
-      const body = encode(event);
-      if (Buffer.byteLength(body) > maxEventBytes) {
-        throw new Error("Runtime audit observation exceeds the queue limit.");
-      }
-      const { verifier, signature } = signReplay({
-        revisionId,
-        source,
-        endpoint: endpoint.href,
-        body,
-      });
-      if (
-        enqueue.run(
-          scope,
-          revisionId,
-          source,
-          endpoint.href,
-          body,
-          verifier,
-          signature,
-          totalCapacity,
-          scope,
-          scopeCapacity,
-        ).changes === 1
-      ) {
+      if (enqueueSigned(signedObservation(event))) {
         void drain();
-        return true;
+        return;
       }
     } catch {
       // A storage error must not interrupt the turn that produced the observation.
@@ -476,29 +624,32 @@ export function createAuditDelivery(destination, ca, token, directory) {
     process.emitWarning(
       "The Gateway could not queue a runtime audit event. The record is missing.",
     );
-    return false;
   }
 
   // A separate operator process can release a held row while chat is idle.
-  const poll = setInterval(() => void drain(), retryMs);
+  const checkPending = () => {
+    transferReviews(true);
+    void drain();
+  };
+  const poll = setInterval(checkPending, retryMs);
   poll.unref();
-  void drain();
+  checkPending();
   return {
     source,
-    updateReview(key, fold, eventFor) {
+    updateReview(key, fold, eventsFor) {
       if (closed) {
         return;
       }
       try {
         reviewLinks ??= openReviewLinks(directory);
-        reviewLinks.update(revisionId, key, fold, (state) => enqueueObservation(eventFor(state)));
-      } catch {
-        if (!reviewStorageWarned) {
-          reviewStorageWarned = true;
-          process.emitWarning(
-            "Review link storage unavailable. New links and conflict records can be missing.",
-          );
+        const added = reviewLinks.update(revisionId, key, fold, eventsFor, signedObservation);
+        if (added || pendingReviews) {
+          pendingReviews = true;
+          transferReviews();
+          void drain();
         }
+      } catch {
+        warnReviewStorage();
       }
     },
     recordNativeAttempt(key, name, phase) {

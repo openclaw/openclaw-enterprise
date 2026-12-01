@@ -703,6 +703,11 @@ export async function checkToolAudit(
     "Denied: --password fixture-value",
     "Denied: --token fixture-value",
     "Denied: -pfixture-value",
+    'Request with {"clientSecret":"fixture-value"}',
+    'Denied: {"accessToken":"fixture-value"}',
+    'Denied: {"client_secret":"fixture-value"}',
+    'Denied: {"auth":{"refreshToken":"fixture-value"}}',
+    'Denied: {"client\\u0053ecret":"fixture-value"}',
   ];
   const cases = [
     "before",
@@ -712,7 +717,12 @@ export async function checkToolAudit(
     "restart",
     "pending",
     "unsafe",
-    "onlySensitive",
+    ...credentials.map((_, i) => `sensitive_${i}`),
+    "oppositeBeforeStart",
+    "oppositeSameProcess",
+    "oppositeOnRestart",
+    "identicalSameProcess",
+    "identicalOnRestart",
     "replay",
   ] as const;
   for (const kind of cases) {
@@ -729,8 +739,7 @@ export async function checkToolAudit(
       codexWriter = await makeProducer("codex", codexWriter.directory);
       codex = codexWriter(false);
     };
-    start();
-    const verdict = () =>
+    const verdict = (status = "denied") =>
       receive({
         ...checkScope,
         ts: Date.now(),
@@ -740,7 +749,7 @@ export async function checkToolAudit(
           reviewId: approvalId,
           phase: "completed",
           method: "item/autoApprovalReview/completed",
-          status: "denied",
+          status,
         },
       });
     const id = randomUUID();
@@ -758,17 +767,37 @@ export async function checkToolAudit(
           },
         },
       });
+    if (kind === "oppositeBeforeStart") {
+      // Both decisions arrive before the trusted tool name. A later start
+      // cannot pick either of them as the only authoritative decision.
+      verdict("approved");
+      verdict("denied");
+      start();
+      saved(id, "approved");
+      continue;
+    }
+    start();
     const pending = kind === "before" || kind === "pending";
     if (!pending) {
       verdict();
     }
-    if (kind === "onlySensitive") {
-      for (const reason of credentials) {
-        saved(randomUUID(), "denied", reason);
-      }
+    if (kind.startsWith("sensitive_")) {
+      // Each sample has a real decision and a different review and call.
+      // No second transcript can mask failure to filter the first sample.
+      const reason = credentials[Number(kind.slice("sensitive_".length))];
+      assert.ok(reason);
+      saved(id, "denied", reason);
       continue;
     }
     saved(id, kind === "wrong" ? "approved" : "denied");
+    if (kind.startsWith("identical") || kind.startsWith("opposite")) {
+      if (kind.endsWith("OnRestart")) {
+        await restart();
+        // No new start or transcript accompanies a replayed decision.
+      }
+      verdict(kind.startsWith("identical") ? "denied" : "approved");
+      continue;
+    }
     if (kind === "restart" || kind === "replay") {
       // A fresh process sees only the new notification, with no second
       // verdict. An exact replay stays usable. A new message revokes the link.
@@ -822,13 +851,15 @@ export async function checkToolAudit(
     ]);
   }
   assert.equal(
-    seen.some(({ details }) =>
-      [
-        "ambiguity_before",
-        "ambiguity_wrong",
-        "ambiguity_pending",
-        "ambiguity_onlySensitive",
-      ].includes(String(details.toolCallId)),
+    seen.some(
+      ({ details }) =>
+        [
+          "ambiguity_before",
+          "ambiguity_wrong",
+          "ambiguity_pending",
+          "ambiguity_oppositeBeforeStart",
+        ].includes(String(details.toolCallId)) ||
+        String(details.toolCallId).startsWith("ambiguity_sensitive_"),
     ),
     false,
   );
@@ -836,6 +867,27 @@ export async function checkToolAudit(
     JSON.stringify(seen),
     /restricted test reason|fixture-value|example-credential/,
   );
+  // Verify that each test reached the actual decision handler before
+  // drawing conclusions from a missing link. Competing verdicts must both
+  // be visible, while the exact same decision has a single resolution.
+  const recorded = (
+    await input.pool.query<Stored>(
+      `SELECT id,action,details FROM occ.audit_events WHERE resource_id=$1
+     AND kind='runtime_activity' AND details->>'sessionId'=$2 AND action=$3`,
+      [input.codex.agentId, checkScope.sessionId, resolved],
+    )
+  ).rows;
+  for (const kind of cases) {
+    const decisions = recorded
+      .filter(({ details }) => details.toolCallId === `ambiguity_${kind}`)
+      .map(({ details }) => details.decision)
+      .sort();
+    assert.deepEqual(
+      decisions,
+      kind.startsWith("opposite") ? ["allow-once", "deny"] : ["deny"],
+      kind,
+    );
+  }
   const listed = (await input.readPage(input.codex.agentId)).events.filter(
     (entry) =>
       entry.event === "runtime_activity" &&
@@ -843,9 +895,13 @@ export async function checkToolAudit(
       "sessionId" in entry.details &&
       entry.details.sessionId === checkScope.sessionId,
   );
-  assert.deepEqual(
-    listed.map(({ id }) => id),
-    [surviving[0]!.id],
-  );
+  const permitted = ["identicalSameProcess", "identicalOnRestart", "replay"];
+  const permittedIds = seen
+    .filter(({ details }) =>
+      permitted.includes(String(details.toolCallId).replace(/^ambiguity_/u, "")),
+    )
+    .map(({ id }) => id);
+  assert.equal(permittedIds.length, permitted.length);
+  assert.deepEqual(listed.map(({ id }) => id).sort(), permittedIds.sort());
   return argument.id;
 }

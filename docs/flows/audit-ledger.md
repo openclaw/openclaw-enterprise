@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-01 15:16"
-last_updated_session: "authoring-run/8bed3008-a654-4a56-bddb-06f55d856a90"
+updated: "2026-12-01 15:25"
+last_updated_session: "authoring-run/b3bcf31d-62f8-4a90-869c-2f8a7eebeee8"
 ---
 
 # Audit ledger flow
@@ -281,10 +281,10 @@ The Gateway saves native attempt IDs as hashes on the Agent volume.
 It refuses a repeated ID after restart. It ignores plugin-tagged starts.
 Only a private decision can identify a human reviewer.
 
-For a reason, the Gateway matches one saved result to one automatic decision.
-It saves the match in SQLite. A second message or a conflicting status
-invalidates the link. OCC checks the decision and the link before listing
-or opening it in
+For a reason, the Gateway matches one result to one automatic decision.
+It saves the decision ID and signed updates in SQLite. The Gateway retries
+pending updates on restart and after delivery. A second message or decision
+conflict invalidates the link. OCC checks each link before listing or opening it in
 `packages/occ/src/state/postgres-agent-audit.ts:SELECT_LINKED_AUDIT_MESSAGE`.
 It checks the message again before disclosure.
 See [tool audit](../guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
@@ -344,6 +344,8 @@ response establishes only the facts that the receipt owner observed.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 15:25: Trace automatic decision replay and conflict delivery. (authoring-run/b3bcf31d-62f8-4a90-869c-2f8a7eebeee8 - c1f816784a330f91a5c4bd952d6903d5816bdfcd)
 
 - 2026-12-01 15:16: Trace saved attempt IDs and conflicting review links. (authoring-run/8bed3008-a654-4a56-bddb-06f55d856a90 - 0ea61465f909a02c6259ecf4249ac2800ae21763)
 
