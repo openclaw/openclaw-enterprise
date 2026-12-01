@@ -91,7 +91,7 @@ async function supervisor(
   const probePath = join(tls.directory, "probe.sock");
   const reader = new PassThrough();
   const writer = new PassThrough();
-  const token = randomUUID();
+  const token: string = randomUUID();
   const frames: Frame[] = [];
   writer.on("data", (data: unknown) => {
     assert.ok(Buffer.isBuffer(data));
@@ -161,46 +161,31 @@ async function supervisor(
     await accepted;
     return socket;
   }
-  async function diagnostic(path = "/revisions/test-revision/readiness") {
+  async function diagnostic(
+    path = "/revisions/test-revision/readiness",
+    { listener = serving.diagnostics, bearer = token, allowHalfOpen = false } = {},
+  ) {
     const tlsOptions = {
       host: "127.0.0.1",
-      port: tcpPort(serving.diagnostics),
+      port: tcpPort(listener),
       servername: "localhost",
       ca: tls.caBundle,
-      allowHalfOpen: true,
+      allowHalfOpen,
     };
     const socket = tlsConnect(tlsOptions);
     t.after(() => socket.destroy());
     const ended = once(socket, "end");
-    let response = "";
-    socket.on("data", (data: Buffer) => (response += data.toString()));
-    socket.write(
-      `GET ${path} HTTP/1.1\r\nAuthorization: Bearer ${token}\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n`,
-    );
-    await ended;
-    return response;
-  }
-  const read = async (
-    path: string,
-    port = tcpPort(serving.diagnostics),
-    bearer: string = token,
-  ) => {
-    const socket = tlsConnect({
-      host: "127.0.0.1",
-      port,
-      servername: "localhost",
-      ca: tls.caBundle,
+    const chunks: Buffer[] = [];
+    socket.on("data", (chunk: unknown) => {
+      assert.ok(Buffer.isBuffer(chunk));
+      chunks.push(chunk);
     });
     socket.write(
       `GET ${path} HTTP/1.1\r\nAuthorization: Bearer ${bearer}\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n`,
     );
-    const chunks: Buffer[] = [];
-    for await (const chunk of socket) {
-      assert.ok(Buffer.isBuffer(chunk));
-      chunks.push(chunk);
-    }
+    await ended;
     return Buffer.concat(chunks).toString();
-  };
+  }
   async function pendingHandshake(listener: Server) {
     const accepted = once(listener, "connection");
     const socket = connect({ host: "127.0.0.1", port: tcpPort(listener) });
@@ -212,7 +197,6 @@ async function supervisor(
   }
   return {
     ...serving,
-    read,
     onGateway(accept: (socket: Socket) => void) {
       acceptGateway = accept;
     },
@@ -266,7 +250,7 @@ test(
     const { diagnostic, frames } = await supervisor(t);
     // Leave each client's write half open past the listener's capacity.
     for (let i = 0; i <= PROBE_CHANNELS; i++) {
-      assert.match(await diagnostic(), /200 OK[\s\S]*starting/u);
+      assert.match(await diagnostic(undefined, { allowHalfOpen: true }), /200 OK[\s\S]*starting/u);
     }
     assert.match(await diagnostic("/"), /404 Not Found/u);
     assert.equal(frames.length, 0);
@@ -1542,15 +1526,19 @@ test(
   async (t) => {
     const tls = await harnessTlsFixture(t);
     const { directory, cert, certPath } = tls;
-    const path = join(directory, "control.sock");
-    const [listener, launcher] = await Promise.all([
-      acceptStockControl(cert, path, certPath),
-      connectStockControl(path),
-    ]);
-    t.after(() => {
-      listener.destroy();
-      launcher.destroy();
-    });
+    async function controlPair(name: string) {
+      const path = join(directory, name);
+      const [listener, launcher] = await Promise.all([
+        acceptStockControl(cert, path, certPath),
+        connectStockControl(path),
+      ]);
+      t.after(() => {
+        listener.destroy();
+        launcher.destroy();
+      });
+      return { listener, launcher };
+    }
+    const { listener, launcher } = await controlPair("control.sock");
     const target = { sourceId: `cs_${randomUUID()}`, configurationId: `cfg_${randomUUID()}` };
     const owner = {
       configurationId: target.configurationId,
@@ -1558,12 +1546,12 @@ test(
       sandboxId: randomUUID(),
     };
     const delivery = { sourceId: target.sourceId, version: randomUUID(), value: randomUUID() };
-    const { read, server, diagnostics } = await supervisor(t, {
+    const { diagnostic, server } = await supervisor(t, {
       staged: { tls, control: listener, target },
     });
     const route = "/revisions/test-revision/readiness";
     const status = async () => {
-      const response = await read(route);
+      const response = await diagnostic(route);
       assert.match(response, /200 OK/u);
       assert.equal(response.includes(delivery.value), false);
       return JSON.parse(response.split("\r\n\r\n")[1]!) as {
@@ -1586,9 +1574,9 @@ test(
     const stagedRecord = once(listener, "data");
     const pending = hold(launcher);
     await stagedRecord;
-    assert.match(await read(route, tcpPort(server)), /404 Not Found/u);
-    assert.match(await read(route, tcpPort(diagnostics), "wrong"), /401 Unauthorized/u);
-    assert.match(await read("/", tcpPort(server)), /503 Service Unavailable/u);
+    assert.match(await diagnostic(route, { listener: server }), /404 Not Found/u);
+    assert.match(await diagnostic(route, { bearer: "wrong" }), /401 Unauthorized/u);
+    assert.match(await diagnostic("/", { listener: server }), /503 Service Unavailable/u);
     const { staged } = await status();
     assert.ok(staged);
     const { released, ...receipt } = staged;
@@ -1608,15 +1596,7 @@ test(
     await closed;
 
     // Even a fresh control connection with the same files cannot replay the first release.
-    const nextPath = join(directory, "next.sock");
-    const [nextListener, nextLauncher] = await Promise.all([
-      acceptStockControl(cert, nextPath, certPath),
-      connectStockControl(nextPath),
-    ]);
-    t.after(() => {
-      nextListener.destroy();
-      nextLauncher.destroy();
-    });
+    const { launcher: nextLauncher } = await controlPair("next.sock");
     await assert.rejects(hold(nextLauncher), /Invalid stock Strands Box release/u);
     for (const invalid of [
       { ...owner, podUid: randomUUID(), deliveries: [delivery] },

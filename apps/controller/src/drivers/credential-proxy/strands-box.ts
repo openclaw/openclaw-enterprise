@@ -1,13 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
 import type { V1ConfigMap, V1Secret } from "@kubernetes/client-node";
+import { CredentialSourceId } from "@openclaw-enterprise/contracts";
 import type {
   CredentialDeploymentConfiguration,
   CredentialDeploymentContext,
   CredentialDeploymentReadiness,
   CredentialDeploymentRef,
+  CredentialProjection,
   CredentialProxyDriver,
   CredentialSourceReference,
   CredentialUpdateNotification,
+  DeploymentCredentialBinding,
   Namespace,
   ResolvedCredential,
 } from "@openclaw-enterprise/contracts";
@@ -16,6 +19,7 @@ import {
   DependencyUnavailableError,
 } from "@openclaw-enterprise/occ";
 import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
+import { Check } from "typebox/value";
 import { withComputeAbortSignal } from "../compute/operation-context.ts";
 import type { StrandsBoxSandboxDriver } from "../sandbox/strands-box.ts";
 
@@ -143,6 +147,16 @@ export async function observedMaterialVersion(
   return target.status ? projectedVersion(context, expected, target) : undefined;
 }
 
+export function stockCredentialProjection(
+  binding: DeploymentCredentialBinding,
+): CredentialProjection {
+  return {
+    bindingRef: binding.bindingRef,
+    environment: binding.projection.environment,
+    placeholder: { kind: "runtime" },
+  };
+}
+
 /** Delivery only. Stock Box handles authorized provider requests inside the Pod. */
 export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
   readonly capability = "credential_proxy_delivery" as const;
@@ -244,15 +258,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         }
       }
     }
-    return {
-      credentialProjections: [
-        {
-          bindingRef: binding.bindingRef,
-          environment: binding.projection.environment,
-          placeholder: { kind: "runtime" as const },
-        },
-      ],
-    };
+    return { credentialProjections: [stockCredentialProjection(binding)] };
   }
 
   async getDeploymentStatus(
@@ -370,7 +376,12 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       if (!manifest) {
         refuse();
       }
-      if (asRecord(asRecord(JSON.parse(manifest))?.stockStaged)?.sourceId === source.id) {
+      const staged = asRecord(JSON.parse(manifest))?.stockStaged;
+      const sourceId = asRecord(staged)?.sourceId;
+      if (!Check(CredentialSourceId, sourceId)) {
+        refuse();
+      }
+      if (sourceId === source.id) {
         requireRetirement();
       }
     }

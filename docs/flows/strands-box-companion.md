@@ -136,14 +136,16 @@ The key remains a startup snapshot.
 The [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source)
 keeps the workload stopped while the Worker authenticates the idle launcher
 and projects the selected Source. Only the trusted launcher mounts the
-credential. It reports its version, a fresh challenge and hashes of the
-policy and Box configuration through the pinned diagnostic listener.
+credential. Through the pinned diagnostic listener, it reports the Source
+version, a fresh challenge and hashes of the input files `policy.dw` and
+`box.toml`. Verify the effective procfs masks separately.
 
-Worker rechecks authority. Compute releases the execution only if those
-measurements and the Deployment and Pod identities still match. A replacement
-may mount the existing Secret in its trusted launcher but cannot reuse the
-release. The workload never mounts that Secret. Retirement must confirm the
-Pod and credential copy are gone before settling withdrawal.
+The Worker rechecks authority. Compute asks the Credential Proxy to check
+the retained target and compare the staged version with TokenService. The
+Sandbox then checks the live launcher and material before writing the release.
+These are separate checks. A replacement launcher may mount the existing
+Secret but cannot reuse the release. Retirement must confirm the Pod and
+credential copy are gone before settling withdrawal.
 
 ## Kubernetes startup convergence
 

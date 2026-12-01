@@ -11,7 +11,10 @@ import {
   type Readiness,
   verifyExecutionRelease,
 } from "./strands-box-release.ts";
-import { observedMaterialVersion } from "../credential-proxy/strands-box.ts";
+import {
+  observedMaterialVersion,
+  stockCredentialProjection,
+} from "../credential-proxy/strands-box.ts";
 import { X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
 import { checkServerIdentity } from "node:tls";
@@ -22,7 +25,6 @@ import type { KubernetesAuthentication } from "../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../compute/workspace-setup-runtime.ts";
 import { withComputeAbortSignal } from "../compute/operation-context.ts";
 import {
-  stockModelDelivery,
   STOCK_RESPONSES_POLICY,
   validateStockRevision,
   validStockConfiguration,
@@ -33,7 +35,7 @@ import {
   type StrandsBoxGateway,
   strandsBoxResources,
   strandsBoxService,
-  strandsBoxStaticNetworkPolicy,
+  strandsBoxResourceInputs,
   strandsBoxStaticNetworkPolicySpec,
   STRANDS_STATUS_PORT,
 } from "./strands-box-resources.ts";
@@ -239,7 +241,7 @@ const AGENT = "openclaw.dev/agent";
 const REVISION = "openclaw.dev/revision";
 const HASH = "openclaw.dev/strands-box-input-sha256";
 
-type StrandsBoxPolicySpec = Omit<ReturnType<typeof strandsBoxStaticNetworkPolicy>, "egress"> & {
+type StrandsBoxPolicySpec = Omit<ReturnType<typeof strandsBoxStaticNetworkPolicySpec>, "egress"> & {
   readonly egress: readonly unknown[];
 };
 
@@ -1046,23 +1048,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       target.port,
       true,
     );
-    const policy = await read(context, {
-      apiVersion: "networking.k8s.io/v1",
-      kind: "NetworkPolicy",
-      metadata: { namespace: ref.namespaceName, name: ref.resourceName },
-    });
-    if (!policy) {
-      throw new Error("Strands Box revision NetworkPolicy is missing.");
-    }
-    this.requireAdoptable(context, policy, target.hash);
-    const current = this.checkEndpointPolicy(policy, networkPolicy);
-    const endpointEgress = (await this.endpointAddresses(context.signal)).map(
-      strandsBoxEndpointEgress,
-    );
-    await this.refreshEndpointPolicy(context, ref, target.hash, current, {
-      ...networkPolicy,
-      egress: [...networkPolicy.egress, ...endpointEgress],
-    });
+    await this.refreshRetainedPolicy(context, ref, target.hash, networkPolicy);
     return true;
   }
 
@@ -1072,15 +1058,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   ): Promise<void> {
     this.requireStaged(context);
     const binding = context.revision.credentialDeployment!.bindings[0]!;
-    if (
-      !isDeepStrictEqual(projections, [
-        {
-          bindingRef: binding.bindingRef,
-          environment: binding.projection.environment,
-          placeholder: { kind: "runtime" },
-        },
-      ])
-    ) {
+    if (!isDeepStrictEqual(projections, [stockCredentialProjection(binding)])) {
       throw new Error("Box requires its own credential placeholder.");
     }
     await this.preparedRelease(context);
@@ -1107,42 +1085,20 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         "This Strands Box driver supports ordinary dedicated Codex revisions only.",
       );
     }
-    // Recheck the revision and tenant before adopting an existing deployment.
-    stockModelDelivery(context, this.options);
     const hash = sha256Hex(
       JSON.stringify([4, context.requirements, this.options, this.dns, this.routing]),
     );
     const labels = this.labels(context);
-    const networkPolicy = strandsBoxStaticNetworkPolicy(
-      context,
-      this.options,
-      labels,
-      this.dns,
-      this.routing,
-    );
+    // Validate the revision and tenant before adopting or creating a deployment.
+    const inputs = strandsBoxResourceInputs(context, this.options, labels, this.dns, this.routing);
+    const { networkPolicy } = inputs;
     const metadata = { namespace: ref.namespaceName, name: ref.resourceName };
     // A completed preparation is immutable, including its exact input identity.
     // Do not re-read an enrollment Secret that Compute may already have retired.
     const existing = await read(context, { apiVersion: "apps/v1", kind: "Deployment", metadata });
     if (existing) {
       this.requireAdoptable(context, existing, hash);
-      const policy = await read(context, {
-        apiVersion: "networking.k8s.io/v1",
-        kind: "NetworkPolicy",
-        metadata,
-      });
-      if (!policy) {
-        throw new Error("Strands Box revision NetworkPolicy is missing.");
-      }
-      this.requireAdoptable(context, policy, hash);
-      const current = this.checkEndpointPolicy(policy, networkPolicy);
-      const endpointEgress = (await this.endpointAddresses(context.signal)).map(
-        strandsBoxEndpointEgress,
-      );
-      await this.refreshEndpointPolicy(context, ref, hash, current, {
-        ...networkPolicy,
-        egress: [...networkPolicy.egress, ...endpointEgress],
-      });
+      await this.refreshRetainedPolicy(context, ref, hash, networkPolicy);
       await this.ensureDiagnosticService(context, ref, hash);
       return ref;
     }
@@ -1168,7 +1124,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       hash,
       transportHash,
       gateway,
-      networkPolicy,
+      inputs,
       endpointEgress,
     );
     // Preflight all names before creating any object. Revalidate the object actually
@@ -1278,7 +1234,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
 
   private checkEndpointPolicy(
     policy: KubernetesObject,
-    desired: ReturnType<typeof strandsBoxStaticNetworkPolicy>,
+    desired: ReturnType<typeof strandsBoxStaticNetworkPolicySpec>,
   ) {
     const { uid, resourceVersion } = policy.metadata!;
     const spec = asRecord(policySpec(policy));
@@ -1319,6 +1275,31 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     if (!isDeepStrictEqual(policySpec(policy), desired)) {
       throw new Error("Strands Box revision NetworkPolicy differs from the submitted policy.");
     }
+  }
+
+  private async refreshRetainedPolicy(
+    context: ExecutionContext,
+    ref: SandboxResourceRef,
+    hash: string,
+    networkPolicy: ReturnType<typeof strandsBoxStaticNetworkPolicySpec>,
+  ): Promise<void> {
+    const policy = await read(context, {
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: { namespace: ref.namespaceName, name: ref.resourceName },
+    });
+    if (!policy) {
+      throw new Error("Strands Box revision NetworkPolicy is missing.");
+    }
+    this.requireAdoptable(context, policy, hash);
+    const current = this.checkEndpointPolicy(policy, networkPolicy);
+    const endpointEgress = (await this.endpointAddresses(context.signal)).map(
+      strandsBoxEndpointEgress,
+    );
+    await this.refreshEndpointPolicy(context, ref, hash, current, {
+      ...networkPolicy,
+      egress: [...networkPolicy.egress, ...endpointEgress],
+    });
   }
 
   private async refreshEndpointPolicy(

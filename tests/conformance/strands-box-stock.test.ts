@@ -10,7 +10,7 @@ import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
   strandsBoxResources,
-  strandsBoxStaticNetworkPolicy,
+  strandsBoxResourceInputs,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
 import { validateConfiguration } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import { preparedHarness, selection, stagedStockFixture } from "../fixtures/strands-box.ts";
@@ -25,7 +25,7 @@ const gateway = {
 
 function render(context: Context, options = selection(context.namespace.name)) {
   const dns = { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } };
-  const staticPolicy = strandsBoxStaticNetworkPolicy(context, options, {}, dns, gatewayRouting);
+  const inputs = strandsBoxResourceInputs(context, options, {}, dns, gatewayRouting);
   const resources = strandsBoxResources(
     context,
     options,
@@ -34,14 +34,20 @@ function render(context: Context, options = selection(context.namespace.name)) {
     "a".repeat(64),
     "b".repeat(64),
     { ...gateway, egress: strandsBoxGatewayEgress(gatewayRouting) },
-    staticPolicy,
+    inputs,
     [strandsBoxEndpointEgress({ cidr: "192.0.2.7/32", port: 443 })],
   );
   const pod = (resources.find(({ kind }) => kind === "Deployment") as V1Deployment).spec!.template
     .spec!;
   const data = (resources.find(({ kind }) => kind === "ConfigMap") as V1ConfigMap).data!;
   const network = (resources.find(({ kind }) => kind === "NetworkPolicy") as V1NetworkPolicy).spec!;
-  return { pod, data, network, staticPolicy, workload: JSON.parse(data["workload.json"]!) };
+  return {
+    pod,
+    data,
+    network,
+    staticPolicy: inputs.networkPolicy,
+    workload: JSON.parse(data["workload.json"]!),
+  };
 }
 
 test("only the stock supervisor receives the API key and unmasked procfs", async () => {

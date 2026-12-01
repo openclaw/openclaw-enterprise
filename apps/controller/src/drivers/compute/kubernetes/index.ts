@@ -1232,6 +1232,21 @@ function computeTransportVerifier(
   );
 }
 
+function retainedBoxDeployment(
+  revision: Readonly<AgentRevision>,
+  sandboxId: string,
+): CredentialDeploymentConfiguration {
+  return {
+    configurationId: revision.configurationId,
+    targetRef: {
+      namespaceId: revision.namespaceId,
+      agentId: revision.agentId,
+      revisionId: revision.id,
+      sandboxId,
+    },
+  };
+}
+
 function stagedCodexStaticAuth(
   harness: RevisionHarnessDescriptor,
   auth: HarnessAuthSnapshot,
@@ -7213,15 +7228,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       if (!sandboxId) {
         throw new DependencyUnavailableError("The retained Box target is missing.");
       }
-      const expected = {
-        configurationId: revision.configurationId,
-        targetRef: {
-          namespaceId: revision.namespaceId,
-          agentId: revision.agentId,
-          revisionId: revision.id,
-          sandboxId,
-        },
-      };
+      const expected = retainedBoxDeployment(revision, sandboxId);
       const retained = {
         ...(await this.sandboxNamespaceContext(
           this.sandboxNamespaceForRevision(revision, namespace),
@@ -8599,15 +8606,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (sandbox.implementation === "strands-box") {
       const status = await this.credentialDeploymentProxyDriver!.getDeploymentStatus(
         { namespace: sandboxContext.namespace, revision, signal: sandboxContext.signal },
-        {
-          configurationId: revision.configurationId,
-          targetRef: {
-            namespaceId: revision.namespaceId,
-            agentId: revision.agentId,
-            revisionId: revision.id,
-            sandboxId: target,
-          },
-        },
+        retainedBoxDeployment(revision, target),
       );
       if (status.state === "failed") {
         throw new CredentialDeploymentFailedError(status.code);

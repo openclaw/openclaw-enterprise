@@ -231,10 +231,10 @@ Revocation affects everyone who uses that key. Omit `stockLauncher` to keep the 
 
 ### Use a managed OpenAI Source
 
-Apply migration 0101 and upgrade the controllers and Workers before enabling
-this mode. Select the `occ` TokenService, register a static OpenAI Source and
-save the dedicated Codex Agent with that Source for model access. Keep it
-stopped. The deployer and the Agent must each be authorized to use the Source.
+Use an OCE-managed Namespace and the `occ` TokenService. After approval,
+apply migration 0101 and upgrade every API and Worker before enabling grants.
+Save a dedicated Codex Agent with one static OpenAI Source. Keep it stopped.
+The deployer and Agent each need `credential_source:operate` on the Source.
 
 Add one grant under `kubernetes.stockLauncher`, using the saved IDs.
 
@@ -245,21 +245,18 @@ agentGrants:
     profile: openai-responses
 ```
 
-Apply the same configuration to the API and Worker, then deploy the Agent.
-This switches the installation to v8 `standalone` admission and staged
-delivery. It accepts only the named
-Agent and Source and still requires the exact endpoint above. Leave other
-network and repository ceilings empty. Executable-specific rules cannot
-authorize a whole Agent.
+Configure the API and Worker identically, then deploy. Only the named Agent
+can use this Source and Responses endpoint under v8 `standalone` admission
+and staged delivery. Leave other network and repository ceilings empty.
+Executable-specific rules cannot authorize a whole Agent.
 
-Stop the Agent and confirm retirement before changing the grant or key.
-Withdrawing a required model Source blocks new OCE HTTP chats. A running
-process can still use the installed key until an operator with Stop permission
-retires the execution. Preserve the original API, Worker and grant until cleanup
-finishes. Removing the pair disables its checks for retained copies.
-To rotate the static key, update the existing Source after retirement,
-then deploy a fresh revision under the same registration.
+Withdrawal blocks new OCE HTTP chats. Running processes can still send new
+requests until an authorized operator stops the Agent. Keep the original API,
+Worker and grant until Stop confirms retirement. Removing the pair disables
+its checks for retained copies.
 
-Before switching registrations, confirm that Stop completed under the
-original registration and plan to use a new Agent. Deployment and Stop
-revisit earlier revisions and can fail if their registration differs.
+After retirement, rotate the key by updating the Source and deploying a new
+revision under the same registration. To end access, keep the Agent stopped
+or remove the grant before redeploying. When changing registrations, plan
+to use a new Agent. Deployment and Stop revisit earlier revisions and can
+fail if their registration differs.
