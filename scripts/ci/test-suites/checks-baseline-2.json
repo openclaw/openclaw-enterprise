@@ -408,7 +408,8 @@
         "malformed or invalid Grafana datasource responses retain their stage and status",
         "a timed-out Prometheus response body retries and accepts a later valid query",
         "Prometheus readiness retries an interrupted response body",
-        "null or malformed Prometheus responses retain their stage and status"
+        "null or malformed Prometheus responses retain their stage and status",
+        "a container exit preserves the role and exit code without attempting a query"
       ]
     },
     {
