@@ -626,14 +626,17 @@ test(
     assert.equal(versionSelection.statusCode, 400, versionSelection.body);
     const catalog = await inject("GET", "/connection-templates");
     assert.equal(catalog.statusCode, 200, catalog.body);
-    const oauthTemplate = catalog
+    const installationOAuthTemplate = catalog
       .json()
-      .data.find((entry: { current: { mode: string } }) => entry.current.mode !== "static_bearer");
-    assert.ok(oauthTemplate);
+      .data.find(
+        (entry: { namespaceId?: string; current: { mode: string } }) =>
+          entry.namespaceId === undefined && entry.current.mode !== "static_bearer",
+      );
+    assert.ok(installationOAuthTemplate);
     const wrongMode = remember(
       await inject("POST", `${base}/credential-sources`, {
         ...selectedBody,
-        connectionTemplateId: oauthTemplate.id,
+        connectionTemplateId: installationOAuthTemplate.id,
       }),
     );
     assert.equal(wrongMode.statusCode, 409, wrongMode.body);
@@ -4133,11 +4136,6 @@ test(
 
           // Non-static_bearer (OAuth) Templates cannot enroll static Sources (409), and a
           // cross-Namespace static_bearer Template cannot enroll a Source in another Namespace (404).
-          const templateCatalog = await request("GET", "/connection-templates", undefined, 200);
-          const oauthTemplate = templateCatalog.find(
-            (entry: { current: { mode: string } }) => entry.current.mode !== "static_bearer",
-          );
-          assert.ok(oauthTemplate);
           const nonStaticEnrollmentMaterial = randomUUID();
           material.push(nonStaticEnrollmentMaterial);
           const nonStaticEnrollment = remember(
@@ -4147,7 +4145,7 @@ test(
               {
                 name: "Invalid OAuth template static key",
                 type: "static",
-                connectionTemplateId: oauthTemplate.id,
+                connectionTemplateId: installationOAuthTemplate.id,
                 secret: nonStaticEnrollmentMaterial,
               },
               nativeApp,
