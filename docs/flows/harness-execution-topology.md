@@ -347,4 +347,8 @@ removal.
 - 2026-11-23 03:34: Correct dedicated preparation, readiness and stop ordering. (authoring-run/3c950f6a-7199-45dc-aa5d-a50930d02e77 - 627029a99cf9b5dc5f20bda8450cffd73900a538)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
 
+- 2026-11-18 23:57: Reconcile native recovery provenance and retain both documentation histories. (authoring-run/76004d26-dfcf-4339-b9ec-d3d033885f65 - 414362a39100d4556a82672223b9a1bd07c7f22f)
+
+- 2026-11-18 22:54: Move older entries to the existing documentation history. (authoring-run/4305c3cc-b3b5-4f82-9eaa-9237672fbf4d - 12d5ea4858a3257c1cec84d21142f705a15faa92)
+
 [Harness execution topology documentation history](harness-execution-topology/history.md) preserves the older dated entries.
