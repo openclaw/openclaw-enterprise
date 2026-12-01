@@ -634,6 +634,33 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       }
       const attempt = "/actions/runs/99/attempts/1";
       const mainRef = "/git/ref/heads/main";
+      // GitHub can timestamp an unrelated skipped job's start after its completion.
+      const withReversedJob = (conclusion: string, startedAgo: number): GithubReader => {
+        const source = shortFinished(100, 5);
+        return async (request) => {
+          const response = await source(request);
+          if (request.path !== attempt + "/jobs?per_page=100") {
+            return response;
+          }
+          assert.ok(response && typeof response === "object" && "jobs" in response);
+          assert.ok(Array.isArray(response.jobs));
+          const sibling = {
+            ...response.jobs[0],
+            id: 100,
+            name: "Execute / Logging Collector",
+            conclusion,
+            started_at: new Date(now - startedAgo * 60000).toISOString(),
+            completed_at: new Date(now - 10 * 60000).toISOString(),
+            steps: [],
+          };
+          const jobs = [...response.jobs, sibling];
+          return { jobs, total_count: jobs.length };
+        };
+      };
+      assert.deepEqual(
+        await validateFullIntegrationPreflight({ env, github: withReversedJob("skipped", 9) }),
+        skipped("cooldown"),
+      );
       // A saved partial result may still prevent a start, but expiry cannot admit
       // the event or prove coverage. The API reads end with the second main ref.
       const source = shortFinished(100, 5);
@@ -684,6 +711,8 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
         };
       };
       for (const [name, github] of [
+        ["reversed non-skipped job", withReversedJob("success", 9)],
+        ["skipped job starts after the attempt finished", withReversedJob("skipped", 4)],
         ["at the start boundary", shortFinished(60, 30)],
         ["at the finish boundary", shortFinished(100, 15)],
         ["after both boundaries", shortFinished(101, 16)],

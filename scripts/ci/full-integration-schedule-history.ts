@@ -533,13 +533,19 @@ async function readSkipFromShortPages(
   }
   requireValid(
     fresh.updated_at === run.updated_at &&
-      jobs.every(
-        (job) =>
-          job.status === "completed" &&
-          typeof job.conclusion === "string" &&
-          timestamp(job.started_at) <= timestamp(job.completed_at) &&
-          timestamp(job.completed_at) <= finishedAt,
-      ),
+      jobs.every((job) => {
+        if (job.status !== "completed" || typeof job.conclusion !== "string") {
+          return false;
+        }
+        const started = timestamp(job.started_at);
+        const finished = timestamp(job.completed_at);
+        // GitHub can report reversed timestamps for jobs that never ran.
+        return (
+          started <= finishedAt &&
+          finished <= finishedAt &&
+          (job.conclusion === "skipped" || started <= finished)
+        );
+      }),
   );
   // The full clock starts no earlier than admission. Using the verified lane's
   // own start could overstate the wait if another suite job started first.
