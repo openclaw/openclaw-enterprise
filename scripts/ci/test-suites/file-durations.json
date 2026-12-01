@@ -324,7 +324,7 @@
     "tests/integration/production-healthcheck.test.ts": 200,
     "tests/integration/production-image-bootstrap-mounts.test.ts": 4400,
     "tests/integration/production-image-qualification.test.ts": 1900,
-    "tests/integration/production-image-startup.test.mjs": 5200,
+    "tests/integration/production-image-startup.test.ts": 5200,
     "tests/integration/production-image-upgrade-fleet-rollback.test.ts": 303500,
     "tests/integration/production-image-upgrade-recovery.test.ts": 408000,
     "tests/integration/production-image-upgrade-startup-preflight.test.ts": 540800,
