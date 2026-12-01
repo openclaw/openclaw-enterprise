@@ -1,6 +1,6 @@
-import { wirePolicy } from "./openshell-wire-policy.ts";
+import { wirePolicy } from "../sandbox/openshell-middleware/openshell-wire-policy.ts";
 import type { EgressAuthorityConfiguration } from "../../composition/egress-authority.ts";
-import { bindOpenShellExchange } from "./openshell-exchange-binding.ts";
+import { bindOpenShellExchange } from "../sandbox/openshell-middleware/openshell-exchange-binding.ts";
 import { openShellGitMiddleware, type OpenShellGitRuntime } from "./openshell-git-runtime.ts";
 import { repositoryGitDeliveryProfile, requireConfiguration } from "@openclaw-enterprise/contracts";
 import type {
@@ -39,7 +39,7 @@ import {
 import {
   advertisesOpenShellExecutionProfile,
   openShellExchangeCapabilities as capabilities,
-} from "./openshell-exchange-capabilities.ts";
+} from "../sandbox/openshell-middleware/openshell-exchange-capabilities.ts";
 import { createOpenAiStaticProvider } from "./openai-provider.ts";
 import { openShellProtectedCodexArtifacts } from "../sandbox/openshell-codex-artifacts.ts";
 import {

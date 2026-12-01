@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { configureModelProviderDNS } from "../../../tests/helpers/runtime-model-provider.mjs";
+import { configureModelProviderDNS } from "../../../tests/helpers/runtime-model-provider.ts";
 import {
   minute,
   modelAddress,
@@ -20,6 +20,8 @@ import {
 
 type Api = (method: string, path: string, body?: unknown) => Promise<unknown>;
 
+export class MalformedSuccessfulApiReplyError extends Error {}
+
 export function createApi(origin: string, key: string): Api {
   return async (method, path, body) => {
     const url = new URL(path, origin);
@@ -30,18 +32,25 @@ export function createApi(origin: string, key: string): Api {
     );
     let response: Response;
     try {
+      const signal = AbortSignal.timeout(30_000);
+      const json = body === undefined ? undefined : JSON.stringify(body);
+      // Fetch can resend buffered bodies on HTTP 421. Give PUT a one-shot stream.
+      const putBody =
+        json !== undefined && method.toUpperCase() === "PUT" ? new Blob([json]) : undefined;
       response = await fetch(url, {
         method,
         redirect: "error",
-        signal: AbortSignal.timeout(30_000),
+        signal,
         headers: {
           // This smoke rolls the API Deployment. Do not retain a NodePort connection
           // to a Pod that can be removed during the next rollout.
           connection: "close",
           "x-api-key": key,
           ...(body === undefined ? {} : { "content-type": "application/json" }),
+          ...(putBody ? { "content-length": String(putBody.size) } : {}),
         },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        body: putBody?.stream() ?? json ?? null,
+        ...(putBody ? { duplex: "half" as const } : {}),
       });
     } catch (error) {
       const failure = error as Error & { cause?: NodeJS.ErrnoException };
@@ -53,11 +62,17 @@ export function createApi(origin: string, key: string): Api {
     try {
       envelope = JSON.parse(text);
     } catch {
-      throw new Error(`${method} ${path}: HTTP ${response.status} without JSON`);
+      const message = `${method} ${path}: HTTP ${response.status} without JSON`;
+      throw response.ok ? new MalformedSuccessfulApiReplyError(message) : new Error(message);
     }
     if (!response.ok) {
       throw new Error(
         `${method} ${path}: HTTP ${response.status} ${JSON.stringify(wireField(envelope, "error"))}`,
+      );
+    }
+    if (envelope === null) {
+      throw new MalformedSuccessfulApiReplyError(
+        `${method} ${path}: HTTP ${response.status} without a response envelope`,
       );
     }
     return wireField(envelope, "data");

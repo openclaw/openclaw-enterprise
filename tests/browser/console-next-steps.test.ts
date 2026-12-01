@@ -268,7 +268,7 @@ test("a rejected credential names the grant a member lacks and what deploying ne
     const recovery = page.getByRole("region", { name: "Deployment needs attention" });
     if (label === "bindingEditor") {
       const denied =
-        "The model provider rejected this version's credential (HTTP 401 or 403). Choose a valid authentication source in Credentials. Your access does not include deploying this Agent. Ask an Installation administrator for Agent deploy on it.";
+        "Model authentication failed when this version started. Check the authentication source in Credentials. Your access does not include deploying this Agent. Ask an Installation administrator for Agent deploy on it.";
       await recovery.getByText(denied, { exact: false }).waitFor();
       await page
         .getByRole("region", { name: "Deployment activity" })

@@ -14,9 +14,9 @@ import type {
   OpenShellExpectedProviderRule,
   OpenShellPreparedGitInstalled,
 } from "./openshell-prepared-git-provider.ts";
-import type { OpenShellOnlineHttpRequest } from "./openshell-online-authority.ts";
+import type { OpenShellOnlineHttpRequest } from "../sandbox/openshell-middleware/openshell-online-authority.ts";
 import { openShellEffectiveBoundGitRule } from "./openshell-repository-policy-readback.ts";
-import { wirePolicy } from "./openshell-wire-policy.ts";
+import { wirePolicy } from "../sandbox/openshell-middleware/openshell-wire-policy.ts";
 
 export const observedRequestHook = "request-hook-observed" as const;
 export const observedHookPath = "/oce-observe-request/";

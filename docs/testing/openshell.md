@@ -48,32 +48,13 @@ stock Git access to one approved repository while refusing the other.
 
 ## Codex plugin installation
 
-The `plugin-install` QA scenario deploys a dedicated Codex Agent with the selected
-curated plugin, reads installed state from its final WebSocket process, restarts
-that native process, and removes the selection through the Agent API. It uses the
-same real OpenShell and Credential Proxy fixture as the Sandbox suite. The
-selected account must have plugin access and the required app connection.
-`OCC_TEST_CODEX_INSTALL_PLUGIN_ID` defaults to
-`codex-plugin:linear@openai-curated-remote`; GitHub plugin login is not required.
-
-Prepare the OpenShell lane, then prepare
-`tests/integration/openshell-plugin-install-real.test.ts` with the same state file.
-Run that file through the lane runner, or select `OCC_TEST_QA_SCENARIOS=plugin-install`
-with `OCC_TEST_QA_SANDBOX_ENV` and `OCC_TEST_QA_CODEX_TOKEN_FILE` as described in
-[QA setup](openshell-coverage.md#qa-matrix-selector). The OpenShell advisory lane
-registers this case separately from model-tool qualification.
-
-The scenario's ordinary Sandbox policy admits six observed regional package
-hosts on port 443 with TLS inspection, read-only REST access, and pinned native
-Codex binary paths. The test verifies that the emitted PAT profile excludes
-artifact hosts. The Installation lists allowed hosts, not an exhaustive CDN
-inventory. Other destinations stay denied pending review. These defaults
-do not extend a protected egress plan.
-
-`codex-plugin-stdio-real.test.ts` also runs the production stdio helper against
-the pinned native image with networking disabled. It checks local installation,
-process replacement, and cleanup after an actual install error. That narrower
-proof does not establish remote account access or OpenShell enforcement.
+The [native stdio test](../../tests/integration/codex-plugin-stdio-real.test.ts)
+runs the production plugin helper in the pinned Codex image with networking
+disabled. It checks installation of a local package, process replacement, and
+cleanup after an installation error. For remote account access and a real tool
+call, use [Linear tool-use qualification](#linear-tool-use-qualification).
+The [archived OpenShell scenario](https://github.com/openclaw/openclaw-enterprise/blob/bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db/tests/integration/openshell-plugin-install-real.test.ts)
+used the retired Credential Gateway fixture.
 
 ## Linear tool-use qualification
 
@@ -142,39 +123,15 @@ separately requires screenshots and video.
 
 ## OpenShell Sandbox
 
-This legacy suite checks Gateway access, model/tool turns, credentials, and
-Sandbox lifecycle. Run it only on a matching pre-cutover release: current
-startup rejects its Credential Gateway fixture. Use [Model and Git on the same
-Agent](#model-and-git-on-the-same-agent) for current Source-backed verification.
-See [historical coverage](openshell-coverage.md) for the older assertions.
-
-If the credential-route check's allowed endpoint fails, the suite captures one
-bounded tail from the Harness's exact supervisor before cleanup: source type,
-curl HTTP/CONNECT statuses and exit code, and counts of recognized
-provider-environment changes and stale-generation denials for the selected
-destination. Raw log lines and request data are excluded. `no_match` means
-neither class appeared; `unavailable` means capture failed or timed out. The tail
-is **uncorrelated** with the request, can contain earlier or queued events, and
-does not identify the curl failure's cause. The assertion still fails; neither
-curl nor diagnostic reads are retried. Passing routes collect no tail.
-
-Prepare with the Codex credential and model. The full lane also requires the
-native OpenAI key. Direct Codex file runs require the
-[policy fixture's migrator connection](openshell-coverage.md#agent-network-policy).
-
-The suite delivers initial workspace files through real `ExecSandbox` and reads
-them through the Agent API. Separate startup integration checks completion
-markers, uncertain acknowledgments and edit preservation with a local native
-initializer; those checks alone do not prove the OpenShell transport.
+Use the [OpenShell coverage guide](openshell-coverage.md) to select a case for
+Gateway tool policy, model Source withdrawal, or Namespace bootstrap. The
+upstream outage case still requires the pre-cutover Credential Gateway.
 
 <a id="external-chatgpt-authentication-boundary"></a>
 
-Experimental ChatGPT OAuth has separate [receiver fixtures and full-stack
-qualification](openshell-oauth.md#receiver-fixtures-and-full-stack-qualification).
-The [controlled-issuer proof](openshell-oauth.md) covers Gateway refresh and
-official operator-mTLS access-token retrieval. Synthetic issuer results do not
-prove real ChatGPT login or model execution; repeat credentialed qualification
-against the exact selected images.
+For device login, see [TokenService Codex account verification](openshell-oauth.md#tokenservice-codex-account-verification).
+Its controlled-issuer tests exercise the API and persistence. A real account grant,
+model turn, and credential renewal require separate qualification.
 
 General installers, including focused runs, and native OpenClaw use `OPENAI_API_KEY`.
 Dedicated PAT cases require `CODEX_ACCESS_TOKEN` and retain managed permission checks.
@@ -229,10 +186,6 @@ Codex Sandbox and staged native OpenClaw first-Agent tests use production
 Drivers. Neither qualifies a production installation. Run the separate native
 Sandbox test with the k3d helper below. See [Sandbox Driver qualification limits](../reference/drivers/openshell-sandbox.md#qualification-contract).
 
-Codex also exercises Python deny/grant/allow/revoke, loaded-version confirmation
-across a worker restart, isolation from another Agent, and disabling edits while
-preserving access. Suggestions and decorated logs are read through OCC.
-
 ### Native OpenClaw with k3d
 
 The [k3d helper](kubernetes.md#develop-with-local-containers-and-k3d) prepares
@@ -259,9 +212,10 @@ and model. Explicit flags override inherited and prepared settings. Native helpe
 bootstrap and its selected native test use `OPENAI_API_KEY`, not `CODEX_ACCESS_TOKEN`.
 Full OpenShell lane preparation still requires a token for its dedicated PAT cases.
 The local helper retains its destination through resource preparation and reset.
-In CI, custom endpoints require focused upstream, refresh, withdrawal, or Gateway
-tool-policy tests. The staged first-Agent test uses the built-in TokenService
-OpenAI preset. Whole-lane CI preparation rejects endpoint overrides before setup.
+The staged first-Agent, model Source withdrawal, and Gateway tool-policy tests use the
+built-in TokenService OpenAI preset at `https://api.openai.com/v1`. The historical
+upstream outage test accepts custom endpoints on a matching pre-cutover release.
+Whole-lane CI preparation rejects endpoint overrides before setup.
 
 Both commands disable ServiceAccount token projection for the OpenShell Harness.
 `test` requires an authorized `OPENAI_API_KEY`. `demo` prompts for one if it is unset. `demo` leaves the

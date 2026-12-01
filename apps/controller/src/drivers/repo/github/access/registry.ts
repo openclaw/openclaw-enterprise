@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import type {
   AdmittedRepositoryBinding,
   DeploymentRequestMatch,
+  GitHubAppInstallationCredentialSource,
   githubInstallationProfile as installationProfile,
   RepositoryApiLevel,
   RepositoryApiLimits,
@@ -386,6 +387,42 @@ export function validateGitHubRepositoryRegistry(
   });
 }
 
+function githubRepositoryGrantRepositoryId(
+  repository: Pick<GitHubRepositoryRegistration, "repository" | "repositoryId">,
+): string {
+  return repository.repositoryId ?? `github-repository:${repository.repository}`;
+}
+
+/** Resolve an admitted GitHub binding to its unique verified repository in a Source. */
+export function resolveGitHubAdmittedRepository(
+  registry: GitHubRepositoryRegistry | undefined,
+  namespaceId: string,
+  binding: AdmittedRepositoryBinding,
+  source: Readonly<GitHubAppInstallationCredentialSource>,
+): string | undefined {
+  if (
+    !registry ||
+    binding.profile !== "github-repository" ||
+    binding.backendId !== registry.backendId ||
+    binding.grant.providerInstanceId !== registry.providerInstanceId ||
+    source.namespaceId !== namespaceId ||
+    source.scope.appId !== registry.appId ||
+    source.scope.installationId !== registry.githubInstallationId
+  ) {
+    return undefined;
+  }
+  const registered = registry.repositories.find(
+    (entry) => entry.repositoryRef === binding.repositoryRef,
+  );
+  if (!registered || binding.grant.repositoryId !== githubRepositoryGrantRepositoryId(registered)) {
+    return undefined;
+  }
+  const matching = source.scope.repositories.filter((verified) =>
+    matchesConfiguredGitHubRepository(registered, verified),
+  );
+  return matching.length === 1 ? matching[0]!.repository.toLowerCase() : undefined;
+}
+
 /** Match only against a full repository name already verified by the selected GitHub Source. */
 export function matchesConfiguredGitHubRepository(
   configured: Pick<GitHubRepositoryRegistration, "repository" | "repositoryId">,
@@ -583,7 +620,7 @@ export function resolveGitHubRepositoryBinding(
     throw new Error("repository-binding-not-authorized");
   }
   // Policy changes cannot preserve an earlier grant merely by retaining an operator label.
-  const repositoryId = repository.repositoryId ?? `github-repository:${repository.repository}`;
+  const repositoryId = githubRepositoryGrantRepositoryId(repository);
   const grantId = registryGrantId(registry, {
     repositoryRef,
     repositoryId,
