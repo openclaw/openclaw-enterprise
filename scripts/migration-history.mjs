@@ -184,9 +184,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preNamespacePluginReleases";
   }
   if (count === 102 && completedCount > 102) {
-    return "preInstallationNetworkPolicyCeiling";
+    return "preStrandsBoxAgentGitHubPr";
   }
   if (count === 103 && completedCount > 103) {
+    return "preInstallationNetworkPolicyCeiling";
+  }
+  if (count === 104 && completedCount > 104) {
     return "preDynamicInstallationNetworkPolicyCeiling";
   }
   if (count === completedCount) {

@@ -201,6 +201,7 @@ export interface ControllerOptions {
   readonly driverConfigurations?: readonly DriverConfigurationRegistration[];
   readonly stagedRepositoryCeiling?: import("./repository-policy.ts").StagedRepositoryCeiling;
   readonly prepareStagedRepositorySource?: import("./repository-policy.ts").PrepareStagedRepositorySource;
+  readonly resolveStagedRepositoryBinding?: import("./repository-credential-validation.ts").ResolveStagedRepositoryBinding;
   readonly repositoryNetworkPolicyCeiling?: RepositoryNetworkPolicyCeiling;
   readonly sandboxNetworkPolicyCeiling?: readonly SandboxNetworkGrant[];
   /** Installation configuration `iam`; `applyIAMConfiguration` writes it to IAM policy. */
@@ -884,6 +885,7 @@ export function createControllerComposition(
     repositoryCredentialAdmission: options.repositoryCredentialAdmission,
     stagedRepositoryCeiling: options.stagedRepositoryCeiling,
     prepareStagedRepositorySource: options.prepareStagedRepositorySource,
+    resolveStagedRepositoryBinding: options.resolveStagedRepositoryBinding,
     validateDeploymentGitHubAppClient: managedCredentialSources.validateDeploymentGitHubAppClient,
     supportsStagedRepositoryRecipient: options.supportsStagedRepositoryRecipient,
     credentialSourceOwner: credentialSourceDrivers.credentialSourceOwner,

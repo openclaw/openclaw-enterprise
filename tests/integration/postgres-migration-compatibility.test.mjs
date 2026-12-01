@@ -1820,8 +1820,9 @@ test(
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
-      [102, "preInstallationNetworkPolicyCeiling"],
-      [103, "preDynamicInstallationNetworkPolicyCeiling"],
+      [102, "preStrandsBoxAgentGitHubPr"],
+      [103, "preInstallationNetworkPolicyCeiling"],
+      [104, "preDynamicInstallationNetworkPolicyCeiling"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2240,6 +2241,307 @@ async function assertAgentSubjectUpgrade(spec, insert, upgrade) {
   await insert(spec, 4);
 }
 
+async function assertStrandsBoxAgentGitHubPrUpgrade(
+  db,
+  namespaceId,
+  original,
+  modelSourceId,
+  instanceId,
+  baseSpec,
+  insert,
+  upgrade,
+) {
+  const { admitRepositoryNetworkPolicy } =
+    await import("../../packages/contracts/src/repository-network-policy.ts");
+  const { PostgresPlatformState } = await import("../../packages/occ/src/state/postgres-state.ts");
+  const clientId = `ccr_${randomUUID()}`;
+  const repoSourceId = `cs_${randomUUID()}`;
+  const scope = {
+    appId: "67890",
+    installationId: "12345",
+    repositories: [{ repositoryId: "30001", repository: "acme/app" }],
+    permissions: { contents: "write", pull_requests: "write", metadata: "read" },
+  };
+  await db.app.query(
+    `INSERT INTO occ.oauth_clients
+       (id,kind,namespace_id,display_name,app_id,token_service_instance_id,created_at)
+     VALUES($1,'github-app',$2,'GitHub App',$3,$4,now())`,
+    [clientId, namespaceId, scope.appId, instanceId],
+  );
+  await db.app.query(
+    `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,
+        token_service_instance_id,github_app_client_id,github_app_scope)
+     VALUES($1,$2,'GitHub Repo Source','github-app-installation','{}','token_service','ready',
+            now(),$3,$4,$5::jsonb)`,
+    [repoSourceId, namespaceId, instanceId, clientId, JSON.stringify(scope)],
+  );
+  await db.app.query("UPDATE occ.agents SET credential_sources=$1::jsonb WHERE id=$2", [
+    JSON.stringify([{ sourceId: modelSourceId }, { sourceId: repoSourceId }]),
+    original.agent_id,
+  ]);
+
+  // Seed pre-0103 Agent-subject model-only revision (valid under 0102).
+  const preAgentModel = structuredClone(baseSpec);
+  preAgentModel.credential_deployment.driver.implementation = "strands-box";
+  preAgentModel.credential_deployment.networkAccessPolicy.allowed = [
+    {
+      subject: "agent",
+      host: "api.openai.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+    },
+  ];
+  preAgentModel.credential_deployment.injectionPolicies[0].allowedRequests = [
+    structuredClone(preAgentModel.credential_deployment.networkAccessPolicy.allowed[0]),
+  ];
+  await insert(preAgentModel, 3);
+
+  const repositoryNetworkPolicy = admitRepositoryNetworkPolicy(
+    [{ repository: "acme/app", access: "write" }],
+    [{ repository: "acme/app", access: "write" }],
+  );
+  const makeGitHubPrSpec = ({ subjectKind, access = "write", version = 1 }) => {
+    const subject = subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/bin/git" };
+    const ghSubject =
+      subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/local/bin/gh" };
+    const modelSubject =
+      subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/bin/model-client" };
+    const modelReq = {
+      ...modelSubject,
+      host: "api.openai.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+    };
+    const gitInfo = {
+      ...subject,
+      host: "github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "GET", path: "/acme/app.git/info/refs" },
+    };
+    const gitUpload = {
+      ...subject,
+      host: "github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/acme/app.git/git-upload-pack" },
+    };
+    const gitReceive = {
+      ...subject,
+      host: "github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/acme/app.git/git-receive-pack" },
+    };
+    const ghPrCreate = {
+      ...ghSubject,
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/repos/acme/app/pulls" },
+    };
+    const ghMeta = {
+      ...ghSubject,
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "GET", path: "/repos/acme/app" },
+    };
+    const grants = [{ repository: "acme/app", access }];
+    const policy = admitRepositoryNetworkPolicy(grants, [
+      { repository: "acme/app", access: "write" },
+    ]);
+    const repoInjections =
+      access === "write"
+        ? [gitInfo, gitUpload, gitReceive, ghPrCreate]
+        : [gitInfo, gitUpload, ghPrCreate];
+    const candidate = structuredClone(baseSpec);
+    candidate.harness = {
+      ...(candidate.harness ?? {}),
+      id: "codex",
+      mode: "dedicated",
+    };
+    candidate.execution_admission = {
+      version: 8,
+      mode: "standalone",
+      repositoryNetworkPolicyVersion: 1,
+    };
+    candidate.sandbox_policy = {
+      driverId: "sandbox",
+      implementation: subjectKind === "agent" ? "strands-box" : "openshell",
+      version,
+      defaults: {},
+      additions: [],
+      repositoryNetworkPolicy: access === "write" ? repositoryNetworkPolicy : policy,
+    };
+    candidate.repository_credentials = {
+      authorization: "credential_source",
+      driver: {
+        id: "repo-github",
+        implementation: "github-app",
+      },
+      bindings: [
+        {
+          repositoryRef: "acme-app",
+          profile: "github-repository",
+          backendId: "repo-github",
+          grant: {
+            providerInstanceId: "github-app-1",
+            repositoryId: "acme/app",
+            grantId: "grant-1",
+          },
+        },
+      ],
+    };
+    candidate.credential_sources = [
+      ...candidate.credential_sources,
+      {
+        sourceId: repoSourceId,
+        sourceType: "github-app-installation",
+        tokenServiceInstanceId: instanceId,
+      },
+    ];
+    candidate.credential_deployment = {
+      driver: {
+        id: "sandbox",
+        implementation: subjectKind === "agent" ? "strands-box" : "openshell",
+        configurationId: "a".repeat(64),
+      },
+      proxyDriverId: subjectKind === "agent" ? "sandbox" : "staged-proxy",
+      networkAccessPolicy: {
+        allowed: [modelReq, ...repoInjections, ghMeta],
+      },
+      bindings: [
+        candidate.credential_deployment.bindings[0],
+        {
+          bindingRef: "repository",
+          sourceRef: { kind: "credential_source", namespaceId, id: repoSourceId },
+          consumer: { kind: "repository" },
+          projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
+        },
+      ],
+      injectionPolicies: [
+        { bindingRef: "model", allowedRequests: [modelReq] },
+        { bindingRef: "repository", allowedRequests: repoInjections },
+      ],
+    };
+    return candidate;
+  };
+
+  // Before migration 0103, binary-subject GitHub PR is accepted while Agent-subject GitHub PR is rejected.
+  const preCheckBinary = await db.app.query(
+    "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+    [JSON.stringify(makeGitHubPrSpec({ subjectKind: "binary" })), namespaceId],
+  );
+  assert.equal(preCheckBinary.rows[0].valid, true);
+  const preCheckAgent = await db.app.query(
+    "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+    [JSON.stringify(makeGitHubPrSpec({ subjectKind: "agent" })), namespaceId],
+  );
+  assert.equal(preCheckAgent.rows[0].valid, false);
+
+  // Apply migration 0103 over the populated pre-0103 database (with pre-0103 revisions 1, 2, 3).
+  await upgrade();
+
+  const setSandboxPolicyGrants = async (grants) => {
+    const { rows } = await db.app.query(
+      `UPDATE occ.sandbox_policies
+          SET version = version + 1,
+              document = jsonb_set(
+                jsonb_set(document, '{version}', to_jsonb(version + 1)),
+                '{repositoryNetworkPolicy}',
+                $1::jsonb
+              )
+        WHERE namespace_id = $2 AND agent_id = $3
+        RETURNING version`,
+      [JSON.stringify(grants), namespaceId, original.agent_id],
+    );
+    return rows[0].version;
+  };
+  const policyVersion = await setSandboxPolicyGrants([{ repository: "acme/app", access: "write" }]);
+
+  // Verify ALL existing pre-0103 rows still load cleanly via OCC state reads.
+  const application = new URL(db.migrationUrl);
+  application.username = "occ_app";
+  application.password = "occ-app-local";
+  const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
+  try {
+    const state = new PostgresPlatformState(pool);
+    const loadedAgent = await state.read((view) =>
+      view.agents.findAgent(namespaceId, original.agent_id),
+    );
+    assert.equal(loadedAgent?.id, original.agent_id);
+    const preRevisions = await state.read((view) =>
+      view.revisions.listRevisions(namespaceId, original.agent_id),
+    );
+    assert.deepEqual(
+      preRevisions.map((rev) => rev.revision).sort((a, b) => a - b),
+      [1, 2, 3],
+      "All pre-0103 revisions must decode cleanly after migration 0103",
+    );
+
+    const agentPrSpec = makeGitHubPrSpec({ subjectKind: "agent", version: policyVersion });
+    const refused = (candidate, number = 6) =>
+      assert.rejects(insert(candidate, number), {
+        code: "23514",
+        constraint: "agent_revisions_execution_admission",
+      });
+
+    // Executable-subject GitHub PR revision continues to work after migration 0103.
+    await insert(makeGitHubPrSpec({ subjectKind: "binary", version: policyVersion }), 4);
+
+    // After migration 0103, Agent-subject GitHub PR publication persists and loads cleanly.
+    const inserted = await db.app.query(
+      `INSERT INTO occ.agent_revisions
+       (id,namespace_id,agent_id,revision_number,backend_id,admitted_spec,admitted_at)
+       SELECT $1,namespace_id,agent_id,5,backend_id,$2::jsonb,now()
+       FROM occ.agent_revisions WHERE id=$3
+       RETURNING id`,
+      [`rev_${randomUUID()}`, JSON.stringify(agentPrSpec), original.id],
+    );
+    const newRevisionId = inserted.rows[0].id;
+    const loadedNew = await state.read((view) =>
+      view.revisions.findRevision(namespaceId, original.agent_id, newRevisionId),
+    );
+    assert.equal(loadedNew?.id, newRevisionId);
+    assert.equal(loadedNew.revision, 5);
+    assert.ok(
+      loadedNew.credentialDeployment?.injectionPolicies
+        .find((p) => p.bindingRef === "repository")
+        ?.allowedRequests.some(
+          (r) =>
+            r.subject === "agent" &&
+            r.host === "api.github.com" &&
+            r.requestPolicy?.type === "http" &&
+            r.requestPolicy.method === "POST" &&
+            r.requestPolicy.path === "/repos/acme/app/pulls",
+        ),
+    );
+
+    // Migration 0103 must still reject mixed subjects, non-POST /pulls, and read-only PR publication.
+    const mixedSubject = structuredClone(agentPrSpec);
+    mixedSubject.credential_deployment.injectionPolicies[1].allowedRequests[3] = {
+      binary: "/usr/local/bin/gh",
+      host: "api.github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method: "POST", path: "/repos/acme/app/pulls" },
+    };
+    await refused(mixedSubject, 6);
+
+    const nonPostPulls = structuredClone(agentPrSpec);
+    nonPostPulls.credential_deployment.networkAccessPolicy.allowed[4].requestPolicy.method = "GET";
+    nonPostPulls.credential_deployment.injectionPolicies[1].allowedRequests[3].requestPolicy.method =
+      "GET";
+    await refused(nonPostPulls, 6);
+
+    const readPolicyVersion = await setSandboxPolicyGrants([
+      { repository: "acme/app", access: "read" },
+    ]);
+    await refused(
+      makeGitHubPrSpec({ subjectKind: "agent", access: "read", version: readPolicyVersion }),
+      6,
+    );
+  } finally {
+    await pool.end();
+  }
+}
+
 test(
   "Canonical migration commands preserve main data and serialize fresh/repeat runners",
   concurrentHistoryPostgres,
@@ -2321,8 +2623,9 @@ test(
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
-      [102, "preInstallationNetworkPolicyCeiling"],
-      [103, "preDynamicInstallationNetworkPolicyCeiling"],
+      [102, "preStrandsBoxAgentGitHubPr"],
+      [103, "preInstallationNetworkPolicyCeiling"],
+      [104, "preDynamicInstallationNetworkPolicyCeiling"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -2448,7 +2751,9 @@ test(
             : undefined;
         const receipts = await historyReceipts(db.migrator);
         const seedStandalone =
-          history === "preNativeGitDelivery" || history === "preAgentDeploymentSubjects";
+          history === "preNativeGitDelivery" ||
+          history === "preAgentDeploymentSubjects" ||
+          history === "preStrandsBoxAgentGitHubPr";
         const upgrade = async () => {
           const before = await canonicalData(db);
           assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
@@ -2614,6 +2919,19 @@ test(
           await insert(spec, 2);
           if (history === "preAgentDeploymentSubjects") {
             await assertAgentSubjectUpgrade(spec, insert, upgrade);
+            return;
+          }
+          if (history === "preStrandsBoxAgentGitHubPr") {
+            await assertStrandsBoxAgentGitHubPrUpgrade(
+              db,
+              namespaceId,
+              original,
+              sourceId,
+              instanceId,
+              spec,
+              insert,
+              upgrade,
+            );
             return;
           }
           // Canonical escaped UTF-8 and spaces remain valid wire-path segments.
@@ -4137,8 +4455,9 @@ test(
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
-      [102, "preInstallationNetworkPolicyCeiling"],
-      [103, "preDynamicInstallationNetworkPolicyCeiling"],
+      [102, "preStrandsBoxAgentGitHubPr"],
+      [103, "preInstallationNetworkPolicyCeiling"],
+      [104, "preDynamicInstallationNetworkPolicyCeiling"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -4286,8 +4605,9 @@ test(
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
-      [102, "preInstallationNetworkPolicyCeiling"],
-      [103, "preDynamicInstallationNetworkPolicyCeiling"],
+      [102, "preStrandsBoxAgentGitHubPr"],
+      [103, "preInstallationNetworkPolicyCeiling"],
+      [104, "preDynamicInstallationNetworkPolicyCeiling"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -4473,8 +4793,9 @@ test(
       [99, "preNativeGitHubPullRequestPublication"],
       [100, "preAgentDeploymentSubjects"],
       [101, "preNamespacePluginReleases"],
-      [102, "preInstallationNetworkPolicyCeiling"],
-      [103, "preDynamicInstallationNetworkPolicyCeiling"],
+      [102, "preStrandsBoxAgentGitHubPr"],
+      [103, "preInstallationNetworkPolicyCeiling"],
+      [104, "preDynamicInstallationNetworkPolicyCeiling"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -4503,8 +4824,9 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [103, "ALTER TABLE"],
-                [102, "GRANT"],
+                [104, "ALTER TABLE"],
+                [103, "GRANT"],
+                [102, "CREATE FUNCTION"],
                 [101, "ALTER TABLE"],
                 [95, "CREATE FUNCTION"],
                 [94, "ALTER TABLE"],

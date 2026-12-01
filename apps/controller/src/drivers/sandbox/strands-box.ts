@@ -22,7 +22,7 @@ import type { KubernetesAuthentication } from "../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../compute/workspace-setup-runtime.ts";
 import { withComputeAbortSignal } from "../compute/operation-context.ts";
 import {
-  STOCK_RESPONSES_POLICY,
+  compileStockPolicy,
   validateStockRevision,
   validStockConfiguration,
 } from "./strands-box-model.ts";
@@ -53,6 +53,8 @@ import type {
   CredentialProjection,
   ErrorDetail,
   OpenClawConfigurationDocument,
+  OpenClawConfigurationValue,
+  RepositoryNetworkPolicy,
   RevisionHarnessDescriptor,
   SandboxDriver,
   SandboxHarnessContext,
@@ -90,6 +92,7 @@ export interface StrandsBoxOptions {
         readonly profile: "openai-responses";
         readonly agentId: string;
         readonly sourceId: string;
+        readonly allowRepositoryAccess?: boolean;
       }[];
     };
     readonly nodeSelector: Readonly<Record<string, string>>;
@@ -133,6 +136,7 @@ export const configurationSchema = Object.freeze({
                   profile: { type: "string", enum: ["openai-responses"] },
                   agentId: { type: "string", minLength: 1 },
                   sourceId: { type: "string", minLength: 1 },
+                  allowRepositoryAccess: { type: "boolean" },
                 },
               },
             },
@@ -222,11 +226,13 @@ export function validateConfiguration(input: Readonly<StrandsBoxOptions>): reado
       message: "Use an exact node-local relative profile path without traversal.",
     });
   }
-  if (input.kubernetes?.nodeSelector?.["kubernetes.io/arch"] !== "arm64") {
+  // The receiver build runs only on Linux AArch64; stock Box 0.3.3 also runs on x86-64.
+  const arch = input.kubernetes?.nodeSelector?.["kubernetes.io/arch"];
+  if (arch !== "arm64" && (arch !== "amd64" || input.kubernetes?.stockLauncher === undefined)) {
     errors.push({
       path: "/kubernetes/nodeSelector",
       code: "INVALID_VALUE",
-      message: "Select explicitly qualified ARM64 nodes.",
+      message: "Select explicitly qualified ARM64 nodes, or AMD64 nodes with the stock launcher.",
     });
   }
   return errors;
@@ -480,7 +486,10 @@ function owned(resource: KubernetesObject, namespaceId: string, driverId: string
   if (
     resource.metadata?.name !== expected &&
     !(resource.kind === "Service" && resource.metadata?.name === `${expected}-status`) &&
-    !(resource.kind === "Secret" && resource.metadata?.name === `${expected}-material`) &&
+    !(
+      resource.kind === "Secret" &&
+      [`${expected}-material`, `${expected}-refresh`].includes(resource.metadata?.name ?? "")
+    ) &&
     !(
       resource.kind === "ConfigMap" &&
       [`${expected}-listener`, `${expected}-release`].includes(resource.metadata?.name ?? "")
@@ -531,14 +540,26 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   private observer: Promise<KubernetesObjectApi> | undefined;
   readonly networkPolicy?: NonNullable<SandboxDriver["networkPolicy"]>;
   readonly admitNetworkPolicy?: NonNullable<SandboxDriver["admitNetworkPolicy"]>;
+  readonly admitRepositoryNetworkPolicy?: NonNullable<
+    SandboxDriver["admitRepositoryNetworkPolicy"]
+  >;
   readonly observeNetworkPolicy?: NonNullable<SandboxDriver["observeNetworkPolicy"]>;
 
   get agentResponsesGrant() {
     const launcher = this.options.kubernetes.stockLauncher;
     const grant = launcher?.agentGrants?.[0];
     return (
-      grant && { namespace: launcher.namespace, agentId: grant.agentId, sourceId: grant.sourceId }
+      grant && {
+        namespace: launcher.namespace,
+        agentId: grant.agentId,
+        sourceId: grant.sourceId,
+        allowRepositoryAccess: grant.allowRepositoryAccess === true,
+      }
     );
+  }
+
+  get configuredNetworkEndpoints() {
+    return this.options.policy.network.endpoints;
   }
 
   constructor(
@@ -575,6 +596,25 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           additions,
         });
       };
+      if (this.agentResponsesGrant.allowRepositoryAccess) {
+        this.admitRepositoryNetworkPolicy = (
+          policy: RepositoryNetworkPolicy,
+          network: SandboxPolicySnapshot,
+        ) => {
+          if (
+            !Array.isArray(policy.grants) ||
+            !isDeepStrictEqual(
+              network,
+              this.admitNetworkPolicy!(network.additions, network.version),
+            )
+          ) {
+            throw new Error(
+              "Staged Box requires its admitted empty network baseline for repository grants.",
+            );
+          }
+          return network.defaults;
+        };
+      }
       this.observeNetworkPolicy = (context, snapshot) =>
         this.stagedNetworkPolicy(context, snapshot);
     }
@@ -585,7 +625,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     harness: Readonly<RevisionHarnessDescriptor>,
   ): OpenClawConfigurationDocument {
     this.requireHarness(harness);
-    function object(value: unknown): Record<string, unknown> {
+    function object(value: unknown): Record<string, OpenClawConfigurationValue> {
       if (value === undefined) {
         return {};
       }
@@ -596,13 +636,20 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           "Strands Box requires object-shaped Codex configuration.",
         );
       }
-      return record;
+      return record as Record<string, OpenClawConfigurationValue>;
     }
     const plugins = object(configuration.plugins);
     const entries = object(plugins.entries);
     const codex = object(entries.codex);
     const config = object(codex.config);
-    const { networkProxy: _networkProxy, ...appServer } = object(config.appServer);
+    // The Gateway authenticates directly to the Strands listener. Custom headers
+    // can change the TLS hostname or override its Authorization header.
+    const {
+      networkProxy: _networkProxy,
+      headers: _headers,
+      mode,
+      ...appServer
+    } = object(config.appServer);
     // Box owns process, filesystem and network isolation. A native proxy or
     // workspace-write profile would require a second, unavailable sandbox.
     // Preserve the admitted approval policy and keep its reviewer human-owned.
@@ -619,6 +666,13 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
               ...config,
               appServer: {
                 ...appServer,
+                // Match the Dedicated Codex preset when the caller omits its mode.
+                mode: mode === undefined ? "guardian" : mode,
+                // Use the Agent’s transport token only with the listener and
+                // certificate that Compute supplies for this revision.
+                transport: "websocket",
+                url: "${APP_SERVER_URL}",
+                authToken: "${APP_SERVER_TOKEN}",
                 tlsPeerCertificate: "${OPENCLAW_HARNESS_TLS_PEER_CERTIFICATE}",
                 sandbox: "danger-full-access",
                 approvalsReviewer: "user",
@@ -862,7 +916,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const grant = this.agentResponsesGrant;
     const { revision, namespace } = context;
     this.harnessResource(context);
-    const staged = validateStockRevision(revision);
+    const staged = validateStockRevision(revision, this.options);
     if (
       !grant ||
       grant.namespace !== namespace.name ||
@@ -939,7 +993,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       metadata: { name: ref.resourceName, namespace: ref.namespaceName },
     });
     const data = asRecord(asRecord(config)?.data);
-    const policy = STOCK_RESPONSES_POLICY;
+    const policy = compileStockPolicy(context.revision.credentialDeployment!);
     if (
       !config ||
       config.metadata?.deletionTimestamp ||
@@ -967,12 +1021,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       }
       throw error;
     });
-    const status = launcherStatus(
-      report,
-      this.agentResponsesGrant!.sourceId,
-      policy,
-      data["box.toml"],
-    );
+    const expectedSources = [
+      ...new Set(context.revision.credentialDeployment!.bindings.map((b) => b.sourceRef.id)),
+    ];
+    const status = launcherStatus(report, expectedSources, policy, data["box.toml"]);
     return {
       client: api(context),
       configuration: current,
@@ -1079,8 +1131,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     projections: readonly CredentialProjection[],
   ): Promise<void> {
     this.requireStaged(context);
-    const binding = context.revision.credentialDeployment!.bindings[0]!;
-    if (!isDeepStrictEqual(projections, [stockCredentialProjection(binding)])) {
+    const expected = context.revision.credentialDeployment!.bindings.map((binding) =>
+      stockCredentialProjection(binding),
+    );
+    if (!isDeepStrictEqual(projections, expected)) {
       throw new Error("Box requires its own credential placeholder.");
     }
     await this.preparedRelease(context);
@@ -1774,7 +1828,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       ["v1", "Service"],
       ...(exact ? [["v1", "Service", "-status"] as const] : []),
       ["networking.k8s.io/v1", "NetworkPolicy"],
-      ...(staged || !exact ? [["v1", "Secret", "-material"] as const] : []),
+      ...(staged || !exact
+        ? ([
+            ["v1", "Secret", "-material"],
+            ["v1", "Secret", "-refresh"],
+          ] as const)
+        : []),
       ["v1", "Secret"],
       ...(staged ? [["v1", "ConfigMap", "-release"] as const] : []),
       ["v1", "ConfigMap"],
@@ -1806,7 +1865,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       for (const candidate of resources) {
         if (
           !exact &&
-          suffix === "-material" &&
+          (suffix === "-material" || suffix === "-refresh") &&
           !/^strands-[a-f0-9]{32}$/u.test(candidate.metadata?.name ?? "")
         ) {
           continue;
