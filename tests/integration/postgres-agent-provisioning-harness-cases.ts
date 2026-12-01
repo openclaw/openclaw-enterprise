@@ -255,10 +255,16 @@ export function registerNativeAdminCases() {
       assert.equal(domain.length, 213);
       const canonicalDomain = `a${domain}`;
       assert.equal(canonicalDomain.length, 214);
+      // Other tests share this queue. Only this request's handoff should stop our Worker.
+      let workId: string | undefined;
       const fixture = await createFixture(context, {
         nativeAdmin: true,
         nativeAdminDomain: `  ${canonicalDomain.toUpperCase()}.  `,
-        stopAfterProvisioning: true,
+        stopWorkerAfter: (event) =>
+          workId !== undefined &&
+          event.event === "worker.completed" &&
+          event.workId === workId &&
+          event.code === "PROVISIONING_DEPLOYMENT_PENDING",
       });
       const namespace = await fixture.bootstrapNamespace();
       const secrets = await createProvisioningSecrets(fixture, namespace.id);
@@ -309,6 +315,7 @@ export function registerNativeAdminCases() {
         body,
       });
       assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
+      workId = admitted.data.provisioning.workId;
       assert.equal(
         admitted.data.provisioning.agentId,
         undefined,
