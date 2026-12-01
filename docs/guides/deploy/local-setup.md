@@ -90,8 +90,6 @@ go build -trimpath -o bin/occ ./cmd/occ
 
 The launcher enables TLS, mutual TLS and authentication for the OpenShell Gateway before startup. Wait for `OpenClaw Enterprise development stack is ready`. Record the printed API URL, Kubernetes context and cleanup command. With the example ports the REST base is `http://127.0.0.1:3012`. Open the printed Console origin at `/console/`; its Agents page is `/console/agents`. [Trust the local Console CA](../operate/troubleshooting.md#the-local-console-reports-a-certificate-error). If your browser runs on another machine, [forward the Console port](../operate/troubleshooting.md#open-the-console-from-another-machine).
 
-<a id="3-configure-credential-gateway"></a>
-
 ## 3. Prepare model credential delivery
 
 The launcher selects OCC TokenService and the OpenShell Sandbox that supplies

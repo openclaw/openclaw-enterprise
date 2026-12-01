@@ -352,7 +352,7 @@ export function createEgressAuthority(
       if (material !== undefined) {
         const left = Date.parse(use.request.deadlineAt) - dependencies.clock().getTime();
         if (
-          material.kind !== (admitted.schemaVersion === 2 ? "prepared_github" : "prepared_token") ||
+          material.kind !== "prepared_token" ||
           left <= 0 ||
           material.grantHash !== use.route.binding.grantHash ||
           material.isolationId !== execution.agentId ||

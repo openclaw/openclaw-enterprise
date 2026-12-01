@@ -10,8 +10,6 @@ const scenarioPresets = {
   "scratch-volume": ["Codex"],
   "openshell-linear-read": ["Codex"],
   "openshell-template-resources": ["Codex"],
-  "openshell-provider-replacement": ["Codex"],
-  "openshell-git-replacement": ["Codex"],
   "openshell-optional-plugin-withdrawal": ["OpenClaw"],
   "openshell-token-service-agent": ["OpenClaw"],
   "model-ui": ["OpenClaw"],
@@ -47,8 +45,6 @@ export function selectQaMatrix(env = process.env) {
         "scratch-volume",
         "openshell-linear-read",
         "openshell-template-resources",
-        "openshell-provider-replacement",
-        "openshell-git-replacement",
         "openshell-optional-plugin-withdrawal",
         "openshell-token-service-agent",
         "codex-search-config",
@@ -125,8 +121,6 @@ export function selectQaMatrix(env = process.env) {
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
-            "openshell-provider-replacement",
-            "openshell-git-replacement",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
           ].includes(scenario) && applies(scenario, value, name),
@@ -142,8 +136,6 @@ export function selectQaMatrix(env = process.env) {
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
-            "openshell-provider-replacement",
-            "openshell-git-replacement",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
           ].includes(scenario) &&
@@ -161,8 +153,6 @@ export function selectQaMatrix(env = process.env) {
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
-            "openshell-provider-replacement",
-            "openshell-git-replacement",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
           ].includes(scenario) && !applies(scenario, value, name),
@@ -291,8 +281,6 @@ export function selectQaMatrix(env = process.env) {
   const namespaceLifecycle = scenarios.includes("namespace-lifecycle");
   const scratchVolume = scenarios.includes("scratch-volume");
   const linearRead = scenarios.includes("openshell-linear-read");
-  const gitReplacement = scenarios.includes("openshell-git-replacement");
-  const providerReplacement = scenarios.includes("openshell-provider-replacement");
   const optionalPluginWithdrawal = scenarios.includes("openshell-optional-plugin-withdrawal");
   if (optionalPluginWithdrawal) {
     assert.equal(
@@ -327,14 +315,6 @@ export function selectQaMatrix(env = process.env) {
       "OCC_TEST_GATEWAY_CA_KEY_PATH",
     );
   }
-  if (providerReplacement || gitReplacement) {
-    assert.notEqual(installation, "compose", "Provider replacement requires Kubernetes setup");
-    requiredEnv.push(
-      "OCC_TEST_OPENSHELL_REPLACEMENT_INPUT_FILE",
-      "OCC_TEST_KUBERNETES_KUBECONFIG",
-      "OCC_TEST_KUBERNETES_CONTEXT",
-    );
-  }
   const harnessOverrides = scenarios.includes("harness-overrides");
   if (harnessOverrides) {
     assert.notEqual(
@@ -359,8 +339,7 @@ export function selectQaMatrix(env = process.env) {
       scratchVolume ||
       linearRead ||
       harnessOverrides ||
-      providerReplacement ||
-      gitReplacement ||
+      templateResources ||
       optionalPluginWithdrawal,
     "All selected QA scenarios require a custom Codex permission profile",
   );
@@ -430,8 +409,6 @@ export function selectQaMatrix(env = process.env) {
     nativeRestart,
     channelUpgrade,
     presets,
-    providerReplacement,
-    gitReplacement,
     optionalPluginWithdrawal,
     tokenServiceAgent,
     templateResources,

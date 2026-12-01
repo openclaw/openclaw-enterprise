@@ -38,11 +38,7 @@ export {
   eligibleRepositoryApprovalScope,
   repositoryApprovalFingerprint,
 } from "./repository-approval.ts";
-export {
-  preparedGitHubLive,
-  preparedGitHubRejectedMaterialMatch,
-} from "./state/prepared-github-state.ts";
-export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-state.ts";
+export { preparedGitHubRejectedMaterialMatch } from "./state/prepared-github-state.ts";
 export type {
   AcceptedEgressAssociation,
   AuthorizedSend,

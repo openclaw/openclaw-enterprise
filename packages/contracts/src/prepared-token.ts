@@ -7,7 +7,6 @@ import type {
   EgressRoute,
   EgressSourceKey,
 } from "./drivers/credential-proxy/index.ts";
-import type { GitHubMetadataGrant } from "./prepared-github-egress.ts";
 
 /** Scope normalized by the issuer, always isolated to one dedicated execution's Agent. */
 export interface PreparedTokenGrant {
@@ -16,14 +15,12 @@ export interface PreparedTokenGrant {
   readonly scope: Readonly<Record<string, string>>;
 }
 
-export interface PreparedTokenSource<
-  G extends PreparedTokenGrant | GitHubMetadataGrant = PreparedTokenGrant | GitHubMetadataGrant,
-> {
+export interface PreparedTokenSource<G extends PreparedTokenGrant = PreparedTokenGrant> {
   readonly key: EgressSourceKey;
   readonly sender: EgressRef;
   readonly resolver: EgressRef;
   readonly origin: string;
-  readonly schemaVersion: 2 | 4;
+  readonly schemaVersion: 4;
   readonly adoption: "prepared";
   readonly retention: "none";
   readonly grant: G;

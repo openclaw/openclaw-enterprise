@@ -888,7 +888,7 @@ export class CredentialProxy implements CredentialProxyExchange {
           materialId: selection.materialId,
           materialVersion: selection.materialVersion,
           providerExpiresAt: expiresAt,
-          kind: source.schemaVersion === 2 ? "prepared_github" : "prepared_token",
+          kind: "prepared_token",
           source: source.key,
           binding: route.binding.binding,
           grantHash: route.binding.grantHash,

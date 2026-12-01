@@ -100,7 +100,6 @@ export type {
 } from "./prepared-token.ts";
 export type {
   GitHubMetadataGrant,
-  PreparedGitHubEgressSource,
   PreparedGitHubUseRequest,
   PreparedGitHubInstallationUseRequest,
   PreparedGitHubRepositoryUseRequest,

@@ -29,7 +29,7 @@ export function faultObserver(socket, command = "status") {
 
 // Deliberately project truth predicates, never return a proof, custody nonce,
 // credential, or provider response. use_id joins the real supplier request ID.
-export async function receipts(pool, installation, selection = "prepared_github") {
+export async function receipts(pool, installation, selection = "prepared_token") {
   const {
     enforcement: { instanceId, peerKeyId },
     sandboxId,

@@ -1304,52 +1304,29 @@ function assertProtectedEgressSource(
   }
   if (value.adoption === "prepared") {
     const { grant } = value;
-    if (grant.kind === "prepared_scope") {
-      const scope = Object.entries(grant.scope ?? {});
-      if (
-        !common ||
-        value.schemaVersion !== 4 ||
-        key.provider.id === "github-app-metadata" ||
-        value.retention !== "none" ||
-        Object.keys(value).length !== 8 ||
-        Object.keys(grant).length !== 3 ||
-        !/^agt_[0-9a-f-]{36}$/.test(grant.isolationId) ||
-        !/^https:\/\/[a-z0-9.-]+(?::\d+)?$/.test(value.origin) ||
-        !isPlainRecord(grant.scope) ||
-        !scope.length ||
-        scope.length > 16 ||
-        scope.some(
-          ([k, v]) =>
-            !/^[a-z][a-z0-9_]{0,63}$/.test(k) ||
-            typeof v !== "string" ||
-            !v.length ||
-            v.length > 1024,
-        )
-      ) {
-        throw new ScopeViolationError("The prepared credential scope or source schema is invalid.");
-      }
-      return;
-    }
+    const scope = Object.entries(grant.scope ?? {});
     if (
       !common ||
-      key.provider.id !== "github-app-metadata" ||
-      key.provider.generation !== 1 ||
-      Object.keys(value).length !== 8 ||
-      value.schemaVersion !== 2 ||
+      value.schemaVersion !== 4 ||
+      key.provider.id === "github-app-metadata" ||
       value.retention !== "none" ||
-      Object.keys(grant).length !== 7 ||
-      grant.kind !== "github_repository_metadata" ||
-      grant.profile !== "metadata-read" ||
-      ![grant.appId, grant.installationId, grant.repositoryId].every(
-        (id) => /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)),
-      ) ||
-      !/^[a-zA-Z\d_-]+\/[a-zA-Z\d_.-]+$/.test(grant.repository) ||
+      Object.keys(value).length !== 8 ||
+      Object.keys(grant).length !== 3 ||
+      grant.kind !== "prepared_scope" ||
       !/^agt_[0-9a-f-]{36}$/.test(grant.isolationId) ||
-      !/^https:\/\/[a-z0-9.-]+(?::\d+)?$/.test(value.origin)
+      !/^https:\/\/[a-z0-9.-]+(?::\d+)?$/.test(value.origin) ||
+      !isPlainRecord(grant.scope) ||
+      !scope.length ||
+      scope.length > 16 ||
+      scope.some(
+        ([k, v]) =>
+          !/^[a-z][a-z0-9_]{0,63}$/.test(k) ||
+          typeof v !== "string" ||
+          !v.length ||
+          v.length > 1024,
+      )
     ) {
-      throw new ScopeViolationError(
-        "The prepared GitHub metadata source schema or scope is invalid.",
-      );
+      throw new ScopeViolationError("The prepared credential scope or source schema is invalid.");
     }
     return;
   }

@@ -1,5 +1,3 @@
-import type { PreparedTokenSource } from "./prepared-token.ts";
-
 /** Explicit consent to one metadata read, never inherited from a repository or Git transport grant. */
 export interface GitHubMetadataGrant {
   readonly kind: "github_repository_metadata";
@@ -9,11 +7,6 @@ export interface GitHubMetadataGrant {
   readonly repository: string;
   readonly isolationId: string;
   readonly profile: "metadata-read";
-}
-
-/** Source projection. The GitHub App key and its Secret reference remain with the lifecycle owner. */
-export interface PreparedGitHubEgressSource extends PreparedTokenSource<GitHubMetadataGrant> {
-  readonly schemaVersion: 2;
 }
 
 /** Trusted broker to worker, once per validated Git exchange. Never sent to the Agent. */

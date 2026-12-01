@@ -17634,10 +17634,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   /** Cold/expired is pending for an ordinary later observation, never a request to prepare material. */
   private async preparedEgressReady(egress: ProxyRevisionContext): Promise<boolean> {
     for (const route of egress.plan.routes) {
-      if (
-        route.binding.grant.kind !== "github_repository_metadata" &&
-        route.binding.grant.kind !== "prepared_scope"
-      ) {
+      if (route.binding.grant.kind !== "prepared_scope") {
         continue;
       }
       const control = this.proxyDriver!.sourceControl;
