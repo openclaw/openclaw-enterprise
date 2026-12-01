@@ -8,13 +8,14 @@ Select its GitHub App Client, repositories, and **Read-only Git** or
 revision before deploying. OCC derives the Git rules from those choices.
 Clear the repository selections to withdraw running Git access.
 
-If the Agent has a separately saved repository policy, withdraw any remaining
-grants in **Policy denials** → **Manage rules**. **Save deny-all policy** keeps
-all repositories denied in the saved policy. Stop the Agent, wait for Stop to
-finish, and clear its saved Git access in **Repositories**. In the draft's
-**Policy denials** tab, open **Manage rules** and choose **Reset legacy
-repository policy**. Confirm with **Reset policy**, then configure the Git
-access you want for the next deployment.
+If the Agent has a separately saved repository policy, open **Manage rules**
+under **Policy denials**. If there are saved grants, choose **Withdraw saved
+repository grants** and confirm with **Save deny-all policy**. If the Agent is
+running, stop it. Wait for any Stop to succeed, then clear the Agent's saved
+Git access in **Repositories**.
+In the draft's **Policy denials** tab, open **Manage rules** and choose
+**Reset legacy repository policy**. Confirm with **Reset policy**. You can
+then configure native Git access for the next deployment.
 [GitHub App setup and access levels](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
 ## Network denials
