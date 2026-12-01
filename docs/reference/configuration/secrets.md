@@ -127,10 +127,12 @@ value history, and automatic Namespace Secret rotation remain unimplemented.
 ### Native channel configuration
 
 Configure channels directly in the Agent's complete native OpenClaw
-Configuration. Slack is the channel with live Enterprise integration coverage.
+Configuration. See [Slack verification](../../testing/slack.md) and
+[Teams verification](../../testing/teams.md) for live delivery coverage.
 The Kubernetes Compute Driver recognizes enabled `slack` and `msteams`
-configuration shapes; unknown enabled providers fail closed. Teams uses a Compute-owned callback route when the operator enables its
-separate public listener; live Teams delivery remains unverified end to end.
+configuration shapes. Unknown enabled providers fail closed. Teams uses a
+Compute-owned callback route when the operator enables its separate public
+listener.
 `channels.defaults` and `channels.modelByChannel` are shared settings, not
 providers. The recognized native channel configurations consume these
 gateway-only credential values:

@@ -32,6 +32,10 @@ channels and members with the two RSC permissions, then confirm a second Team
 without consent is denied. Storybook's `Components/Channels/Teams*` stories are simulated
 UI evidence, not deployment proof.
 
+Live Helm verification used the OCC egress listener and Microsoft Graph.
+Lookup returned the expected channel and member IDs in the consented Team.
+Both lookups reported missing consent for a second Team.
+
 Run `node --test tests/integration/production-kubernetes-packaging.test.mjs`
 with Helm and yq installed to verify the opt-in TLS listener, explicit ingress
 peers, the OCC listener destinations, and rejected conflicting settings. This checks rendered
@@ -78,8 +82,8 @@ callback and its SecurityPolicy. Confirm the password exists only in the
 Agent-owned Gateway, and direct provider egress remains denied.
 For attachments, send an actual supported Teams file, verify its bytes reach the
 Agent through the approved storage/redirect hosts, and confirm an unapproved
-host is refused. Native live attachment proof remains pending; do not infer
-live-provider qualification from controlled transport coverage.
+host is refused. A live Teams-hosted inline PNG reached the Agent. Live
+SharePoint and OneDrive document downloads still require verification.
 
 For outgoing documents, use an explicitly granted disposable SharePoint site.
 Save its ID in the editor and deploy; send a document into a permitted channel
@@ -89,6 +93,9 @@ works. A group-chat send additionally needs chat-member access; verify it fails
 rather than broadening sharing when that access is denied. Do not infer upload
 or sharing success from a read-only destination check.
 
-These live Teams and public-ingress checks remain pending until a test tenant,
-public certificate/endpoint, and authorized model credentials are provided.
+Live Helm verification through a temporary Dev Tunnel covered personal replies
+before and after redeploy, threaded channel replies, sender and mention rules,
+and wrong-app callback refusal. Direct public Envoy ingress still requires a
+public hostname and trusted certificate on the listener. Cross-tenant delivery
+and the provider cases above outside this scope still require verification.
 Do not substitute a fabricated Microsoft request for successful delivery.

@@ -126,7 +126,7 @@ by the serving revision.
 - Inspect the Agent's `gateway-<agent-hash>-msteams` HTTPRoute and SecurityPolicy,
   serving revision annotations, and Envoy listener acceptance.
 - [Teams verification](../testing/teams.md) distinguishes native SDK rejection,
-  console persistence, simulated UI evidence, and pending live-provider proof.
+  Console persistence, simulated UI evidence, and the scope of live Teams checks.
 - Check Gateway logs for native channel initialization and policy refusals.
   Saved Credential Source bindings alone do not establish working Microsoft credentials.
 - For attachment failures, inspect native media/redirect admission and the

@@ -127,13 +127,20 @@ With `ChannelMessage.Read.Group` granted in the test Team, the Gateway saved
 the same inline PNG bytes that Graph returned. The Agent read digits found
 only in the image and replied in the original thread. SharePoint document byte
 delivery and cross-tenant behavior remain unverified.
-[Fork PR #39 records the live verification](https://github.com/raw-labs/openclaw-enterprise/pull/39#verification-at-3c12d1f14).
 
 The Dev Tunnel provided public DNS and the public TLS certificate. The run
 qualifies Microsoft callback delivery through the Helm listener. Direct
 public ingress still needs a listener with public DNS and a publicly trusted
 certificate, or an explicit reviewer decision accepting the tunnel evidence
 for that hold.
+
+At controller commit `0218cda7769ec7a6fa2bad43d7c9ab2c213ba8ec`, the Helm-installed
+OCC used its Envoy egress listener to query Microsoft Graph. Channel and
+member lookup returned HTTP `200` with the expected IDs in the consented
+Team. Both lookups returned HTTP `400 CHANNEL_DIRECTORY_MISSING_SCOPE` in
+the Team without consent. Graph rejected the former unqualified `userId`
+field projection with HTTP `400`. The repaired member request uses the
+default Graph representation.
 
 ## Contract split (2026-11-24)
 
@@ -202,3 +209,4 @@ live Microsoft and public ingress holds above.
 - 2026-10-06: Created from the verified source baseline.
 - 2026-11-30: Moved the app password to Credential Sources and renumbered from 0045.
 - 2026-12-01: Recorded the live Teams callback evidence and the remaining public ingress hold.
+- 2026-12-01: Recorded the member lookup fix and the live Graph consent results.
