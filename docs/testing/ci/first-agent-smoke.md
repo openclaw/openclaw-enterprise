@@ -48,6 +48,7 @@ it does not use a suite manifest.
 | Withdraw public Git reader access and deploy a revision without that access.       | The old workload and policy are removed and open connections close. The retired revision and the successor without reader access make no further reads; the control Agent retains access. | Smoke script: `proveRetirement`.                                                    |
 | Write and read Codex `USER.md`, then stop and start both Agents.                   | Stopped Pods terminate and new revisions start. Before another write, the Codex file matches the saved edit. A new edit also reads back exactly, and both Agents can chat.                | `checkCodexWorkspaceFile`, `stopAgent`, `deployAgent`, and `chatTurn`.              |
 | Stop PostgreSQL during an embedded OpenClaw HTTP turn. Replace the API Pod.        | OCC interrupts the request and keeps the audit record on disk. After recovery, PostgreSQL stores the original ID once. The model receives no extra request.                               | Smoke script, `http-chat-audit-recovery` stage.                                     |
+| Move Agent A's channel proxy while sampling A and checking Agent B's workspace.    | B returns the expected marker before and after deployment. If timing permits, a new B-only edit saves and reads back exactly.                                                             | Smoke script: `observeChannelProxyWorkspaceReads`.                                  |
 
 <a id="run-it"></a>
 
@@ -98,6 +99,12 @@ poll that sees a signal. Signals include `deployment-succeeded`, `active-revisio
 and selected previous-attempt codes. The selected codes are
 `PREDECESSOR_STOP_YIELDED`, `REVISION_INCOMPLETE`, `WORKSPACE_NODE_PENDING`, and
 `WORKSPACE_NODE_BINDING_PENDING`. `elapsedMs` is the time since the wait started.
+
+If either GET loses its socket before receiving response headers (`UND_ERR_SOCKET`),
+the wait logs which GET was lost and retries that GET once. Both reads share one
+retry for the entire wait. The original deadline still applies. HTTP errors,
+invalid bodies, and writes do not get this retry.
+
 Each poll reads the deployment and Agent separately, so the responses are not an
 atomic snapshot. The wait completes when the same poll reports deployment status
 `succeeded` and the intended revision in the Agent's `activeRevisionId`. A
@@ -118,15 +125,12 @@ attempt can queue the work again. Subtracting the two times does not tell you
 how long the retry waited in the queue. Neither signal proves the Agent can
 serve requests.
 
-If a channel proxy deployment is slow, find its `wait` time in the log. Look
-for `sampled gateway Pod intervals` with the same deployment label. The three
-intervals cover creation to scheduling, scheduling to Gateway container start,
-and container start to the latest time the Pod became Ready. Values are in
-milliseconds. The Pod timestamps have whole-second precision and can come from
-different clocks. The test reads the selected Pod after deployment and omits
-intervals it cannot measure. A failed deployment can have no sample. The
-intervals exclude work before Pod creation and can extend past the deployment
-wait if readiness changed again.
+For a slow channel proxy deployment, compare its `wait` time with
+`sampled gateway Pod intervals` under the same label. The intervals (milliseconds) cover Pod
+creation to scheduling, scheduling to Gateway container start, and container
+start to the latest Ready time. The script samples the Pod after deployment.
+A failed deployment can have no sample. A later readiness change can extend
+the last interval past the wait.
 
 To see where the time before Gateway creation went, compare three log fields
 for the same deployment. Each measures milliseconds since PostgreSQL recorded
@@ -138,153 +142,127 @@ the Agent revision.
 | `revisionToHarnessPodLatestReadyMs` | The Harness Pod last became Ready, if it is still Ready. |
 | `revisionToPodCreationMs`           | Kubernetes created the sampled Gateway Pod.              |
 
-For example, if the Harness Pod appeared at 2 seconds, became Ready at 18 seconds,
-and the Gateway Pod appeared at 20 seconds, look first at Harness startup. The
-Gateway can also appear first. The test reports Harness timings only when one
-live Harness Pod matches the Agent and revision in the same Pod list.
+For example, if the Harness appears at 2 seconds, becomes Ready at 18 seconds,
+and the Gateway appears at 20 seconds, check Harness startup first. Either
+Pod can appear first. Harness timings require one live matching Pod in the
+same Pod list.
 
-When available, `sampled gateway configuration snapshot offsets` splits
-`revisionToPodCreationMs` at the creation timestamp of the immutable ConfigMap
-found at the name referenced by the Ready Gateway's volume when sampled. If
-`revisionToGatewayConfigMapCreationMs` is long, investigate controller queueing,
-the dedicated predecessor sweep, retries, or earlier preparation. If
-`gatewayConfigMapToPodCreationMs` is long, investigate remaining preparation,
-channel policy reconciliation, workload creation, or retries. The timestamp
-does not prove a phase start or historical object identity; the snapshot can be
-reused or recreated. Neither interval measures stop or channel duration. The
-test makes one optional named lookup after deployment where applicable.
-`kubectl` can receive the whole object internally, but the command outputs
-selected fields and the test logs only timings.
+`sampled gateway configuration snapshot offsets` splits `revisionToPodCreationMs`
+at the creation time of the immutable ConfigMap that the Ready Gateway
+references. Check the longer interval first.
 
-Two existing deployments show how long the same Codex Agent takes before channels
-are configured. `reader-successor` deploys after the test has withdrawn public
-reader access and removed the old Harness Pod. `codex-after-stop` starts the
-Agent alongside an embedded Agent after both were stopped. Each samples the
-same configuration and Pod timestamps as the channel deployments. The optional
-metadata read happens during the reader retirement or post-start chat check,
-outside the deployment wait. Neither sample adds an artifact phase. The starting
-states differ, so subtracting the timings cannot isolate the cost of channels.
+- `revisionToGatewayConfigMapCreationMs` can include controller queueing, predecessor
+  cleanup, preparation, or retries.
+- `gatewayConfigMapToPodCreationMs` can include remaining preparation, channel
+  policy reconciliation, workload creation, or retries.
 
-Either Pod can be a replacement. Timestamps come from different clocks, and
-Pod timestamps have whole-second precision. These samples cannot establish
-which component waited for another or how long users lost access. The test omits
-missing or invalid values and offsets outside 0–60 minutes.
+The script makes one optional ConfigMap lookup after deployment. The name
+can refer to a reused or recreated snapshot. Neither interval measures stop
+or channel duration. `kubectl` can receive the entire object.
+The command selects fields. The script logs only timings.
 
-Find the `workspace reads` lines for `channel-proxy-initial-deploy` and
-`channel-proxy-move-deploy`. They sample Agent A's saved `USER.md` through the
-workspace API while A and B deploy together, then while A alone moves from an
-HTTP to an HTTPS proxy. Each phase requires a matching baseline before deployment.
-`baselineConfirmed=1` records that check. The `duringConfirmed`, `duringUnconfirmed`,
-and `duringMismatch` counts classify reads started during deployment. Confirmed
-reads match the saved edit. A transport error or unsuccessful HTTP status leaves the
-read unconfirmed. A malformed success response or the wrong file name or content
-counts as a mismatch. After a successful deployment, the script tries
-up to three reads, retrying unconfirmed results, and reports `afterConfirmed`,
-`afterUnconfirmed`, and `afterMismatch`. Any sampled mismatch or failure to confirm
-a post-check fails the phase. A failed baseline stops the phase before its summary.
-A deployment failure skips post-checks and can still print a summary.
+Compare `reader-successor` (after reader access and the old Harness Pod are
+removed) with `codex-after-stop` (both Agents restart). Both deployments sample
+the same timestamps before channel setup. The optional read runs outside
+the wait, during reader retirement or chat. Different starting states prevent
+a direct measure of channel cost.
 
-`firstUnconfirmedReadCompletedMs` records when the first unconfirmed read completed,
-in milliseconds from the observation start after the baseline.
-`firstConfirmedAfterUnconfirmedReadCompletedMs` records when the first later
-confirmed read completed, including a post-check. Either field is `-1` when its
-observation is absent. Reads run sequentially with a two-second delay between
-samples during deployment, and an in-flight read can finish after deployment.
-The phases also use different proxy configurations and deployment concurrency.
-These samples cannot identify the cause of a failed read, establish continuous
-availability, or determine exact downtime.
+Either Pod can be a replacement. Pod timestamps have whole-second precision.
+Clocks can differ. The script omits missing or invalid values and offsets
+outside 0–60 minutes. These timings cannot show which component waited or
+how long users lost access.
 
-For `channel-proxy-move-deploy`, the `peer file check` line checks Agent B
-while only Agent A changes its proxy. The script saves a different `USER.md`
-marker for each Agent before the paired deployment. It requires B's exact marker
-before A's solo deployment and again after that deployment succeeds. If an A
-read is unconfirmed while the solo deployment is still running, the script
-starts one B read and continues sampling A. `during=confirmed-inside-action`
-means B returned its own exact marker before the deployment action ended. A
-can recover before B replies.
-`during=not-attempted` means no qualifying A read triggered the B sample, and
-`during=confirmed-late` means B's matching response arrived after the action
-ended.
-Neither establishes B's availability during A's unconfirmed read. An attempted
-B read that is unconfirmed or mismatched fails the phase, even if A recovers.
-`peerReadCompletedMs` records the B response completion offset, or `-1` if no
-sample was attempted. These checks establish sampled responses only.
+The `workspace reads` lines check Agent A's saved `USER.md` during
+`channel-proxy-initial-deploy` (A and B deploy together) and
+`channel-proxy-move-deploy` (A changes from HTTP to HTTPS). Each phase
+requires a matching baseline (`baselineConfirmed=1`). A failed baseline
+stops the phase before its summary.
+
+- `duringConfirmed` and `afterConfirmed` count exact matches.
+- `duringUnconfirmed` and `afterUnconfirmed` count transport or HTTP errors.
+- `duringMismatch` and `afterMismatch` count malformed successes or incorrect
+  file names or content. Any mismatch fails the phase.
+
+Reads run sequentially, two seconds apart. A read that starts during deployment
+can finish later. After deployment, the script makes up to three reads.
+It retries only unconfirmed reads and requires a match. A failed deployment skips these checks
+but can still print a summary.
+
+`firstUnconfirmedReadCompletedMs` and `firstConfirmedAfterUnconfirmedReadCompletedMs`
+give the completion times of the first unconfirmed read and the next confirmed
+read, including post-deployment reads. Times start after the baseline.
+Missing observations use `-1`. Samples cannot establish the cause or duration
+of an outage.
+
+During the move, `peer file check` requires B's original marker before deployment.
+The first unconfirmed A read during deployment triggers one B read if the
+deployment is still running. An unconfirmed or mismatched B read fails the phase.
+If B returns its marker before deployment ends, `peer save check` sends one PUT
+for a new B-only marker and reads it back. Both checks report the following
+outcomes.
+
+- `confirmed-inside-action` means the read or save and readback finished during deployment.
+- `confirmed-late` means it succeeded later.
+- `not-attempted` means the trigger did not occur in time. This provides no evidence and does not fail the phase.
+
+A `failed` save fails the phase, even if a later read finds the marker.
+The script never repeats a PUT, including after HTTP 421. The write might
+have succeeded. `peerReadCompletedMs` and `peerSaveCompletedMs` use the same
+clock and missing-value rule as A. After deployment, B must return its new
+marker if the script tried a save, or its original marker otherwise.
+Deployment failure skips this check and remains the primary error. A can
+recover before B finishes. These samples cannot prove continuous availability
+or exact overlap.
 
 For tests with real model providers and browser interaction, use [QA Matrix Advisory](qa-advisory.md).
 A skipped job does not verify the installed Agent workflow.
 
-Apply the `qa-openshell-k3d` label to run the Kubernetes
-[OpenShell test](../openshell.md#guided-native-openclaw-redeployment). It enables
-audit in a disposable installation with a Sandbox Driver and tests two dedicated OpenClaw revisions.
-It compares each `chat.send` message ID with chat history and opens the text,
-even after a model error. Separate checks require the expected reply and worker
-tool result. The API must reject messages from a replaced revision.
+### Audit results
 
-For embedded OpenClaw and dedicated Codex, the test sends two messages in one
-Gateway chat. `read_audit` permits event listing but not message access (HTTP
-403). After the test grants `read_audit_content`, both events must return the
-correct ID and text. The second request uses a key with spaces and more than
-256 characters; the event must contain its hash.
+First Agent Smoke checks embedded OpenClaw and dedicated Codex. For dedicated
+OpenClaw, use the separate [OpenShell test](../openshell.md#guided-native-openclaw-redeployment)
+with the `qa-openshell-k3d` label. It checks two revisions, the reply, and the
+worker tool result. It matches `chat.send` messages to history even after a
+model error. The API rejects lookups for replaced revisions.
 
-For Codex, the test checks that PostgreSQL records the event ID when the
-reader opens its message. The test then makes PostgreSQL refuse the next
-disclosure record. The message request must return HTTP 503.
-
-For each runtime, two `POST /agents/{agentId}/chat` requests send the same text
-in one session. Their responses must identify different turns with the same
-session ID. Each audit event must match its history message ID and return the
-exact text to an authorized reader.
-
-When PostgreSQL rejects the [four records for a successful HTTP chat](../../reference/agent-http-chat.md#kubernetes-configuration-and-audit),
-the user must get a reply. Delivery must preserve each ID without another
-model call. If the API queue rejects admission, expect HTTP 503 and no
-model call.
-
-During the outage, the API Pod must reject the second chat with HTTP 503.
-It must never reach the model. Recovery must not repeat the first chat.
-The second receipt and result must share a request ID. Expect
-`PERMISSION_CHECK_UNAVAILABLE`.
-
-PostgreSQL rejects `openclaw.runtime.turn.started` until the second reply
-arrives. After recovery, expect the original event ID once for that turn
-and no extra model request. The test counts requests in the OpenShell log
-for dedicated OpenClaw and the provider log otherwise.
-
-For Codex, OCC rejects the Gateway audit credential during a third HTTP turn.
-After HTTP 401, the Gateway holds the events. The test restores access and uses
-the [retry command](../../guides/topics/audit-log.md#recover-delayed-runtime-events).
-The API must show the turn start, result, HTTP attempt, and provider response
-without another model request.
-
-In both OpenClaw modes, two user inputs in one HTTP request must produce
-a completed turn without a message ID. Message lookup must return HTTP 404.
-
-For embedded OpenClaw, the test provider records session recaps separately.
-Match each chat request to the turn by attempt ID. Check the result and order.
-Expect two successful calls and a retry after HTTP 503 or 400
-(`previous_response_not_found`). Chat must continue while PostgreSQL
-rejects the turn start.
-
-For dedicated Codex, the simulated provider requests a tool. It returns
-HTTP 503 when Codex sends the tool result, then accepts the retry.
-The test compares the provider log with the audit API for that turn.
-Expect three distinct attempt IDs and two response ID hashes. Only the
-503 and its 200 retry share a call ID, with attempt numbers 1 and 2.
-The test also checks session records from `chat.send` and
-`sessions.delete` and the result of a cancelled turn.
-
-To test recovery, PostgreSQL temporarily rejects the record for the start of
-one Codex turn. The provider receives the request. The test restarts the Gateway
-in the same Pod, then restores database writes. It checks that the API returns
-the original audit ID once and that the interrupted turn has no recorded result.
-
-The test changes the Helm audit setting for running embedded OpenClaw and
-dedicated Codex Agents. It waits for each Gateway to apply the setting.
-With audit off, each Agent must answer in the same chat. The runtime record
-count must stay at its previous value. With audit on again, the reader must
-see the next turn and open the first message. The session ID and revision
-list must stay the same. A third Agent starts a revision while audit is off.
-That revision must start recording when the test enables audit.
+- **Message access.** For embedded OpenClaw and Codex, `read_audit` permits
+  listing. Message lookup returns HTTP 403 until the reader has
+  `read_audit_content`. Send two messages with `chat.send` in one session.
+  The IDs and text must match history. The second request uses a key with
+  spaces and more than 256 characters. Audit records contain its hash.
+  The Codex test checks the disclosure record's event ID. A failed disclosure
+  write returns HTTP 503.
+- **HTTP chat.** In each runtime, send identical text twice to
+  `POST /agents/{agentId}/chat`. Expect one session, two turns, and the
+  correct message ID and text for each. In both OpenClaw modes, two inputs
+  in one request produce no message ID. Lookup returns HTTP 404.
+- **Delivery.** When PostgreSQL rejects the [four HTTP records](../../reference/agent-http-chat.md#kubernetes-configuration-and-audit)
+  or `openclaw.runtime.turn.started`, chat succeeds. Each original ID arrives
+  once after recovery, without another model request. Check the OpenShell
+  log for dedicated OpenClaw and the provider log otherwise. If the API
+  queue rejects admission, expect HTTP 503 and no model request.
+- **Database outage.** The second chat returns HTTP 503
+  (`PERMISSION_CHECK_UNAVAILABLE`) before model execution. Its receipt and
+  result share a request ID. Recovery must not repeat the first chat.
+- **Codex recovery.** After HTTP 401, restore the Gateway credential and
+  [retry delivery](../../guides/topics/audit-log.md#recover-delayed-runtime-events).
+  Expect the start, result, HTTP attempt, and response without another
+  model request. A Gateway restart in the same Pod during a refused write
+  preserves one start record for the interrupted turn, with no result.
+- **Model attempts.** Compare provider requests with the turn's attempt IDs
+  and order. The provider records recaps separately. Embedded OpenClaw and
+  Codex retry after HTTP 503 or a lost connection. Embedded OpenClaw also
+  retries after HTTP 400 (`previous_response_not_found`). Expect two model
+  calls and one retry. For Codex, expect three attempt IDs and two response
+  hashes. Only the failed attempt and its retry share a call ID (attempts
+  1 and 2). The Codex test also checks session start, deletion, and turn cancellation.
+- **Queue capacity.** Embedded chat continues with 256 queued events in
+  one revision or 512 across two retired revisions. Each queued event
+  arrives once after recovery.
+- **Audit switch.** Disable audit in Helm. Both Agents keep the same chat
+  and revision list. Chat succeeds without new runtime records. Enable audit again.
+  Read the next turn and open the first message. A third Agent deployed
+  with audit off must also record events in the same revision.
 
 ## Files
 

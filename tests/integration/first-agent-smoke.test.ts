@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { setImmediate as drainTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -31,6 +31,7 @@ import {
 import { withEnvironment } from "../helpers/environment.ts";
 import { commandPath } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
+import { within } from "../helpers/wait-for.ts";
 import {
   registerGitExpiryCase,
   registerInstalledGitTransportCase,
@@ -1137,6 +1138,389 @@ function virtualClock() {
     },
   };
 }
+
+const agentPath = "/namespaces/smoke/agents/embedded";
+const deploymentPath = `${agentPath}/deployments/${revision}`;
+const pairedReads = [`GET ${deploymentPath}`, `GET ${agentPath}`];
+const failed = { status: "failed", error: { code: "REVISION_STOPPED" } };
+const terminalMessage = 'embedded: deployment failed {"code":"REVISION_STOPPED"}';
+const smokeKey = "synthetic-smoke-key";
+
+async function controller(t: TestContext, handler: RequestListener) {
+  return createApi(`http://127.0.0.1:${await listen(t, createServer(handler))}`, smokeKey);
+}
+
+function poll(api: ReturnType<typeof createApi>, clock?: ReturnType<typeof virtualClock>) {
+  const reads: string[] = [];
+  const stack = {
+    namespaceId: "smoke",
+    api(method: string, path: string) {
+      reads.push(`${method} ${path}`);
+      return api(method, path);
+    },
+  };
+  return { reads, outcome: waitForDeployment(stack, "embedded", revision, "embedded", clock) };
+}
+
+const active = { activeRevisionId: revision };
+const succeeded = { status: "succeeded" };
+
+// Each endpoint consumes its own response sequence, regardless of HTTP arrival order.
+async function scriptedController(
+  t: TestContext,
+  deployments: readonly unknown[],
+  agents: readonly unknown[],
+) {
+  const requests: string[] = [];
+  const replies = new Map([
+    [deploymentPath, [...deployments]],
+    [agentPath, [...agents]],
+  ]);
+  const send = await controller(t, async (req, res) => {
+    requests.push(`${req.method} ${req.url} ${req.headers["x-api-key"]}`);
+    const reply = await replies.get(req.url!)?.shift();
+    if (reply === "lost") {
+      req.socket.destroy();
+    } else if (reply === "truncated") {
+      res.writeHead(200, { "content-length": 100, connection: "close" }).end("{");
+    } else if (reply === "invalid") {
+      res.end("{");
+    } else if (typeof reply === "number") {
+      res.writeHead(reply).end('{"error":{"code":"UNAVAILABLE","message":"UND_ERR_SOCKET"}}');
+    } else {
+      res.end(JSON.stringify({ data: reply }));
+    }
+  });
+  const inFlight: Promise<unknown>[] = [];
+  const api = (method: string, path: string) => {
+    const read = send(method, path);
+    inFlight.push(read);
+    return read;
+  };
+  return { api, requests, inFlight };
+}
+
+for (const [name, deployments, agents, expected] of [
+  ["deployment retry", ["lost", succeeded], [active], null],
+  ["Agent retry", [succeeded], ["lost", active], null],
+  ["persistent socket loss", [succeeded], ["lost", "lost"], /UND_ERR_SOCKET/],
+  [
+    "loss in a later poll",
+    [succeeded, succeeded],
+    ["lost", { activeRevisionId: null }, "lost"],
+    /UND_ERR_SOCKET/,
+  ],
+  ["unauthorized", [succeeded], [401], /HTTP 401/],
+  ["unavailable", [succeeded], [503], /HTTP 503/],
+  ["non-JSON", [succeeded], ["invalid"], /HTTP 200 without JSON/],
+  ["truncated body", [succeeded], ["truncated"], /terminated/],
+] as const) {
+  test(`deployment poll over HTTP: ${name}`, async (t) => {
+    const { api, requests, inFlight } = await scriptedController(t, deployments, agents);
+    if (expected) {
+      await assert.rejects(poll(api, virtualClock()).outcome, expected);
+    } else {
+      await poll(api).outcome;
+    }
+    await Promise.allSettled(inFlight);
+    const sent = [...deployments.map(() => pairedReads[0]), ...agents.map(() => pairedReads[1])];
+    assert.deepEqual(requests.sort(), sent.map((read) => `${read} ${smokeKey}`).sort());
+  });
+}
+
+for (const when of ["before", "during"] as const) {
+  test(`deployment poll handles cancellation ${when} the lost-socket retry`, async (t) => {
+    const parent = new AbortController();
+    const cancelled = new Error("deployment wait cancelled");
+    const deploymentRead = Promise.withResolvers<void>();
+    const retryClosed = Promise.withResolvers<void>();
+    const reads: string[] = [];
+    let agentReads = 0;
+    const send = await controller(t, async (req, res) => {
+      if (req.url === deploymentPath) {
+        res.end(JSON.stringify({ data: succeeded }));
+        return;
+      }
+      // Finish the sibling GET first. Only the Agent GET can report the cancellation.
+      await deploymentRead.promise;
+      agentReads += 1;
+      if (agentReads === 1) {
+        req.socket.destroy();
+        return;
+      }
+      // Hold the retry open. Cancellation must close its socket without a server response.
+      res.once("close", () => retryClosed.resolve());
+      parent.abort(cancelled);
+    });
+    const api: typeof send = async (method, path, body, options) => {
+      reads.push(`${method} ${path}`);
+      try {
+        const reply = await send(method, path, body, options);
+        if (path === deploymentPath) {
+          deploymentRead.resolve();
+        }
+        return reply;
+      } catch (error) {
+        if (when === "before" && path === agentPath) {
+          // The first socket has already failed, but the poll has not chosen to retry.
+          parent.abort(cancelled);
+        }
+        throw error;
+      }
+    };
+    const outcome = waitForDeployment(
+      { namespaceId: "smoke", api },
+      "embedded",
+      revision,
+      "embedded",
+      {
+        signal: parent.signal,
+      },
+    );
+    if (when === "before") {
+      await assert.rejects(within(outcome, "stop before retry", 3_000), /UND_ERR_SOCKET/);
+      assert.deepEqual(reads, pairedReads);
+      assert.equal(agentReads, 1);
+    } else {
+      await assert.rejects(
+        within(outcome, "cancel the outstanding retry", 3_000),
+        (error) => error instanceof Error && error.cause === cancelled,
+      );
+      await within(retryClosed.promise, "close the cancelled retry socket", 3_000);
+      assert.deepEqual(reads, [...pairedReads, pairedReads[1]]);
+      assert.equal(agentReads, 2);
+    }
+  });
+}
+
+test("lost proxy updates and deployment submissions are never replayed", async (t) => {
+  const writes: string[] = [];
+  const api = await controller(t, (req) => {
+    writes.push(`${req.method} ${req.url}`);
+    req.socket.destroy();
+  });
+  await assert.rejects(api("PATCH", agentPath, { networkProxy: null }), /UND_ERR_SOCKET/);
+  await assert.rejects(api("POST", `${agentPath}/deploy`), /UND_ERR_SOCKET/);
+  assert.deepEqual(writes, [`PATCH ${agentPath}`, `POST ${agentPath}/deploy`]);
+});
+
+for (const [elapsed, logDelay] of [
+  [599_999, 1],
+  [599_999, 2],
+  [600_000, 1],
+  [600_001, 1],
+] as const) {
+  test(`deployment poll checks its deadline before retrying a socket lost at ${elapsed}ms (log takes ${logDelay}ms)`, async (t) => {
+    const clock = virtualClock();
+    const events: string[] = [];
+    let socket: unknown;
+    const { api } = await scriptedController(t, [succeeded], ["lost", active]);
+    const original = process.stdout.write.bind(process.stdout);
+    t.mock.method(process.stdout, "write", (chunk: string | Uint8Array) => {
+      if (typeof chunk === "string") {
+        events.push(chunk);
+        clock.advance(logDelay);
+        throw new Error("logger unavailable");
+      }
+      return original(chunk);
+    });
+    const { outcome, reads } = poll((method, path) => {
+      events.push(`send ${clock.now()}`);
+      return api(method, path).catch((error: unknown) => {
+        socket = error;
+        clock.advance(elapsed);
+        throw error;
+      });
+    }, clock);
+    if (elapsed < 600_000) {
+      if (logDelay === 2) {
+        await assert.rejects(outcome, /Timed out waiting for embedded revision/);
+      } else {
+        await outcome;
+      }
+      assert.deepEqual(reads, [...pairedReads, pairedReads[1]]);
+      assert.deepEqual(events, [
+        "send 0",
+        "send 0",
+        "send 599999",
+        "[first-agent-smoke] deployment wait retrying Agent GET after UND_ERR_SOCKET\n",
+      ]);
+    } else {
+      await assert.rejects(outcome, (error) => error === socket);
+      assert.deepEqual(reads, pairedReads);
+      assert.deepEqual(events, ["send 0", "send 0"]);
+    }
+    assert.ok(socket instanceof Error);
+    assert.match(socket.message, /UND_ERR_SOCKET/);
+  });
+}
+
+for (const failure of ["late 503", "late socket", "concurrent socket"]) {
+  test(`deployment poll reports the terminal revision with ${failure} on the Agent read`, async (t) => {
+    const release = Promise.withResolvers<void>();
+    const first =
+      failure === "concurrent socket"
+        ? "lost"
+        : release.promise.then(() => (failure === "late 503" ? 503 : "lost"));
+    const { api, inFlight } = await scriptedController(t, [failed], [first, active]);
+    const { reads, outcome } = poll(api);
+    const diagnostic = outcome.catch((error: Error) => error.message);
+    try {
+      assert.deepEqual(reads, pairedReads);
+      await inFlight[0];
+      // The poll must settle before we release the other HTTP response.
+      await drainTurn();
+      assert.equal(await Promise.race([diagnostic, Promise.resolve("pending")]), terminalMessage);
+    } finally {
+      release.resolve();
+      await Promise.allSettled(inFlight);
+    }
+    await drainTurn();
+    assert.equal(await diagnostic, terminalMessage);
+    const agentRead = inFlight[1];
+    assert.ok(agentRead);
+    if (failure === "late 503") {
+      await assert.rejects(agentRead, {
+        message: `GET ${agentPath}: HTTP 503 {"code":"UNAVAILABLE","message":"UND_ERR_SOCKET"}`,
+      });
+    } else {
+      await assert.rejects(agentRead, /UND_ERR_SOCKET/);
+    }
+    // Only a socket lost before terminal observation can already have started a retry.
+    if (failure === "concurrent socket" && reads.length === 3) {
+      assert.deepEqual(reads, [...pairedReads, pairedReads[1]]);
+    } else {
+      assert.deepEqual(reads, pairedReads);
+    }
+  });
+}
+
+test("deployment poll closes the retry window when either read fails", async (t) => {
+  const api = await controller(t, (req) => req.socket.destroy());
+  const socket = await api("GET", agentPath).catch((error: unknown) => error);
+  assert.ok(socket instanceof Error);
+  assert.match(socket.message, /UND_ERR_SOCKET/);
+  const hard = new Error("controller refused the read");
+  const reject = () => Promise.reject(hard);
+  const lateSocket = () =>
+    Promise.resolve().then(() => {
+      throw socket;
+    });
+  const agent = Promise.withResolvers<unknown>();
+  const terminal = () =>
+    Promise.resolve({
+      get status() {
+        // Reject the sibling before the outer wait has settled.
+        agent.reject(socket);
+        return "failed";
+      },
+      error: failed.error,
+    });
+  const throwHard = () => {
+    throw hard;
+  };
+  for (const [deploymentRead, agentRead, expected] of [
+    [reject, () => Promise.reject(socket), hard],
+    [reject, lateSocket, hard],
+    [lateSocket, reject, hard],
+    [() => Promise.reject(socket), throwHard, hard],
+    [lateSocket, throwHard, hard],
+    [terminal, () => agent.promise, terminalMessage],
+  ] as const) {
+    const { reads, outcome } = poll((_method, path) =>
+      path === agentPath ? agentRead() : deploymentRead(),
+    );
+    const result = outcome.catch((error: Error) => (expected === hard ? error : error.message));
+    await drainTurn();
+    assert.equal(await Promise.race([result, Promise.resolve("pending")]), expected);
+    assert.deepEqual(reads, pairedReads);
+  }
+});
+
+test("deployment poll reports the first of two reads that reject in the same turn", async () => {
+  for (const deploymentFirst of [true, false]) {
+    const deployment = Promise.withResolvers<unknown>();
+    const agent = Promise.withResolvers<unknown>();
+    const { outcome, reads } = poll((_method, path) =>
+      path === deploymentPath ? deployment.promise : agent.promise,
+    );
+    const [first, second] = deploymentFirst ? [deployment, agent] : [agent, deployment];
+    const hard = new Error("first read failed");
+    first.reject(hard);
+    second.reject(new Error("second read failed"));
+    await assert.rejects(outcome, (error) => error === hard);
+    assert.deepEqual(reads, pairedReads);
+  }
+});
+
+for (const first of ["rejected", "synchronous", "already rejected"]) {
+  test(`deployment poll preserves the earlier Agent error (${first})`, async () => {
+    const deployment = Promise.withResolvers<unknown>();
+    const agent = Promise.withResolvers<unknown>();
+    const hard = new Error("Agent read failed");
+    const { outcome, reads } = poll((_method, path) => {
+      if (path === deploymentPath) {
+        return first === "already rejected" ? Promise.resolve(failed) : deployment.promise;
+      }
+      if (first === "synchronous") {
+        throw hard;
+      }
+      return first === "already rejected" ? Promise.reject(hard) : agent.promise;
+    });
+    const result = outcome.catch((error: unknown) => error);
+    if (first === "rejected") {
+      agent.reject(hard);
+    }
+    try {
+      await drainTurn();
+      assert.equal(await Promise.race([result, Promise.resolve("pending")]), hard);
+    } finally {
+      if (first === "rejected") {
+        deployment.reject(new Error("later deployment read failed"));
+      } else {
+        deployment.resolve(failed);
+      }
+      // Give Node a turn to report an unhandled rejection from the losing read.
+      await drainTurn();
+    }
+    assert.deepEqual(reads, pairedReads);
+  });
+}
+
+test("deployment poll requires the active revision and enforces its original deadline", async () => {
+  const otherRevision = "rev_00000000-0000-4000-8000-000000000002";
+  for (const latency of [1_500, 3_000]) {
+    const clock = virtualClock();
+    const finalStarts: string[] = [];
+    const { outcome } = poll(async (method, path) => {
+      const start = clock.now();
+      const finalPoll = start >= 598_000;
+      if (finalPoll) {
+        finalStarts.push(`${method} ${path} at ${start}`);
+        await Promise.resolve();
+        clock.advance(Math.max(0, start + latency - clock.now()));
+      }
+      // Only the last poll sees the right active revision and success together.
+      if (path === agentPath) {
+        return { activeRevisionId: start === 0 || finalPoll ? revision : otherRevision };
+      }
+      assert.equal(path, deploymentPath);
+      return { status: start === 0 ? "queued" : "succeeded" };
+    }, clock);
+    if (latency === 1_500) {
+      await outcome;
+    } else {
+      await assert.rejects(outcome, {
+        message: `Timed out waiting for embedded revision ${revision}: ${JSON.stringify({ deployment: "succeeded", active: revision })}`,
+      });
+    }
+    assert.equal(clock.now(), 598_000 + latency);
+    assert.deepEqual(
+      [...finalStarts].sort(),
+      pairedReads.map((read) => `${read} at 598000`).sort(),
+    );
+  }
+});
 
 function stoppedAt(clock: Pick<ReturnType<typeof virtualClock>, "now">, time: number) {
   return async () => ({

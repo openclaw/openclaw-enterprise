@@ -72,6 +72,7 @@ import {
 } from "../integration/sandbox-driver-installation-fixture.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import {
+  accessibleDescription,
   apiRequests,
   consoleViewports,
   detailUrl,
@@ -183,8 +184,6 @@ async function createTokenServiceConsoleFixture(t: TestContext) {
   const secretDriver = createTestSecretDriver({ id: "console-preset-token-storage" });
   const core = new FakeSecretCoreV1Api();
   const installation = buildSandboxInstallation();
-  Reflect.deleteProperty(installation.drivers, "credential_gateway");
-  Reflect.deleteProperty(installation.backend[0]?.drivers ?? {}, "credential_gateway");
   const runtime = await loadSelectedOpenShellAgentInstallation(t, {
     installation,
     computeId: "console-preset-compute",
@@ -1788,7 +1787,10 @@ test("Agent creation edits Preset plugin policies through the modal and persists
   await json.fill("{");
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   assert.equal(await json.inputValue(), "{");
-  assert.notEqual(await json.evaluate((node: HTMLTextAreaElement) => node.validationMessage), "");
+  const message = "Invalid JSON at line 1, column 2. Enter a valid JSON object.";
+  assert.equal(await page.getByText(message, { exact: true }).isVisible(), true);
+  assert.equal(await accessibleDescription(json), message);
+  assert.equal(await json.getAttribute("aria-invalid"), "true");
   assert.deepEqual(nonAuthWriteRequests(requests), []);
   await json.fill(JSON.stringify(plugins));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();

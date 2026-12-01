@@ -65,7 +65,7 @@ import {
   takeUnloggedRuntimeFields,
 } from "../helpers/openshell-git-runtime.ts";
 import { subtractExpiredOpenShellGit } from "../../apps/controller/src/drivers/egress-proxy/openshell-expired-git.ts";
-import type { OpenShellOnlineHttpRequest } from "../../apps/controller/src/drivers/egress-proxy/openshell-online-authority.ts";
+import type { OpenShellOnlineHttpRequest } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-online-authority.ts";
 import type {
   OpenShellGitExpiry,
   OpenShellGitRouteStore,

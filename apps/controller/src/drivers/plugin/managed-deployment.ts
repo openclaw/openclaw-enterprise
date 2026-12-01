@@ -7,6 +7,8 @@ import type {
 import { ConfigurationHarnessError } from "@openclaw-enterprise/occ";
 import {
   managedCredentialBinding,
+  importedMcpInstall,
+  managedSelectionsForImportedReleases,
   managedCliDeploymentNetworks,
   managedMcpCredentialBinding,
   managedMcpRequests,
@@ -19,8 +21,9 @@ function mcpNetworks(
   toolNames: readonly string[],
 ): PluginDeploymentNetworkRequirement[] {
   const { host, port, path } = install.endpoint;
+  const prefix = install.importedPluginId ? `${install.server}:` : "";
   return managedMcpRequests(toolNames).map(({ method, toolName }) => ({
-    id: toolName === undefined ? method : `${method}:${toolName}`,
+    id: prefix + (toolName === undefined ? method : `${method}:${toolName}`),
     toolId: install.server,
     purpose: "invocation",
     match: {
@@ -64,7 +67,10 @@ export function describeManagedDeployment(
   }
 
   let consumer: PluginDeploymentTool;
-  const imageDirectory = `/usr/local/lib/oce/plugin-catalog/${install.packageName}`;
+  const imageDirectory =
+    install.kind === "mcp" && install.importedPluginId !== undefined
+      ? undefined
+      : `/usr/local/lib/oce/plugin-catalog/${install.packageName}`;
   const tools: PluginDeploymentTool[] = [];
   let credentialRules: PluginDeploymentNetworkRequirement[] = [];
   let networkOnlyRules: PluginDeploymentNetworkRequirement[] = [];
@@ -105,12 +111,15 @@ export function describeManagedDeployment(
       installation: {
         kind: "hosted-mcp",
         endpoint: install.url,
-        configuration: {
-          kind: "image-manifest",
-          path: `${imageDirectory}/mcp.json`,
-          sha256: install.manifestSha256,
-          server: install.server,
-        },
+        configuration:
+          install.importedPluginId !== undefined
+            ? { kind: "inline" }
+            : {
+                kind: "image-manifest",
+                path: `${imageDirectory}/mcp.json`,
+                sha256: install.manifestSha256,
+                server: install.server,
+              },
       },
       selectedTools,
     };
@@ -132,5 +141,48 @@ export function describeManagedDeployment(
     workloadRequirements: [],
     networkRequirements: [...credentialRules, ...networkOnlyRules],
     credentials: { [requirement]: account ? { default: account } : {} },
+  };
+}
+
+/** Compose one deployment per selected release. The release owns each slot and its endpoint. */
+export function describeImportedDeployment(
+  input: Parameters<PluginDeploymentContract["describeDeployment"]>[0],
+): PluginDeploymentDescription {
+  const { release, connections, selection } = input;
+  const id = input.plugin.pluginId;
+  if (!release || id !== `occ-import:${release.digest}`) {
+    throw new ConfigurationHarnessError(
+      "Imported deployment requires the exact published release.",
+    );
+  }
+  const selections = managedSelectionsForImportedReleases({ [id]: selection }, { [id]: release });
+  const tools: PluginDeploymentTool[] = [];
+  const networkRequirements: PluginDeploymentNetworkRequirement[] = [];
+  const credentials: Record<string, PluginDeploymentDescription["credentials"][string]> = {};
+  for (const server of release.mcpServers) {
+    const install = importedMcpInstall(release, server);
+    const effective = selections[install.id];
+    if (!effective) {
+      continue;
+    }
+    const accounts = connections[server.name];
+    const deployment = describeManagedDeployment(install, {
+      plugin: { catalog: "driver", pluginId: install.id },
+      selection: effective,
+      connections: accounts ? { [server.name]: accounts } : {},
+    });
+    tools.push(...deployment.tools);
+    networkRequirements.push(...deployment.networkRequirements);
+    Object.assign(credentials, deployment.credentials);
+  }
+  if (Object.keys(connections).some((name) => !Object.hasOwn(credentials, name))) {
+    throw new ConfigurationHarnessError("An imported MCP account must match a selected server.");
+  }
+  return {
+    releaseSha256: release.digest,
+    tools,
+    networkRequirements,
+    credentials,
+    workloadRequirements: [],
   };
 }

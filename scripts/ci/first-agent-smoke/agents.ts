@@ -156,19 +156,58 @@ export async function waitForDeployment(
   const signal = options.signal;
   const observe = deploymentWaitObserver(options.context, options.now);
   const base = `/namespaces/${stack.namespaceId}/agents/${agentId}`;
+  // A controller rollout can close either polling socket before fetch receives headers.
+  // Share one retry across both GETs and all polls. Never replay the sibling read or a write.
+  let retryAvailable = true;
+  const read = (path: string, hasTime: () => boolean) =>
+    stack.api("GET", path, undefined, { signal }).catch((error: unknown) => {
+      const eligible = retryAvailable;
+      retryAvailable = false;
+      const fetchError = error instanceof Error ? error.cause : undefined;
+      const socket = fetchError instanceof TypeError ? fetchError.cause : undefined;
+      if (
+        !eligible ||
+        signal?.aborted ||
+        !(socket instanceof Error) ||
+        !("code" in socket) ||
+        socket.code !== "UND_ERR_SOCKET" ||
+        !hasTime()
+      ) {
+        throw error;
+      }
+      const retry = stack.api("GET", path, undefined, { signal });
+      try {
+        log(
+          `deployment wait retrying ${path === base ? "Agent" : "deployment"} GET after UND_ERR_SOCKET`,
+        );
+      } catch {
+        // Reporting must not change the result of the read already in flight.
+      }
+      return retry;
+    });
   await waitFor(
     `${label} revision ${revisionId}`,
-    async () => {
-      const [deployment, agent] = await Promise.all([
-        stack.api("GET", `${base}/deployments/${revisionId}`, undefined, { signal }),
-        stack.api("GET", base, undefined, { signal }),
-      ]);
-      const status = wireField(deployment, "status");
-      if (status === "failed") {
-        throw new Error(
-          `${label}: deployment failed ${JSON.stringify(wireField(deployment, "error"))}`,
-        );
+    async (hasTime) => {
+      const deploymentRead = read(`${base}/deployments/${revisionId}`, hasTime);
+      const terminalCheck = deploymentRead.then((deployment) => {
+        if (deployment != null && wireField(deployment, "status") === "failed") {
+          retryAvailable = false;
+          throw new Error(
+            `${label}: deployment failed ${JSON.stringify(wireField(deployment, "error"))}`,
+          );
+        }
+      });
+      let agentRead: Promise<unknown>;
+      try {
+        agentRead = read(base, hasTime);
+      } catch (error) {
+        retryAvailable = false;
+        // Join both reads while preserving the settlement order of returned promises.
+        agentRead = Promise.reject(error);
       }
+      // Keep both reads at the same depth so the first rejection wins.
+      const [deployment, agent] = await Promise.all([deploymentRead, agentRead, terminalCheck]);
+      const status = wireField(deployment, "status");
       const active = wireField(agent, "activeRevisionId");
       const succeeded = status === "succeeded";
       observe?.(deployment, revisionId !== undefined && active === revisionId, succeeded);
@@ -179,7 +218,10 @@ export async function waitForDeployment(
     },
     10 * minute,
     options,
-  );
+  ).finally(() => {
+    // A losing read may settle after the wait has already failed.
+    retryAvailable = false;
+  });
 }
 
 // Pending or Running Agent Pods. A terminating Pod (deletionTimestamp set)
@@ -2357,8 +2399,8 @@ export async function readCodexWorkspaceFile(
 }
 
 export async function checkCodexWorkspaceFile(
-  stack: SmokeStack,
-  agent: SmokeAgent,
+  stack: Pick<SmokeStack, "api" | "namespaceId">,
+  agent: Pick<SmokeAgent, "id">,
   content: string,
   { write = false } = {},
 ) {

@@ -201,6 +201,7 @@
         "stock control waits for its pin, connects once and stops the child on loss",
         "a missing pin or a replacement Pod cannot activate stock control",
         "stock bootstrap refuses missing or overridden placeholders without logging credentials",
+        "only Worker diagnostics expose held versions and a fresh challenge on the pinned control channel",
         "Strands workspace outcome accepts held baseline, migration, and state-lock checks and rejects invalid payloads"
       ]
     },

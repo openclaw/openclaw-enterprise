@@ -54,7 +54,7 @@ GRANT UPDATE (runtime_source) ON occ.gateway_runtime_audit_grants TO occ_app;
 ALTER TABLE occ.iam_restrictions
   DROP CONSTRAINT iam_restrictions_action_valid,
   ADD CONSTRAINT iam_restrictions_action_valid
-    CHECK (action IN ('create','read','update','delete','deploy','operate','administer','read_logs','manage_policy','read_audit','read_audit_content'));
+    CHECK (action IN ('create','read','update','delete','deploy','operate','administer','read_logs','manage_policy','read_audit','publish_plugins','read_audit_content'));
 --> statement-breakpoint
 CREATE TRIGGER audit_message_read_limits
 BEFORE INSERT ON occ.audit_events FOR EACH ROW
