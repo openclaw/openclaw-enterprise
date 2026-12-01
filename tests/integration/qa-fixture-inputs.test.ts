@@ -300,6 +300,7 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
     "git-push-denied",
     "slack",
     "gateway-startup-credentials",
+    "vault-gateway-startup-credentials",
   ]);
   assert.throws(() => validateQaInputs(selected, {}), /OPENAI_KEY_FILE is required/);
   assert.throws(

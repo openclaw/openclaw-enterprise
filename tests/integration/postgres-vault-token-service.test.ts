@@ -9,9 +9,9 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { VaultPrivateSecretStore } from "../../apps/controller/src/drivers/secret/vault.ts";
 import type { VaultPrivateStoreConfiguration } from "../../apps/controller/src/drivers/secret/vault-configuration.ts";
+import { withIndependentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
-import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, testPool } from "../helpers/postgres-database.mjs";
 
@@ -147,6 +147,8 @@ test(
     }
     const identity = await store.withValue(marker, async (value) => value);
     const instanceId = await controller.activateTokenServiceInstance("occ", identity);
+    const departingWaiter = new AbortController();
+    const rotatedAccessToken = randomUUID();
     const owner = new OCCTokenServiceDriver(
       "occ",
       controller.installation.id,
@@ -158,7 +160,19 @@ test(
         state,
         store,
         controller.resolveConnectionClient.bind(controller),
-        refreshCodexOAuthGrant,
+        async (grant) => {
+          // Simulate an issuer that rotates the grant just as the initiating waiter departs.
+          departingWaiter.abort();
+          return {
+            accessToken: rotatedAccessToken,
+            refreshToken: randomUUID(),
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            grantedScopes: grant.grantedScopes,
+          };
+        },
+        undefined,
+        "api",
+        withIndependentComputeAbortSignal,
       ),
     );
     controller.registerDriver(owner);
@@ -461,6 +475,28 @@ test(
       ).credential === accessToken,
     );
 
+    // Vault must publish the rotated grant even after the initiating request is cancelled.
+    await owner.forceRefresh(
+      {
+        sourceRef: { kind: "credential_source", namespaceId, id: oauth.id },
+        tokenServiceInstanceId: instanceId,
+      },
+      departingWaiter.signal,
+    );
+    assert.equal(departingWaiter.signal.aborted, true);
+    assert.equal(
+      (
+        await owner.resolveCredential(
+          {
+            sourceRef: { kind: "credential_source", namespaceId, id: oauth.id },
+            tokenServiceInstanceId: instanceId,
+          },
+          AbortSignal.timeout(10_000),
+        )
+      ).credential,
+      rotatedAccessToken,
+    );
+
     // The selected auth role has a short TTL; subsequent reads must log in again.
     await delay(11_000);
     assert.ok(
@@ -472,7 +508,7 @@ test(
           },
           AbortSignal.timeout(10_000),
         )
-      ).credential === accessToken,
+      ).credential === rotatedAccessToken,
     );
     const audit = await pool.query(
       "SELECT to_jsonb(a)::text AS event FROM occ.audit_events a WHERE namespace_id=$1",

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
-updated: 2026-11-25
-last_updated_session: authoring-run/2ae72e91-8611-461a-b01f-65bf8fc3e7a1
+updated: 2026-12-01
+last_updated_session: authoring-run/23d3a0b4-8420-4888-81da-1f9856a75266
 ---
 
 # How OCC saves a connection template
@@ -91,7 +91,7 @@ After exchange, OCC sends the grant and consent details to the selected TokenSer
 
 `apps/controller/src/composition/token-service.ts:scheduleTokenServiceMaintenance` and `apps/controller/src/backends/token-service/oauth-connection.ts:renew`
 
-The API checks for due OAuth Sources on a five-second schedule independent of Git maintenance. The selected TokenService can also renew during an authorized API read. The Worker resolves only an eligible current access token and can retry deployment after API renewal. Template-backed renewal revalidates the original consent version's token endpoint before reading the registered Client's current secret or sending the refresh grant. An unavailable or changed issuer endpoint stops the request; OCC never substitutes the current Template version or another Client. A Template update can affect later admission. The existing grant keeps its issuer endpoint and scope ceiling. TokenService records the next renewal and any narrower granted scopes.
+The API checks for due OAuth Sources on a five-second schedule independent of Git maintenance. The selected TokenService can also renew during an authorized API read. The Worker resolves only an eligible current access token and can retry deployment after API renewal. Template-backed renewal revalidates the original consent version's token endpoint before reading the registered Client's current secret or sending the refresh grant. An unavailable or changed issuer endpoint stops the request; OCC never substitutes the current Template version or another Client. A Template update can affect later admission. The existing grant keeps its issuer endpoint and scope ceiling. TokenService records the next renewal and any narrower granted scopes. The renewal owner uses an independent five-minute lifetime for custody reads and conditional writes. If the initiating caller disconnects after the issuer rotates the grant, Vault can still save the replacement grant.
 
 Built-in Codex device login uses no Connection Template. See the [Credential source lifecycle](credential-source-lifecycle.md#1-register-a-source).
 
@@ -114,6 +114,8 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-01 20:11: Preserve the independent OAuth renewal lifetime through private Vault custody. (authoring-run/23d3a0b4-8420-4888-81da-1f9856a75266 - 1a2fb2002e499d676499fc70734660b225f93896)
 
 - 2026-11-25 14:46: Point Credential Client administration to its own module. (authoring-run/2ae72e91-8611-461a-b01f-65bf8fc3e7a1 - 407247469c435c400c2bf7af763ec69cfebb6b53)
 

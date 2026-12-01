@@ -24,6 +24,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "./codex-oauth-preset.ts";
 
+type RenewalOperation = <T>(signal: AbortSignal, operation: () => Promise<T>) => Promise<T>;
+
 type OAuthConnectionCustody = Pick<OAuthTokenCustody, "sourceId" | "secret">;
 type OAuthCustodyRef = OAuthAccountRef & { readonly secret: PrivateSecretRef };
 
@@ -410,6 +412,7 @@ export class OAuthAccountTokens {
     ((ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>) | undefined;
   private readonly renewing = new Map<string, Promise<OAuthConnectionStatus>>();
   private readonly role: "api" | "worker";
+  private readonly runRenewal: RenewalOperation;
 
   constructor(
     state: PlatformStateStore,
@@ -421,6 +424,7 @@ export class OAuthAccountTokens {
     codexRefresh?: OAuthGrantRefresh,
     notifyRenewed?: (ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>,
     role: "api" | "worker" = "api",
+    runRenewal: RenewalOperation = (_signal, operation) => operation(),
   ) {
     this.state = state;
     this.grants = new OAuthGrantStore(secrets, refreshPinnedOAuthGrant);
@@ -428,6 +432,7 @@ export class OAuthAccountTokens {
     this.codexRefresh = codexRefresh;
     this.notifyRenewed = notifyRenewed;
     this.role = role;
+    this.runRenewal = runRenewal;
   }
 
   private async custody(ref: OAuthCustodyRef) {
@@ -575,74 +580,80 @@ export class OAuthAccountTokens {
     }
     // After sending a rotating grant, this owner must finish publishing even if one waiter leaves.
     const signal = AbortSignal.timeout(RENEWAL_BUDGET_MS);
-    const attempt = this.grants
-      .renew(custody, signal, () => this.resolveClient(ref), expectedVersion)
-      .then(async ({ credentialUpdated, ...outcome }) => {
-        if (outcome.state === "pending" && !outcome.schedule) {
-          return outcome;
-        }
-        if (
-          outcome.state === "ready" &&
-          outcome.schedule !== undefined &&
-          outcome.schedule.version !== expectedVersion &&
-          this.notifyRenewed !== undefined
-        ) {
-          try {
-            await this.notifyRenewed(ref, outcome.schedule.version, signal);
-          } catch (error) {
-            // Keep the old scheduled version due for redelivery of the committed grant.
-            // Mark it only after a failed push, so a manual refresh does not wake a second sender.
-            await this.state
-              .transact(async ({ credentialSources, oauthCredentials }) => {
-                const source = await credentialSources.lockCredentialSource(
-                  ref.namespaceId,
-                  ref.sourceId,
-                );
-                const schedule = await oauthCredentials.findTokenCustody(
-                  ref.namespaceId,
-                  ref.sourceId,
-                );
-                if (
-                  source?.state === "ready" &&
-                  schedule?.due === false &&
-                  schedule.scheduledVersion === expectedVersion
-                ) {
-                  await oauthCredentials.recordTokenSchedule(ref.namespaceId, ref.sourceId, "due");
-                }
-              })
-              .catch(() => undefined);
-            throw error instanceof CredentialDeliveryFailedError
-              ? new CredentialDeliveryFailedError(credentialUpdated === true)
-              : error;
+    const attempt = this.runRenewal(signal, () =>
+      this.grants
+        .renew(custody, signal, () => this.resolveClient(ref), expectedVersion)
+        .then(async ({ credentialUpdated, ...outcome }) => {
+          if (outcome.state === "pending" && !outcome.schedule) {
+            return outcome;
           }
-        }
-        await this.state.transact(async (unit) => {
-          const source = await unit.credentialSources.lockCredentialSource(
-            ref.namespaceId,
-            ref.sourceId,
-          );
-          if (source?.state !== "ready") {
-            return;
+          if (
+            outcome.state === "ready" &&
+            outcome.schedule !== undefined &&
+            outcome.schedule.version !== expectedVersion &&
+            this.notifyRenewed !== undefined
+          ) {
+            try {
+              await this.notifyRenewed(ref, outcome.schedule.version, signal);
+            } catch (error) {
+              // Keep the old scheduled version due for redelivery of the committed grant.
+              // Mark it only after a failed push, so a manual refresh does not wake a second sender.
+              await this.state
+                .transact(async ({ credentialSources, oauthCredentials }) => {
+                  const source = await credentialSources.lockCredentialSource(
+                    ref.namespaceId,
+                    ref.sourceId,
+                  );
+                  const schedule = await oauthCredentials.findTokenCustody(
+                    ref.namespaceId,
+                    ref.sourceId,
+                  );
+                  if (
+                    source?.state === "ready" &&
+                    schedule?.due === false &&
+                    schedule.scheduledVersion === expectedVersion
+                  ) {
+                    await oauthCredentials.recordTokenSchedule(
+                      ref.namespaceId,
+                      ref.sourceId,
+                      "due",
+                    );
+                  }
+                })
+                .catch(() => undefined);
+              throw error instanceof CredentialDeliveryFailedError
+                ? new CredentialDeliveryFailedError(credentialUpdated === true)
+                : error;
+            }
           }
-          // Another replica may have advanced custody between the exchange and this schedule write.
-          const actual = (await this.grants.observe(custody, signal)).status;
-          if (actual.schedule || actual.state === "failed") {
-            await unit.oauthCredentials.recordTokenSchedule(
+          await this.state.transact(async (unit) => {
+            const source = await unit.credentialSources.lockCredentialSource(
               ref.namespaceId,
               ref.sourceId,
-              actual.schedule
-                ? {
-                    scheduledVersion: actual.schedule.version,
-                    nextRefreshAt: actual.schedule.nextRefreshAt,
-                    grantedScopes: actual.schedule.grantedScopes,
-                  }
-                : "stopped",
             );
-          }
-        });
-        return outcome;
-      })
-      .finally(() => this.renewing.delete(key));
+            if (source?.state !== "ready") {
+              return;
+            }
+            // Another replica may have advanced custody between the exchange and this schedule write.
+            const actual = (await this.grants.observe(custody, signal)).status;
+            if (actual.schedule || actual.state === "failed") {
+              await unit.oauthCredentials.recordTokenSchedule(
+                ref.namespaceId,
+                ref.sourceId,
+                actual.schedule
+                  ? {
+                      scheduledVersion: actual.schedule.version,
+                      nextRefreshAt: actual.schedule.nextRefreshAt,
+                      grantedScopes: actual.schedule.grantedScopes,
+                    }
+                  : "stopped",
+              );
+            }
+          });
+          return outcome;
+        })
+        .finally(() => this.renewing.delete(key)),
+    );
     this.renewing.set(key, attempt);
     return attempt;
   }

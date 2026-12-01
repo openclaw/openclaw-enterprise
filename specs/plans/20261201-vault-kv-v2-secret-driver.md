@@ -28,7 +28,7 @@ OCC TokenService can store Source and Client material in Vault KV v2 while publi
 | --- | --- | --- |
 | Configuration and default store | Startup and configuration integration | Two focused startup cases pass; public Kubernetes selection and redaction verified. |
 | Committed receipt, CAS, retirement | Real Vault 1.21.0, Kubernetes 1.35.0 authentication, PostgreSQL 18.6 | Pass: native CAS, rejected database acknowledgment, lost create/update/delete replies, conditional retirement, owner substitution, policy/TLS/retention refusal, re-login. |
-| Source and Client custody | Supported API lifecycle and trusted OAuth post-exchange caller | Real Vault custody case passes; default PostgreSQL lifecycle and 29 conformance cases pass. Real issuer refresh remains unqualified. |
+| Source and Client custody | Supported API lifecycle and trusted OAuth post-exchange caller | Real Vault custody and departing-waiter renewal publication pass; default PostgreSQL lifecycle and 29 conformance cases pass. The renewal case simulates issuer rotation. Real issuer refresh remains unqualified. |
 | Agent delivery and denial | Kubernetes Compute, real Agent, approved images and model identity | QA scenario registered; execution stops at missing `OCC_TEST_QA_CODEX_TOKEN_FILE`. Protected Proxy and two-Agent withdrawal qualification remain open. |
 | Types, formatting, docs | Workspace checks, lint, typecheck, docs and flow validation | Typecheck, lint, workspace boundary, CI registration, docs links/length, and flow validation pass. Repository-pinned Bun formatting passes. |
 
@@ -42,5 +42,7 @@ Do not mark the RFC or issue #6511 fully qualified until the missing real Agent,
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-01: Preserve OAuth renewal publication after caller cancellation and qualify restored migration catalogs.
 
 - 2026-11-30: Plan created from the submitted RFC and source baseline.

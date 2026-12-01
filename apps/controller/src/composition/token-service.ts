@@ -27,6 +27,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import type { FastifyInstance } from "fastify";
 
+import { withIndependentComputeAbortSignal } from "../drivers/compute/operation-context.ts";
 import { VaultPrivateSecretStore } from "../drivers/secret/vault.ts";
 import type { VaultPrivateStoreConfiguration } from "../drivers/secret/vault-configuration.ts";
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
@@ -145,7 +146,7 @@ export async function installTokenServiceDriver(
     controller.selectDriver("token_service", owner.id);
     return;
   }
-  const privateStore = selection.configuration.privateStore as
+  const privateStore = selection.configuration?.privateStore as
     { id: "vault-kv-v2"; configuration: VaultPrivateStoreConfiguration } | undefined;
   const store = privateStore
     ? await VaultPrivateSecretStore.create(privateStore.configuration, state)
@@ -199,6 +200,7 @@ export async function installTokenServiceDriver(
             }
           },
       role,
+      withIndependentComputeAbortSignal,
     ),
     options.githubAppIssuerOptions,
     drivers.repositoryRegistry === undefined

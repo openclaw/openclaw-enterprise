@@ -169,10 +169,6 @@ test("OCC private-store selection preserves public Kubernetes Secrets and redact
         "http://vault.example.test";
     },
     (input) => {
-      input.drivers.token_service.configuration.privateStore.configuration.authentication.token =
-        "sentinel-authentication";
-    },
-    (input) => {
       input.drivers.token_service.id = "openshell";
     },
   ]) {
@@ -181,6 +177,11 @@ test("OCC private-store selection preserves public Kubernetes Secrets and redact
     await writeFile(path, JSON.stringify(invalid));
     await assert.rejects(load(), ConfigurationValidationError);
   }
+  const plaintext = structuredClone(configuration);
+  plaintext.drivers.token_service.configuration.privateStore.configuration.authentication.token =
+    "sentinel-authentication";
+  await writeFile(path, JSON.stringify(plaintext));
+  await assert.rejects(load(), /must not contain a plaintext credential/);
 });
 
 test("Credential Proxy startup preserves the selection and refuses retired keys", async (t) => {
