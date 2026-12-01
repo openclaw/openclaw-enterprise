@@ -1,5 +1,5 @@
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
-import { admitsFrozenWorkspace } from "./inspected-workspace-release.ts";
+import { admitsFrozenWorkspace } from "./repository-workspace.ts";
 import { stagedCredentialPolicies } from "./openshell-staged-credential-policy.ts";
 import {
   narrowOpenShellRepositoryRoutes,
