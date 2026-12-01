@@ -28,7 +28,7 @@ import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { changeAccount, fixtureOidcIssuer } from "../helpers/production-sign-in.mjs";
