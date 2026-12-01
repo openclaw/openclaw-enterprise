@@ -6,17 +6,18 @@ import {
   type KubernetesComputeDriverOptions,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { encodeRepositoryCredentialSessionFiles } from "../../apps/controller/src/drivers/repo/github/access/client/config.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 import type {
   AgentRevision,
   ComputeAgentBinding,
   ComputeRevisionContext,
-  CredentialProxyDriver,
+  LegacyEgressProxyDriver,
   HarnessExecutionMode,
   OpenClawConfigurationValue,
   RepositoryCredentialRuntimeBinding,
   RepositoryCredentialSessionFiles,
+  RepositoryRevisionState,
   SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import type { GatewayNodeEnrollment } from "../../apps/controller/src/gateway/node-enrollment-client.ts";
@@ -31,11 +32,8 @@ import {
 } from "./repository-runtime-material-kubernetes-fixture.ts";
 
 type Mutable<T> = { -readonly [Key in keyof T]: T[Key] };
-type MutableBindings = Omit<
-  Mutable<NonNullable<AgentRevision["repositoryCredentials"]>>,
-  "bindings"
-> & {
-  bindings: Mutable<NonNullable<AgentRevision["repositoryCredentials"]>["bindings"][number]>[];
+type MutableBindings = Omit<Mutable<RepositoryRevisionState>, "bindings"> & {
+  bindings: Mutable<RepositoryRevisionState["bindings"][number]>[];
 };
 export type MaterialRevision = Omit<
   Mutable<AgentRevision>,
@@ -96,7 +94,7 @@ interface ComputeFixturePorts {
     network: Mutable<KubernetesComputeDriverOptions["network"]>;
   };
   apiClients: Promise<KubernetesMaterialClients>;
-  readonly proxyDriver: CredentialProxyDriver | undefined;
+  readonly proxyDriver: LegacyEgressProxyDriver | undefined;
   waitBeforeRetry: () => Promise<void>;
   sandboxDriver:
     | {
@@ -350,13 +348,18 @@ export async function fixture(
     gatewayManagedMode: true,
     configuration: {
       gateway: {
-        // Kubernetes renders lan for an omitted bind; this admitted document already is.
+        // Include current HTTP defaults so these cases isolate repository projection.
         bind: "lan",
+        http: { endpoints: { chatCompletions: { enabled: true } } },
         trustedProxies: ["127.0.0.1/32"],
         allowRealIpFallback: true,
         auth: {
           mode: "trusted-proxy",
-          trustedProxy: { userHeader: "x-occ-identity", allowUsers: ["occ-workspace-files"] },
+          trustedProxy: {
+            userHeader: "x-occ-identity",
+            allowUsers: ["occ-workspace-files"],
+            requiredHeaders: ["x-openclaw-scopes"],
+          },
           identityScopes: { "occ-workspace-files": ["operator.admin"] },
         },
       },
@@ -405,12 +408,14 @@ export async function fixture(
   if (nodeEnrollment !== undefined) {
     revision.configuration.gateway = {
       bind: "lan",
+      http: { endpoints: { chatCompletions: { enabled: true } } },
       trustedProxies: ["10.42.0.0/16"],
       allowRealIpFallback: true,
       auth: {
         mode: "trusted-proxy",
         trustedProxy: {
           userHeader: "x-occ-identity",
+          requiredHeaders: ["x-openclaw-scopes"],
           allowUsers: ["occ-workspace-files"],
         },
         identityScopes: { "occ-workspace-files": ["operator.admin"] },

@@ -171,18 +171,17 @@ installation: it still names the bring-up images and lacks the upgraded values,
 such as the selected images and checksum, so Helm would roll the controller back. Gateway and Harness resources apply when
 an Agent is next deployed.
 
-It also never adds fields that `scripts/dev-up` writes only at bring-up. An installation created by `dev-up`
-before `network.pluginStatusProxySourceCidrs` existed still lacks it after an
-upgrade: plugin status and diagnostics stay unavailable, and each dedicated Codex
-first deploy starts its Gateway twice. Check the live Installation:
+Image upgrades preserve proxy settings. If runtime preflight reports no
+proxy sources, the controller may lack private status access and the dedicated
+Codex Gateway may start twice on first deploy. Check the saved Installation.
 
 ```bash
-yq -er '.drivers.compute.configuration.network.pluginStatusProxySourceCidrs' "$INSTALLATION"
+yq -er '.drivers.compute.configuration.network.pluginStatusProxySourceCidrs // []' "$INSTALLATION"
 ```
 
-If it is missing, find the address the API server proxies from: the k3d server
-node's `cni0` bridge. Use the node's Pod CIDR plus 2 (`10.42.0.2` for
-`10.42.0.0/24`), and `podman exec` for a Podman-backed cluster:
+For an empty list, find the API server’s source address on `cni0`. Query a Pod
+address (node Pod CIDR plus 2, e.g. `10.42.0.2` for `10.42.0.0/24`). For
+Podman, substitute `podman exec`.
 
 ```bash
 export K3D_SERVER='<existing-k3d-server-0-container>'
@@ -194,15 +193,14 @@ docker exec "$K3D_SERVER" ip route get 10.42.0.2
 The route must name `dev cni0`; another device means no Pod runs on the node
 yet. Add its `src` address as a single `/32` entry, for example `10.42.0.1/32`,
 under `drivers.compute.configuration.network.pluginStatusProxySourceCidrs` in
-`INSTALLATION` and apply it as above. That leaves `INSTALLATION` and `VALUES`
-equal to the live state, so the script accepts them. Agents deployed afterward
-get the API-proxy rule. Recreating with `occ dev down` and `scripts/dev-up` also adds the
+`INSTALLATION` and apply it as above. Keep `INSTALLATION` and `VALUES` consistent
+with the live release. Subsequent deployments get the API-proxy rule. Recreating with `occ dev down` and `scripts/dev-up` also adds the
 field, but discards the database, Agents, and volumes.
 
 ## Select and make the published images available
 
-In GitHub Actions, inspect **Enterprise Containers** runs on `main` in newest
-first order. Select the newest successful run that actually published both
+In GitHub Actions, check **Publish OCE images** and **Enterprise Containers**
+runs on `main`, newest first. Select the newest successful run that actually published both
 images (`publish: true`), not a no-push preparation or a partially failed run.
 Download its `container-publication-<run-id>-<attempt>` receipt and compare
 both entries' `sourceSha`, `destination`, and `digest` with the run input,
@@ -231,7 +229,7 @@ if [ "$REPOSITORY_ENABLED" = true ]; then
 fi
 ```
 
-The Enterprise Containers receipt covers the controller and runtime images. A
+The publication receipt covers both images. A
 repository-enabled release also needs separate provenance and review evidence for
 `BROKER_IMAGE`; do not infer it from the runtime digest. The runtime-only command
 uses the live controller digest because restarting the worker also restarts its
@@ -285,44 +283,57 @@ script, and a compatible installed `occ` CLI. Confirm
 `git rev-parse HEAD` equals `RELEASE_SOURCE_SHA`. Stop if the upgrade script is missing. Do not
 overwrite a working checkout. Install Node.js, `helm`, `kubectl`, `jq`, `yq` v4,
 and Python 3. Follow `engines.node` in this checkout's `package.json` even without
-repository credentials. Use a fresh
-`UPGRADE_EVIDENCE` directory for each new release; retain it when resuming an
-interrupted release. The script changes the protected
-input files as well as the cluster; it saves their previous contents in that
-private evidence directory before cluster mutation.
+repository credentials. Keep a fresh private `UPGRADE_EVIDENCE` directory per
+release through resume. The helper backs up protected inputs there before
+updating them or the cluster.
 
-Older `dev-up` installations set `agentNativeAdmin.sharedCookieDomain`,
-which the chart refuses; pass a copy without it:
+Legacy `dev-up` copies omit only `agentNativeAdmin.sharedCookieDomain`.
+Record any `$candidate` path. Keep that private file unchanged. On `--resume`,
+skip this block even if `VALUES` changed. Reuse the exact `--candidate-values` path
+only if originally supplied.
 
 ```bash
 CANDIDATE_ARGS=()
-if [[ "$(yq '.agentNativeAdmin | has("sharedCookieDomain")' "$VALUES")" == true ]]; then
-  (umask 077; yq 'del(.agentNativeAdmin.sharedCookieDomain)' "$VALUES" > /secure/occ/candidate-values.yaml)
-  CANDIDATE_ARGS=(--candidate-values /secure/occ/candidate-values.yaml)
-fi
+candidate_failed() { echo "$1 failed. Check readability of $VALUES and yq v4." >&2; exit 1; }
+cookie=$(yq '.agentNativeAdmin | has("sharedCookieDomain")' "$VALUES" 2>/dev/null) || candidate_failed Detection
+case "$cookie" in
+  true)
+    candidate=$(umask 077; mktemp "${VALUES}.candidate.XXXXXX") || candidate_failed mktemp
+    yq -e 'del(.agentNativeAdmin.sharedCookieDomain)' "$VALUES" > "$candidate" 2>/dev/null || candidate_failed Conversion
+    CANDIDATE_ARGS=(--candidate-values "$candidate")
+    ;;
+  false) ;;
+  *) candidate_failed Validation ;;
+esac
 ```
 
-Choose exactly one invocation below. Both options together perform a combined
-release; omitting one leaves that image selection unchanged.
+Choose exactly one. Omitted images remain unchanged.
+
+**Controller only (does not create Agent revisions).**
 
 ```bash
-# Controller only: no Agent revisions are requested.
 scripts/upgrade-production-images \
   --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
   --namespace "$NAMESPACE" --release "$RELEASE" \
   --values "$VALUES" --installation "$INSTALLATION" \
   --source-revision "$RELEASE_SOURCE_SHA" --evidence-dir "$UPGRADE_EVIDENCE" \
   --controller-image "$CONTROLLER_IMAGE" "${BROKER_ARGS[@]}" "${CANDIDATE_ARGS[@]}"
+```
 
-# Runtime only: use a fresh UPGRADE_EVIDENCE for a new release.
+**Runtime only.**
+
+```bash
 scripts/upgrade-production-images \
   --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
   --namespace "$NAMESPACE" --release "$RELEASE" \
   --values "$VALUES" --installation "$INSTALLATION" \
   --source-revision "$RELEASE_SOURCE_SHA" --evidence-dir "$UPGRADE_EVIDENCE" \
   --runtime-image "$RUNTIME_IMAGE" "${RUNTIME_REPOSITORY_ARGS[@]}" "${CANDIDATE_ARGS[@]}"
+```
 
-# Combined: use a fresh UPGRADE_EVIDENCE for a new release.
+**Combined.**
+
+```bash
 scripts/upgrade-production-images \
   --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
   --namespace "$NAMESPACE" --release "$RELEASE" \
@@ -382,10 +393,12 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
 
 Helm must be deployed, initialization successful, both rollouts complete, and
 both displayed images equal the selected controller image (or the previous one
-for runtime-only). To inspect the live runtime selection after a runtime change,
-recover the Installation Secret with the commands above into a separate private
-file and check `drivers.compute.configuration.images.gateway` and `.agent` with
-`yq`; both must equal `RUNTIME_IMAGE`. Compare the before and after Installation ID, Namespace and
+for runtime-only). For runtime changes, set `VALUES` and `INSTALLATION` to
+distinct unused private paths inside the retrieval subshell. After recovery
+succeeds, confirm there with `yq` that the new Installation's
+`.drivers.compute.configuration.images.gateway` and
+`.drivers.compute.configuration.images.agent` equal `RUNTIME_IMAGE`.
+Compare the before and after Installation ID, Namespace and
 Agent inventory, and each PVC's UID and bound volume name. A different UID for
 the same namespace and claim name identifies a replacement claim. Verify
 representative PostgreSQL records, Secrets, workspace and gateway data, and a
@@ -403,7 +416,7 @@ deployment status, and version before retrying; an uncertain request may have
 already created a version. Check compatibility before selecting an older image
 or restoring state, and follow [partial-failure recovery](production-upgrade-recovery.md).
 Do not delete the cluster, database volume, Namespaces, Agents, versions,
-Secrets, bootstrap volume, or Agent PVCs to force an upgrade or recovery.
+Secrets, bootstrap credentials, or Agent PVCs to force an upgrade or recovery.
 
 ## Rehearse a compatible controller return
 

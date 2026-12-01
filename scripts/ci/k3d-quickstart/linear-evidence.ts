@@ -126,7 +126,7 @@ const singleTurn =
   userMessages.length === 1 &&
   userMessage !== undefined &&
   promptText(userMessage.content).includes(marker);
-// chat.mjs creates a unique session, sends exactly once and fetches its history.
+// The quickstart chat script creates a unique session, sends exactly once and fetches its history.
 // Only consider rows after that prompt and reject any row attributed to a different run.
 const runMessages = singleTurn
   ? messages.slice(messages.indexOf(userMessage) + 1).filter((m) => {
@@ -171,6 +171,7 @@ if (mode === "history") {
   const phases = [
     "before",
     "catalog",
+    "select",
     "deploy",
     "prompt",
     "send",
@@ -182,7 +183,6 @@ if (mode === "history") {
   const stage = existsSync(stageFile) ? read("linear-stage").trim() : "";
   console.log("Linear stage:", phases.includes(stage) ? stage : "prepare");
   for (const file of [
-    "catalog-secret-ref",
     "plugins",
     "plugin-agent",
     "linear-marker",
@@ -202,7 +202,7 @@ if (mode === "history") {
       console.log("Linear HTTP:", http[1]);
     }
     const causes: [string, string][] = [
-      ["Linear is unavailable for this account.", "account-plugin-unavailable"],
+      ["Linear is unavailable in this catalog", "catalog-plugin-unavailable"],
       ["Expected exactly one marked run.", "marked-run-missing-or-ambiguous"],
       [
         "The selected run has no matched successful Linear result and terminal reply.",
@@ -222,8 +222,8 @@ if (mode === "history") {
   if (
     before &&
     after &&
-    JSON.stringify(record(before).repositoryBindings) !==
-      JSON.stringify(record(after).repositoryBindings)
+    JSON.stringify(record(before).repositoryAccess) !==
+      JSON.stringify(record(after).repositoryAccess)
   ) {
     console.log("Linear cause: changed-git-binding");
   }

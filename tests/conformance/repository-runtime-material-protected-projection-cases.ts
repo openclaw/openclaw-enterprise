@@ -12,15 +12,12 @@ import type {
   Namespace,
   SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
-import type { InstalledDriver } from "../../packages/occ/src/index.ts";
+import type { InstalledDriver, OpenClawController } from "../../packages/occ/src/index.ts";
 
 type AdmissionCallback = (input: {
   app: {
-    request(
-      method: "POST",
-      path: string,
-      options: { body: object },
-    ): Promise<{ status: number; data: unknown }>;
+    controller: OpenClawController;
+    principal: { id: string };
     updateAgent(
       namespaceId: string,
       agentId: string,
@@ -33,7 +30,6 @@ type AdmissionCallback = (input: {
   };
   agent: Agent;
   namespace: Namespace;
-  path: string;
   origin: string;
 }) => Promise<{ agent: Agent; source: { id: string } }>;
 
@@ -52,30 +48,21 @@ const admitProtectedMetadata = staticEgressFixture as (
   options: { admitSource: AdmissionCallback },
 ) => Promise<ProtectedFixture>;
 
-function hasSourceId(value: unknown): value is { id: string } {
-  return (
-    typeof value === "object" && value !== null && "id" in value && typeof value.id === "string"
-  );
-}
-
-test("API-admitted protected credential-free metadata projects no inference tools or anonymous reader", async (t) => {
+test("a historical protected credential-free Source projects no inference tools or anonymous reader", async (t) => {
   const f = await admitProtectedMetadata(t, {
-    async admitSource({ app, agent, namespace, path, origin }) {
-      const { status, data: source } = await app.request("POST", path, {
-        body: {
-          name: "identity-only",
-          type: "credential-free-repository-metadata",
-          config: {
-            origin,
-            repository_id: "7311",
-            repository: "fixture/credential-free",
-            agent_id: agent.id,
-            authority: "execution",
-          },
+    async admitSource({ app, agent, namespace, origin }) {
+      const source = await app.controller.createCredentialSource(app.principal.id, {
+        namespaceId: namespace.id,
+        name: "identity-only",
+        type: "credential-free-repository-metadata",
+        config: {
+          origin,
+          repository_id: "7311",
+          repository: "fixture/credential-free",
+          agent_id: agent.id,
+          authority: "execution",
         },
       });
-      assert.equal(status, 201);
-      assert.ok(hasSourceId(source));
       const bound = await app.updateAgent(namespace.id, agent.id, {
         configurationId: agent.configurationId,
         harnessAuth: { method: "runtime" },
@@ -101,10 +88,10 @@ test("API-admitted protected credential-free metadata projects no inference tool
   });
   // The API fixture stores the protected plan. Apply the production Compute admission
   // to that revision and check the release gate and projection with the saved tag.
-  const launchTag = "openshell-codex-launch:v1:";
+  const launchTag = "http-chat:v1:openshell-codex-launch:v1:";
   assert.equal(driver.admitRevision(r), launchTag);
-  assert.equal(ordinary.admitRevision(r), undefined);
-  assert.equal(driver.admitRevision({ ...r, sandboxDriverId: "foreign-sandbox" }), undefined);
+  assert.equal(ordinary.admitRevision(r), "http-chat:v1:");
+  assert.equal(driver.admitRevision({ ...r, sandboxDriverId: "foreign-sandbox" }), "http-chat:v1:");
   const tagged = {
     ...r,
     egressPlan: r.egressPlan,

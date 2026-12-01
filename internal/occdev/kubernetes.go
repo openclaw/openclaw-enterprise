@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -310,7 +309,9 @@ func (r *runner) importDevelopmentImage(ctx context.Context, s *developmentState
 		}
 		defer func() {
 			if _, err := r.output(context.WithoutCancel(ctx), r.engine, "image", "rm", selected); err != nil {
-				resultErr = errors.Join(resultErr, fmt.Errorf("remove development staging image: %w", err))
+				cleanupErr := fmt.Errorf("remove development staging image %s: %w", selected, err)
+				fmt.Fprintf(r.opts.Err, "Warning: could not remove development staging image %s; remove it with `%s image rm %s`: %v\n", selected, r.engine, selected, err)
+				resultErr = joinStartupCleanup(resultErr, cleanupErr)
 			}
 		}()
 	}
@@ -341,7 +342,7 @@ func (r *runner) importDevelopmentImage(ctx context.Context, s *developmentState
 	archive := filepath.Join(s.directory, developmentImportArchive(selected))
 	defer func() {
 		if err := os.Remove(archive); err != nil && !os.IsNotExist(err) {
-			resultErr = errors.Join(resultErr, fmt.Errorf("remove development image archive: %w", err))
+			resultErr = joinStartupCleanup(resultErr, fmt.Errorf("remove development image archive: %w", err))
 		}
 	}()
 	// The staging tag names one complete image once it points at the platform
@@ -438,7 +439,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"secret":        map[string]any{"id": "secret-kubernetes", "configuration": map[string]any{"authentication": auth}},
 			"compute": map[string]any{"id": "compute-kubernetes", "configuration": map[string]any{
 				"authentication": auth, "images": map[string]any{"gateway": reference, "agent": reference, "requireImmutableDigest": true},
-				"resources":                   map[string]any{"gateway": gatewayResources, "agent": harnessResources, "namespace": map[string]any{"quota": map[string]string{"pods": "10"}, "containerDefaults": resources}},
+				"resources":                   map[string]any{"gateway": gatewayResources, "agent": harnessResources, "namespace": map[string]any{"quota": map[string]string{"pods": "20"}, "containerDefaults": resources}},
 				"network":                     map[string]any{"dns": map[string]any{"namespace": "kube-system", "podLabels": map[string]string{"k8s-app": "kube-dns"}}, "gatewayPort": 8080, "gatewayTrustedProxyCidrs": []string{"127.0.0.1/32"}, "pluginStatusProxySourceCidrs": []string{statusProxySource}, "gatewayClients": []any{map[string]any{"namespace": gatewayClientNamespace, "podLabels": map[string]string{"app.kubernetes.io/name": "occ-kubernetes-dev-client"}}}},
 				"servicePrincipalCredentials": map[string]any{"mode": "projectedServiceAccountToken", "audience": "openclaw-enterprise", "expirationSeconds": 900},
 				"runtime":                     map[string]any{"gatewayStorageClassName": "local-path", "transportSecretPrefix": "openclaw-agent-transport", "gatewayNodeSelector": map[string]string{"kubernetes.io/hostname": "k3d-" + s.Cluster + "-server-0"}},
@@ -481,10 +482,8 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"port":    8080,
 		}
 		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, openShell.workspaceResources, harnessResources)
-		config["drivers"].(map[string]any)["credential_gateway"] = map[string]any{
-			"id": openShellCredentialGatewayID,
-			// Native OpenClaw uses Node; retain both architecture-specific Codex allowances.
-			"configuration": map[string]any{"binaries": append(openShellCodexBinaries(), "/usr/local/bin/node")},
+		config["drivers"].(map[string]any)["token_service"] = map[string]any{
+			"id": "occ", "configuration": map[string]any{},
 		}
 		config["backend"] = []any{openShellBackendConfiguration(s)}
 	}
@@ -495,10 +494,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 	return exclusiveWrite(filepath.Join(s.directory, "installation.yaml"), data, 0644)
 }
 
-const (
-	openShellSandboxID           = "sandbox-openshell-development"
-	openShellCredentialGatewayID = "credential-gateway-openshell-development"
-)
+const openShellSandboxID = "sandbox-openshell-development"
 
 // Match the kernel-resolved executable on both architectures of the pinned runtime.
 // The container engine may run remotely, so the launcher's architecture is not authoritative.
@@ -509,11 +505,10 @@ func openShellCodexBinaries() []string {
 	}
 }
 
-// openShellBackendConfiguration owns the gateway connection shared by the Sandbox and
-// Credential Gateway Drivers.
+// openShellBackendConfiguration owns the OpenShell management connection.
 func openShellBackendConfiguration(s *developmentState) map[string]any {
 	if s.authenticatedOpenShell() {
-		drivers := map[string]string{"sandbox": openShellSandboxID, "credential_gateway": openShellCredentialGatewayID}
+		drivers := map[string]string{"sandbox": openShellSandboxID}
 		return map[string]any{
 			"id": "openshell", "type": "openshell",
 			"configuration": map[string]any{
@@ -538,7 +533,7 @@ func openShellBackendConfiguration(s *developmentState) map[string]any {
 			"insecureTransport": "network-policy",
 			"requestTimeoutMs":  30000,
 		},
-		"drivers": map[string]string{"sandbox": openShellSandboxID, "credential_gateway": openShellCredentialGatewayID},
+		"drivers": map[string]string{"sandbox": openShellSandboxID},
 	}
 }
 
@@ -554,8 +549,8 @@ func openShellInstallationConfiguration(s *developmentState, workspaceResources 
 	return map[string]any{
 		"id": openShellSandboxID,
 		"configuration": map[string]any{
+			"integrationMode": "legacy",
 			"gateway": map[string]any{
-				"workspaceMode": "operator",
 				"operatorNamespaceLabels": map[string]string{
 					openShellOperatorNamespaceLabel: openShellOperatorNamespaceValue,
 				},
@@ -579,8 +574,7 @@ func openShellInstallationConfiguration(s *developmentState, workspaceResources 
 				},
 			},
 			"kubernetes": map[string]any{
-				"runtimeClassName": openShellRuntimeClass,
-				"userNamespaces":   false,
+				"userNamespaces": false,
 				// Provider-owned Harness Pods need the same budget as Compute-owned
 				// Harnesses; otherwise the namespace's smaller default applies.
 				"agentResources":   harnessResources,
@@ -600,9 +594,13 @@ func openShellInstallationConfiguration(s *developmentState, workspaceResources 
 	}
 }
 
-// prepareDevelopmentCodexSandbox verifies the owned node before either local
-// control-plane profile selects a dedicated Codex runtime.
+// prepareDevelopmentCodexSandbox verifies workspace-write confinement unless the
+// caller explicitly selects full-access development verification.
 func (r *runner) prepareDevelopmentCodexSandbox(ctx context.Context, state *developmentState, runtimeImage string, timeoutSeconds int) (string, error) {
+	if r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] == "danger-full-access" {
+		fmt.Fprintln(r.opts.Out, "Workspace-write sandbox proof is not applicable and was not performed: danger-full-access was explicitly selected.")
+		return "", nil
+	}
 	fmt.Fprintln(r.opts.Out, "Verifying the dedicated Codex sandbox on the owned k3d node...")
 	command := r.command(ctx, "node", "scripts/prepare-development-codex-seccomp.ts", state.directory, runtimeImage, strconv.Itoa(timeoutSeconds))
 	command.Stderr = r.opts.Err

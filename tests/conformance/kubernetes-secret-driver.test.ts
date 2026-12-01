@@ -16,7 +16,7 @@ import {
   untilSent,
   withRetryTimers,
 } from "../helpers/kubernetes-core-api.ts";
-import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.mjs";
+import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import type { Secret, SecretBackendRef } from "../../packages/contracts/src/index.ts";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import { registerSecretRequestCases } from "./kubernetes-secret-driver-request-cases.ts";
@@ -397,6 +397,21 @@ test("kubernetes-secret-driver conditional writes preserve concurrent changes an
   const winner = results[0] ? "first-poller" : "second-poller";
   assert.equal(await driver.withValue(secret, async (value) => value), winner);
   assert.equal(requireStoredSecret(client, key).metadata.resourceVersion, "2");
+});
+
+test("private custody admits one replacement of an observed credential", async () => {
+  const { driver } = namespacedDriver();
+  const store = driver.privateSecrets;
+  const ref = { installationId: `ins_${randomUUID()}`, id: "fixture-grant" };
+  await store.create(ref, "current");
+  assert.equal(await store.compareAndSwap(ref, "stale", "refused"), false);
+  // Both writes start from the same value. The Driver supplies Kubernetes' version precondition.
+  const results = await Promise.all([
+    store.compareAndSwap(ref, "current", "first"),
+    store.compareAndSwap(ref, "current", "second"),
+  ]);
+  assert.deepEqual([...results].sort(), [false, true]);
+  assert.equal(await store.withValue(ref, async (value) => value), results[0] ? "first" : "second");
 });
 
 test("kubernetes-secret-driver delete reports inaccessible backends instead of idempotent success", async (t) => {

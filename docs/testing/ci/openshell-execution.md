@@ -9,13 +9,12 @@ For triggers and invocation, start with that workflow page.
 Full advisory OpenShell runs use one Ubuntu 24.04 runner per file from the
 [OpenShell manifest](../../../scripts/ci/test-suites/openshell.json). The files run in
 parallel across separate VMs, with at most ten OpenShell jobs active.
-Gateway policy, network policy, credential replacement, live withdrawal, upstream outages, and
-Gateway/OAuth recovery use separate installations and databases. Each workflow
-keeps its dependent operations serial, including recovery before later assertions.
+Gateway tool policy, live withdrawal, and upstream outages use separate
+installations and databases. Each workflow checks recovery before it tests the next failure.
 The upstream workflow replaces the Harness used by its positive model turns before
 redirecting DNS to the untrusted TLS receiver. It requires a rejected handshake
 at that receiver, with no completed handshake or HTTP request.
-OAuth expiry and model failure bounds are unchanged. The shared
+The shared
 [scenario implementation](../../../tests/helpers/openshell-sandbox-workflows.mjs)
 registers only the workflow selected by each test entry point. The two first-Agent files provision and clean up
 through Local Setup. Hosted focused preparation restores the main-only BuildKit
@@ -153,7 +152,7 @@ emits one workspace-entry marker that sets `truncated` if received; later
 invocations still run but emit no installation records. These intervals do not
 establish model execution or whole-file success.
 
-When a measured operation rejects, the [stage helper](../../../tests/helpers/openshell-stage.mjs)
+When a measured operation rejects, the [stage helper](../../../tests/helpers/openshell-stage.ts)
 emits an `openshell-stage-failure` record before fixture cleanup. The CI runner
 shows its fixed category/code and workflow owner in the live log; direct Node
 runs show the structured progress record. The workflow owner is not the throw
@@ -191,7 +190,7 @@ initialization, running, readiness, and observation. They retain no Pod identity
 or configuration. Pod readiness timing does not replace the model and required
 worker proof.
 
-`tests/helpers/local-first-agent-native.mjs:nativeWorkerPlacementObservation`
+`tests/helpers/local-first-agent-native-placement.ts:nativeWorkerPlacementObservation`
 classifies public placement errors and projects environment/tunnel states, node
 connection and capability counts, and exact workspace-node matches. The expected
 node comes from the selected revision's Gateway Pod. Failure reads of

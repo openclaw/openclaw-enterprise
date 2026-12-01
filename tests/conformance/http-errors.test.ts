@@ -9,13 +9,6 @@ import {
   ConfigurationOwnershipError,
   ConfigurationValidationError,
 } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
-import {
-  isStaleGeneration,
-  message,
-  namespaceListNeed,
-  PROVISIONING_REFUSAL_CODES,
-  preAdmissionRefusal,
-} from "../../apps/controller/src/console/agents/list.mts";
 import { requestedValues } from "../../apps/controller/src/http/caller-denial.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import {
@@ -25,6 +18,7 @@ import {
   type ResourceRef,
 } from "../../packages/contracts/src/index.ts";
 import { normalizeRequestSecretBindings } from "../../packages/occ/src/agent-provisioning.ts";
+import { driverOperation } from "../../packages/occ/src/driver-operation.ts";
 import {
   AgentCredentialSourceBindingError,
   AgentDeletingError,
@@ -78,16 +72,14 @@ import {
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
   StoredCredentialSourceConfigError,
+  TokenServiceSourceInputError,
+  type TokenServiceSourceInputReason,
 } from "../../packages/occ/src/index.ts";
 import {
   AGENT_DELETING,
   AGENT_NAME_CONFLICT,
   agentPrincipalDenied,
-  AUTHORIZATION_HEADER_REFUSED,
   callerDenied,
-  CONSOLE_ACCESS_DENIED,
-  CREDENTIAL_GATEWAY_NOT_CONFIGURED,
-  CREDENTIAL_REQUIRED,
   CREDENTIAL_PROXY_INSTALLATION_PREVIEW,
   DEPENDENCY_UNAVAILABLE,
   GENERIC_DENIAL,
@@ -96,13 +88,30 @@ import {
   PROXY_REGISTRATION_UNAVAILABLE,
   RESOURCE_CONFLICT,
   RESOURCE_NOT_FOUND,
-  runtimeLogSourceUnavailable,
-  SERVICE_ACCOUNT_BACKEND_MISMATCH,
-  SERVICE_ACCOUNT_NO_BACKEND_BINDING,
-  serviceKeyOutsideNamespace,
   storedCredentialSourceConfig,
   dedicatedOpenClawSandboxRefusal,
 } from "../helpers/refusal-text.mjs";
+import {
+  CREDENTIAL_GATEWAY_NOT_CONFIGURED,
+  SERVICE_ACCOUNT_BACKEND_MISMATCH,
+  SERVICE_ACCOUNT_NO_BACKEND_BINDING,
+} from "../helpers/refusal-credential-admission.ts";
+import { runtimeLogSourceUnavailable } from "../helpers/refusal-configuration-runtime.ts";
+import { CONSOLE_ACCESS_DENIED } from "../helpers/refusal-access.ts";
+import {
+  AUTHORIZATION_HEADER_REFUSED,
+  CREDENTIAL_REQUIRED,
+  serviceKeyOutsideNamespace,
+} from "../helpers/request-admission-expectations.ts";
+import { importConsoleModule } from "../helpers/console-browser-module.ts";
+
+const {
+  isStaleGeneration,
+  message,
+  namespaceListNeed,
+  PROVISIONING_REFUSAL_CODES,
+  preAdmissionRefusal,
+} = await importConsoleModule("agents/list.mjs");
 
 // Text that must never reach a client: the mappings below that answer with fixed text are
 // checked with an error carrying this message.
@@ -283,7 +292,7 @@ const cases = [
       status: 409,
       code: "REPOSITORY_GIT_PROFILE_UNSUPPORTED",
       message:
-        "To use more than one repository, set each one to use its approved GitHub App permissions. API callers: set `profile` to `github-repository` for each entry in `repositoryBindings`.",
+        "To use more than one repository, set each one to use its approved GitHub App permissions. API callers: set `profile` to `github-repository` for each entry in `repositoryAccess.repositories`.",
     },
   ],
   [
@@ -484,7 +493,7 @@ const cases = [
       status: 400,
       code: "INVALID_REQUEST",
       message:
-        "Installation-wide repository access (profile github-installation) must be the Agent's only repository selection. Remove the other entries from repositoryBindings or repositoryAccess.repositories, or select each repository with its own profile instead.",
+        "Installation-wide repository access (profile github-installation) must be the Agent's only repository selection. Remove the other entries from repositoryAccess.repositories, or select each repository with its own profile instead.",
     },
   ],
   [
@@ -590,12 +599,42 @@ const cases = [
     { status: 400, code: "INVALID_REQUEST", message: "The supplied configuration is invalid." },
   ],
   [
+    "TokenService source input rejection keeps fixed guidance without leaking driver text",
+    new TokenServiceSourceInputError(INTERNAL),
+    {
+      status: 400,
+      code: "INVALID_REQUEST",
+      message:
+        "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
+    },
+  ],
+  [
+    "TokenService line-break rejection names CR and LF without leaking driver text",
+    new TokenServiceSourceInputError(INTERNAL, "line_break_not_allowed"),
+    {
+      status: 400,
+      code: "INVALID_REQUEST",
+      message:
+        "Static credentials for this TokenService must not contain carriage returns (CR) or line feeds (LF).",
+    },
+  ],
+  [
+    "TokenService source input rejection ignores unrecognized reasons",
+    new TokenServiceSourceInputError(INTERNAL, INTERNAL as TokenServiceSourceInputReason),
+    {
+      status: 400,
+      code: "INVALID_REQUEST",
+      message:
+        "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.",
+    },
+  ],
+  [
     "a channel credential with the wrong token role",
     new ChannelCredentialError("role_mismatch", "/channels/slack/botToken"),
     {
       status: 400,
       code: "CHANNEL_CREDENTIAL_ROLE_MISMATCH",
-      message: "The selected Secret has the wrong token role for this field.",
+      message: "The selected credential has the wrong token role for this field.",
       details: [{ path: "/channels/slack/botToken", code: "INVALID_VALUE" }],
     },
   ],
@@ -605,7 +644,7 @@ const cases = [
     {
       status: 400,
       code: "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED",
-      message: "The channel provider rejected this credential. Check the selected Secret.",
+      message: "The channel provider rejected the selected credential. Check it and retry.",
       details: [{ path: "/channels/slack/botToken", code: "INVALID_VALUE" }],
     },
   ],
@@ -615,7 +654,7 @@ const cases = [
     {
       status: 400,
       code: "CHANNEL_CREDENTIAL_BINDING_REQUIRED",
-      message: "Select an environment-backed Secret for this channel credential.",
+      message: "Select a bound environment credential for this channel field.",
       details: [{ path: "/channels/slack/appToken", code: "INVALID_VALUE" }],
     },
   ],
@@ -628,7 +667,7 @@ const cases = [
     {
       status: 400,
       code: "CHANNEL_CREDENTIAL_BINDING_REQUIRED",
-      message: "Select an environment-backed Secret for this channel credential.",
+      message: "Select a bound environment credential for this channel field.",
       details: [{ path: "/channels/slack/accounts", code: "INVALID_VALUE" }],
     },
   ],
@@ -648,7 +687,7 @@ const cases = [
     {
       status: 400,
       code: "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED",
-      message: "The channel provider rejected the selected credential. Check the Secret and retry.",
+      message: "The channel provider rejected the selected credential. Check it and retry.",
     },
   ],
   [
@@ -1133,7 +1172,7 @@ const cases = [
       status: 503,
       code: "DEPENDENCY_UNAVAILABLE",
       message:
-        "OCC could not reach the sign-in service at auth.openai.com. An operator must allow HTTPS egress from the API Pods to it (Helm api.modelDiscoveryCidrs), then try again.",
+        "OCC could not reach the sign-in service at auth.openai.com. Ask an operator to check API Pod DNS, routing, and HTTPS connectivity, then try again.",
     },
   ],
   [
@@ -1413,4 +1452,32 @@ test("the console shows a named denial unless the view names the grant itself", 
   const need = namespaceListNeed("Secrets");
   assert.equal(message(denial(named), false, need), namespaceListDenied("Secrets"));
   assert.equal(message({ ...denial(named), refusal: "View refusal." }), "View refusal.");
+});
+
+test("driverOperation preserves allowlisted TokenService input reasons while redacting driver text", async () => {
+  await assert.rejects(
+    driverOperation(async () => {
+      throw new TokenServiceSourceInputError(INTERNAL, "line_break_not_allowed");
+    }, "TokenService"),
+    (error: unknown) => {
+      assert.ok(error instanceof TokenServiceSourceInputError);
+      assert.equal(error.message, "The TokenService rejected the source input.");
+      assert.equal(error.reason, "line_break_not_allowed");
+      assert.equal(error.message.includes(INTERNAL), false);
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    driverOperation(async () => {
+      throw new TokenServiceSourceInputError(INTERNAL, INTERNAL as TokenServiceSourceInputReason);
+    }, "TokenService"),
+    (error: unknown) => {
+      assert.ok(error instanceof TokenServiceSourceInputError);
+      assert.equal(error.message, "The TokenService rejected the source input.");
+      assert.equal(error.reason, undefined);
+      assert.equal(error.message.includes(INTERNAL), false);
+      return true;
+    },
+  );
 });

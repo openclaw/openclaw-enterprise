@@ -3,14 +3,14 @@ import { readFileSync, watch, writeFileSync } from "node:fs";
 import test from "node:test";
 
 const repositoryUrl = readFileSync(new URL("repository-url", import.meta.url), "utf8");
-const { runOpenShellStage }: typeof import("../helpers/openshell-stage.mjs") = await import(
-  new URL("tests/helpers/openshell-stage.mjs", repositoryUrl).href
+const { runOpenShellStage }: typeof import("../helpers/openshell-stage.ts") = await import(
+  new URL("tests/helpers/openshell-stage.ts", repositoryUrl).href
 );
 const { boundedTeardown }: typeof import("../helpers/bounded-teardown.ts") = await import(
   new URL("tests/helpers/bounded-teardown.ts", repositoryUrl).href
 );
-const { openShellProgressPrefix }: typeof import("../../scripts/ci/openshell-progress.mjs") =
-  await import(new URL("scripts/ci/openshell-progress.mjs", repositoryUrl).href);
+const { openShellProgressPrefix }: typeof import("../../scripts/ci/openshell-progress.ts") =
+  await import(new URL("scripts/ci/openshell-progress.ts", repositoryUrl).href);
 
 test("original failure", async (t) => {
   const { context } = boundedTeardown(t);

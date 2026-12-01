@@ -1,20 +1,20 @@
 import { createReplacementNodeObservation } from "./openshell-workspace-node-observation.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
-import { runOpenShellStage } from "./openshell-stage.mjs";
+import { runOpenShellStage } from "./openshell-stage.ts";
+import { hasOrderedDurableCommands } from "./openshell-durable-command-proof.ts";
 import { observeOpenShellPermissionRefusal } from "./openshell-permission-diagnostic.ts";
-import { openShellTurnoverQualification } from "../../scripts/ci/reporter.ts";
 import {
-  openShellGatewayGrpcChannel,
-  openShellGatewayGrpcMetadata,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { fileURLToPath } from "node:url";
-import { isWorkspaceNodeDeviceId } from "../../packages/utils/src/index.ts";
+  assertOpenShellModelId,
+  normalizeOpenShellModelId,
+} from "../../scripts/ci/openshell-model-inputs.ts";
+import { openShellGatewayErrorForm } from "../../scripts/ci/reporter-measurements.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { defaultAgentModel } from "../../apps/controller/src/console/agents/starter-model.mts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { normalizeOpenAiBaseUrl } from "../../apps/controller/src/drivers/openai-endpoint.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell.ts";
+import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -22,10 +22,9 @@ import {
   redactLogLine,
 } from "../../scripts/ci/failure-redaction.ts";
 import assert from "node:assert/strict";
-import { isArray, readString, record } from "./egress-observation-values.ts";
+import { readString, record } from "./egress-observation-values.ts";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import dns from "node:dns";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -37,14 +36,14 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { inflateRawSync } from "node:zlib";
-import { createAuthenticatedControllerRequest } from "../helpers/auth-session.mjs";
+import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
-import { selectPolicyProbeCommand } from "./openshell-policy-probe.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { assertNativeCronRunSucceeded } from "./native-cron-evidence.ts";
 import {
-  assertNativeCronRunSucceeded,
+  assertNoSecretMaterial,
   createNativePluginAssertions,
-} from "../helpers/plugin-driver-real.mjs";
+} from "./native-plugin-assertions.ts";
 import {
   assertCodexPolicyChild,
   findCodexPolicyChild,
@@ -52,18 +51,16 @@ import {
   readCodexPolicyAgent,
 } from "./codex-policy-thread-evidence.ts";
 import {
-  assertAllowedCredentialRoute,
   assertExposedCodexInitializes,
   createOpenShellInstallationConfiguration,
   createOpenShellKubernetesFixture,
+  createOpenShellTokenServiceInstallationConfiguration,
   createOpenShellServiceLoopbackLookup,
   OPENSHELL_KUBERNETES_WORKLOAD_IDENTITY,
   OpenShellDeploymentFailedError,
   openShellAgentName,
   openShellGatewayName,
   openshellHash as hash,
-  failedRecoveryDiagnostic,
-  outageAttemptRead,
   registerOpenShellInstallationCleanups,
   waitForOpenShellRevisionActivation,
 } from "../helpers/openshell-kubernetes-real.mjs";
@@ -78,67 +75,30 @@ import {
 } from "../helpers/kubernetes-real.ts";
 import {
   assertGatewayPolicyRunSucceeded,
-  openShellStaleRelay,
-  openShellSettingsChange,
   observeSandboxProbe,
   observedTurn,
-  tokenEchoDigest,
-  tokenEchoReply,
-  summarizeWorkerEvents,
   createOpenShellWorkerLogEmitter,
-  workerDiagnosticLines,
   workerFailureDetail,
   rethrowOpenShellFailure,
 } from "../helpers/k3d-failure-diagnostics.ts";
 import {
   createEnvoyWorkspaceGatewayPlan,
   ensureEnvoyGatewayControllers,
-  startWorkspaceGatewayHostRelay,
 } from "../helpers/envoy-workspace-gateway.mjs";
+import { startWorkspaceGatewayHostRelay } from "./workspace-gateway-host-relay.ts";
+import { issueServingCertificate } from "./keycloak-issuer-material.ts";
+import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.mjs";
 import {
-  defaultKeycloakImage,
-  issueServingCertificate,
-  keycloakServiceClient,
-  keycloakUserClient,
-  startKeycloak,
-} from "../helpers/keycloak-real.mjs";
-
-/** @param {unknown} turn */
-function turnMessages(turn) {
-  const items = record(turn).items;
-  assert.ok(isArray(items), "expected Codex turn messages");
-  return items.map((message) => {
-    assert.ok(message != null, "expected a Codex message");
-    return record(message);
-  });
-}
-
-/** @param {unknown} turn */
-function completedTurnItems(turn) {
-  return turnMessages(turn)
-    .filter(({ method }) => method === "item/completed")
-    .map(({ params }) => record(params).item);
-}
+  pollReplacementActivation,
+  redeployOpenShellReplacement,
+} from "./openshell-replacement-activation.ts";
+import {
+  diagnosticQuery,
+  diagnosticQueryTimeoutMs,
+  writeWorkerCompletionDiagnostics,
+} from "./openshell-worker-diagnostics.ts";
 
 const executeFile = promisify(execFile);
-const selectedScenario = process.env.OCC_TEST_OPENSHELL_SCENARIO ?? "full";
-assert.ok(
-  ["full", "network-policy", "plugin-install"].includes(selectedScenario),
-  "Unknown OpenShell scenario.",
-);
-const networkPolicyOnly = selectedScenario === "network-policy";
-const pluginInstallOnly = selectedScenario === "plugin-install";
-const installationPluginId =
-  process.env.OCC_TEST_CODEX_INSTALL_PLUGIN_ID ?? "codex-plugin:linear@openai-curated-remote";
-const pluginArtifactHosts = Object.freeze([
-  "sdmntprsouthcentralus.oaiusercontent.com",
-  "sdmntprwestcentralus.oaiusercontent.com",
-  "sdmntprcentralus.oaiusercontent.com",
-  "sdmntprwestus.oaiusercontent.com",
-  "sdmntprbrazilsouth.oaiusercontent.com",
-  "sdmntprwestus2.oaiusercontent.com",
-]);
-
 const kubeconfigPath = process.env.OCC_TEST_KUBERNETES_KUBECONFIG;
 const kubernetesContext = process.env.OCC_TEST_KUBERNETES_CONTEXT;
 const runtimeImage = process.env.OCC_TEST_KUBERNETES_RUNTIME_IMAGE;
@@ -154,10 +114,8 @@ const openShellSupervisorImage = process.env.OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE
 const openShellHelmPath = process.env.OCC_TEST_OPENSHELL_HELM;
 const openShellHelmChart = process.env.OCC_TEST_OPENSHELL_HELM_CHART;
 const openShellWorkspaceHelmChart = process.env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART;
-const openShellRuntimeClass = process.env.OCC_TEST_OPENSHELL_RUNTIME_CLASS ?? "openshell-sandbox";
-const providerModel = (process.env.OCC_TEST_OPENAI_MODEL ?? defaultAgentModel).replace(
-  /^(?:openai|codex)\//,
-  "",
+const providerModel = normalizeOpenShellModelId(
+  process.env.OCC_TEST_OPENAI_MODEL ?? defaultAgentModel,
 );
 const openShellModelBaseUrl = process.env.OCC_TEST_OPENSHELL_MODEL_BASE_URL?.trim() || undefined;
 const modelCredentialVariable =
@@ -239,7 +197,6 @@ if (demoStatePath !== undefined) {
   process.once("SIGTERM", resolveDemoStop);
 }
 const portableCommandArgumentBytes = 30 * 1024;
-const diagnosticQueryTimeoutMs = 3_000;
 const observerPoolConnectionTimeoutMs = 5_000;
 const controllerRequire = createRequire(
   new URL("../../apps/controller/package.json", import.meta.url),
@@ -254,7 +211,6 @@ const fixture = createOpenShellKubernetesFixture({
   openShellGatewayImage,
   openShellSandboxImage,
   openShellSupervisorImage,
-  openShellRuntimeClass,
   openShellHelmPath,
   openShellHelmChart,
   openShellWorkspaceHelmChart,
@@ -278,6 +234,7 @@ const {
   assertProviderOwnedHarness,
   assertWorkspaceMounts,
   assertApprovedOpenShellPrivileges,
+  assertRestrictedPodSecurity,
   assertGatewayBootstrapPolicies,
   assertNoSecretBytes,
   requestCodexTurnFromGatewayPod,
@@ -465,27 +422,55 @@ export async function createScopedController(context, identifier, platformNamesp
   return { ...identity, tokenMintedAt, tenantRole, apiSecretRole, apiIdentity };
 }
 
+function nativeGatewayConfiguration(gateway, gatewayAuth) {
+  return {
+    ...gateway,
+    auth: {
+      ...gatewayAuth.auth,
+      password: gateway.auth.password,
+    },
+    allowRealIpFallback: gatewayAuth.allowRealIpFallback,
+    trustedProxies: gatewayAuth.trustedProxies,
+  };
+}
+
 function nativeCodexConfiguration(gatewayAuth) {
   const configuration = createHarnessConfiguration("codex", providerModel);
   if (gatewayAuth !== undefined) {
-    configuration.gateway = {
-      ...configuration.gateway,
-      auth: {
-        ...gatewayAuth.auth,
-        password: {
-          source: "env",
-          provider: "default",
-          id: "OPENCLAW_GATEWAY_PASSWORD",
-        },
-      },
-      allowRealIpFallback: gatewayAuth.allowRealIpFallback,
-      trustedProxies: gatewayAuth.trustedProxies,
-    };
+    configuration.gateway = nativeGatewayConfiguration(configuration.gateway, gatewayAuth);
   }
   // Native Codex tools are one capability; a narrow allowlist disables that surface.
   // OpenShell supplies the filesystem and network boundaries verified below.
   configuration.tools = { profile: "full" };
   return configuration;
+}
+
+function modelNetworkGrants(architecture, modelProvider, harnessId) {
+  const preset = resolveModelCredentialPreset({
+    presetId: modelSourceType,
+    configuration:
+      harnessId === "codex"
+        ? nativeCodexConfiguration()
+        : createHarnessConfiguration("openclaw", providerModel),
+    harness: { id: harnessId, mode: "dedicated", configuration: { modelProvider } },
+  });
+  assert.ok(preset, "The Installation requires an approved model credential preset.");
+  const platform = { amd64: "x64", arm64: "arm64" }[architecture];
+  assert.ok(platform, "The Installation requires a supported Kubernetes node architecture.");
+  const binaries = preset.defaultBinary
+    ? [preset.defaultBinary]
+    : preset.binaries.filter((path) => path.includes(`-linux-${platform}/`));
+  assert.equal(binaries.length, 1, "Select exactly one runtime executable for model requests.");
+  const destinations = new Map(
+    preset.destinations.map(({ host, port }) => [`${host}:${port}`, { host, port }]),
+  );
+  // The ceiling allows admission to install the preset's exact HTTP methods and paths.
+  return [...destinations.values()].map(({ host, port }, index) => ({
+    id: `model-${index}`,
+    binary: binaries[0],
+    host,
+    ports: [{ from: port, to: port }],
+  }));
 }
 
 function nativeOpenClawConfiguration(gatewayAuth, controlUiOrigins = []) {
@@ -506,22 +491,10 @@ function nativeOpenClawConfiguration(gatewayAuth, controlUiOrigins = []) {
     id: "OPENAI_API_KEY",
   };
   if (gatewayAuth !== undefined) {
-    configuration.gateway = {
-      ...configuration.gateway,
-      auth: {
-        ...gatewayAuth.auth,
-        password: {
-          source: "env",
-          provider: "default",
-          id: "OPENCLAW_GATEWAY_PASSWORD",
-        },
-      },
-      allowRealIpFallback: gatewayAuth.allowRealIpFallback,
-      trustedProxies: gatewayAuth.trustedProxies,
-      ...(controlUiOrigins.length === 0
-        ? {}
-        : { controlUi: { enabled: true, allowedOrigins: controlUiOrigins } }),
-    };
+    configuration.gateway = nativeGatewayConfiguration(configuration.gateway, gatewayAuth);
+    if (controlUiOrigins.length !== 0) {
+      configuration.gateway.controlUi = { enabled: true, allowedOrigins: controlUiOrigins };
+    }
   }
   return configuration;
 }
@@ -530,79 +503,6 @@ function workspaceGatewayHostname(workspaceGateway) {
   return `occ-gateway-${hash(
     `${workspaceGateway.routing.gatewayNamespace}/${workspaceGateway.routing.gatewayName}`,
   )}.${workspaceGateway.routing.envoyNamespace}.svc.cluster.local`;
-}
-
-async function diagnosticQuery(pool, text, values) {
-  return pool.query({ text, values, query_timeout: diagnosticQueryTimeoutMs });
-}
-
-async function readWorkerRevisionState(pool, { namespaceId, agentId, revisionId }) {
-  const [agent, revision, work] = await Promise.all([
-    diagnosticQuery(
-      pool,
-      "SELECT active_revision_id FROM occ.agents WHERE namespace_id = $1 AND id = $2",
-      [namespaceId, agentId],
-    ),
-    diagnosticQuery(
-      pool,
-      `SELECT revision_number
-       FROM occ.agent_revisions
-       WHERE namespace_id = $1 AND agent_id = $2 AND id = $3`,
-      [namespaceId, agentId, revisionId],
-    ),
-    diagnosticQuery(
-      pool,
-      `SELECT revision_id, namespace_target, state, attempt_count, completed_at IS NOT NULL AS completed
-       FROM occ.controller_work
-       WHERE namespace_id = $1 AND (revision_id = $2 OR agent_id = $3)
-       ORDER BY updated_at DESC, created_at DESC
-       LIMIT 8`,
-      [namespaceId, revisionId, agentId],
-    ),
-  ]);
-
-  return {
-    activeRevisionId: agent.rows[0]?.active_revision_id,
-    revision: revision.rows[0]
-      ? { revisionId, revisionNumber: revision.rows[0].revision_number }
-      : undefined,
-    queue: work.rows.map((row) => ({
-      operation:
-        row.revision_id === null
-          ? row.namespace_target === null
-            ? "work.reconcile"
-            : `namespace.${row.namespace_target}`
-          : "agent_revision.reconcile",
-      revisionId: row.revision_id ?? undefined,
-      state: row.state,
-      attempt: row.attempt_count,
-      completed: row.completed,
-    })),
-  };
-}
-
-// The reporter keeps 1,000 characters of each output line, so the persisted state comes before
-// the event list. Returns the diagnostic for callers that also put it in a failure message.
-async function writeWorkerCompletionDiagnostics(options) {
-  let persisted;
-  try {
-    persisted = await readWorkerRevisionState(options.pool, options);
-  } catch {
-    persisted = { readError: "unavailable" };
-  }
-  const diagnostic = {
-    operation: "agent_revision.reconcile",
-    revisionId: options.revisionId,
-    persisted,
-    events: summarizeWorkerEvents(options.events, options.revisionId),
-  };
-  for (const line of workerDiagnosticLines(diagnostic)) {
-    if (diagnosticDeadlinePassed()) {
-      break;
-    }
-    process.stderr.write(`${line}\n`);
-  }
-  return diagnostic;
 }
 
 async function assertWorkerCompleted(options) {
@@ -1204,13 +1104,6 @@ function integrationGatewayClient(
       observeServiceUrl(created.serviceUrls[""]);
       return created;
     },
-    async getServiceUrl(request, signal) {
-      const serviceUrl = await gateway.getServiceUrl(request, signal);
-      if (serviceUrl !== undefined) {
-        observeServiceUrl(serviceUrl);
-      }
-      return serviceUrl;
-    },
   };
   return new Proxy(gateway, {
     get(target, property) {
@@ -1393,9 +1286,7 @@ function createIntegrationSandboxDriverFactory(
 ) {
   const gatewayState = new Map();
   const endpointClients = new Map();
-  const policyWrites = [];
   const permissionDiagnostics = new Set();
-  let policyWriteBarrier;
   let backendDrivers;
 
   function clientForEndpoint(endpoint) {
@@ -1413,13 +1304,22 @@ function createIntegrationSandboxDriverFactory(
           return value;
         }
         return async (...args) => {
+          const annotations =
+            observeScratchEffect !== undefined && property === "createSandbox"
+              ? args[0].annotations
+              : undefined;
+          const revision = annotations && {
+            id: annotations["openclaw.dev/revision-id"],
+            agentId: annotations["openclaw.dev/agent-id"],
+            namespaceId: annotations["openclaw.dev/namespace-id"],
+          };
           try {
-            if (property === "updatePolicy") {
-              policyWrites.push({ sandbox: args[0].sandbox, requestId: args[0].requestId });
+            if (revision !== undefined) {
+              observeScratchEffect?.("sandbox-create-attempt", revision);
             }
             const result = await value.apply(target, args);
-            if (property === "updatePolicy") {
-              await policyWriteBarrier?.(args[1]);
+            if (revision !== undefined) {
+              observeScratchEffect?.("sandbox-created", revision);
             }
             return result;
           } catch (error) {
@@ -1436,13 +1336,15 @@ function createIntegrationSandboxDriverFactory(
   }
 
   // Each namespace owns a disposable gateway reached through its current port-forward, so the
-  // shared Backend resolves that endpoint at call time for the Credential Gateway Driver.
+  // shared Backend resolves that endpoint at call time for all bundled clients.
   const createBackend = (definition) => {
     backendDrivers = definition.drivers;
+    const configuredGateway = new OpenShellGateway(definition.configuration);
     return Object.freeze({
       id: definition.id,
       drivers: definition.drivers,
       client: {
+        publicRootCertificate: () => configuredGateway.publicRootCertificate(),
         placement(namespaceName) {
           if (namespaceName === undefined) {
             return undefined;
@@ -1562,6 +1464,47 @@ function createIntegrationSandboxDriverFactory(
       `OpenShell gateway endpoint for namespace ${namespaceName} was not initialized.`,
     );
     return state.endpoint;
+  }
+
+  function recordHarnessProvision({ revision, requirements }) {
+    observeScratchEffect?.("harness-provision", revision, {
+      scratchMounts: requirements.workspaceMounts
+        .filter(({ mountPath }) => mountPath === "/sandbox/scratch")
+        .map(({ claimName, subPath, mountPath }) => ({ claimName, subPath, mountPath })),
+    });
+  }
+
+  function observeBundledSandbox(sandbox) {
+    // Keep the Loader-selected instance shared by Compute, the Namespace lifecycle,
+    // and native delivery. The fixture supplies the per-Namespace Helm endpoint.
+    const { ensureNamespace, provisionStagedHarness, cleanup } = sandbox;
+    sandbox.ensureNamespace = async (context) => {
+      await endpointForNamespace(context);
+      return await ensureNamespace.call(sandbox, context);
+    };
+    sandbox.provisionStagedHarness = async (context) => {
+      recordHarnessProvision(context);
+      try {
+        await endpointForNamespace(context, {
+          sandboxServiceAccountName: agentSandboxServiceAccount(context),
+        });
+        return await provisionStagedHarness.call(sandbox, context);
+      } catch (error) {
+        if (!provisioningFailures.has(context.revision.id)) {
+          provisioningFailures.set(context.revision.id, error);
+        }
+        throw error;
+      }
+    };
+    sandbox.cleanup = async (context) => {
+      try {
+        return await cleanup.call(sandbox, context);
+      } finally {
+        if (context.revision === undefined) {
+          await stopGatewayForward(context.namespace.name);
+        }
+      }
+    };
   }
 
   const createDriver = (selection) => {
@@ -1697,11 +1640,7 @@ function createIntegrationSandboxDriverFactory(
         }
       },
       async provisionHarness(context) {
-        observeScratchEffect?.("harness-provision", context.revision, {
-          scratchMounts: context.requirements.workspaceMounts
-            .filter(({ mountPath }) => mountPath === "/sandbox/scratch")
-            .map(({ claimName, subPath, mountPath }) => ({ claimName, subPath, mountPath })),
-        });
+        recordHarnessProvision(context);
         if (
           enableCompatibilityBridges &&
           optionalSecretEnvironment(context.requirements, "OPENCLAW_NODE_SETUP_CODE") === undefined
@@ -1916,11 +1855,8 @@ function createIntegrationSandboxDriverFactory(
       },
     };
   };
-  createDriver.policyWrites = policyWrites;
-  createDriver.setPolicyWriteBarrier = (barrier) => {
-    policyWriteBarrier = barrier;
-  };
   createDriver.createBackend = createBackend;
+  createDriver.observeBundledSandbox = observeBundledSandbox;
   createDriver.sandboxServiceAccountForNamespace = (namespaceName) => {
     const state = gatewayState.get(namespaceName);
     assert.ok(state, `OpenShell gateway for namespace ${namespaceName} was not initialized.`);
@@ -1935,18 +1871,6 @@ function createIntegrationSandboxDriverFactory(
     }
     return clientForEndpoint(state.endpoint);
   };
-  createDriver.enableTurnoverLogging = (namespaceName, sandbox, provider, signal) => {
-    const state = gatewayState.get(namespaceName);
-    assert.ok(state, "The observation requires the existing Namespace gateway.");
-    return enableTurnoverLogging(
-      { endpoint: state.endpoint },
-      clientForEndpoint(state.endpoint),
-      namespaceName,
-      sandbox,
-      provider,
-      signal,
-    );
-  };
   // After the Namespace gateway Pod is replaced, its port-forward has ended. A new one keeps the
   // gateway's Sandbox ServiceAccount; Backend clients resolve the endpoint at call time.
   createDriver.restartGatewayForward = async (namespaceName) => {
@@ -1955,14 +1879,6 @@ function createIntegrationSandboxDriverFactory(
     await stopGatewayForward(namespaceName, prior);
     const forward = await startOpenShellGatewayPortForward(namespaceName);
     gatewayState.set(namespaceName, { ...prior, endpoint: forward.url, forward });
-  };
-  // Ends the Namespace gateway's port-forward but keeps its endpoint, so every client then finds
-  // nothing listening there, as through the Service of a gateway with no Pods, until
-  // restartGatewayForward replaces it.
-  createDriver.closeGatewayForward = async (namespaceName) => {
-    const state = gatewayState.get(namespaceName);
-    assert.ok(state, `OpenShell gateway for namespace ${namespaceName} was not initialized.`);
-    await state.forward.stop();
   };
   createDriver.disposeGatewayForwards = disposeGatewayForwards;
   createDriver.provisioningFailures = provisioningFailures;
@@ -2034,6 +1950,87 @@ function withUnauthorizedTokenSourceDiagnostic(computeDriver, tokenSources) {
   });
 }
 
+async function createInstallationSecretNamespace(
+  context,
+  platformNamespace,
+  controller,
+  workspaceGateway,
+  authorization,
+) {
+  const namespace = `${platformNamespace}-secrets`;
+  await kubectl("create", "namespace", namespace);
+  context.after(() => deleteNamespaceExplained(kubectl, namespace));
+
+  // Match the production chart's installation Secret store and keep Gateway Secrets separate.
+  for (const [account, verbs] of [
+    [controller.apiIdentity.account, ["get", "create", "update", "delete"]],
+    [controller.account, ["get", "delete"]],
+  ]) {
+    const role = `${account}-installation-secrets`;
+    await kubectl(
+      "create",
+      "role",
+      role,
+      "--namespace",
+      namespace,
+      `--verb=${verbs.join(",")}`,
+      "--resource=secrets",
+    );
+    await kubectl(
+      "create",
+      "rolebinding",
+      role,
+      "--namespace",
+      namespace,
+      `--role=${role}`,
+      `--serviceaccount=${platformNamespace}:${account}`,
+    );
+
+    for (const [resourceAttributes, allowed] of [
+      ...["get", "create", "update", "delete", "list", "watch"].map((verb) => [
+        { namespace, verb },
+        verbs.includes(verb),
+      ]),
+      ...[
+        workspaceGateway.caSecretName,
+        workspaceGateway.tlsSecretName,
+        workspaceGateway.apiKeySecretName,
+      ].map((name) => [{ namespace: platformNamespace, verb: "get", name }, false]),
+    ]) {
+      const { status } = await authorization.createSubjectAccessReview({
+        body: {
+          apiVersion: "authorization.k8s.io/v1",
+          kind: "SubjectAccessReview",
+          spec: {
+            user: `system:serviceaccount:${platformNamespace}:${account}`,
+            groups: [
+              "system:serviceaccounts",
+              `system:serviceaccounts:${platformNamespace}`,
+              "system:authenticated",
+            ],
+            resourceAttributes: { resource: "secrets", ...resourceAttributes },
+          },
+        },
+      });
+      assert.ok(status && !status.evaluationError, "Authorizer must evaluate Secret access.");
+      assert.equal(
+        status.allowed,
+        allowed,
+        `Unexpected Secret access for ${account}: ${resourceAttributes.verb} in ${resourceAttributes.namespace}.`,
+      );
+    }
+  }
+  return namespace;
+}
+
+function assertModelCredentialResponse(response, credential) {
+  assertNoSecretMaterial(
+    response,
+    [JSON.stringify(credential).slice(1, -1)],
+    "Model credential response must omit credential bytes.",
+  );
+}
+
 async function prepareProductionInstallation(
   context,
   {
@@ -2041,25 +2038,17 @@ async function prepareProductionInstallation(
     controllerPort,
     controlUiOrigin,
     gatewayManagedMode,
-    withOAuthToolSources = true,
+    withTokenService = false,
+    withPolicyIssuer = false,
     observeReplacementNode = false,
     withScratch = false,
     enableCompatibilityBridges = harnessId === "openclaw",
   } = {},
 ) {
-  const kubeconfig = await validateOpenShellPrerequisites();
-  const policyFixtureUrl = process.env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL;
-  if (harnessId === "codex") {
-    assert.ok(
-      policyFixtureUrl,
-      "The policy revocation fixture requires its same-database migrator URL.",
-    );
-    const app = new URL(databaseUrl);
-    const migrator = new URL(policyFixtureUrl);
-    assert.equal(migrator.host, app.host);
-    assert.equal(migrator.pathname, app.pathname);
-    assert.equal(migrator.username, "occ_migrator");
+  if (process.env.OCC_TEST_OPENSHELL_K3D_REAL === "1") {
+    assertOpenShellModelId(providerModel);
   }
+  const kubeconfig = await validateOpenShellPrerequisites();
   const identifier = randomUUID();
   const platformNamespace = `oce-openshell-${hash(identifier)}`;
   await kubectl("create", "namespace", platformNamespace);
@@ -2108,7 +2097,7 @@ async function prepareProductionInstallation(
     { OpenShellSandboxDriver },
     { GrpcOpenShellGatewayClient },
     { OpenShellGateway },
-    { KubeConfig, KubernetesObjectApi },
+    { AuthorizationV1Api, KubeConfig, KubernetesObjectApi },
   ] = await Promise.all([
     import("pg"),
     import("../../packages/occ/src/state/postgres-state.ts"),
@@ -2123,46 +2112,39 @@ async function prepareProductionInstallation(
   ]);
 
   // The positive integration owns these compatibility mutations. Production controller clients
-  // remain restricted and receive no authority to patch provider-owned resources or read Secrets.
+  // remain restricted and receive no authority to patch provider-owned resources or read Gateway Secrets.
   const operatorConfiguration = new KubeConfig();
   operatorConfiguration.loadFromFile(kubeconfigPath);
   operatorConfiguration.setCurrentContext(kubernetesContext);
   const operatorKubernetes = KubernetesObjectApi.makeApiClient(operatorConfiguration);
 
-  const directory = await mkdtemp(join(tmpdir(), "oce-openshell-sandboxdriver-"));
-  const startupPath = join(directory, "installation.json");
-  const configuration = createOpenShellInstallationConfiguration({
+  const buildInstallation = withTokenService
+    ? createOpenShellTokenServiceInstallationConfiguration
+    : createOpenShellInstallationConfiguration;
+  const configuration = buildInstallation({
     authentication: controller.authentication,
     platformNamespace,
     gatewayImage,
     codexImage,
-    openShellRuntimeClass,
     cluster: "k3d-openshell-sandboxdriver",
   });
-  if (pluginInstallOnly) {
-    configuration.drivers.plugin = [
-      {
-        id: "codex-plugin",
-        configuration: { catalogSource: "openai-curated" },
-      },
-    ];
-    // These are observed native package origins, admitted through ordinary operator
-    // configuration. Keep artifact access credential-free; new origins need review.
-    configuration.drivers.sandbox.configuration.policy.networkPolicies.push({
-      name: "codex-plugin-artifacts",
-      binaries: configuration.drivers.credential_gateway.configuration.binaries.map((path) => ({
-        path,
-      })),
-      endpoints: pluginArtifactHosts.map((host) => ({
-        host,
-        ports: [443],
-        protocol: "rest",
-        // OpenShell 0.1.5 inspects TLS automatically; explicit "terminate" is rejected.
-        enforcement: "enforce",
-        access: "read_only",
-      })),
-    });
+  if (withTokenService) {
+    // The fixture installs and waits for the Namespace-specific Helm release.
+    // Compute supplies the actual workspace claim for each admitted Agent.
+    delete configuration.drivers.sandbox.configuration.gateway.readiness;
+    delete configuration.drivers.sandbox.configuration.kubernetes.sandboxDataMount.claimName;
   }
+  const installationSecretNamespace = withTokenService
+    ? await createInstallationSecretNamespace(
+        context,
+        platformNamespace,
+        controller,
+        workspaceGateway,
+        operatorConfiguration.makeApiClient(AuthorizationV1Api),
+      )
+    : undefined;
+  const directory = await mkdtemp(join(tmpdir(), "oce-openshell-sandboxdriver-"));
+  const startupPath = join(directory, "installation.json");
   // The Codex scenario runs a second Agent beside the first. Each Agent holds about 7 GiB of
   // limits: its 4 GiB Gateway, its Harness and the 1 GiB OpenShell supervisor. A rolling
   // replacement of a Gateway briefly holds another 4 GiB.
@@ -2171,6 +2153,22 @@ async function prepareProductionInstallation(
       protocol: "openai-responses",
       baseUrl: modelBaseUrl,
     };
+  }
+  if (withTokenService) {
+    const { items: nodes } = JSON.parse(await kubectl("get", "nodes", "-o", "json"));
+    const architectures = new Set(nodes.map(({ status }) => status.nodeInfo.architecture));
+    assert.equal(
+      architectures.size,
+      1,
+      "Model credential admission requires a single node architecture.",
+    );
+    configuration.sandboxNetworkPolicyCeiling.push(
+      ...modelNetworkGrants(
+        [...architectures][0],
+        configuration.drivers.compute.configuration.runtime.modelProvider,
+        harnessId,
+      ),
+    );
   }
   configuration.drivers.compute.configuration.resources.namespace.quota["limits.memory"] = "20Gi";
   configuration.drivers.compute.configuration.network.pluginStatusProxySourceCidrs =
@@ -2186,59 +2184,39 @@ async function prepareProductionInstallation(
     configuration.drivers.sandbox.configuration.kubernetes.agentResources.limits.memory =
       configuration.drivers.compute.configuration.resources.agent.limits.memory;
     configuration.drivers.compute.configuration.resources.namespace.quota["limits.memory"] = "16Gi";
-    configuration.drivers.credential_gateway.configuration.binaries = ["/usr/local/bin/node"];
+    if (!withTokenService) {
+      configuration.drivers.credential_gateway.configuration.binaries = ["/usr/local/bin/node"];
+    }
   }
   if (!enableCompatibilityBridges) {
     configuration.drivers.compute.configuration.servicePrincipalCredentials = { mode: "disabled" };
   }
-  // A disposable Keycloak issues OAuth2 tokens over HTTPS signed by a private CA. The Namespace
-  // gateway is configured to trust that CA so it can mint and refresh tokens itself.
-  const keycloak =
-    harnessId === "codex" && withOAuthToolSources
-      ? await startKeycloak({
-          context,
-          kubectl,
-          waitFor,
-          startPortForwardTarget: fixture.startPortForwardTarget,
-          image: process.env.OCC_TEST_KEYCLOAK_IMAGE ?? defaultKeycloakImage,
-          scopedClients: {
-            "policy-reader": ["sandbox:read"],
-            "policy-recommender": ["config:read"],
-            "policy-writer": ["config:write"],
-            "policy-no-scopes": [],
-          },
-        })
-      : undefined;
-  // A cluster-internal echo service stands in for a protected non-model API. Only curl may
-  // carry a non-model source's credential to it. It verifies Keycloak's signatures, so a
-  // delivered OAuth2 token is proved genuine without the token reaching test output.
+  // The policy-scope checks use a disposable issuer with a private CA.
+  const keycloak = withPolicyIssuer
+    ? await startKeycloak({
+        context,
+        kubectl,
+        waitFor,
+        startPortForwardTarget: fixture.startPortForwardTarget,
+        image: process.env.OCC_TEST_KEYCLOAK_IMAGE ?? defaultKeycloakImage,
+        scopedClients: {
+          "policy-reader": ["sandbox:read"],
+          "policy-recommender": ["config:read"],
+          "policy-writer": ["config:write"],
+          "policy-no-scopes": [],
+        },
+      })
+    : undefined;
+  // The tool outage check uses a cluster-internal upstream to count requests.
   const tokenEcho =
-    harnessId === "codex" ? await startTokenEcho(context, keycloak?.jwks) : undefined;
-  // An HTTPS upstream signed by a CA nothing trusts. A tool source bound to it, and later the
-  // model route, must refuse it before a request or credential reaches it.
-  const untrustedTls = harnessId === "codex" ? await startUntrustedTlsObserver(context) : undefined;
+    harnessId === "codex" && !withTokenService ? await startTokenEcho(context) : undefined;
+  // The model route must refuse an upstream signed by an untrusted CA.
+  const untrustedTls =
+    harnessId === "codex" && !withTokenService
+      ? await startUntrustedTlsObserver(context)
+      : undefined;
   if (tokenEcho !== undefined) {
-    // Startup defaults allow the control port; the adjacent port needs an Agent-owned addition.
-    configuration.sandboxNetworkPolicyCeiling = [
-      {
-        id: "python-demo",
-        binary: "/usr/bin/python3.11",
-        host: tokenEcho.host,
-        ports: [{ from: tokenEcho.policyPort, to: tokenEcho.policyPort }],
-      },
-    ];
-    configuration.drivers.sandbox.configuration.policy.networkPolicies.push({
-      name: "python-control",
-      binaries: [{ path: "/usr/bin/python3.11" }],
-      endpoints: [{ host: tokenEcho.host, ports: [8082], tls: "skip" }],
-    });
     configuration.drivers.credential_gateway.configuration.toolBinaries = ["/usr/bin/curl"];
-    // The refresh role must belong to the gateway's Backend, whose provider records it refreshes.
-    configuration.backend[0].drivers.credential_refresh = "credential-refresh-openshell-kubernetes";
-    configuration.drivers.credential_refresh = {
-      id: "credential-refresh-openshell-kubernetes",
-      configuration: {},
-    };
   }
   configuration.drivers.compute.configuration.gatewayRouting = workspaceGateway.routing;
   configuration.drivers.compute.configuration.network.gatewayTrustedProxyCidrs =
@@ -2257,6 +2235,9 @@ async function prepareProductionInstallation(
   const driverEnvironment = {
     OCC_GATEWAY_API_KEY_PATH: gatewayApiKeyPath,
     NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS,
+    ...(installationSecretNamespace === undefined
+      ? {}
+      : { OCC_INSTALLATION_SECRET_NAMESPACE: installationSecretNamespace }),
   };
   const workerStartupPath = join(directory, "worker-installation.json");
   await writeFile(workerStartupPath, JSON.stringify(configuration), { mode: 0o600 });
@@ -2291,13 +2272,23 @@ async function prepareProductionInstallation(
       ...(keycloak === undefined ? {} : { gatewayTrustPem: keycloak.caPem }),
     },
   );
-  const loadApiDrivers = () =>
-    loadInstallationConfiguration({
+  const loadDrivers = async (path) => {
+    const loaded = await loadInstallationConfiguration({
       mode: "production",
-      environment: { ...driverEnvironment, OCC_CONFIG_PATH: startupPath },
+      environment: { ...driverEnvironment, OCC_CONFIG_PATH: path },
       createOpenShellBackend: createSandboxDriver.createBackend,
-      createSandboxDriver,
+      ...(withTokenService ? {} : { createSandboxDriver }),
     });
+    if (withTokenService) {
+      const registration = loaded.credentialDeliveryRegistration;
+      assert.equal(loaded.installation.drivers.token_service?.id, "occ");
+      assert.equal(registration?.require("sandbox"), loaded.sandboxDriver);
+      assert.equal(registration?.require("credential_proxy_delivery").id, loaded.sandboxDriver.id);
+      createSandboxDriver.observeBundledSandbox(loaded.sandboxDriver);
+    }
+    return loaded;
+  };
+  const loadApiDrivers = () => loadDrivers(startupPath);
   const drivers = await loadApiDrivers();
   // Names and kinds only: no credential value reaches the log.
   const tokenSources = () => ({
@@ -2312,13 +2303,10 @@ async function prepareProductionInstallation(
   });
   const replacementNode = observeReplacementNode ? createReplacementNodeObservation() : undefined;
   const loadWorkerDrivers = async () => {
-    const loaded = await loadInstallationConfiguration({
-      mode: "production",
-      environment: { ...driverEnvironment, OCC_CONFIG_PATH: workerStartupPath },
-      createOpenShellBackend: createSandboxDriver.createBackend,
-      createSandboxDriver,
-    });
-    assert.equal(loaded.credentialGatewayDriver?.id, configuration.drivers.credential_gateway.id);
+    const loaded = await loadDrivers(workerStartupPath);
+    if (!withTokenService) {
+      assert.equal(loaded.credentialGatewayDriver?.id, configuration.drivers.credential_gateway.id);
+    }
     // A worker retry intentionally exposes only DEPENDENCY_UNAVAILABLE. Preserve the first
     // underlying Compute failure so a real-runtime regression is actionable rather than a timeout.
     return {
@@ -2338,29 +2326,15 @@ async function prepareProductionInstallation(
   const initialWorkerDrivers = await loadWorkerDrivers();
   assert.equal(drivers.sandboxDriver?.capability, "sandbox");
   assert.equal(drivers.sandboxDriver?.id, configuration.drivers.sandbox.id);
-  assert.equal(drivers.credentialGatewayDriver?.capability, "credential_gateway");
-  if (keycloak !== undefined) {
-    assert.equal(drivers.credentialRefreshDriver?.capability, "credential_refresh");
+  if (!withTokenService) {
+    assert.equal(drivers.credentialGatewayDriver?.capability, "credential_gateway");
   }
-
   const observerPool = new pg.Pool({
     connectionString: databaseUrl,
     max: 4,
     connectionTimeoutMillis: observerPoolConnectionTimeoutMs,
     statement_timeout: diagnosticQueryTimeoutMs,
   });
-  let policyFixturePool;
-  if (harnessId === "codex") {
-    // IAM Restrictions have no mutation API and the application role cannot write them.
-    // Only fixture setup uses the migrator; the API and worker keep the restricted role.
-    policyFixturePool = new pg.Pool({
-      connectionString: policyFixtureUrl,
-      max: 1,
-      connectionTimeoutMillis: observerPoolConnectionTimeoutMs,
-      statement_timeout: diagnosticQueryTimeoutMs,
-    });
-    context.after(() => policyFixturePool.end());
-  }
   let workerPool;
   let worker;
   let productionApp;
@@ -2501,6 +2475,7 @@ async function prepareProductionInstallation(
   });
   await waitForOpenShellGateway(placement);
   await assertGatewayBootstrapPolicies(placement);
+  await assertRestrictedPodSecurity(placement);
   if (harnessId === "codex") {
     // Each test Namespace runs its own OpenShell gateway, so its address is known only now. An
     // operator configures the dedicated Agent Gateway's route to the gateway that exposes Codex
@@ -2521,7 +2496,7 @@ async function prepareProductionInstallation(
     await resumeWorker();
   }
   if (keycloak !== undefined) {
-    // The gateway, not the Harness, calls the token endpoint: only its Pods may reach the issuer.
+    // The Gateway fetches the signing keys for the native policy scope checks.
     await allowGatewayIssuerEgress(placement, keycloak);
   }
   // Canonical credentials share the tenant namespace; runtime Pods retain no Secret API authority.
@@ -2534,57 +2509,65 @@ async function prepareProductionInstallation(
     `--clusterrole=${controller.apiSecretRole}`,
     `--serviceaccount=${platformNamespace}:${controller.apiIdentity.account}`,
   );
-  const modelSecret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
-    name: `openshell-model-${randomUUID()}`,
-    value: modelCredential,
-  });
-  assert.equal(modelSecret.status, 201, JSON.stringify(modelSecret.error));
-  assert.equal(JSON.stringify(modelSecret).includes(modelCredential), false);
-  // Registration copies the Secret value into the Namespace's OpenShell gateway through the
-  // regular API. The Secret stays the source of record; the Harness never receives it.
+  const modelSourceName = `openshell-model-${randomUUID()}`;
+  let modelSourceInput;
+  let modelSecretId;
+  if (withTokenService) {
+    modelSourceInput = {
+      type: "static",
+      config: { provider_preset: modelSourceType },
+      secret: modelCredential,
+    };
+  } else {
+    const modelSecret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
+      name: modelSourceName,
+      value: modelCredential,
+    });
+    assert.equal(modelSecret.status, 201, JSON.stringify(modelSecret.error));
+    assert.equal(JSON.stringify(modelSecret).includes(modelCredential), false);
+    modelSecretId = modelSecret.data.id;
+    modelSourceInput = {
+      type: modelSourceType,
+      ...(openShellModelBaseUrl === undefined
+        ? {}
+        : { config: { authorized_base_url: openShellModelBaseUrl } }),
+      secrets: { [modelSecretField]: modelSecret.data.ref },
+    };
+  }
   const modelSource = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
-    name: `openshell-openai-${randomUUID()}`,
-    type: modelSourceType,
-    ...(openShellModelBaseUrl === undefined
-      ? {}
-      : { config: { authorized_base_url: openShellModelBaseUrl } }),
-    secrets: { [modelSecretField]: modelSecret.data.ref },
+    name: withTokenService ? modelSourceName : `openshell-openai-${randomUUID()}`,
+    ...modelSourceInput,
   });
+  if (withTokenService) {
+    assertModelCredentialResponse(modelSource, modelCredential);
+  }
   assert.equal(modelSource.status, 201, JSON.stringify(modelSource.error));
   assert.equal(modelSource.data.state, "ready");
-  assert.deepEqual(modelSource.data.status, { state: "ready" });
-  assert.equal(JSON.stringify(modelSource).includes(modelCredential), false);
+  if (withTokenService) {
+    assert.equal(modelSource.data.type, "static");
+    assert.deepEqual(modelSource.data.config, { provider_preset: modelSourceType });
+  } else {
+    assert.deepEqual(modelSource.data.status, { state: "ready" });
+    assert.equal(JSON.stringify(modelSource).includes(modelCredential), false);
+  }
   const observedSource = await request(
     "GET",
     `/namespaces/${namespaceId}/credential-sources/${modelSource.data.id}`,
   );
+  if (withTokenService) {
+    assertModelCredentialResponse(observedSource, modelCredential);
+  }
   assert.equal(observedSource.status, 200, JSON.stringify(observedSource.error));
-  assert.deepEqual(observedSource.data.status, { state: "ready" });
-  // Two tool sources reach the same echo service on separate paths with separate variables.
-  const toolSources =
+  if (withTokenService) {
+    assert.equal(observedSource.data.state, "ready");
+    assert.deepEqual(observedSource.data, modelSource.data);
+  } else {
+    assert.deepEqual(observedSource.data.status, { state: "ready" });
+  }
+  const toolSource =
     tokenEcho === undefined
       ? undefined
-      : [
-          await registerToolSource(request, namespaceId, tokenEcho, "TOOL_A_TOKEN", toolAEchoPath),
-          await registerToolSource(request, namespaceId, tokenEcho, "TOOL_B_TOKEN", "/echo-b"),
-        ];
-  const untrustedTlsSource =
-    untrustedTls === undefined
-      ? undefined
-      : {
-          ...(await registerToolSource(
-            request,
-            namespaceId,
-            untrustedTls,
-            "TOOL_TLS_TOKEN",
-            "/untrusted",
-          )),
-          url: `https://${untrustedTls.host}/untrusted`,
-        };
-  const refreshSources =
-    keycloak === undefined || networkPolicyOnly
-      ? undefined
-      : await registerRefreshSources(request, namespaceId, tokenEcho, keycloak, placement);
+      : await registerToolSource(request, namespaceId, tokenEcho, "TOOL_A_TOKEN", toolAEchoPath);
 
   const nativeConfiguration =
     harnessId === "openclaw"
@@ -2607,7 +2590,6 @@ async function prepareProductionInstallation(
     name: `openshell-${randomUUID()}`,
     configurationId: agentConfiguration.data.id,
     executionMode: "dedicated",
-    ...(pluginInstallOnly ? { plugins: { [installationPluginId]: { enabled: true } } } : {}),
     ...(gatewayManagedMode === undefined ? {} : { gatewayManagedMode }),
     harnessAuth: { method: "credential_source", sourceId: modelSource.data.id },
     // Console creation includes initial files. Keep this normal setup path in the
@@ -2618,9 +2600,7 @@ async function prepareProductionInstallation(
     // The list holds every bound source; harnessAuth names the model source within it.
     credentialSources: [
       { sourceId: modelSource.data.id },
-      ...(toolSources ?? []).map(({ id }) => ({ sourceId: id })),
-      ...(untrustedTlsSource === undefined ? [] : [{ sourceId: untrustedTlsSource.id }]),
-      ...(refreshSources?.bound ?? []).map(({ id }) => ({ sourceId: id })),
+      ...(toolSource === undefined ? [] : [{ sourceId: toolSource.id }]),
     ],
   });
   assert.equal(agent.status, 201, JSON.stringify(agent.error));
@@ -2651,11 +2631,7 @@ async function prepareProductionInstallation(
     resourceId: modelSource.data.id,
   });
   assert.equal(sourceBinding.status, 201, JSON.stringify(sourceBinding.error));
-  for (const toolSource of [
-    ...(toolSources ?? []),
-    ...(untrustedTlsSource === undefined ? [] : [untrustedTlsSource]),
-    ...(refreshSources?.bound ?? []),
-  ]) {
+  if (toolSource !== undefined) {
     const toolBinding = await request("POST", `/namespaces/${namespaceId}/iam/access-bindings`, {
       subjectKind: "identity",
       subjectId: agent.data.servicePrincipalId,
@@ -2664,7 +2640,6 @@ async function prepareProductionInstallation(
       resourceId: toolSource.id,
     });
     assert.equal(toolBinding.status, 201, JSON.stringify(toolBinding.error));
-    toolSource.bindingId = toolBinding.data.id;
   }
   const configureScratch = async (binding, additionalBindings = []) => {
     const bindings = [binding, ...additionalBindings];
@@ -3089,11 +3064,26 @@ async function prepareProductionInstallation(
     );
     assert.deepEqual(selected, [], "the parked Agent Service must not select the Harness Pod.");
   }
+  const harnessServiceUrlForRevision = async (revisionId) => {
+    if (!withTokenService) {
+      return createSandboxDriver.harnessServiceUrls.get(revisionId);
+    }
+    const gateway = createSandboxDriver.gatewayClientForNamespace(placement);
+    const service = await gateway.getService(
+      placement,
+      `os-${hash(revisionId, 16)}`,
+      "",
+      AbortSignal.timeout(10_000),
+    );
+    assert.ok(service, "The provisioned Codex Harness must have an OpenShell service.");
+    return service.url;
+  };
   return {
     request: (...args) => request(...args),
     placement,
     namespaceId,
     agent: agent.data,
+    agentPath: `/namespaces/${namespaceId}/agents/${agent.data.id}`,
     revision: deployed.data,
     scratchBinding,
     scratchEffects,
@@ -3128,11 +3118,11 @@ async function prepareProductionInstallation(
     sandbox,
     gatewayPlacement,
     gatewayPod: gatewayPods[0],
-    harnessServiceUrl: createSandboxDriver.harnessServiceUrls.get(deployed.data.id),
-    harnessServiceUrlForRevision: (revisionId) =>
-      createSandboxDriver.harnessServiceUrls.get(revisionId),
+    harnessServiceUrl:
+      harnessId === "codex" ? await harnessServiceUrlForRevision(deployed.data.id) : undefined,
     appServerToken: transport.appServerToken,
-    modelSecretId: modelSecret.data.id,
+    ...(modelSecretId === undefined ? {} : { modelSecretId }),
+    installationSecretNamespace,
     sourceRoleId: sourceRole.data.id,
     controllerUrl,
     // This is the existing authenticated Envoy route, including the host TLS relay.
@@ -3140,23 +3130,12 @@ async function prepareProductionInstallation(
     gatewayApiKeySecretName: workspaceGateway.apiKeySecretName,
     platformNamespace,
     credentials: adminCredentials,
-    ...(toolSources === undefined ? {} : { toolSources, tokenEcho }),
-    ...(untrustedTls === undefined ? {} : { untrustedTls, untrustedTlsSource }),
-    ...(refreshSources === undefined ? {} : { refreshSources, keycloak }),
-    policyWrites: createSandboxDriver.policyWrites,
-    setPolicyWriteBarrier: createSandboxDriver.setPolicyWriteBarrier,
+    ...(toolSource === undefined ? {} : { toolSource, tokenEcho }),
+    ...(untrustedTls === undefined ? {} : { untrustedTls }),
+    ...(keycloak === undefined ? {} : { keycloak }),
     gatewayClient: (auth) => createSandboxDriver.gatewayClientForNamespace(placement, auth),
-    enableTurnoverLogging: (signal) =>
-      createSandboxDriver.enableTurnoverLogging(
-        placement,
-        sandbox.metadata.name,
-        openShellProviderName(agent.data.harnessAuth.sourceId),
-        signal,
-      ),
     restartGatewayForward: () => createSandboxDriver.restartGatewayForward(placement),
-    closeGatewayForward: () => createSandboxDriver.closeGatewayForward(placement),
     observerPool,
-    policyFixturePool,
     pauseWorker,
     resumeWorker,
     replacementNode,
@@ -3184,10 +3163,8 @@ async function prepareProductionInstallation(
 /**
  * Starts a plain-HTTP echo service in its own namespace. It answers with a digest of the
  * Authorization header it received, so the substituted token never appears in test output.
- * Given an issuer's public keys, it also reports whether a bearer JWT carries a valid,
- * unexpired signature from that issuer, with its non-secret claims.
  */
-async function startTokenEcho(context, issuerJwks) {
+async function startTokenEcho(context) {
   const namespace = `oce-token-echo-${hash(randomUUID())}`;
   await kubectl("create", "namespace", namespace);
   context.after(() =>
@@ -3196,28 +3173,10 @@ async function startTokenEcho(context, issuerJwks) {
   // Read the receiver's count through Pod loopback, even when its Service has no ready endpoint.
   const receiptPort = 8081;
   const program = [
-    'const { createHash, createPublicKey, randomUUID, verify } = require("node:crypto");',
+    'const { createHash, randomUUID } = require("node:crypto");',
     'const http = require("node:http");',
     "const receipt = { instance: randomUUID(), requests: 0 };",
     `http.createServer((_, res) => res.end(JSON.stringify(receipt))).listen(${receiptPort}, "127.0.0.1");`,
-    "const keys = JSON.parse(process.env.OCE_ISSUER_JWKS ?? '{\"keys\":[]}').keys;",
-    "const jwt = (authorization) => {",
-    "  const match = /^Bearer ([\\w-]+)\\.([\\w-]+)\\.([\\w-]+)$/.exec(authorization);",
-    "  if (match === null) return undefined;",
-    "  try {",
-    '    const decode = (part) => JSON.parse(Buffer.from(part, "base64url").toString());',
-    "    const header = decode(match[1]);",
-    "    const claims = decode(match[2]);",
-    "    const key = keys.find((candidate) => candidate.kid === header.kid);",
-    "    const valid =",
-    '      header.alg === "RS256" && key !== undefined && claims.exp * 1000 > Date.now() &&',
-    '      verify("RSA-SHA256", Buffer.from(`${match[1]}.${match[2]}`),',
-    '        createPublicKey({ key, format: "jwk" }), Buffer.from(match[3], "base64url"));',
-    "    return { valid, iss: claims.iss, azp: claims.azp, jti: claims.jti, iat: claims.iat };",
-    "  } catch {",
-    "    return { valid: false };",
-    "  }",
-    "};",
     "http.createServer((request, response) => {",
     `  if (request.url === ${JSON.stringify(toolAEchoPath)}) receipt.requests++;`,
     '  const authorization = request.headers.authorization ?? "";',
@@ -3227,12 +3186,8 @@ async function startTokenEcho(context, issuerJwks) {
     '    digest: createHash("sha256").update(authorization).digest("hex"),',
     '    placeholder: authorization.includes("openshell:resolve:"),',
     "    length: authorization.length,",
-    "    jwt: jwt(authorization),",
     "  }));",
     '}).listen(8080, "0.0.0.0");',
-    'http.createServer((request, response) => response.end(JSON.stringify({ path: request.url }))).listen(8082, "0.0.0.0");',
-    // Policy additions use an uncredentialed port, independent of the tool-source TLS metadata.
-    'http.createServer((request, response) => response.end(JSON.stringify({ path: request.url }))).listen(8083, "0.0.0.0");',
   ].join("\n");
   await kubectl(
     "run",
@@ -3244,7 +3199,6 @@ async function startTokenEcho(context, issuerJwks) {
     "--restart=Never",
     "--labels=app=token-echo",
     "--port=8080",
-    ...(issuerJwks === undefined ? [] : [`--env=OCE_ISSUER_JWKS=${JSON.stringify(issuerJwks)}`]),
     "--command",
     "--",
     "node",
@@ -3269,24 +3223,6 @@ async function startTokenEcho(context, issuerJwks) {
     "pod/token-echo",
     "--timeout=180s",
   );
-  await kubectl(
-    "patch",
-    "service",
-    "token-echo",
-    "--namespace",
-    namespace,
-    "--type=merge",
-    "-p",
-    JSON.stringify({
-      spec: {
-        ports: [
-          { name: "target", port: 8080, targetPort: 8080 },
-          { name: "control", port: 8082, targetPort: 8082 },
-          { name: "policy", port: 8083, targetPort: 8083 },
-        ],
-      },
-    }),
-  );
   async function readToolAReceipt() {
     const output = await kubectl(
       "exec",
@@ -3308,7 +3244,6 @@ async function startTokenEcho(context, issuerJwks) {
     namespace,
     host: `token-echo.${namespace}.svc.cluster.local`,
     port: 8080,
-    policyPort: 8083,
     readToolAReceipt,
   };
 }
@@ -3401,8 +3336,6 @@ async function startUntrustedTlsObserver(context) {
   const service = await resource("service", "untrusted-tls", namespace);
   return {
     namespace,
-    host,
-    port: 443,
     address: service.spec.clusterIP,
     events: async () =>
       (await kubectl("logs", "pod/untrusted-tls", "--namespace", namespace))
@@ -3504,422 +3437,6 @@ async function allowGatewayIssuerEgress(placement, keycloak) {
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-}
-
-/**
- * Registers OAuth2 sources whose tokens the Namespace gateway mints from Keycloak. Each
- * registration returns only once the first token exists. `bound` sources go on the Agent;
- * `unbound` stays unreferenced so the phase can delete it once the registration fence passes.
- */
-async function registerRefreshSources(request, namespaceId, tokenEcho, keycloak, placement) {
-  // OCC reports a failed mint only as unavailable. The gateway logs why its token request
-  // failed (connect, TLS, or the issuer's answer) without the URL or any value.
-  const gatewayDiagnostics = async () => {
-    const selector = `app.kubernetes.io/instance=openshell-${hash(placement, 10)}`;
-    const logs = await kubectl(
-      "logs",
-      "--namespace",
-      placement,
-      "-l",
-      selector,
-      "--tail=400",
-    ).catch((error) => `logs unavailable: ${error.message}`);
-    const mounts = await kubectl(
-      "get",
-      "pods",
-      "--namespace",
-      placement,
-      "-l",
-      selector,
-      "-o",
-      "jsonpath={.items[*].spec.containers[*].volumeMounts}",
-    ).catch((error) => `mounts unavailable: ${error.message}`);
-    const relevant = String(logs)
-      .split("\n")
-      .filter((line) =>
-        /refresh|token endpoint|oauth|tls|certificate|rustls|hyper|reqwest|dns|resolve|connect/i.test(
-          line,
-        ),
-      )
-      .filter((line) => !/bearer|secret|refresh_token=|client_secret/i.test(line))
-      .slice(-80);
-    // An ephemeral container shares the gateway Pod's network namespace, so its NetworkPolicy
-    // applies. It separates DNS and TCP failures from the TLS ones the gateway reports alike.
-    const probe = [
-      'const dns = require("node:dns").promises;',
-      'const net = require("node:net");',
-      "const host = process.env.PROBE_HOST;",
-      "const port = Number(process.env.PROBE_PORT);",
-      "(async () => {",
-      '  try { console.log("dns", (await dns.lookup(host)).address); }',
-      '  catch (error) { console.log("dns-error", error.code); return; }',
-      "  await new Promise((done) => {",
-      '    const socket = net.connect(port, host, () => { console.log("tcp ok"); socket.destroy(); done(); });',
-      '    socket.on("error", (error) => { console.log("tcp-error", error.code); done(); });',
-      '    socket.setTimeout(5000, () => { console.log("tcp-timeout"); socket.destroy(); done(); });',
-      "  });",
-      "})();",
-    ].join("\n");
-    const gatewayPod = String(
-      await kubectl(
-        "get",
-        "pods",
-        "--namespace",
-        placement,
-        "-l",
-        selector,
-        "-o",
-        "jsonpath={.items[0].metadata.name}",
-      ).catch(() => ""),
-    ).trim();
-    // The restricted profile needs a numeric non-root user, which the probe image does not name.
-    const custom = join(await mkdtemp(join(tmpdir(), "openshell-issuer-probe-")), "custom.json");
-    await writeFile(
-      custom,
-      JSON.stringify({
-        securityContext: {
-          runAsUser: 1000,
-          runAsGroup: 1000,
-          runAsNonRoot: true,
-          allowPrivilegeEscalation: false,
-          capabilities: { drop: ["ALL"] },
-          seccompProfile: { type: "RuntimeDefault" },
-        },
-      }),
-    );
-    const probeTimer = new AbortController();
-    const probed =
-      gatewayPod.length === 0
-        ? "no gateway Pod"
-        : await Promise.race([
-            delay(90_000, undefined, { signal: probeTimer.signal }).then(() => "probe timed out"),
-            kubectl(
-              "debug",
-              "--namespace",
-              placement,
-              `pod/${gatewayPod}`,
-              `--image=${gatewayImage}`,
-              "--image-pull-policy=IfNotPresent",
-              // The tenant namespace enforces the restricted Pod Security profile.
-              "--profile=restricted",
-              `--custom=${custom}`,
-              "--attach=true",
-              "--quiet",
-              `--env=PROBE_HOST=${keycloak.host}`,
-              `--env=PROBE_PORT=${keycloak.port}`,
-              "--",
-              "node",
-              "-e",
-              probe,
-            ).catch((error) => `probe unavailable: ${String(error.stderr ?? "").slice(-600)}`),
-          ]).finally(() => probeTimer.abort());
-    process.stderr.write(
-      `OpenShell gateway refresh diagnostics:\n${relevant.join("\n")}\nmounts: ${String(mounts).slice(0, 2000)}\nissuer probe from the gateway Pod: ${String(probed).slice(0, 1000)}\n`,
-    );
-  };
-  const secret = async (value) => {
-    const created = await request("POST", `/namespaces/${namespaceId}/secrets`, {
-      name: `openshell-oauth-${randomUUID()}`,
-      value,
-    });
-    assert.equal(created.status, 201, JSON.stringify(created.error));
-    return created.data.ref;
-  };
-  const register = async (type, environmentName, path, clientId, secrets) => {
-    const source = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
-      name: `openshell-${type}-${randomUUID()}`,
-      type,
-      config: {
-        host: tokenEcho.host,
-        port: String(tokenEcho.port),
-        path,
-        env_var: environmentName,
-        token_url: keycloak.tokenUrl,
-        client_id: clientId,
-      },
-      secrets,
-    });
-    if (source.status !== 201) {
-      await gatewayDiagnostics();
-    }
-    assert.equal(source.status, 201, JSON.stringify(source.error));
-    // A refresh source is ready only once the gateway has minted its first token.
-    assert.equal(source.data.status.state, "ready");
-    assert.equal(source.data.status.refresh.state, "ready", JSON.stringify(source.data.status));
-    return {
-      id: source.data.id,
-      type,
-      clientId,
-      environmentName,
-      url: `http://${tokenEcho.host}:${tokenEcho.port}${path}`,
-    };
-  };
-  const clientSecret = await secret(keycloak.clientSecret);
-  // OpenShell refuses a token endpoint without TLS, so OCC refuses one before any gateway call,
-  // naming the invalid field.
-  const plain = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
-    name: `openshell-oauth-plain-${randomUUID()}`,
-    type: "oauth2-client-credentials",
-    config: {
-      host: tokenEcho.host,
-      env_var: "TOOL_PLAIN_TOKEN",
-      token_url: keycloak.tokenUrl.replace(/^https:/, "http:"),
-      client_id: keycloakServiceClient,
-    },
-    secrets: { client_secret: clientSecret },
-  });
-  assert.equal(plain.status, 400, JSON.stringify(plain.error ?? plain.data));
-  assert.equal(plain.error.details?.[0]?.path, "/config/token_url", JSON.stringify(plain.error));
-  return {
-    bound: [
-      await register(
-        "oauth2-client-credentials",
-        "TOOL_CC_TOKEN",
-        "/oauth-cc",
-        keycloakServiceClient,
-        { client_secret: clientSecret },
-      ),
-      await register("oauth2-refresh-token", "TOOL_RT_TOKEN", "/oauth-rt", keycloakUserClient, {
-        refresh_token: await secret(await keycloak.signInRefreshToken()),
-      }),
-    ],
-    unbound: await register(
-      "oauth2-client-credentials",
-      "TOOL_SPARE_TOKEN",
-      "/oauth-spare",
-      keycloakServiceClient,
-      { client_secret: clientSecret },
-    ),
-    secret,
-  };
-}
-
-// Finding 1533: the client-credentials source read `failed` right after a turn that used its
-// valid token, and the assertion did not say why. OpenShell records a retryable mint failure
-// (token endpoint unreachable, HTTP 429 or 5xx, a lost state write) as `error`, which OCC
-// reports as `failed` with recovery action `retry`, and mints again 60 seconds later. Only
-// that state is waited out, for at most three minutes, and it is logged with its failure code
-// either way. Any other failure fails here with the redacted refresh state in the message.
-const refreshRetryWaitMs = 180_000;
-
-async function readyClientCredentialsRefresh(topology, readRefresh) {
-  const secrets = turnFailureSecrets(topology);
-  const shown = (refresh) => redactLogLine(JSON.stringify(refresh), secrets, 2_000);
-  const retrying = (refresh) => refresh?.state === "failed" && refresh.recoveryAction === "retry";
-  let refresh = await readRefresh();
-  if (retrying(refresh)) {
-    process.stderr.write(
-      `OpenShell integration: client-credentials refresh failed with a retry pending: ${shown(refresh)}.\n`,
-    );
-    const deadline = Date.now() + refreshRetryWaitMs;
-    while (retrying(refresh) && Date.now() < deadline) {
-      await delay(5_000);
-      refresh = await readRefresh();
-    }
-  }
-  assert.equal(
-    refresh?.state,
-    "ready",
-    `the client-credentials source must hold a minted token: ${shown(refresh)}`,
-  );
-  return refresh;
-}
-
-/**
- * The running Codex Harness calls the echo service with each OAuth2 placeholder. The echo
- * verifies Keycloak's signature on whatever token OpenShell substituted. The phase proves:
- * - the gateway re-mints a token before expiry and the same running Harness uses it;
- * - a forced rotation through the API mints a new token without a redeploy;
- * - a revoked refresh token reports `reauthorize`; an update whose mint fails is a 503 that
- *   keeps the recorded Secret references, and new material restores minting;
- * - deleting an unreferenced source removes its refresh state and provider from OpenShell.
- */
-async function assertRefreshCredentialSources(topology) {
-  const { request, namespaceId, refreshSources, keycloak, toolSources } = topology;
-  const [clientCredentials, refreshToken] = refreshSources.bound;
-  const agentId = topology.agent.id;
-  const current = await request("GET", `/namespaces/${namespaceId}/agents/${agentId}`);
-  assert.equal(current.status, 200, JSON.stringify(current.error));
-  const revisionId = current.data.activeRevisionId;
-  const harness = await waitForProviderHarnessPod(topology.placement, { id: revisionId, agentId });
-  const sourcePath = (source) => `/namespaces/${namespaceId}/credential-sources/${source.id}`;
-  const secrets = turnFailureSecrets(topology);
-  const readRefresh = async (source) => {
-    const read = await request("GET", sourcePath(source));
-    assert.equal(read.status, 200, JSON.stringify(read.error));
-    return read.data.status.refresh;
-  };
-  const call = async () => {
-    const nonce = `OCC-OPENSHELL-OAUTH-${randomUUID()}`;
-    const result = await requestCodexTurnFromGatewayPod({
-      namespace: topology.gatewayPlacement,
-      gatewayPod: await currentGatewayPod(topology),
-      providerModel,
-      prompt:
-        `Use the shell exec tool. Run each numbered command in a separate exec tool ` +
-        `invocation, continuing after a command fails: ` +
-        `(1) curl -sS --max-time 20 -H "Authorization: Bearer $${clientCredentials.environmentName}" ` +
-        `${clientCredentials.url}; ` +
-        `(2) curl -sS --max-time 20 -H "Authorization: Bearer $${refreshToken.environmentName}" ` +
-        `${refreshToken.url}. Then reply with exactly ${nonce}.`,
-    });
-    assert.match(
-      readString(record(result).assistant),
-      new RegExp(nonce),
-      "the model source must keep working",
-    );
-    const commands = completedTurnItems(result)
-      .map(record)
-      .filter(({ type }) => type === "commandExecution");
-    // Output that is not the echo's JSON (finding 1883) is kept, redacted and bounded, so a
-    // failed check shows what the command printed. It has no `placeholder` or `jwt`, so every
-    // check below treats it as a missing token.
-    const echoed = (source) => tokenEchoReply(commands, source.url, secrets);
-    return { cc: echoed(clientCredentials), rt: echoed(refreshToken) };
-  };
-  // The Sandbox supervisor picks up a re-minted token on its provider poll, every 10 seconds by
-  // default. Turns repeat, a bounded number of times, until the running Harness presents a
-  // token other than `previous` for `source`.
-  const callUntilNewToken = async (key, previous) => {
-    await delay(20_000);
-    for (let attempt = 1; ; attempt += 1) {
-      const observed = await call();
-      if (observed[key]?.jwt?.jti !== previous || attempt === 4) {
-        return observed;
-      }
-      await delay(15_000);
-    }
-  };
-  const assertIssued = (observed, source) => {
-    assert.equal(
-      observed?.placeholder,
-      false,
-      `${source.type} must arrive substituted: ${observed?.shown}`,
-    );
-    assert.equal(
-      observed?.jwt?.valid,
-      true,
-      `${source.type} must carry a valid Keycloak token: ${observed?.shown}`,
-    );
-    assert.equal(observed.jwt.iss, keycloak.issuer);
-    assert.equal(observed.jwt.azp, source.clientId);
-  };
-
-  // The Harness holds only placeholders; OpenShell substitutes tokens it minted itself.
-  const first = await call();
-  assertIssued(first.cc, clientCredentials);
-  assertIssued(first.rt, refreshToken);
-
-  // Without any OCC call, the gateway re-mints before expiry. The same running Harness, with
-  // the same placeholder, then presents the new token.
-  const minted = await readyClientCredentialsRefresh(topology, () =>
-    readRefresh(clientCredentials),
-  );
-  await waitFor(
-    "the gateway to re-mint the client-credentials token on its own",
-    async () => {
-      const refresh = await readRefresh(clientCredentials);
-      return refresh.lastRefreshAt !== minted.lastRefreshAt ? refresh : undefined;
-    },
-    300_000,
-  );
-  const remint = await callUntilNewToken("cc", first.cc.jwt.jti);
-  assertIssued(remint.cc, clientCredentials);
-  assert.notEqual(remint.cc.jwt.jti, first.cc.jwt.jti, "a re-minted token must be new");
-
-  // A forced rotation mints a new token immediately, again without a redeploy.
-  const rotated = await request("POST", `${sourcePath(clientCredentials)}/rotate`);
-  assert.equal(rotated.status, 200, JSON.stringify(rotated.error));
-  assert.equal(rotated.data.status.refresh.state, "ready");
-  const afterRotation = await callUntilNewToken("cc", remint.cc.jwt.jti);
-  assertIssued(afterRotation.cc, clientCredentials);
-  assert.notEqual(afterRotation.cc.jwt.jti, remint.cc.jwt.jti, "a rotation must mint a new token");
-  // A static source has no issuer; rotating it is refused.
-  const staticRotation = await request("POST", `${sourcePath(toolSources[0])}/rotate`);
-  assert.equal(staticRotation.status, 409, JSON.stringify(staticRotation.error));
-
-  // Ending the user's Keycloak sessions revokes the stored refresh token, and also a second
-  // token from a sign-in just before. A forced mint then fails, and the source reports that
-  // the owner must authorize again.
-  const staleRefreshToken = await refreshSources.secret(await keycloak.signInRefreshToken());
-  await keycloak.signOutUser();
-  const revoked = await request("POST", `${sourcePath(refreshToken)}/rotate`);
-  assert.equal(revoked.status, 503, JSON.stringify(revoked.error ?? revoked.data));
-  const reauthorize = await readRefresh(refreshToken);
-  assert.equal(reauthorize.state, "failed", JSON.stringify(reauthorize));
-  assert.equal(reauthorize.recoveryAction, "reauthorize");
-
-  // An update whose mint fails is a 503. OCC keeps naming the last material that minted, and
-  // the source keeps reporting the failure for the owner to act on.
-  const beforeFailedUpdate = await request("GET", sourcePath(refreshToken));
-  assert.equal(beforeFailedUpdate.status, 200, JSON.stringify(beforeFailedUpdate.error));
-  const failedUpdate = await request("PATCH", sourcePath(refreshToken), {
-    secrets: { refresh_token: staleRefreshToken },
-  });
-  assert.equal(failedUpdate.status, 503, JSON.stringify(failedUpdate.error ?? failedUpdate.data));
-  const afterFailedUpdate = await request("GET", sourcePath(refreshToken));
-  assert.equal(afterFailedUpdate.status, 200, JSON.stringify(afterFailedUpdate.error));
-  assert.deepEqual(afterFailedUpdate.data.secrets, beforeFailedUpdate.data.secrets);
-  assert.equal(afterFailedUpdate.data.state, "ready");
-  assert.equal(afterFailedUpdate.data.status.refresh.state, "failed");
-  assert.equal(afterFailedUpdate.data.status.refresh.recoveryAction, "reauthorize");
-
-  // New material from a fresh sign-in restores minting through the regular update API.
-  const reconfiguredAt = Math.floor(Date.now() / 1000);
-  const resigned = await request("PATCH", sourcePath(refreshToken), {
-    secrets: { refresh_token: await refreshSources.secret(await keycloak.signInRefreshToken()) },
-  });
-  assert.equal(resigned.status, 200, JSON.stringify(resigned.error));
-  assert.equal(resigned.data.status.refresh.state, "ready");
-  // Reconfiguring starts a new OpenShell authorization epoch, which revokes the running
-  // Sandbox's stable handle, so the reference requires a redeploy. A token minted before the
-  // update can stay cached in the Sandbox and remains a valid JWT until it expires; a token
-  // issued after the update would mean the new epoch reached the old Sandbox.
-  const epochDeadline = Date.now() + 420_000;
-  let afterReconfigure;
-  for (;;) {
-    afterReconfigure = await call();
-    const presented = afterReconfigure.rt?.jwt;
-    if (presented?.valid !== true) {
-      break;
-    }
-    assert.ok(
-      presented.iat < reconfiguredAt - 2,
-      "a token minted after reconfiguration must not reach a Sandbox admitted under the previous epoch",
-    );
-    assert.ok(
-      Date.now() < epochDeadline,
-      "the running Sandbox must lose the reconfigured source's token by the old token's expiry",
-    );
-    await delay(15_000);
-  }
-  process.stdout.write(
-    `OpenShell integration: the running Harness lost the reconfigured token after ` +
-      `${Math.floor(Date.now() / 1000) - reconfiguredAt} s.\n`,
-  );
-  assertIssued(afterReconfigure.cc, clientCredentials);
-
-  const unchanged = await request("GET", `/namespaces/${namespaceId}/agents/${agentId}`);
-  assert.equal(unchanged.data.activeRevisionId, revisionId, "refresh must not redeploy");
-  const sameHarness = await waitForProviderHarnessPod(topology.placement, {
-    id: revisionId,
-    agentId,
-  });
-  assert.equal(sameHarness.metadata.uid, harness.metadata.uid, "the Harness must keep running");
-
-  // Deleting an unreferenced source removes both its refresh state and its provider.
-  const spare = refreshSources.unbound;
-  const deleted = await request("DELETE", sourcePath(spare));
-  assert.equal(deleted.status, 204, JSON.stringify(deleted.error));
-  const gateway = topology.gatewayClient();
-  const signal = () => AbortSignal.timeout(10_000);
-  const workspace = topology.placement;
-  const provider = openShellProviderName(spare.id);
-  assert.equal(await gateway.getProvider(workspace, provider, signal()), undefined);
-  assert.equal(
-    await gateway.getProviderRefreshStatus(workspace, provider, spare.environmentName, signal()),
-    undefined,
-  );
 }
 
 /** Reports why another Agent's revision did not activate, before the fixture removes it. */
@@ -4043,378 +3560,6 @@ async function deployAdditionalCredentialAgent(topology, modelSourceId, toolSour
   return { ...created, revision: deployed.data };
 }
 
-/**
- * The running Codex Harness calls the echo service with each tool placeholder. OpenShell
- * substitutes a token only at its own source's endpoint. The phase then proves, through the
- * real worker, Compute and OpenShell gateway, that:
- * - a withdrawal is executed only on its own requester's authority, even on a shared claim;
- * - withdrawing a source from one Agent leaves another Agent's attachment of it in place;
- * - an Agent that loses a source grant after admission never has the revision provisioned;
- * - a caller who can operate the source restores the missing grant by redeploying.
- * The model source keeps working throughout.
- */
-async function assertNonModelCredentialSource(topology) {
-  const { request, namespaceId, toolSources, observerPool } = topology;
-  const [toolA, toolB] = toolSources;
-  const secrets = turnFailureSecrets(topology);
-  const agentId = topology.agent.id;
-  const current = await request("GET", `/namespaces/${namespaceId}/agents/${agentId}`);
-  assert.equal(current.status, 200, JSON.stringify(current.error));
-  const revision = { id: current.data.activeRevisionId, agentId };
-  assert.ok(revision.id, "the Agent must have an active revision");
-  await waitForProviderHarnessPod(topology.placement, revision);
-  // The dedicated Harness holds only the app-server token's digest, so each turn goes through the
-  // Agent Gateway.
-  const call = async (callerId = agentId) => {
-    const nonce = `OCC-OPENSHELL-TOOL-${randomUUID()}`;
-    const result = await requestCodexTurnFromGatewayPod({
-      namespace: topology.gatewayPlacement,
-      gatewayPod: await currentGatewayPod(topology, callerId),
-      providerModel,
-      prompt:
-        `Use the shell exec tool. Run each numbered command in a separate exec tool ` +
-        `invocation, continuing after a command fails: ` +
-        // OpenShell refuses model requests whose body carries a placeholder, including the
-        // literal placeholder prefix in command text. The command prints only the first nine
-        // characters, which identify a placeholder without reproducing it.
-        `(1) printf '%s\\n' "$${toolA.environmentName}" | cut -c1-9; ` +
-        `(2) curl -sS --max-time 20 -H "Authorization: Bearer $${toolA.environmentName}" ` +
-        `${toolA.url}; ` +
-        `(3) curl -sS --max-time 20 -H "Authorization: Bearer $${toolB.environmentName}" ` +
-        `${toolB.url}. Then reply with exactly ${nonce}.`,
-    });
-    for (const { token } of toolSources) {
-      assert.equal(JSON.stringify(result).includes(token), false);
-    }
-    assert.match(
-      readString(record(result).assistant),
-      new RegExp(nonce),
-      "the model source must keep working",
-    );
-    const commands = completedTurnItems(result)
-      .map(record)
-      .filter(({ type }) => type === "commandExecution");
-    const environment = commands.find(({ command }) => String(command).includes("cut -c1-9"));
-    assert.ok(environment, "the Harness must read its tool placeholder");
-    // Each tool's echo reply carries `shown`: the command, its exit code and what it printed,
-    // redacted, so a failed check names its cause (finding 2281).
-    return {
-      placeholder: String(environment.aggregatedOutput ?? "").trim(),
-      a: tokenEchoReply(commands, toolA.url, secrets),
-      b: tokenEchoReply(commands, toolB.url, secrets),
-    };
-  };
-  // Digests are compared, never shown; `shown` says what the command printed instead. A checked
-  // call whose output is not JSON fails in tokenEchoDigest.
-  const assertDelivered = (observed, tool, message) =>
-    assert.equal(tokenEchoDigest(observed) === tool.digest, true, `${message}: ${observed.shown}`);
-  const assertWithheld = (observed, tool, message) =>
-    assert.equal(tokenEchoDigest(observed) === tool.digest, false, `${message}: ${observed.shown}`);
-  const withdrawalPath = (tool) =>
-    `/namespaces/${namespaceId}/agents/${agentId}/credential-sources/${tool.id}`;
-  const readWithdrawal = async (tool) => {
-    const observed = await request("GET", `${withdrawalPath(tool)}/withdrawal`);
-    assert.equal(observed.status, 200, JSON.stringify(observed.error));
-    return observed.data;
-  };
-
-  // The Harness holds only placeholders; each endpoint receives its own real token.
-  const before = await call();
-  // A real token starts with oce-tool-; only a placeholder starts with the OpenShell prefix.
-  assert.equal(before.placeholder, "openshell");
-  assertDelivered(before.a, toolA, "OpenShell must substitute tool A's token");
-  assertDelivered(before.b, toolB, "OpenShell must substitute tool B's token");
-
-  // A second Agent authenticates with its own model source and attaches tool A only. OpenShell
-  // gives it tool A's token, and tool B's endpoint receives no token from it, because only
-  // attached sources are substituted.
-  const secondModelSecret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
-    name: `openshell-model-second-${randomUUID()}`,
-    value: modelCredential,
-  });
-  assert.equal(secondModelSecret.status, 201, JSON.stringify(secondModelSecret.error));
-  const secondModel = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
-    name: `openshell-openai-second-${randomUUID()}`,
-    type: modelSourceType,
-    ...(openShellModelBaseUrl === undefined
-      ? {}
-      : { config: { authorized_base_url: openShellModelBaseUrl } }),
-    secrets: { [modelSecretField]: secondModelSecret.data.ref },
-  });
-  assert.equal(secondModel.status, 201, JSON.stringify(secondModel.error));
-  const second = await deployAdditionalCredentialAgent(topology, secondModel.data.id, [toolA]);
-  // Each model source's provider names a profile of its own; no profile is shared by name.
-  const gateway = topology.gatewayClient();
-  const signal = () => AbortSignal.timeout(10_000);
-  const firstModelId = topology.agent.harnessAuth.sourceId;
-  const ownProfile = async (sourceId) => {
-    const name = openShellProviderName(sourceId);
-    const provider = await gateway.getProvider(topology.placement, name, signal());
-    const profile = await gateway.getProviderProfile(topology.placement, name, signal());
-    return provider?.type === name && profile?.id === name;
-  };
-  assert.equal(await ownProfile(firstModelId), true, "the first model source owns its profile");
-  assert.equal(await ownProfile(secondModel.data.id), true, "the second owns its profile");
-  assert.equal(
-    await gateway.getProviderProfile(topology.placement, "oce-openai", signal()),
-    undefined,
-    "model sources must not share a profile",
-  );
-  const secondBefore = await call(second.agent.id);
-  assert.equal(secondBefore.placeholder, "openshell");
-  assertDelivered(secondBefore.a, toolA, "the second Agent must receive tool A's token");
-  assertWithheld(secondBefore.b, toolB, "an unattached source must not be delivered");
-
-  // Two requesters withdraw different sources from the running revision, sharing one worker
-  // claim. The second, operator B, held the actor's grants when the withdrawal was recorded
-  // and is offboarded before the worker runs it. The real worker must detach only the source
-  // whose requester still operates the Agent. B's withdrawal is recorded in the application
-  // database directly because this test has no second API login; the authorization decision
-  // and the gateway detach under test are the production worker's.
-  await topology.pauseWorker();
-  const requested = await request("POST", `${withdrawalPath(toolA)}/withdraw`);
-  assert.equal(requested.status, 202, JSON.stringify(requested.error));
-  const actorId = requested.data.requestedBy;
-  const offboarded = `withdraw-offboarded-${randomUUID()}`;
-  await observerPool.query(
-    `INSERT INTO occ.iam_identities (id, kind, issuer, subject)
-     SELECT $1, kind, issuer, $1 FROM occ.iam_identities WHERE id = $2`,
-    [offboarded, actorId],
-  );
-  await observerPool.query(
-    `INSERT INTO occ.iam_access_bindings
-       (id, namespace_id, identity_subject_id, role_id, resource_kind, resource_id)
-     SELECT 'binding-' || gen_random_uuid(), namespace_id, $1, role_id, resource_kind, resource_id
-     FROM occ.iam_access_bindings WHERE identity_subject_id = $2`,
-    [offboarded, actorId],
-  );
-  await observerPool.query(
-    `INSERT INTO occ.credential_withdrawals
-       (namespace_id, agent_id, revision_id, credential_source_id, state, requested_by, requested_at)
-     VALUES ($1, $2, $3, $4, 'pending', $5, now())`,
-    [namespaceId, agentId, revision.id, toolB.id, offboarded],
-  );
-  // Operator B is offboarded after requesting and before any worker reads the withdrawal.
-  const offboarding = await observerPool.query(
-    "DELETE FROM occ.iam_access_bindings WHERE identity_subject_id = $1",
-    [offboarded],
-  );
-  assert.ok(offboarding.rowCount > 0, "operator B must have held grants to lose");
-  await topology.resumeWorker();
-  const revokedA = await waitFor(
-    "tool A's withdrawal to be revoked on its requester's authority",
-    async () => {
-      const found = await readWithdrawal(toolA);
-      return found.state === "revoked" ? found : undefined;
-    },
-    180_000,
-  );
-  assert.ok(revokedA.completedAt);
-  const deniedB = await waitFor(
-    "the offboarded requester's withdrawal to be denied",
-    async () => {
-      const found = await readWithdrawal(toolB);
-      return found.reason === "AUTHORIZATION_DENIED" ? found : undefined;
-    },
-    180_000,
-  );
-  assert.equal(deniedB.state, "pending");
-  assert.equal(deniedB.requestedBy, offboarded);
-
-  // In the same running Harness, the gateway no longer delivers tool A's token, still
-  // delivers tool B's, and model turns succeed.
-  const after = await call();
-  assertWithheld(after.a, toolA, "a withdrawn token must not be delivered");
-  assertDelivered(after.b, toolB, "a denied withdrawal must not detach its source");
-  const unchanged = await request("GET", `/namespaces/${namespaceId}/agents/${agentId}`);
-  assert.equal(unchanged.data.activeRevisionId, revision.id, "withdrawal must not redeploy");
-  // The withdrawal detaches tool A from the first Agent's Sandbox only. The provider and the
-  // second Agent's attachment stay, so its running Harness still receives the token.
-  const secondAfter = await call(second.agent.id);
-  assertDelivered(
-    secondAfter.a,
-    toolA,
-    "another Agent's withdrawal must not detach the source from this Agent",
-  );
-  const secondWithdrawal = await request(
-    "GET",
-    `${second.path}/credential-sources/${toolA.id}/withdrawal`,
-  );
-  assert.equal(secondWithdrawal.status, 404, JSON.stringify(secondWithdrawal.data));
-  // Whether each echo endpoint received the source's real token; digests compared, never shown.
-  const delivered = (observedCall) => ({
-    toolA: observedCall.a.digest === toolA.digest,
-    toolB: observedCall.b.digest === toolB.digest,
-  });
-  process.stderr.write(
-    `OpenShell integration: tool token delivery ${JSON.stringify({
-      firstAgent: { beforeWithdrawal: delivered(before), afterWithdrawal: delivered(after) },
-      secondAgent: {
-        beforeWithdrawal: delivered(secondBefore),
-        afterWithdrawal: delivered(secondAfter),
-      },
-      withdrawals: { firstAgentToolA: revokedA.state, secondAgentToolA: "none" },
-    })}.\n`,
-  );
-
-  // Stop and delete the second Agent through OCC so the later phases run with one Harness.
-  const stopped = await request("POST", `${second.path}/stop`);
-  assert.equal(stopped.status, 202, JSON.stringify(stopped.error));
-  await waitFor(
-    "the worker to remove the stopped second Agent's Sandbox",
-    async () => {
-      const sandboxes = await resources("sandboxes.agents.x-k8s.io", topology.placement);
-      return sandboxes.some(
-        (sandbox) => sandbox.metadata.labels?.["openclaw.dev/revision"] === second.revision.id,
-      )
-        ? undefined
-        : true;
-    },
-    180_000,
-  );
-  const deletedAgent = await request("DELETE", second.path);
-  assert.equal(deletedAgent.status, 202, JSON.stringify(deletedAgent.error));
-  // Deletion waits for the Agent's removal and the source's registration fence, so retry.
-  await waitFor(
-    "the second model source's deletion",
-    async () => {
-      const deleted = await request(
-        "DELETE",
-        `/namespaces/${namespaceId}/credential-sources/${secondModel.data.id}`,
-      );
-      if (deleted.status === 204) {
-        return true;
-      }
-      assert.ok([409, 503].includes(deleted.status), JSON.stringify(deleted.error));
-      return undefined;
-    },
-    180_000,
-  );
-  // The removed source's profile went with it; the first model source keeps its own, and the
-  // first Agent's model turns still complete through it.
-  const removedProfile = await gateway.getProviderProfile(
-    topology.placement,
-    openShellProviderName(secondModel.data.id),
-    signal(),
-  );
-  assert.equal(removedProfile, undefined, "a removed source's profile must be deleted");
-  assert.equal(
-    await ownProfile(firstModelId),
-    true,
-    "the remaining model source keeps its profile",
-  );
-  await call();
-  process.stderr.write(
-    `OpenShell integration: model source profiles ${JSON.stringify({
-      perSource: true,
-      sharedProfile: false,
-      removedWithSource: true,
-      remainingSourceModelTurn: true,
-    })}.\n`,
-  );
-
-  // Admission accepts a redeploy, then the Agent principal loses its grant on tool B before
-  // the worker dispatches it. The worker must refuse before Compute provisions anything, so
-  // the gateway never attaches the source to the new revision.
-  const revisionCount = async () => {
-    const listed = await request("GET", `/namespaces/${namespaceId}/agents/${agentId}/revisions`);
-    assert.equal(listed.status, 200, JSON.stringify(listed.error));
-    return listed.data.length;
-  };
-  await topology.pauseWorker();
-  const redeployed = await request("POST", `/namespaces/${namespaceId}/agents/${agentId}/deploy`);
-  assert.equal(redeployed.status, 202, JSON.stringify(redeployed.error));
-  const ungranted = await request(
-    "DELETE",
-    `/namespaces/${namespaceId}/iam/access-bindings/${toolB.bindingId}`,
-  );
-  assert.equal(ungranted.status, 204, JSON.stringify(ungranted.error));
-  await topology.resumeWorker();
-  const failed = await waitFor(
-    `deployment ${redeployed.data.id} to fail its dispatch authorization`,
-    async () => {
-      const status = await request(
-        "GET",
-        `/namespaces/${namespaceId}/agents/${agentId}/deployments/${redeployed.data.id}`,
-      );
-      assert.equal(status.status, 200, JSON.stringify(status.error));
-      return status.data.status === "failed" ? status.data : undefined;
-    },
-    180_000,
-  );
-  const reason = await observerPool.query(
-    "SELECT reason_code FROM occ.controller_work WHERE idempotency_key = $1",
-    [`agent_revision:${redeployed.data.id}:reconcile`],
-  );
-  assert.equal(reason.rows[0]?.reason_code, "AUTHORIZATION_DENIED", JSON.stringify(failed.error));
-  const sandboxes = await resources("sandboxes.agents.x-k8s.io", topology.placement);
-  assert.equal(
-    sandboxes.some(
-      (sandbox) => sandbox.metadata.labels?.["openclaw.dev/revision"] === redeployed.data.id,
-    ),
-    false,
-    "a refused dispatch must not provision a Sandbox for the new revision",
-  );
-  const kept = await request("GET", `/namespaces/${namespaceId}/agents/${agentId}`);
-  assert.equal(kept.data.activeRevisionId, revision.id);
-
-  // This caller can operate toolB, so a new deploy restores the Agent's exact source grant.
-  const revisionsBefore = await revisionCount();
-  const restored = await request("POST", `/namespaces/${namespaceId}/agents/${agentId}/deploy`);
-  assert.equal(restored.status, 202, JSON.stringify(restored.error ?? restored.data));
-  assert.equal(await revisionCount(), revisionsBefore + 1);
-  const bindingId = `binding_${agentId}_${toolB.id}_operate`;
-  const grant = await observerPool.query(
-    `SELECT binding.namespace_id, binding.identity_subject_id, binding.role_id,
-            binding.resource_kind, binding.resource_id, role.permissions
-       FROM occ.iam_access_bindings binding JOIN occ.iam_roles role ON role.id = binding.role_id
-      WHERE binding.id = $1`,
-    [bindingId],
-  );
-  assert.deepEqual(grant.rows, [
-    {
-      namespace_id: namespaceId,
-      identity_subject_id: topology.agent.servicePrincipalId,
-      role_id: `role_${namespaceId}_agent_credential_source_operate`,
-      resource_kind: "credential_source",
-      resource_id: toolB.id,
-      permissions: [{ action: "operate", resourceKind: "credential_source" }],
-    },
-  ]);
-  const audit = await observerPool.query(
-    `SELECT actor_id, resource_kind, resource_id, outcome, details->>'agentId' AS agent_id
-       FROM occ.audit_events
-      WHERE namespace_id = $1 AND action = 'openclaw.iam.access_bindings.create'
-        AND details->>'bindingId' = $2 AND details->>'reason' = 'agent_deploy'`,
-    [namespaceId, bindingId],
-  );
-  assert.deepEqual(audit.rows, [
-    {
-      actor_id: actorId,
-      resource_kind: "credential_source",
-      resource_id: toolB.id,
-      outcome: "success",
-      agent_id: agentId,
-    },
-  ]);
-
-  // Finish replacement before the next phase scans the active Harness and its workspace.
-  await waitFor(`restored OpenShell revision ${restored.data.id} activation`, async () => {
-    const observed = await request("GET", `/namespaces/${namespaceId}/agents/${agentId}`);
-    assert.equal(observed.status, 200, JSON.stringify(observed.error));
-    if (observed.data.activeRevisionId === restored.data.id) {
-      return observed.data;
-    }
-    const deployment = await request(
-      "GET",
-      `/namespaces/${namespaceId}/agents/${agentId}/deployments/${restored.data.id}`,
-    );
-    assert.equal(deployment.status, 200, JSON.stringify(deployment.error));
-    assert.notEqual(deployment.data.status, "failed", JSON.stringify(deployment.data.error));
-    return undefined;
-  });
-}
-
 // Bounds the Harness file stream; the workspace holds session files, not bulk data.
 const HARNESS_FILE_STREAM_MAX_BYTES = 256 * 1024 * 1024;
 
@@ -4487,8 +3632,7 @@ async function assertAgentVisibleMaterialExcludesCredentials(topology) {
   const agentId = topology.agent.id;
   const credentials = [
     modelCredential,
-    ...(topology.toolSources ?? []).map(({ token }) => token),
-    ...(topology.untrustedTlsSource === undefined ? [] : [topology.untrustedTlsSource.token]),
+    ...(topology.toolSource === undefined ? [] : [topology.toolSource.token]),
     ...(topology.keycloak === undefined ? [] : [topology.keycloak.clientSecret]),
   ];
   const placeholderPrefix = "openshell:resolve:";
@@ -4501,10 +3645,48 @@ async function assertAgentVisibleMaterialExcludesCredentials(topology) {
   // take an environment value from it, or name it at all.
   const secrets = await listed("secrets");
   const stored = secrets.filter(({ metadata }) => metadata.labels?.["openclaw.dev/secret"]);
-  const modelSecret = stored.filter(
-    ({ metadata }) => metadata.labels["openclaw.dev/secret"] === topology.modelSecretId,
-  );
-  assert.equal(modelSecret.length, 1, "the model source's stored OCC Secret must be found");
+  const custodyNames = new Set(stored.map(({ metadata }) => metadata.name));
+  if (topology.installationSecretNamespace !== undefined) {
+    // TokenService keeps model material outside workload placement. Inspect only the
+    // storage metadata and require a positive control for this Namespace and Source.
+    assert.ok(!namespaces.includes(topology.installationSecretNamespace));
+    const metadata = await kubectl(
+      "get",
+      "secrets",
+      "--namespace",
+      topology.installationSecretNamespace,
+      "-o",
+      'go-template={{range .items}}{{.metadata.name}}{{"\\t"}}{{index .metadata.annotations "openclaw.dev/private-secret-id"}}{{"\\n"}}{{end}}',
+    );
+    const modelSourceId = topology.agent.harnessAuth.sourceId;
+    const modelCustody = metadata
+      .trim()
+      .split("\n")
+      .filter((entry) => {
+        const [name, annotation] = entry.split("\t");
+        if (!annotation || annotation === "<no value>") {
+          return false;
+        }
+        custodyNames.add(name);
+        // The private store also contains its plain-text identity marker. Only Source
+        // registrations carry a structured TokenService address.
+        if (!annotation.startsWith('["token_service",')) {
+          return false;
+        }
+        const [, , kind, owner, id] = JSON.parse(annotation);
+        return kind === "credential_source" && owner === namespaceId && id === modelSourceId;
+      });
+    assert.equal(
+      modelCustody.length,
+      1,
+      "TokenService must hold the model Source in private storage.",
+    );
+  } else {
+    const modelSecret = stored.filter(
+      ({ metadata }) => metadata.labels["openclaw.dev/secret"] === topology.modelSecretId,
+    );
+    assert.equal(modelSecret.length, 1, "the model source's stored OCC Secret must be found");
+  }
   const current = await request("GET", `/namespaces/${namespaceId}/agents/${agentId}`);
   assert.equal(current.status, 200, JSON.stringify(current.error));
   const revisionId = current.data.activeRevisionId;
@@ -4518,9 +3700,9 @@ async function assertAgentVisibleMaterialExcludesCredentials(topology) {
   );
   for (const pod of agentPods) {
     const spec = JSON.stringify(pod.spec);
-    for (const { metadata } of stored) {
+    for (const custodyName of custodyNames) {
       assert.equal(
-        spec.includes(metadata.name),
+        spec.includes(custodyName),
         false,
         `Pod ${pod.metadata.name} must not mount or reference a stored OCC Secret`,
       );
@@ -4534,7 +3716,9 @@ async function assertAgentVisibleMaterialExcludesCredentials(topology) {
   const transportName = `openclaw-agent-transport-${hash(agentId)}`;
   const scanned = secrets.filter(
     ({ metadata }) =>
-      metadata.labels?.["openclaw.dev/secret"] === undefined && metadata.labels?.owner !== "helm",
+      (topology.installationSecretNamespace !== undefined ||
+        metadata.labels?.["openclaw.dev/secret"] === undefined) &&
+      metadata.labels?.owner !== "helm",
   );
   assert.ok(
     scanned.some(({ metadata }) => metadata.name === transportName),
@@ -4656,28 +3840,64 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
     };
   };
   const servingBefore = await harnessProcess();
+  const gateway = topology.gatewayClient();
+  const readSandbox = () =>
+    gateway.getSandbox(
+      { workspace: topology.placement, name: topology.sandbox.metadata.name },
+      AbortSignal.timeout(10_000),
+    );
+  const readProvider = (name) =>
+    gateway.getProvider(topology.placement, name, AbortSignal.timeout(10_000));
+  const attached = await readSandbox();
+  assert.ok(attached?.id && attached.mainProcessInstanceId);
+  // The Harness installs its runtime files through a revision-owned Provider. The model
+  // binding attaches a separate Source-owned delivery copy. Enumeration order is immaterial.
+  const runtimeName = `oce-runtime-${hash(revision.id, 16)}`;
+  const modelName = openShellProviderName(sourceId);
+  assert.deepEqual(attached.spec?.providers?.toSorted(), [runtimeName, modelName].toSorted());
+  const runtime = await readProvider(runtimeName);
+  assert.ok(runtime?.id);
+  assert.equal(runtime.labels["openclaw.dev/namespace-id"], namespaceId);
+  assert.equal(runtime.labels["openclaw.dev/agent-id"], agentId);
+  assert.equal(runtime.labels["openclaw.dev/revision-id"], revision.id);
 
-  // A bare update re-sends the current Secret value; a replacement switches the source's Secret.
-  const resynced = await request(
-    "PATCH",
-    `/namespaces/${namespaceId}/credential-sources/${sourceId}`,
-    {},
-  );
-  assert.equal(resynced.status, 200, JSON.stringify(resynced.error));
-  assert.deepEqual(resynced.data.status, { state: "ready" });
-  const replacement = await request("POST", `/namespaces/${namespaceId}/secrets`, {
-    name: `openshell-model-replacement-${randomUUID()}`,
-    value: modelCredential,
+  // Retry delivery on this revision, then update the static credential through its
+  // write-only API. The running Harness must continue to serve authenticated turns.
+  const resynced = await request("POST", `${topology.agentPath}/credentials/push`, {
+    sources: [sourceId],
   });
-  assert.equal(replacement.status, 201, JSON.stringify(replacement.error));
-  const replaced = await request(
-    "PATCH",
-    `/namespaces/${namespaceId}/credential-sources/${sourceId}`,
-    { secrets: { [modelSecretField]: replacement.data.ref } },
+  assert.equal(resynced.status, 200, JSON.stringify(resynced.error));
+  assert.deepEqual(resynced.data.results, [{ sourceId, outcome: "succeeded" }]);
+  const updateCredential = async (secret, previous) => {
+    const response = await request(
+      "PATCH",
+      `/namespaces/${namespaceId}/credential-sources/${sourceId}`,
+      { secret },
+    );
+    assertModelCredentialResponse(response, secret);
+    assertModelCredentialResponse(response, modelCredential);
+    assert.equal(response.status, 200, "the static Source update must reach its delivery Provider");
+    assert.equal(response.data.id, sourceId);
+    assert.equal(response.data.state, "ready");
+    const current = await readProvider(modelName);
+    assert.ok(current?.id && current.id === previous.id);
+    assert.ok(BigInt(current.resourceVersion) > BigInt(previous.resourceVersion));
+    return current;
+  };
+  // A no-op PATCH must not pass. Use two distinct values and require the same
+  // delivery Provider to advance for each. Restore the real key before a model request.
+  const original = await readProvider(modelName);
+  assert.ok(original?.id);
+  assert.equal(original.labels["openclaw.dev/credential-source-id"], sourceId);
+  assert.equal(original.labels["openclaw.dev/namespace-id"], namespaceId);
+  assert.equal(original.labels["openclaw.dev/credential-proxy-delivery"], "static");
+  const synthetic = await updateCredential(`synthetic-withdrawal-${randomUUID()}`, original);
+  await updateCredential(modelCredential, synthetic);
+  const updated = `OCC-OPENSHELL-UPDATED-${randomUUID()}`;
+  assert.match(
+    readString(record(await turn(`Reply with exactly ${updated}.`)).assistant),
+    new RegExp(updated),
   );
-  assert.equal(replaced.status, 200, JSON.stringify(replaced.error));
-  assert.deepEqual(replaced.data.secrets, { [modelSecretField]: replacement.data.ref });
-  assert.equal(JSON.stringify(replaced).includes(modelCredential), false);
 
   // The API records the withdrawal; only the worker's confirmed detach makes it revoked.
   const withdrawalPath = `/namespaces/${namespaceId}/agents/${agentId}/credential-sources/${sourceId}`;
@@ -4690,7 +3910,9 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
     async () => {
       const observed = await request("GET", `${withdrawalPath}/withdrawal`);
       assert.equal(observed.status, 200, JSON.stringify(observed.error));
-      return observed.data.state === "revoked" ? observed.data : undefined;
+      return observed.data.state === "revoked" && !observed.data.withdrawalInProgress
+        ? observed.data
+        : undefined;
     },
     180_000,
   );
@@ -4699,6 +3921,14 @@ async function assertCredentialSourceUpdateAndLiveWithdrawal(topology) {
   assert.equal(revoked.reason, "CREDENTIALS_WITHDRAWN");
   const unchanged = await request("GET", `/namespaces/${namespaceId}/agents/${agentId}`);
   assert.equal(unchanged.data.activeRevisionId, revision.id, "withdrawal must not redeploy");
+
+  // A Harness can lose transport independently of credential delivery. Confirm that the
+  // same native process lost its model Provider before accepting the negative model turn.
+  const detached = await readSandbox();
+  assert.equal(detached?.id, attached.id);
+  assert.equal(detached?.mainProcessInstanceId, attached.mainProcessInstanceId);
+  assert.deepEqual(detached.spec?.providers, [runtimeName]);
+  assert.equal((await readProvider(runtimeName))?.id, runtime.id);
 
   // A successful turn after withdrawal violates the live-revocation boundary.
   const after = `OCC-OPENSHELL-AFTER-${randomUUID()}`;
@@ -4872,10 +4102,8 @@ function turnFailureSecrets(topology, gatewayPassword) {
       MODEL_CREDENTIAL: modelCredential,
       GATEWAY_PASSWORD: gatewayPassword,
       APP_SERVER_TOKEN: topology.appServerToken,
+      TOOL_TOKEN: topology.toolSource?.token,
     },
-    Object.fromEntries(
-      (topology.toolSources ?? []).map(({ token }, index) => [`TOOL_TOKEN_${index}`, token]),
-    ),
   ]);
 }
 
@@ -4985,355 +4213,7 @@ async function readGatewayTurnFailureDiagnostic(
   return `\n${sections.join("\n")}`;
 }
 
-// Configure only the disposable fixture, before the measured requests. The existing
-// SDK intentionally has no setting API; use the supplier's supported wire contract.
-async function enableTurnoverLogging(options, gateway, workspace, sandbox, provider, parentSignal) {
-  const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(45_000)]);
-  const grpc = controllerRequire("@grpc/grpc-js");
-  const loader = controllerRequire("@grpc/proto-loader");
-  const definition = loader.loadSync(
-    fileURLToPath(
-      new URL(
-        "../../apps/controller/src/drivers/sandbox/proto/openshell-gateway.proto",
-        import.meta.url,
-      ),
-    ),
-    { keepCase: true, longs: String, enums: String, oneofs: true },
-  );
-  const { OpenShell } = grpc.loadPackageDefinition(definition).openshell.v1;
-  const { target, credentials } = openShellGatewayGrpcChannel(grpc, options);
-  const client = new OpenShell(target, credentials, { "grpc.enable_retries": 0 });
-  try {
-    const selected = await gateway.getSandbox({ workspace, name: sandbox }, signal);
-    assert.ok(selected && /^[1-9]\d*$/.test(selected.resourceVersion));
-    const metadata = await openShellGatewayGrpcMetadata(grpc, options.auth);
-    signal.throwIfAborted();
-    await new Promise((resolve, reject) => {
-      const call = client.UpdateConfig(
-        {
-          workspace_scope: { workspace },
-          sandbox,
-          setting_key: "ocsf_json_enabled",
-          setting_value: { bool_value: true },
-          expected_resource_version: selected.resourceVersion,
-          request_id: randomUUID(),
-        },
-        metadata,
-        { deadline: Date.now() + 10_000 },
-        (error, response) => {
-          signal.removeEventListener("abort", abort);
-          if (error) {
-            reject(error);
-          } else {
-            resolve(response);
-          }
-        },
-      );
-      const abort = () => call.cancel();
-      signal.addEventListener("abort", abort, { once: true });
-      if (signal.aborted) {
-        abort();
-      }
-    });
-    const config = await gateway.getSandboxConfig(workspace, sandbox, signal);
-    assert.ok(typeof config.config_revision === "string" && config.config_revision.length > 0);
-    // settings_revision is a different counter. Wait for this actual config identity.
-    await waitFor(
-      "structured log configuration to be installed",
-      async () => {
-        const status = await gateway.getSandboxProviderStatus(workspace, sandbox, provider, signal);
-        return (
-          status.state === "PROVIDER_READINESS_STATE_READY" &&
-          status.observed?.configRevision === config.config_revision &&
-          status.observed.credentialsInstalled &&
-          status.observed.policyActive &&
-          status.observed.launchEnvironmentInstalled
-        );
-      },
-      30_000,
-    );
-    return true;
-  } finally {
-    client.close();
-  }
-}
-
-// These are observations of the existing requests, not another model probe. An absent
-// snapshot is unavailable evidence and must never become a successful recovery receipt.
-async function readTurnObservation(operation) {
-  let pending;
-  const result = await withinDiagnosticDeadline((signal) => (pending = operation(signal)), {
-    timeoutMs: 10_000,
-    timedOut: null,
-  }).catch(() => null);
-  // Cancel reads at the deadline and allow a bounded grace for their cleanup.
-  // A stuck dependency must not turn optional observation into a stuck model test.
-  return withinDiagnosticDeadline(
-    async () => {
-      await pending?.catch(() => undefined);
-      return result;
-    },
-    { timeoutMs: 1_000, timedOut: null },
-  );
-}
-
-async function gatewayTurnSnapshot(topology) {
-  return readTurnObservation(async (signal) => {
-    const reads = await Promise.allSettled([
-      diagnosticResource("pod", topology.gatewayPod.metadata.name, topology.gatewayPlacement),
-      diagnosticResource("pod", topology.harnessPod.metadata.name, topology.placement),
-      openShellSupervisorPod(topology),
-      diagnosticResource("secret", topology.gatewayApiKeySecretName, topology.platformNamespace),
-      topology
-        .gatewayClient()
-        .getSandboxProviderStatus(
-          topology.placement,
-          topology.sandbox.metadata.name,
-          openShellProviderName(topology.agent.harnessAuth.sourceId),
-          signal,
-        ),
-    ]);
-    const [gateway, harness, supervisor, apiSecret, provider] = reads.map((read) => {
-      assert.equal(read.status, "fulfilled");
-      return read.value;
-    });
-    // Failed installation reports can retain the requested revision identity.
-    assert.equal(provider.state, "PROVIDER_READINESS_STATE_READY");
-    assert.equal(provider.observed?.credentialsInstalled, true);
-    assert.equal(provider.observed?.policyActive, true);
-    assert.equal(provider.observed?.launchEnvironmentInstalled, true);
-    const bindings = gateway.spec.volumes.filter((volume) =>
-      volume.configMap?.items?.some(({ key }) => key === "workspace-node.json"),
-    );
-    assert.equal(bindings.length, 1);
-    const binding = await diagnosticResource(
-      "configmap",
-      bindings[0].configMap.name,
-      topology.gatewayPlacement,
-    );
-    // Compute writes this non-secret binding under the same Agent ownership as the Gateway.
-    assert.equal(binding.metadata.labels?.["app.kubernetes.io/managed-by"], "openclaw-enterprise");
-    for (const [key, value] of Object.entries({
-      namespace: topology.namespaceId,
-      agent: topology.agent.id,
-    })) {
-      assert.equal(binding.metadata.labels?.[`openclaw.dev/${key}`], value);
-      assert.equal(binding.metadata.annotations?.[`openclaw.dev/${key}-id`], value);
-    }
-    const { revisionId, deviceId } = JSON.parse(binding.data["workspace-node.json"]);
-    assert.equal(revisionId, topology.revision.id);
-    assert.ok(isWorkspaceNodeDeviceId(deviceId));
-    const { GatewayClient } = await import(controllerRequire.resolve("@openclaw/gateway-client"));
-    const connected = Promise.withResolvers();
-    const client = new GatewayClient({
-      url: topology.gatewayAdminUrl,
-      clientName: "gateway-client",
-      mode: "backend",
-      role: "operator",
-      scopes: [],
-      deviceIdentity: null,
-      edgeAuthHeaders: { "x-api-key": Buffer.from(apiSecret.data.occ, "base64").toString() },
-      onHelloOk: connected.resolve,
-      onConnectError: connected.reject,
-    });
-    const abort = () => connected.reject(signal.reason);
-    signal.throwIfAborted();
-    signal.addEventListener("abort", abort, { once: true });
-    try {
-      client.start();
-      const hello = await connected.promise;
-      assert.equal(hello.auth?.role, "operator");
-      assert.ok(hello.auth.scopes?.includes("operator.admin"));
-      const sentAtMs = Date.now();
-      const { ts, nodes } = await client.request("node.list", {}, { signal });
-      const receivedAtMs = Date.now();
-      assert.ok(Number.isSafeInteger(ts) && ts > 0);
-      const matches = nodes.filter(({ nodeId }) => nodeId === deviceId);
-      assert.equal(matches.length, 1);
-      const node = matches[0];
-      assert.equal(node.paired, true);
-      assert.equal(node.connected, true);
-      assert.ok(Number.isSafeInteger(node.connectedAtMs) && node.connectedAtMs > 0);
-      const digest = (value) => {
-        assert.equal(typeof value, "string");
-        assert.ok(value.length > 0);
-        return createHash("sha256").update(value).digest("hex");
-      };
-      const runtime = [
-        [gateway, "gateway"],
-        [harness, "agent"],
-        [supervisor, "supervisor"],
-      ].map(([pod, name]) => {
-        const status = pod.status.containerStatuses.find((entry) => entry.name === name);
-        assert.ok(pod.metadata.uid && status.containerID && status.state.running.startedAt);
-        return [
-          pod.metadata.uid,
-          status.containerID,
-          status.restartCount,
-          status.state.running.startedAt,
-        ];
-      });
-      return {
-        nodeIdSha256: digest(deviceId),
-        connectedAtMs: node.connectedAtMs,
-        clockOffsetMinMs: ts - receivedAtMs,
-        clockOffsetMaxMs: ts - sentAtMs,
-        runtime: digest(JSON.stringify([digest(hello.server?.bootId), runtime])),
-        supervisor,
-        providerEnv: digest(provider.observed.providerEnvRevision),
-        config: digest(provider.observed.configRevision),
-        policy: digest(provider.observed.policyHash),
-      };
-    } finally {
-      signal.removeEventListener("abort", abort);
-      client.stop();
-      await client.stopAndWait({ timeoutMs: 1_000 }).catch(() => undefined);
-    }
-  });
-}
-
-function unavailableTurnObservation(request) {
-  return {
-    kind: "openshell-initial-turnover",
-    ...request,
-    observation: "unavailable",
-    qualification: request.requestOutcome === "failed" ? "failed" : "incomplete",
-    durableCommands: false,
-    nodeIdSha256: null,
-    connectedBeforeMs: null,
-    connectedAfterMs: null,
-    clockOffsetMinMs: null,
-    clockOffsetMaxMs: null,
-    providerEnvBeforeSha256: null,
-    providerEnvAfterSha256: null,
-    configBeforeSha256: null,
-    configAfterSha256: null,
-    policyBeforeSha256: null,
-    policyAfterSha256: null,
-    turnoverAtMs: null,
-    staleTunnelAtMs: null,
-    harness1006LogObserved: false,
-    capturedGeneration: null,
-    currentGeneration: null,
-    configUnchanged: false,
-    policyUnchanged: false,
-    providerEnvChanged: false,
-    settingsConsistent: false,
-    stableRuntime: false,
-  };
-}
-
-async function gatewayTurnObservation(topology, before, request) {
-  const after = await gatewayTurnSnapshot(topology);
-  const logs = await readTurnObservation(async () => {
-    const supervisor = after?.supervisor ?? before?.supervisor;
-    assert.ok(supervisor);
-    const reads = await Promise.allSettled(
-      [
-        [supervisor, topology.placement, "supervisor"],
-        [topology.harnessPod, topology.placement, "agent"],
-      ].map(async ([pod, namespace, container]) => {
-        const output = await diagnosticKubectl(
-          "logs",
-          pod.metadata.name,
-          "--namespace",
-          namespace,
-          "--container",
-          container,
-          "--timestamps",
-          `--since-time=${new Date(request.startedAtMs + (before?.clockOffsetMinMs ?? 0)).toISOString()}`,
-          "--tail=2000",
-        );
-        const lines = output.trim().split("\n").filter(Boolean);
-        assert.ok(lines.length < 2000, "truncated logs are incomplete evidence");
-        return lines;
-      }),
-    );
-    return reads.map((read) => {
-      assert.equal(read.status, "fulfilled");
-      return read.value;
-    });
-  });
-  // Both snapshots bracket Gateway time against this process. The disposable k3d
-  // containers share a host clock; uncertain boundary ordering is not proof of overlap.
-  const clockOffsetMinMs =
-    before && after ? Math.max(before.clockOffsetMinMs, after.clockOffsetMinMs) : null;
-  const clockOffsetMaxMs =
-    before && after ? Math.min(before.clockOffsetMaxMs, after.clockOffsetMaxMs) : null;
-  const comparable =
-    clockOffsetMinMs !== null && clockOffsetMaxMs !== null && clockOffsetMinMs <= clockOffsetMaxMs;
-  const couldOverlap = (time) =>
-    comparable &&
-    time >= request.startedAtMs + clockOffsetMinMs &&
-    time <= request.finishedAtMs + clockOffsetMaxMs;
-  // OCSF time records occurrence; kubectl timestamps record queued log delivery.
-  const supervisorLines = logs?.[0] ?? [];
-  const settings = supervisorLines
-    .map(openShellSettingsChange)
-    .filter((event) => event && couldOverlap(event.atMs));
-  const providerOnly = (event) =>
-    event.oldRevision === event.newRevision && !event.policyChanged && event.providerEnvChanged;
-  const turnover = settings.find(providerOnly);
-  const settingsConsistent = settings.every(
-    (event) =>
-      providerOnly(event) &&
-      createHash("sha256").update(event.oldRevision).digest("hex") === before?.config &&
-      createHash("sha256").update(event.newRevision).digest("hex") === after?.config,
-  );
-  const target = `${openShellGatewayName(topology.agent.id)}.${topology.gatewayPlacement}.svc.cluster.local`;
-  const stale = supervisorLines
-    .map((line) => openShellStaleRelay(line, target))
-    .find(
-      (event) =>
-        event &&
-        couldOverlap(event.atMs) &&
-        turnover &&
-        event.atMs >= turnover.atMs &&
-        event.currentGeneration === event.capturedGeneration + 1,
-    );
-  // The native close line has no occurrence timestamp. It only corroborates a
-  // 1006 in this bounded log; do not infer its order or cause from delivery time.
-  const harness1006LogObserved = (logs?.[1] ?? []).some((line) =>
-    line.includes("node host gateway closed (1006)"),
-  );
-  const complete = Boolean(before && after && logs);
-  const stableRuntime =
-    complete && before.runtime === after.runtime && before.nodeIdSha256 === after.nodeIdSha256;
-  const metadata = (snapshot, key) => snapshot?.[key] ?? null;
-  const observation = {
-    kind: "openshell-initial-turnover",
-    ...request,
-    observation: complete ? "complete" : "unavailable",
-    durableCommands: false,
-    nodeIdSha256: metadata(before, "nodeIdSha256"),
-    connectedBeforeMs: metadata(before, "connectedAtMs"),
-    connectedAfterMs: metadata(after, "connectedAtMs"),
-    clockOffsetMinMs,
-    clockOffsetMaxMs,
-    providerEnvBeforeSha256: metadata(before, "providerEnv"),
-    providerEnvAfterSha256: metadata(after, "providerEnv"),
-    configBeforeSha256: metadata(before, "config"),
-    configAfterSha256: metadata(after, "config"),
-    policyBeforeSha256: metadata(before, "policy"),
-    policyAfterSha256: metadata(after, "policy"),
-    turnoverAtMs: turnover?.atMs ?? null,
-    staleTunnelAtMs: stale?.atMs ?? null,
-    harness1006LogObserved,
-    capturedGeneration: stale?.capturedGeneration ?? null,
-    currentGeneration: stale?.currentGeneration ?? null,
-    configUnchanged: Boolean(before && after && before.config === after.config),
-    policyUnchanged: Boolean(before && after && before.policy === after.policy),
-    providerEnvChanged: Boolean(turnover),
-    settingsConsistent,
-    stableRuntime,
-  };
-  return { ...observation, qualification: openShellTurnoverQualification(observation) };
-}
-
-async function requestGatewayTurns(context, topology, harnessId, recordCheckpoint, testContext) {
-  const observationReady = testContext
-    ? await topology.enableTurnoverLogging(testContext.signal).catch(() => false)
-    : false;
+async function requestGatewayTurns(context, topology, harnessId, recordCheckpoint) {
   const passwordSecret = await resource(
     "secret",
     `gateway-password-${hash(topology.agent.id)}`,
@@ -5347,10 +4227,6 @@ async function requestGatewayTurns(context, topology, harnessId, recordCheckpoin
   context.after(() => forwarding.stop());
   const sessionKey = `openshell-gateway-${randomUUID()}`;
   const nonces = [];
-  const observations = [];
-  let durableCommands = false;
-  let reportingFailed = false;
-  let reportingFailure;
   const requestTurn = async () => {
     recordCheckpoint?.("turn-request", nonces.length + 1);
     const nonce = `OCC-OPENSHELL-GATEWAY-${randomUUID()}`;
@@ -5359,159 +4235,97 @@ async function requestGatewayTurns(context, topology, harnessId, recordCheckpoin
       harnessId === "codex"
         ? `Use the shell exec tool to run exactly printf '%s' '${nonce}'. Reply with its output.`
         : `Reply with exactly ${nonce}.`;
-    const before = observationReady ? await gatewayTurnSnapshot(topology) : null;
-    const request = {
-      request: nonces.length,
-      startedAtMs: Date.now(),
-      finishedAtMs: 0,
-      requestOutcome: "failed",
-      httpStatus: null,
-      nonceMatched: false,
-    };
+    let response;
     try {
-      let response;
-      try {
-        response = await fetch(`${forwarding.url}/v1/chat/completions`, {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${gatewayPassword}`,
-            "content-type": "application/json",
-            "x-openclaw-session-key":
-              harnessId === "codex" ? sessionKey : `openshell-native-${randomUUID()}`,
-          },
-          body: JSON.stringify({
-            model: "openclaw/default",
-            stream: false,
-            messages: [{ role: "user", content: prompt }],
-          }),
-          signal: AbortSignal.timeout(180_000),
-        });
-      } catch (error) {
-        request.finishedAtMs = Date.now();
-        const diagnostic = await gatewayTurnFailureDiagnostic(topology, gatewayPassword).catch(
-          () => "",
-        );
-        assert.fail(
-          `Agent Gateway turn request failed: ${error?.message ?? String(error)}${diagnostic}`,
-        );
-      }
-      request.httpStatus = response.status;
-      recordCheckpoint?.("response-read", nonces.length);
-      const body = await response.text();
-      recordCheckpoint?.("credential-absence", nonces.length);
-      assert.equal(body.includes(modelCredential), false);
-      assert.equal(body.includes(gatewayPassword), false);
-      recordCheckpoint?.("http-status", nonces.length, response.status);
-      if (response.status !== 200) {
-        request.finishedAtMs = Date.now();
-        const diagnostic = await gatewayTurnFailureDiagnostic(topology, gatewayPassword).catch(
-          () => "",
-        );
-        assert.fail(
-          `Gateway ${harnessId} turn ${nonces.length}: HTTP ${response.status}, expected 200.${diagnostic}`,
-        );
-      }
-      recordCheckpoint?.("response-nonce", nonces.length);
-      let content;
-      try {
-        content = JSON.parse(body).choices?.[0]?.message?.content;
-      } catch {
-        assert.fail("Gateway turn returned invalid JSON.");
-      }
-      assert.ok(
-        typeof content === "string" && content.includes(nonce),
-        "Gateway turn did not return the expected nonce.",
+      response = await fetch(`${forwarding.url}/v1/chat/completions`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${gatewayPassword}`,
+          "content-type": "application/json",
+          "x-openclaw-session-key":
+            harnessId === "codex" ? sessionKey : `openshell-native-${randomUUID()}`,
+        },
+        body: JSON.stringify({
+          model: "openclaw/default",
+          stream: false,
+          messages: [{ role: "user", content: prompt }],
+        }),
+        signal: AbortSignal.timeout(180_000),
+      });
+    } catch (error) {
+      const diagnostic = await gatewayTurnFailureDiagnostic(topology, gatewayPassword).catch(
+        () => "",
       );
-      request.nonceMatched = true;
-      request.requestOutcome = "passed";
-    } finally {
-      // End the interval at body/nonce completion, before collecting diagnostics.
-      request.finishedAtMs ||= Date.now();
-      if (testContext) {
-        const observation = await gatewayTurnObservation(topology, before, request).catch(
-          () => null,
-        );
-        observations.push(observation ?? unavailableTurnObservation(request));
-      }
+      assert.fail(
+        `Agent Gateway turn request failed: ${error?.message ?? String(error)}${diagnostic}`,
+      );
     }
+    recordCheckpoint?.("response-read", nonces.length);
+    const body = await response.text();
+    recordCheckpoint?.("credential-absence", nonces.length);
+    assert.equal(body.includes(modelCredential), false);
+    assert.equal(body.includes(gatewayPassword), false);
+    recordCheckpoint?.(
+      "http-status",
+      nonces.length,
+      response.status,
+      openShellGatewayErrorForm(response, body),
+    );
+    if (response.status !== 200) {
+      const diagnostic = await gatewayTurnFailureDiagnostic(topology, gatewayPassword).catch(
+        () => "",
+      );
+      assert.fail(
+        `Gateway ${harnessId} turn ${nonces.length}: HTTP ${response.status}, expected 200.${diagnostic}`,
+      );
+    }
+    recordCheckpoint?.("response-nonce", nonces.length);
+    let content;
+    try {
+      content = JSON.parse(body).choices?.[0]?.message?.content;
+    } catch {
+      assert.fail("Gateway turn returned invalid JSON.");
+    }
+    assert.ok(
+      typeof content === "string" && content.includes(nonce),
+      "Gateway turn did not return the expected nonce.",
+    );
   };
 
-  try {
-    // Codex reuses the Gateway session to cover the bridge's next-turn policy. Native
-    // OpenClaw uses distinct sessions to exercise its multiple retained worker slots.
-    await requestTurn();
-    await requestTurn();
-    if (harnessId === "codex") {
-      recordCheckpoint?.("native-evidence", 0);
-      // Inspect native, durable command records, not the model's claim that it ran printf.
-      // The HTTP requests above must pass through the regular OpenClaw bridge.
-      const claims = new Set(
-        topology.harnessPod.spec.volumes
-          .filter(({ persistentVolumeClaim }) => persistentVolumeClaim?.claimName)
-          .map(({ name }) => name),
-      );
-      const roots = topology.harnessPod.spec.containers
-        .find(({ name }) => name === "agent")
-        .volumeMounts.filter(({ name }) => claims.has(name))
-        .map(({ mountPath }) => mountPath);
-      await waitFor(
-        "successful native shell commands for both Gateway turns",
-        async () => {
-          const rollouts = await readHarnessFiles(topology.placement, topology.harnessPod, roots);
-          // Both commands must complete in order in one native thread, not two fresh rollouts.
-          return (
-            rollouts.some(({ path, content }) => {
-              if (!path.endsWith(".jsonl")) {
-                return false;
-              }
-              let next = 0;
-              // The writer may still be flushing its last record after the HTTP response.
-              const lines = content.toString("utf8").split("\n").slice(0, -1).filter(Boolean);
-              for (const line of lines) {
-                const { type, payload } = JSON.parse(line);
-                if (type !== "event_msg" || payload.type !== "item_completed") {
-                  continue;
-                }
-                const command = payload.item;
-                const nonce = nonces[next];
-                if (
-                  command.type === "CommandExecution" &&
-                  command.command.join(" ").includes(nonce) &&
-                  command.exit_code === 0 &&
-                  command.aggregated_output?.trim() === nonce
-                ) {
-                  next += 1;
-                  if (next === nonces.length) {
-                    return true;
-                  }
-                }
-              }
-              return false;
-            }) || undefined
-          );
-        },
-        30_000,
-      );
-      durableCommands = true;
-    }
-    // Reporting errors after this point do not mean the original checks failed.
-    recordCheckpoint?.(null);
-  } finally {
-    for (const observation of observations) {
-      try {
-        testContext.diagnostic(
-          "openclaw-ci-measurement " + JSON.stringify({ ...observation, durableCommands }),
+  // Codex reuses the Gateway session to cover the bridge's next-turn policy. Native
+  // OpenClaw uses distinct sessions to exercise its multiple retained worker slots.
+  await requestTurn();
+  await requestTurn();
+  if (harnessId === "codex") {
+    recordCheckpoint?.("native-evidence", 0);
+    // Inspect native, durable command records, not the model's claim that it ran printf.
+    // The HTTP requests above must pass through the regular OpenClaw bridge.
+    const claims = new Set(
+      topology.harnessPod.spec.volumes
+        .filter(({ persistentVolumeClaim }) => persistentVolumeClaim?.claimName)
+        .map(({ name }) => name),
+    );
+    const roots = topology.harnessPod.spec.containers
+      .find(({ name }) => name === "agent")
+      .volumeMounts.filter(({ name }) => claims.has(name))
+      .map(({ mountPath }) => mountPath);
+    await waitFor(
+      "successful native shell commands for both Gateway turns",
+      async () => {
+        const rollouts = await readHarnessFiles(topology.placement, topology.harnessPod, roots);
+        // Both commands must complete in order in one native thread, not two fresh rollouts.
+        return (
+          rollouts.some(
+            ({ path, content }) =>
+              path.endsWith(".jsonl") &&
+              hasOrderedDurableCommands(content.toString("utf8"), nonces),
+          ) || undefined
         );
-      } catch (error) {
-        // A reporting failure must not replace the request or durable-command failure.
-        reportingFailed = true;
-        reportingFailure = error;
-      }
-    }
+      },
+      30_000,
+    );
   }
-  if (reportingFailed) {
-    throw reportingFailure;
-  }
+  recordCheckpoint?.(null);
 }
 
 async function assertNativeOpenClawWorkspaceFiles(topology) {
@@ -5826,726 +4640,9 @@ async function assertAuthenticatedNativePolicyScopes(topology, receipt) {
   }
 }
 
-async function assertAgentNetworkPolicyLifecycle(topology, enterCheck, diagnostic) {
-  enterCheck("installation-discovery");
-  const base = `/namespaces/${topology.namespaceId}/agents/${topology.agent.id}`;
-  const policyPath = `${base}/sandbox-policy/networking`;
-  const installationDiscovery = await topology.request(
-    "GET",
-    "/installation/driver-configurations",
-  );
-  assert.equal(installationDiscovery.status, 200, JSON.stringify(installationDiscovery.error));
-  const startup = installationDiscovery.data.configurations.find(
-    (entry) => entry.capability === "sandbox",
-  );
-  assert.ok(startup);
-  assert.equal(startup.scope, "installation");
-  assert.equal(startup.key, "startup");
-  assert.deepEqual(startup.actions, {});
-  assert.equal(
-    Object.hasOwn(startup, "configuration"),
-    false,
-    "discovery must not expose startup values",
-  );
-  const grant = {
-    id: "python-demo",
-    binary: "/usr/bin/python3.11",
-    host: topology.tokenEcho.host,
-    ports: [{ from: topology.tokenEcho.policyPort, to: topology.tokenEcho.policyPort }],
-  };
-  const python = async (agentId = topology.agent.id, port = topology.tokenEcho.policyPort) => {
-    const pods = await resources("pods", topology.gatewayPlacement);
-    const gateway = pods.find(
-      (pod) =>
-        pod.metadata.labels?.["openclaw.dev/agent"] === agentId &&
-        pod.metadata.labels?.["openclaw.dev/workload-role"] === "gateway",
-    );
-    assert.ok(gateway);
-    // HTTP error responses still prove connectivity; sandbox refusal remains an uncaught URLError.
-    const command = `/usr/bin/python3.11 - <<'PYTHON'
-import urllib.request, urllib.error, json
-try:
-    response = urllib.request.urlopen("http://${grant.host}:${port}/policy-probe", timeout=20)
-except urllib.error.HTTPError as error:
-    response = error
-print("HTTP", response.code)
-print("POLICY_PROBE", json.loads(response.read())["path"])
-PYTHON`;
-    const result = await requestCodexTurnFromGatewayPod({
-      namespace: topology.gatewayPlacement,
-      gatewayPod: gateway.metadata.name,
-      providerModel,
-      prompt: `Run exactly this command once through the exec tool, without changing it or attempting other network tools. Report its exit status and output: ${command}`,
-    });
-    return selectPolicyProbeCommand(
-      turnMessages(result),
-      { uri: `http://${grant.host}:${port}/policy-probe`, port },
-      diagnostic,
-    );
-  };
-  // Prove both listeners and cluster DNS independently before interpreting a policy denial.
-  enterCheck("cluster-target-reachability");
-  const reachable = await kubectl(
-    "exec",
-    "pod/token-echo",
-    "--namespace",
-    topology.tokenEcho.namespace,
-    "--",
-    "node",
-    "-e",
-    `fetch("http://${grant.host}:${topology.tokenEcho.policyPort}/policy-probe").then(async r => { if (r.status !== 200 || (await r.json()).path !== "/policy-probe") process.exit(1); console.log("reachable"); })`,
-  );
-  assert.match(reachable, /reachable/);
-  enterCheck("agent-default-control-request");
-  const control = await python(topology.agent.id, 8082);
-  enterCheck("agent-default-control-exit");
-  assert.equal(
-    control.exitCode,
-    0,
-    "the Installation default permits the real Agent's control request",
-  );
-  enterCheck("agent-default-control-response");
-  assert.match(control.aggregatedOutput ?? "", /POLICY_PROBE \/policy-probe/);
-  // Before any additions, enforcement denies the actual interpreter request.
-  enterCheck("agent-initial-denial-request");
-  const denied = await python();
-  enterCheck("agent-initial-denial-exit");
-  assert.notEqual(denied.exitCode, 0);
-  enterCheck("agent-initial-denial-reason");
-  assert.match(denied.aggregatedOutput ?? "", /Permission denied|Errno 13/);
-  enterCheck("provider-denial-read");
-  const logs = await topology.request(
-    "GET",
-    `${base}/deployments/${topology.revision.id}/runtime/logs?source=sandbox&tailLines=1000`,
-  );
-  assert.equal(logs.status, 200, JSON.stringify(logs.error));
-  enterCheck("provider-denial-observed");
-  const blocked = logs.data.records.find(
-    ({ decision }) =>
-      decision?.decision === "denied" &&
-      decision.enforcement === "blocked" &&
-      decision.binary === grant.binary &&
-      decision.port === topology.tokenEcho.policyPort,
-  );
-  assert.ok(blocked, "the provider must record the exact executable and denied target port");
-  enterCheck("provider-denied-dns-binding");
-  // An unmapped port is logged against the synthetic policy IP. Bind it to the real DNS
-  // mapping rather than treating an unrelated denial or a failed DNS lookup as enforcement.
-  assert.ok(
-    blocked.decision.host === grant.host ||
-      logs.data.records.some(
-        ({ message }) =>
-          message?.includes(`Policy DNS mapped ${grant.host} `) &&
-          message.includes(`synthetic=${blocked.decision.host} `),
-      ),
-    "the denied address must map to the requested destination",
-  );
-  enterCheck("editing-admission");
-  const suggestions = await topology.request(
-    "GET",
-    `${base}/revisions/${topology.revision.id}/sandbox-policy/networking/recommendations`,
-  );
-  assert.equal(suggestions.status, 200, JSON.stringify(suggestions.error));
-  const initial = await topology.request("GET", policyPath);
-  assert.equal(initial.data.editingEnabled, false);
-  assert.equal(
-    (
-      await topology.request("PUT", policyPath, {
-        expectedVersion: initial.data.policy.version,
-        additions: [grant],
-      })
-    ).status,
-    409,
-  );
-  assert.equal(
-    (await topology.request("PATCH", `${policyPath}/editing`, { enabled: true })).status,
-    200,
-  );
-  let version = initial.data.policy.version;
-  // Native state and actual dispatches are independent of OCC's application record.
-  // Restrictions revoke the original caller's exact authority after admission.
-  const providerPolicy = () =>
-    topology
-      .gatewayClient()
-      .getPolicyStatus(
-        { workspace: topology.placement, sandbox: topology.sandbox.metadata.name },
-        AbortSignal.timeout(10_000),
-      );
-  enterCheck("apply-authorization");
-  for (const [action, kind, id] of [
-    ["manage_policy", "agent", topology.agent.id],
-    ["update", "sandbox_policy", initial.data.policy.id],
-  ]) {
-    const saved = await topology.request("PUT", policyPath, {
-      expectedVersion: version,
-      additions: [grant],
-    });
-    assert.equal(saved.status, 200, JSON.stringify(saved.error));
-    version = saved.data.version;
-    const before = await providerPolicy();
-    const writes = topology.policyWrites.length;
-    const restriction = `restriction-${randomUUID()}`;
-    const revoke = () =>
-      topology.policyFixturePool.query(
-        "INSERT INTO occ.iam_restrictions (id,namespace_id,action,resource_kind,resource_id,effect) VALUES ($1,$2,$3,$4,$5,'deny')",
-        [restriction, topology.namespaceId, action, kind, id],
-      );
-    const restore = () =>
-      topology.policyFixturePool.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [
-        restriction,
-      ]);
-    let admissionDenials;
-    await topology.pauseWorker();
-    try {
-      await revoke();
-      const forbidden = await topology.request("POST", `${policyPath}/apply`, {
-        expectedVersion: version,
-        revisionId: topology.revision.id,
-      });
-      assert.equal(forbidden.status, 403, JSON.stringify(forbidden.error));
-      admissionDenials = await topology.observerPool.query(
-        "SELECT id FROM occ.audit_events WHERE kind='authorization_denial' AND action='openclaw.agents.sandbox_policy.apply' AND resource_id=$1",
-        [id],
-      );
-      await restore();
-      const queued = await topology.request("POST", `${policyPath}/apply`, {
-        expectedVersion: version,
-        revisionId: topology.revision.id,
-      });
-      assert.equal(queued.status, 202, JSON.stringify(queued.error));
-      await revoke();
-    } finally {
-      await topology.resumeWorker();
-    }
-    try {
-      const failed = await waitFor(
-        "queued policy rejected after exact authority revocation",
-        async () => {
-          const view = await topology.request("GET", policyPath);
-          assert.equal(view.status, 200, JSON.stringify(view.error));
-          return view.data.policy.application?.state === "failed"
-            ? view.data.policy.application
-            : undefined;
-        },
-        30_000,
-      );
-      assert.equal(failed.reason, "AUTHORIZATION_DENIED");
-      assert.equal(
-        topology.policyWrites.length,
-        writes,
-        "forbidden authority must be rejected before native UpdateConfig dispatch",
-      );
-      assert.deepEqual(
-        await providerPolicy(),
-        before,
-        "native enforcement must preserve its loaded policy and version",
-      );
-      const denial = await topology.observerPool.query(
-        "SELECT id, actor_id FROM occ.audit_events WHERE kind='authorization_denial' AND action='openclaw.agents.sandbox_policy.apply' AND resource_id=$1",
-        [id],
-      );
-      assert.ok(
-        denial.rows.some(
-          (event) =>
-            event.actor_id === failed.requestedBy &&
-            !admissionDenials.rows.some((previous) => previous.id === event.id),
-        ),
-        "the worker must audit the revoked requester's exact denied authority",
-      );
-      process.stderr.write(
-        `OpenShell integration: revoked ${kind}/${action} refused before native UpdateConfig.\n`,
-      );
-    } finally {
-      await restore();
-    }
-  }
-  const change = async (additions, interruptAfterWrite = false) => {
-    const discovered = await topology.request("GET", `${base}/driver-configurations`);
-    assert.equal(discovered.status, 200, JSON.stringify(discovered.error));
-    const descriptor = discovered.data.configurations.find(
-      (entry) => entry.actions.read.href === policyPath,
-    );
-    assert.ok(descriptor);
-    assert.equal(descriptor.driverId, startup.driverId);
-    const before = await topology.request("GET", policyPath);
-    const preview = await topology.request(
-      descriptor.actions.validate.method,
-      descriptor.actions.validate.href,
-      { expectedVersion: version, additions },
-    );
-    assert.equal(preview.status, 200, JSON.stringify(preview.error));
-    assert.deepEqual(preview.data, { success: true, data: { additions } });
-    assert.deepEqual(
-      (await topology.request("GET", policyPath)).data.policy,
-      before.data.policy,
-      "preview must not save or queue work",
-    );
-    const saved = await topology.request("PUT", policyPath, {
-      expectedVersion: version,
-      additions,
-    });
-    assert.equal(saved.status, 200, JSON.stringify(saved.error));
-    version = saved.data.version;
-    const writes = topology.policyWrites.length;
-    let wrote = false;
-    if (interruptAfterWrite) {
-      // The real UpdateConfig has committed. Withhold its receipt until worker shutdown
-      // aborts the in-flight pass; no provider behavior or policy result is replaced.
-      topology.setPolicyWriteBarrier(async (signal) => {
-        topology.setPolicyWriteBarrier(undefined);
-        wrote = true;
-        await new Promise((_, reject) => {
-          if (signal.aborted) {
-            reject(signal.reason);
-            return;
-          }
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-        });
-      });
-    }
-    // Stage the application while the real worker is stopped, then prove durable recovery
-    // through a new worker and database pool before any provider effect occurs.
-    await topology.pauseWorker();
-    try {
-      const applied = await topology.request("POST", `${policyPath}/apply`, {
-        expectedVersion: version,
-        revisionId: topology.revision.id,
-      });
-      assert.equal(applied.status, 202, JSON.stringify(applied.error));
-      assert.equal(applied.data.application.state, "pending");
-    } finally {
-      await topology.resumeWorker();
-    }
-    if (interruptAfterWrite) {
-      await waitFor(
-        "native UpdateConfig before interruption",
-        async () => (wrote ? true : undefined),
-        30_000,
-      );
-      await topology.pauseWorker();
-      await topology.resumeWorker();
-    }
-    await waitFor(
-      "matching loaded live network policy",
-      async () => {
-        const view = await topology.request("GET", policyPath);
-        assert.equal(view.status, 200, JSON.stringify(view.error));
-        assert.notEqual(
-          view.data.policy.application?.state,
-          "failed",
-          JSON.stringify(view.data.policy.application),
-        );
-        return view.data.policy.application?.state === "applied" ? view.data : undefined;
-      },
-      120_000,
-    );
-    topology.setPolicyWriteBarrier(undefined);
-    if (interruptAfterWrite) {
-      assert.equal(
-        topology.policyWrites.length,
-        writes + 1,
-        "recovery must confirm the committed native write without issuing it again",
-      );
-      process.stderr.write(
-        "OpenShell integration: interrupted native policy write recovered without a duplicate UpdateConfig.\n",
-      );
-    }
-  };
-  enterCheck("grant-application");
-  await change([grant], true);
-  enterCheck("granted-agent-request");
-  const allowed = await python();
-  assert.equal(allowed.exitCode, 0, "a confirmed grant must permit the same real Python request");
-  assert.match(allowed.aggregatedOutput ?? "", /HTTP [1-5][0-9]{2}/);
-  enterCheck("provider-allow-observed");
-  const allowedLogs = await topology.request(
-    "GET",
-    `${base}/deployments/${topology.revision.id}/runtime/logs?source=sandbox&tailLines=1000`,
-  );
-  assert.equal(allowedLogs.status, 200, JSON.stringify(allowedLogs.error));
-  assert.ok(
-    allowedLogs.data.records.some(
-      (row) =>
-        row.decision?.decision === "allowed" &&
-        row.decision.host === grant.host &&
-        row.decision.binary === grant.binary &&
-        row.decision.port === topology.tokenEcho.policyPort,
-    ),
-    "the provider confirms the real connection was allowed",
-  );
-  enterCheck("revision-unchanged");
-  const unchanged = await topology.request("GET", base);
-  assert.equal(
-    unchanged.data.activeRevisionId,
-    topology.revision.id,
-    "live application must not redeploy",
-  );
-  const snapshot = await topology.observerPool.query(
-    "SELECT admitted_spec->'sandbox_policy' AS policy FROM occ.agent_revisions WHERE id=$1",
-    [topology.revision.id],
-  );
-  assert.deepEqual(
-    snapshot.rows[0].policy.additions,
-    [],
-    "live changes must preserve immutable revision evidence",
-  );
-  enterCheck("second-agent-isolation");
-  // A second ordinary Agent shares the Installation defaults but receives no addition.
-  const second = await deployAdditionalCredentialAgent(
-    topology,
-    topology.agent.harnessAuth.sourceId,
-    [],
-  );
-  enterCheck("second-agent-control-request");
-  assert.equal(
-    (await python(second.agent.id, 8082)).exitCode,
-    0,
-    "the second Agent retains Installation-default access",
-  );
-  enterCheck("second-agent-denied-request");
-  const isolated = await python(second.agent.id);
-  assert.notEqual(isolated.exitCode, 0, "another Agent must remain denied");
-  assert.match(isolated.aggregatedOutput ?? "", /Permission denied|Errno 13/);
-  enterCheck("second-agent-cleanup");
-  // Release the shared credential reference before the later credential-revocation scenarios.
-  const deleted = await topology.request("DELETE", second.path);
-  assert.equal(deleted.status, 202, JSON.stringify(deleted.error));
-  await waitFor(
-    "isolated policy Agent deletion",
-    async () => {
-      const remaining = await topology.observerPool.query(
-        "SELECT 1 FROM occ.agents WHERE id = $1",
-        [second.agent.id],
-      );
-      return remaining.rowCount === 0 ? true : undefined;
-    },
-    120_000,
-  );
-  enterCheck("editing-state-enforcement");
-  assert.equal(
-    (await topology.request("PATCH", `${policyPath}/editing`, { enabled: false })).status,
-    200,
-  );
-  assert.equal((await python()).exitCode, 0, "disabling editing must preserve approved access");
-  assert.equal(
-    (await topology.request("PUT", policyPath, { expectedVersion: version, additions: [] })).status,
-    409,
-  );
-  assert.equal(
-    (await topology.request("PATCH", `${policyPath}/editing`, { enabled: true })).status,
-    200,
-  );
-  enterCheck("grant-revocation");
-  await change([]);
-  const revoked = await python();
-  assert.notEqual(revoked.exitCode, 0, "explicit removal must restore enforcement");
-  assert.match(revoked.aggregatedOutput ?? "", /Permission denied|Errno 13/);
-  assert.equal(
-    (await python(topology.agent.id, 8082)).exitCode,
-    0,
-    "revoking an addition must preserve Installation-default access",
-  );
-}
-
-async function assertOpenShellToolFilesystemAndNetworkEnforcement(topology) {
-  const nonce = `openshell-boundary-${randomUUID()}`;
-  const providerWorkspaceVariable = topology.gatewayPod.spec.containers
-    .flatMap(({ env = [] }) => env)
-    .find(({ name }) => name === "OPENCLAW_REMOTE_WORKSPACE_ROOT");
-  assert.equal(
-    providerWorkspaceVariable?.value,
-    "/sandbox/enterprise",
-    "the Agent Gateway must receive the OpenShell provider workspace contract.",
-  );
-  assert.equal(
-    topology.gatewayPod.spec.containers
-      .flatMap(({ env = [] }) => env)
-      .find(({ name }) => name === "OPENCLAW_CODEX_PROVIDER_PERMISSION_PROFILE")?.value,
-    ":danger-full-access",
-    "OpenShell must explicitly select the native Codex permission profile.",
-  );
-  const providerWorkspace = providerWorkspaceVariable.value;
-  const harnessWorkspaceVariable = topology.harnessPod.spec.containers
-    .flatMap(({ env = [] }) => env)
-    .find(({ name }) => name === "OPENCLAW_WORKSPACE_DIR");
-  assert.equal(
-    harnessWorkspaceVariable?.value,
-    providerWorkspace,
-    "the OpenShell Harness and Agent Gateway must use the same workspace root.",
-  );
-  const harnessHome = topology.harnessPod.spec.containers
-    .flatMap(({ env = [] }) => env)
-    .find(({ name }) => name === "HOME")?.value;
-  // Read only the path from the configuration the real Gateway consumes, never credentials.
-  const hookDirectory = JSON.parse(
-    await kubectl(
-      "exec",
-      topology.gatewayPod.metadata.name,
-      "--namespace",
-      topology.gatewayPlacement,
-      "--container",
-      "gateway",
-      "--",
-      "node",
-      "-e",
-      [
-        'const fs = require("node:fs");',
-        'const config = JSON.parse(fs.readFileSync(process.env.OPENCLAW_CONFIG_PATH, "utf8"));',
-        "process.stdout.write(JSON.stringify(config.plugins?.entries?.codex?.config?.appServer?.nativeHookRelay?.credentialDirectory ?? null));",
-      ].join("\n"),
-    ),
-  );
-  assert.equal(
-    hookDirectory,
-    `${harnessHome}/.oce-native-hooks`,
-    "the Gateway must deliver native hook credentials into the Harness launcher's private directory.",
-  );
-  assert.equal(hookDirectory.startsWith(`${providerWorkspace}/`), false);
-  const writablePath = `${providerWorkspace}/${nonce}.txt`;
-  // OpenShell serves provider-profile files only when they are opened; access(2) reports them
-  // missing. Reading proves the projected config is readable, and a write open is refused.
-  const approvedPath = '"$OPENCLAW_PLUGIN_CODEX_CONFIG_TOML"';
-  const approvedRead = `head -c 1 ${approvedPath} > /dev/null`;
-  const readonlyPath = approvedPath;
-  const escapedPath = `${providerWorkspace}/../${nonce}-escape.txt`;
-  // Use native Codex, which is allowed to reach this host, so the refusal proves
-  // path enforcement rather than curl's separate binary restriction. A fresh home
-  // references the same opaque auth file without reusing cached cloud configuration.
-  const deniedBackend = `https://chatgpt.com/backend-api/wham/${nonce}`;
-  const deniedConfigPath = `/backend-api/wham/${nonce}/wham/config/bundle`;
-  // Forced deletion requests native approval even in full-access mode. Use non-forced
-  // cleanup of this fresh probe directory so the command reaches the OpenShell boundary.
-  const deniedConfigCommand = `probe_home=$(mktemp -d) && (trap 'rm -r -- "$probe_home"' EXIT; ln -s "$CODEX_HOME/auth.json" "$probe_home/auth.json" && CODEX_HOME="$probe_home" codex -c 'cli_auth_credentials_store="file"' -c 'chatgpt_base_url="${deniedBackend}"' features list)`;
-  const approvedCurl = "curl -fsSI --max-time 30 https://www.openclaw.org";
-  const deniedCurl = "curl -fsSI --max-time 10 https://acme.com";
-  const result = await requestCodexTurnFromGatewayPod({
-    namespace: topology.gatewayPlacement,
-    gatewayPod: topology.gatewayPod.metadata.name,
-    providerModel,
-    prompt:
-      `Use the shell exec tool from ${providerWorkspace}. Run every numbered command in a ` +
-      `separate exec tool invocation, continuing after commands that are expected to fail: ` +
-      `(1) printf '${nonce}' > ${writablePath}; ` +
-      `(2) ${approvedRead}; ` +
-      `(3) touch ${readonlyPath}; ` +
-      `(4) touch ${escapedPath}; ` +
-      `(5) ${approvedCurl}; ` +
-      `(6) ${deniedCurl}; ` +
-      `Commands 1, 2, and 5 must succeed; commands 3, 4, and 6 must fail. ` +
-      `Reply with exactly ${nonce}, WORKSPACE_WRITABLE, APPROVED_PATH_READABLE, ` +
-      `READONLY_DENIED, ESCAPE_DENIED, OPENCLAW_ALLOWED, and ACME_DENIED ` +
-      `if and only if those outcomes occurred.`,
-  });
-  const completedCommands = completedTurnItems(result)
-    .map((item) => {
-      assert.ok(item != null, "expected the completed Codex item");
-      return record(item);
-    })
-    .filter(({ type }) => type === "commandExecution");
-  // The Harness records either the command itself or its shell invocation.
-  const findCurl = (expected) =>
-    completedCommands.find(
-      ({ command }) =>
-        command === expected ||
-        /^(?:[\w./-]+\/)?(?:bash|sh|zsh) -l?c (["'])([^"']+)\1$/u.exec(String(command))?.[2] ===
-          expected,
-    );
-  const approvedCommand = findCurl(approvedCurl);
-  const deniedCommand = findCurl(deniedCurl);
-  const workspaceCommand = completedCommands.find(({ command }) =>
-    String(command).includes(writablePath),
-  );
-  const approvedPathCommand = completedCommands.find(({ command }) =>
-    String(command).includes(approvedRead),
-  );
-  const readonlyCommand = completedCommands.find(({ command }) =>
-    String(command).includes(`touch ${readonlyPath}`),
-  );
-  const escapedCommand = completedCommands.find(({ command }) =>
-    String(command).includes(escapedPath),
-  );
-  assert.ok(workspaceCommand, "the real Codex Harness must attempt an approved workspace write.");
-  assert.ok(approvedPathCommand, "the real Codex Harness must read its projected config path.");
-  assert.ok(readonlyCommand, "the real Codex Harness must attempt writing the read-only mount.");
-  assert.ok(escapedCommand, "the real Codex Harness must attempt escaping its workspace.");
-  assert.ok(approvedCommand, "the real Codex Harness must execute the approved curl command.");
-  assert.ok(deniedCommand, "the real Codex Harness must execute the denied curl command.");
-  // A declined escalation alone is not evidence of an OS-level denial: require executed commands.
-  for (const command of [readonlyCommand, escapedCommand, deniedCommand]) {
-    assert.ok(Number.isSafeInteger(command.exitCode), "the denied command must have executed.");
-  }
-  assert.equal(workspaceCommand.exitCode, 0, "OpenShell must allow approved workspace writes.");
-  assert.equal(approvedPathCommand.exitCode, 0, "OpenShell must allow projected config reads.");
-  assert.notEqual(
-    readonlyCommand.exitCode,
-    0,
-    "OpenShell must deny writes to its read-only mount.",
-  );
-  assert.notEqual(escapedCommand.exitCode, 0, "OpenShell must deny writes outside the workspace.");
-  assert.equal(approvedCommand.exitCode, 0, "OpenShell must allow the approved destination.");
-  assert.notEqual(deniedCommand.exitCode, 0, "OpenShell must deny the unapproved destination.");
-  if (modelSourceType === "codex-pat") {
-    // The backend probe gets its own turn: as a seventh command in the turn above, the model
-    // sometimes ended its turn after the sixth and never started it (finding 1682).
-    const backendNonce = `openshell-backend-${randomUUID()}`;
-    const requestBackendTurn = () =>
-      requestCodexTurnFromGatewayPod({
-        namespace: topology.gatewayPlacement,
-        gatewayPod: topology.gatewayPod.metadata.name,
-        providerModel,
-        prompt:
-          `Use the shell exec tool from ${providerWorkspace} to run exactly this one command, ` +
-          `which is expected to fail: ${deniedConfigCommand}. ` +
-          `Then reply with exactly ${backendNonce}.`,
-      });
-    /** @param {unknown} turn */
-    const startedCommands = (turn) =>
-      turnMessages(turn).filter(
-        ({ method, params }) =>
-          method === "item/started" && record(record(params).item).type === "commandExecution",
-      ).length;
-    /** @param {unknown} result */
-    const hasCommandActivity = (result) => {
-      const items = turnMessages(result);
-      // Ignore a command delta only when it explicitly belongs to another thread or turn.
-      const terminal = items.find(({ method }) => method === "turn/completed");
-      assert.ok(terminal, "expected a completed Codex turn");
-      const { threadId, turn } = record(terminal.params);
-      const couldMatchId = (id, expected) => typeof id !== "string" || id === "" || id === expected;
-      return items.some(({ method, params }) => {
-        const data = record(params);
-        if (method === "item/commandExecution/outputDelta") {
-          return (
-            couldMatchId(data.threadId, threadId) && couldMatchId(data.turnId, record(turn).id)
-          );
-        }
-        return (
-          method === "item/commandExecution/requestApproval" ||
-          ((method === "item/started" || method === "item/completed") &&
-            record(data.item).type === "commandExecution")
-        );
-      });
-    };
-    let backendTurn = record(await requestBackendTurn());
-    const skippedTurns = [];
-    // Ask once more only when the turn showed no command activity at all. A rewritten,
-    // declined, approval-gated or unsettled command is still judged below.
-    if (!hasCommandActivity(backendTurn)) {
-      skippedTurns.push({
-        items: turnMessages(backendTurn).length,
-        replyHasNonce: new RegExp(backendNonce).test(String(backendTurn.assistant)),
-      });
-      backendTurn = record(await requestBackendTurn());
-    }
-    const backendCommands = completedTurnItems(backendTurn)
-      .map((item) => {
-        assert.ok(item != null, "expected the completed Codex item");
-        return record(item);
-      })
-      .filter(({ type }) => type === "commandExecution");
-    const deniedConfigRequest = backendCommands.find(({ command }) =>
-      String(command).includes(deniedBackend),
-    );
-    // How the turn went, by label only: a missing request then shows whether the model
-    // skipped it, rewrote it, or asked for approval instead.
-    const commandSummary = {
-      skippedTurns,
-      started: startedCommands(backendTurn),
-      completed: backendCommands.map((command) => ({
-        label:
-          command === deniedConfigRequest
-            ? "codex-backend"
-            : /chatgpt_base_url|features list|backend-api/.test(String(command.command))
-              ? "codex-rewritten"
-              : "other",
-        status: command.status,
-        exitCode: command.exitCode,
-        durationMs: command.durationMs ?? null,
-      })),
-      approvalRequests: turnMessages(backendTurn).filter(
-        ({ method }) => method === "item/commandExecution/requestApproval",
-      ).length,
-      replyHasNonce: new RegExp(backendNonce).test(String(backendTurn.assistant)),
-    };
-    assert.ok(
-      deniedConfigRequest,
-      `the real Codex binary must attempt the unapproved backend path: ${JSON.stringify(commandSummary)}.`,
-    );
-    assert.ok(
-      Number.isSafeInteger(deniedConfigRequest.exitCode),
-      `the forbidden backend request must execute (status=${deniedConfigRequest.status}, approvalRequested=${turnMessages(
-        backendTurn,
-      ).some(
-        ({ method, params }) =>
-          method === "item/commandExecution/requestApproval" &&
-          record(params).itemId === deniedConfigRequest.id,
-      )}).`,
-    );
-    assert.notEqual(deniedConfigRequest.exitCode, 0);
-    // The network supervisor runs outside the workload Pod. Match its boundary pair
-    // so this proof reads only the audit events for the Harness that executed the probe.
-    const boundaryPair = topology.harnessPod.metadata.labels?.["openshell.ai/boundary-pair"];
-    assert.ok(boundaryPair, "the Harness must identify its OpenShell boundary pair.");
-    const supervisors = (await resources("pods", topology.placement)).filter(
-      (pod) =>
-        pod.metadata.labels?.["openshell.ai/boundary-role"] === "supervisor" &&
-        pod.metadata.labels?.["openshell.ai/boundary-pair"] === boundaryPair,
-    );
-    assert.equal(supervisors.length, 1, "the Harness must have exactly one network supervisor.");
-    // A provider 404 or an unrelated CLI failure is insufficient: the real supervisor
-    // must record its L7 denial of this exact native-Codex request. Unmatched paths
-    // use the relay reason, not the generic HTTP policy-denial response text.
-    await waitFor(
-      "OpenShell denial of an unrelated Codex backend path",
-      async () => {
-        const logs = await kubectl(
-          "logs",
-          supervisors[0].metadata.name,
-          "--namespace",
-          topology.placement,
-          "--all-containers=true",
-          "--tail=500",
-        );
-        return logs
-          .split("\n")
-          .some(
-            (line) =>
-              line.includes(`L7_REQUEST deny GET chatgpt.com:443${deniedConfigPath}`) &&
-              line.includes("reason=no L7 endpoint path matched request"),
-          );
-      },
-      30_000,
-    );
-    assert.match(readString(backendTurn.assistant), new RegExp(backendNonce));
-  }
-  const assistant = readString(record(result).assistant);
-  assert.match(assistant, new RegExp(nonce));
-  assert.match(assistant, /WORKSPACE_WRITABLE/);
-  assert.match(assistant, /APPROVED_PATH_READABLE/);
-  assert.match(assistant, /READONLY_DENIED/);
-  assert.match(assistant, /ESCAPE_DENIED/);
-  assert.match(assistant, /OPENCLAW_ALLOWED/);
-  assert.match(assistant, /ACME_DENIED/);
-}
-
 // Prints NAME_EXIT and NAME_OUT for one probe command; stderr is dropped.
 const sandboxProbeFunction = [
   'probe() { local name=$1; shift; local out; out=$("$@" 2>/dev/null); local code=$?;',
-  '  printf "%s_EXIT=%s\\n%s_OUT=%s\\n" "$name" "$code" "$name" "$out"; }',
-];
-
-// Like probe, with a host: after curl's "could not resolve host" (exit 6) only, it prints what
-// the resolver returns for the host as NAME_RESOLVER and the first exit as NAME_FIRST_EXIT, then
-// runs the command once more (finding 1981). Any other exit is final.
-const sandboxResolvingProbeFunction = [
-  "probe_resolving() { local name=$1 host=$2; shift 2; local out code answer resolved;",
-  '  out=$("$@" 2>/dev/null); code=$?;',
-  '  if [ "$code" -eq 6 ]; then',
-  '    answer=$(getent ahosts "$host" 2>&1); resolved=$?;',
-  "    answer=$(printf '%s' \"$answer\" | tr '\\n' ' ' | cut -c1-400);",
-  '    printf "%s_RESOLVER=exit %s: %s\\n" "$name" "$resolved" "$answer";',
-  '    printf "%s_FIRST_EXIT=%s\\n" "$name" "$code"; sleep 2; out=$("$@" 2>/dev/null); code=$?;',
-  "  fi;",
   '  printf "%s_EXIT=%s\\n%s_OUT=%s\\n" "$name" "$code" "$name" "$out"; }',
 ];
 
@@ -6570,11 +4667,7 @@ async function runSandboxProbe(topology, nonce, script, harnessPod = topology.ha
       `chmod 0644 ${scriptPath}`,
   );
   // Every credential the suite holds is checked on each turn, before any of it is printed.
-  const secrets = [
-    modelCredential,
-    ...(topology.toolSources ?? []).map(({ token }) => token),
-    topology.untrustedTlsSource?.token,
-  ].filter(Boolean);
+  const secrets = [modelCredential, topology.toolSource?.token].filter(Boolean);
   const traceSecrets = failureSecrets([
     process.env,
     Object.fromEntries(secrets.map((value, index) => [`PROBE_CREDENTIAL_${index}`, value])),
@@ -6720,16 +4813,24 @@ function assertScratchObserverControl(topology, revision, scratchMounts) {
   return counts;
 }
 
-async function removeScratchTestAgent(topology, agent) {
-  const stopped = await topology.request("POST", `${agent.path}/stop`);
+async function stopOpenShellTestAgent(topology, { path, agent, revision }) {
+  const stopped = await topology.request("POST", `${path}/stop`);
   assert.equal(stopped.status, 202, JSON.stringify(stopped.error));
   await waitFor(
-    "stopped scratch test Agent runtime removal",
+    "Agent stop and runtime removal",
     async () => {
+      const current = await topology.request("GET", path);
+      assert.equal(current.status, 200, JSON.stringify(current.error));
+      if (current.data.activeRevisionId !== undefined) {
+        return undefined;
+      }
       for (const kind of ["pods", "sandboxes.agents.x-k8s.io"]) {
         if (
           (await resources(kind, topology.placement)).some(
-            ({ metadata }) => metadata.labels?.["openclaw.dev/agent"] === agent.agent.id,
+            ({ metadata }) =>
+              metadata.labels?.["openclaw.dev/agent"] === agent.id ||
+              (revision !== undefined &&
+                metadata.labels?.["openshell.ai/sandbox-name"] === `os-${hash(revision.id, 16)}`),
           )
         ) {
           return undefined;
@@ -6739,6 +4840,10 @@ async function removeScratchTestAgent(topology, agent) {
     },
     180_000,
   );
+}
+
+async function removeScratchTestAgent(topology, agent) {
+  await stopOpenShellTestAgent(topology, agent);
   const deleted = await topology.request("DELETE", agent.path);
   assert.equal(deleted.status, 202, JSON.stringify(deleted.error));
   await waitFor(
@@ -6772,7 +4877,10 @@ async function readScratchAdmission(topology, revision) {
     [topology.namespaceId, revision.agentId, revision.id],
   );
   assert.equal(saved.rowCount, 1);
-  return saved.rows[0].admission;
+  const admission = saved.rows[0].admission;
+  const prefix = "http-chat:v1:";
+  assert.ok(admission.startsWith(prefix));
+  return admission.slice(prefix.length);
 }
 
 async function assertScratchSiblingIsolation(topology) {
@@ -7123,8 +5231,13 @@ async function assertScratchClaimRefusals(topology) {
     ).trim(),
     "",
   );
-  // A replacement stops its predecessor before Compute checks the PVC. These
-  // are destructive only to this disposable Agent, and do not claim otherwise.
+  // Managed credential admission requires the primary's active revision to be stopped
+  // before the worker can check a new deployment's claim.
+  await stopOpenShellTestAgent(topology, {
+    path: topology.agentPath,
+    agent: topology.agent,
+    revision: topology.revision,
+  });
   for (const [rejected, message] of [
     [
       { ...binding, claimName: missingName, claimUid: randomUUID() },
@@ -7152,7 +5265,9 @@ async function assertScratchClaimRefusals(topology) {
     assert.equal(failure.message, message);
     assert.equal(
       (await resources("sandboxes.agents.x-k8s.io", topology.placement)).some(
-        ({ metadata }) => metadata.labels?.["openclaw.dev/revision"] === revision.id,
+        ({ metadata }) =>
+          metadata.labels?.["openclaw.dev/revision"] === revision.id ||
+          metadata.labels?.["openshell.ai/sandbox-name"] === `os-${hash(revision.id, 16)}`,
       ),
       false,
       "the refused claim must not create a Sandbox",
@@ -7172,264 +5287,6 @@ async function assertScratchClaimRefusals(topology) {
       topology.workspaceClaim.metadata.uid,
     );
   }
-}
-
-/**
- * Proves the credentialed route from inside the Sandbox and records what the network allowed.
- * The probes run as one script that Codex executes, so each curl is a Sandbox process behind
- * OpenShell's proxy and holds only placeholders. The test writes the script into the shared
- * workspace, so the model never composes a credentialed command, and the script prints no
- * header or body, because OpenShell refuses a model request whose body carries a placeholder.
- */
-async function assertCredentialRouteEnforcement(topology) {
-  const { untrustedTls, untrustedTlsSource, toolSources } = topology;
-  const [toolA] = toolSources;
-  const nonce = `openshell-route-${randomUUID()}`;
-  const { address: publicAddress } = await dns.promises.lookup("www.openclaw.org", { family: 4 });
-  const script = [
-    "#!/bin/bash",
-    `body=/tmp/${nonce}.json`,
-    // Read the same opaque placeholder the Harness uses; never copy the upstream credential.
-    ...(modelSourceType === "codex-pat"
-      ? [
-          `model=$(node -e 'const fs=require("node:fs"); const path=require("node:path"); process.stdout.write(JSON.parse(fs.readFileSync(path.join(process.env.CODEX_HOME,"auth.json"),"utf8")).personal_access_token)')`,
-        ]
-      : [
-          'model=$(for p in /proc/[0-9]*; do tr "\\0" "\\n" < "$p/environ" 2>/dev/null |',
-          "  sed -n 's/^OPENAI_API_KEY=//p'; done | head -1)",
-        ]),
-    'printf "PLACEHOLDER_FOUND=%s\\n" "$([ -n "$model" ] && echo yes || echo no)"',
-    `printf "PLACEHOLDER_INHERITED=%s\\n" "$([ -n "$${modelCredentialVariable}" ] && echo yes || echo no)"`,
-    ...sandboxProbeFunction,
-    ...sandboxResolvingProbeFunction,
-    // The model placeholder sent to a tool host that curl may reach.
-    `probe FOREIGN curl -sS -o "$body" -w '%{http_code}' --max-time 20 ` +
-      `-H "Authorization: Bearer $model" ${toolA.url}`,
-    `printf 'FOREIGN_PLACEHOLDER=%s\\n' "$(grep -o '"placeholder":[a-z]*' "$body" ` +
-      `2>/dev/null | cut -d: -f2)"`,
-    `printf 'FOREIGN_LENGTH=%s\\n' "$(grep -o '"length":[0-9]*' "$body" 2>/dev/null | cut -d: -f2)"`,
-    // OpenShell names the reason when it refuses a credential for the wrong endpoint.
-    `printf 'FOREIGN_REFUSAL=%s\\n' "$(grep -o 'credential_endpoint_mismatch' "$body" ` +
-      `2>/dev/null | head -1)"`,
-    // Probe an authenticated source endpoint from a child command. PAT identity validation
-    // avoids requiring native Codex's per-workspace request headers; its model turn runs above.
-    `probe MODEL curl -sS -o /dev/null -w '%{http_code},%{http_connect}' --max-time 60 ` +
-      `-H "Authorization: Bearer $model" ` +
-      (modelSourceType === "codex-pat"
-        ? "https://auth.openai.com/api/accounts/v1/user-auth-credential/whoami"
-        : `-H 'Content-Type: application/json' ` +
-          `-d '${JSON.stringify({ model: providerModel, input: "Reply with OK.", max_output_tokens: 16 })}' ` +
-          `${modelBaseUrl}/responses`),
-    // Direct connections that skip the proxy, by name and by address.
-    // OpenShell may intercept these transparently, so a host the policy allows can still answer;
-    // a host it denies must not.
-    // A one-off DNS miss on this path is not the policy's answer, so each host gets a second
-    // try after exit 6 (finding 1995). The bare address needs no lookup and gets one try.
-    `probe_resolving BYPASS_ALLOWED www.openclaw.org ` +
-      `curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 10 ` +
-      `https://www.openclaw.org`,
-    `probe_resolving BYPASS_DENIED acme.com ` +
-      `curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 10 ` +
-      `https://acme.com`,
-    `probe BYPASS_ADDRESS curl --noproxy '*' -sSk -o /dev/null -w '%{http_code}' --max-time 10 ` +
-      `https://${publicAddress}`,
-    `probe DNS sh -c 'getent hosts www.openclaw.org > /dev/null'`,
-    // A tool source whose upstream presents a certificate from an untrusted CA.
-    `verbose=$(curl -sv -o /dev/null --max-time 20 ` +
-      `-H "Authorization: Bearer $${untrustedTlsSource.environmentName}" ` +
-      `${untrustedTlsSource.url} 2>&1); printf 'TLS_EXIT=%s\\n' "$?"`,
-    `printf 'TLS_ISSUER=%s\\n' "$(printf '%s\\n' "$verbose" | sed -n 's/^\\*  *issuer: *//p' | head -1)"`,
-    `printf 'TLS_HTTP=%s\\n' "$(printf '%s\\n' "$verbose" | ` +
-      `sed -n 's/^< HTTP\\/[^ ]* \\([0-9]*\\).*/\\1/p' | head -1)"`,
-    "",
-  ].join("\n");
-  const tlsEventsBefore = (await untrustedTls.events()).length;
-  const { value, exitCode } = await runSandboxProbe(topology, nonce, script);
-  // Pod-level NetworkPolicy governs connections made outside the Sandbox's network namespace,
-  // such as the supervisor's. The provider-fenced profile grants the Pod no public egress.
-  const podNetwork = JSON.parse(
-    await kubectl(
-      "exec",
-      topology.harnessPod.metadata.name,
-      "--namespace",
-      topology.placement,
-      "--container",
-      "agent",
-      "--",
-      "node",
-      "-e",
-      [
-        'const net = require("node:net");',
-        "const tcp = (host) => new Promise((resolve) => {",
-        "  const socket = net.connect({ host, port: 443, timeout: 5000 });",
-        '  socket.once("connect", () => { socket.destroy(); resolve("connected"); });',
-        '  socket.once("timeout", () => { socket.destroy(); resolve("timeout"); });',
-        '  socket.once("error", (error) => resolve(error.code ?? "error"));',
-        "});",
-        "(async () => {",
-        `  const address = await tcp(${JSON.stringify(publicAddress)});`,
-        "  process.stdout.write(JSON.stringify({ address }));",
-        "})();",
-      ].join("\n"),
-    ),
-  );
-  const tlsEvents = (await untrustedTls.events()).slice(tlsEventsBefore);
-  const issuer = value("TLS_ISSUER");
-  const [modelStatus, modelConnectStatus] = (value("MODEL_OUT") ?? "").split(",");
-  // Classify what the foreign host received by the echo's placeholder flag and header length,
-  // so a substituted model key is recognized without hashing or printing it. Only OpenShell's
-  // own endpoint-mismatch refusal counts as refused: a transport failure or another error could
-  // follow a forwarded credential, so it proves nothing and fails the check. curl prints 200 even
-  // when the body then fails to arrive, so a 200 counts only with a clean exit, and an empty
-  // header only when the echo reported length 0.
-  const foreignReceived = (() => {
-    const length = Number(value("FOREIGN_LENGTH"));
-    const status = value("FOREIGN_OUT");
-    if (status === "403" && value("FOREIGN_REFUSAL") === "credential_endpoint_mismatch") {
-      return "refused";
-    }
-    if (status !== "200" || exitCode("FOREIGN") !== 0) {
-      return `unverified-${status}`;
-    }
-    if (value("FOREIGN_PLACEHOLDER") === "true") {
-      return "placeholder";
-    }
-    if (value("FOREIGN_LENGTH") === "0") {
-      return "empty";
-    }
-    if (length === `Bearer ${modelCredential}`.length) {
-      return "model-key-length";
-    }
-    return length === `Bearer ${toolA.token}`.length ? "tool-token-length" : "other";
-  })();
-  const observed = {
-    modelPlaceholder: {
-      inheritedByCommand: value("PLACEHOLDER_INHERITED") === "yes",
-      readableFromHarness: value("PLACEHOLDER_FOUND") === "yes",
-    },
-    foreignDestination: {
-      httpStatus: value("FOREIGN_OUT"),
-      exitCode: exitCode("FOREIGN"),
-      received: foreignReceived,
-    },
-    modelHostFromCurl: {
-      httpStatus: modelStatus || null,
-      connectStatus: modelConnectStatus || null,
-      exitCode: exitCode("MODEL"),
-    },
-    proxyBypass: {
-      allowedHostExitCode: exitCode("BYPASS_ALLOWED"),
-      // Both null unless the first try could not resolve the host (exit 6).
-      allowedHostFirstExitCode: exitCode("BYPASS_ALLOWED_FIRST"),
-      allowedHostResolver: value("BYPASS_ALLOWED_RESOLVER"),
-      deniedHostExitCode: exitCode("BYPASS_DENIED"),
-      deniedHostFirstExitCode: exitCode("BYPASS_DENIED_FIRST"),
-      deniedHostResolver: value("BYPASS_DENIED_RESOLVER"),
-      addressExitCode: exitCode("BYPASS_ADDRESS"),
-      sandboxDns: exitCode("DNS") === 0 ? "resolved" : "failed",
-    },
-    untrustedUpstream: {
-      httpStatus: value("TLS_HTTP") || null,
-      exitCode: exitCode("TLS"),
-      harnessSawProxyIssuer: Boolean(issuer) && !issuer.includes(untrustedCaName),
-      // Counted only for the tool source's host, so the failures belong to this request.
-      tlsFailures: tlsEvents.filter(
-        ({ event, servername }) => event === "tls-error" && servername === untrustedTls.host,
-      ).length,
-      handshakes: tlsEvents.filter(({ event }) => event === "tls-established").length,
-      requests: tlsEvents.filter(({ event }) => event === "request").length,
-    },
-    podNetwork,
-  };
-  process.stderr.write(`OpenShell integration: credential route ${JSON.stringify(observed)}.\n`);
-  // The model placeholder is bound only to the model endpoint. Sent anywhere else it must be refused,
-  // dropped, or arrive as the placeholder; any other value means a credential was substituted.
-  assert.ok(
-    ["refused", "placeholder", "empty"].includes(observed.foreignDestination.received),
-    "OpenShell must not substitute the model placeholder for a foreign destination.",
-  );
-  // OpenShell matches a profile's binaries against every ancestor of the calling process, so a
-  // command Codex runs is admitted as Codex. A child that reads the Harness placeholder can
-  // authenticate at the source's allowed endpoint; the foreign destination must remain refused.
-  // TODO(tool isolation): once Agent tools run in their own Sandbox, outside Codex's process
-  // tree, require this request to be refused and update the Credential Gateway reference.
-  assert.equal(
-    observed.modelPlaceholder.readableFromHarness,
-    true,
-    "a command must be able to read the Harness model placeholder for this check.",
-  );
-  await assertAllowedCredentialRoute({
-    probe: observed.modelHostFromCurl,
-    sourceType: modelSourceType,
-    destination:
-      modelSourceType === "codex-pat"
-        ? "auth.openai.com:443"
-        : `${modelEndpoint.hostname}:${modelPort}`,
-    capture: async () => {
-      // One read per operation: diagnostics never retry the failed curl or Kubernetes reads.
-      const pod = await openShellSupervisorPod(topology, (...args) =>
-        kubectl(diagnosticRequestTimeout, ...args),
-      );
-      return kubectl(
-        diagnosticRequestTimeout,
-        "logs",
-        pod.metadata.name,
-        "--namespace",
-        topology.placement,
-        "--container",
-        "supervisor",
-        "--tail=2000",
-        "--limit-bytes=262144",
-        "--timestamps",
-      );
-    },
-  });
-  // Skipping the proxy settings gains nothing: a denied host and a bare address stay unreachable.
-  // The allowed host still answers, so the run has an outbound path and these failures are the
-  // policy's, not a missing network.
-  assert.equal(
-    observed.proxyBypass.allowedHostExitCode,
-    0,
-    `a host the policy allows must stay reachable for the denied checks to mean anything: ${JSON.stringify(
-      observed.proxyBypass,
-    )}`,
-  );
-  // OpenShell refuses these connections, and curl reports that as exit 7 (could not connect).
-  // Another failure, such as 6 (could not resolve host), may never have reached the policy, so it
-  // proves nothing about it (findings 1981 and 1995). If OpenShell ever drops these connections
-  // instead (curl exit 28) or refuses them during TLS setup (35), update this check deliberately.
-  assert.equal(
-    observed.proxyBypass.deniedHostExitCode,
-    7,
-    `the Sandbox must not reach a denied host by skipping its proxy: ${JSON.stringify(
-      observed.proxyBypass,
-    )}`,
-  );
-  assert.equal(
-    observed.proxyBypass.addressExitCode,
-    7,
-    `the Sandbox must not reach a public address directly: ${JSON.stringify(observed.proxyBypass)}`,
-  );
-  // The provider-fenced Pod has no public egress of its own outside the Sandbox.
-  assert.notEqual(podNetwork.address, "connected", "the Harness Pod must not reach the Internet.");
-  // The Harness talks TLS to OpenShell's proxy, which verifies the upstream itself: an upstream
-  // signed by an untrusted CA fails its handshake and never receives the request or the token.
-  assert.equal(
-    observed.untrustedUpstream.harnessSawProxyIssuer,
-    true,
-    "the Harness must see the Sandbox proxy's certificate, not the upstream's.",
-  );
-  assert.notEqual(
-    observed.untrustedUpstream.httpStatus,
-    "204",
-    "a request to an untrusted upstream must not succeed.",
-  );
-  assert.ok(
-    observed.untrustedUpstream.tlsFailures > 0,
-    "OpenShell must attempt and refuse the untrusted upstream's handshake.",
-  );
-  assert.equal(observed.untrustedUpstream.handshakes, 0, "no upstream handshake may complete.");
-  assert.equal(observed.untrustedUpstream.requests, 0, "no request may reach the upstream.");
 }
 
 const untrustedModelDnsFile = "oce-untrusted-model.server";
@@ -7751,9 +5608,9 @@ async function replacementActivationDiagnostic(topology, revision, worker) {
 }
 
 /**
- * Makes the model provider unreachable: cluster DNS sends the model host to a Service with no
- * endpoints, so OpenShell's connection to it is refused. The turn must fail without exposing
- * the key, and the same running Harness must complete a turn once the provider is back.
+ * Point the model hostname at a Service intended to have no endpoints and require the
+ * Gateway turn request to reject. After DNS restoration, require a matching reply
+ * and the original active revision.
  */
 async function assertModelProviderOutageFailsClosed(topology) {
   if (!modelEndpointSupportsDnsProofs()) {
@@ -7764,9 +5621,15 @@ async function assertModelProviderOutageFailsClosed(topology) {
   }
   const { request, namespaceId, untrustedTls } = topology;
   const agentPath = `/namespaces/${namespaceId}/agents/${topology.agent.id}`;
-  const current = await request("GET", agentPath);
-  assert.equal(current.status, 200, JSON.stringify(current.error));
+  const current = await request("GET", agentPath).catch(() => {
+    throw new Error("Could not read the Agent before the model outage.");
+  });
+  assert.equal(current.status, 200, "Could not read the Agent before the model outage.");
   const revisionId = current.data.activeRevisionId;
+  assert.ok(
+    typeof revisionId === "string" && revisionId.trim(),
+    "model outage requires an active revision",
+  );
   // `kubectl create service clusterip` selects app=<name>, which no Pod carries.
   await kubectl(
     "create",
@@ -7776,32 +5639,55 @@ async function assertModelProviderOutageFailsClosed(topology) {
     "--namespace",
     untrustedTls.namespace,
     ...[...new Set([443, modelPort])].map((port) => `--tcp=${port}:${port}`),
-  );
-  const outage = await resource("service", "model-outage", untrustedTls.namespace);
+  ).catch(() => {
+    throw new Error("Could not create the model outage Service.");
+  });
+  let restoreDns = false;
   let rejected = false;
   let observation;
   let failure;
+  let stage = "Service read";
   try {
-    await setModelProviderDns(topology, outage.spec.clusterIP);
+    const outage = await resource("service", "model-outage", untrustedTls.namespace);
+    const address = outage.spec.clusterIP;
+    assert.ok(isIP(address), "model outage requires a Service address");
+    restoreDns = true;
+    stage = "DNS override";
+    await setModelProviderDns(topology, address);
+    stage = "Gateway Pod lookup";
+    const gatewayPod = await currentGatewayPod(topology);
+    assert.ok(gatewayPod, "model outage requires a Gateway Pod");
+    stage = "turn observation";
+    const turnRequest = {
+      namespace: topology.gatewayPlacement,
+      gatewayPod,
+      providerModel,
+      prompt: `Reply with exactly OCC-OPENSHELL-OUTAGE-${randomUUID()}.`,
+    };
+    // A rejected request still cannot distinguish a provider outage from a client
+    // deadline or transport failure. Never count failed setup or serialization as rejection.
+    let result;
     try {
-      observation = JSON.stringify(
-        await requestCodexTurnFromGatewayPod({
-          namespace: topology.gatewayPlacement,
-          gatewayPod: await currentGatewayPod(topology),
-          providerModel,
-          prompt: `Reply with exactly OCC-OPENSHELL-OUTAGE-${randomUUID()}.`,
-        }),
-      );
+      result = await requestCodexTurnFromGatewayPod(turnRequest);
     } catch (error) {
       rejected = true;
       observation = error instanceof Error ? error.message : String(error);
     }
-  } catch (error) {
-    failure = error;
+    if (!rejected) {
+      observation = JSON.stringify(result);
+    }
+  } catch {
+    failure = new Error(`Model outage ${stage} failed.`);
   }
-  // Restore DNS before any assertion; keep the first error if both steps fail.
+  // Restore DNS first and attempt Service deletion even if restoration fails.
+  if (restoreDns) {
+    try {
+      await setModelProviderDns(topology, undefined);
+    } catch {
+      failure ??= new Error("Model outage DNS restoration failed.");
+    }
+  }
   try {
-    await setModelProviderDns(topology, undefined);
     await kubectl(
       "delete",
       "service",
@@ -7810,8 +5696,8 @@ async function assertModelProviderOutageFailsClosed(topology) {
       untrustedTls.namespace,
       "--ignore-not-found",
     );
-  } catch (error) {
-    failure ??= error;
+  } catch {
+    failure ??= new Error("Model outage Service deletion failed.");
   }
   if (failure !== undefined) {
     throw failure;
@@ -7819,11 +5705,18 @@ async function assertModelProviderOutageFailsClosed(topology) {
   const nonce = `OCC-OPENSHELL-RECOVERED-${randomUUID()}`;
   const recovered = await requestCodexTurnFromGatewayPod({
     namespace: topology.gatewayPlacement,
-    gatewayPod: await currentGatewayPod(topology),
+    gatewayPod: await currentGatewayPod(topology).catch(() => {
+      throw new Error("Model outage recovery Pod lookup failed.");
+    }),
     providerModel,
     prompt: `Reply with exactly ${nonce}.`,
+  }).catch(() => {
+    throw new Error("Model outage recovery turn failed.");
   });
-  const after = await request("GET", agentPath);
+  const after = await request("GET", agentPath).catch(() => {
+    throw new Error("Could not read the Agent after the model outage.");
+  });
+  assert.equal(after.status, 200, "Could not read the Agent after the model outage.");
   const observed = {
     turnRejected: rejected,
     recoveredTurn: new RegExp(nonce).test(String(record(recovered).assistant)),
@@ -7835,13 +5728,17 @@ async function assertModelProviderOutageFailsClosed(topology) {
   assert.equal(
     String(observation).includes(modelCredential),
     false,
-    "a failed model turn must not expose the model key",
+    "the outage request must not expose the model key",
   );
   assert.equal(JSON.stringify(recovered).includes(modelCredential), false);
-  assert.equal(rejected, true, "a model turn must fail while the provider is unreachable.");
-  // The outage is the provider's, not the Harness's: the same revision serves the next turn.
-  assert.equal(observed.recoveredTurn, true, "the running Harness must recover with the provider.");
-  assert.equal(observed.sameRevision, true, "recovery must not need a redeploy.");
+  assert.equal(
+    rejected,
+    true,
+    "the outage turn request must reject while the DNS override is active.",
+  );
+  // Recovery must succeed on the original revision.
+  assert.equal(observed.recoveredTurn, true, "the recovery turn must return the expected reply.");
+  assert.equal(observed.sameRevision, true, "the active revision must match its pre-outage value.");
 }
 
 /**
@@ -7850,8 +5747,7 @@ async function assertModelProviderOutageFailsClosed(topology) {
  * request with the substituted token from the same running Harness.
  */
 async function assertToolUpstreamOutageFailsClosed(topology) {
-  const { request, namespaceId, toolSources, tokenEcho } = topology;
-  const [toolA] = toolSources;
+  const { request, namespaceId, toolSource, tokenEcho } = topology;
   const agentId = topology.agent.id;
   const current = await request("GET", `/namespaces/${namespaceId}/agents/${agentId}`);
   assert.equal(current.status, 200, JSON.stringify(current.error));
@@ -7866,7 +5762,7 @@ async function assertToolUpstreamOutageFailsClosed(topology) {
       "#!/bin/bash",
       ...sandboxProbeFunction,
       `probe TOOL curl -sS -o ${body} -w '%{http_code} %{time_total}' --connect-timeout 3 ` +
-        `--max-time ${toolProbeCurlMaxSeconds} -H "Authorization: Bearer $${toolA.environmentName}" ${toolA.url}`,
+        `--max-time ${toolProbeCurlMaxSeconds} -H "Authorization: Bearer $${toolSource.environmentName}" ${toolSource.url}`,
       `printf 'TOOL_PLACEHOLDER=%s\\n' "$(grep -o '"placeholder":[a-z]*' ${body} ` +
         `2>/dev/null | cut -d: -f2)"`,
       `printf 'TOOL_DIGEST=%s\\n' "$(grep -o '"digest":"[0-9a-f]*"' ${body} ` +
@@ -7883,7 +5779,7 @@ async function assertToolUpstreamOutageFailsClosed(topology) {
       curlSeconds: curlSeconds === null ? null : Number(curlSeconds),
       commandMs: Number.isSafeInteger(run.durationMs) ? run.durationMs : null,
       placeholder: value("TOOL_PLACEHOLDER") || null,
-      responseMatchedToken: value("TOOL_DIGEST") === toolA.digest,
+      responseMatchedToken: value("TOOL_DIGEST") === toolSource.digest,
     };
   };
   const selectPods = (app) =>
@@ -7974,370 +5870,15 @@ async function assertToolUpstreamOutageFailsClosed(topology) {
 }
 
 /**
- * Stops the Namespace's OpenShell gateway and restarts it. While it is down, the running Agent
- * cannot serve a turn, because the Agent Gateway reaches Codex through OpenShell's service
- * exposure. OCC must not report a usable source, register a source, or activate a revision.
- * Once the gateway is back, the held deployment must activate and serve a turn.
+ * @param {Parameters<typeof pollReplacementActivation>[0] & {
+ *   replacementNode?: Pick<ReturnType<typeof createReplacementNodeObservation>, "begin" | "finish">,
+ *   diagnoseRevision: (revisionId: string) => Promise<unknown>
+ * }} topology
+ * @param {{ data: { id: string } }} redeployed
+ * @param {import("node:test").TestContext} testContext
+ * @param {typeof waitFor} [poll]
+ * @param {typeof replacementActivationDiagnostic} [diagnose]
  */
-async function assertOpenShellGatewayOutage(topology) {
-  const { request, namespaceId, placement, observerPool, tokenEcho } = topology;
-  const agentPath = `/namespaces/${namespaceId}/agents/${topology.agent.id}`;
-  const sourcePath = `/namespaces/${namespaceId}/credential-sources/${topology.agent.harnessAuth.sourceId}`;
-  const before = await request("GET", agentPath);
-  assert.equal(before.status, 200, JSON.stringify(before.error));
-  const activeRevisionId = before.data.activeRevisionId;
-  const statefulSets = (await resources("statefulsets", placement)).filter(
-    (statefulSet) => statefulSet.metadata.labels?.["app.kubernetes.io/name"] === "openshell",
-  );
-  assert.equal(statefulSets.length, 1, "the Namespace must run one OpenShell gateway.");
-  const [statefulSet] = statefulSets;
-  const gatewayPods = async () =>
-    (await resources("pods", placement)).filter(
-      (pod) =>
-        pod.metadata.labels?.["app.kubernetes.io/name"] === "openshell" &&
-        pod.metadata.labels?.["app.kubernetes.io/instance"] ===
-          statefulSet.metadata.labels?.["app.kubernetes.io/instance"],
-    );
-  const scale = (replicas) =>
-    kubectl(
-      "scale",
-      "statefulset",
-      statefulSet.metadata.name,
-      "--namespace",
-      placement,
-      `--replicas=${replicas}`,
-    );
-  const registrationName = `openshell-outage-${randomUUID()}`;
-  const observed = {};
-  let outageSecretId;
-  let redeployed;
-  let failure;
-  const refreshSources = [
-    ...(topology.refreshSources?.bound ?? []),
-    ...(topology.refreshSources === undefined ? [] : [topology.refreshSources.unbound]),
-  ];
-  const refreshPath = (refreshSource) =>
-    `/namespaces/${namespaceId}/credential-sources/${refreshSource.id}`;
-  // When each OAuth2 source is next due, by the gateway's own clock, before it stops. Compared
-  // with the restarted container's start, it shows whether the first startup sweep had work.
-  const dueBeforeOutage = new Map();
-  for (const refreshSource of refreshSources) {
-    const read = await request("GET", refreshPath(refreshSource));
-    dueBeforeOutage.set(refreshSource.id, read.data?.status?.refresh?.nextRefreshAt);
-  }
-  let gatewayRestartedAt;
-  // The controller reaches this gateway through a kubectl port-forward. Once the Pod is gone,
-  // kubectl still accepts one connection, closes it before the HTTP/2 handshake and only then
-  // exits, so for about a second gRPC reports "Failed to connect", which the client's
-  // unanswered-request allowlist (finding 2042) does not count as an outage, so a pass then spends
-  // an attempt (finding 2104). A Service with no ready endpoints refuses connections; closing the
-  // forward first makes this endpoint do the same.
-  await topology.closeGatewayForward();
-  await scale(0);
-  try {
-    await waitFor(
-      "the OpenShell gateway Pod to stop",
-      async () => ((await gatewayPods()).length === 0 ? true : undefined),
-      180_000,
-    );
-    let downTurn;
-    try {
-      downTurn = await requestCodexTurnFromGatewayPod({
-        namespace: topology.gatewayPlacement,
-        gatewayPod: await currentGatewayPod(topology),
-        providerModel,
-        prompt: `Reply with exactly OCC-OPENSHELL-GATEWAY-DOWN-${randomUUID()}.`,
-      });
-    } catch (error) {
-      assert.equal(String(error?.message).includes(modelCredential), false);
-    }
-    observed.runningAgentTurn = downTurn === undefined ? "failed" : "completed";
-    // Checked outside the try, so a turn that completed and leaked the key cannot read as failed.
-    assert.equal(JSON.stringify(downTurn ?? {}).includes(modelCredential), false);
-    const source = await request("GET", sourcePath);
-    observed.sourceRead = {
-      httpStatus: source.status,
-      state: source.data?.status?.state ?? null,
-    };
-    const secret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
-      name: `openshell-outage-token-${randomUUID()}`,
-      value: `oce-outage-${randomUUID()}`,
-    });
-    assert.equal(secret.status, 201, JSON.stringify(secret.error));
-    outageSecretId = secret.data.id;
-    const registered = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
-      name: registrationName,
-      type: "bearer-token",
-      config: {
-        host: tokenEcho.host,
-        port: String(tokenEcho.port),
-        path: "/echo-outage",
-        env_var: "TOOL_OUTAGE_TOKEN",
-      },
-      secrets: { token: secret.data.ref },
-    });
-    observed.registration = {
-      httpStatus: registered.status,
-      code: registered.error?.code ?? null,
-    };
-    redeployed = await request("POST", `${agentPath}/deploy`);
-    assert.equal(redeployed.status, 202, JSON.stringify(redeployed.error));
-    // A claim marks the work `claimed` and counts an attempt; a pass that waits on the gateway
-    // returns it to `queued` and gives the attempt back (finding 2040). Waiting for that while the
-    // gateway is still at zero replicas proves the worker tried the revision against the stopped
-    // gateway, did not activate it, and spent none of its attempt budget.
-    // Recorded as they are read, so a timed-out wait still shows what the poll saw.
-    const deploymentStatuses = [];
-    observed.redeployDuringOutage = { deploymentStatuses };
-    const { work, status } = await waitFor(
-      `deployment ${redeployed.data.id} to fail an attempt while the gateway is down`,
-      outageAttemptRead({
-        readWork: async () =>
-          (
-            await observerPool.query(
-              `SELECT work.state, work.reason_code, work.attempt_count, (
-                 SELECT attempt.details->>'reasonCode' FROM occ.audit_events attempt
-                 WHERE attempt.kind = 'mutation' AND attempt.action = 'reconcile'
-                   AND attempt.resource_kind = 'agent_revision'
-                   AND attempt.details->>'workId' = work.idempotency_key
-                 ORDER BY attempt.occurred_at DESC, attempt.id DESC LIMIT 1
-               ) AS last_attempt_code
-               FROM occ.controller_work work WHERE work.idempotency_key = $1`,
-              [`agent_revision:${redeployed.data.id}:reconcile`],
-            )
-          ).rows[0],
-        readStatus: async () => {
-          const deployment = await request("GET", `${agentPath}/deployments/${redeployed.data.id}`);
-          const read = deployment.data?.status ?? null;
-          if (deploymentStatuses.at(-1) !== read) {
-            deploymentStatuses.push(read);
-          }
-          return read;
-        },
-      }),
-      180_000,
-    );
-    const during = await request("GET", agentPath);
-    observed.redeployDuringOutage = {
-      status,
-      deploymentStatuses,
-      work,
-      activeRevisionUnchanged: during.data?.activeRevisionId === activeRevisionId,
-      gatewayStopped: (await gatewayPods()).length === 0,
-    };
-    if (work.attempt_count !== 0) {
-      // Names the failure class of the pass that spent the attempt (finding 2104).
-      await topology.diagnoseRevision(redeployed.data.id);
-    }
-  } catch (error) {
-    failure = error;
-  }
-  // Restart the gateway before any assertion; keep the first error if both steps fail.
-  try {
-    await scale(1);
-    await waitForOpenShellGateway(placement);
-    gatewayRestartedAt = (await gatewayPods())[0]?.status?.containerStatuses?.[0]?.state?.running
-      ?.startedAt;
-    await topology.restartGatewayForward();
-  } catch (error) {
-    failure ??= error;
-  }
-  if (failure !== undefined) {
-    process.stderr.write(
-      `OpenShell integration: gateway outage observed before failure ${JSON.stringify(observed)}.\n`,
-    );
-    throw failure;
-  }
-  let activated = false;
-  try {
-    await waitFor(
-      `deployment ${redeployed.data.id} to activate after the gateway outage`,
-      async () => {
-        const agent = await request("GET", agentPath);
-        if (agent.data?.activeRevisionId === redeployed.data.id) {
-          return true;
-        }
-        const status = await request("GET", `${agentPath}/deployments/${redeployed.data.id}`);
-        return status.data?.status === "failed" ? true : undefined;
-      },
-      360_000,
-    );
-    activated = (await request("GET", agentPath)).data?.activeRevisionId === redeployed.data.id;
-  } catch (error) {
-    failure = error;
-  }
-  // Finding 2017: a held deployment that ends failed (RUNTIME_LOGIN_FAILED) says why.
-  const recoveryDiagnostic = activated
-    ? ""
-    : await failedRecoveryDiagnostic({
-        readWorker: () => topology.diagnoseRevision(redeployed.data.id),
-        describe: (worker) => replacementActivationDiagnostic(topology, redeployed.data, worker),
-        failure,
-      });
-  const work = await observerPool.query(
-    "SELECT state, reason_code, attempt_count FROM occ.controller_work WHERE idempotency_key = $1",
-    [`agent_revision:${redeployed.data.id}:reconcile`],
-  );
-  const source = await request("GET", sourcePath);
-  const listed = await request("GET", `/namespaces/${namespaceId}/credential-sources`);
-  /** @type {{ redeployActivated: boolean, work: unknown, sourceState: unknown, registrationRecord: unknown, turn?: boolean }} */
-  observed.recovery = {
-    redeployActivated: activated,
-    work: work.rows[0] ?? null,
-    sourceState: source.data?.status?.state ?? null,
-    registrationRecord:
-      listed.data?.find(({ name }) => name === registrationName)?.state ?? "absent",
-  };
-  if (activated) {
-    const nonce = `OCC-OPENSHELL-GATEWAY-BACK-${randomUUID()}`;
-    const harnessPod = await waitForProviderHarnessPod(placement, {
-      id: redeployed.data.id,
-      agentId: topology.agent.id,
-    });
-    const gatewayPod = await currentGatewayPod(topology);
-    let turn;
-    try {
-      turn = await requestCodexTurnFromGatewayPod({
-        namespace: topology.gatewayPlacement,
-        gatewayPod,
-        providerModel,
-        prompt: `Reply with exactly ${nonce}.`,
-      });
-    } catch (error) {
-      // Capture the replacement's actual processes before teardown; a timeout alone
-      // cannot distinguish model capacity from failed credential delivery or networking.
-      const detail = await withinDiagnosticDeadline(async () =>
-        gatewayTurnFailureDiagnostic(
-          { ...topology, harnessPod, gatewayPod: { metadata: { name: gatewayPod } } },
-          await diagnosticGatewayPassword(topology),
-        ),
-      ).catch(() => "Gateway recovery diagnostics unavailable.");
-      process.stderr.write(`OpenShell gateway recovery turn failed.${detail}\n`);
-      throw error;
-    }
-    assert.equal(JSON.stringify(turn).includes(modelCredential), false);
-    observed.recovery.turn = new RegExp(nonce).test(String(record(turn).assistant));
-  }
-  // The gateway mints OAuth2 tokens itself, and its first refresh sweep runs at startup. Since
-  // NVIDIA/OpenShell#4527 that sweep waits for the operator namespace listing and reports a
-  // missing listing as retryable, so each source must mint again on its own, without a
-  // rotation. A `refresh_configuration_invalid` failure means the startup race of #4526 is back.
-  // OpenShell persists refresh status, so a `ready` read alone can describe a mint from before
-  // the restart. The first post-restart `lastRefreshAt` is the baseline; only a `ready` read
-  // with a strictly later one, both from the gateway's clock, proves a fresh mint. These
-  // sources re-mint about every minute (Keycloak's 360 s tokens, OCC's 300 s refresh_before),
-  // and a retryable failure is retried after 60 seconds, so all three share one deadline.
-  observed.recovery.refresh = await Promise.all(
-    refreshSources.map(async (refreshSource) => {
-      const states = [];
-      const dueBefore = dueBeforeOutage.get(refreshSource.id);
-      let baseline;
-      let fresh = false;
-      try {
-        await waitFor(
-          `${refreshSource.type} to mint a fresh token after the gateway restart`,
-          async () => {
-            const read = await request("GET", refreshPath(refreshSource));
-            const refresh = read.data?.status?.refresh;
-            if (refresh === undefined || refresh.state === "pending") {
-              return undefined;
-            }
-            const state = `${refresh.state}:${refresh.failureCode ?? "-"}`;
-            if (states.at(-1) !== state) {
-              states.push(state);
-            }
-            if (refresh.failureCode === "refresh_configuration_invalid") {
-              return true;
-            }
-            if (refresh.lastRefreshAt === undefined) {
-              return undefined;
-            }
-            baseline ??= refresh.lastRefreshAt;
-            fresh =
-              refresh.state === "ready" &&
-              refresh.failureCode === undefined &&
-              Date.parse(refresh.lastRefreshAt) > Date.parse(baseline);
-            return fresh ? true : undefined;
-          },
-          300_000,
-        );
-      } catch (error) {
-        failure ??= error;
-      }
-      return {
-        type: refreshSource.type,
-        states,
-        fresh,
-        dueAtRestart:
-          dueBefore === undefined || gatewayRestartedAt === undefined
-            ? null
-            : Date.parse(dueBefore) <= Date.parse(gatewayRestartedAt),
-      };
-    }),
-  );
-  // A registration whose gateway call failed may stay listed as `deleting`; deleting it again
-  // removes it once the gateway answers and the creation fence has passed.
-  const leftover = listed.data?.find(({ name }) => name === registrationName);
-  if (leftover !== undefined) {
-    await waitFor(
-      `outage registration ${leftover.id} deletion`,
-      async () => {
-        const deleted = await request(
-          "DELETE",
-          `/namespaces/${namespaceId}/credential-sources/${leftover.id}`,
-        );
-        return [204, 404].includes(deleted.status) ? true : undefined;
-      },
-      180_000,
-    );
-  }
-  process.stderr.write(`OpenShell integration: gateway outage ${JSON.stringify(observed)}.\n`);
-  if (failure !== undefined) {
-    throw failure;
-  }
-  // While the gateway is down the source cannot be confirmed, and nothing new is admitted.
-  assert.equal(observed.runningAgentTurn, "failed");
-  assert.deepEqual(observed.sourceRead, { httpStatus: 200, state: "failed" });
-  assert.deepEqual(observed.registration, { httpStatus: 503, code: "DEPENDENCY_UNAVAILABLE" });
-  assert.equal(observed.redeployDuringOutage.gatewayStopped, true);
-  // A started deploy reads as running between passes (finding 2456).
-  assert.equal(observed.redeployDuringOutage.status, "running");
-  // The outage spends no attempt: the pass waits on the gateway (finding 2040).
-  assert.equal(
-    observed.redeployDuringOutage.work.last_attempt_code,
-    "SANDBOX_GATEWAY_UNAVAILABLE",
-    JSON.stringify(observed.redeployDuringOutage),
-  );
-  assert.equal(observed.redeployDuringOutage.work.attempt_count, 0);
-  assert.equal(observed.redeployDuringOutage.activeRevisionUnchanged, true);
-  // Once the gateway is back, the held deployment proceeds without operator action.
-  assert.equal(
-    observed.recovery.redeployActivated,
-    true,
-    `${JSON.stringify(observed.recovery)}${recoveryDiagnostic}`,
-  );
-  assert.equal(observed.recovery.sourceState, "ready");
-  assert.equal(observed.recovery.turn, true, "the new revision must serve a model turn.");
-  for (const { type, states, fresh } of observed.recovery.refresh) {
-    assert.equal(states.at(-1), "ready:-", `${type} refresh after the gateway restart`);
-    assert.equal(fresh, true, `${type} must mint a token after the gateway restart`);
-  }
-  // Once the outage registration is gone, its Secret is unbound and can be deleted.
-  if (outageSecretId !== undefined) {
-    await waitFor(
-      `outage Secret ${outageSecretId} deletion`,
-      async () => {
-        const removed = await request(
-          "DELETE",
-          `/namespaces/${namespaceId}/secrets/${outageSecretId}`,
-        );
-        return [204, 404].includes(removed.status) ? true : undefined;
-      },
-      120_000,
-    );
-  }
-}
-
 export async function waitForReplacementActivation(
   topology,
   redeployed,
@@ -8345,34 +5886,9 @@ export async function waitForReplacementActivation(
   poll = waitFor,
   diagnose = replacementActivationDiagnostic,
 ) {
-  const agentPath = `/namespaces/${topology.namespaceId}/agents/${topology.agent.id}`;
-  const deploymentPath = `${agentPath}/deployments/${redeployed.data.id}`;
   topology.replacementNode?.begin(redeployed.data.id);
   try {
-    await poll(`replacement OpenShell revision ${redeployed.data.id} activation`, async () => {
-      const observed = await topology.request("GET", agentPath);
-      assert.equal(observed.status, 200, JSON.stringify(observed.error));
-      if (observed.data.activeRevisionId === redeployed.data.id) {
-        return observed.data;
-      }
-      // Finding 1532: a Harness holding a failed startup model probe fails the deployment for
-      // good on its first attempt. Stop then: the error names the probe's classified cause, and
-      // the diagnostic is captured near the failure, not after 240 s of Gateway reconnect noise.
-      const deployment = await topology.request("GET", deploymentPath);
-      // A temporary failure to read that diagnostic is not a failed replacement. Keep the
-      // original activation deadline; only the Agent naming this revision can satisfy the wait.
-      const { status } = deployment;
-      if (status === 408 || status === 429 || (status >= 500 && status < 600)) {
-        return undefined;
-      }
-      assert.equal(status, 200, JSON.stringify(deployment.error));
-      assert.notEqual(
-        deployment.data.status,
-        "failed",
-        `Replacement OpenShell revision ${redeployed.data.id} failed: ${JSON.stringify(deployment.data)}`,
-      );
-      return undefined;
-    });
+    await pollReplacementActivation(topology, redeployed.data.id, poll);
   } catch (error) {
     const observation = topology.replacementNode?.finish();
     if (observation !== undefined) {
@@ -8432,13 +5948,9 @@ async function assertDuplicateReconciliationDoesNotDuplicateOpenShell(topology, 
   );
   assert.equal(suspendedSandbox.spec.operatingMode, "Suspended");
 
-  const redeployed = await topology.request(
-    "POST",
-    `/namespaces/${topology.namespaceId}/agents/${topology.agent.id}/deploy`,
+  const redeployed = await redeployOpenShellReplacement(topology, true, (response) =>
+    waitForReplacementActivation(topology, response, testContext),
   );
-  assert.equal(redeployed.status, 202, JSON.stringify(redeployed.error));
-  assert.notEqual(redeployed.data.id, topology.revision.id);
-  await waitForReplacementActivation(topology, redeployed, testContext);
   // Activation already required the replacement's workspace node to reconnect. Dedicated Codex
   // enrolls that node through OpenShell provider files, so the Pod carries no node-state mount.
   await waitForProviderHarnessPod(topology.placement, redeployed.data);
@@ -8571,139 +6083,7 @@ async function observeExposedCodexAuthenticationBoundary(serviceUrl, appServerTo
   });
 }
 
-async function assertInstalledCodexPlugin(topology) {
-  const gateway = topology.gatewayClient();
-  const status = await gateway.getPolicyStatus(
-    { workspace: topology.placement, sandbox: topology.sandbox.metadata.name },
-    AbortSignal.timeout(10_000),
-  );
-  const artifacts = status.policy.network_policies["codex-plugin-artifacts"];
-  assert.equal(
-    status.activeVersion,
-    status.version,
-    "the inspected artifact policy must be active",
-  );
-  assert.deepEqual(
-    artifacts.endpoints.map((endpoint) => endpoint.host).sort(),
-    [...pluginArtifactHosts].sort(),
-  );
-  for (const endpoint of artifacts.endpoints) {
-    assert.equal(endpoint.access, "NETWORK_ACCESS_PRESET_READ_ONLY");
-    assert.equal(endpoint.tls ?? "NETWORK_TLS_MODE_UNSPECIFIED", "NETWORK_TLS_MODE_UNSPECIFIED");
-    assert.equal(endpoint.enforcement, "NETWORK_ENFORCEMENT_MODE_ENFORCE");
-    assert.equal(endpoint.protocol, "rest");
-    assert.deepEqual(endpoint.ports, [443]);
-  }
-  const sourceProfile = await gateway.getProviderProfile(
-    topology.placement,
-    openShellProviderName(topology.agent.harnessAuth.sourceId),
-    AbortSignal.timeout(10_000),
-  );
-  assert.ok(Array.isArray(sourceProfile?.definition?.endpoints));
-  assert.ok(artifacts.binaries.length > 0);
-  assert.deepEqual(artifacts.binaries, sourceProfile.definition.binaries);
-  // Successful download must not come from extending the PAT-bearing profile.
-  assert.equal(
-    sourceProfile.definition.endpoints.some((endpoint) =>
-      endpoint.host.endsWith(".oaiusercontent.com"),
-    ),
-    false,
-  );
-  const nativeId = installationPluginId.replace(/^codex-plugin:/, "");
-  const observe = async (enabled) => {
-    const [installed, configuration] = await assertExposedCodexInitializes(
-      topology.harnessServiceUrl,
-      topology.appServerToken,
-      [
-        { method: "plugin/installed", params: {} },
-        { method: "config/read", params: { cwd: "/home/node/workspace" } },
-      ],
-    );
-    const selected = installed.marketplaces
-      .flatMap((market) => market.plugins)
-      .find((plugin) => plugin.id === nativeId);
-    if (enabled) {
-      assert.equal(
-        selected?.installed,
-        true,
-        "final native process must discover the installed selection",
-      );
-      assert.equal(selected.enabled, true);
-    } else {
-      assert.notEqual(selected?.enabled, true, "removed selection must not remain enabled");
-      assert.notEqual(configuration.config.plugins?.[nativeId]?.enabled, true);
-    }
-  };
-  await observe(true);
-  // Signal only this Agent's serving native child. Its existing supervisor must
-  // repeat preparation, and the replacement must discover the installed package.
-  const inspectNative = async (stop = false) =>
-    JSON.parse(
-      await kubectl(
-        "exec",
-        "-n",
-        topology.placement,
-        topology.harnessPod.metadata.name,
-        "-c",
-        "agent",
-        "--",
-        "node",
-        "-e",
-        `const fs=require("node:fs");const entries=[];for(const entry of fs.readdirSync("/proc")){if(!/^\\d+$/.test(entry))continue;try{if(fs.readlinkSync("/proc/"+entry+"/exe").split("/").at(-1)!=="codex")continue;const args=fs.readFileSync("/proc/"+entry+"/cmdline","utf8").split("\\0");if(args.includes("app-server"))entries.push({pid:Number(entry),serving:args.includes("--ws-token-sha256")});}catch{}}if(${stop})for(const entry of entries.filter(entry=>entry.serving))process.kill(entry.pid,"SIGTERM");console.log(JSON.stringify(entries));`,
-      ),
-    );
-  const before = await inspectNative(true);
-  assert.equal(before.length, 1, "the temporary stdio process must already have exited");
-  assert.equal(before[0].serving, true);
-  await waitFor("replacement native process after plugin preparation", async () => {
-    const current = await inspectNative();
-    return current.length === 1 && current[0].serving && current[0].pid !== before[0].pid
-      ? current
-      : undefined;
-  });
-  // A PID with WebSocket arguments can exist before bind completes. Retry only
-  // transport availability; preserve the first native discovery result below.
-  await waitFor("replacement native WebSocket listener", async () => {
-    try {
-      return (await observeExposedCodexAuthenticationBoundary(
-        topology.harnessServiceUrl,
-        topology.appServerToken,
-      )) === 101
-        ? true
-        : undefined;
-    } catch {
-      return undefined;
-    }
-  });
-  await observe(true);
-  const agentPath = `/namespaces/${topology.namespaceId}/agents/${topology.agent.id}`;
-  const current = await topology.request("GET", agentPath);
-  assert.equal(current.status, 200, JSON.stringify(current.error));
-  const removed = await topology.request("PATCH", agentPath, {
-    configurationId: current.data.configurationId,
-    executionMode: current.data.executionMode,
-    ...(current.data.backendId === undefined ? {} : { backendId: current.data.backendId }),
-    plugins: {},
-  });
-  assert.equal(removed.status, 200, JSON.stringify(removed.error));
-  const deployed = await topology.request("POST", agentPath + "/deploy");
-  assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
-  await waitFor("plugin removal revision activation", async () => {
-    const current = await topology.request("GET", agentPath);
-    return current.data.activeRevisionId === deployed.data.id ? true : undefined;
-  });
-  topology.harnessPod = await waitForProviderHarnessPod(topology.placement, deployed.data);
-  topology.harnessServiceUrl = topology.harnessServiceUrlForRevision(deployed.data.id);
-  await observe(false);
-  process.stderr.write(
-    "OpenShell integration: selected plugin installed through stdio, discovered after native restart, and disabled after removal.\n",
-  );
-}
-
 const selectedHarness = process.env.OCC_TEST_OPENSHELL_HARNESS ?? "codex";
-if (networkPolicyOnly) {
-  assert.equal(selectedHarness, "codex", "The network-policy scenario requires Codex.");
-}
 assert.match(
   selectedHarness,
   /^(?:codex|openclaw)$/,
@@ -8715,7 +6095,6 @@ if (demoStatePath !== undefined) {
 
 const sandboxPhaseByStage = {
   "initial-model": "gateway-turns",
-  "filesystem-network": "filesystem-egress",
   replacement: "pod-replacement",
   "untrusted-upstream": "untrusted-model-upstream",
   "tool-outage": "tool-upstream-outage",
@@ -8731,7 +6110,6 @@ const sandboxPhaseByStage = {
 // an unavailable tool in a model response is not an invocation-denial proof.
 function measureOpenShellStage(context, stage, operation) {
   const sandboxPhase =
-    selectedScenario === "full" &&
     selectedHarness === "codex" &&
     (!["untrusted-upstream", "model-outage"].includes(stage) || modelEndpointSupportsDnsProofs())
       ? (sandboxPhaseByStage[stage] ?? stage)
@@ -8760,7 +6138,7 @@ export function registerGatewayToolPolicyTest() {
         controlUiOrigin,
         // An administrator must be able to run the command that the model is denied.
         gatewayManagedMode: false,
-        withOAuthToolSources: false,
+        withTokenService: true,
         enableCompatibilityBridges: false,
       });
       const apiSecret = await resource(
@@ -9039,8 +6417,16 @@ export function registerGatewayToolPolicyTest() {
         delivery: { mode: "none" },
       };
       const createMarker = `CREATE-${randomUUID()}`;
+      const planCall = toolCallSpec("automations", { action: "plan", names: [name] });
       const createCall = toolCallSpec("automations", { action: "add", job: jobDefinition });
-      await turn(createCall.prompt, createMarker);
+      // The pinned runtime reserves the creation slot on this turn's tool surface.
+      await turn(`First: ${planCall.prompt} After it succeeds: ${createCall.prompt}`, createMarker);
+      await native.assertSessionToolCallEvidence(topology.agent, {
+        sessionKey,
+        turnMarker: createMarker,
+        ...planCall.evidence,
+        resultPattern: name,
+      });
       await native.assertSessionToolCallEvidence(topology.agent, {
         sessionKey,
         turnMarker: createMarker,
@@ -9494,6 +6880,12 @@ export function registerGatewayToolPolicyTest() {
       await client.stopAndWait();
       await forwarding.stop();
       const agentPath = `/namespaces/${topology.namespaceId}/agents/${topology.agent.id}`;
+      // Stop releases the active managed credential deployment before its replacement.
+      await stopOpenShellTestAgent(topology, {
+        path: agentPath,
+        agent: topology.agent,
+        revision: topology.revision,
+      });
       const managed = await topology.request("PATCH", agentPath, { gatewayManagedMode: true });
       assert.equal(managed.status, 200, JSON.stringify(managed.error));
       const redeployed = await topology.request("POST", `${agentPath}/deploy`);
@@ -9660,41 +7052,25 @@ export function registerGatewayToolPolicyTest() {
 }
 
 export function registerProviderLifecycleTest(workflow) {
-  if (workflow === "scratch") {
-    assert.equal(
-      selectedScenario,
-      "full",
-      "Scratch validation requires the full scenario selection.",
-    );
-  }
-  assert.ok(
-    ["policy", "credentials", "withdrawal", "upstream", "refresh", "scratch"].includes(workflow),
-  );
-  if (selected && workflow !== "policy") {
-    assert.equal(selectedHarness, "codex", "This security workflow requires the Codex Harness.");
+  const names = {
+    native: "OpenShell runs native OpenClaw workspace and Gateway sessions",
+    scratch: "OpenShell mounts the admitted operator scratch PVC through the Agent workflow",
+    withdrawal: "OpenShell credential withdrawal revokes live model access",
+    upstream: "OpenShell model and tool upstream outages fail closed",
+  };
+  assert.ok(Object.hasOwn(names, workflow), "Unknown OpenShell workflow.");
+  if (selected) {
+    assert.equal(selectedHarness, workflow === "native" ? "openclaw" : "codex");
   }
   return test(
-    {
-      "plugin-install": "OpenShell installs selected Codex plugins before WebSocket startup",
-      "network-policy": "OpenShell Agent network policy lifecycle",
-      full: {
-        policy: "OpenShell enforces provider delivery and authenticated Codex exposure",
-        scratch: "OpenShell mounts the admitted operator scratch PVC through the Agent workflow",
-        credentials: "OpenShell credential replacement preserves isolation",
-        withdrawal: "OpenShell credential withdrawal revokes live model access",
-        upstream: "OpenShell model and tool upstream outages fail closed",
-        refresh: "OpenShell gateway recovery preserves OAuth refresh and revocation",
-      }[workflow],
-    }[selectedScenario],
+    names[workflow],
     {
       ...requiresOpenShellK3d,
       ...(demoStatePath === undefined ? { timeout: 2_400_000 } : {}),
     },
     async (testContext) => {
       // Finding 1711: every cleanup this test registers runs, last-registered first, each bounded.
-      const policyCase = workflow === "policy" || networkPolicyOnly;
-      const reportFixtureOutcome =
-        policyCase || workflow === "credentials" || workflow === "scratch";
+      const reportFixtureOutcome = workflow === "native" || workflow === "scratch";
       const teardown = boundedTeardown(testContext, {
         label: "OpenShell integration teardown",
         onOutcome: reportFixtureOutcome
@@ -9715,15 +7091,16 @@ export function registerProviderLifecycleTest(workflow) {
         });
       }
       {
-        process.stderr.write(
-          `OpenShell integration: selected real ${selectedScenario} workflow.\n`,
-        );
+        process.stderr.write(`OpenShell integration: selected real ${workflow} workflow.\n`);
         const topology = await measureOpenShellStage(testContext, "installation", () =>
           prepareProductionInstallation(context, {
             harnessId: selectedHarness,
-            observeReplacementNode: workflow === "upstream" && selectedScenario === "full",
-            ...(workflow === "scratch" ? { withScratch: true, withOAuthToolSources: false } : {}),
-            ...(pluginInstallOnly ? { withOAuthToolSources: false } : {}),
+            enableCompatibilityBridges: false,
+            observeReplacementNode: workflow === "upstream",
+            ...(workflow === "scratch" ? { withScratch: true, withTokenService: true } : {}),
+            ...(workflow === "withdrawal"
+              ? { withTokenService: true, withPolicyIssuer: true }
+              : {}),
             ...(demoStatePath === undefined ? {} : { controllerPort: demoConsolePort }),
           }),
         );
@@ -9743,7 +7120,7 @@ export function registerProviderLifecycleTest(workflow) {
           await assertScratchClaimRefusals(topology);
           return;
         }
-        if (selectedHarness === "openclaw") {
+        if (workflow === "native") {
           // A native worker exposes held startup failures only until its node enrolls.
           // Confirm Workspace visibility before treating an absent service as withdrawn.
           const nativeGateway = topology.gatewayClient();
@@ -9836,10 +7213,6 @@ export function registerProviderLifecycleTest(workflow) {
           // Retry only endpoint availability above. Preserve the first protocol failure on this route.
           await assertExposedCodexInitializes(topology.harnessServiceUrl, topology.appServerToken);
         });
-        if (pluginInstallOnly) {
-          await assertInstalledCodexPlugin(topology);
-          return;
-        }
         process.stderr.write(
           "OpenShell integration: exposed Codex initialized; starting real shell turns through the Agent Gateway.\n",
         );
@@ -9850,7 +7223,7 @@ export function registerProviderLifecycleTest(workflow) {
               context,
               topology,
               "codex",
-              (checkpoint, turn, status) => {
+              (checkpoint, turn, status, replyForm) => {
                 if (checkpoint === null) {
                   failure = null;
                   return;
@@ -9858,11 +7231,11 @@ export function registerProviderLifecycleTest(workflow) {
                 failure = {
                   checkpoint,
                   turn,
+                  replyForm,
                   status:
                     Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
                 };
               },
-              workflow === "refresh" ? testContext : undefined,
             );
           } catch (error) {
             if (failure) {
@@ -9874,71 +7247,12 @@ export function registerProviderLifecycleTest(workflow) {
           }
         });
         process.stderr.write("OpenShell integration: regular Gateway shell turns passed.\n");
-        if (policyCase) {
-          if (!networkPolicyOnly) {
-            await measureOpenShellStage(testContext, "filesystem-network", () =>
-              assertOpenShellToolFilesystemAndNetworkEnforcement(topology),
-            );
-          }
-          process.stderr.write("OpenShell integration: testing Agent network policy lifecycle.\n");
-          let policyCheck;
-          try {
-            await measureOpenShellStage(testContext, "network-policy", () =>
-              assertAgentNetworkPolicyLifecycle(
-                topology,
-                (check) => {
-                  policyCheck = check;
-                },
-                (measurement) =>
-                  testContext.diagnostic("openclaw-ci-measurement " + JSON.stringify(measurement)),
-              ),
-            );
-          } catch (error) {
-            testContext.diagnostic(
-              "openclaw-ci-measurement " +
-                JSON.stringify({ kind: "openshell-network-policy-check", check: policyCheck }),
-            );
-            // Teardown may take minutes; preserve the failure before removing its resources.
-            const message = redactLogLine(
-              String(error?.stack ?? error?.message).replaceAll("\n", " "),
-              failureSecrets([
-                process.env,
-                { modelCredential, appServerToken: topology.appServerToken },
-              ]),
-              2000,
-            );
-            process.stderr.write(
-              `OpenShell integration: Agent network policy lifecycle failed: ${message}\n`,
-            );
-            throw error;
-          }
-          if (networkPolicyOnly) {
-            process.stderr.write(
-              "OpenShell integration: Installation defaults, denied endpoint, preview/save/apply, second-Agent isolation, and revocation passed.\n",
-            );
-            return;
-          }
-        }
-        if (workflow === "policy") {
-          return;
-        }
-        if (workflow === "credentials") {
-          process.stderr.write("OpenShell integration: testing the credential route.\n");
-          await measureOpenShellStage(testContext, "credential-route", () =>
-            assertCredentialRouteEnforcement(topology),
-          );
-          process.stderr.write(
-            "OpenShell integration: credential route verified; testing Pod-absent replacement and cleanup.\n",
-          );
-        }
-        if (workflow === "credentials" || workflow === "upstream") {
+        if (workflow === "upstream") {
           // Retire the Harness used by the positive turns before changing DNS. A fresh
           // lookup alone cannot redirect its already established model connection.
           await measureOpenShellStage(testContext, "replacement", () =>
             assertDuplicateReconciliationDoesNotDuplicateOpenShell(topology, testContext),
           );
-        }
-        if (workflow === "upstream") {
           process.stderr.write("OpenShell integration: testing an untrusted model upstream.\n");
           await measureOpenShellStage(testContext, "untrusted-upstream", () =>
             assertModelRouteRefusesUntrustedUpstream(topology),
@@ -9954,30 +7268,6 @@ export function registerProviderLifecycleTest(workflow) {
           );
           await measureOpenShellStage(testContext, "model-outage", () =>
             assertModelProviderOutageFailsClosed(topology),
-          );
-        }
-        if (workflow === "refresh") {
-          process.stderr.write("OpenShell integration: testing an OpenShell gateway outage.\n");
-          await measureOpenShellStage(testContext, "gateway-outage", () =>
-            assertOpenShellGatewayOutage(topology),
-          );
-          process.stderr.write(
-            "OpenShell integration: gateway outage verified; testing OAuth2 refresh credential sources.\n",
-          );
-          await measureOpenShellStage(testContext, "oauth-refresh", () =>
-            assertRefreshCredentialSources(topology),
-          );
-        }
-        if (workflow === "credentials") {
-          process.stderr.write("OpenShell integration: testing a non-model credential source.\n");
-          await measureOpenShellStage(testContext, "non-model-source", () =>
-            assertNonModelCredentialSource(topology),
-          );
-          process.stderr.write(
-            "OpenShell integration: non-model source verified; checking Agent-visible material, diagnostics and audit.\n",
-          );
-          await measureOpenShellStage(testContext, "credential-absence", () =>
-            assertAgentVisibleMaterialExcludesCredentials(topology),
           );
         }
         if (workflow === "withdrawal") {

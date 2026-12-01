@@ -1,52 +1,28 @@
 # OpenShell SandboxDriver
 
-For development, use [OpenShell v0.1.8](https://github.com/NVIDIA/OpenShell/tree/v0.1.8),
-the pinned OCE runtime, [Kubernetes Compute](kubernetes-compute.md) and dedicated
-Codex or native OpenClaw. Embedded OpenClaw is unsupported.
-OCC owns Agents, revisions, Namespaces, routing, credentials and authorization.
-The [Credential Gateway](openshell-credential-gateway.md) delivers model credentials.
-Revision providers supply node enrollment and Codex files.
-[Production qualification](#qualification-contract) remains open.
+Development requires [OpenShell v0.1.9](https://github.com/NVIDIA/OpenShell/releases/tag/v0.1.9), the pinned runtime, [Kubernetes Compute](kubernetes-compute.md), and dedicated Codex or native OpenClaw. Embedded execution is unsupported. The paired [Credential Proxy](credential-proxy.md) delivers managed Sources. Revision Providers supply enrollment and Codex files. See [credential support](../credential-sources.md#implementation-status) and [remaining production qualification](#remaining-qualification-work).
 
-Namespace-owned gateways use [setup](openshell-sandbox/namespace-gateway.md); Gateway settings below describe operator-owned gateways.
+See [setup](openshell-sandbox/namespace-gateway.md) for Namespace-owned gateways. Settings below cover operator-owned gateways.
 
 ## Ownership model
 
 [Kubernetes Compute](kubernetes-compute.md) retains baseline isolation, storage,
 routing, and the per-Agent Gateway. Sandbox owns:
 
-- `supportsHarnessExecutionMode` declares OpenClaw support at construction.
-  Dedicated needs `kubernetes.userNamespaces: false` and at most
-  one ServiceAccount in `gateway.operatorWorkspaceResources`. See the
-  [mode support contract](sandbox.md#harness-mode-support).
-- `configureAgent` pins the main Agent workspace to the configured Sandbox data
-  mount for both dedicated Harnesses before OCC saves the Agent revision. Codex retains
-  app-server containment policy.
-- `validateWorkspaceSetup` admits initial files only for that projected workspace
-  with a single main Agent (or an omitted roster). Compute retains runtime-storage
-  and identity checks; the Sandbox privately initializes the same mount.
-- In `operator` mode, `ensureNamespace` applies configured labels, workspace
-  resources, and NetworkPolicies, then owns the exact active Workspace. A
-  [preprovisioned namespace](kubernetes-compute/preprovisioned-namespace.md)
-  only verifies them.
-- `provisionHarness` creates one Workspace Sandbox. Dedicated Codex exposes its
-  app-server. A native OpenClaw worker connects outbound and can expose a
-  temporary status endpoint until its workspace node enrolls. The Driver adds each
-  [credential attachment](openshell-sandbox/harness-providers.md#credential-attachments) and that Agent revision's Harness runtime provider
-  to the Sandbox's providers, validates any Codex route, and returns the stable Sandbox reference.
-  Private [workspace initialization](../../flows/workspace-files.md#2-deployment-initializes-storage-before-execution) completes before execution.
+- `supportsHarnessExecutionMode` declares OpenClaw support. Operator mode requires `kubernetes.userNamespaces: false` and at most one ServiceAccount in `gateway.operatorWorkspaceResources`; see [mode support](sandbox.md#harness-mode-support) and [managed-mode bootstrap](kubernetes-openshell-compute.md#lifecycle-and-retained-files).
+- `configureAgent` pins either dedicated Harness’s main workspace to the Sandbox data mount before OCC saves the revision. Codex retains app-server containment policy.
+- `validateWorkspaceSetup` admits initial files only for that workspace and one main Agent (or no roster). Compute checks storage and identity; Sandbox initializes the mount.
+- In `operator` mode, `ensureNamespace` applies labels, workspace resources, and NetworkPolicies and owns the active Workspace. A [preprovisioned namespace](kubernetes-compute/preprovisioned-namespace.md) only verifies them.
+- `provisionHarness` creates and returns a Sandbox with a [runtime Provider](openshell-sandbox/harness-providers.md#dedicated-runtime-providers), validating Codex routing. Codex exposes app-server; native OpenClaw connects outward to Gateway and may expose a failure endpoint until enrollment. [Workspace initialization](../../flows/workspace-files.md#2-deployment-initializes-storage-before-execution) precedes execution.
+- `provisionStagedHarness` creates an idle Sandbox for managed credentials. After policy and Provider readiness, Compute installs launch inputs with `prepareStagedHarness`. `activateStagedHarness` passes current Provider placeholders via fresh `ExecSandbox`; the supervisor starts the Harness.
 - OpenShell's controller creates and owns the Sandbox's Harness Pod.
-- `cleanup` derives the stable Sandbox identity during Agent revision retirement, even
-  without its Pod. Namespace cleanup verifies Workspace ownership and
-  removes the Workspace and configured resources before Compute deletes the
-  Kubernetes namespace.
+- `cleanup` derives Sandbox identity on retirement, even without its Pod. Namespace cleanup verifies ownership and removes the Workspace and configured resources before Compute deletes the namespace.
 
-Compute requires workload readiness and routes matching the running Agent revision
-before serving traffic. Workers resolve its stored `sandboxDriverId` for provisioning and cleanup.
+Compute serves only ready workloads with matching revision routes. Workers provision and clean up by stored `sandboxDriverId`.
 
 ## OpenShell containment facets
 
-The Driver requests three [containment facets](sandbox.md#containment-facets):
+[Containment facets](sandbox.md#containment-facets):
 
 | Facet        | Current OpenShell behavior                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------- |
@@ -54,20 +30,18 @@ The Driver requests three [containment facets](sandbox.md#containment-facets):
 | `filesystem` | Approved PVC subpath mounts and OpenShell filesystem policy for read-only/read-write paths.   |
 | `process`    | OpenShell runs the workload with the UID and GID selected by its driver.                      |
 
-Landlock enforcement requires `policy.landlockCompatibility` omitted or
-`hard_requirement`; other values, including `best_effort`, fail Installation
-startup. Hosts lacking these Landlock operations fail launch.
+`policy.landlockCompatibility` must be omitted or `hard_requirement`. Other values
+fail startup. Hosts lacking required Landlock operations fail launch.
 
-There is no `exec` facet. Command-level authorization and per-tool sandbox
-creation are deferred; `exec` runs inside the selected Harness sandbox.
+`exec` runs inside the Harness sandbox. An `exec` facet, command authorization
+and per-tool sandboxes are deferred.
 
 ## Configuration
 
-Select `drivers.sandbox` with bundled Kubernetes Compute. The
-[`openshell` Backend](../backends.md#openshell-gateway) must match the Sandbox
-and [Credential Gateway](openshell-credential-gateway.md#configure-the-driver)
-IDs. Configure Gateway connection fields and the WSS CA
-(`rootCertificatePath`) on the Backend.
+Select `drivers.sandbox` with Kubernetes Compute. The [`openshell` Backend](../backends.md#openshell-gateway)
+must list the Sandbox ID. Configure the Gateway service connection and WSS CA
+(`rootCertificatePath`) on that Backend. The Sandbox registration supplies
+`credential_proxy_delivery` for managed Sources.
 
 ```yaml
 drivers:
@@ -79,14 +53,13 @@ drivers:
   sandbox:
     id: openshell-sandbox
     configuration:
+      integrationMode: legacy
       gateway:
-        workspaceMode: operator
         operatorNamespaceLabels:
           openshell.ai/openclaw-workspace: "true"
         operatorWorkspaceResources: []
         networkPolicyResources: []
       kubernetes:
-        runtimeClassName: openshell-sandbox
         userNamespaces: false
         serviceAccount:
           mode: gatewayConfigured
@@ -109,25 +82,17 @@ drivers:
                 tls: skip
 ```
 
-When `policy.filesystem` is omitted, the Driver sends OpenShell's permissive
-runtime baseline: `/bin`, `/usr`, `/lib`, `/proc`, `/dev/urandom`, `/etc`,
-`/var/log`, and `/app` are read-only; `/tmp`, `/dev/null`, the image workdir,
-approved mounts, and `/sandbox/.openclaw-runtime` are writable. An explicit `filesystem` block replaces the baseline; the Driver still adds
-required mounts, runtime root, and `/tmp`.
+Without `policy.filesystem`, read-only paths include `/bin`, `/usr`, `/lib`, `/proc`, `/dev/urandom`, `/etc`, `/var/log`, `/app`, and `/opt/devtools`. Writable paths include `/tmp`, `/dev/null`, the image workdir, approved mounts, and `/sandbox/.openclaw-runtime`.
 
-Startup rejects unknown Kubernetes, policy, and Gateway readiness keys. Set
-`kubernetes.agentResources` using quoted, non-negative Kubernetes quantities.
-The Driver submits `256Mi` and `1Gi` for ephemeral-storage request and limit.
-Provider template resource keys take precedence. Verify CPU, memory, and
-ephemeral storage on the rendered Agent container.
+An explicit policy replaces defaults; the Driver adds required mounts, the runtime root, and `/tmp`. Include `/opt/devtools` in `policy.filesystem.readOnly` for packaged native tools. Deploy a new revision to change an existing Sandbox’s launch policy.
 
-`kubernetes.agentResourceOverrides` binds exact `namespaceId` and `agentId`
+Startup rejects unknown Kubernetes, policy, and Gateway readiness keys. Use quoted non-negative quantities in `kubernetes.agentResources`. Sizing uses `spec.template.resources`; operator mounts remain in `spec.template.driver_config`. Ephemeral-storage defaults are `256Mi` request and `1Gi` limit. Provider templates can override sizing; verify the rendered container resources. Legacy adoption and maintenance reject sizing in `driver_config`. Redeploy after upgrading. See [service-mode recovery](kubernetes-openshell-compute.md#lifecycle-and-retained-files).
+
+In operator mode, `kubernetes.agentResourceOverrides` binds exact `namespaceId` and `agentId`
 pairs. Set `cpu` or `memory` in `requests` and `limits`. Omitted keys inherit
-`agentResources`. Optional `runtimeClassName` applies to the Agent Pod and
-native OpenClaw's workspace preparation Pod. Startup rejects malformed IDs,
-duplicates, and requests above limits. Before replacement, check scheduling and
-the provider ServiceAccount's `get` access to that RuntimeClass. Redeploy after
-changes. Adoption checks the exact Sandbox spec.
+`agentResources`. Startup rejects malformed IDs, duplicates, and requests above
+limits. Check scheduling before redeploying. Adoption requires an exact spec.
+Configure RuntimeClass in Kubernetes or OpenShell.
 
 Set `policy.process.runAsUser` and `runAsGroup`. The pinned OpenShell runs
 Sandbox processes as the workload identity, normally `10001:10001`.
@@ -148,27 +113,38 @@ not satisfy the per-Agent production requirement below.
 
 ### Protected Codex artifact rules
 
-For protected, dedicated Codex repository execution, select
-[approved artifact rules](../../snippets/openshell-quickstart/plugin-network-policy.yaml)
-with `policy.codexArtifactRuleNames`, for example
-`codexArtifactRuleNames: [codex-plugin-artifacts]`. Each name must identify exactly
-one existing `policy.networkPolicies` rule. Omission grants no artifact access.
+List [approved artifact rules](../../snippets/openshell-quickstart/plugin-network-policy.yaml)
+in `policy.codexArtifactRuleNames`, for example
+`codexArtifactRuleNames: [codex-plugin-artifacts]`. Each name must identify
+exactly one `policy.networkPolicies` rule.
 
-Selected rules require the bundled Codex executable paths, exact DNS hosts,
-port 443, `protocol: rest`, `enforcement: enforce` and `access: read_only`.
-Omit `tls` for verified REST TLS inspection. Admission refuses explicit skip and
-deprecated termination modes. Wildcards, numeric
-addresses, GitHub repository hosts, reserved names and credential/provider fields are refused.
+Require bundled Codex executable paths, exact DNS hosts, port 443,
+`protocol: rest`, `enforcement: enforce` and `access: read_only`.
+Omit `tls` for verified REST TLS inspection. Admission rejects explicit TLS
+modes, wildcards, IP addresses, GitHub repository hosts, reserved names,
+credential fields and Provider fields.
 
-Admission freezes only that qualified map with empty Agent additions. Preparation
-and replay use the revision, even if Installation defaults change. Select a new
-revision to change artifact authority. Live Agent policy apply remains unavailable.
+Protected dedicated Codex repository execution freezes only the declared rules
+with empty Agent additions. Without a declaration it grants no artifact access.
+Preparation and replay use the saved rules. Live apply is unavailable. Changing
+them requires a new revision.
+
+For standalone dedicated Codex Agents, OpenShell removes the declared rules when
+no plugin is enabled. With a hosted plugin and a staged PAT, package downloads
+use the admitted executable and carry no PAT. Other defaults keep their scope.
 
 ### Gateway readiness and workspace
 
 Optional readiness observes an OCC-namespace Service/Pods; paired Gateways normally use Backend `endpoint`. Require positive `timeoutMs` and `pollIntervalMs` ≤ `2147483647` (default 1000). Development uses Harness readiness without `startupDelayMs`.
 
-Install the Gateway separately. Set required `gateway.workspaceMode` and its Kubernetes driver's `workspaceMode` to `operator`; `managed` fails before mutations/calls. Match its namespace selector to `operatorNamespaceLabels`. Include `openclaw.dev/*`, `app.kubernetes.io/name`, and `app.kubernetes.io/managed-by` in `allowed_pod_labels` or receive `SANDBOX_POD_LABELS_NOT_PERMITTED`. Workspace names match pre-provisioned namespaces: `oce-` plus a 15-character digest (19 characters maximum).
+Install OpenShell separately. `integrationMode` selects `legacy` (default) or
+[`service`](kubernetes-openshell-compute.md), independently of OpenShell's workspace mode. OCE rejects `gateway.workspaceMode`.
+
+For legacy integration, configure the Gateway's Kubernetes driver with `workspaceMode: operator`, a
+namespace selector matching `operatorNamespaceLabels`, and `allowed_pod_labels`
+listing `openclaw.dev/*`, `app.kubernetes.io/name`, and
+`app.kubernetes.io/managed-by`; otherwise deployment fails with
+`SANDBOX_POD_LABELS_NOT_PERMITTED`. Workspace names match pre-provisioned namespaces: `oce-` plus a 15-character digest.
 
 The [development profile](../../guides/deploy/local-kubernetes-development.md#start-the-openshell-fail-closed-profile) installs a Gateway without workspace resources in `oce-system` (Kubernetes-only) or `openshell-system` (Compose), and Agent Sandbox in `agent-sandbox-system`. The launcher renders `openshell-workspace` into trusted Installation configuration once; the Driver applies it before Workspace creation without per-Namespace Helm releases.
 
@@ -226,25 +202,28 @@ session releases its slot; idle workers are not retired automatically.
 
 ## Kubernetes and admission requirements
 
-OpenShell's trusted privileged components require an operator-installed RuntimeClass
-or equivalent admission exemption. Pod Security Admission exempts the whole Pod;
-a fail-closed policy must restrict it to digest-pinned OpenShell images, expected
-ServiceAccounts, Namespaces, labels, and capabilities.
+Keep tenant namespaces under restricted Pod Security Admission. OCE does not
+create a RuntimeClass, select a node runtime, or configure PSA exemptions or API
+server admission flags. The supported OpenShell workload, bootstrap, and supervisor
+containers run non-root without added capabilities or privilege escalation.
+Retain approved images, ServiceAccounts, namespace ownership, and default-deny
+networking. A compatible node runtime and the qualification checks below remain
+required; omitting runtime selection does not establish runtime compatibility.
 
 ### Gateway Kubernetes authority
 
-Stock OpenShell v0.1.8 operator mode
-[watches Sandboxes cluster-wide](https://github.com/NVIDIA/OpenShell/blob/f3d976590d3eb1379690a2abaf0f0e26c21d487d/crates/openshell-driver-kubernetes/src/driver.rs#L5819-L5831).
+Stock OpenShell v0.1.9 operator mode
+[watches Sandboxes cluster-wide](https://github.com/NVIDIA/OpenShell/blob/ce58cf8e9b953281352d98a637e41616295b1318/crates/openshell-driver-kubernetes/src/driver.rs#L5819-L5831).
 Selectors filter discovery, not RBAC. Sandbox `list`/`watch` exposes Pod templates,
 literal values and Secret references, without granting Secret payload access.
 
-The [operator ClusterRole](https://github.com/NVIDIA/OpenShell/blob/f3d976590d3eb1379690a2abaf0f0e26c21d487d/deploy/helm/openshell/templates/clusterrole.yaml#L67-L126)
+The [operator ClusterRole](https://github.com/NVIDIA/OpenShell/blob/ce58cf8e9b953281352d98a637e41616295b1318/deploy/helm/openshell/templates/clusterrole.yaml#L67-L126)
 permits cluster-wide Sandbox and Pod mutations. The
-[0.1.8 Workspace Role](https://github.com/NVIDIA/OpenShell/blob/f3d976590d3eb1379690a2abaf0f0e26c21d487d/deploy/helm/openshell-workspace/templates/role.yaml#L39-L57)
+[0.1.9 Workspace Role](https://github.com/NVIDIA/OpenShell/blob/ce58cf8e9b953281352d98a637e41616295b1318/deploy/helm/openshell-workspace/templates/role.yaml#L39-L57)
 adds Pod create/delete/list/patch/watch and Service/NetworkPolicy create/get.
 The 0.1.6 operator ClusterRole already granted these verbs cluster-wide.
 Disabling sandbox updates, namespace labels and NetworkPolicies
-do not limit Kubernetes permissions. OCE requires operator mode.
+do not limit Kubernetes permissions. OCE's legacy integration requires operator mode.
 
 OCE controller/worker grants remain separate: Compute access, namespace-scoped
 policy apply and Gateway readiness, without Sandbox custom-resource permission.
@@ -296,11 +275,11 @@ their process-owned state root to `0700`, clearing inherited setgid bits. Shared
 workspace directories keep their permissions. OpenClaw prepares its private
 children, including a `control` directory retained after a failed setup.
 
-The supervisor probes the image's `/tmp`. Native OpenClaw uses its runtime-home
-`tmp` child without changing supervisor directory permissions. Native
-provisioning privatizes writable PVC subpaths in a restricted per-revision
-Deployment and preserves retained entries.
-Ownership and mode checks, foreground deletion, and writer termination
+The supervisor probes the image's `/tmp`; native OpenClaw uses its runtime-home
+`tmp` child without changing supervisor directory permissions. Codex's container has
+a `1Gi` ephemeral-storage limit. Operator-mode native provisioning privatizes writable PVC
+subpaths, keeping retained entries, in a restricted per-revision Deployment;
+ownership/mode checks, foreground deletion and writer termination
 precede Sandbox creation. It needs `kubernetes.userNamespaces: false`,
 at most one `gateway.operatorWorkspaceResources` ServiceAccount and the pinned
 Gateway's default identity, without UID/GID overrides; Agent save refuses
@@ -309,11 +288,11 @@ and `/tmp` `emptyDir` volumes limited to `1Gi` and `64Mi`.
 
 ### Remaining qualification work
 
-OpenShell's optional [supervisor application listener](https://github.com/NVIDIA/OpenShell/blob/f3d976590d3eb1379690a2abaf0f0e26c21d487d/docs/how-it-works/gateways/configuration.mdx#supervisor-application-listener)
+OpenShell's optional [supervisor application listener](https://github.com/NVIDIA/OpenShell/blob/ce58cf8e9b953281352d98a637e41616295b1318/docs/how-it-works/gateways/configuration.mdx#supervisor-application-listener)
 serves HTTP and WebSocket traffic on a separate port. OCE still needs routing to
 the owning supervisor and application authentication. Verify a real model turn
 there, deny management RPCs from Agent Gateways, and reserve control-plane
-access for authenticated Sandbox and Credential Gateway callers.
+access for authenticated Sandbox and Credential Proxy callers.
 
 OpenShell gateway authentication must bind each trusted control-plane caller to
 the requested Sandbox or Pod identity. Provider-managed files require real
@@ -333,14 +312,16 @@ becomes `RUNTIME_LOGS_SANDBOX_NOT_FOUND`. See
 
 - Startup requires bundled Kubernetes Compute and an OpenShell Backend. Configure
   the Gateway endpoint on the Backend.
-- For a credential attachment failure, verify that the selected Backend issued
-  the attachment and check its provider status in OpenShell.
+- If managed delivery fails, check that the selected TokenService owns the
+  Source and that the paired Proxy can reach the Sandbox. Verify the
+  [Source and delivery status](../credential-sources.md#retry-credential-delivery).
 - For an unavailable Gateway, check Service and Pod readiness.
 - For `SANDBOX_HARNESS_UNSUPPORTED`, select dedicated Codex or OpenClaw.
-- `OpenShell refused <method>: ... limit of 1000 durable request admissions ...`
-  reports `SANDBOX_ADMISSION_LIMIT_REACHED`. Completed records expire after 24
-  hours; unsuccessful ones have no reset API: inspect the Gateway database
-  before redeploying. Other `RESOURCE_EXHAUSTED` errors retry as usual.
+- `OpenShell refused <method>: ... limit of durable request admissions ...`
+  reports `SANDBOX_ADMISSION_LIMIT_REACHED`. Raise the
+  [configured limit](../../guides/deploy/eks-openshell-setup.md#openshell-gateway-admission-limit)
+  or, since no API resets unresolved records, inspect the Gateway database, then redeploy.
+  Other `RESOURCE_EXHAUSTED` errors retry.
 - `OpenShell dedicated Harness exposure requires one literal APP_TOKEN_SHA verifier.`
   Malformed deployment or raw app-server token.
 - `Codex plugin preparation failed before native WebSocket startup.`
@@ -390,10 +371,13 @@ status and validation category, and omit provider text and request values.
 For `CreateSandbox`, `worker.completed` reports `grpcStatus` and
 `validationCategory` without resource names or supplier text.
 
+- **9, `CALLER_DRIVER_CONFIG_DISABLED`** — Legacy mounts require `allow_driver_config`.
 - **9, `PVC_ADMISSION_LABELS`**: Check admission labels on the namespaced PersistentVolumeClaim.
 - **9, `CLASS_ADMISSION_LABELS`**: Check RuntimeClass or PriorityClass admission labels. For either refusal, use an approved resource or obtain owner approval before relabeling.
 - **13, `RESOURCE_METADATA_FORBIDDEN`**: Kubernetes denied a metadata read (HTTP 403). Verify the Gateway ServiceAccount's read permission for the claim or cluster-scoped class.
 - **`UNKNOWN`**: The status alone does not identify the cause. Inspect the request configuration and Gateway diagnostics.
+
+See [Sandbox startup refusal codes](openshell-sandbox/harness-providers.md#sandbox-startup-refusals).
 
 ## Related documentation
 
@@ -402,7 +386,7 @@ For `CreateSandbox`, `worker.completed` reports `grpcStatus` and
 - [OpenShell testing](../../testing/openshell.md)
 - [OpenShell Sandbox provisioning flow](../../flows/openshell-sandbox-provisioning.md)
 - [OpenShell Harness providers and exposure](openshell-sandbox/harness-providers.md)
-- [SandboxDriver contract](sandbox.md) and [OpenShell Credential Gateway](openshell-credential-gateway.md)
+- [SandboxDriver contract](sandbox.md) and [Credential Proxy](credential-proxy.md)
 - [ComputeDriver contract](compute.md)
 - [Kubernetes ComputeDriver](kubernetes-compute.md)
 - [Configuration reference](../settings.md)

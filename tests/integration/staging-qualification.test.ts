@@ -12,7 +12,7 @@ const execute = promisify(execFile);
 const digest = `sha256:${"b".repeat(64)}`;
 const repository = "openclaw/openclaw-enterprise";
 const runtimeFile = "tests/integration/runtime-image-startup.test.ts";
-const runtimeChildCase = "runtime startup child consumes the CI-prepared Codex seccomp profile";
+const runtimeChildCase = "runtime startup child consumes the reviewed Codex startup inputs";
 const runtimeChildFixture = new URL(
   "../fixtures/staging-qualification-seccomp-child.ts",
   import.meta.url,
@@ -20,17 +20,23 @@ const runtimeChildFixture = new URL(
 
 test("staging workflow command consumes bound digests and refuses invalid release evidence", (t) =>
   checkWorkflowCommand(t));
-test("staging runtime lane preserves the reviewed Codex version in its child", checkRuntimeChild);
+test(
+  "staging runtime lane preserves the reviewed Codex startup inputs in its child",
+  checkRuntimeChild,
+);
 test("staging pair pull binds sealed images and cleans failed pulls", (t) =>
   checkWorkflowCommand(t, true));
 
 const signinChanges = [
   "compatible",
+  "previous-controller",
   "controller",
   "catalog",
   "runtime",
   "catalog-source",
   "historical-auth",
+  "historical-migration",
+  "typed-migration",
   "probe",
 ] as const;
 
@@ -71,7 +77,7 @@ async function checkWorkflowCommand(
   if (signin) {
     // Use real repository objects so the fixed reader/catalog projection is
     // checked by the production planner, without replacing Git decisions.
-    await execute("git", ["clone", "--shared", "--quiet", process.cwd(), root]);
+    await execute("git", ["clone", "--shared", "--quiet", "--no-checkout", process.cwd(), root]);
     await git(["checkout", "--quiet", "7e1ac6d88e3893c3d4e6444fb3b9b9776519a3fb"]);
     await cp("scripts/ci", join(root, "scripts/ci"), { recursive: true });
     await cp("scripts/upgrade-image-identity.py", join(root, "scripts/upgrade-image-identity.py"));
@@ -109,15 +115,23 @@ async function checkWorkflowCommand(
     recipePath,
     signin === "runtime" ? recipe + "\n# Different release recipe\n" : recipe,
   );
+  const controllerChange = join(root, "apps/controller/unreviewed.txt");
+  if (signin === "previous-controller") {
+    // Restore the reviewed input in the candidate so only the previous source is unclassified.
+    await writeFile(controllerChange, "Unreviewed input\n");
+  }
   const source = await commit();
+  if (signin === "previous-controller") {
+    await rm(controllerChange);
+  }
   if (signin === "runtime") {
     await writeFile(recipePath, recipe);
   }
   if (signin === "controller" || signin === "catalog") {
     // A changed production tree cannot inherit the reviewed reader contract.
     const file =
-      signin === "controller" ? "apps/controller/unreviewed.txt" : "migrations/unreviewed.sql";
-    await writeFile(join(root, file), "Unreviewed input\n");
+      signin === "controller" ? controllerChange : join(root, "migrations/unreviewed.sql");
+    await writeFile(file, "Unreviewed input\n");
   }
   if (signin === "catalog-source") {
     // The catalog source alone must invalidate the reviewed reader contract.
@@ -127,6 +141,16 @@ async function checkWorkflowCommand(
     // The historical controller image copied this entry point into the production target.
     const file = join(root, "scripts/auth-maintain.mjs");
     await writeFile(file, (await readFile(file, "utf8")) + "\n// Unreviewed entry point change\n");
+  }
+  if (signin === "historical-migration") {
+    const file = join(root, "scripts/migrate-production.mjs");
+    await writeFile(
+      file,
+      (await readFile(file, "utf8")) + "\n// Unreviewed migration entry point\n",
+    );
+  }
+  if (signin === "typed-migration") {
+    await cp("scripts/migrate-production.ts", join(root, "scripts/migrate-production.ts"));
   }
   if (signin === "probe") {
     // The new script is a production build input even though the reviewed pair has only .mjs.
@@ -253,7 +277,7 @@ const workflowSha = ${JSON.stringify(workflowSha)};
 const token = 'invented-workflow-token';
 const auth = Buffer.from('fixture-actor:' + token).toString('base64');
 const repo = '${repository}';
-const publication = '.github/workflows/container-publish.yml';
+const publication = env.PUBLICATION_PATH ?? '.github/workflows/container-publish.yml';
 const log = value => appendFileSync(env.RUNNER_TEMP + '/calls.jsonl', JSON.stringify(value) + '\\n');
 if (env.CHANGE_ARCHIVE) {
   const archive = ${JSON.stringify(archive)};
@@ -285,7 +309,7 @@ globalThis.fetch = async (url, options) => {
   let body;
   if (path === '/repos/' + repo) body = {full_name: repo, private: false, default_branch: 'main'};
   else if (path.endsWith('/branches/main')) body = {name: 'main', protected: !env.UNPROTECTED, commit: {sha: env.OBSERVED_MAIN_SHA || workflowSha}};
-  else if (path.endsWith('/workflows/container-publish.yml')) body = {id: 123, path: publication, state: 'active'};
+  else if (path.endsWith('/workflows/' + publication.split('/').at(-1))) body = {id: 123, path: publication, state: 'active'};
   else if (path.endsWith('/workflows/ci.yml')) body = {id: 456, path: '.github/workflows/ci.yml', state: 'active'};
   else if (path.endsWith('/workflows/ci.yml/runs')) {
     const selected = new URL(url).searchParams.get('head_sha');
@@ -299,7 +323,7 @@ globalThis.fetch = async (url, options) => {
     if (env.FOREIGN_PRODUCER) body.head_repository.full_name = 'other/repository';
   }
   else if (path.endsWith('/runs/456') || path.endsWith('/runs/457')) body = run(path.endsWith('/runs/456') ? 456 : 457, '.github/workflows/ci.yml', 'push', 1);
-  else if (path.endsWith('/runs/123/attempts/2/jobs') || path.endsWith('/runs/124/attempts/2/jobs')) body = {jobs: [{name: 'Publish exact OCI digests to public GHCR',
+  else if (path.endsWith('/runs/123/attempts/2/jobs') || path.endsWith('/runs/124/attempts/2/jobs')) body = {jobs: [{name: env.PUBLISH_JOB ?? 'Publish exact OCI digests to public GHCR',
     status: 'completed', conclusion: env.SKIP_PUBLISH ? 'skipped' : 'success', head_sha: path.includes('/runs/124/') ? workflowSha : source}]};
   else if (path.endsWith('/artifacts')) {
     const candidate = path.endsWith('/runs/124/artifacts');
@@ -441,6 +465,9 @@ syncBuiltinESMExports();
 import base64, json, os, sys
 from pathlib import Path
 root = Path(__file__).resolve().parent.parent
+# Count invocation even if the request fails before the pull or inspect checks.
+with (root / 'calls.jsonl').open('a') as log:
+    log.write(json.dumps({'pairDocker': True}) + '\\n')
 store = json.loads((root / 'pair-store.json').read_text())
 args = sys.argv[1:]
 assert 'GH_TOKEN' not in os.environ and 'GITHUB_TOKEN' not in os.environ
@@ -545,24 +572,36 @@ else:
           },
         );
       if (signin && signin !== "compatible") {
-        await assert.rejects(
-          pull(),
-          signin === "runtime"
-            ? /Unreviewed historical runtime recipe/
-            : /Unclassified sign-in reader/,
+        if (signin === "runtime") {
+          await assert.rejects(pull(), (error: unknown) => {
+            assert.ok(
+              error instanceof Error && "stderr" in error && typeof error.stderr === "string",
+            );
+            assert.ok(error.stderr.includes(source));
+            assert.ok(error.stderr.includes("deploy/runtime/Dockerfile"));
+            assert.ok(error.stderr.includes("Select an Enterprise Containers publication"));
+            assert.ok(!/Different release recipe|ARG NODE_BASE_IMAGE=/.test(error.stderr));
+            return true;
+          });
+        } else {
+          await assert.rejects(pull(), /Unclassified sign-in reader/);
+        }
+        // A rejected source pair must never hand credentials to Docker or publish a receipt.
+        assert.equal(
+          (await calls()).some((call) => call.pairDocker),
+          false,
+          "Refuse the incompatible pair before invoking Docker.",
         );
+        await assert.rejects(readFile(pairPath), { code: "ENOENT" });
         await assert.rejects(readFile(join(directory, "staging-signin-plan.json")), {
           code: "ENOENT",
         });
-        assert.deepEqual(
-          (await calls()).flatMap((call) => (call.pairPull ? [call.pairPull] : [])),
-          signin === "runtime" ? [] : references,
-        );
         return;
       }
       if (scenario === "valid") {
         await pull();
         if (signin) {
+          assert.ok((await calls()).some((call) => call.pairDocker));
           const plan = JSON.parse(
             await readFile(join(directory, "staging-signin-plan.json"), "utf8"),
           );
@@ -582,6 +621,11 @@ else:
               await git(["rev-parse", "7e1ac6d88e3893c3d4e6444fb3b9b9776519a3fb:migrations"])
             ).stdout.trim(),
           );
+          const catalog = await git([
+            "show",
+            "7e1ac6d88e3893c3d4e6444fb3b9b9776519a3fb:migrations/meta/_canonical-history.json",
+          ]);
+          assert.deepEqual(plan.catalogManifest, JSON.parse(catalog.stdout));
           assert.equal(
             plan.stagedImagesSha256,
             createHash("sha256")
@@ -630,7 +674,10 @@ else:
   const refsBefore = (await git(["show-ref", "--head"])).stdout;
   const configPath = join(root, ".git/config");
   const configBefore = await readFile(configPath);
-  await run("validate");
+  const writer = "Publish exact OCI digests to public GHCR";
+  // Both standalone entry points must remain usable as staging sources.
+  await run("validate", { PUBLISH_JOB: `${writer} / ${writer}` });
+  await run("validate", { PUBLICATION_PATH: ".github/workflows/publish-oce-images.yml" });
   assert.ok(!(await calls()).some((call) => call.gitFetch));
   await assert.rejects(git(["cat-file", "-e", newerMain]), { code: 1 });
   await run("validate", { OBSERVED_MAIN_SHA: newerMain });
@@ -1022,6 +1069,9 @@ async function checkRuntimeChild(t: TestContext) {
           OCC_TEST_WORKSPACE_ENVOY_IMAGE:
             original.prepare.defaultEnv.OCC_TEST_WORKSPACE_ENVOY_IMAGE,
           OCC_TEST_STAGING_CODEX_VERSION: version,
+          OCC_TEST_PRODUCTION_IMAGE: version === undefined ? undefined : `sha256:${"c".repeat(64)}`,
+          EXPECTED_OCC_REVISION:
+            version === undefined ? undefined : "54bfa7fc1b99e362450beb5f9211e164991fa7b4",
           OCC_TEST_STAGING_UNDECLARED: "outer-only",
         },
       },

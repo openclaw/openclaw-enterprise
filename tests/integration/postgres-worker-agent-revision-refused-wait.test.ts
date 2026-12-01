@@ -12,8 +12,8 @@ import {
   ComputeStopYieldedError,
   computeStopShouldYield,
 } from "../../apps/controller/src/drivers/compute/operation-context.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
-import { waitFor } from "../helpers/wait-for.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 import {
   completedPasses,

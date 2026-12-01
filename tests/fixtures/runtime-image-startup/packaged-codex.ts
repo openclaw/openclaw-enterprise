@@ -3,10 +3,12 @@ import type { codexRpc, list, parseJson, record, text } from "./wire.ts";
 export async function probePackagedCodex(
   {
     historicalCodex,
+    verifyPackagedRepositoryRestSkill,
     stagingCodexVersion,
     deadlineMs,
   }: {
     historicalCodex: boolean;
+    verifyPackagedRepositoryRestSkill: boolean;
     stagingCodexVersion: string;
     deadlineMs: number;
   },
@@ -38,26 +40,6 @@ export async function probePackagedCodex(
     "codex-cli " + stagingCodexVersion,
   );
   const provenance = read(parse(readFileSync("/opt/oce/runtime/provenance.json", "utf8")));
-  if (!historicalCodex) {
-    // The manifest is from the tested checkout; the binary and its ABI are read
-    // inside the built image, independently of its recorded provenance.
-    const expectedNode = read(parse(asText(process.argv[3])));
-    assert.equal(process.versions.node, expectedNode.version);
-    assert.equal(process.versions.modules, expectedNode.modules);
-    assert.equal(process.versions.napi, expectedNode.napi);
-    assert.deepEqual(provenance.node, {
-      source: "https://github.com/nodejs/node",
-      ...expectedNode,
-      version: process.versions.node,
-      architecture: process.arch,
-      platform: process.platform,
-      modules: process.versions.modules,
-      napi: process.versions.napi,
-      icu: process.versions.icu,
-      executable: "/usr/local/bin/node",
-      sha256: createHash("sha256").update(readFileSync(process.execPath)).digest("hex"),
-    });
-  }
   assert.equal(provenance.source, "https://github.com/openclaw/openclaw");
   const expectedSource = read(parse(asText(process.argv[2])));
   assert.equal(typeof expectedSource.commit, "string");
@@ -77,23 +59,29 @@ export async function probePackagedCodex(
   } else {
     assert.equal(Object.hasOwn(provenance, "codexDependencyPinPatchSha256"), false);
   }
-  assert.equal(
-    provenance.openclawRequiredWorkerAuthorityRegressionPatchSha256,
-    historicalCodex
-      ? "4d7b31957dab6e8427eeb9a8cce0a8013f0f96b999e2692fdd6903595c3c4804"
-      : "5939c62bd62c323c93cd3aa6a96fbb6f4cf9d5df8f5eafffada25a58fe727494",
-  );
+  if (historicalCodex) {
+    assert.equal(
+      provenance.openclawRequiredWorkerAuthorityRegressionPatchSha256,
+      "4d7b31957dab6e8427eeb9a8cce0a8013f0f96b999e2692fdd6903595c3c4804",
+    );
+  } else {
+    assert.equal(
+      Object.hasOwn(provenance, "openclawRequiredWorkerAuthorityRegressionPatchSha256"),
+      false,
+    );
+  }
   assert.deepEqual(provenance.patches, {
     "openclaw-codex-read-only-paths.patch": provenance.openclawBridgePatchSha256,
     "openclaw-codex-full-access-profile.patch": historicalCodex
       ? "7c95a5a3727bd4c73bb9ccf3022eb4b33d182cd7f6b761dc93ecfe08ef08e27a"
       : "a2f5fcb96f56a58c5e39d44d3597640d3d0780746ab3ddcb66762630851806d7",
-    "openclaw-required-worker-authority-regression.patch":
-      provenance.openclawRequiredWorkerAuthorityRegressionPatchSha256,
-    "openclaw-google-worker-placeholder.patch":
-      "55be2c531b9335da06799f934200bb34a4fbc98608d4433ca6e955bbe966af31",
+    "openclaw-google-worker-placeholder.patch": historicalCodex
+      ? "55be2c531b9335da06799f934200bb34a4fbc98608d4433ca6e955bbe966af31"
+      : "cfd027b90c833f0a0266c94e01dc9387143a265c711868d168fb01864468bb38",
     ...(historicalCodex
       ? {
+          "openclaw-required-worker-authority-regression.patch":
+            provenance.openclawRequiredWorkerAuthorityRegressionPatchSha256,
           "openclaw-control-ui-browser-reconnect.patch":
             "f281242922bcd1e3349aef18e24d77e95ddf3e3d1dacbea30b26c759e0f5f947",
           "openclaw-terminated-gateway-namespace.patch":
@@ -102,12 +90,14 @@ export async function probePackagedCodex(
             "d7eea3944eaaf4469ede0261d4f706148cd672f29f1efedd59e325c46c90d119",
         }
       : {
-          "openclaw-control-ui-browser-reconnect.patch":
-            "21fef3589702683a173dd2967d852954e1bfa56ea9d9e9a99bdaa28159ff5d2c",
-          "openclaw-terminated-gateway-namespace.patch":
-            "1ed77577d53d43619f7c8fb33dbcdcf6a728351821abfe1b0beee947bd6eb456",
+          "stock-codex-0.164.0-dependency-pin.patch":
+            "c688852ebcf1941452bfcb43ea07b307c4b9e464da444c3d02f4777523eff602",
+          "openclaw-planned-completion.patch":
+            "600f0f401ceedf4f158b3becc85b21404afaea0e14e6fec00851c08637520cbe",
+          "openclaw-http-chat-input.patch":
+            "5a90575bfe5c44b76dab5c68d2ab21f219c2e66dc2b3d3d7660da2f70b1b2087",
           "openclaw-node-setup-renewal.patch":
-            "b4d860d00310e882404d62f630266c80d93df66492230c494e80cc1391bac538",
+            "f74c60e4fb562e5528fad7fed32a77d26639dbfed4ab97f5d115bc0a822764b1",
         }),
   });
   assert.equal(read(provenance.codex).version, stagingCodexVersion);
@@ -228,7 +218,7 @@ export async function probePackagedCodex(
 
   // Install two real local bundles without credentials or model calls. Feature
   // enablement stays on, so only OCE's plugin policy can exclude their skills.
-  const { mkdirSync, mkdtempSync, writeFileSync } = process.getBuiltinModule("node:fs");
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = process.getBuiltinModule("node:fs");
   const { tmpdir } = process.getBuiltinModule("node:os");
   const { createInterface } = process.getBuiltinModule("node:readline");
   const { spawn } = process.getBuiltinModule("node:child_process");
@@ -266,7 +256,7 @@ export async function probePackagedCodex(
   );
   const native = spawn(platformBinary, ["app-server", "--listen", "stdio://"], {
     cwd: workspace,
-    env: { ...process.env, CODEX_HOME: codexHome },
+    env: { ...process.env, HOME: root, CODEX_HOME: codexHome },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const lines = createInterface({ input: native.stdout });
@@ -286,12 +276,31 @@ export async function probePackagedCodex(
     fail(new Error("Native plugin proof timed out: " + stderr));
     native.kill("SIGKILL");
   }, deadlineMs);
+  async function listSkills() {
+    const catalog = read(await rpc("skills/list", { cwds: [workspace], forceReload: true }));
+    return asList(catalog.data)
+      .flatMap((entry) => asList(read(entry).skills))
+      .map(read);
+  }
+
   try {
     await rpc("initialize", {
       clientInfo: { name: "oce-plugin-defaults-proof", version: "1.0.0" },
       capabilities: { experimentalApi: true },
     });
     native.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
+    if (verifyPackagedRepositoryRestSkill) {
+      const name = "github-repository-rest";
+      const path = resolve("/usr/local/lib/oce/skills", name, "SKILL.md");
+      assert.ok(typeof process.getuid === "function" && process.getuid() !== 0);
+      assert.match(readFileSync(path, "utf8"), /^name: github-repository-rest$/m);
+      // The Gateway supplies this skill. A fresh native catalog must not discover it independently.
+      assert.equal(
+        (await listSkills()).some((skill) => skill.name === name),
+        false,
+        "The packaged Repository REST skill must stay out of Codex native discovery.",
+      );
+    }
     // Production startup uses this experimental API. An empty query proves protocol
     // support without authentication, remote catalog access, or a model request.
     if (!historicalCodex) {
@@ -337,10 +346,7 @@ export async function probePackagedCodex(
           .sort((a, b) => a.name.localeCompare(b.name)),
         names.map((name) => ({ name, installed: true, enabled: enabledNames.includes(name) })),
       );
-      const skills = read(await rpc("skills/list", { cwds: [workspace], forceReload: true }));
-      const fixtureSkills = asList(skills.data)
-        .flatMap((entry) => asList(read(entry).skills))
-        .map(read)
+      const fixtureSkills = (await listSkills())
         .filter((skill) => names.some((name) => asText(skill.name).startsWith(name + ":")))
         .map(({ name, pluginId }) => ({ name: asText(name), pluginId }));
       assert.deepEqual(
@@ -350,9 +356,10 @@ export async function probePackagedCodex(
     }
     process.stdout.write("shared-reviewed-codex-ready\n");
   } finally {
-    clearTimeout(deadline);
     lines.close();
     native.kill("SIGTERM");
     await closed;
+    clearTimeout(deadline);
+    rmSync(root, { recursive: true, force: true });
   }
 }

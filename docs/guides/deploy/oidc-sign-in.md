@@ -24,8 +24,8 @@ together with Google. One issuer is supported per Installation.
 - A controller image that includes OIDC sign-in.
   [Build a compatible image](production-installation.md#build-and-publish-production-images).
 - An IdP that serves its issuer, authorization, token and JWKS URLs over HTTPS on port
-  443 from one DNS host name, and signs ID tokens with RS256 keys of at least 2,048 bits.
-- API Pod HTTPS egress to that host. Browsers, not the API, visit the authorization URL.
+  443 with DNS host names, and signs ID tokens with RS256 keys of at least 2,048 bits.
+- API Pod HTTPS egress to the token and JWKS hosts. Browsers visit the authorization URL.
 - A certificate the API and users' browsers trust. Publicly trusted certificates need
   no extra chart configuration. For a private IdP CA, use the
   [CA Secret settings](#trust-a-private-idp-ca) below; browser trust is managed separately.
@@ -52,16 +52,19 @@ Copy four values from the IdP's discovery document
 (`<issuer>/.well-known/openid-configuration`): `issuer`, `authorization_endpoint`,
 `token_endpoint` and `jwks_uri`. The controller never fetches the discovery document, so
 these values are reviewed configuration. Each must be `https:` on port 443 with a DNS
-host name, no user name, query or fragment, and all four must share the issuer's host.
+host name and no user name, query or fragment. The endpoint hosts can differ. Review the
+token URL carefully: the controller sends the confidential client secret to that exact URL. It
+does not accept token endpoints from responses or follow redirects.
 Copy the issuer exactly, without a port: the controller compares it byte for byte with the
 token's `iss`.
 
-| IdP      | Values that fit                                                                                                                                                                  |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Keycloak | Issuer `https://<host>/realms/<realm>`; endpoints `…/protocol/openid-connect/{auth,token,certs}`; a confidential client. Verified in CI; see [Keycloak](oidc-keycloak.md).       |
-| Okta     | Org server `https://<org>.okta.com` with `/oauth2/v1/…`, or a custom server `https://<org>.okta.com/oauth2/<id>` with `/oauth2/<id>/v1/…`.                                       |
-| Auth0    | Issuer `https://<tenant>.auth0.com/` (with the trailing slash) or the custom domain for all four values; the application must sign with RS256.                                   |
-| Entra ID | Tenant **v2** only: `https://login.microsoftonline.com/<tenant>/v2.0`, `/oauth2/v2.0/{authorize,token}`, `/discovery/v2.0/keys`. The v1 issuer `sts.windows.net` does not match. |
+| IdP      | Values that fit                                                                                                                                                                                    |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Google   | [Public metadata](https://accounts.google.com/.well-known/openid-configuration) uses issuer `https://accounts.google.com`, token host `oauth2.googleapis.com`, and JWKS host `www.googleapis.com`. |
+| Keycloak | Issuer `https://<host>/realms/<realm>`; endpoints `…/protocol/openid-connect/{auth,token,certs}`; a confidential client. Verified in CI; see [Keycloak](oidc-keycloak.md).                         |
+| Okta     | Org server `https://<org>.okta.com` with `/oauth2/v1/…`, or a custom server `https://<org>.okta.com/oauth2/<id>` with `/oauth2/<id>/v1/…`.                                                         |
+| Auth0    | Issuer `https://<tenant>.auth0.com/` (with the trailing slash) or the custom domain for all four values; the application must sign with RS256.                                                     |
+| Entra ID | Tenant **v2** only: `https://login.microsoftonline.com/<tenant>/v2.0`, `/oauth2/v2.0/{authorize,token}`, `/discovery/v2.0/keys`. The v1 issuer `sts.windows.net` does not match.                   |
 
 The `issuer` value must equal the ID token's `iss` exactly, trailing slash included.
 
@@ -92,49 +95,16 @@ auth:
     clientSecretKey: client-secret
     tokenAuth: client_secret_post # or client_secret_basic
     displayName: Acme SSO # optional button label, up to 40 characters
-    egressCidrs: [] # optional IPv4 CIDRs
 ```
 
 OIDC supports [native browser access](native-admin.md); enable it separately
 when users need Agent chat or administration.
 
 Rendering fails on the URL rules above, a shared Secret, an HTTP base URL,
-an unknown `tokenAuth`, a label over 40 characters, or an invalid CIDR;
-the API refuses the same values at startup. The chart adds the API-only NetworkPolicy
-`openclaw-enterprise-api-oidc-login-egress` on TCP 443. Empty `egressCidrs` allows any
-address except link-local `169.254.0.0/16`; list the IdP's ranges to narrow it.
-
-The policy matches the destination Pod port after the Service forwards the connection,
-not the Service port. An IdP outside the cluster is reached on 443. For an IdP that runs
-in the cluster behind a Service whose `targetPort` is not 443 (for example, an ingress
-gateway Service mapping 443 to Pod port 10443), the API's connection is refused, and
-sign-in fails with audit reason `PROVIDER_UNAVAILABLE`. `egressCidrs` cannot help,
-because the port is fixed. Add your own egress policy for the API Pod to the IdP's Pods
-on their target port:
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: openclaw-enterprise-api-in-cluster-idp-egress
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: openclaw-enterprise
-      app.kubernetes.io/component: api
-  policyTypes: [Egress]
-  egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: idp-gateway # the IdP Service's Namespace
-          podSelector:
-            matchLabels:
-              app: idp-gateway # the Pods behind the IdP Service
-      ports:
-        - protocol: TCP
-          port: 10443 # the Service's targetPort
-```
+an unknown `tokenAuth`, or a label over 40 characters. The API refuses the same
+values at startup. The API uses the chart's unrestricted
+[control-plane egress](../../reference/settings/production.md#required-production-controller-environment).
+Check DNS, routing, TLS trust, and destination-side ingress if the provider is unreachable.
 
 The API reads these variables; see
 [production settings](../../reference/settings/oidc.md):

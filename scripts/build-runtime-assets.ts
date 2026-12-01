@@ -2,16 +2,16 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  cp,
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  readlink,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+} from "node:fs";
+import { cp, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readOpenclawSource } from "./lib/openclaw-source.ts";
@@ -26,7 +26,7 @@ type RuntimeAsset =
   { path: string; link: string } | { path: string; size: number; mode: number; sha256: string };
 
 // Every OpenClaw patch deploy/runtime/Dockerfile applies, in order, as provenance records it under
-// `patches` (finding 2290). runtime-assets.test.mjs checks this list against the Dockerfile.
+// `patches` (finding 2290). runtime-assets.test.ts checks this list against the Dockerfile.
 // `field` keeps the per-patch provenance names that existed before `patches`.
 const appliedPatches: readonly AppliedPatch[] = [
   {
@@ -39,28 +39,27 @@ const appliedPatches: readonly AppliedPatch[] = [
     sha256: "a2f5fcb96f56a58c5e39d44d3597640d3d0780746ab3ddcb66762630851806d7",
   },
   {
-    file: "openclaw-required-worker-authority-regression.patch",
-    sha256: "5939c62bd62c323c93cd3aa6a96fbb6f4cf9d5df8f5eafffada25a58fe727494",
-    field: "openclawRequiredWorkerAuthorityRegressionPatchSha256",
-  },
-  {
-    file: "openclaw-control-ui-browser-reconnect.patch",
-    sha256: "21fef3589702683a173dd2967d852954e1bfa56ea9d9e9a99bdaa28159ff5d2c",
-  },
-  {
-    file: "openclaw-terminated-gateway-namespace.patch",
-    sha256: "1ed77577d53d43619f7c8fb33dbcdcf6a728351821abfe1b0beee947bd6eb456",
+    file: "stock-codex-0.164.0-dependency-pin.patch",
+    sha256: "c688852ebcf1941452bfcb43ea07b307c4b9e464da444c3d02f4777523eff602",
   },
   {
     file: "openclaw-google-worker-placeholder.patch",
-    sha256: "55be2c531b9335da06799f934200bb34a4fbc98608d4433ca6e955bbe966af31",
+    sha256: "cfd027b90c833f0a0266c94e01dc9387143a265c711868d168fb01864468bb38",
   },
   {
     file: "openclaw-node-setup-renewal.patch",
-    sha256: "b4d860d00310e882404d62f630266c80d93df66492230c494e80cc1391bac538",
+    sha256: "f74c60e4fb562e5528fad7fed32a77d26639dbfed4ab97f5d115bc0a822764b1",
+  },
+  {
+    file: "openclaw-planned-completion.patch",
+    sha256: "600f0f401ceedf4f158b3becc85b21404afaea0e14e6fec00851c08637520cbe",
+  },
+  {
+    file: "openclaw-http-chat-input.patch",
+    sha256: "5a90575bfe5c44b76dab5c68d2ab21f219c2e66dc2b3d3d7660da2f70b1b2087",
   },
 ];
-const runtimePaths = [
+const runtimePaths = new Set([
   "dist",
   "node_modules",
   "package.json",
@@ -68,32 +67,13 @@ const runtimePaths = [
   "pnpm-workspace.yaml",
   "patches",
   "scripts",
-  "node-version.mjs",
-  "node-sqlite.mjs",
-  "node-sqlite-capabilities.mjs",
-  "runtime-process-bootstrap.generated.mjs",
-  "runtime-process-scripts.generated.mjs",
-  "standalone-runtime-profile.mjs",
-  "node-runtime-update.mjs",
-  "node-runtime-recovery.mjs",
-  "node-runtime-env.mjs",
-  "cli-invocation.mjs",
-  "cli-parent-lifetime.mjs",
-  "cli-root-options.mjs",
-  "gateway-prewarm.mjs",
-  "gateway-run-argv.mjs",
-  "gateway-shutdown-budget.mjs",
-  "node-host-launcher.mjs",
-  "node-compile-cache.mjs",
-  "worker-heap-flag.mjs",
-  "openclaw.mjs",
   "extensions",
   "skills",
   "docs",
   "LICENSE",
   "README.md",
   "THIRD_PARTY_NOTICES.md",
-];
+]);
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const codexPlatformByArchitecture = {
   x64: {
@@ -207,11 +187,18 @@ async function writeRuntimeInventory(
   { pruneSourceAssets = false } = {},
 ): Promise<string> {
   const inventory: RuntimeAsset[] = [];
-  async function walk(relative = "") {
-    for (const name of (await readdir(join(root, relative))).sort()) {
+  function walk(relative = ""): void {
+    const entries = readdirSync(join(root, relative), { withFileTypes: true });
+    entries.sort((left, right) => {
+      if (left.name === right.name) {
+        return 0;
+      }
+      return left.name < right.name ? -1 : 1;
+    });
+    for (const entry of entries) {
+      const { name } = entry;
       const path = join(relative, name);
       const absolute = join(root, path);
-      const info = await lstat(absolute);
       const sourceAsset = path.startsWith("extensions/") || path.startsWith("docs/");
       if (
         pruneSourceAssets &&
@@ -220,24 +207,37 @@ async function writeRuntimeInventory(
           name === "__tests__" ||
           (path.startsWith("docs/") && /\.(?:png|jpe?g|webp)$/i.test(name)))
       ) {
-        await rm(absolute, { recursive: true });
-      } else if (info.isSymbolicLink()) {
-        inventory.push({ path, link: await readlink(absolute) });
-      } else if (info.isDirectory()) {
-        await walk(path);
-      } else if (info.isFile()) {
-        inventory.push({
-          path,
-          size: info.size,
-          mode: info.mode & 0o777,
-          sha256: hash(await readFile(absolute)),
-        });
+        rmSync(absolute, { recursive: true });
+      } else if (entry.isSymbolicLink()) {
+        inventory.push({ path, link: readlinkSync(absolute) });
+      } else if (entry.isDirectory()) {
+        walk(path);
+      } else if (entry.isFile()) {
+        // Refuse final-component symlinks and avoid blocking if a FIFO replaced the file.
+        const fd = openSync(
+          absolute,
+          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+        );
+        try {
+          const info = fstatSync(fd);
+          if (!info.isFile()) {
+            throw new Error(`Unsupported runtime asset: ${path}`);
+          }
+          inventory.push({
+            path,
+            size: info.size,
+            mode: info.mode & 0o777,
+            sha256: hash(readFileSync(fd)),
+          });
+        } finally {
+          closeSync(fd);
+        }
       } else {
         throw new Error(`Unsupported runtime asset: ${path}`);
       }
     }
   }
-  await walk();
+  walk();
   await mkdir(output, { recursive: true });
   const contents = `${JSON.stringify(inventory)}\n`;
   await writeFile(join(output, "contents.json"), contents);
@@ -376,10 +376,31 @@ async function packageRuntime(root: string, output: string, manifestPath: string
   if (process.env.GIT_COMMIT !== source.commit) {
     throw new Error("GIT_COMMIT must match the OpenClaw source manifest");
   }
+  const { files, packageManager } = await readJsonObject(join(root, "package.json"));
+  if (!Array.isArray(files)) {
+    throw new Error("Expected a files array in the OpenClaw package.json");
+  }
+  if (packageManager !== undefined && typeof packageManager !== "string") {
+    throw new Error("Expected a package manager name and version in package.json");
+  }
+  // Upstream declares its launcher modules in files. Add only literal root filenames.
+  const publishedModules = new Set(
+    files.filter(
+      (name: unknown): name is string =>
+        typeof name === "string" && name.endsWith(".mjs") && !/[^\w.-]/.test(name),
+    ),
+  );
+  const rootEntries = await readdir(root, { withFileTypes: true });
+  if (
+    !publishedModules.has("openclaw.mjs") ||
+    !rootEntries.some((entry) => entry.name === "openclaw.mjs" && entry.isFile())
+  ) {
+    throw new Error("Expected openclaw.mjs in the OpenClaw source root and package.json files");
+  }
   // Preserve runtime templates and help text; omit upstream development/QA trees.
-  for (const name of await readdir(root)) {
-    if (!runtimePaths.includes(name)) {
-      await rm(join(root, name), { recursive: true, force: true });
+  for (const entry of rootEntries) {
+    if (!runtimePaths.has(entry.name) && !(entry.isFile() && publishedModules.has(entry.name))) {
+      await rm(join(root, entry.name), { recursive: true, force: true });
     }
   }
   for (const name of ["assets", "images", ".generated", ".i18n", "refactor", "releases"]) {
@@ -387,10 +408,6 @@ async function packageRuntime(root: string, output: string, manifestPath: string
   }
   await pruneUnusedDependencies(root);
   const contents = await writeRuntimeInventory(root, output, { pruneSourceAssets: true });
-  const { packageManager } = await readJsonObject(join(root, "package.json"));
-  if (packageManager !== undefined && typeof packageManager !== "string") {
-    throw new Error("Expected a package manager name and version in package.json");
-  }
   await writeFile(
     join(output, "provenance.json"),
     `${JSON.stringify(
@@ -420,7 +437,6 @@ async function packageRuntime(root: string, output: string, manifestPath: string
 async function inventoryFinalImage(
   root: string,
   output: string,
-  nodeProvenancePath: string,
   downloadClientSelectionPath: string,
 ): Promise<void> {
   const { parseRuntimeDownloadClientSelection, readRuntimeDownloadClients } =
@@ -429,30 +445,16 @@ async function inventoryFinalImage(
     await readFile(downloadClientSelectionPath, "utf8"),
   );
   const downloadClients = await readRuntimeDownloadClients(selection);
-  const installedNode = downloadClients["/usr/local/bin/node"];
-  const node = await readJsonObject(nodeProvenancePath);
-  if (
-    !installedNode ||
-    node.version !== process.versions.node ||
-    node.architecture !== process.arch ||
-    node.platform !== process.platform ||
-    installedNode.resolvedBinary !== (await realpath(process.execPath)) ||
-    node.sha256 !== installedNode.binarySha256
-  ) {
-    throw new Error("Node provenance must identify the executable inventorying the final image.");
-  }
   const contents = await writeRuntimeInventory(root, output);
   const provenancePath = join(output, "provenance.json");
   const provenance = await readJsonObject(provenancePath);
   provenance.runtimeContentsSha256 = hash(contents);
   provenance.codex = await readCodexRuntimeIdentity(root);
-  provenance.node = node;
   provenance.downloadClients = downloadClients;
   await writeFile(provenancePath, `${JSON.stringify(provenance, null, 2)}\n`);
 }
 
-const [command, sourceRoot, output, manifestPath, downloadClientSelectionPath] =
-  process.argv.slice(2);
+const [command, sourceRoot, output, manifestPath] = process.argv.slice(2);
 const usage = "Expected inputs, package, or inventory with source root and output directory.";
 if (sourceRoot === undefined || output === undefined) {
   throw new Error(usage);
@@ -467,12 +469,9 @@ if (command === "inputs") {
   await packageRuntime(root, output, manifestPath);
 } else if (command === "inventory") {
   if (manifestPath === undefined) {
-    throw new Error("Runtime inventory requires the installed Node provenance path");
-  }
-  if (downloadClientSelectionPath === undefined) {
     throw new Error("Runtime inventory requires the download client selection path");
   }
-  await inventoryFinalImage(root, output, manifestPath, downloadClientSelectionPath);
+  await inventoryFinalImage(root, output, manifestPath);
 } else {
   throw new Error(usage);
 }

@@ -51,7 +51,7 @@ resources and verifies that `occ dev down` preserves the database volume unless
 ```sh
 node --test tests/conformance/docker-compute.test.ts
 OCC_TEST_DOCKER_TOKEN_RETRY=1 NODE_BASE_IMAGE=node:24-bookworm \
-  node --test tests/integration/docker-compute-token-retry.test.mjs
+  node --test tests/integration/docker-compute-token-retry.test.ts
 ```
 
 The first uses a local HTTP fault fixture. The second requires Docker at
@@ -91,7 +91,7 @@ With a running Docker engine and an existing immutable Node 24+ Linux image:
 
 ```sh
 OCC_TEST_CODEX_PROBE_IMAGE=sha256:<local-image-id> \
-  node --test tests/integration/codex-model-probe.test.mjs
+  node --test tests/integration/codex-model-probe.test.ts
 ```
 
 The image may be a repository digest; the test does not pull it. It uses a
@@ -142,20 +142,20 @@ Set the immutable `CONTROLLER_IMAGE` and `RUNTIME_IMAGE` references, then run:
 docker pull "$CONTROLLER_IMAGE"
 docker pull "$RUNTIME_IMAGE"
 OCC_TEST_PRODUCTION_IMAGE="$CONTROLLER_IMAGE" OCC_TEST_RUNTIME_IMAGE="$RUNTIME_IMAGE" \
-  node --test --test-concurrency=1 tests/integration/production-image-startup.test.mjs \
+  node --test --test-concurrency=1 tests/integration/production-image-startup.test.ts \
     tests/integration/runtime-image-startup.test.ts \
     tests/integration/runtime-image-gateway-workspace.test.ts \
     tests/integration/runtime-image-public-github-read.test.mjs \
-    tests/integration/runtime-image-startup-probe.test.mjs \
+    tests/integration/runtime-image-startup-probe.test.ts \
     tests/integration/runtime-image-codex-readiness.test.ts \
     tests/integration/runtime-image-startup-termination.test.ts \
     tests/integration/runtime-image-gateway-unclean-restart.test.ts \
     tests/integration/runtime-image-gateway-retained-state.test.ts \
     tests/integration/runtime-image-gateway-peer.test.ts \
-    tests/integration/runtime-image-native-worker.test.mjs \
-    tests/integration/runtime-image-state-migration.test.mjs \
+    tests/integration/runtime-image-native-worker.test.ts \
+    tests/integration/runtime-image-state-migration.test.ts \
     tests/integration/runtime-image-managed-files.test.ts \
-    tests/integration/runtime-image-native-listener.test.mjs \
+    tests/integration/runtime-image-native-listener.test.ts \
     tests/integration/repository-runtime-volume.test.ts
 ```
 
@@ -172,7 +172,7 @@ against the preparation record. Cleanup removes the file with the run-owned clus
 
 For a standalone run of the default Codex version where Docker's default profile blocks
 the sandbox, obtain the reviewed manual file separately from the image export and set
-`OCC_TEST_CODEX_SECCOMP_PROFILE` to its path. The [smoke helper](../../tests/helpers/runtime-image-startup.mjs)
+`OCC_TEST_CODEX_SECCOMP_PROFILE` to its path. The [smoke helper](../../tests/helpers/runtime-image-startup.ts)
 checks the versioned filename and the file's SHA-256 against its manual pin.
 Use the prepared lane when the manual file is unavailable or when testing a supported
 historical Codex version.
@@ -204,7 +204,7 @@ live admission or NetworkPolicy enforcement. `OCC_HELM_BIN` can select Helm.
 With a Compose provider on `PATH`, run:
 
 ```sh
-node --test tests/integration/development-packaging.test.mjs tests/integration/logging-packaging.test.ts
+node --test tests/integration/development-packaging.test.ts tests/integration/logging-packaging.test.ts
 ```
 
 The tests inspect configuration without starting containers. Missing Compose or
