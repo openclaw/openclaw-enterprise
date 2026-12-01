@@ -739,9 +739,14 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
   assert.ok(toml.includes('"/usr/local/bin/gh"'));
   assert.ok(toml.includes('"/usr/bin/curl"'));
   assert.ok(toml.includes('"/opt/oce/strands-box/git-credential-box.mjs"'));
+  assert.ok(toml.includes("[agent.env]"));
+  assert.ok(toml.includes('GIT_CONFIG_GLOBAL = "/run/strands-files/gitconfig"'));
+  assert.ok(toml.includes('GH_CONFIG_DIR = "/home/node/tmp/gh"'));
+  assert.ok(toml.includes('TMPDIR = "/home/node/tmp"'));
   assert.doesNotMatch(toml, /strands-material|strands-release|strands-refresh/u);
 
-  // Policy includes exact routes, public GET /repos/acme/app, and /** subtree predicate.
+  // Policy includes exact routes, public GET /repos/acme/app, /** subtree predicate,
+  // admitted host tool spawns (git/gh/curl), and read-only OCE skills.
   assert.ok(
     policy.includes(
       'context.input.method == "POST" && context.input.path == "/repos/acme/app/pulls"',
@@ -758,6 +763,13 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
       '(context.input.path == "/v2/records" || context.input.path like "/v2/records/*")',
     ),
   );
+  assert.ok(policy.includes('@id("admitted_tools")'));
+  assert.ok(policy.includes('action == Box::Action::"shell:spawn"'));
+  assert.ok(policy.includes('context.input.program_path == "/usr/bin/git"'));
+  assert.ok(policy.includes('context.input.program_path == "/usr/local/bin/gh"'));
+  assert.ok(policy.includes('context.input.program_path == "/usr/bin/curl"'));
+  assert.ok(policy.includes('@id("oce_skills")'));
+  assert.ok(policy.includes('context.input.path like "/usr/local/lib/oce/skills/*"'));
 
   // Gitconfig is projected via inputs ConfigMap and GIT_CONFIG_GLOBAL points to it.
   const gitconfigKey = Object.keys(data).find((key) =>

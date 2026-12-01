@@ -626,6 +626,18 @@ export function strandsBoxResources(
           ...(hasPlugin ? ["/usr/local/lib/oce/plugins"] : []),
         ]
       : [];
+  const agentEnv: Record<string, string> | undefined =
+    hasRepository || hasPlugin
+      ? {
+          TMPDIR: "/home/node/tmp",
+          ...(hasRepository
+            ? {
+                GH_CONFIG_DIR: "/home/node/tmp/gh",
+                GIT_CONFIG_GLOBAL: "/run/strands-files/gitconfig",
+              }
+            : {}),
+        }
+      : undefined;
   // File subPath projections avoid the atomic symlink generation directory that
   // the Box config protection masks. Secret references remain private files.
   Object.assign(
@@ -652,6 +664,7 @@ export function strandsBoxResources(
         "/opt/oce/runtime",
         ...extraExec,
       ],
+      ...(agentEnv ? { agentEnv } : {}),
       network: stock
         ? { routes: stockRoutes }
         : { receiver: receiverEndpointPermits(options.policy.network) },

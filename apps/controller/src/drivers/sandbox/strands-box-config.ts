@@ -344,6 +344,23 @@ export function compileStockRoutes(
     }
   }
 
+  const hasRepository = policy.bindings.some((binding) => binding.consumer.kind === "repository");
+  const hasPlugin = policy.bindings.some((binding) => binding.consumer.kind === "plugin");
+  if (hasRepository || hasPlugin) {
+    const spawnPrograms = hasRepository
+      ? ["/usr/bin/git", "/usr/local/bin/gh", "/usr/bin/curl"]
+      : ["/usr/bin/curl"];
+    const spawnMatch = spawnPrograms
+      .map((programPath) => `context.input.program_path == ${JSON.stringify(programPath)}`)
+      .join(" || ");
+    policies.push(
+      `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { ${spawnMatch} };`,
+    );
+    policies.push(
+      '@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == "/usr/local/lib/oce/skills" || context.input.path like "/usr/local/lib/oce/skills/*" };',
+    );
+  }
+
   const routes = policies.map((item, idx) => ({
     policy: item,
     egress: idx === 0 ? egressBlocks.join("") : "",
@@ -394,6 +411,7 @@ export function boxConfigFiles({
   read,
   write,
   exec,
+  agentEnv,
   network,
 }: {
   name: string;
@@ -404,6 +422,7 @@ export function boxConfigFiles({
   read: readonly string[];
   write: readonly string[];
   exec: readonly string[];
+  agentEnv?: Readonly<Record<string, string>>;
   network: { routes: readonly { policy: string; egress: string }[] } | { receiver: string[] };
 }) {
   const stock = "routes" in network;
@@ -412,7 +431,14 @@ export function boxConfigFiles({
   const array = (values: readonly string[]) =>
     `[${values.map((v) => JSON.stringify(v)).join(", ")}]`;
   const launchMode = stock ? "" : "[experimental-features]\ncontainer-agent = true\n";
-  const toml = `name = "${name.slice(0, 32)}"\nbox_dir = ${JSON.stringify(state)}\npolicy = ${JSON.stringify(policyFile)}\n${launchMode}[agent]\ncommand = ${array(command)}\nworkspace = ${JSON.stringify(workspace)}\n[agent.filesystem]\nread = ${JSON.stringify(grantRoots(read))}\nwrite = ${JSON.stringify(grantRoots(write))}\nexec = ${array(exec)}\n`;
+  const envEntries = Object.entries(agentEnv ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const envTable =
+    envEntries.length > 0
+      ? `\n[agent.env]\n${envEntries
+          .map(([key, value]) => `${key} = ${JSON.stringify(value)}`)
+          .join("\n")}\n`
+      : "";
+  const toml = `name = "${name.slice(0, 32)}"\nbox_dir = ${JSON.stringify(state)}\npolicy = ${JSON.stringify(policyFile)}\n${launchMode}[agent]\ncommand = ${array(command)}\nworkspace = ${JSON.stringify(workspace)}\n[agent.filesystem]\nread = ${JSON.stringify(grantRoots(read))}\nwrite = ${JSON.stringify(grantRoots(write))}\nexec = ${array(exec)}\n${envTable}`;
   return {
     "policy.dw": workspacePolicy(permits, workspace),
     "box.toml": toml + (stock ? network.routes.map((route) => route.egress).join("") : ""),
