@@ -144,6 +144,11 @@ ancestors require sticky protection. Before restart, OCE restores any missing
 startup exposure, checks its port and bearer-passthrough authorization, and
 withdraws it after enrollment. Codex keeps its app-server exposure.
 
+Use a runtime with the native filesystem launcher and Linux Landlock ABI 3 or
+later for Dedicated OpenClaw. A successful node connection does not test the
+launcher. Run a worker turn and verify its tools with the selected image and
+policy. See [worker permissions and limits](../security/runtime-isolation.md).
+
 OCE delivers initial workspace files from an Agent-owned setup Secret over
 authenticated `ExecSandbox` stdin. See the
 [provisioning flow](../../flows/openshell-managed-workload.md) for ordering and

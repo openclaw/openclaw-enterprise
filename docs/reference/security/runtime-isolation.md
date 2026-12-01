@@ -157,15 +157,20 @@ Existing claim-fenced worker reconciliation allows temporary unavailability but
 fails closed across Agent and Namespace boundaries. General model credential
 mediation and workload-bound transport authentication remain design requirements.
 
-OpenShell treats the AgentRevision as its containment boundary. It provisions
-one Sandbox for the dedicated Harness, disables nested Codex containment, and
-runs native OpenClaw session workers without an additional inner process
-sandbox. Dedicated Codex sessions share one app server; native OpenClaw admits
-up to the configured limit of session-owned workers with separate managed
-workspaces in one node host. Those sessions share the Sandbox's user,
-filesystem, process, and network boundary and therefore must belong to the same
-Agent trust domain. This model does not provide mutual operating-system
-isolation between sessions of one Agent.
+OpenShell provides the outer Sandbox boundary for the dedicated Harness.
+Dedicated Codex sessions share one app server without nested Codex containment.
+Native OpenClaw runs session workers in one node host. In service mode, the
+node applies Linux Landlock to each worker and its descendants. They can write
+their assigned workspace, private model home, scratch directory and
+operation-specific outputs. The node rejects a launch if it cannot apply the
+profile. Legacy mode does not select this inner profile.
+
+Landlock does not prevent all metadata changes. A worker can still change mode
+bits on same-UID files. Direct node commands and operator execution outside
+the worker retain the outer Sandbox permissions. Keep other untrusted writers
+out of the Sandbox and its storage for the entire workspace lifetime. Sessions
+share a user, process and network boundary and must belong to one Agent trust
+domain.
 
 ## Related
 

@@ -588,11 +588,14 @@ export async function verifyNativeGitAgent(
     return result.choices[0].message.content?.trim() ?? "";
   }
 
-  // The Harness runs the probes in its native shell. Management exec stages
-  // the script and checks its exit marker without supplying a token.
+  // Management exec can write the retained parent. Only the model's local exec
+  // runs Git and the confinement probes inside the assigned session workspace.
   async function runInHarness(runtime: typeof reader, script: string) {
-    const file = `${runtime.workspacePath}/.occ-git-${randomUUID()}`;
     const nonce = randomUUID();
+    const file = openClaw
+      ? `/sandbox/oce/.occ-git-${nonce}`
+      : `${runtime.workspacePath}/.occ-git-${nonce}`;
+    const markerFile = openClaw ? `.occ-git-${nonce}.ok` : `${file}.ok`;
     const exec = (command: string[], stdin = "") =>
       gateway.execSandbox(
         {
@@ -606,15 +609,40 @@ export async function verifyNativeGitAgent(
         rpc(),
       );
     const marker = openClaw
-      ? `printf '%s %s %s %s' '${nonce}' "$(command -v git)" "$(readlink -f "$(git --exec-path)/git-remote-https")" "$(git --version)" > "${file}.ok"\ncat "${file}.ok"`
-      : `printf '%s' '${nonce}' > "${file}.ok"`;
-    const input = `set -eu\n(\n${script}\n)\n${marker}\n`;
-    assert.equal(await exec(["sh", "-ceu", 'cat > "$1" && chmod 0444 "$1"', "sh", file], input), 0);
+      ? `printf '%s %s %s %s' '${nonce}' "$(command -v git)" "$(readlink -f "$(git --exec-path)/git-remote-https")" "$(git --version)" > "${markerFile}"\ncat "${markerFile}"`
+      : `printf '%s' '${nonce}' > "${markerFile}"`;
+    const confinement = openClaw
+      ? `node -e 'const fs = require("node:fs"), assert = require("node:assert/strict");
+assert.throws(() => fs.writeFileSync("${file}", "changed"), {code: "EACCES"});
+assert.throws(() => fs.renameSync("${file}", "${file}.moved"), {code: "EACCES"});'
+yarn --version >/dev/null\n`
+      : "";
+    const input = `set -eu\n(\n${confinement}${script}\n)\n${marker}\n`;
+    if (openClaw) {
+      // Verify the outer Sandbox user can perform both operations on this canary.
+      assert.equal(
+        await exec([
+          "sh",
+          "-ceu",
+          'printf original > "$1"; mv "$1" "$1.moved"; mv "$1.moved" "$1"',
+          "sh",
+          file,
+        ]),
+        0,
+      );
+    } else {
+      assert.equal(
+        await exec(["sh", "-ceu", 'cat > "$1" && chmod 0444 "$1"', "sh", file], input),
+        0,
+      );
+    }
     try {
+      // A confined session cannot read a script staged in the retained parent.
+      const command = `sh -c '${input.replaceAll("'", "'\\''")}'`;
       const reply = await chat(
         runtime.agentId,
         openClaw
-          ? `Use your native exec tool to run sh ${file} exactly once. Reply with only its final output line.`
+          ? `Use your native exec tool to run this command exactly once. Reply with only its final output line.\n${command}`
           : `Use your native shell tool to run sh ${file} exactly once. Reply when the command finishes.`,
       );
       // Compare the bounded version and paths in the reply with the exec output in the
@@ -634,10 +662,13 @@ export async function verifyNativeGitAgent(
         await exec([
           "sh",
           "-ceu",
-          'test "$(cat "$1.ok")" = "$2"',
+          openClaw
+            ? 'test "$(cat "$1")" = original; marker=$(find /sandbox/oce -type f -name "$3"); test "$(cat "$marker")" = "$2"; rm "$marker"'
+            : 'test "$(cat "$1.ok")" = "$2"',
           "sh",
           file,
           evidence ? evidence[0] : nonce,
+          markerFile,
         ]),
         0,
         "The Harness command must complete successfully.",
@@ -648,7 +679,7 @@ export async function verifyNativeGitAgent(
         );
       }
     } finally {
-      await exec(["sh", "-ceu", 'rm -f "$1" "$1.ok"', "sh", file]);
+      await exec(["sh", "-ceu", 'rm -f "$1" "$1.ok" "$1.moved"', "sh", file]);
     }
   }
   async function expectNativeDecisions(

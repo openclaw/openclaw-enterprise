@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-11-30"
-last_updated_session: authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13
+updated: "2026-12-01"
+last_updated_session: authoring-run/0e8c169d-0127-427d-8893-063b1da2dbe3
 ---
 
 # Managed OpenShell workload flow
@@ -206,6 +206,14 @@ directory on that volume. OpenClaw checks the node state directory's ancestors
 before starting its native worker. See the
 [storage requirements](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files).
 
+For a managed Dedicated OpenClaw Harness, `KubernetesComputeDriver.nativeWorkerEntrypoint`
+selects the filesystem launch profile. The entrypoint writes that choice to the
+node configuration before `connect`. When the node launches a session worker,
+it applies Linux Landlock to the worker and its descendants. A launch error
+fails the turn. The node does not retry without confinement. Pairing alone
+does not test the worker launch. See the
+[isolation limits](../reference/security/runtime-isolation.md#agent-runtime-isolation).
+
 `KubernetesComputeDriver.prepareWorkspaceNode` supplies the
 [Envoy node URL](../reference/gateway-routing.md#native-node-endpoint).
 `networkPolicies` admits OCE's Envoy Pods in service mode.
@@ -273,6 +281,8 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-01 20:13: Trace the managed Dedicated OpenClaw worker filesystem launch. (authoring-run/0e8c169d-0127-427d-8893-063b1da2dbe3 - 31fc7480fd7f7a6d378938f41959ef417135a58e)
 
 - 2026-11-30 17:43: Remove the obsolete native Git release-pin requirement. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - bb80049225cc00b968c723d8bf25726ec157db72)
 
