@@ -118,16 +118,28 @@ export function createSlackApproverField({
     render();
     picker.refreshValue();
   }
+  const caption = document.createTextNode(label);
+  const modeLabel = element("label");
+  modeLabel.append(caption, select);
   const field = element(
     "div",
     { className: "slack-approver-field" },
-    element("label", {}, label, select),
+    modeLabel,
     helper,
     directorySetup,
     picker,
   );
   refresh();
   return Object.assign(field, {
+    isCurrent: picker.isCurrent,
+    setLabel(value: string) {
+      if (caption.data === value) {
+        return;
+      }
+      caption.data = value;
+      select.setAttribute("aria-label", `${value} mode`);
+      picker.setLabel(`${value} people`);
+    },
     refreshValue: refresh,
     refreshDirectory: picker.refreshValue,
     refreshNames() {

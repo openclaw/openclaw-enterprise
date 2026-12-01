@@ -14,4 +14,6 @@ These stories use production Console controls with simulated Agent, Credential S
    - From **Use OpenClaw routing**, choose **Selected Slack users**. Without adding anyone, check for `No Slack users selected. OpenClaw routing will apply.`
    - Choose **No Slack approvers**, then return to **Selected Slack users**. Check for `No Slack user can approve until people are selected.`
 
-See [Slack directory](channel-directory-workflow.md) for channel and user name lookup stories.
+9. Open **Pages / Agent detail / Tool policy while saved tools load**. Select Calendar. While **Loading tools…** is visible, choose **Selected Slack users** in the Calendar plugin approvers field and type `Ale` in the people picker. Wait for **Create event** and **Delete event** to appear. Check that the picker stays focused with `Ale` visible, then type `x` to continue to `Alex`. Do not select a result. Check that Plugin selections JSON has not changed. This story simulates delayed tool details and does not exercise the saved OpenClaw catalog.
+
+See [Slack directory](slack-directory-workflow.md) for channel and user name lookup stories.

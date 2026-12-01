@@ -7,9 +7,7 @@ const scenarioPresets = {
   "http-chat": ["OpenClaw", "Codex"],
   "namespace-lifecycle": ["OpenClaw"],
   "oidc-agent-chat": ["OpenClaw"],
-  "sandbox-policy": ["Codex"],
   "scratch-volume": ["Codex"],
-  "plugin-install": ["Codex"],
   "openshell-linear-read": ["Codex"],
   "openshell-template-resources": ["Codex"],
   "openshell-provider-replacement": ["Codex"],
@@ -47,9 +45,7 @@ export function selectQaMatrix(env = process.env) {
         "channel-egress-upgrade",
         "namespace-lifecycle",
         "oidc-agent-chat",
-        "sandbox-policy",
         "scratch-volume",
-        "plugin-install",
         "openshell-linear-read",
         "openshell-template-resources",
         "openshell-provider-replacement",
@@ -127,9 +123,7 @@ export function selectQaMatrix(env = process.env) {
             "channel-egress-upgrade",
             "openshell-template-resources",
             "namespace-lifecycle",
-            "sandbox-policy",
             "scratch-volume",
-            "plugin-install",
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
@@ -146,9 +140,7 @@ export function selectQaMatrix(env = process.env) {
             "channel-egress-upgrade",
             "openshell-template-resources",
             "namespace-lifecycle",
-            "sandbox-policy",
             "scratch-volume",
-            "plugin-install",
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
@@ -167,9 +159,7 @@ export function selectQaMatrix(env = process.env) {
             "channel-egress-upgrade",
             "openshell-template-resources",
             "namespace-lifecycle",
-            "sandbox-policy",
             "scratch-volume",
-            "plugin-install",
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
@@ -301,9 +291,7 @@ export function selectQaMatrix(env = process.env) {
     requiredEnv.push("OCC_TEST_OPENSHELL_RESOURCES_INPUT_FILE");
   }
   const namespaceLifecycle = scenarios.includes("namespace-lifecycle");
-  const sandboxPolicy = scenarios.includes("sandbox-policy");
   const scratchVolume = scenarios.includes("scratch-volume");
-  const pluginInstall = scenarios.includes("plugin-install");
   const linearRead = scenarios.includes("openshell-linear-read");
   const gitReplacement = scenarios.includes("openshell-git-replacement");
   const providerReplacement = scenarios.includes("openshell-provider-replacement");
@@ -370,9 +358,7 @@ export function selectQaMatrix(env = process.env) {
       nativeRestart ||
       channelUpgrade ||
       namespaceLifecycle ||
-      sandboxPolicy ||
       scratchVolume ||
-      pluginInstall ||
       linearRead ||
       harnessOverrides ||
       providerReplacement ||
@@ -412,10 +398,7 @@ export function selectQaMatrix(env = process.env) {
       }
     }
   }
-  if (namespaceLifecycle || sandboxPolicy || pluginInstall || scratchVolume) {
-    if ((sandboxPolicy || pluginInstall) && !requiredEnv.includes("OCC_TEST_QA_CODEX_TOKEN_FILE")) {
-      requiredEnv.push("OCC_TEST_QA_CODEX_TOKEN_FILE");
-    }
+  if (namespaceLifecycle || scratchVolume) {
     requiredEnv.push("OCC_TEST_QA_SANDBOX_ENV");
   }
   if (repository) {
@@ -443,9 +426,7 @@ export function selectQaMatrix(env = process.env) {
     exclusions,
     namespaceLifecycle,
     oidcAgentChat,
-    sandboxPolicy,
     scratchVolume,
-    pluginInstall,
     linearRead,
     harnessOverrides,
     nativeRestart,

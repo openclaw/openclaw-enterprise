@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: "2026-11-30"
-last_updated_session: "authoring-run/4d640ef4-035a-4d1c-9e62-dff32c82a0dc"
+last_updated_session: "authoring-run/dc4bd35e-5a35-48dc-9eef-37b8e241ed04"
 ---
 
 # Production Startup Flow
@@ -84,9 +84,11 @@ Queries reconnect.
 [checks prerequisites](../guides/deploy/prerequisite-diagnosis.md).
 It pins kubeconfig and any selected `KUBERC` policy.
 `--require-kuberc` rejects a missing policy. Without one, exec requires
-an explicit opt-out. Each read connects to the private proxy, rechecks
-policy and sends one GET without redirects or retries. Service checks compare
-NetworkPolicy egress grants.
+an explicit opt-out. Each read retries the local proxy connection only on
+`ENOENT` or `ECONNREFUSED` during startup. If the proxy exits or the deadline
+expires while connecting, the report says no GET was sent for that read.
+Once connected, the tool rechecks policy and sends one GET without following
+redirects or replaying the request. Service checks compare NetworkPolicy egress grants.
 [EKS inventory](../guides/deploy/prerequisite-diagnosis.md#collect-eks-addresses)
 verifies account, ARN, endpoint and CA before reading Service and EndpointSlice addresses.
 
@@ -362,6 +364,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 22:48: Explain which local connection failures retry and when a read may have reached the API. (authoring-run/dc4bd35e-5a35-48dc-9eef-37b8e241ed04 - 4b69877a1d49efc9518d1b556954b270eac8c3d6)
 
 - 2026-11-30 10:03: Reconcile prerequisite policy and upgrade checks. (authoring-run/4d640ef4-035a-4d1c-9e62-dff32c82a0dc - 700bdb7e2111fc142b089bbf99a6023991640498)
 

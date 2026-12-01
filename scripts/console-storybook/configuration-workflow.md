@@ -118,12 +118,10 @@ On a saved Agent with a working catalog, repeat the invalid edit at 390 px.
 open a plugin. Check that it has no **Not selected** label. Use the keyboard to
 activate **Back to plugins**. Focus should return to **Search plugins**.
 
-On the same signed-in Agent, restore readable JSON and open a plugin whose tools
-are still loading. At 390 px, focus **Back to plugins** before the tool list
-arrives. When the tools appear, focus should remain on **Back to plugins**.
-Press Enter. The list should return with **Search plugins** focused. Open another
-plugin and move focus to **Done** while its tools load. Check that focus stays
-on **Done**.
+Restore valid JSON on that signed-in Agent. At 390 px, open a plugin and focus
+**Back to plugins** while tools load. Focus should stay there when they arrive.
+Press Enter to return to the list with **Search plugins** focused. Open another
+plugin and check that **Done** also keeps focus through loading.
 
 At 1440 and 390 px, open a plugin with a saved tool override on the signed-in Agent. Tab to
 **Tool policy** while the tool shows its ID. When its name appears, Enter
@@ -146,6 +144,8 @@ Click **Calendar** and start on `app_calendar/create_event` during
 - Hold the checkbox. Follow it if it shifts and release on it after the name
   loads. Only **Create event** should toggle once.
 - Repeat, releasing outside the checkbox. Neither override should change.
+- Hold **Enable plugin** while tools load. Release on it to disable **Calendar**.
+  Repeat, releasing outside. **Calendar** should stay enabled.
 
 In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
 Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**

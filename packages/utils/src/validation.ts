@@ -11,6 +11,24 @@ export function isGuid(value: unknown): value is string {
   return typeof value === "string" && new RegExp(GUID_PATTERN).test(value);
 }
 
+/** The audit reason bound shared by the worker and the one-shot lifecycle path. */
+export const MAX_COMPUTE_FAILURE_MESSAGE_LENGTH = 256;
+
+/**
+ * A bounded, printable Driver reason safe for persisted evidence. JSON serialization must keep
+ * it valid jsonb text, so unpaired UTF-16 surrogates are refused: iterating with `[...value]`
+ * yields code points, and a valid surrogate pair becomes one code point above 0xFFFF.
+ */
+export function printableComputeFailureMessage(value: string): boolean {
+  return (
+    value.length <= MAX_COMPUTE_FAILURE_MESSAGE_LENGTH &&
+    [...value].every((character) => {
+      const codePoint = character.codePointAt(0)!;
+      return codePoint >= 32 && codePoint !== 127 && !(codePoint >= 0xd800 && codePoint <= 0xdfff);
+    })
+  );
+}
+
 export function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }

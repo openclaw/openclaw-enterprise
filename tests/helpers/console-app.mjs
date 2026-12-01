@@ -38,7 +38,7 @@ import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders, signInWithEmailPassword } from "./auth-session.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
-import { createTestSecretDriver } from "./secret-driver.mjs";
+import { createTestSecretDriver } from "./secret-driver.ts";
 import { createTestKubernetesComputeDriver } from "./kubernetes-compute.ts";
 import { reservePort } from "./available-port.ts";
 import { sharedRsaPrivateKeyPem } from "../fixtures/repository-credentials/shared-keys.ts";
@@ -90,7 +90,6 @@ function computeDriver({
   discoverHarnessModels = async () => [],
   agentProvisioning = false,
   sandboxDriver,
-  credentialGatewayDriver,
   resolveSandboxNamespace = async (namespace) => ({
     ...namespace,
     name: kubernetesNamespaceName(namespace.id),
@@ -108,7 +107,6 @@ function computeDriver({
     privateStatus: true,
     repositoryCredentials,
     sandboxDriver,
-    credentialGatewayDriver,
     channelRuntime,
     channelDrivers,
     routed,
@@ -510,7 +508,6 @@ export async function createConsoleAppFixture(t, options = {}) {
         agentProvisioning: options.agentProvisioning,
         modelProvider: options.modelProvider,
         sandboxDriver: options.sandboxDriver,
-        credentialGatewayDriver: options.credentialGatewayDriver,
         resolveSandboxNamespace: options.resolveSandboxNamespace,
         implementation: options.computeImplementation,
       }),

@@ -368,7 +368,7 @@ export function pluginApproverScenarios(draft: string) {
       ...pluginApproversInherited,
       name: "Tool policy while saved tools load",
       description:
-        "Selecting Calendar gives you ten seconds to press a tool checkbox or a closed policy disclosure before the saved tool names load.",
+        "Selecting Calendar gives you ten seconds to press Enable plugin, a tool checkbox or a closed policy disclosure before the saved tool names load.",
       actions: [click("Plugins"), click("Configure plugins")],
       rules: [{ suffix: "/plugins/details", method: "POST", delayMs: 10_000 }],
       pluginDiscovery: {
@@ -391,6 +391,8 @@ export function pluginApproverScenarios(draft: string) {
         "Reset the story, click Calendar and hold the app_calendar/create_event checkbox while Loading tools… is visible. Follow that checkbox if it moves, then release on the renamed Create event checkbox. Only Create event should turn on. Close without saving.",
         "Reset the story, click Calendar and hold the same checkbox while the tool ID is visible. After the names appear, release outside both checkboxes. Neither override should change. Close without saving.",
         "Reset the story and click Calendar. While app_calendar/create_event is shown, Tab from Filter tools to its summary and press Enter. Tab past the checkbox to Enable app_calendar/create_event. When Create event appears, the same dropdown should keep focus without a value change. Close without saving.",
+        "Reset the story and select Calendar. While Loading tools… is visible, choose Selected Slack users in Calendar plugin approvers and type Ale in the people picker. When Create event and Delete event appear, check that the picker stays focused with Ale visible, then type x to continue to Alex. Do not select a result. Plugin selections JSON should remain unchanged.",
+        "Reset the story and select Calendar. While Loading tools… is visible, press and hold Enable plugin itself, not a tool switch. After the tools load successfully, release on Enable plugin. Calendar should turn off in the draft. Reset and repeat, dragging away before release. Calendar should stay on. Close without saving.",
       ],
     },
     pluginApproversOverrides: {
@@ -470,4 +472,68 @@ export function pluginApproverScenarios(draft: string) {
       gap: overrideApproverGap,
     },
   } satisfies Record<string, PluginScenario>;
+}
+
+export function pluginImportScenarios(draft: string) {
+  const namespacePublisher = {
+    group: "Pages/Namespaces",
+    path: "/console/namespaces",
+    emptyAgents: true,
+    gap: "The fixture simulates package inspection and publication. It does not deploy a worker.",
+  } as const;
+  const editor = {
+    group: "Pages/Agent detail",
+    path: draft + "&tab=plugins",
+    harnessId: "openclaw",
+    pluginDiscoveryCredential: "none",
+    agentPlugins: {},
+    pluginCapabilities: {
+      ...pluginCapabilities,
+      driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+    },
+    pluginDiscovery: { pages: { initial: { plugins: [], nextCursor: null } }, details: {} },
+    gap: "The fixture simulates package inspection, publication and catalog refresh. It does not deploy a worker.",
+  };
+  return {
+    pluginImport: {
+      ...namespacePublisher,
+      pluginImport: "admin",
+      name: "Publish a Namespace plugin",
+      description:
+        "A Namespace publisher can preview and publish a package without access to an Agent.",
+      actions: [],
+      steps: [
+        "Choose Engineering's Import plugin action. Choose a .tgz file; for a marketplace archive, enter its entry name.",
+        "Preview the fixture. Review the skill, server URL, excluded hooks, workspace precedence and account setup.",
+        "Publish to Namespace and check the publication confirmation.",
+      ],
+    },
+    pluginImportDenied: {
+      ...namespacePublisher,
+      pluginImport: "denied",
+      name: "Plugin publication permission denied",
+      description:
+        "The caller can read the Namespace but lacks the Namespace publication grant; the import action is absent.",
+      actions: [],
+    },
+    pluginImportInvalid: {
+      ...namespacePublisher,
+      pluginImport: "invalid",
+      name: "Unsupported plugin archive",
+      description: "The fixture rejects inspection and preserves the upload control for retry.",
+      actions: [],
+    },
+    pluginImportAgent: {
+      ...editor,
+      pluginImport: "admin",
+      name: "Select an imported release",
+      description:
+        "Publish a mixed package, connect a reports account and select the tools to enable.",
+      actions: [],
+      steps: [
+        "Open Import plugin, preview an archive, and publish the simulated release.",
+        "Choose Configure plugins, select weekly-reports, and add it. Choose Reports account, then Load tools. Enable publish_report, set approval to Every action, then choose Done and Save plugin selections.",
+      ],
+    },
+  } as const;
 }

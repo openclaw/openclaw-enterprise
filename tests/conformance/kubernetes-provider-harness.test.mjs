@@ -23,7 +23,7 @@ import {
 import { AGENT_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import {
   strandsBoxResources,
-  strandsBoxStaticNetworkPolicy,
+  strandsBoxResourceInputs,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-resources.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import test from "node:test";
@@ -181,7 +181,7 @@ test("the Box provisioner receives the private hook launcher and requires namesp
     "workload-hash",
     digest("test-transport", 64),
     undefined,
-    strandsBoxStaticNetworkPolicy(context, options, labels, dns, routing),
+    strandsBoxResourceInputs(context, options, labels, dns, routing),
     [],
   ).find(({ kind }) => kind === "Deployment");
   const initializer = workload.spec.template.spec.initContainers.find(
@@ -394,16 +394,18 @@ test("Strands reports a held workspace through its diagnostic Service before Pod
   fixture.revision.compute.admission = fixture.driver.admitRevision(fixture.revision);
   await endpointWithGateway(fixture);
   fixture.observePods([fixture.pod("starting", "False")]);
-  const runtimeFailure = { ...withoutCause, check: "workspace-baseline", code: "UNAVAILABLE" };
-  fixture.sandbox.harnessStatus = async ({ transportToken }) => {
-    assert.equal(transportToken, "test-transport");
-    return { state: "failed", runtimeFailure };
-  };
-  assert.deepEqual(await fixture.prepare(), {
-    ...expectedRevision(fixture),
-    ready: false,
-    runtimeFailure,
-  });
+  for (const check of ["workspace-baseline", "state-migration", "gateway-state-lock"]) {
+    const runtimeFailure = { ...withoutCause, check, code: "UNAVAILABLE" };
+    fixture.sandbox.harnessStatus = async ({ transportToken }) => {
+      assert.equal(transportToken, "test-transport");
+      return { state: "failed", runtimeFailure };
+    };
+    assert.deepEqual(await fixture.prepare(), {
+      ...expectedRevision(fixture),
+      ready: false,
+      runtimeFailure,
+    });
+  }
 });
 
 test("provider Harness unready Pod prevents transport status observation", async () => {

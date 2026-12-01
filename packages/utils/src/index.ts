@@ -12,7 +12,9 @@ export {
   isGuid,
   isNonEmptyString,
   isPositiveSafeInteger,
+  MAX_COMPUTE_FAILURE_MESSAGE_LENGTH,
   numericLastLabel,
+  printableComputeFailureMessage,
 } from "./validation.ts";
 export { sha256Hex } from "./hashing.ts";
 export { numericErrorStatus } from "./errors.ts";

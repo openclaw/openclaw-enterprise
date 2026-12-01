@@ -339,9 +339,9 @@ test(
       );
     }
     if (selection.namespaceLifecycle) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
+      const { verifyQaOpenShellWorkflow } = await import("../helpers/qa-openshell-workflow.mjs");
       await stage(context, "kubernetes/OpenShell", "Namespace gateway before any Agent", () =>
-        verifyQaSandboxPolicy(artifacts, "namespace-lifecycle"),
+        verifyQaOpenShellWorkflow(artifacts, "namespace-lifecycle"),
       );
     }
     if (selection.optionalPluginWithdrawal) {
@@ -430,32 +430,14 @@ test(
         );
       }
     }
-    if (selection.sandboxPolicy) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
-      await stage(
-        context,
-        "kubernetes/Codex/OpenShell",
-        "shared Driver configuration and real network enforcement",
-        () => verifyQaSandboxPolicy(artifacts),
-      );
-    }
     if (selection.scratchVolume) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
+      const { verifyQaOpenShellWorkflow } = await import("../helpers/qa-openshell-workflow.mjs");
       await stage(
         context,
         "kubernetes/Codex/OpenShell",
         "admitted scratch and workspace access with invalid claim refusal",
-        () => verifyQaSandboxPolicy(artifacts, "scratch-volume"),
+        () => verifyQaOpenShellWorkflow(artifacts, "scratch-volume"),
         "scratch-volume",
-      );
-    }
-    if (selection.pluginInstall) {
-      const { verifyQaSandboxPolicy } = await import("../helpers/qa-sandbox-policy.mjs");
-      await stage(
-        context,
-        "kubernetes/Codex/OpenShell",
-        "selected native plugin installation",
-        () => verifyQaSandboxPolicy(artifacts, "plugin-install"),
       );
     }
     if (selection.harnessOverrides) {

@@ -19,6 +19,8 @@ import {
   type ComputeDriver,
   type Driver,
   type IAMDriver,
+  type Namespace,
+  type NamespaceLifecycleHooks,
   type OpenClawConfigurationDocument,
   type Permission,
   type Role,
@@ -41,13 +43,15 @@ import {
   type PlatformUnitOfWork,
 } from "../../packages/occ/src/index.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
-import { registerAndSelectDrivers } from "../helpers/development.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { registerAndSelectDrivers } from "../helpers/development.ts";
 import { bindRole, permissionsFor } from "../helpers/iam-grants.ts";
 import { requestFailure } from "../../apps/controller/src/http/errors.ts";
 import { agentPrincipalDenied } from "../helpers/refusal-text.mjs";
 import { servedAs } from "../helpers/agent-identity.ts";
-import { admittedConfiguration } from "../helpers/admitted-configuration.mjs";
+import { admittedConfiguration } from "../helpers/admitted-configuration.ts";
+import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 
 const installation = {
   id: "installation-a",
@@ -1128,6 +1132,190 @@ async function createDedicatedAgentForSandboxAdmission(
   return { namespaceId, agentId: agent.id };
 }
 
+test("Strands admission binds Dedicated Codex to the revision listener", async () => {
+  const { controller } = createController();
+  const sandbox = new StrandsBoxSandboxDriver(
+    {
+      kubernetes: {
+        seccompProfile: "strands.json",
+        nodeSelector: { "kubernetes.io/arch": "arm64" },
+        controlPlanePeer: { namespace: "controller", podLabels: { app: "controller" } },
+      },
+      policy: { network: { endpoints: [] } },
+    },
+    {
+      id: "strands",
+      authentication: { mode: "inCluster" },
+      dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+      routing: gatewayRouting,
+    },
+  );
+  controller.registerDriver(sandbox);
+  controller.selectDriver("sandbox", sandbox.id);
+
+  // Test a missing preset, a custom app server, an openai/<model> configuration,
+  // and a disabled codex entry. The saved Configuration belongs to the caller.
+  // Only the revision gets the listener credentials by reference.
+  const custom = {
+    transport: "stdio",
+    url: "wss://other.example.test",
+    authToken: "${APP_SERVER_URL}",
+    headers: { Host: "other.example.test" },
+    networkProxy: { enabled: true },
+    sandbox: "workspace-write",
+    approvalsReviewer: "auto_review",
+    mode: "yolo",
+    approvalPolicy: "on-request",
+  };
+  const implicitMode = {
+    transport: "websocket",
+    url: "${APP_SERVER_URL}",
+    authToken: "${APP_SERVER_TOKEN}",
+  };
+  const openaiModelValues: OpenClawConfigurationDocument = {
+    agents: {
+      defaults: {
+        model: "openai/gpt-5.1",
+        models: { "openai/gpt-5.1": { agentRuntime: { id: "codex" } } },
+      },
+    },
+    plugins: {
+      entries: {
+        codex: {
+          enabled: true,
+          config: {
+            appServer: {
+              transport: "websocket",
+              url: "wss://other.example.test",
+              headers: { Host: "other.example.test" },
+              sandbox: "workspace-write",
+              approvalsReviewer: "auto_review",
+            },
+          },
+        },
+      },
+    },
+  };
+  const disabledPluginValues: OpenClawConfigurationDocument = {
+    ...codexSandboxConfiguration(),
+    plugins: {
+      entries: {
+        codex: {
+          enabled: false,
+          config: {
+            appServer: {
+              sandbox: "workspace-write",
+              approvalPolicy: "on-request",
+            },
+          },
+        },
+      },
+    },
+  };
+  for (const [name, values, expectedMode, expectedApprovalPolicy] of [
+    ["No preset", codexSandboxConfiguration(), "guardian", undefined],
+    [
+      "Custom transport",
+      {
+        ...codexSandboxConfiguration(),
+        plugins: { entries: { codex: { config: { appServer: custom } } } },
+      },
+      custom.mode,
+      custom.approvalPolicy,
+    ],
+    [
+      "Implicit mode",
+      {
+        ...codexSandboxConfiguration(),
+        plugins: { entries: { codex: { config: { appServer: implicitMode } } } },
+      },
+      "guardian",
+      undefined,
+    ],
+    ["OpenAI model", openaiModelValues, "guardian", undefined],
+    ["Disabled plugin", disabledPluginValues, "guardian", "on-request"],
+    // The runtime reads this variable only when appServer.mode is unset, so the
+    // generated mode takes precedence over it on the next deployment.
+    [
+      "Environment mode",
+      { ...codexSandboxConfiguration(), env: { vars: { OPENCLAW_CODEX_APP_SERVER_MODE: "yolo" } } },
+      "guardian",
+      undefined,
+    ],
+  ] as const) {
+    const target = await createDedicatedAgentForSandboxAdmission(
+      controller,
+      name,
+      "Dedicated Codex",
+      values,
+    );
+    const revision = await controller.deployAgent(
+      "principal-admin",
+      target,
+      resolveApprovedDevelopmentHarness,
+    );
+    const codexEntry = nested(revision.configuration, "plugins", "entries", "codex");
+    assert.equal(codexEntry.enabled, true);
+    const config = nested(codexEntry, "config");
+    const server = nested(config, "appServer");
+    assert.equal(server.transport, "websocket");
+    assert.equal(server.url, "${APP_SERVER_URL}");
+    assert.equal(server.authToken, "${APP_SERVER_TOKEN}");
+    assert.equal(server.tlsPeerCertificate, "${OPENCLAW_HARNESS_TLS_PEER_CERTIFICATE}");
+    assert.equal(server.sandbox, "danger-full-access");
+    assert.equal(server.approvalsReviewer, "user");
+    assert.equal(Object.hasOwn(server, "headers"), false);
+    assert.equal(Object.hasOwn(server, "networkProxy"), false);
+    assert.equal(server.mode, expectedMode);
+    assert.equal(server.approvalPolicy, expectedApprovalPolicy);
+    assert.deepEqual(revision.configuration.env, "env" in values ? values.env : undefined);
+    const saved = await controller.getConfiguration(
+      "principal-admin",
+      target.namespaceId,
+      revision.configurationId,
+    );
+    assert.deepEqual(saved.values, values);
+  }
+
+  const dedicatedCodex = {
+    id: "codex",
+    version: "1.0.0",
+    mode: "dedicated" as const,
+  };
+  const explicitUndefinedMode = sandbox.configureAgent(
+    {
+      ...codexSandboxConfiguration(),
+      plugins: {
+        entries: {
+          codex: {
+            config: {
+              appServer: { mode: undefined },
+            },
+          },
+        },
+      },
+    } as unknown as OpenClawConfigurationDocument,
+    dedicatedCodex,
+  );
+  assert.equal(
+    nested(explicitUndefinedMode, "plugins", "entries", "codex", "config", "appServer").mode,
+    "guardian",
+  );
+  for (const appServer of [null, "websocket", []]) {
+    assert.throws(
+      () =>
+        sandbox.configureAgent(
+          {
+            ...codexSandboxConfiguration(),
+            plugins: { entries: { codex: { config: { appServer } } } },
+          } as unknown as OpenClawConfigurationDocument,
+          dedicatedCodex,
+        ),
+      { code: "SANDBOX_HARNESS_UNSUPPORTED" },
+    );
+  }
+});
+
 test("Sandbox admission applies provider-owned Agent configuration before freezing its revision", async () => {
   const iam = createIAMDriver({
     roles: [
@@ -1743,6 +1931,203 @@ test("the one-shot lifecycle harness gates deployment and tombstones an empty Na
         event.details?.computeDriverId === "compute-driver-a",
     ),
   );
+});
+
+test("the one-shot lifecycle harness skips participant cleanup only for a never-ready Namespace it owns", async () => {
+  const { controller, compute, calls } = createController();
+  // Compute reports a claimed, eligible backing namespace so OCC alone decides to skip.
+  compute.checkNamespaceDeletion = async (target) => ({
+    namespaceId: target.id,
+    deletionAllowed: true,
+  });
+  const effects: string[] = [];
+  let participantEnsureFails = false;
+  // Driver-visible contexts must carry only the public Namespace shape, never persistence facts.
+  const assertPublicNamespace = (target: Readonly<Namespace>) => {
+    assert.equal(Object.hasOwn(target, "participantsRan"), false);
+    assert.equal(Object.hasOwn(target, "deletedAt"), false);
+  };
+  const hooks: NamespaceLifecycleHooks = {
+    async ensureNamespace({ namespace: target }) {
+      return participantEnsureFails
+        ? { namespaceId: target.id, namespaceReady: false, failure: "retryable" }
+        : { namespaceId: target.id, namespaceReady: true };
+    },
+    async deleteNamespace({ namespace: target }) {
+      assertPublicNamespace(target);
+      effects.push("sandbox");
+      return { namespaceId: target.id, namespaceDeleted: true };
+    },
+  };
+  const sandbox = Object.assign(createSandboxDriver(), { namespaceLifecycleHooks: hooks });
+  controller.registerDriver(sandbox);
+  controller.selectDriver("sandbox", sandbox.id);
+
+  // A Namespace deleted while still provisioning never reached ready, so it owns no tenant
+  // resources a participant could clean up. The one-shot path must derive that from its row.
+  const neverReady = await controller.createNamespace("principal-admin", {
+    name: "Never ready tenant",
+  });
+  assert.equal(
+    (await controller.deleteNamespace("principal-admin", neverReady.id)).status,
+    "deleting",
+  );
+  const tombstoned = await controller.handleNamespaceLifecycle(
+    "principal-admin",
+    neverReady.id,
+    "deleted",
+  );
+  assert.equal(tombstoned?.status, "deleting");
+  assert.deepEqual(effects, [], "participant cleanup must not run for a never-ready Namespace");
+  assert.equal(calls.deleteNamespace, 1);
+  await assert.rejects(
+    controller.getNamespace("principal-admin", neverReady.id),
+    ScopeViolationError,
+  );
+
+  // Compute completed its ensure but the participant ensure then failed: the Namespace never
+  // reached ready, yet participant effects may exist, so deletion keeps participant cleanup.
+  participantEnsureFails = true;
+  const computeCompleted = await controller.createNamespace("principal-admin", {
+    name: "Compute completed tenant",
+  });
+  assert.equal(
+    (await controller.handleNamespaceLifecycle("principal-admin", computeCompleted.id, "ready"))
+      ?.status,
+    "provisioning",
+  );
+  participantEnsureFails = false;
+  assert.equal(
+    (await controller.deleteNamespace("principal-admin", computeCompleted.id)).status,
+    "deleting",
+  );
+  assert.equal(
+    (await controller.handleNamespaceLifecycle("principal-admin", computeCompleted.id, "deleted"))
+      ?.status,
+    "deleting",
+  );
+  assert.deepEqual(
+    effects,
+    ["sandbox"],
+    "a Namespace whose participants ran keeps participant cleanup even without reaching ready",
+  );
+  assert.equal(calls.deleteNamespace, 2);
+
+  // The same one-shot path keeps the cleanup-before-teardown ordering once a Namespace was ready.
+  const ready = await controller.createNamespace("principal-admin", { name: "Ready tenant" });
+  assert.equal(
+    (await controller.handleNamespaceLifecycle("principal-admin", ready.id, "ready"))?.status,
+    "ready",
+  );
+  assert.equal((await controller.deleteNamespace("principal-admin", ready.id)).status, "deleting");
+  assert.equal(
+    (await controller.handleNamespaceLifecycle("principal-admin", ready.id, "deleted"))?.status,
+    "deleting",
+  );
+  assert.deepEqual(effects, ["sandbox", "sandbox"], "a ready Namespace keeps participant cleanup");
+  assert.equal(calls.deleteNamespace, 3);
+
+  const audits = await controller.transact((state) => state.audit.list());
+  // Both entry points write the same audit field for the skip, so one query covers them.
+  const skipped = (namespaceId: string) =>
+    audits
+      .filter(
+        (event) =>
+          event.namespaceId === namespaceId &&
+          event.action === "openclaw.namespaces.lifecycle.delete" &&
+          event.details?.participantCleanupSkipped !== undefined,
+      )
+      .map((event) => event.details?.participantCleanupSkipped);
+  assert.deepEqual(skipped(neverReady.id), ["never-ready"]);
+  assert.deepEqual(skipped(computeCompleted.id), []);
+  assert.deepEqual(skipped(ready.id), []);
+});
+
+test("a concurrent delete between Compute ensure and participants stops one-shot setup", async () => {
+  const { controller, compute, calls } = createController();
+  compute.checkNamespaceDeletion = async (target) => ({
+    namespaceId: target.id,
+    deletionAllowed: true,
+  });
+  const effects: string[] = [];
+  let participantEnsureCalls = 0;
+  const hooks: NamespaceLifecycleHooks = {
+    async ensureNamespace({ namespace: target }) {
+      participantEnsureCalls += 1;
+      effects.push("sandbox-ensure");
+      return { namespaceId: target.id, namespaceReady: true };
+    },
+    async deleteNamespace({ namespace: target }) {
+      effects.push("sandbox");
+      return { namespaceId: target.id, namespaceDeleted: true };
+    },
+  };
+  const sandbox = Object.assign(createSandboxDriver(), { namespaceLifecycleHooks: hooks });
+  controller.registerDriver(sandbox);
+  controller.selectDriver("sandbox", sandbox.id);
+  const namespace = await controller.createNamespace("principal-admin", { name: "Racing tenant" });
+  // The DELETE lands after Compute's ensure completes but before participants observe.
+  compute.ensureNamespace = async (target) => {
+    await controller.deleteNamespace("principal-admin", target.id);
+    return { namespaceId: target.id, namespaceReady: true };
+  };
+  await assert.rejects(
+    controller.handleNamespaceLifecycle("principal-admin", namespace.id, "ready"),
+    { name: "NamespaceSetupSupersededError" },
+  );
+  assert.equal(
+    participantEnsureCalls,
+    0,
+    "participants must not provision into a deleting Namespace",
+  );
+  const record = await controller.transact((state) =>
+    state.namespaces.findNamespaceRecord(namespace.id),
+  );
+  assert.equal(record?.status, "deleting");
+  // Participants never ran, so teardown skips their cleanup and goes straight to Compute.
+  assert.equal(record?.participantsRan, false);
+  assert.equal(
+    (await controller.handleNamespaceLifecycle("principal-admin", namespace.id, "deleted"))?.status,
+    "deleting",
+  );
+  assert.deepEqual(effects, []);
+  assert.equal(calls.deleteNamespace, 1);
+});
+
+test("the one-shot delete audit keeps only a bounded printable Driver reason", async () => {
+  const { controller, compute } = createController();
+  compute.checkNamespaceDeletion = async (target) => ({
+    namespaceId: target.id,
+    deletionAllowed: true,
+  });
+  const cases = [
+    { reason: "Namespace cleanup failed.", kept: true },
+    // An unpaired code point such as NUL serializes to a jsonb-invalid escape; the one-shot
+    // path must drop the whole reason so the audit insert cannot fail the delete transaction.
+    { reason: `bad${String.fromCharCode(0)}reason`, kept: false },
+    { reason: "x".repeat(257), kept: false },
+  ];
+  for (const { reason, kept } of cases) {
+    const namespace = await controller.createNamespace("principal-admin", {
+      name: `Reason ${randomUUID()}`,
+    });
+    await controller.deleteNamespace("principal-admin", namespace.id);
+    compute.deleteNamespace = async (target) => ({
+      namespaceId: target.id,
+      namespaceDeleted: false,
+      failure: "permanent",
+      reason,
+    });
+    await controller.handleNamespaceLifecycle("principal-admin", namespace.id, "deleted");
+    const audit = (await controller.transact((state) => state.audit.list())).find(
+      (event) =>
+        event.namespaceId === namespace.id &&
+        event.action === "openclaw.namespaces.lifecycle.delete" &&
+        event.details?.namespaceDeleted !== undefined,
+    );
+    assert.ok(audit);
+    assert.equal(audit.details?.reason, kept ? reason : undefined);
+  }
 });
 
 test("incomplete and permanent lifecycle results preserve fail-closed Namespace status", async () => {

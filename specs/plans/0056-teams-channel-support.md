@@ -120,9 +120,8 @@ the existing supported case was extended instead.
   native Teams SDK rejection and guarded-media checks 2/2.
 - The broad Compute, proxy and Helm run passed 529/530; the repaired fixture
   then passed 1/1.
-- The
-  [Console gallery](https://gist.github.com/miguelbranco80/00cb9c549d8533c31eeb77935a9687e1)
-  holds 14 simulated states and a 21.44-second interaction recording.
+- A Console gallery recorded 14 simulated states and a 21.44-second interaction
+  recording.
 - Independent Codex review of the diff at
   `95f24e2b12c0075475cb693f00f0cbc3103f1f0a` found no actionable P0–P2 issues
   in two passes. The 17-node flow rendered and was inspected.

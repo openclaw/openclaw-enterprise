@@ -23,7 +23,7 @@ import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 import { controlDeviceIssuer } from "../helpers/device-token-service.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
@@ -543,8 +543,6 @@ test(
       ports: [{ from: 443, to: 443 }],
     };
     const installation = buildSandboxInstallation();
-    Reflect.deleteProperty(installation.drivers, "credential_gateway");
-    Reflect.deleteProperty(installation.backend[0]?.drivers ?? {}, "credential_gateway");
     Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
     Object.assign(installation.drivers.compute.configuration, { gatewayRouting });

@@ -308,10 +308,11 @@ export function createChannelDirectoryField(
     results,
     pagination,
   );
+  const searchLabel = element("label", { for: search.id }, label);
   const field = element(
     "div",
     { className: "channel-directory-field" },
-    element("label", { for: search.id }, label),
+    searchLabel,
     control,
     element("div", { className: "channel-directory-input" }, chips, search),
     panel,
@@ -780,6 +781,12 @@ export function createChannelDirectoryField(
   control.addEventListener("change", refresh);
   refresh();
   return Object.assign(field, {
+    isCurrent: () => context.isCurrent() && boundScope === scopeOf(lookupInput()),
+    setLabel(value: string) {
+      searchLabel.textContent = value;
+      search.setAttribute("aria-label", value);
+      results.setAttribute("aria-label", `${value} results`);
+    },
     refreshValue: refresh,
     refreshNames() {
       namesActive = true;
