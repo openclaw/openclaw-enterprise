@@ -42,12 +42,11 @@ import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/g
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { inspectedWorkspaceBuild } from "../../apps/controller/src/drivers/sandbox/inspected-workspace-release.ts";
 import {
   decodeReplacementRuntime,
   encodeReplacementRuntime,
 } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
-import { fixtureRelease, selectFixtureRelease } from "../helpers/inspected-workspace-release.ts";
+import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
 import { backendFor } from "../integration/sandbox-driver-openshell-fixture.ts";
 import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
 import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
@@ -925,7 +924,7 @@ for (const { name, ...auth } of [
     verifyNativeCodexStartup(t, auth));
 }
 
-test("staged Repository Compute freezes and revalidates only inspected dedicated Harness releases", async (t) => {
+test("staged Repository Compute freezes and revalidates dedicated Harness runtime inputs", async (t) => {
   for (const [harnessId, mode, publicationAllowed] of [
     ["codex", "legacy", false],
     ["codex", "service", true],
@@ -1103,15 +1102,7 @@ test("staged Repository Compute freezes and revalidates only inspected dedicated
             },
           },
         });
-      // This controlled release selection exercises Compute; it does not qualify an actual image.
-      assert.throws(makeFixture, /qualified inspected Workspace route and image/);
-      if (harnessId === "codex") {
-        selectFixtureRelease(t);
-      } else {
-        t.mock.getter(inspectedWorkspaceBuild, "openClawRelease", () => ({
-          gatewayDigest: "sha256:" + "a".repeat(64),
-        }));
-      }
+      // Both dedicated Harnesses can use the configured images without build-time approval.
       const fixture = makeFixture();
       const browserEnabled = harnessId === "codex" && mode === "legacy";
       if (browserEnabled) {

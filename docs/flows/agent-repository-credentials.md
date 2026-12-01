@@ -1,17 +1,14 @@
 ---
 created: "2026-09-18"
-updated: "2026-11-26"
-last_updated_session: "authoring-run/fd01c3e0-3bce-4cdd-aa5d-9f6d48f928f3"
+updated: "2026-11-30"
+last_updated_session: "authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13"
 ---
 
 # Agent repository credential flow
 
 ## Overview
 
-Credential 1.0 grants Source-backed Git Read or Read/write per repository.
-OpenShell checks requests locally; GitHub enforces branch rules. Prepared sessions and deprecated
-exchanges are outside 1.0. See [setup](../guides/repository-credentials.md)
-and [qualification](../testing/repository-credentials.md).
+Compute validates Git placement, Workspace routes and frozen runtime inputs without build-time image approval. OpenShell checks grants; GitHub enforces branch rules.
 
 ## Entry Points
 
@@ -376,6 +373,8 @@ See [repository credential tests](../testing/repository-credentials.md).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 16:55: Remove compiled Git image approval. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - c9c04bee05fa664b44f3da1f5128bfda8624cde1)
 
 - 2026-11-26 14:13: Project the repository skill to Codex. (authoring-run/fd01c3e0-3bce-4cdd-aa5d-9f6d48f928f3 - 47627f96cdac8e6b6a0a24bae082e7da6c79491c)
 
