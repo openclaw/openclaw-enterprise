@@ -771,12 +771,17 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
   assert.ok(policy.includes('@id("oce_skills")'));
   assert.ok(policy.includes('context.input.path like "/usr/local/lib/oce/skills/*"'));
 
-  // Gitconfig is projected via inputs ConfigMap and GIT_CONFIG_GLOBAL points to it.
+  // Gitconfig is projected via inputs ConfigMap and GIT_ASKPASS avoids /bin/sh.
   const gitconfigKey = Object.keys(data).find((key) =>
-    data[key]?.includes("git-credential-box.mjs"),
+    data[key]?.includes('[credential "https://github.com"]'),
   );
   assert.ok(gitconfigKey);
+  assert.ok(!data[gitconfigKey]!.includes("git-credential-box.mjs"));
   assert.equal(workload.environment.GIT_CONFIG_GLOBAL, "/run/strands-files/gitconfig");
+  assert.equal(workload.environment.GIT_ASKPASS, "/opt/oce/strands-box/git-credential-box.mjs");
+  assert.equal(workload.environment.GIT_TERMINAL_PROMPT, "0");
+  assert.ok(toml.includes('GIT_ASKPASS = "/opt/oce/strands-box/git-credential-box.mjs"'));
+  assert.ok(toml.includes('GIT_TERMINAL_PROMPT = "0"'));
   assert.equal(workload.environment.GITHUB_TOKEN, undefined);
   assert.equal(workload.environment.VENDOR_API_KEY, undefined);
   assert.equal(workload.environment.OAUTH_VENDOR_TOKEN, undefined);
@@ -953,9 +958,44 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
   }
 });
 
-test("git-credential-box helper returns phantom only for https://github.com on get", () => {
+test("git-credential-box helper returns phantom only for https://github.com on GIT_ASKPASS and get", () => {
   const helper = join(process.cwd(), "deploy/runtime/strands-box/git-credential-box.mjs");
   const env = { ...process.env, OCE_GITHUB_GIT_AUTH: "strands_box_0123456789abcdef" };
+
+  // Primary GIT_ASKPASS path (invoked directly by git via execve without /bin/sh).
+  const askUser = spawnSync(process.execPath, [helper, "Username for 'https://github.com': "], {
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(askUser.status, 0);
+  assert.equal(askUser.stdout, "x-access-token\n");
+
+  const askPass = spawnSync(
+    process.execPath,
+    [helper, "Password for 'https://x-access-token@github.com': "],
+    { encoding: "utf8", env },
+  );
+  assert.equal(askPass.status, 0);
+  assert.equal(askPass.stdout, "strands_box_0123456789abcdef\n");
+
+  const askEvil = spawnSync(
+    process.execPath,
+    [helper, "Password for 'https://x-access-token@evil.example': "],
+    { encoding: "utf8", env },
+  );
+  assert.equal(askEvil.status, 0);
+  assert.equal(askEvil.stdout, "");
+
+  // Reject non-phantom values.
+  const askRealToken = spawnSync(
+    process.execPath,
+    [helper, "Password for 'https://x-access-token@github.com': "],
+    { encoding: "utf8", env: { ...process.env, OCE_GITHUB_GIT_AUTH: "ghs_real_token_nope" } },
+  );
+  assert.equal(askRealToken.status, 0);
+  assert.equal(askRealToken.stdout, "");
+
+  // Secondary `get` path.
   const ok = spawnSync(process.execPath, [helper, "get"], {
     input: "protocol=https\nhost=github.com\n\n",
     encoding: "utf8",

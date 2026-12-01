@@ -1,7 +1,26 @@
 #!/usr/local/bin/node --jitless
 import { readFileSync } from "node:fs";
 
-if (process.argv[2] !== "get") {
+const arg = process.argv[2] ?? "";
+const password = process.env.OCE_GITHUB_GIT_AUTH;
+const validPhantom = typeof password === "string" && password.startsWith("strands_box_");
+
+// Primary path: GIT_ASKPASS (direct execve from git without /bin/sh).
+if (/^Username for 'https:\/\/github\.com(?:\/[^']*)?':\s*$/u.test(arg)) {
+  if (validPhantom) {
+    process.stdout.write("x-access-token\n");
+  }
+  process.exit(0);
+}
+if (/^Password for 'https:\/\/x-access-token@github\.com(?:\/[^']*)?':\s*$/u.test(arg)) {
+  if (validPhantom) {
+    process.stdout.write(`${password}\n`);
+  }
+  process.exit(0);
+}
+
+// Secondary compatibility path: git credential helper `get`.
+if (arg !== "get") {
   process.exit(0);
 }
 
@@ -14,8 +33,7 @@ for (const line of input.split(/\r?\n/u)) {
   }
 }
 
-const password = process.env.OCE_GITHUB_GIT_AUTH;
-if (attrs.protocol === "https" && attrs.host === "github.com" && password) {
+if (attrs.protocol === "https" && attrs.host === "github.com" && validPhantom) {
   process.stdout.write(
     `protocol=https\nhost=github.com\nusername=x-access-token\npassword=${password}\n\n`,
   );

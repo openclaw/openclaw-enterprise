@@ -45,6 +45,7 @@ const operations: Operation[] = [
   ["mount", 3, 0x102f, "read-only non-executable root bind"],
   ["mount", 3, 0x1027, "read-only executable bind"],
   ["mount", 3, 0x102e, "writable non-executable bind"],
+  ["mount", 3, 0x1026, "writable executable nosuid/nodev bind for LeafBox tools"],
   ["pivot_root", null, null, "enter the isolated mount view"],
   ["umount2", 1, 2, "detach the old root"],
 ];

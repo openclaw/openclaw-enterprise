@@ -234,6 +234,41 @@ export async function installTokenServiceDriver(
       }
       return owner.currentSourceVersion({ sourceRef, tokenServiceInstanceId: instanceId }, signal);
     });
+    delivery.bindRenewalAuthorizer(async (sourceRef, agentId, revisionId, signal) => {
+      signal.throwIfAborted();
+      if (
+        controller.selectedDriver("credential_proxy_delivery") !== delivery ||
+        controller.selectedDriver("token_service") !== owner
+      ) {
+        return false;
+      }
+      const { agent, revision, withdrawals, source } = await state.read(async (view) => ({
+        agent: await view.agents.findAgent(sourceRef.namespaceId, agentId),
+        revision: await view.revisions.findRevision(sourceRef.namespaceId, agentId, revisionId),
+        withdrawals: await view.credentialSources.listCredentialWithdrawals(
+          sourceRef.namespaceId,
+          revisionId,
+        ),
+        source: await view.credentialSources.findCredentialSource(
+          sourceRef.namespaceId,
+          sourceRef.id,
+        ),
+      }));
+      return (
+        agent?.status === "active" &&
+        agent.desiredRuntimeState === "running" &&
+        agent.activeRevisionId === revisionId &&
+        revision?.servicePrincipalId === agent.servicePrincipalId &&
+        revision.credentialDeployment?.proxyDriverId === delivery.id &&
+        revision.credentialDeployment.bindings.some(
+          (binding) => binding.sourceRef.id === sourceRef.id,
+        ) &&
+        source?.ownerCapability === "token_service" &&
+        source.state === "ready" &&
+        source.tokenServiceInstanceId === instanceId &&
+        withdrawals.every((withdrawal) => withdrawal.credentialSourceId !== sourceRef.id)
+      );
+    });
   }
   if (delivery instanceof OpenShellCredentialProxyDriver) {
     const { OpenShellCredentialDeliveryRefusedError } =

@@ -560,21 +560,24 @@ export function strandsBoxResources(
     read.push(identity.token.mountPath);
   }
   if (hasRepository) {
-    if (seen.has("GIT_CONFIG_GLOBAL")) {
+    if (seen.has("GIT_CONFIG_GLOBAL") || seen.has("GIT_ASKPASS") || seen.has("GIT_TERMINAL_PROMPT")) {
       refuse();
     }
+    // Use GIT_ASKPASS (direct execve from git without /bin/sh) instead of credential.helper,
+    // which invokes /bin/sh absent from Box's exec grants.
     data["file-gitconfig"] = [
       "[credential]",
       "\thelper =",
       '[credential "https://github.com"]',
       "\tusername = x-access-token",
-      "\thelper = /opt/oce/strands-box/git-credential-box.mjs",
       "[http]",
       "\tsslVerify = true",
       "\tfollowRedirects = false",
       "",
     ].join("\n");
     environment.GIT_CONFIG_GLOBAL = "/run/strands-files/gitconfig";
+    environment.GIT_ASKPASS = "/opt/oce/strands-box/git-credential-box.mjs";
+    environment.GIT_TERMINAL_PROMPT = "0";
     mounts.push({
       name: "inputs",
       mountPath: "/run/strands-files/gitconfig",
@@ -583,6 +586,8 @@ export function strandsBoxResources(
     });
     read.push("/run/strands-files/gitconfig");
     seen.add("GIT_CONFIG_GLOBAL");
+    seen.add("GIT_ASKPASS");
+    seen.add("GIT_TERMINAL_PROMPT");
   }
   if (hasRepository || hasPlugin) {
     read.push("/usr/local/lib/oce", "/usr/share/git-core");
@@ -633,7 +638,9 @@ export function strandsBoxResources(
           ...(hasRepository
             ? {
                 GH_CONFIG_DIR: "/home/node/tmp/gh",
+                GIT_ASKPASS: "/opt/oce/strands-box/git-credential-box.mjs",
                 GIT_CONFIG_GLOBAL: "/run/strands-files/gitconfig",
+                GIT_TERMINAL_PROMPT: "0",
               }
             : {}),
         }

@@ -65,12 +65,13 @@ def generate(linux, baselines=BASELINES):
 
     # Private user, mount/IPC/UTS/network, then PID namespaces.
     allow("unshare", 0, [0x10000000, 0x4C020000, 0x20000000])
-    # Recursive private and bind, empty-file bind, fresh mounts and bind remounts.
+    # Recursive private and bind, empty-file bind, fresh mounts and bind remounts
+    # (including 0x1026 writable+executable nosuid+nodev for LeafBox shell:spawn tools).
     # AppArmor additionally restricts their targets to Box's staging tree.
     allow(
         "mount",
         3,
-        [0x44000, 0x5000, 0x1000, 0x7, 0xE, 0xF, 0x102A, 0x102F, 0x1027, 0x102E],
+        [0x44000, 0x5000, 0x1000, 0x7, 0xE, 0xF, 0x102A, 0x102F, 0x1027, 0x102E, 0x1026],
     )
     profile["syscalls"].append({"names": ["pivot_root"], "action": "SCMP_ACT_ALLOW"})
     allow("umount2", 1, [2])  # MNT_DETACH

@@ -155,13 +155,19 @@ function renderCredsdEgress(
   return lines.join("\n");
 }
 
+function normalizeDestinationPath(path: string): string {
+  if (path === "" || path === "/") {
+    return "/";
+  }
+  return path.endsWith("/") ? path.slice(0, -1) : path;
+}
+
 function pathPrefixCovers(prefix: string, candidate: string): boolean {
-  if (prefix === "" || prefix === "/") {
+  const normalizedPrefix = normalizeDestinationPath(prefix);
+  const normalizedCandidate = normalizeDestinationPath(candidate);
+  if (normalizedPrefix === "/") {
     return true;
   }
-  const normalizedPrefix = prefix.endsWith("/") ? prefix.slice(0, -1) : prefix;
-  const normalizedCandidate =
-    candidate.length > 1 && candidate.endsWith("/") ? candidate.slice(0, -1) : candidate;
   return (
     normalizedCandidate === normalizedPrefix ||
     normalizedCandidate.startsWith(`${normalizedPrefix}/`)
@@ -169,7 +175,8 @@ function pathPrefixCovers(prefix: string, candidate: string): boolean {
 }
 
 function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] {
-  const entries: { authority: string; path: string; destination: string }[] = [];
+  const entries: { authority: string; path: string; normalizedPath: string; destination: string }[] =
+    [];
   const seen = new Set<string>();
   for (const match of matches) {
     const port = match.ports[0]?.from;
@@ -178,13 +185,15 @@ function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] 
       continue;
     }
     const destination = boxDestinationPattern(match.host, port, req.path);
-    if (seen.has(destination)) {
-      continue;
-    }
-    seen.add(destination);
     const authority = `${match.host}:${port}`;
     const path = destination.slice(authority.length);
-    entries.push({ authority, path, destination });
+    const normalizedPath = normalizeDestinationPath(path);
+    const dedupKey = `${authority}${normalizedPath}`;
+    if (seen.has(dedupKey)) {
+      continue;
+    }
+    seen.add(dedupKey);
+    entries.push({ authority, path, normalizedPath, destination });
   }
   // Box refuses overlapping destination prefixes even within one [egress.*] entry.
   // Collapse narrower paths covered by a broader prefix on the same host:port;
@@ -196,6 +205,7 @@ function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] 
           (other, otherIndex) =>
             otherIndex !== index &&
             other.authority === entry.authority &&
+            (other.normalizedPath !== entry.normalizedPath || otherIndex < index) &&
             pathPrefixCovers(other.path, entry.path),
         ),
     )

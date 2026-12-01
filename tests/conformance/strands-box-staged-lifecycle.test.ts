@@ -745,6 +745,25 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
     { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
   );
 
+  // A held launcher (released: false) must not treat an unprojected refresh version as ready.
+  receipt = { ...report, released: false };
+  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), {
+    state: "failed",
+    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+  });
+  receipt = { ...report, released: true };
+
+  // With renewalAuthorizer bound, a stopped or withdrawn target refuses renewal before resolve().
+  proxy.bindRenewalAuthorizer(async () => false);
+  await assert.rejects(
+    proxy.notifyCredentialUpdated(
+      { sourceRef: multiDeployment.bindings[1]!.sourceRef },
+      async () => assert.fail("Unauthorized/stopped Box renewal must never resolve"),
+      context.signal,
+    ),
+    { code: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT" },
+  );
+
   // Cleanup removes material, refresh, and release objects once Pod disappears.
   pods.pop();
   await driver.cleanup(context);

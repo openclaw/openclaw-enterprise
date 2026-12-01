@@ -299,6 +299,13 @@ function stagedSourcesFromManifest(raw: string): readonly ManifestStagedSource[]
   return [];
 }
 
+type RenewalAuthorizer = (
+  sourceRef: CredentialSourceReference,
+  agentId: string,
+  revisionId: string,
+  signal: AbortSignal,
+) => Promise<boolean>;
+
 /** Delivery only. Stock Box handles authorized provider requests inside the Pod. */
 export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
   readonly capability = "credential_proxy_delivery" as const;
@@ -306,6 +313,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
   readonly implementation: string;
   private readonly sandbox: StrandsBoxSandboxDriver;
   private currentVersion?: CurrentVersion;
+  private renewalAuthorizer?: RenewalAuthorizer;
 
   constructor(sandbox: StrandsBoxSandboxDriver) {
     if (!sandbox.agentResponsesGrant) {
@@ -318,6 +326,10 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
 
   bindCurrentVersion(resolve: CurrentVersion) {
     this.currentVersion = resolve;
+  }
+
+  bindRenewalAuthorizer(authorize: RenewalAuthorizer) {
+    this.renewalAuthorizer = authorize;
   }
 
   private requireDeployment(context: CredentialDeploymentContext, ref: CredentialDeploymentRef) {
@@ -451,7 +463,13 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       if (observed[sourceId] === current) {
         continue;
       }
-      if (isRotatingSourceType(bindingSourceType(context, sourceId))) {
+      // Only an already-released Pod whose stock-credsd reads /run/strands-refresh/tokens.json
+      // may satisfy a rotated version via the refresh Secret; a held launcher must never be
+      // released with a stale initial material.json version.
+      if (
+        target.status?.released === true &&
+        isRotatingSourceType(bindingSourceType(context, sourceId))
+      ) {
         refreshTokens ??= readRefreshTokens(await readSecret(target, "-refresh"));
         context.signal.throwIfAborted();
         if (refreshTokens[sourceId]?.version === current) {
@@ -578,6 +596,21 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     }
     if (rotatingTargets.length === 0) {
       return;
+    }
+    // Fail closed if any attached rotating target has pending withdrawal or Stop intent
+    // (including while the Worker is offline), before resolving or projecting fresh tokens.
+    if (this.renewalAuthorizer) {
+      for (const copy of rotatingTargets) {
+        const agentId = copy.metadata?.labels?.["openclaw.dev/agent"];
+        const revisionId = copy.metadata?.labels?.["openclaw.dev/revision"];
+        if (
+          !agentId ||
+          !revisionId ||
+          !(await this.renewalAuthorizer(source, agentId, revisionId, signal))
+        ) {
+          requireRetirement();
+        }
+      }
     }
     const resolved = await resolve();
     signal.throwIfAborted();
