@@ -543,8 +543,6 @@ test(
       ports: [{ from: 443, to: 443 }],
     };
     const installation = buildSandboxInstallation();
-    Reflect.deleteProperty(installation.drivers, "credential_gateway");
-    Reflect.deleteProperty(installation.backend[0]?.drivers ?? {}, "credential_gateway");
     Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
     Object.assign(installation.drivers.compute.configuration, { gatewayRouting });

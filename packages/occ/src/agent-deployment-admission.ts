@@ -199,7 +199,10 @@ export interface DeploymentAdmissionDependencies {
     ReturnType<typeof createSandboxPolicyOperations>,
     "admitDeploymentSnapshot"
   >;
-  readonly plugins: Pick<ReturnType<typeof createAgentPluginValidation>, "validatePluginPlacement">;
+  readonly plugins: Pick<
+    ReturnType<typeof createAgentPluginValidation>,
+    "validatePluginPlacement" | "selectedNamespacePluginReleases"
+  >;
   readonly enabledPluginDrivers: () => readonly PluginDriver[];
   readonly pluginDriver: (harnessId: string, byConfiguration: boolean) => PluginDriver;
   readonly selection: (
@@ -1143,11 +1146,29 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         lockedAgent.plugins && Object.keys(lockedAgent.plugins).length
           ? dependencies.pluginDriver(requestedHarness.id, true)
           : undefined;
+      const releases =
+        driver && lockedAgent.plugins
+          ? await dependencies.plugins.selectedNamespacePluginReleases(
+              state,
+              namespace.id,
+              principalId,
+              driver,
+              lockedAgent.plugins,
+            )
+          : undefined;
+      // Store only the endpoint metadata required by credential delivery. The worker
+      // reads skill files by Namespace and release digest when preparing a revision.
+      const importedReleases = Object.fromEntries(
+        Object.entries(releases ?? {})
+          .filter(([id]) => lockedAgent.plugins?.[id]?.enabled)
+          .map(([id, { name, digest, mcpServers }]) => [id, { name, digest, mcpServers }]),
+      );
       const pluginState =
         driver && lockedAgent.plugins
           ? immutableCopy({
               driver: pluginOwner(driver, lockedAgent),
               plugins: lockedAgent.plugins,
+              ...(Object.keys(importedReleases).length && { importedReleases }),
             } satisfies PluginRevisionState)
           : undefined;
       const selectedPlugins = selectedPluginBindings(driver, lockedAgent.plugins);
@@ -1257,6 +1278,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         revisionHarness,
         compute,
         selectedPlugins,
+        releases,
       );
       const credentialSources = admittedSources.snapshots;
       const { secretBindings, secretDriver, gatewayTokenServiceInstanceId } =
@@ -1337,6 +1359,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           lockedAgent.pluginApprovers,
           admittedConfiguration,
           "stored",
+          releases,
         );
       }
       // Decode every earlier revision: one that is unreadable refuses the deploy here (503,

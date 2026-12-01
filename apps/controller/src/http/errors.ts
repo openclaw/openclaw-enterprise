@@ -1,3 +1,4 @@
+import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
 import type { FastifyError, FastifyReply } from "fastify";
 import {
   ConfigurationValidationError as DriverConfigurationValidationError,
@@ -19,10 +20,8 @@ import {
   NetworkProxyValidationError,
   NetworkProxyEnforcementUnavailableError,
   ConfigurationSizeError,
-  CredentialGatewayNotConfiguredError,
   CredentialSourceConfigError,
   CredentialSourceDriverError,
-  CredentialSourceRegistrationConfigError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
   CredentialWithdrawalNotFoundError,
@@ -789,8 +788,7 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     }
   }
   if (error instanceof DeviceAuthorizationStartError) {
-    // The Refresh Driver starts Codex login at auth.openai.com from the API Pods.
-    // Name that egress boundary only when its issuer request could not get a response.
+    // Name the API server's connectivity boundary only when its issuer request could not get a response.
     return failure(
       503,
       "DEPENDENCY_UNAVAILABLE",
@@ -818,12 +816,9 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   if (error instanceof IAMRoleInUseError) {
     return failure(409, "RESOURCE_CONFLICT", error.message);
   }
-  if (
-    error instanceof CredentialSourceConfigError ||
-    error instanceof CredentialSourceRegistrationConfigError
-  ) {
+  if (error instanceof CredentialSourceConfigError) {
     // OCC's catalog check names a submitted field, which can be any key: cap the message and
-    // escape the detail path. A registration-time refusal names a catalog field the same way.
+    // escape the detail path.
     return failure(
       400,
       "INVALID_REQUEST",
@@ -835,9 +830,6 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return failure(400, "INVALID_REQUEST", error.message, [
       { path: `/${error.field}`, code: "INVALID_VALUE" },
     ]);
-  }
-  if (error instanceof CredentialGatewayNotConfiguredError) {
-    return failure(409, "CREDENTIAL_GATEWAY_NOT_CONFIGURED", error.message);
   }
   if (error instanceof CredentialTokenUnsettledError) {
     // Names only the retry time; raised only after delete on the source and its lookup.
@@ -853,6 +845,9 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   }
   if (error instanceof SecretValueError) {
     return failure(400, "INVALID_REQUEST", error.message, [{ path: "/value", code: error.code }]);
+  }
+  if (error instanceof PluginPackageInspectionError) {
+    return failure(422, "INVALID_REQUEST", error.message);
   }
   if (error instanceof ConfigurationHarnessError) {
     return failure(400, "INVALID_REQUEST", error.message);

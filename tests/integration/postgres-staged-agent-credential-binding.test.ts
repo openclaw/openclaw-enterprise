@@ -1455,8 +1455,6 @@ test(
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
-    Reflect.deleteProperty(installation.drivers, "credential_gateway");
-    Reflect.deleteProperty(installation.backend[0]!.drivers, "credential_gateway");
     const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
     baseline.name = "baseline";
     baseline.endpoints[0]!.host = "baseline.example.test";
@@ -3091,7 +3089,8 @@ test(
           sourceRef: revision.credentialDeployment!.bindings[0]!.sourceRef,
           tokenServiceInstanceId: instanceId,
         };
-        const initial = await boxOwner.currentStaticVersion(ref, t.signal);
+        const initial = (await boxOwner.resolveCredential(ref, t.signal)).version;
+        assert.ok(initial);
         const rotation = await inject(
           "PATCH",
           `${base}/credential-sources/${nativeSource.id}`,
@@ -3099,7 +3098,7 @@ test(
           boxApp,
         );
         assert.equal(rotation.statusCode, 409, rotation.body);
-        assert.equal(await boxOwner.currentStaticVersion(ref, t.signal), initial);
+        assert.equal((await boxOwner.resolveCredential(ref, t.signal)).version, initial);
         // Simulate loss of the retained target after activation. Withdrawal
         // alone cannot prove that this execution retired. The real Stop path
         // must inspect the exact scope and close the pending row once.
@@ -3277,7 +3276,7 @@ test(
           inject("PATCH", `${base}/credential-sources/${id}`, { secret: randomUUID() }, changedApp);
         const stale = await rotate(nativeSource.id);
         assert.equal(stale.statusCode, 409, stale.body);
-        assert.equal(await boxOwner.currentStaticVersion(ref, t.signal), initial);
+        assert.equal((await boxOwner.resolveCredential(ref, t.signal)).version, initial);
         const unrelated = await rotate(agentGrant.sourceId);
         assert.equal(unrelated.statusCode, 200, unrelated.body);
       },

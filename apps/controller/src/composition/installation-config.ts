@@ -25,7 +25,6 @@ import {
   openShellProxyConfiguration,
   openShellRepositoryConfiguration,
   openShellGitChartListener,
-  isOpenShellGatewayEligible,
   validateOpenShellRepositoryTransport,
 } from "../drivers/egress-proxy/openshell-configuration.ts";
 import { githubRepositoryConfiguration } from "../drivers/repo/github/installation.ts";
@@ -148,7 +147,11 @@ import { TokenService } from "../backends/token-service/service.ts";
 import { GitHubRepositoryPolicy } from "../drivers/repo/github/policy.ts";
 import { loadRepositoryPolicy } from "./repository-credentials/policy.ts";
 import type { PreparedRepositoryGitConfiguration } from "../backends/repository-credentials/prepared-git-owner.ts";
-import { createOpenShellBackend, type OpenShellGateway } from "../backends/openshell.ts";
+import {
+  createOpenShellBackend,
+  isOpenShellGatewayEligible,
+  type OpenShellGateway,
+} from "../backends/openshell.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell.ts";
 

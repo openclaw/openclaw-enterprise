@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -66,11 +66,17 @@ export async function holdStockKey(
     const version = delivery?.version;
     const value = requireModelKey(delivery?.value);
     const owner = { sandboxId, configurationId, podUid };
+    const proofKey = material?.proofKey;
     if (
       !id(sandboxId) ||
       !id(podUid) ||
       !id(version) ||
-      !isDeepStrictEqual(material, { ...owner, deliveries: [{ sourceId, version, value }] })
+      !digest(proofKey) ||
+      !isDeepStrictEqual(material, {
+        ...owner,
+        proofKey,
+        deliveries: [{ sourceId, version, value }],
+      })
     ) {
       throw new Error("Invalid stock Strands Box delivery");
     }
@@ -80,7 +86,13 @@ export async function holdStockKey(
       configHash: createHash("sha256").update(config).digest("hex"),
       policyHash: createHash("sha256").update(policy).digest("hex"),
     };
-    control.write(JSON.stringify(receipt) + "\n");
+    // Only the pinned diagnostic channel needs this proof. Keep it out of the
+    // ConfigMap and never expose the one-time proof key outside the Secret.
+    const materialProof = createHmac("sha256", Buffer.from(proofKey, "hex"))
+      .update(receipt.challenge)
+      .update(value)
+      .digest("hex");
+    control.write(JSON.stringify({ ...receipt, materialProof }) + "\n");
     const release = await projection(control, releasePath, signal);
     if (control.destroyed || !isDeepStrictEqual(release, { ...owner, ...receipt })) {
       throw new Error("Invalid stock Strands Box release");
@@ -110,15 +122,17 @@ export function stockStage(target) {
         if (message !== "released") throw new Error("Invalid stock Strands Box release record");
         staged = { ...staged, released: true };
       } else {
-        const { challenge, configHash, policyHash, versions } = message;
+        const { challenge, configHash, policyHash, versions, materialProof } = message;
         const version = versions?.[target.sourceId];
         if (
           !id(version) ||
           !digest(challenge) ||
+          !digest(materialProof) ||
           !digest(configHash) ||
           !digest(policyHash) ||
           !isDeepStrictEqual(message, {
             challenge,
+            materialProof,
             configHash,
             policyHash,
             versions: { [target.sourceId]: version },

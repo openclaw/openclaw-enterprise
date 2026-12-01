@@ -82,8 +82,6 @@ test(
       networkPolicies: [...sandboxPolicy.networkPolicies, artifactRule],
       codexArtifactRuleNames: [artifactRule.name],
     });
-    Reflect.deleteProperty(installation.drivers, "credential_gateway");
-    Reflect.deleteProperty(installation.backend[0]?.drivers ?? {}, "credential_gateway");
     const core = new FakeSecretCoreV1Api();
     const placed = core.addNamespace(namespaceId);
     Object.assign(core.namespaces.get(placed)!, { apiVersion: "v1", kind: "Namespace" });

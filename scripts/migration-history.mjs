@@ -181,9 +181,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preAgentDeploymentSubjects";
   }
   if (count === 101 && completedCount > 101) {
-    return "preInstallationNetworkPolicyCeiling";
+    return "preNamespacePluginReleases";
   }
   if (count === 102 && completedCount > 102) {
+    return "preInstallationNetworkPolicyCeiling";
+  }
+  if (count === 103 && completedCount > 103) {
     return "preDynamicInstallationNetworkPolicyCeiling";
   }
   if (count === completedCount) {

@@ -231,8 +231,17 @@ Revocation affects everyone who uses that key. Omit `stockLauncher` to keep the 
 
 ### Use a managed OpenAI Source
 
-Use an OCE-managed Namespace and the `occ` TokenService. After approval,
-apply migration 0101 and upgrade every API and Worker before enabling grants.
+If you already use a managed Source, keep the original API, Worker, grant and
+companion in place. Stop the Agent and verify that its Pod and credential copy
+are gone before upgrading. The new launcher requires a proof key in the
+material Secret, and the new Worker requires a proof from the launcher.
+
+For a new installation or after retirement, use an OCE-managed Namespace
+and the `occ` TokenService. Apply migration 0101 after approval if needed.
+Upgrade all API and Worker instances together. Rebuild the matching companion
+and pin its image digest in the installation and admission policy before
+enabling the grant.
+
 Save a dedicated Codex Agent with one static OpenAI Source. Keep it stopped.
 The deployer and Agent each need `credential_source:operate` on the Source.
 

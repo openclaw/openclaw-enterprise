@@ -1559,6 +1559,7 @@ test(
         staged?: {
           released: boolean;
           challenge: string;
+          materialProof: string;
           configHash: string;
           policyHash: string;
           versions: Record<string, string>;
@@ -1570,7 +1571,8 @@ test(
     const releasePath = join(directory, "release");
     const hold = (control: Socket) =>
       holdStockKey(control, target, owner.podUid, "config", "policy", materialPath, releasePath);
-    await writeFile(materialPath, JSON.stringify({ ...owner, deliveries: [delivery] }));
+    const proofKey = createHash("sha256").update(randomUUID()).digest("hex");
+    await writeFile(materialPath, JSON.stringify({ ...owner, proofKey, deliveries: [delivery] }));
     const stagedRecord = once(listener, "data");
     const pending = hold(launcher);
     await stagedRecord;
@@ -1579,7 +1581,8 @@ test(
     assert.match(await diagnostic("/", { listener: server }), /503 Service Unavailable/u);
     const { staged } = await status();
     assert.ok(staged);
-    const { released, ...receipt } = staged;
+    const { released, materialProof, ...receipt } = staged;
+    assert.match(materialProof, /^[a-f0-9]{64}$/u);
     assert.equal(released, false);
     assert.match(receipt.challenge, /^[a-f0-9]{64}$/u);
     assert.equal(receipt.configHash, createHash("sha256").update("config").digest("hex"));
@@ -1590,7 +1593,10 @@ test(
     assert.equal(await pending, delivery.value);
     await releasedRecord;
     // Release alone cannot assert native readiness. Workload frames cannot change the receipt.
-    assert.deepEqual(await status(), { state: "starting", staged: { ...receipt, released: true } });
+    assert.deepEqual(await status(), {
+      state: "starting",
+      staged: { ...receipt, materialProof, released: true },
+    });
     const closed = once(server, "close");
     launcher.write(JSON.stringify(receipt) + "\n");
     await closed;
@@ -1599,9 +1605,10 @@ test(
     const { launcher: nextLauncher } = await controlPair("next.sock");
     await assert.rejects(hold(nextLauncher), /Invalid stock Strands Box release/u);
     for (const invalid of [
-      { ...owner, podUid: randomUUID(), deliveries: [delivery] },
-      { ...owner, deliveries: [{ ...delivery, sourceId: randomUUID() }] },
-      { ...owner, deliveries: [{ ...delivery, expiresAt: Date.now() + 3600000 }] },
+      { ...owner, deliveries: [delivery] },
+      { ...owner, proofKey, podUid: randomUUID(), deliveries: [delivery] },
+      { ...owner, proofKey, deliveries: [{ ...delivery, sourceId: randomUUID() }] },
+      { ...owner, proofKey, deliveries: [{ ...delivery, expiresAt: Date.now() + 3600000 }] },
     ]) {
       await writeFile(materialPath, JSON.stringify(invalid));
       await assert.rejects(hold(nextLauncher), /Invalid stock Strands Box delivery/u);
