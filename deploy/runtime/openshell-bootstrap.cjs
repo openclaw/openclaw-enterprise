@@ -87,6 +87,20 @@ function prepare({ home, links, native }) {
   }
 }
 
+// Linux reports an unmapped owner as overflowuid, even if a mapped workload
+// has that same numeric UID. Only a complete identity map rules out that alias.
+function ambiguousOwner(uid) {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  const mapping = fs.readFileSync("/proc/self/uid_map", "utf8").trim();
+  if (/^0\s+0\s+4294967295$/.test(mapping)) {
+    return false;
+  }
+  const overflow = fs.readFileSync("/proc/sys/kernel/overflowuid", "utf8").trim();
+  return !/^\d+$/.test(overflow) || uid === Number(overflow);
+}
+
 function prepareManaged({ root, runtimeRoot, directories, links, native }) {
   absolutePath(root);
   absolutePath(runtimeRoot);
@@ -113,6 +127,12 @@ function prepareManaged({ root, runtimeRoot, directories, links, native }) {
       throw new Error(
         `Managed OpenShell workspace root ${root} (mode ${mode.toString(8)}) has owner UID ${stat.uid}. ` +
           `Use storage that presents the root as owned by UID 0 or the workload UID ${uid}.`,
+      );
+    }
+    if (ambiguousOwner(stat.uid)) {
+      throw new Error(
+        `Managed OpenShell workspace root ${root} (mode ${mode.toString(8)}) has ambiguous owner UID ${stat.uid}. ` +
+          "Use a mount owner distinct from the kernel overflow UID in this user namespace.",
       );
     }
     if ((mode & 0o022) !== 0 && (mode & 0o1000) === 0) {

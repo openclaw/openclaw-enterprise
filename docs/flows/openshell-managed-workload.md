@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
 updated: "2026-12-01"
-last_updated_session: authoring-run/8ebaa687-7c30-4e90-866f-b4ad875224b2
+last_updated_session: authoring-run/46ea82dc-bbd3-4ea2-8c8d-aee695e7dfce
 ---
 
 # Managed OpenShell workload flow
@@ -202,7 +202,9 @@ requires an OpenClaw worker build that supports node-owned execution settings.
 For Dedicated OpenClaw, `deploy/runtime/openshell-bootstrap.cjs:prepareManaged`
 checks the owner and mode of `/sandbox` before touching retained state. It
 stops if the owner is neither root nor the workload's effective UID, or if
-the mount is group- or world-writable without the sticky bit.
+the mount is group- or world-writable without the sticky bit. In a partial
+Linux UID map, it also refuses the overflow UID because an unmapped owner
+can appear under that number.
 The storage provider owns the mount and its permissions.
 
 The bootstrap creates the private
@@ -279,6 +281,8 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-01 20:19: Refuse ambiguous mount ownership in a Linux user namespace. (authoring-run/46ea82dc-bbd3-4ea2-8c8d-aee695e7dfce - 3942a35b1)
 
 - 2026-12-01 20:06: Check mount ownership before preparing retained state. (authoring-run/8ebaa687-7c30-4e90-866f-b4ad875224b2 - 358d85289)
 
