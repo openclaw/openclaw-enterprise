@@ -294,6 +294,12 @@ stopping them.
    use the workspace. Do not resume any destination writer until all discrepancies
    have been resolved and restore verification is complete.
 
+   Before writers resume, account for each separate capture from step 4. For
+   data you must restore, verify the destination, preserve conflicts and check
+   the restored data against the capture as for workspaces. Stop if you cannot
+   verify a required restore. Record what stays in the backup for reference,
+   including transcripts. Loading old transcripts into a new Gateway is untested.
+
 8. Restore required access and issue missing credentials after verification.
    Return Agents to recorded run states using new IDs. Check `occ agent list`
    and rollout readiness before resuming user and automation writes.
