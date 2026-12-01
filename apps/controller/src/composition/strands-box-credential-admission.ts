@@ -148,7 +148,6 @@ export function strandsBoxAgentModelGrant({
           endpoints:
             sandbox instanceof StrandsBoxSandboxDriver ? sandbox.configuredNetworkEndpoints : [],
           allowRepositoryAccess: grant.allowRepositoryAccess,
-          allowManagedApiSources: grant.allowManagedApiSources,
         }).sourceId === grant.sourceId
       );
     } catch {
@@ -168,17 +167,14 @@ export function strandsBoxAgentModelGrant({
               typeof agent.repositoryAccess?.githubAppClientId === "string" &&
               agent.repositoryAccess.githubAppClientId.length > 0 &&
               agent.repositoryAccess.repositories.length > 0);
-          const hasPlugins = Object.keys(agent.plugins ?? {}).length !== 0;
-          const validPlugins = !hasPlugins || grant.allowManagedApiSources;
-          const extraSourcesAllowed = grant.allowRepositoryAccess || grant.allowManagedApiSources;
           return (
             grant.agentId === agent.id &&
             agent.harnessAuth?.method === "credential_source" &&
             agent.harnessAuth.sourceId === grant.sourceId &&
             validRepositorySelection &&
-            validPlugins &&
+            Object.keys(agent.plugins ?? {}).length === 0 &&
             agent.networkProxy === undefined &&
-            (extraSourcesAllowed ||
+            (grant.allowRepositoryAccess ||
               !agent.credentialSources?.some(({ sourceId }) => sourceId !== grant.sourceId))
           );
         })();
@@ -222,7 +218,6 @@ export const supportsStrandsBoxCredentialDeployment: NonNullable<
     supportsStockPolicy(policy, {
       endpoints: sandbox.configuredNetworkEndpoints,
       allowRepositoryAccess: grant.allowRepositoryAccess,
-      allowManagedApiSources: grant.allowManagedApiSources,
     })
   );
 };

@@ -69,9 +69,8 @@ const EXACT_DNS_HOST = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/u;
 function validStockEndpoints(
   endpoints: StrandsBoxOptions["policy"]["network"]["endpoints"],
   allowRepositoryAccess: boolean,
-  allowManagedApiSources: boolean,
 ): boolean {
-  if (!allowRepositoryAccess && !allowManagedApiSources) {
+  if (!allowRepositoryAccess) {
     return isDeepStrictEqual(endpoints, [
       { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
     ]);
@@ -88,20 +87,12 @@ function validStockEndpoints(
       !EXACT_DNS_HOST.test(endpoint.host) ||
       endpoint.host.length > 253 ||
       seenHosts.has(endpoint.host) ||
-      !Array.isArray(endpoint.ports) ||
-      endpoint.ports.length === 0 ||
-      endpoint.ports.length > 16 ||
-      new Set(endpoint.ports).size !== endpoint.ports.length ||
-      endpoint.ports.some((port: number) => !Number.isInteger(port) || port < 1 || port > 65535)
+      !REPOSITORY_HOSTS.has(endpoint.host) ||
+      !isDeepStrictEqual(endpoint.ports, [443])
     ) {
       return false;
     }
-    if (!allowManagedApiSources) {
-      if (!REPOSITORY_HOSTS.has(endpoint.host) || !isDeepStrictEqual(endpoint.ports, [443])) {
-        return false;
-      }
-    }
-    if (endpoint.host === OPENAI_RESPONSES.host && endpoint.ports.includes(OPENAI_RESPONSES.port)) {
+    if (endpoint.host === OPENAI_RESPONSES.host) {
       hasOpenAi = true;
     }
     seenHosts.add(endpoint.host);
@@ -124,7 +115,7 @@ export function validStockConfiguration(options: StrandsBoxOptions): boolean {
   if (grants === undefined) {
     return (
       Object.keys(launcher).length === 1 &&
-      validStockEndpoints(options.policy.network.endpoints, false, false)
+      validStockEndpoints(options.policy.network.endpoints, false)
     );
   }
   if (
@@ -139,17 +130,8 @@ export function validStockConfiguration(options: StrandsBoxOptions): boolean {
     grant.sourceId.length === 0 ||
     (grant.allowRepositoryAccess !== undefined &&
       typeof grant.allowRepositoryAccess !== "boolean") ||
-    (grant.allowManagedApiSources !== undefined &&
-      typeof grant.allowManagedApiSources !== "boolean") ||
     Object.keys(grant).some(
-      (key) =>
-        ![
-          "profile",
-          "agentId",
-          "sourceId",
-          "allowRepositoryAccess",
-          "allowManagedApiSources",
-        ].includes(key),
+      (key) => !["profile", "agentId", "sourceId", "allowRepositoryAccess"].includes(key),
     )
   ) {
     return false;
@@ -157,7 +139,6 @@ export function validStockConfiguration(options: StrandsBoxOptions): boolean {
   return validStockEndpoints(
     options.policy.network.endpoints,
     grant.allowRepositoryAccess === true,
-    grant.allowManagedApiSources === true,
   );
 }
 
@@ -171,7 +152,6 @@ export const STOCK_RESPONSES_MATCH = immutableCopy({
 export interface StockPolicyCapabilities {
   readonly endpoints?: StrandsBoxOptions["policy"]["network"]["endpoints"];
   readonly allowRepositoryAccess?: boolean;
-  readonly allowManagedApiSources?: boolean;
 }
 
 function isAgentHttpMatch(
@@ -231,7 +211,6 @@ export function supportsStockPolicy(
   capabilities: StockPolicyCapabilities = {},
 ): boolean {
   const allowRepositoryAccess = capabilities.allowRepositoryAccess === true;
-  const allowManagedApiSources = capabilities.allowManagedApiSources === true;
   const endpoints = capabilities.endpoints ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
   ];
@@ -243,7 +222,6 @@ export function supportsStockPolicy(
     } => binding.consumer.kind === "model",
   );
   const repositories = policy.bindings.filter(({ consumer }) => consumer.kind === "repository");
-  const plugins = policy.bindings.filter(({ consumer }) => consumer.kind === "plugin");
   const model = models[0];
   if (
     models.length !== 1 ||
@@ -253,15 +231,13 @@ export function supportsStockPolicy(
     model.bindingRef !== "model" ||
     !["openai", "codex"].includes(model.consumer.providerId) ||
     repositories.length > (allowRepositoryAccess ? 1 : 0) ||
-    (!allowManagedApiSources && plugins.length > 0) ||
-    policy.bindings.length !== models.length + repositories.length + plugins.length ||
+    policy.bindings.length !== models.length + repositories.length ||
     policy.injectionPolicies.length !== policy.bindings.length
   ) {
     return false;
   }
   if (
     !allowRepositoryAccess &&
-    !allowManagedApiSources &&
     !isDeepStrictEqual(policy.networkAccessPolicy.allowed, [STOCK_RESPONSES_MATCH])
   ) {
     return false;
@@ -293,24 +269,9 @@ export function supportsStockPolicy(
       return false;
     }
   }
-  for (const plugin of plugins) {
-    const pluginRequests = injections.get(plugin.bindingRef);
-    if (
-      plugin.projection.presentation !== "bearer" ||
-      !pluginRequests?.length ||
-      !pluginRequests.every((m) => isAgentHttpMatch(m, endpoints))
-    ) {
-      return false;
-    }
-  }
-  // If only allowRepositoryAccess (and not allowManagedApiSources) is set, every route must be OpenAI or GitHub.
-  if (!allowManagedApiSources) {
-    const allowedHosts = allowRepositoryAccess
-      ? REPOSITORY_HOSTS
-      : new Set([OPENAI_RESPONSES.host]);
-    if (policy.networkAccessPolicy.allowed.some((m) => !allowedHosts.has(m.host))) {
-      return false;
-    }
+  const allowedHosts = allowRepositoryAccess ? REPOSITORY_HOSTS : new Set([OPENAI_RESPONSES.host]);
+  if (policy.networkAccessPolicy.allowed.some((m) => !allowedHosts.has(m.host))) {
+    return false;
   }
 
   return (
@@ -373,7 +334,7 @@ export function supportsStockPolicy(
           if (requested.consumer.kind === "repository") {
             return isValidRepositoryMatch(match);
           }
-          return requested.consumer.kind === "plugin";
+          return false;
         },
       },
     }).length === 0
@@ -403,14 +364,10 @@ export function validateStockRevision(
   const allowRepositoryAccess = fromDriver
     ? grant?.allowRepositoryAccess === true
     : options?.allowRepositoryAccess === true;
-  const allowManagedApiSources = fromDriver
-    ? grant?.allowManagedApiSources === true
-    : options?.allowManagedApiSources === true;
   const endpoints = (fromDriver ? options.policy.network.endpoints : options?.endpoints) ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
   ];
   const hasRepository = revision.repositoryCredentials !== undefined;
-  const hasPlugins = Object.keys(revision.plugins?.plugins ?? {}).length !== 0;
   if (
     !isDeepStrictEqual(revision.executionAdmission, { version: 8, mode: "standalone" }) ||
     !revision.configurationId ||
@@ -420,7 +377,7 @@ export function validateStockRevision(
     (hasRepository && !isNativeStagedRepositoryRevision(revision)) ||
     revision.egressPlan !== undefined ||
     revision.networkProxy !== undefined ||
-    (hasPlugins && !allowManagedApiSources) ||
+    Object.keys(revision.plugins?.plugins ?? {}).length !== 0 ||
     auth.method !== "credential_source" ||
     auth.sourceType !== "static" ||
     !auth.tokenServiceInstanceId ||
@@ -446,7 +403,6 @@ export function validateStockRevision(
     !supportsStockPolicy(policy, {
       endpoints,
       allowRepositoryAccess,
-      allowManagedApiSources,
     })
   ) {
     refuse();
@@ -483,7 +439,7 @@ export function validateStockRevision(
   }
   requireResponsesProvider(revision);
   const { descriptors } = compileStockRoutes(policy, revision.credentialSources);
-  if (policy.bindings.length === 1 && !hasRepository && !hasPlugins) {
+  if (policy.bindings.length === 1 && !hasRepository) {
     return { sourceId: auth.sourceId, configurationId: revision.configurationId };
   }
   return {
@@ -523,7 +479,7 @@ export function stockModelDelivery(
     if (grant.agentId !== revision.agentId || grant.sourceId !== staged.sourceId) {
       refuse();
     }
-    requireResponsesRuntime(revision, requirements, grant.allowManagedApiSources === true);
+    requireResponsesRuntime(revision, requirements);
     const managedEnvs = new Set((staged.sources ?? []).map((source) => source.environment));
     requireModelEnvironment(requirements, undefined, managedEnvs);
     return { staged };
@@ -541,7 +497,7 @@ export function stockModelDelivery(
     refuse();
   }
   requireResponsesProvider(revision);
-  requireResponsesRuntime(revision, requirements, false);
+  requireResponsesRuntime(revision, requirements);
   return { secretKeyRef: preparedModelKey(requirements) };
 }
 
@@ -561,10 +517,9 @@ function requireResponsesProvider(revision: Revision): void {
 function requireResponsesRuntime(
   revision: Revision,
   requirements: SandboxHarnessContext["requirements"],
-  allowPlugins = false,
 ): void {
   const runtime = pluginRuntimeSpecForRevision(revision, undefined, DEFAULT_MODEL_BASE_URL);
-  if (runtime?.kind !== "codex" || (!allowPlugins && Object.keys(runtime.selections).length)) {
+  if (runtime?.kind !== "codex" || Object.keys(runtime.selections).length) {
     refuse();
   }
   const data = pluginRuntimeConfigMapData(runtime);

@@ -16,11 +16,12 @@ import type {
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import {
   boxConfigFiles,
-  compileStockRoutes,
   gitRoute,
+  httpDestinations,
   responsesRoute,
   workspacePolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-config.ts";
+import { supportsStockPolicy } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
@@ -790,14 +791,12 @@ test("receiver seccomp generator script accepts ARM64 and AMD64 RuntimeDefault b
   assert.notEqual(rejected.status, 0);
 });
 
-test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, gitconfig, and refresh Secret", async () => {
+test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfig, and refresh Secret while refusing plugin bindings", async () => {
   const { staged, stagedOptions, route, deployment, sourceId, configurationId } =
     await stagedStockFixture();
   const repoSourceId = "src-github-app-1";
-  const staticApiSourceId = "src-static-api-1";
-  const oauthApiSourceId = "src-oauth-api-1";
   const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
-  const multiOptions = {
+  const repoOptions = {
     ...stagedOptions,
     kubernetes: {
       ...stagedOptions.kubernetes,
@@ -807,7 +806,6 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
           {
             ...grant,
             allowRepositoryAccess: true,
-            allowManagedApiSources: true,
           },
         ],
       },
@@ -819,13 +817,11 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
           { host: "api.openai.com", ports: [443] },
           { host: "github.com", ports: [443] },
           { host: "api.github.com", ports: [443] },
-          { host: "api.vendor.example", ports: [443] },
-          { host: "oauth.vendor.example", ports: [443] },
         ],
       },
     },
   };
-  assert.deepEqual(validateConfiguration(multiOptions), []);
+  assert.deepEqual(validateConfiguration(repoOptions), []);
 
   const gitInfo = {
     subject: "agent" as const,
@@ -873,27 +869,9 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "GET" as const, path: "/repos/acme/app" },
   };
-  const vendorRoot = {
-    subject: "agent" as const,
-    host: "api.vendor.example",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/items" },
-  };
-  const vendorChild = {
-    subject: "agent" as const,
-    host: "api.vendor.example",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http" as const, method: "POST" as const, path: "/v1/items/create" },
-  };
-  const oauthSubtree = {
-    subject: "agent" as const,
-    host: "oauth.vendor.example",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http" as const, method: "PATCH" as const, path: "/v2/records/**" },
-  };
 
   const namespaceId = staged.revision.namespaceId;
-  const multiDeployment = {
+  const repoDeployment = {
     ...deployment,
     bindings: [
       deployment.bindings[0]!,
@@ -906,40 +884,10 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
           presentation: "github_repository" as const,
         },
       },
-      {
-        bindingRef: "plugin:vendor:api-key",
-        sourceRef: { kind: "credential_source" as const, namespaceId, id: staticApiSourceId },
-        consumer: {
-          kind: "plugin" as const,
-          pluginId: "vendor",
-          requirement: "api-key",
-          connection: "default",
-        },
-        projection: {
-          environment: "VENDOR_API_KEY",
-          presentation: "bearer" as const,
-        },
-      },
-      {
-        bindingRef: "plugin:oauth-vendor:oauth",
-        sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthApiSourceId },
-        consumer: {
-          kind: "plugin" as const,
-          pluginId: "oauth-vendor",
-          requirement: "oauth",
-          connection: "default",
-        },
-        projection: {
-          environment: "OAUTH_VENDOR_TOKEN",
-          presentation: "bearer" as const,
-        },
-      },
     ],
     injectionPolicies: [
       deployment.injectionPolicies[0]!,
       { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload, gitReceive, ghPrCreate] },
-      { bindingRef: "plugin:vendor:api-key", allowedRequests: [vendorRoot, vendorChild] },
-      { bindingRef: "plugin:oauth-vendor:oauth", allowedRequests: [oauthSubtree] },
     ],
     networkAccessPolicy: {
       allowed: [
@@ -949,25 +897,20 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
         gitReceive,
         ghPrCreate,
         ghPublicMeta,
-        vendorRoot,
-        vendorChild,
-        oauthSubtree,
       ],
     },
   };
 
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
   const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
-  const multiContext: Context = {
+  const repoContext: Context = {
     ...staged,
     revision: {
       ...staged.revision,
-      credentialDeployment: multiDeployment,
+      credentialDeployment: repoDeployment,
       credentialSources: [
         { sourceId, sourceType: "static", tokenServiceInstanceId },
         { sourceId: repoSourceId, sourceType: "github-app-installation", tokenServiceInstanceId },
-        { sourceId: staticApiSourceId, sourceType: "static", tokenServiceInstanceId },
-        { sourceId: oauthApiSourceId, sourceType: "oauth2-refresh-token", tokenServiceInstanceId },
       ],
     },
     requirements: {
@@ -975,13 +918,11 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
       environment: [
         ...staged.requirements.environment,
         { name: "GITHUB_TOKEN", value: "should-be-stripped" },
-        { name: "VENDOR_API_KEY", value: "should-be-stripped" },
-        { name: "OAUTH_VENDOR_TOKEN", value: "should-be-stripped" },
       ],
     },
   };
 
-  const { pod, workload, data } = render(multiContext, multiOptions);
+  const { pod, workload, data } = render(repoContext, repoOptions);
   const toml = data["box.toml"]!;
   const policy = data["policy.dw"]!;
 
@@ -993,14 +934,6 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
   assert.ok(toml.includes("[egress.github_api]"));
   assert.ok(toml.includes('secret.ref = "credsd://github_api"'));
   assert.ok(toml.includes('secret.env = "GITHUB_TOKEN"'));
-  assert.ok(toml.includes("[egress.api_0]"));
-  // Prefix-overlapping destinations within one binding collapse to the covering prefix.
-  assert.ok(toml.includes('destinations = ["api.vendor.example:443/v1/items"]'));
-  assert.ok(toml.includes('secret.ref = "env://VENDOR_API_KEY"'));
-  assert.ok(toml.includes("[egress.api_1]"));
-  assert.ok(toml.includes('destinations = ["oauth.vendor.example:443/v2/records"]'));
-  assert.ok(toml.includes('secret.ref = "credsd://api_1"'));
-  assert.ok(toml.includes('secret.env = "OAUTH_VENDOR_TOKEN"'));
   assert.ok(toml.includes('"/usr/bin/git"'));
   assert.ok(toml.includes('"/usr/local/bin/gh"'));
   assert.ok(toml.includes('"/usr/bin/curl"'));
@@ -1011,8 +944,8 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
   assert.ok(toml.includes('TMPDIR = "/home/node/tmp"'));
   assert.doesNotMatch(toml, /strands-material|strands-release|strands-refresh/u);
 
-  // Policy includes exact routes, public GET /repos/acme/app, /** subtree predicate,
-  // admitted host tool spawns (git/gh/curl), and read-only OCE skills.
+  // Policy includes exact routes, public GET /repos/acme/app, admitted host tool spawns
+  // (git/gh/curl), and read-only OCE skills.
   assert.ok(
     policy.includes(
       'context.input.method == "POST" && context.input.path == "/repos/acme/app/pulls"',
@@ -1020,14 +953,6 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
   );
   assert.ok(
     policy.includes('context.input.method == "GET" && context.input.path == "/repos/acme/app"'),
-  );
-  assert.ok(
-    policy.includes('context.input.method == "POST" && context.input.path == "/v1/items/create"'),
-  );
-  assert.ok(
-    policy.includes(
-      '(context.input.path == "/v2/records" || context.input.path like "/v2/records/*")',
-    ),
   );
   assert.ok(policy.includes('@id("admitted_tools")'));
   assert.ok(policy.includes('action == Box::Action::"shell:spawn"'));
@@ -1042,8 +967,6 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
   assert.equal(workload.environment.GIT_TERMINAL_PROMPT, "0");
   assert.ok(toml.includes('GIT_TERMINAL_PROMPT = "0"'));
   assert.equal(workload.environment.GITHUB_TOKEN, undefined);
-  assert.equal(workload.environment.VENDOR_API_KEY, undefined);
-  assert.equal(workload.environment.OAUTH_VENDOR_TOKEN, undefined);
   assert.deepEqual(workload.secretEnvironment, {});
   assert.deepEqual(workload.stockStaged, {
     sourceId,
@@ -1064,21 +987,6 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
         rotating: true,
         credsd: ["github_git", "github_api"],
       },
-      {
-        sourceId: staticApiSourceId,
-        bindingRef: "plugin:vendor:api-key",
-        environment: "VENDOR_API_KEY",
-        presentation: "bearer",
-        rotating: false,
-      },
-      {
-        sourceId: oauthApiSourceId,
-        bindingRef: "plugin:oauth-vendor:oauth",
-        environment: "OAUTH_VENDOR_TOKEN",
-        presentation: "bearer",
-        rotating: true,
-        credsd: ["api_1"],
-      },
     ],
   });
 
@@ -1093,6 +1001,48 @@ test("multi-binding staged Box renders GitHub Git, PR API, static/OAuth2 APIs, g
       .map((m) => [c.name, m.mountPath, m.readOnly, m.subPath]),
   );
   assert.deepEqual(refreshMounts, [["box-workload", "/run/strands-refresh", true, undefined]]);
+
+  // Plugin-bound managed API Sources are refused by stock Strands Box.
+  const vendorRequest = {
+    subject: "agent" as const,
+    host: "api.vendor.example",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/items" },
+  };
+  const pluginDeployment = {
+    ...repoDeployment,
+    bindings: [
+      ...repoDeployment.bindings,
+      {
+        bindingRef: "plugin:vendor:api-key",
+        sourceRef: { kind: "credential_source" as const, namespaceId, id: "src-static-api-1" },
+        consumer: {
+          kind: "plugin" as const,
+          pluginId: "vendor",
+          requirement: "api-key",
+          connection: "default",
+        },
+        projection: { environment: "VENDOR_API_KEY", presentation: "bearer" as const },
+      },
+    ],
+    injectionPolicies: [
+      ...repoDeployment.injectionPolicies,
+      { bindingRef: "plugin:vendor:api-key", allowedRequests: [vendorRequest] },
+    ],
+    networkAccessPolicy: {
+      allowed: [...repoDeployment.networkAccessPolicy.allowed, vendorRequest],
+    },
+  };
+  assert.equal(
+    supportsStockPolicy(pluginDeployment, {
+      endpoints: [
+        ...repoOptions.policy.network.endpoints,
+        { host: "api.vendor.example", ports: [443] },
+      ],
+      allowRepositoryAccess: true,
+    }),
+    false,
+  );
 });
 
 test("stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json", async (t) => {
@@ -1217,7 +1167,7 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
   }
 });
 
-test("compileStockRoutes deduplicates trailing-slash equivalent paths and retains the broader path in both orderings", () => {
+test("httpDestinations deduplicates trailing-slash equivalent paths and retains the broader path in both orderings", () => {
   const getItems = {
     subject: "agent" as const,
     host: "api.vendor.test",
@@ -1230,62 +1180,17 @@ test("compileStockRoutes deduplicates trailing-slash equivalent paths and retain
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http" as const, method: "POST" as const, path: "/v1/items/" },
   };
-  for (const vendorRequests of [
-    [getItems, postItemsSlash],
-    [postItemsSlash, getItems],
+  const postItemsChild = {
+    subject: "agent" as const,
+    host: "api.vendor.test",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST" as const, path: "/v1/items/create" },
+  };
+  for (const matches of [
+    [getItems, postItemsSlash, postItemsChild],
+    [postItemsSlash, getItems, postItemsChild],
   ]) {
-    const { routes } = compileStockRoutes({
-      networkAccessPolicy: {
-        allowed: [
-          {
-            subject: "agent",
-            host: "api.openai.com",
-            ports: [{ from: 443, to: 443 }],
-            requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-          },
-          ...vendorRequests,
-        ],
-      },
-      bindings: [
-        {
-          bindingRef: "model",
-          consumer: { kind: "model", providerId: "openai" },
-          sourceRef: { kind: "credential_source", namespaceId: "ns-1", id: "src-model" },
-          projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
-        },
-        {
-          bindingRef: "plugin:vendor:key",
-          consumer: {
-            kind: "plugin",
-            pluginId: "vendor",
-            requirement: "key",
-            connection: "default",
-          },
-          sourceRef: { kind: "credential_source", namespaceId: "ns-1", id: "src-vendor" },
-          projection: { environment: "VENDOR_KEY", presentation: "bearer" },
-        },
-      ],
-      injectionPolicies: [
-        {
-          bindingRef: "model",
-          allowedRequests: [
-            {
-              subject: "agent",
-              host: "api.openai.com",
-              ports: [{ from: 443, to: 443 }],
-              requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-            },
-          ],
-        },
-        {
-          bindingRef: "plugin:vendor:key",
-          allowedRequests: vendorRequests,
-        },
-      ],
-    });
-    const egress = routes.map((r) => r.egress).join("");
-    assert.ok(egress.includes('destinations = ["api.vendor.test:443/v1/items"]'));
-    assert.ok(!egress.includes('destinations = ["api.vendor.test:443/v1/items/"]'));
+    assert.deepEqual(httpDestinations(matches), ["api.vendor.test:443/v1/items"]);
   }
 });
 

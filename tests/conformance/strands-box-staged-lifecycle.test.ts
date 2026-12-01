@@ -874,11 +874,11 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await notify();
 });
 
-test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-place via refresh Secret", async (t) => {
+test("staged Box renews rotating GitHub App tokens in-place via refresh Secret with CAS concurrency", async (t) => {
   const { staged, stagedOptions, route, sourceId, configurationId, deployment } =
     await stagedStockFixture();
   const repoSourceId = "cs_" + randomUUID();
-  const oauthSourceId = "cs_" + randomUUID();
+  const secondRotatingSourceId = "cs_" + randomUUID();
   const namespaceId = staged.revision.namespaceId;
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
   const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
@@ -893,7 +893,6 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
           {
             ...grant,
             allowRepositoryAccess: true,
-            allowManagedApiSources: true,
           },
         ],
       },
@@ -905,7 +904,6 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
           { host: "api.openai.com", ports: [443] },
           { host: "github.com", ports: [443] },
           { host: "api.github.com", ports: [443] },
-          { host: "oauth.vendor.example", ports: [443] },
         ],
       },
     },
@@ -948,12 +946,6 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
       path: "/repos/acme/app/pulls",
     },
   };
-  const oauthRoute = {
-    subject: "agent" as const,
-    host: "oauth.vendor.example",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/me" },
-  };
   const multiDeployment = {
     ...deployment,
     bindings: [
@@ -964,31 +956,13 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
         consumer: { kind: "repository" as const },
         projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
       },
-      {
-        bindingRef: "plugin:oauth-vendor:oauth",
-        sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthSourceId },
-        consumer: {
-          kind: "plugin" as const,
-          pluginId: "oauth-vendor",
-          requirement: "oauth",
-          connection: "default",
-        },
-        projection: { environment: "OAUTH_VENDOR_TOKEN", presentation: "bearer" as const },
-      },
     ],
     injectionPolicies: [
       deployment.injectionPolicies[0]!,
       { bindingRef: "repository", allowedRequests: [gitInfo, gitUpload, ghPrCreate] },
-      { bindingRef: "plugin:oauth-vendor:oauth", allowedRequests: [oauthRoute] },
     ],
     networkAccessPolicy: {
-      allowed: [
-        { ...route, subject: "agent" as const },
-        gitInfo,
-        gitUpload,
-        ghPrCreate,
-        oauthRoute,
-      ],
+      allowed: [{ ...route, subject: "agent" as const }, gitInfo, gitUpload, ghPrCreate],
     },
   };
   const multiStaged = {
@@ -1001,11 +975,6 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
         {
           sourceId: repoSourceId,
           sourceType: "github-app-installation" as const,
-          tokenServiceInstanceId,
-        },
-        {
-          sourceId: oauthSourceId,
-          sourceType: "oauth2-refresh-token" as const,
           tokenServiceInstanceId,
         },
       ],
@@ -1186,11 +1155,9 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
 
   const modelVer = randomUUID();
   let repoVer = randomUUID();
-  let oauthVer = randomUUID();
   const currentVersions: Record<string, string> = {
     [sourceId]: modelVer,
     [repoSourceId]: repoVer,
-    [oauthSourceId]: oauthVer,
   };
   proxy.bindProjectionVerifier(async (source, projected) => ({
     version: currentVersions[source.sourceRef.id] === projected.version ? "current" : "changed",
@@ -1216,14 +1183,6 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
           expiresAt: "2026-12-01T01:00:00.000Z",
         }),
       },
-      {
-        binding: multiDeployment.bindings[2]!,
-        resolveCredential: async () => ({
-          credential: "oauth_initial_access_token_1234",
-          version: oauthVer,
-          expiresAt: "2026-12-01T01:00:00.000Z",
-        }),
-      },
     ],
   });
 
@@ -1240,7 +1199,7 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
       .update("sk-synthetic-model-key-1234")
       .digest("hex"),
     released: false,
-    versions: { [sourceId]: modelVer, [repoSourceId]: repoVer, [oauthSourceId]: oauthVer },
+    versions: { [sourceId]: modelVer, [repoSourceId]: repoVer },
     policyHash: sha256Hex(data["policy.dw"]!),
     configHash: sha256Hex(data["box.toml"]!),
   };
@@ -1265,8 +1224,23 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
   const refreshKey = "Secret/" + name + "-refresh";
   assert.equal(resources.has(refreshKey), false);
 
-  // Overlapping concurrent renewals on initial create (409 AlreadyExists) and subsequent
-  // update (409 resourceVersion conflict) preserve BOTH rotating Sources in tokens.json!
+  // Add a second rotating Source entry to the projected workload manifest to exercise
+  // concurrent multi-Source refresh CAS across 409 AlreadyExists and 409 resourceVersion races.
+  const configMap = resources.get("ConfigMap/" + name) as V1ConfigMap;
+  const originalWorkloadJson = configMap.data!["workload.json"]!;
+  const manifestWithSecondRotating = JSON.parse(originalWorkloadJson) as {
+    stockStaged: { sources: Record<string, unknown>[] };
+  };
+  manifestWithSecondRotating.stockStaged.sources.push({
+    sourceId: secondRotatingSourceId,
+    bindingRef: "repository-secondary",
+    environment: "SECOND_ROTATING_TOKEN",
+    presentation: "github_repository",
+    rotating: true,
+    credsd: ["github_secondary"],
+  });
+  configMap.data!["workload.json"] = JSON.stringify(manifestWithSecondRotating);
+
   let renewalAllowed = true;
   proxy.bindRenewalAuthorizer(async () => renewalAllowed);
   const twoReaderBarrier = () => {
@@ -1286,8 +1260,12 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
     };
   };
 
-  oauthVer = randomUUID();
-  currentVersions[oauthSourceId] = oauthVer;
+  let secondRotatingVer = randomUUID();
+  const secondRotatingRef = {
+    kind: "credential_source" as const,
+    namespaceId,
+    id: secondRotatingSourceId,
+  };
   onRefreshRead = twoReaderBarrier();
   await Promise.all([
     proxy.notifyCredentialUpdated(
@@ -1300,10 +1278,10 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
       context.signal,
     ),
     proxy.notifyCredentialUpdated(
-      { sourceRef: multiDeployment.bindings[2]!.sourceRef },
+      { sourceRef: secondRotatingRef },
       async () => ({
-        credential: "oauth_renewed_access_token_5678",
-        version: oauthVer,
+        credential: "ghs_renewed_secondary_token_5678",
+        version: secondRotatingVer,
         expiresAt: "2026-12-01T02:00:00.000Z",
       }),
       context.signal,
@@ -1321,18 +1299,17 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
     value: "ghs_renewed_github_token_5678",
     expiresAt: "2026-12-01T02:00:00.000Z",
   });
-  assert.deepEqual(afterConcurrentCreate.tokens[oauthSourceId], {
-    version: oauthVer,
-    value: "oauth_renewed_access_token_5678",
+  assert.deepEqual(afterConcurrentCreate.tokens[secondRotatingSourceId], {
+    version: secondRotatingVer,
+    value: "ghs_renewed_secondary_token_5678",
     expiresAt: "2026-12-01T02:00:00.000Z",
   });
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
 
   // Concurrent patch race: both read the same resourceVersion before either writes.
   repoVer = randomUUID();
-  oauthVer = randomUUID();
+  secondRotatingVer = randomUUID();
   currentVersions[repoSourceId] = repoVer;
-  currentVersions[oauthSourceId] = oauthVer;
   onRefreshRead = twoReaderBarrier();
   await Promise.all([
     proxy.notifyCredentialUpdated(
@@ -1345,10 +1322,10 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
       context.signal,
     ),
     proxy.notifyCredentialUpdated(
-      { sourceRef: multiDeployment.bindings[2]!.sourceRef },
+      { sourceRef: secondRotatingRef },
       async () => ({
-        credential: "oauth_renewed_access_token_9012",
-        version: oauthVer,
+        credential: "ghs_renewed_secondary_token_9012",
+        version: secondRotatingVer,
         expiresAt: "2026-12-01T02:30:00.000Z",
       }),
       context.signal,
@@ -1365,11 +1342,12 @@ test("multi-binding staged Box renews rotating GitHub App and OAuth2 tokens in-p
     value: "ghs_renewed_github_token_9012",
     expiresAt: "2026-12-01T02:30:00.000Z",
   });
-  assert.deepEqual(updatedRefresh.tokens[oauthSourceId], {
-    version: oauthVer,
-    value: "oauth_renewed_access_token_9012",
+  assert.deepEqual(updatedRefresh.tokens[secondRotatingSourceId], {
+    version: secondRotatingVer,
+    value: "ghs_renewed_secondary_token_9012",
     expiresAt: "2026-12-01T02:30:00.000Z",
   });
+  configMap.data!["workload.json"] = originalWorkloadJson;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
 
   // Static Source update STILL requires runtime retirement and never calls resolve.

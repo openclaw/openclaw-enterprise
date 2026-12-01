@@ -537,11 +537,6 @@ export class OAuthAccountTokens {
     return custody ? (await this.grants.observe(custody, signal)).status : { state: "pending" };
   }
 
-  async currentVersion(ref: OAuthCustodyRef, signal: AbortSignal): Promise<string | undefined> {
-    const custody = await this.custody(ref);
-    return custody ? (await this.grants.observe(custody, signal)).version : undefined;
-  }
-
   async retire(ref: OAuthCustodyRef, signal: AbortSignal) {
     const custody = await this.custody(ref);
     if (custody) {

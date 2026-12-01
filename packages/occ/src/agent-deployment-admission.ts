@@ -479,15 +479,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     },
   ): NonNullable<AgentRevision["credentialDeployment"]> {
     const wholeAgent = stagedModel?.agentGrant !== undefined;
-    const normalizeMatch = (match: DeploymentRequestMatch): DeploymentRequestMatch =>
-      wholeAgent
-        ? {
-            subject: "agent",
-            host: match.host,
-            ports: match.ports,
-            ...(match.requestPolicy ? { requestPolicy: match.requestPolicy } : {}),
-          }
-        : match;
     const dedupeMatches = (
       matches: readonly DeploymentRequestMatch[],
     ): DeploymentRequestMatch[] => {
@@ -530,17 +521,13 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           Object.values(accounts).flatMap(({ networkRequirementIds }) => networkRequirementIds),
         ),
       );
-      const pluginPublic = dedupeMatches(
-        description.networkRequirements
+      network.push(
+        ...description.networkRequirements
           .filter(
             ({ id, toolId }) => !credentialRequirements.has(id) && roles.get(toolId) === "harness",
           )
-          .map(({ match }) => normalizeMatch(match)),
+          .map(({ match }) => match),
       );
-      network.push(...pluginPublic);
-      if (wholeAgent) {
-        agentCeiling.push(...pluginPublic);
-      }
       for (const [requirement, accounts] of Object.entries(description.credentials)) {
         for (const [connection, account] of Object.entries(accounts)) {
           if (environments.has(account.projection.environment)) {
@@ -549,15 +536,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
             );
           }
           environments.add(account.projection.environment);
-          const allowedRequests = dedupeMatches(
-            pluginCredentialRequests(description, account, templates.get(account.sourceRef.id)).map(
-              normalizeMatch,
-            ),
+          const allowedRequests = pluginCredentialRequests(
+            description,
+            account,
+            templates.get(account.sourceRef.id),
           );
           network.push(...allowedRequests);
-          if (wholeAgent) {
-            agentCeiling.push(...allowedRequests);
-          }
           const bindingRef = JSON.stringify(["plugin", pluginId, requirement, connection]);
           bindings.push({
             bindingRef,

@@ -187,7 +187,7 @@ function pathPrefixCovers(prefix: string, candidate: string): boolean {
   );
 }
 
-function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] {
+export function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] {
   const entries: {
     authority: string;
     path: string;
@@ -239,15 +239,12 @@ function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] 
 /** Compile all admitted whole-Agent routes into Cedar permits, Box egress blocks, and descriptors. */
 export function compileStockRoutes(
   policy: DeploymentPolicy,
-  credentialSources?: readonly CredentialSourceSnapshot[],
+  _credentialSources?: readonly CredentialSourceSnapshot[],
 ): {
   readonly routes: readonly { readonly policy: string; readonly egress: string }[];
   readonly descriptors: readonly StockStagedSourceDescriptor[];
   readonly expectedPhantomEnvs: readonly string[];
 } {
-  const sourceTypes = new Map(
-    (credentialSources ?? []).map(({ sourceId, sourceType }) => [sourceId, sourceType]),
-  );
   // Group all admitted network requests by host:port preserving first-seen order.
   const endpointGroups = new Map<
     string,
@@ -288,11 +285,9 @@ export function compileStockRoutes(
   const egressBlocks: string[] = [];
   const descriptors: StockStagedSourceDescriptor[] = [];
   const expectedPhantomEnvs: string[] = [];
-  let pluginIndex = 0;
 
   for (const binding of policy.bindings) {
     const allowed = injections.get(binding.bindingRef) ?? [];
-    const sourceType = sourceTypes.get(binding.sourceRef.id);
     if (binding.consumer.kind === "model") {
       const destinations = httpDestinations(allowed);
       egressBlocks.push(
@@ -350,43 +345,14 @@ export function compileStockRoutes(
         rotating: true,
         credsd,
       });
-    } else if (binding.consumer.kind === "plugin") {
-      const name = `api_${pluginIndex++}`;
-      const destinations = httpDestinations(allowed);
-      const rotating = sourceType === "oauth2-refresh-token";
-      if (rotating) {
-        egressBlocks.push(
-          renderCredsdEgress(name, destinations, name, binding.projection.environment),
-        );
-      } else {
-        egressBlocks.push(
-          renderEnvEgress(
-            name,
-            destinations,
-            binding.projection.environment,
-            binding.projection.presentation,
-          ),
-        );
-      }
-      descriptors.push({
-        sourceId: binding.sourceRef.id,
-        bindingRef: binding.bindingRef,
-        environment: binding.projection.environment,
-        presentation: binding.projection.presentation,
-        rotating,
-        ...(rotating ? { credsd: [name] } : {}),
-      });
-      expectedPhantomEnvs.push(binding.projection.environment);
+    } else {
+      throw new Error("Unsupported Strands Box credential binding.");
     }
   }
 
   const hasRepository = policy.bindings.some((binding) => binding.consumer.kind === "repository");
-  const hasPlugin = policy.bindings.some((binding) => binding.consumer.kind === "plugin");
-  if (hasRepository || hasPlugin) {
-    const spawnPrograms = hasRepository
-      ? ["/usr/bin/git", "/usr/local/bin/gh", "/usr/bin/curl"]
-      : ["/usr/bin/curl"];
-    const spawnMatch = spawnPrograms
+  if (hasRepository) {
+    const spawnMatch = ["/usr/bin/git", "/usr/local/bin/gh", "/usr/bin/curl"]
       .map((programPath) => `context.input.program_path == ${JSON.stringify(programPath)}`)
       .join(" || ");
     policies.push(

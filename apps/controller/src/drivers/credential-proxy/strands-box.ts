@@ -100,7 +100,7 @@ function isValidExpiry(value: unknown): value is string {
 }
 
 function isRotatingSourceType(sourceType: string | undefined): boolean {
-  return sourceType === "github-app-installation" || sourceType === "oauth2-refresh-token";
+  return sourceType === "github-app-installation";
 }
 
 function bindingSourceType(

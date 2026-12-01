@@ -284,10 +284,6 @@ export function strandsBoxResources(
   const staged = stock?.staged;
   const stagedSources = staged?.sources;
   const hasRepository = stagedSources?.some((s) => s.presentation === "github_repository") ?? false;
-  const hasPlugin =
-    stagedSources?.some(
-      (s) => s.bindingRef !== "model" && s.presentation !== "github_repository",
-    ) ?? false;
   const hasRotating = stagedSources?.some((s) => s.rotating) ?? false;
   const material = `${name}-material`;
   const refresh = `${name}-refresh`;
@@ -554,7 +550,7 @@ export function strandsBoxResources(
     seen.add("GIT_CONFIG_GLOBAL");
     seen.add("GIT_TERMINAL_PROMPT");
   }
-  if (hasRepository || hasPlugin) {
+  if (hasRepository) {
     read.push("/usr/local/lib/oce", "/usr/share/git-core");
   }
   const workspace = environment.OPENCLAW_WORKSPACE_DIR ?? "/home/node/workspace";
@@ -585,29 +581,17 @@ export function strandsBoxResources(
           context.revision.credentialSources,
         ).routes
       : [responsesRoute()];
-  const extraExec =
-    hasRepository || hasPlugin
-      ? [
-          "/usr/bin/git",
-          "/usr/lib/git-core",
-          "/usr/local/bin/gh",
-          "/usr/bin/curl",
-          ...(hasPlugin ? ["/usr/local/lib/oce/plugins"] : []),
-        ]
-      : [];
-  const agentEnv: Record<string, string> | undefined =
-    hasRepository || hasPlugin
-      ? {
-          TMPDIR: "/home/node/tmp",
-          ...(hasRepository
-            ? {
-                GH_CONFIG_DIR: "/home/node/tmp/gh",
-                GIT_CONFIG_GLOBAL: "/home/node/tmp/gitconfig",
-                GIT_TERMINAL_PROMPT: "0",
-              }
-            : {}),
-        }
-      : undefined;
+  const extraExec = hasRepository
+    ? ["/usr/bin/git", "/usr/lib/git-core", "/usr/local/bin/gh", "/usr/bin/curl"]
+    : [];
+  const agentEnv: Record<string, string> | undefined = hasRepository
+    ? {
+        TMPDIR: "/home/node/tmp",
+        GH_CONFIG_DIR: "/home/node/tmp/gh",
+        GIT_CONFIG_GLOBAL: "/home/node/tmp/gitconfig",
+        GIT_TERMINAL_PROMPT: "0",
+      }
+    : undefined;
   // File subPath projections avoid the atomic symlink generation directory that
   // the Box config protection masks. Secret references remain private files.
   Object.assign(

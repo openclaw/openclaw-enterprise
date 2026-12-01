@@ -93,7 +93,6 @@ export interface StrandsBoxOptions {
         readonly agentId: string;
         readonly sourceId: string;
         readonly allowRepositoryAccess?: boolean;
-        readonly allowManagedApiSources?: boolean;
       }[];
     };
     readonly nodeSelector: Readonly<Record<string, string>>;
@@ -138,7 +137,6 @@ export const configurationSchema = Object.freeze({
                   agentId: { type: "string", minLength: 1 },
                   sourceId: { type: "string", minLength: 1 },
                   allowRepositoryAccess: { type: "boolean" },
-                  allowManagedApiSources: { type: "boolean" },
                 },
               },
             },
@@ -556,7 +554,6 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         agentId: grant.agentId,
         sourceId: grant.sourceId,
         allowRepositoryAccess: grant.allowRepositoryAccess === true,
-        allowManagedApiSources: grant.allowManagedApiSources === true,
       }
     );
   }

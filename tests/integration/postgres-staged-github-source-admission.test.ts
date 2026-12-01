@@ -25,10 +25,7 @@ import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import {
-  CodexPluginDriver,
-  OCCPluginDriver,
-} from "../../apps/controller/src/drivers/plugin/index.ts";
+import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
@@ -41,7 +38,6 @@ import {
   type AgentRevision,
   type ComputeRevisionContext,
   type CredentialSource,
-  type PluginDriver,
 } from "../../packages/contracts/src/index.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { repositoryRemovalWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
@@ -2942,7 +2938,7 @@ test(
 );
 
 test(
-  "Strands Box whole-Agent deployment admits GitHub Git + PR publication and managed Connection Template API Sources",
+  "Strands Box whole-Agent deployment admits GitHub Git + PR publication and offline renewal authorization",
   {
     skip: databaseUrl ? false : "Set OCC_TEST_DATABASE_URL to a migrated PostgreSQL fixture.",
   },
@@ -3037,72 +3033,6 @@ test(
     assert.ok(namespaceObject);
     Object.assign(namespaceObject, { apiVersion: "v1", kind: "Namespace" });
 
-    const codexApiPluginId = "codex-plugin:gmail-api@1.0.0";
-    class TestCodexApiPluginDriver extends CodexPluginDriver {
-      readonly credentials: NonNullable<PluginDriver["credentials"]> = {
-        selectedBindings: ({ pluginId, selection }) => {
-          if (pluginId !== codexApiPluginId || !selection.enabled) {
-            return {};
-          }
-          const sourceId = asRecord(asRecord(selection.driverPolicy)?.credentials)?.account;
-          return typeof sourceId === "string" ? { account: { default: sourceId } } : {};
-        },
-        choices: () => [],
-        async validate() {},
-      };
-      override validatePolicies() {}
-      async describeDeployment(
-        input: Parameters<NonNullable<PluginDriver["describeDeployment"]>>[0],
-      ) {
-        const ref = input.connections.account?.default;
-        assert.ok(ref);
-        return {
-          tools: [
-            {
-              kind: "installation" as const,
-              id: "gmail-api",
-              role: "harness" as const,
-              installation: {
-                kind: "image-skill" as const,
-                path: "/usr/local/lib/oce/plugins/gmail-api",
-                sha256: "a".repeat(64),
-              },
-              selectedTools: [],
-            },
-          ],
-          workloadRequirements: [],
-          credentials: {
-            account: {
-              default: {
-                sourceRef: ref,
-                projection: { environment: "GMAIL_API_TOKEN", presentation: "bearer" as const },
-                toolIds: ["gmail-api"],
-                networkRequirementIds: ["gmail-api-net"],
-              },
-            },
-          },
-          networkRequirements: [
-            {
-              id: "gmail-api-net",
-              toolId: "gmail-api",
-              purpose: "invocation" as const,
-              match: {
-                binary: "/usr/bin/curl",
-                host: "gmail.googleapis.com",
-                ports: [{ from: 443, to: 443 }],
-                requestPolicy: {
-                  type: "http" as const,
-                  method: "GET" as const,
-                  path: "/gmail/v1/users/**",
-                },
-              },
-            },
-          ],
-        };
-      }
-    }
-    const codexApiPluginDriver = new TestCodexApiPluginDriver();
-
     // Seed TokenService store identity if reusing fixture DB.
     const existingStoreIdentity = (
       await pool.query<{ store_identity: string }>(
@@ -3144,7 +3074,6 @@ test(
       agentId: string;
       sourceId: string;
       allowRepositoryAccess?: boolean;
-      allowManagedApiSources?: boolean;
     }) => {
       const installation = {
         ...baseInstallation,
@@ -3180,7 +3109,6 @@ test(
                     { host: "api.openai.com", ports: [443] },
                     { host: "github.com", ports: [443] },
                     { host: "api.github.com", ports: [443] },
-                    { host: "gmail.googleapis.com", ports: [443] },
                   ],
                 },
               },
@@ -3230,7 +3158,7 @@ test(
       boxed.registerDriver(runtime.computeDriver);
       boxed.selectDriver("compute", runtime.computeDriver.id);
       installSelectedSandboxDrivers(boxed, runtime);
-      boxed.installPluginDrivers([new OCCPluginDriver(), codexApiPluginDriver]);
+      boxed.installPluginDrivers([new OCCPluginDriver()]);
       const owner = await installTokenServiceDriver(
         boxed,
         { ...runtime, secretDriver: driver },
@@ -3257,7 +3185,6 @@ test(
       agentId: randomUUID(),
       sourceId: randomUUID(),
       allowRepositoryAccess: true,
-      allowManagedApiSources: true,
     });
     const appKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     const client = await bootstrap.request("POST", "/credential-clients", {
@@ -3278,26 +3205,6 @@ test(
     assert.equal(modelSourceRes.statusCode, 201, modelSourceRes.body);
     const modelSourceId: string = modelSourceRes.json().data.id;
 
-    const templateRes = await bootstrap.request("POST", "/connection-templates", {
-      namespaceId,
-      displayName: "Box Gmail API",
-      mode: "static_bearer",
-      destinations: [
-        { method: "GET", host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/**" },
-      ],
-    });
-    assert.equal(templateRes.statusCode, 201, templateRes.body);
-    const templateId: string = templateRes.json().data.id;
-
-    const apiSourceRes = await bootstrap.request("POST", `${base}/credential-sources`, {
-      name: "Box Gmail Source",
-      type: "static",
-      connectionTemplateId: templateId,
-      secret: `tok-box-gmail-${randomUUID()}`,
-    });
-    assert.equal(apiSourceRes.statusCode, 201, apiSourceRes.body);
-    const apiSourceId: string = apiSourceRes.json().data.id;
-
     const configRes = await bootstrap.request("POST", `${base}/configurations`, {
       kind: "agent",
       values: createHarnessConfiguration("codex", "gpt-4.1"),
@@ -3315,25 +3222,16 @@ test(
         defaultProfile: "github-repository",
         repositories: [{ repositoryRef: "app", access: "write" }],
       },
-      plugins: {
-        [codexApiPluginId]: {
-          enabled: true,
-          driverPolicy: {
-            credentials: { account: apiSourceId },
-          },
-        },
-      },
     });
     assert.equal(agentRes.statusCode, 201, agentRes.body);
     const agentId: string = agentRes.json().data.id;
 
-    // Now compose with the real Agent + model Source grant enabling repository + managed API Sources.
+    // Now compose with the real Agent + model Source grant enabling repository access.
     const active = await makeBoxRuntime({
       profile: "openai-responses",
       agentId,
       sourceId: modelSourceId,
       allowRepositoryAccess: true,
-      allowManagedApiSources: true,
     });
     const deployed = await active.request("POST", `${base}/agents/${agentId}/deploy`, {});
     assert.equal(deployed.statusCode, 202, deployed.body);
@@ -3348,7 +3246,6 @@ test(
     assert.ok(deployment);
     assert.deepEqual(deployment.bindings.map(({ consumer }) => consumer.kind).sort(), [
       "model",
-      "plugin",
       "repository",
     ]);
     // Every single network & injection match uses whole-Agent subject without binary mixing.
@@ -3373,15 +3270,6 @@ test(
           m.requestPolicy?.type === "http" &&
           m.requestPolicy.method === "GET" &&
           m.requestPolicy.path === `/repos/${fixtureRepository}`,
-      ),
-    );
-    assert.ok(
-      deployment.networkAccessPolicy.allowed.some(
-        (m) =>
-          m.host === "gmail.googleapis.com" &&
-          m.requestPolicy?.type === "http" &&
-          m.requestPolicy.method === "GET" &&
-          m.requestPolicy.path === "/gmail/v1/users/**",
       ),
     );
 

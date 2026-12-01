@@ -268,15 +268,14 @@ agentGrants:
     sourceId: <OpenAI Source ID>
     profile: openai-responses
     allowRepositoryAccess: true # optional: GitHub App Git + PR publication
-    allowManagedApiSources: true # optional: managed API plugin Sources
 ```
 
 Configure the API and Worker identically, then deploy. Only the named Agent
 can use this Source and Responses endpoint under v8 `standalone` admission
-and staged delivery. Leave `sandboxNetworkPolicyCeiling` empty. Executable-specific
-rules cannot authorize a whole Agent.
+and staged delivery. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins
+remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 
-#### Opt-in GitHub repositories and managed API Sources
+#### Opt-in GitHub repository access
 
 - **Repository access (`allowRepositoryAccess: true`):** Attach a ready GitHub
   App Source and canonical repository grants within `repositoryNetworkPolicyCeiling`.
@@ -285,9 +284,6 @@ rules cannot authorize a whole Agent.
   (`GET /repos/{owner}/{repo}`), also add `api.github.com:443` and opt in via
   `githubApiPublication` on the Agent's repository configuration. Without
   `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
-- **Managed API Sources (`allowManagedApiSources: true`):** Attach static or
-  OAuth2 Connection Template plugin Sources and declare each matching HTTPS
-  host and port in `policy.network.endpoints`.
 - **Node seccomp profile:** Regenerate the node seccomp profile with
   [`seccomp.py`](../../../deploy/runtime/strands-box/profiles/seccomp.py) or
   [`generate-strands-box-seccomp.ts`](../../../scripts/generate-strands-box-seccomp.ts)
@@ -296,11 +292,11 @@ rules cannot authorize a whole Agent.
 
 #### Rotation and retirement limits
 
-- **Live rotation (`credsd://`):** Rotating GitHub App and OAuth2 Sources
-  refresh in-place through the revision `-refresh` Secret and in-Pod `credsd`
-  socket without restarting the Pod. Static model and API keys remain startup
-  snapshots; rotate them by updating the Source after retirement and deploying
-  a new revision under the same registration.
+- **Live rotation (`credsd://`):** Rotating GitHub App Sources refresh in-place
+  through the revision `-refresh` Secret and in-Pod `credsd` socket without
+  restarting the Pod. Static model keys remain startup snapshots; rotate them by
+  updating the Source after retirement and deploying a new revision under the
+  same registration.
 - **Withdrawal and Stop:** Withdrawing a Source, requesting Stop, or revoking
   IAM/grant access blocks new OCE HTTP chats and immediately blocks token
   issuance, renewal, and `-refresh` delivery — even while the Worker is offline.

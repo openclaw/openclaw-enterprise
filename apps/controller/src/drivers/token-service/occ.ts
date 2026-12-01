@@ -707,13 +707,6 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (found?.state !== "ready") {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
-    if (found.type === "oauth2-refresh-token") {
-      const version = await this.oauth?.currentVersion(this.oauthAccount(ref), signal);
-      if (!version) {
-        throw new ResourceStateConflictError("The OAuth credential is unavailable.");
-      }
-      return version;
-    }
     if (found.type === "github-app-installation") {
       await this.assertCurrentGitHubAppSourceScope(found);
       return withComputeAbortSignal(signal, () =>
@@ -728,7 +721,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     );
   }
 
-  /** Confirm a projected Source (static, GitHub App, or OAuth2) without returning credential bytes. */
+  /** Confirm a projected Source (static or GitHub App) without returning credential bytes. */
   async verifySourceProjection(
     source: TokenServiceSourceInstance,
     projected: { version: string; credential: string },
@@ -767,13 +760,6 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
           return { version: "current" as const };
         }),
       );
-    }
-    if (found.type === "oauth2-refresh-token") {
-      const version = await this.oauth?.currentVersion(this.oauthAccount(ref), signal);
-      if (!version) {
-        return { conflict: "The OAuth credential source is unavailable." };
-      }
-      return { version: projected.version === version ? "current" : "changed" };
     }
     return { conflict: "The credential source type is unsupported for projection verification." };
   }

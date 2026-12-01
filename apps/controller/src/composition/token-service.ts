@@ -272,8 +272,7 @@ export async function installTokenServiceDriver(
       signal.throwIfAborted();
       const deployment = revision?.credentialDeployment;
       const sourceAllowedByGrant =
-        (source?.type === "github-app-installation" && grant.allowRepositoryAccess === true) ||
-        (source?.type === "oauth2-refresh-token" && grant.allowManagedApiSources === true);
+        source?.type === "github-app-installation" && grant.allowRepositoryAccess === true;
       if (
         namespace?.status !== "ready" ||
         agent?.status !== "active" ||
