@@ -90,8 +90,8 @@
     "tests/conformance/openshell-provider-profile-wire.test.ts",
     "tests/conformance/oauth-connection.test.ts",
     "tests/conformance/openshell-managed-bootstrap.test.ts",
-    "tests/conformance/openshell-oauth-wire.test.mjs",
-    "tests/conformance/openshell-codex-device.test.mjs",
+    "tests/conformance/openshell-oauth-wire.test.ts",
+    "tests/conformance/openshell-codex-device.test.ts",
     "tests/conformance/token-service-codex-device.test.ts",
     "tests/conformance/openshell-harness-status.test.ts",
     "tests/conformance/strands-box-adoption.test.ts",
@@ -390,10 +390,10 @@
       "path": "tests/conformance/openshell-managed-bootstrap.test.ts"
     },
     {
-      "path": "tests/conformance/openshell-oauth-wire.test.mjs"
+      "path": "tests/conformance/openshell-oauth-wire.test.ts"
     },
     {
-      "path": "tests/conformance/openshell-codex-device.test.mjs"
+      "path": "tests/conformance/openshell-codex-device.test.ts"
     },
     {
       "path": "tests/conformance/token-service-codex-device.test.ts"
