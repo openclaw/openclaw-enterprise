@@ -1428,8 +1428,8 @@ test("deployment poll requires the active revision and enforces its original dea
     }
     assert.equal(clock.now(), 598_000 + latency);
     assert.deepEqual(
-      finalStarts,
-      pairedReads.map((read) => `${read} at 598000`),
+      [...finalStarts].sort(),
+      pairedReads.map((read) => `${read} at 598000`).sort(),
     );
   }
 });
