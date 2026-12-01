@@ -110,7 +110,18 @@ listed peers, and only on that port.
 The chart renders its channels hostname into the Gateway expectation that OCC
 already reads at startup. OCC refuses to start when the Installation's
 `gatewayRouting.channels.hostname` and the chart's value differ, because
-Compute attaches callback routes to the chart's listener by name.
+Compute attaches callback routes to the chart's listener by name. A chart from
+before this listener renders no value; OCC reads that as no listener.
+
+### Shared Envoy fleet
+
+The `channels` listener runs on the Envoy Pods that serve the private `https`
+listener for every Agent. Public callback traffic therefore shares capacity
+with administrative routing. This follows the existing public `sandbox`
+listener and adds no infrastructure, but a flood of callback requests can
+degrade private routing. [Request limits](#request-limits) bound that load.
+A separate public Envoy fleet would remove the shared capacity; see
+[Rationale and alternatives](#rationale-and-alternatives).
 
 ### Route and trust boundary
 
@@ -128,12 +139,50 @@ The route:
   identity and scope headers, and Tailscale identity headers;
 - keeps `authorization`, which carries Microsoft's token, and sets `x-real-ip`
   from Envoy's downstream address;
-- forwards to the Agent's Gateway Service and nothing else.
+- forwards to the Agent's Gateway Service on its main HTTP port.
+
+That port also serves the Gateway's administrative routes. The native Teams
+plugin serves callbacks there, and its separate-port listener is a legacy mode
+that this proposal refuses. The sandbox route, in contrast, has its own backend
+port. The exact match and the full-path rewrite are what keep a public caller
+off administrative routes: every admitted request reaches the Gateway as
+`POST /api/messages`, whatever the caller sent.
 
 The trust decision is that **OCE admits the request by path and method only,
 and the Teams SDK authenticates it**. The SDK verifies the token's signature,
 issuer, and audience against the configured app ID. An unauthenticated request
 reaches the Gateway process, which refuses it before Agent work starts.
+
+The planned [access design](../../docs/design/access.md) lets the Ingress
+Gateway forward only requests that the OpenClaw Access Gateway (OAG) admitted.
+That rule covers callers of OCC. A provider callback is a different class: it
+never reaches OCC, carries no OCE identity, and is authenticated by the
+provider's signed token, so OAG cannot admit it. This listener stays outside
+OAG admission.
+
+### Native configuration
+
+Kubernetes Compute serves one Teams bot, configured on `channels.msteams`. It
+refuses `channels.msteams.accounts` and `defaultAccount` at Configuration save,
+admission, and preparation. The native runtime applies an account's settings
+over the channel's, which would change the access policy or callback path that
+OCE checked.
+
+With Gateway managed mode off, a native administrator can still edit Teams
+access settings in the Gateway's writable configuration after deployment, as
+for Slack. A native edit cannot publish a callback: Compute creates the route
+only from the revision that OCE deployed.
+
+### Request limits
+
+The callback route gets a request body limit and a local rate limit, and the
+`channels` listener gets a connection limit, so unauthenticated requests cannot
+exhaust an Agent's Gateway or the shared Envoy Pods. Envoy Gateway offers
+`BackendTrafficPolicy` (`requestBuffer`, local `rateLimit`) and
+`ClientTrafficPolicy` (`connection.connectionLimit`). Implementation must
+qualify on v1.6.7 that these policies can target one route and one listener
+without changing the private listener. PR #7771 does not implement these limits
+yet. Until then, only the operator's public ingress can limit these requests.
 
 ### Lifecycle
 
@@ -206,7 +255,11 @@ only simpler option; see [Rationale and alternatives](#rationale-and-alternative
   serving callback in place. Verify with the real Compute worker on a cluster.
 - **AC-5 — Configuration:** Helm refuses invalid listener values, OCC refuses a
   hostname mismatch at startup, and save and admission refuse unsupported
-  callback settings. Verify with Helm and Compute integration tests.
+  callback settings and native Teams accounts. Verify with Helm and Compute
+  integration tests.
+- **AC-6 — Limits:** A callback body above the limit and requests above the
+  rate are refused by Envoy before the Gateway, and private routes keep
+  answering during the excess load. Verify on a real cluster.
 
 ## Delivery and verification
 
@@ -214,7 +267,7 @@ PR #7771 implements this proposal with the Teams Channel Driver. Its plan,
 `specs/plans/0056-teams-channel-support.md`, records live replies through Helm
 Envoy behind a Microsoft Dev Tunnel (AC-1, AC-2), Slack and Teams isolation on
 Helm (AC-3), and Compute and Helm tests (AC-4, AC-5). A public certificate on
-the listener itself is untested.
+the listener itself is untested, and AC-6 is not implemented.
 
 ## Rationale and alternatives
 
@@ -226,6 +279,13 @@ the listener itself is untested.
   provider traffic and become a message relay for every Agent. Rejected.
 - **A public load balancer per Agent.** More endpoints and certificates, and no
   shared enforcement point. Rejected.
+- **A separate public Envoy fleet.** Public traffic would not share Pods with
+  private routing, as the channel egress fleet does for outbound traffic. It
+  adds a second Gateway, fleet, and certificate path for one route per Agent.
+  Not proposed; open to maintainer decision.
+- **The native legacy webhook port.** Keeps callbacks off the Gateway's main
+  port, but depends on the listener that the native plugin marks as legacy.
+  Rejected.
 - **Validate Microsoft's token in Envoy as well.** Adds defense in depth but
   needs per-app audiences and Microsoft's key set in Envoy configuration. Kept
   as an open question.
@@ -238,8 +298,12 @@ the listener itself is untested.
 - **Token checks in Envoy.** Should Envoy also validate Microsoft's token, so
   unauthenticated requests stop before the Gateway? Decided by OCE maintainers;
   the SDK check stays required either way.
-- **Request limits.** This proposal adds no rate or body-size limit to the
-  public listener beyond Envoy Gateway's defaults. Decided by OCE maintainers.
+- **Fleet.** Is sharing the private routing fleet acceptable with the proposed
+  limits, or is a separate public fleet required? Decided by OCE maintainers.
+- **Milestone.** Does a provider-authenticated public listener fit the approved
+  milestones before OAG exists? Decided by OCE maintainers.
+- **Limit values.** The body size, rate, and connection limits need values and
+  qualification on Envoy Gateway v1.6.7. Owned by the implementation PR.
 - **Cross-tenant tokens.** A token from another tenant is untested against the
   SDK check. Owned by the implementation PR.
 
