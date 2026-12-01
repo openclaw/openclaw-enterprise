@@ -4285,6 +4285,8 @@ test("native Git stages material for the verified launcher without a Git request
   assert.equal(activity.updates, 1);
   assert.equal(f.runtime.route(revision.id).state, "installed");
   assert.equal(await lookup(), undefined);
+  assert.equal(f.denials().at(-1)?.reason, "route_pending");
+  assert.equal(f.denials().at(-1)?.reasonCode, "route_not_ready");
 
   const deliver = async () => {
     activity.releases += 1;
@@ -4306,7 +4308,22 @@ test("native Git stages material for the verified launcher without a Git request
   );
   setObservationAge(0);
   assert.equal(f.runtime.route(revision.id).state, "installed");
-  assert.equal(await lookup(), undefined);
+  // Once the native launcher is released, unpermitted online lookups (such as api.github.com
+  // requests outside the network policy) are permanently disallowed rather than pending.
+  let refusedCode: string | undefined;
+  assert.equal(
+    await f.runtime.lookup(
+      { ...f.identity, bindingId: revision.egressPlan!.execution.executionId },
+      t.signal,
+      (code) => {
+        refusedCode = code;
+      },
+    ),
+    undefined,
+  );
+  assert.equal(refusedCode, "request_not_allowed");
+  assert.equal(f.denials().at(-1)?.reason, "request_not_allowed");
+  assert.equal(f.denials().at(-1)?.reasonCode, "request_not_allowed");
   assert.equal(activity.releases, 1);
 
   const recipient = preview.configurationId;

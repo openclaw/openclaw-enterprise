@@ -8,8 +8,11 @@ import {
   withComputeAbortSignal,
 } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
+import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import {
+  API_REQUEST_AUDIT_ACTIONS,
+  type AuditEvent,
   type AuthorizationDecision,
   type IAMDriver,
   NamespaceResponse,
@@ -24,9 +27,11 @@ import {
   createTestAuthPrincipal,
   signInWithEmailPassword,
   signInToControllerApp,
-} from "../helpers/auth-session.mjs";
+} from "../helpers/auth-session.ts";
 import { injectJson } from "../helpers/inject-json.ts";
+import { jsonLineDestination, requireLogRecord } from "../helpers/json-lines.ts";
 import { listen } from "../helpers/listen.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 const installationId = "ins_3033697e-6397-4cc6-9b04-8ec17af78cf1";
 const allowedNamespace = "ns_00000000-0000-4000-8000-000000000001";
@@ -300,4 +305,448 @@ test("compute operation cancellation disconnects an actual in-flight HTTP reques
 
   await assert.rejects(operation, /operation was cancelled/i);
   await requestDisconnected;
+});
+
+test("graceful shutdown keeps State open for shutdown-503 and in-flight early-rejection result audits", async (t) => {
+  const authFixture = await createTestAuthPrincipal({
+    installationId,
+    mode: "production",
+    baseURL: "https://console.oce.localhost",
+    email: "shutdown-drain-admin@example.test",
+    password: "shutdown-drain-generated-password",
+  });
+  const principal = authFixture.seed.principal;
+
+  async function startDrainApp(options?: { fail503Result?: boolean }) {
+    const logs: unknown[] = [];
+    let stateClosed = false;
+    let holdFirstHandler: Promise<void> | undefined;
+    let firstHandlerEntered: (() => void) | undefined;
+    let holdSecondPreHandler: Promise<void> | undefined;
+    let secondPreHandlerEntered: (() => void) | undefined;
+    let holdResultAppend: Promise<void> | undefined;
+    let resultAppendStarted: ((event: AuditEvent) => void) | undefined;
+    let matchHeldResult: ((event: AuditEvent) => boolean) | undefined;
+
+    const recorded: AuditEvent[] = [];
+    const baseSink = new InMemoryAuditSink();
+    const requestAuditSink = {
+      async append(event: AuditEvent) {
+        if (matchHeldResult?.(event) === true) {
+          resultAppendStarted?.(event);
+          await holdResultAppend;
+          if (options?.fail503Result && event.details?.statusCode === 503) {
+            throw new Error("Simulated result audit failure.");
+          }
+        }
+        if (stateClosed) {
+          throw new Error("State already closed before request result audit finished.");
+        }
+        await baseSink.append(event);
+        recorded.push(event);
+      },
+    };
+
+    let heldFirst = false;
+    const iam = new NativeIAMDriver({
+      loadNativeIAMState: async () => {
+        if (
+          !heldFirst &&
+          holdFirstHandler !== undefined &&
+          recorded.some((event) => event.action === API_REQUEST_AUDIT_ACTIONS.admitted)
+        ) {
+          heldFirst = true;
+          firstHandlerEntered?.();
+          await holdFirstHandler;
+        }
+        return {
+          identities: [principal],
+          groups: [],
+          memberships: [],
+          roles: [
+            {
+              id: "role-shutdown-drain",
+              namespaceId: allowedNamespace,
+              permissions: [{ action: "read", resourceKind: "namespace" }],
+            },
+          ],
+          bindings: [
+            {
+              id: "binding-shutdown-drain",
+              namespaceId: allowedNamespace,
+              subjectKind: "identity",
+              subjectId: principal.id,
+              roleId: "role-shutdown-drain",
+            },
+          ],
+          restrictions: [],
+        };
+      },
+    });
+    const controller = new OpenClawController(
+      {
+        id: installationId,
+        name: "Shutdown drain test",
+        createdAt: "2026-08-19T00:00:00.000Z",
+      },
+      { state: new InMemoryPlatformState({ auditSink: baseSink }) },
+    );
+    controller.registerDriver(iam);
+    controller.selectDriver("iam", iam.id);
+    await controller.transact(async (unit) => {
+      await unit.namespaces.createNamespace({
+        id: allowedNamespace,
+        name: "Shutdown drain tenant",
+        status: "ready",
+        createdAt: "2026-08-19T00:00:00.000Z",
+      });
+    });
+
+    const app = createFastifyApp({
+      controller,
+      iamDriver: iam,
+      resolveHarness: resolveApprovedProductionHarness,
+      auditSink: baseSink,
+      durableRequestAuditSink: requestAuditSink,
+      development: { enabled: false, installationId },
+      auth: authFixture.auth,
+      logger: createOccLogger({
+        component: "occ-api",
+        level: "info",
+        destination: jsonLineDestination(logs),
+      }),
+    });
+    let preHandlerCount = 0;
+    const responseClosedWaiters: Array<() => void> = [];
+    app.addHook("onRequest", async (request, reply) => {
+      if (request.url.startsWith("/namespaces/")) {
+        const notifyClosed = responseClosedWaiters.shift();
+        if (notifyClosed !== undefined) {
+          reply.raw.once("close", notifyClosed);
+        }
+      }
+    });
+    app.addHook("preHandler", async (request) => {
+      if (request.url.startsWith("/namespaces/")) {
+        preHandlerCount += 1;
+        if (preHandlerCount === 2 && holdSecondPreHandler !== undefined) {
+          secondPreHandlerEntered?.();
+          await holdSecondPreHandler;
+        }
+      }
+    });
+    // Mirror production composition: root onClose closes State after child routes finish draining.
+    app.addHook("onClose", async () => {
+      stateClosed = true;
+    });
+    t.after(async () => {
+      if (!stateClosed) {
+        await app.close();
+      }
+    });
+    const session = await signInToControllerApp(app, authFixture);
+    const endpoint = await app.listen({ host: "127.0.0.1", port: 0 });
+    return {
+      app,
+      endpoint,
+      session,
+      logs,
+      recorded,
+      isStateClosed: () => stateClosed,
+      expectDisconnect() {
+        const closed = Promise.withResolvers<void>();
+        responseClosedWaiters.push(() => closed.resolve());
+        return closed.promise;
+      },
+      drainEvents: () =>
+        logs
+          .map(requireLogRecord)
+          .filter(
+            ({ event }) =>
+              event === "http.audit_drain_started" || event === "http.audit_drain_finished",
+          ),
+      setFirstHandlerGate(gate: Promise<void>, onEnter: () => void) {
+        holdFirstHandler = gate;
+        firstHandlerEntered = onEnter;
+      },
+      setSecondPreHandlerGate(gate: Promise<void>, onEnter: () => void) {
+        holdSecondPreHandler = gate;
+        secondPreHandlerEntered = onEnter;
+      },
+      setResultAppendGate(
+        matcher: (event: AuditEvent) => boolean,
+        gate: Promise<void>,
+        onStart: (event: AuditEvent) => void,
+      ) {
+        matchHeldResult = matcher;
+        holdResultAppend = gate;
+        resultAppendStarted = onStart;
+      },
+    };
+  }
+
+  await t.test(
+    "holds State open until a shutdown-503 result audit settles after the initial request finishes",
+    async () => {
+      const scenario = await startDrainApp();
+      const firstEntered = Promise.withResolvers<void>();
+      const releaseFirst = Promise.withResolvers<void>();
+      const secondEntered = Promise.withResolvers<void>();
+      const releaseSecond = Promise.withResolvers<void>();
+      const audit503Started = Promise.withResolvers<AuditEvent>();
+      const release503Audit = Promise.withResolvers<void>();
+      scenario.setFirstHandlerGate(releaseFirst.promise, () => firstEntered.resolve());
+      scenario.setSecondPreHandlerGate(releaseSecond.promise, () => secondEntered.resolve());
+      scenario.setResultAppendGate(
+        (event) =>
+          event.action === API_REQUEST_AUDIT_ACTIONS.result && event.details?.statusCode === 503,
+        release503Audit.promise,
+        (event) => audit503Started.resolve(event),
+      );
+
+      // Request 1 enters the handler (admitted) and disconnects while waiting on IAM.
+      const disconnected1 = scenario.expectDisconnect();
+      const abort1 = new AbortController();
+      const req1 = fetch(`${scenario.endpoint}/namespaces/${allowedNamespace}`, {
+        headers: authenticatedHeaders(scenario.session),
+        signal: abort1.signal,
+      }).catch(() => {});
+      await firstEntered.promise;
+      abort1.abort();
+      await Promise.all([req1, disconnected1]);
+
+      // Request 2 disconnects while held in preHandler, before reaching handler admission.
+      const disconnected2 = scenario.expectDisconnect();
+      const abort2 = new AbortController();
+      const req2 = fetch(`${scenario.endpoint}/namespaces/${allowedNamespace}`, {
+        headers: authenticatedHeaders(scenario.session),
+        signal: abort2.signal,
+      }).catch(() => {});
+      await secondEntered.promise;
+      abort2.abort();
+      await Promise.all([req2, disconnected2]);
+
+      // Both sockets are closed, so app.close() immediately enters routes.onClose and waits on req1.
+      const closing = scenario.app.close();
+      await waitFor("audit drain start", () => scenario.drainEvents()[0], { timeoutMs: 5_000 });
+      assert.equal(scenario.isStateClosed(), false);
+
+      // Release req2: handler sees shutdown in progress, throws 503, and starts its result audit.
+      releaseSecond.resolve();
+      const held503Event = await audit503Started.promise;
+      assert.equal(held503Event.details?.statusCode, 503);
+
+      // Now finish req1 completely while req2's 503 result audit is still in flight.
+      releaseFirst.resolve();
+      await waitFor(
+        "first request 200 result audit",
+        () =>
+          scenario.recorded.find(
+            (event) =>
+              event.action === API_REQUEST_AUDIT_ACTIONS.result &&
+              event.details?.statusCode === 200,
+          ),
+        { timeoutMs: 5_000 },
+      );
+
+      // State must remain open and audit_drain_finished must wait for the in-flight 503 audit.
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(
+        scenario.isStateClosed(),
+        false,
+        "State closed while a shutdown-503 result audit was still in flight",
+      );
+      assert.equal(
+        scenario.drainEvents().length,
+        1,
+        "http.audit_drain_finished emitted before the shutdown-503 result audit settled",
+      );
+
+      release503Audit.resolve();
+      await closing;
+      assert.equal(scenario.isStateClosed(), true);
+      const events = scenario.drainEvents();
+      assert.equal(events.length, 2);
+      assert.equal(events[1]?.event, "http.audit_drain_finished");
+      assert.equal(events[1]?.outcome, "recorded");
+      const req2Id = held503Event.requestId;
+      assert.deepEqual(
+        scenario.recorded
+          .filter((event) => event.requestId === req2Id)
+          .map((event) => [event.action, event.outcome, event.details?.statusCode]),
+        [[API_REQUEST_AUDIT_ACTIONS.result, "failure", 503]],
+      );
+    },
+  );
+
+  await t.test(
+    "does not double-complete drain if a disconnected preHandler request reaches handler after close",
+    async () => {
+      const scenario = await startDrainApp();
+      const firstEntered = Promise.withResolvers<void>();
+      const releaseFirst = Promise.withResolvers<void>();
+      const secondEntered = Promise.withResolvers<void>();
+      const releaseSecond = Promise.withResolvers<void>();
+      scenario.setFirstHandlerGate(releaseFirst.promise, () => firstEntered.resolve());
+      scenario.setSecondPreHandlerGate(releaseSecond.promise, () => secondEntered.resolve());
+
+      const disconnected1 = scenario.expectDisconnect();
+      const abort1 = new AbortController();
+      const req1 = fetch(`${scenario.endpoint}/namespaces/${allowedNamespace}`, {
+        headers: authenticatedHeaders(scenario.session),
+        signal: abort1.signal,
+      }).catch(() => {});
+      await firstEntered.promise;
+      abort1.abort();
+      await Promise.all([req1, disconnected1]);
+
+      const disconnected2 = scenario.expectDisconnect();
+      const abort2 = new AbortController();
+      const req2 = fetch(`${scenario.endpoint}/namespaces/${allowedNamespace}`, {
+        headers: authenticatedHeaders(scenario.session),
+        signal: abort2.signal,
+      }).catch(() => {});
+      await secondEntered.promise;
+      abort2.abort();
+      await Promise.all([req2, disconnected2]);
+
+      // Drain finishes req1 and closes State while req2 is still paused in preHandler.
+      const closing = scenario.app.close();
+      await waitFor("audit drain start", () => scenario.drainEvents()[0], { timeoutMs: 5_000 });
+      releaseFirst.resolve();
+      await closing;
+      assert.equal(scenario.isStateClosed(), true);
+      assert.equal(scenario.drainEvents().length, 2);
+
+      // Releasing req2 now rejects with 503 and fails its late audit append against closed State
+      // without invoking onClose done() again or emitting a duplicate audit_drain_finished event.
+      releaseSecond.resolve();
+      await waitFor(
+        "late 503 audit failure log",
+        () =>
+          scenario.logs
+            .map(requireLogRecord)
+            .find(
+              (entry) =>
+                entry.event === "http.audit_append_failed" &&
+                entry.action === API_REQUEST_AUDIT_ACTIONS.result,
+            ),
+        { timeoutMs: 5_000 },
+      );
+      assert.equal(scenario.drainEvents().length, 2);
+    },
+  );
+
+  await t.test(
+    "reports reconcile when a shutdown-503 result audit fails during active drain",
+    async () => {
+      const scenario = await startDrainApp({ fail503Result: true });
+      const firstEntered = Promise.withResolvers<void>();
+      const releaseFirst = Promise.withResolvers<void>();
+      const secondEntered = Promise.withResolvers<void>();
+      const releaseSecond = Promise.withResolvers<void>();
+      const audit503Started = Promise.withResolvers<AuditEvent>();
+      const release503Audit = Promise.withResolvers<void>();
+      scenario.setFirstHandlerGate(releaseFirst.promise, () => firstEntered.resolve());
+      scenario.setSecondPreHandlerGate(releaseSecond.promise, () => secondEntered.resolve());
+      scenario.setResultAppendGate(
+        (event) =>
+          event.action === API_REQUEST_AUDIT_ACTIONS.result && event.details?.statusCode === 503,
+        release503Audit.promise,
+        (event) => audit503Started.resolve(event),
+      );
+
+      const disconnected1 = scenario.expectDisconnect();
+      const abort1 = new AbortController();
+      const req1 = fetch(`${scenario.endpoint}/namespaces/${allowedNamespace}`, {
+        headers: authenticatedHeaders(scenario.session),
+        signal: abort1.signal,
+      }).catch(() => {});
+      await firstEntered.promise;
+      abort1.abort();
+      await Promise.all([req1, disconnected1]);
+
+      const disconnected2 = scenario.expectDisconnect();
+      const abort2 = new AbortController();
+      const req2 = fetch(`${scenario.endpoint}/namespaces/${allowedNamespace}`, {
+        headers: authenticatedHeaders(scenario.session),
+        signal: abort2.signal,
+      }).catch(() => {});
+      await secondEntered.promise;
+      abort2.abort();
+      await Promise.all([req2, disconnected2]);
+
+      const closing = scenario.app.close();
+      await waitFor("audit drain start", () => scenario.drainEvents()[0], { timeoutMs: 5_000 });
+
+      releaseSecond.resolve();
+      const held503Event = await audit503Started.promise;
+      releaseFirst.resolve();
+      await waitFor(
+        "first request 200 result audit",
+        () =>
+          scenario.recorded.find(
+            (event) =>
+              event.action === API_REQUEST_AUDIT_ACTIONS.result &&
+              event.details?.statusCode === 200,
+          ),
+        { timeoutMs: 5_000 },
+      );
+
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(scenario.isStateClosed(), false);
+      release503Audit.resolve();
+      await closing;
+      assert.equal(scenario.isStateClosed(), true);
+      const events = scenario.drainEvents();
+      assert.equal(events.length, 2);
+      assert.equal(events[1]?.event, "http.audit_drain_finished");
+      assert.equal(events[1]?.outcome, "reconcile");
+      assert.equal(events[1]?.code, "AUDIT_RESULT_UNCONFIRMED");
+      assert.equal(events[1]?.requestId, held503Event.requestId);
+    },
+  );
+
+  await t.test(
+    "holds State open for an early-rejected 401 result audit already in flight at shutdown",
+    async () => {
+      const scenario = await startDrainApp();
+      const audit401Started = Promise.withResolvers<AuditEvent>();
+      const release401Audit = Promise.withResolvers<void>();
+      scenario.setResultAppendGate(
+        (event) =>
+          event.action === API_REQUEST_AUDIT_ACTIONS.result && event.details?.statusCode === 401,
+        release401Audit.promise,
+        (event) => audit401Started.resolve(event),
+      );
+
+      // Unauthenticated request fails in onRequest (401) and disconnects while its result audit writes.
+      const disconnected = scenario.expectDisconnect();
+      const abort = new AbortController();
+      const req = fetch(`${scenario.endpoint}/namespaces/${allowedNamespace}`, {
+        signal: abort.signal,
+      }).catch(() => {});
+      const held401Event = await audit401Started.promise;
+      abort.abort();
+      await Promise.all([req, disconnected]);
+
+      const closing = scenario.app.close();
+      await waitFor("audit drain start", () => scenario.drainEvents()[0], { timeoutMs: 5_000 });
+      assert.equal(scenario.isStateClosed(), false);
+
+      release401Audit.resolve();
+      await closing;
+      assert.equal(scenario.isStateClosed(), true);
+      const events = scenario.drainEvents();
+      assert.equal(events.length, 2);
+      assert.equal(events[1]?.event, "http.audit_drain_finished");
+      assert.equal(events[1]?.outcome, "recorded");
+      assert.deepEqual(
+        scenario.recorded
+          .filter((event) => event.requestId === held401Event.requestId)
+          .map((event) => [event.action, event.outcome, event.details?.statusCode]),
+        [[API_REQUEST_AUDIT_ACTIONS.result, "denied", 401]],
+      );
+    },
+  );
 });

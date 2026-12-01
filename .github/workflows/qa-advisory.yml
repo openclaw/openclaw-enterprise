@@ -113,7 +113,7 @@ jobs:
             installationFiles = process.env.GITHUB_EVENT_NAME === 'push' ? [] : undefined;
             qa.push(
               { installation: 'compose', preset: 'Codex', scenarios: 'console-secrets,agent-audit,http-chat', focused: false },
-              { installation: 'kubernetes', preset: 'Codex', scenarios: 'console-secrets,http-chat', focused: false },
+              { installation: 'kubernetes', preset: 'Codex', scenarios: 'console-secrets,http-chat,gateway-startup-credentials', focused: false },
               { installation: 'kubernetes', preset: 'OpenClaw', scenarios: 'http-chat', focused: true },
               { installation: 'compose', preset: 'OpenClaw', scenarios: 'http-chat', focused: true },
             );
@@ -331,8 +331,6 @@ jobs:
     env:
       # The packaged browser has Ubuntu's AppArmor user-namespace permission.
       OCC_TEST_BROWSER_EXECUTABLE: /usr/bin/google-chrome
-      # The registered plugin-install case uses this admitted curated selection.
-      OCC_TEST_CODEX_INSTALL_PLUGIN_ID: codex-plugin:linear@openai-curated-remote
       NODE_BASE_IMAGE: ${{ vars.CONTAINER_NODE_BASE_IMAGE }}
       CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
