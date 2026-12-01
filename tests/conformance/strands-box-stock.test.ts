@@ -520,7 +520,10 @@ test("stock AMD64 grants the x86-64 library directory and the receiver stays ARM
   assert.ok(amd.data["box.toml"]!.includes(exec("/usr/lib/x86_64-linux-gnu")));
   assert.doesNotMatch(amd.data["box.toml"]!, /aarch64|lib64/u);
   assert.equal(amd.pod.nodeSelector?.["kubernetes.io/arch"], "amd64");
-  for (const options of [selection(undefined, "amd64"), selection(context.namespace.name, "ppc64le")]) {
+  for (const options of [
+    selection(undefined, "amd64"),
+    selection(context.namespace.name, "ppc64le"),
+  ]) {
     assert.throws(() => render(context, options), { code: "SANDBOX_HARNESS_UNSUPPORTED" });
   }
 });
