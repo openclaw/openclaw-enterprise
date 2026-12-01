@@ -85,7 +85,12 @@ async function setup(context, { sandboxDriver } = {}) {
   const compute = createDevelopmentComputeDriver();
   const configuration = createInstallationDriverConfiguration();
   if (sandboxDriver) {
-    configuration.drivers.sandbox = { id: sandboxDriver.id };
+    // This fixture injects the Driver directly, without a package or Installation settings.
+    configuration.drivers.sandbox = {
+      id: sandboxDriver.id,
+      implementation: sandboxDriver.implementation,
+      configuration: {},
+    };
   }
   const secretDriver = createTestSecretDriver({ id: configuration.drivers.secret.id });
 
