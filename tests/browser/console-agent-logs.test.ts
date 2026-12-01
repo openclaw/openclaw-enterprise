@@ -190,6 +190,21 @@ const browser = fileBrowser();
 
 const atBottom = (node: Element) => node.scrollTop + node.clientHeight >= node.scrollHeight - 24;
 
+function logWordBounds(message: Locator, word: string) {
+  return message.evaluate((span, word) => {
+    const text = span.firstChild;
+    if (!(text instanceof Text)) {
+      throw new Error("Expected a log message");
+    }
+    const start = text.data.indexOf(word);
+    const range = globalThis.document.createRange();
+    range.setStart(text, start);
+    range.setEnd(text, start + word.length);
+    const { left, right, top, height } = range.getBoundingClientRect();
+    return { left, right, y: top + height / 2 };
+  }, word);
+}
+
 function logRequests(requests: ReturnType<typeof apiRequests>, revisionId: string) {
   return requests.filter(({ path }) => path.includes(`/deployments/${revisionId}/runtime/logs`));
 }
@@ -617,18 +632,7 @@ test("the Logs tab shows runtime status, sanitized output and follows with a cur
   await field.waitFor();
   await message.scrollIntoViewIfNeeded();
   const word = "startup";
-  const { left, right, y } = await message.evaluate((span, word) => {
-    const text = span.firstChild;
-    if (!(text instanceof Text)) {
-      throw new Error("Expected a log message");
-    }
-    const start = text.data.indexOf(word);
-    const range = globalThis.document.createRange();
-    range.setStart(text, start);
-    range.setEnd(text, start + word.length);
-    const { left, right, top, height } = range.getBoundingClientRect();
-    return { left, right, y: top + height / 2 };
-  }, word);
+  const { left, right, y } = await logWordBounds(message, word);
   await page.mouse.move(left + 1, y);
   await page.mouse.down();
   await page.mouse.move(right - 1, y, { steps: 8 });
@@ -1504,10 +1508,28 @@ test("level chips and the text filter narrow only the loaded window; download sa
   // The text filter is case-insensitive over message, subsystem and fields.
   await filters.getByRole("button", { name: "info", exact: true }).click();
   await filters.getByRole("button", { name: "unknown", exact: true }).click();
+  // At the bottom of the page, shortening the log used to move Filter away from the pointer.
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => {
+    const root = globalThis.document.documentElement;
+    return root.scrollTop > 0 && root.scrollHeight - root.scrollTop <= root.clientHeight + 1;
+  });
+  const filter = page.getByRole("searchbox", { name: "Filter" });
+  const box = await filter.boundingBox();
+  assert.ok(box);
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.click(point.x, point.y);
+  const atPointer = () =>
+    filter.evaluate(
+      (input, { x, y }) => input === globalThis.document.elementFromPoint(x, y),
+      point,
+    );
+  assert.ok(await atPointer(), "the pointer starts over Filter");
   await page.getByLabel("Filter", { exact: true }).fill("SLACK");
   await pane.getByText("model call failed").waitFor({ state: "hidden" });
   assert.equal(await pane.getByText("slow channel").isVisible(), true);
   await page.getByText(/^Showing 1 of 5 loaded lines\./).waitFor();
+  assert.ok(await atPointer(), "Filter stays under the pointer with one match");
   // Filtering never asks the server again.
   assert.equal(logRequests(requests, revisionId).length, reads);
   await page.getByLabel("Filter", { exact: true }).fill("");
@@ -3524,6 +3546,56 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   assert.equal(await status.textContent(), `Showing 0 of 0 loaded lines. ${scope}`);
 });
 
+// Font metrics put the count's wrap boundary at slightly different phone widths.
+for (const width of [348, 360]) {
+  test(`Follow keeps selected text in place when the filtered count gains a digit at ${width}px`, async (t) => {
+    const logs = await logsFixture(t);
+    logs.computeDriver.state.lines = earlierOutput(99);
+    const { fixture, namespace, agent, revisionId } = logs;
+    const { page } = await newPage(t, fixture);
+    await page.setViewportSize({ width, height: 844 });
+    await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revisionId, "logs"));
+    const pane = runtimeLogOutput(page);
+    const message = pane.getByText("earlier output 98", { exact: true });
+    await message.waitFor();
+    await page.getByLabel("Filter", { exact: true }).fill("output");
+    const status = page.getByRole("status").filter({ hasText: /^Showing / });
+    await status.filter({ hasText: /^Showing 99 of 99 loaded lines\./ }).waitFor();
+    await page.getByRole("button", { name: "Follow", exact: true }).click();
+    await message.scrollIntoViewIfNeeded();
+    assert.equal(await pane.evaluate(atBottom), true);
+    const { left, right, y } = await logWordBounds(message, "output");
+    const selection = () => page.evaluate(() => globalThis.getSelection()?.toString());
+    await page.mouse.move(left + 1, y);
+    await page.mouse.down();
+    try {
+      await page.mouse.move((left + right) / 2, y, { steps: 4 });
+      assert.equal(await selection(), "out");
+      // The count can wrap above the pane even when its scroll offset stays fixed.
+      const poll = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          url.origin === logs.fixture.origin &&
+          url.pathname === revisionLogsPath(logs) &&
+          url.searchParams.has("cursor")
+        );
+      });
+      logs.computeDriver.state.lines.push(line(1, "new output"));
+      assert.equal((await poll).status(), 200);
+      await status.filter({ hasText: /^Showing 100 of 100 loaded lines\./ }).waitFor();
+      await page.mouse.move(right - 1, y, { steps: 4 });
+      assert.equal((await logWordBounds(message, "output")).y, y);
+    } finally {
+      await page.mouse.up();
+    }
+    assert.equal(await selection(), "output");
+    logs.computeDriver.state.lines.push(line(2, "continued output"));
+    await pane.getByText("continued output", { exact: true }).waitFor();
+    assert.equal(await pane.evaluate(atBottom), true);
+    assert.equal(await selection(), "output");
+  });
+}
+
 test("Follow reports the first output after an empty tail, and a failed refresh keeps it", async (t) => {
   const logs = await logsFixture(t);
   const { computeDriver } = logs;
@@ -4154,6 +4226,7 @@ test("a Logs view that loads before its Agent page reveals opens at the newest o
   const { fixture, computeDriver, namespace, agent, revisionId } = await logsFixture(t);
   computeDriver.state.lines = [...earlierOutput(120), line(1, "newest before reveal")];
   const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
   // The overview reveals once its deployment read settles: hold that read.
   const deployment = await holdRequests(
     t,
@@ -4180,6 +4253,71 @@ test("a Logs view that loads before its Agent page reveals opens at the newest o
   await page.clock.runFor(2_000);
   await pane.getByText("followed output").waitFor();
   assert.equal(await pane.evaluate(atBottom), true);
+
+  const waitForLogRead = (parameter: "cursor" | "tailLines") =>
+    page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.origin === fixture.origin &&
+        url.pathname.endsWith(`/deployments/${revisionId}/runtime/logs`) &&
+        url.searchParams.has(parameter)
+      );
+    });
+  const selection = () => page.evaluate(() => globalThis.getSelection()?.toString());
+  const top = () => pane.evaluate((node) => node.scrollTop);
+  async function selectDuringPoll(text: string, first: number, last: number) {
+    for (let second = first; second <= last; second++) {
+      computeDriver.state.lines.push(line(second, `burst output ${second}`));
+    }
+    const message = pane.getByText(text, { exact: true });
+    await message.scrollIntoViewIfNeeded();
+    assert.equal(await pane.evaluate(atBottom), true);
+    const { left, right, y } = await logWordBounds(message, "output");
+    const before = await top();
+    await page.mouse.move(left + 1, y);
+    await page.mouse.down();
+    try {
+      await page.mouse.move((left + right) / 2, y, { steps: 4 });
+      assert.equal(await selection(), "out");
+      // Let the real cursor request start halfway through the drag.
+      const response = waitForLogRead("cursor");
+      await page.clock.runFor(2_000);
+      assert.equal((await response).status(), 200);
+      await pane.getByText(`burst output ${last}`, { exact: true }).waitFor();
+      assert.equal(await top(), before, "the drag keeps the same text under the pointer");
+      await page.mouse.move(right - 1, y, { steps: 4 });
+    } finally {
+      await page.mouse.up();
+    }
+    assert.equal(await selection(), "output");
+    await waitForIdleFetches(page);
+  }
+
+  await selectDuringPoll("earlier output 119", 3, 50);
+  computeDriver.state.lines.push(line(51, "after selection"));
+  await page.clock.runFor(2_000);
+  await pane.getByText("after selection", { exact: true }).waitFor();
+  assert.equal(await pane.evaluate(atBottom), true);
+  assert.equal(await selection(), "output");
+
+  // A failed Refresh keeps the current rows. Follow should still catch up after backoff.
+  await selectDuringPoll("burst output 49", 52, 57);
+  assert.equal(await pane.evaluate(atBottom), false);
+  computeDriver.state.readError = new Error("synthetic dependency unavailable");
+  const refresh = waitForLogRead("tailLines");
+  await page.getByRole("button", { name: "Refresh logs", exact: true }).click();
+  assert.equal((await refresh).status(), 503);
+  const error = page.locator(".log-error");
+  await error.waitFor();
+  assert.match((await error.textContent()) ?? "", /Runtime status or logs are unavailable/);
+  await waitForIdleFetches(page);
+  computeDriver.state.readError = undefined;
+  computeDriver.state.lines.push(line(58, "output after failed Refresh"));
+  await page.clock.runFor(10_000);
+  assert.equal(await pane.evaluate(atBottom), true, "Follow resumes after the failed Refresh");
+  await pane.getByText("output after failed Refresh", { exact: true }).waitFor();
+  assert.equal(await pane.evaluate(atBottom), true);
+  assert.equal(await error.isVisible(), false);
 });
 
 // Records the window's scroll offset whenever the Agent page is shown, from before the console's

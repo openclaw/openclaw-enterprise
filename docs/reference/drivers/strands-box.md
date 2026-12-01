@@ -286,11 +286,11 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   permissions, Namespace repository policy coverage across the Source, and
   `api.github.com:443` in `policy.network.endpoints`. Without
   `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
-- **Node seccomp profile:** Regenerate the node seccomp profile with
-  [`seccomp.py`](../../../deploy/runtime/strands-box/profiles/seccomp.py) or
-  [`generate-strands-box-seccomp.ts`](../../../scripts/generate-strands-box-seccomp.ts)
-  so `mount` permits flags `0x1026` (`4134`, `MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV`)
-  required by `LeafBox` `shell:spawn` when running admitted tools (`git`, `gh`, `curl`).
+- **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
+  to regenerate the profile from the node's RuntimeDefault with `seccomp.py`.
+  The stock launcher needs the private PID namespace as well as the `0x1026`
+  remount for admitted tools such as `git`, `gh` and `curl`. The receiver's
+  profile generator omits the PID namespace rule.
 
 #### Rotation and retirement limits
 
@@ -299,12 +299,20 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   restarting the Pod. Static model keys remain startup snapshots; rotate them by
   updating the Source after retirement and deploying a new revision under the
   same registration.
-- **Withdrawal and Stop:** Withdrawing a Source, requesting Stop, or revoking
-  IAM/grant access blocks new OCE HTTP chats and immediately blocks token
-  issuance, renewal, and `-refresh` delivery — even while the Worker is offline.
-  Running processes can still use already-projected static keys or already-cached
-  short-lived rotating tokens (until natural expiry) until an authorized operator
-  stops the Agent and confirms retirement. Keep the original API, Worker and
-  grant until cleanup finishes. Removing the pair disables its checks for
-  retained copies. When changing registrations, plan to use a new Agent because
-  deployment and Stop revisit earlier revisions.
+- **Withdrawal.** OCC refuses new HTTP chats when you withdraw the model Source.
+  Withdrawing only the GitHub App Source leaves the model eligible for chat.
+  The next Git refresh check refuses delivery to that revision after either
+  withdrawal, even while the Worker is offline. It also checks the Agent's
+  running state, configured grant, repository access and `credential_source:operate`
+  on each bound Source. A write that passed its last check can still finish.
+  TokenService can mint and store a new token before delivery fails, so rotation
+  can return `503` after issuance.
+- **Stop.** A running Pod can still use its static model key. A cached Git token
+  can authorize a new push until it expires or the provider revokes access.
+  Stop blocks new OCE HTTP chats. Confirm the Pod and its credential copies are
+  gone before treating the revision as retired. To invalidate a credential
+  before it expires, revoke it at the provider. This affects everyone who shares it.
+  See [Source withdrawal](../credential-sources/withdrawal.md) for recovery.
+  Keep the original API, Worker and grant until cleanup finishes. Removing
+  the pair disables its checks for retained copies. When changing registrations,
+  plan to use a new Agent because deployment and Stop revisit earlier revisions.
