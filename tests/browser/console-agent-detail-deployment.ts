@@ -23,7 +23,7 @@ import {
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
-import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.mjs";
+import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { grantRole } from "../helpers/iam-grants.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { credentialGatewayOverProviders } from "../integration/sandbox-driver-credential-fixture.ts";
@@ -208,10 +208,12 @@ test("Deployment shows a historical version's snapshot read failure and Retry re
       });
       await error.waitFor();
       await error.getByRole("button", { name: "Retry", exact: true }).click();
-      await page
-        .getByRole("tabpanel", { name: "Deployment", exact: true })
-        .locator(".version-evidence")
-        .getByRole("heading", { name: "This version’s deployment record", exact: true })
+      const versionRecord = panel.locator(".version-deployment-record");
+      // Retry recovers the snapshot. Its deployment record still has no readable work.
+      await versionRecord.getByText(READ_UNAVAILABLE, { exact: true }).waitFor();
+      assert.equal(await versionChooser(page).inputValue(), first.revision.id);
+      await versionRecord
+        .getByRole("heading", { name: "Deployment record", exact: true })
         .waitFor();
       assert.equal(new URL(page.url()).searchParams.get("revision"), first.revision.id);
       assert.equal(new URL(page.url()).searchParams.get("tab"), "deployment");
@@ -373,7 +375,7 @@ test("Agent detail separates the current version, viewed version, and latest dep
   assert.equal(await activity.getByText("Waiting for a worker claim.").count(), 0);
   await activity.getByText("Successful completion is not recorded yet.").waitFor();
   const versionRecord = await expectVersionRecord(page, "Completed");
-  await versionRecord.getByRole("heading", { name: "This version’s deployment record" }).waitFor();
+  await versionRecord.getByRole("heading", { name: "v1 deployment record", exact: true }).waitFor();
   // D331: a startup warning says what happened to the plugin, not only its code.
   await versionRecord
     .getByText(

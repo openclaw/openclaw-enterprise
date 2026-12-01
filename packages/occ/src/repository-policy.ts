@@ -120,6 +120,7 @@ export type StagedRepositoryCredentialAdmission = (input: {
   readonly source: Readonly<GitHubAppInstallationCredentialSource>;
   readonly bindings: readonly AdmittedRepositoryBinding[];
   readonly grants: readonly RepositoryNetworkGrant[];
+  readonly ceiling: RepositoryNetworkPolicyCeiling;
 }) =>
   | {
       readonly credentialRequests: readonly DeploymentRequestMatch[];
@@ -769,7 +770,8 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     const selection = { namespaceId, source, bindings: repository.resolution.bindings };
     const configured = dependencies.repositoryNetworkPolicyCeiling;
     const projectCeiling = dependencies.stagedRepositoryCeiling;
-    const admit = (grants: readonly RepositoryNetworkGrant[]) => approve({ ...selection, grants });
+    const admit = (grants: readonly RepositoryNetworkGrant[]) =>
+      approve({ ...selection, grants, ceiling: configured });
     const approvesAll = (grants: readonly RepositoryNetworkGrant[]) =>
       (admit(grants)?.credentialRequests.length ?? 0) > 0;
     return {

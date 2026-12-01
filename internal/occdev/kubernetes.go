@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -320,7 +319,9 @@ func (r *runner) importDevelopmentImage(ctx context.Context, s *developmentState
 		}
 		defer func() {
 			if _, err := r.output(context.WithoutCancel(ctx), r.engine, "image", "rm", selected); err != nil {
-				resultErr = errors.Join(resultErr, fmt.Errorf("remove development staging image: %w", err))
+				cleanupErr := fmt.Errorf("remove development staging image %s: %w", selected, err)
+				fmt.Fprintf(r.opts.Err, "Warning: could not remove development staging image %s; remove it with `%s image rm %s`: %v\n", selected, r.engine, selected, err)
+				resultErr = joinStartupCleanup(resultErr, cleanupErr)
 			}
 		}()
 	}
@@ -351,7 +352,7 @@ func (r *runner) importDevelopmentImage(ctx context.Context, s *developmentState
 	archive := filepath.Join(s.directory, developmentImportArchive(selected))
 	defer func() {
 		if err := os.Remove(archive); err != nil && !os.IsNotExist(err) {
-			resultErr = errors.Join(resultErr, fmt.Errorf("remove development image archive: %w", err))
+			resultErr = joinStartupCleanup(resultErr, fmt.Errorf("remove development image archive: %w", err))
 		}
 	}()
 	// The staging tag names one complete image once it points at the platform

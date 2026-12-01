@@ -18,7 +18,7 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import type { ControllerWorkspaceFilesAccess } from "../../apps/controller/src/gateway/contracts.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture, type fileConsoleApp } from "../helpers/console-app.mjs";
@@ -50,6 +50,7 @@ import {
   waitForEnabled,
   waitForInputValue,
   statusTone,
+  versionChooser,
 } from "./console-agents-browser-helpers.ts";
 import {
   trackSettledFetches,
@@ -70,6 +71,7 @@ import {
   DEPENDENCY_UNAVAILABLE,
   GENERIC_DENIAL,
   MALFORMED_REQUEST,
+  READ_UNAVAILABLE,
   RESOURCE_CONFLICT,
   STOP_REPEAT_CONFIRMATION,
   STOPPED_NO_VERSION,
@@ -1205,10 +1207,13 @@ export function registerDeletionAndNavigationCases(detailApp: ReturnType<typeof 
     assert.equal(backResponses.get(fixture.origin + wrongPath), 404);
     assert.equal(backResponses.get(fixture.origin + path), 200);
     await page.getByRole("heading", { name: "History Agent", exact: true }).first().waitFor();
-    await page
+    const versionRecord = page
       .getByRole("tabpanel", { name: "Deployment", exact: true })
-      .getByRole("heading", { name: "This version’s deployment record", exact: true })
-      .waitFor();
+      .locator(".version-deployment-record");
+    // The snapshot is readable, but this fixture has no deployment work for the selected version.
+    await versionRecord.getByText(READ_UNAVAILABLE, { exact: true }).waitFor();
+    assert.equal(await versionChooser(page).inputValue(), revision.id);
+    await versionRecord.getByRole("heading", { name: "Deployment record", exact: true }).waitFor();
     assert.ok(
       pathRequests(requests.slice(backRequestStart), "GET", `${path}/revisions/${revision.id}`)
         .length > 0,
