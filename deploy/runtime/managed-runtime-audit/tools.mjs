@@ -189,7 +189,7 @@ export function createToolAudit(
     }
     // Check the durable attempt before emitting a request for a call that
     // has left the cache or is being replayed after a Gateway restart.
-    if (acceptAttempt && !acceptAttempt(name)) {
+    if (acceptAttempt && !acceptAttempt(name, current)) {
       return;
     }
     if (current) {
@@ -236,6 +236,26 @@ export function createToolAudit(
       bindPendingReviews(call.identity);
     }
     return call;
+  }
+
+  function recordAdmissionRefusal(call, callerSignal) {
+    // Stock diagnostics have no attempt ID. After a refusal their call-level
+    // block could be our own, so do not report a second policy denial.
+    call.admissionRefused = true;
+    if (!call.requestAcknowledged && !call.requestQueued) {
+      call.requestQueued = true;
+      sink.emit(call.request);
+    }
+    if (!callerSignal?.aborted && !call.auditDenyRecorded) {
+      call.auditDenyRecorded = true;
+      sink.emit({
+        action: "openclaw.runtime.policy.decided",
+        ...call.identity,
+        observedBy: "gateway_hook",
+        policy: "gateway_tool_audit",
+        decision: "deny",
+      });
+    }
   }
 
   function recordApproval({
@@ -410,7 +430,15 @@ export function createToolAudit(
         event.toolName,
         eventTime(),
         "gateway_hook",
-        attemptKey ? (name) => sink.recordNativeAttempt?.(attemptKey, name, "pending") : undefined,
+        attemptKey
+          ? (name, current) => {
+              const accepted = sink.recordNativeAttempt?.(attemptKey, name, "pending");
+              if (!accepted && current) {
+                recordAdmissionRefusal(current, context.abortSignal);
+              }
+              return accepted;
+            }
+          : undefined,
       );
       if (!call) {
         return toolAdmissionRefused;
@@ -448,23 +476,7 @@ export function createToolAudit(
         if (attemptKey) {
           sink.recordNativeAttempt(attemptKey, call.identity.toolName, "refused");
         }
-        // Stock diagnostics have no attempt ID. After a refusal their call-level
-        // block could be our own, so do not report a second policy denial.
-        call.admissionRefused = true;
-        if (!call.requestAcknowledged && !call.requestQueued) {
-          call.requestQueued = true;
-          sink.emit(call.request);
-        }
-        if (!callerSignal?.aborted && !call.auditDenyRecorded) {
-          call.auditDenyRecorded = true;
-          sink.emit({
-            action: "openclaw.runtime.policy.decided",
-            ...call.identity,
-            observedBy: "gateway_hook",
-            policy: "gateway_tool_audit",
-            decision: "deny",
-          });
-        }
+        recordAdmissionRefusal(call, callerSignal);
         return toolAdmissionRefused;
       }
     },

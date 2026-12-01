@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-01 15:48"
-last_updated_session: "authoring-run/e21079c6-71b3-45b9-9320-73f9fd14701a"
+updated: "2026-12-01 23:58"
+last_updated_session: "authoring-run/f6fa40a7-2d14-47ff-bb6a-01783bc191ba"
 ---
 
 # Audit ledger flow
@@ -277,7 +277,9 @@ identify a call. Attempts use `attemptId`. Reviews use `approvalId`. Codex Guard
 is `unavailable`.
 
 The Gateway saves hashed attempt IDs and refuses repeats after restart.
-It ignores plugin-tagged starts. Only private decisions identify human reviewers.
+For tracked calls it records at most one `gateway_tool_audit` denial unless the
+caller aborted. The original attempt can finish. The Gateway ignores plugin-tagged
+starts. Only private decisions identify human reviewers.
 
 The Gateway filters IDs before SQLite saves pending decisions and updates.
 Each reason link needs a saved revocation. A batch skips blocked revisions
@@ -343,6 +345,7 @@ response establishes only the facts that the receipt owner observed.
 
 ## Changelog
 
+- 2026-12-01 23:58: Trace duplicate refusals. (authoring-run/f6fa40a7-2d14-47ff-bb6a-01783bc191ba - 1f8054c63316a51251038189da0a312c5402b46f)
 - 2026-12-01 15:48: Trace revocation delivery across revisions. (authoring-run/e21079c6-71b3-45b9-9320-73f9fd14701a - 4e2d14d0eff947c1bc3d5035e56306b21e24a632)
 
 - 2026-12-01 15:40: Trace review storage recovery. (authoring-run/12405175-ccc7-45b6-9c1b-ecbe47d28582 - 0e12ed14b7f8309db9f86f54de3b8d03e8f93629)

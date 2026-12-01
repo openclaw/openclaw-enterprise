@@ -211,6 +211,19 @@ export async function checkToolAudit(
     data: { ...legacyDenial, pluginId: "untrusted", approvalId: "forged-review" },
   });
   legacy.observeAgentEvent({ ...publicDenial, data: legacyDenial });
+  // A duplicate reaches the audit hook while the original attempt is still running.
+  // The wrapper reports only that some before-tool hook blocked it.
+  assert.equal((await oc.beforeToolCall(second, scope))?.block, true);
+  oc.observeDiagnostic(
+    {
+      ...scope,
+      toolName: second.toolName,
+      toolCallId: second.toolCallId,
+      type: "tool.execution.blocked",
+      deniedReason: "plugin-before-tool-call",
+    },
+    { trusted: true },
+  );
   native(second, { phase: "attempt_completed", outcome: "succeeded" });
   native(first, { phase: "attempt_completed", outcome: "blocked" });
   native(second, { phase: "attempt_completed", outcome: "succeeded" });
@@ -564,6 +577,22 @@ export async function checkToolAudit(
       call === first ? "blocked" : "succeeded",
     );
   }
+  const secondRows = rows.filter(({ details }) => details.toolCallId === second.toolCallId);
+  assert.deepEqual(
+    secondRows
+      .filter(({ action }) => action === prefix + "tool_attempt.admitted")
+      .map(({ details }) => details.attemptId),
+    [second.attemptId],
+  );
+  assert.deepEqual(
+    secondRows
+      .filter(
+        ({ action, details }) =>
+          action === prefix + "policy.decided" && details.decision === "deny",
+      )
+      .map(({ details }) => [details.observedBy, details.policy]),
+    [["gateway_hook", "gateway_tool_audit"]],
+  );
   const decisions = rows.filter((entry) => entry.action === resolved);
   assert.equal(decisions.length, 5);
   const automatic = decisions.find(({ details }) => details.approvalId === reviewId);
