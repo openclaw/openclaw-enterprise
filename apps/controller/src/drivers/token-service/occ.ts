@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 
 import { isName, SecretValue } from "@openclaw-enterprise/contracts";
 import type {
@@ -693,10 +693,11 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   }
 
   /** Confirm an immutable projection without returning credential material to its observer. */
-  async currentStaticVersion(
+  async verifyStaticProjection(
     source: TokenServiceSourceInstance,
+    projected: { version: string; credential: string },
     signal: AbortSignal,
-  ): Promise<string> {
+  ): Promise<boolean> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
     const found = this.ownedSource(
@@ -708,7 +709,20 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       throw new ResourceStateConflictError("The static credential source is unavailable.");
     }
     return withComputeAbortSignal(signal, () =>
-      this.store.withValue(this.storageRef(ref), async (value) => decodeCredential(value).version),
+      this.store.withValue(this.storageRef(ref), async (value) => {
+        const { credential, version } = decodeCredential(value);
+        if (projected.version !== version) {
+          return false;
+        }
+        const actual = Buffer.from(credential);
+        const candidate = Buffer.from(projected.credential);
+        if (actual.length !== candidate.length || !timingSafeEqual(actual, candidate)) {
+          throw new ResourceStateConflictError(
+            "The projected static credential does not match its Source.",
+          );
+        }
+        return true;
+      }),
     );
   }
 
