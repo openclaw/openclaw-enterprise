@@ -95,6 +95,7 @@
     "tests/conformance/openshell-oauth-wire.test.ts",
     "tests/conformance/token-service-codex-device.test.ts",
     "tests/conformance/openshell-harness-status.test.ts",
+    "tests/integration/strands-box-git.test.ts",
     "tests/conformance/strands-box-adoption.test.ts",
     "tests/conformance/strands-box-status.test.ts",
     "tests/conformance/strands-box-stock.test.ts",
@@ -400,6 +401,12 @@
       "path": "tests/conformance/openshell-harness-status.test.ts"
     },
     {
+      "path": "tests/integration/strands-box-git.test.ts",
+      "expectedTests": [
+        "stock Git destinations match real smart HTTP and the remote decides which refs may change"
+      ]
+    },
+    {
       "path": "tests/conformance/strands-box-adoption.test.ts"
     },
     {
@@ -409,6 +416,7 @@
       "path": "tests/conformance/strands-box-stock.test.ts",
       "expectedTests": [
         "only the stock supervisor receives the API key and unmasked procfs",
+        "standalone stock Git renders only admitted repositories and refuses executable grants",
         "stock configuration rejects overlapping destinations and foreign profiles",
         "stock rendering refuses credential aliases, extra authorities and another tenant"
       ]

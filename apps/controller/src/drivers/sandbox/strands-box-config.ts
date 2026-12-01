@@ -1,3 +1,4 @@
+import type { RepositoryNetworkGrant } from "@openclaw-enterprise/contracts";
 import type { StrandsBoxOptions } from "./strands-box.ts";
 
 // Reviewed whole-workload route. Box 0.3.3 formats env:// phantom
@@ -63,6 +64,43 @@ secret.inject = "phantom"
   };
 }
 
+/** Render smart HTTP only after admitting a whole-Agent repository grant.
+ * Both discovery services share a path. Only a write grant permits the push POST. */
+export function gitRoute(grants: readonly RepositoryNetworkGrant[]) {
+  const operations: { method: "GET" | "POST"; path: string }[] = [];
+  for (const { repository, access, apiLimits } of grants) {
+    if (apiLimits !== undefined) {
+      throw new Error("Git transport does not support API grants");
+    }
+    const root = `/${repository}.git`;
+    operations.push(
+      { method: "GET", path: `${root}/info/refs` },
+      { method: "POST", path: `${root}/git-upload-pack` },
+    );
+    if (access === "write") {
+      operations.push({ method: "POST", path: `${root}/git-receive-pack` });
+    }
+  }
+  const [first, ...rest] = operations;
+  if (!first) {
+    throw new Error("Git transport requires a repository grant");
+  }
+  const route = interceptedEndpoint(0, "github.com", 443, [first, ...rest]);
+  return {
+    policy: route.policy,
+    secretSources: true,
+    egress: `
+[egress.git]
+destinations = ${route.destinations}
+secret.ref = "credsd://github"
+secret.type = "token"
+secret.env = "GITHUB_TOKEN"
+secret.placement = "basic_auth"
+secret.inject = "phantom"
+`,
+  };
+}
+
 export function receiverEndpointPermits(network: StrandsBoxOptions["policy"]["network"]): string[] {
   return network.endpoints.flatMap(({ host, ports }, index) =>
     ports.map((port) => endpointPermit(index, host, port, "")),
@@ -95,7 +133,9 @@ export function boxConfigFiles({
   read: readonly string[];
   write: readonly string[];
   exec: readonly string[];
-  network: { routes: readonly { policy: string; egress: string }[] } | { receiver: string[] };
+  network:
+    | { routes: readonly { policy: string; egress: string; secretSources?: boolean }[] }
+    | { receiver: string[] };
 }) {
   const stock = "routes" in network;
   const policy = stock ? network.routes.map((route) => route.policy) : [...network.receiver];
@@ -108,7 +148,11 @@ export function boxConfigFiles({
   // Keep the original spaced TOML arrays for the production launcher.
   const array = (values: readonly string[]) =>
     `[${values.map((v) => JSON.stringify(v)).join(", ")}]`;
-  const launchMode = stock ? "" : "[experimental-features]\ncontainer-agent = true\n";
+  const features =
+    stock && network.routes.some((route) => route.secretSources)
+      ? "[experimental-features]\nsecret-sources = true\n"
+      : "";
+  const launchMode = stock ? features : "[experimental-features]\ncontainer-agent = true\n";
   const toml = `name = "${name.slice(0, 32)}"\nbox_dir = ${JSON.stringify(state)}\npolicy = ${JSON.stringify(policyFile)}\n${launchMode}[agent]\ncommand = ${array(command)}\nworkspace = ${JSON.stringify(workspace)}\n[agent.filesystem]\nread = ${JSON.stringify(grantRoots(read))}\nwrite = ${JSON.stringify(grantRoots(write))}\nexec = ${array(exec)}\n`;
   return {
     "policy.dw": policy.join("\n"),
