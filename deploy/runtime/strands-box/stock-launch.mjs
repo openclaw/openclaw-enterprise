@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { holdStockKey, requireModelKey } from "./stock-stage.mjs";
 import { prepareStockConfig, requireStockProfile, requireStockVersion } from "./stock-guard.mjs";
 import { connectStockControl, pipeStockBox } from "./stock-launch-transport.mjs";
 
@@ -20,14 +22,22 @@ async function main() {
     throw new Error();
   }
   requireStockProfile();
-  const key = process.env.OCE_STRANDS_OPENAI_KEY;
+  const manifest = JSON.parse(readFileSync("/etc/strands-box/workload.json", "utf8"));
+  const supplied = process.env.OCE_STRANDS_OPENAI_KEY;
   delete process.env.OCE_STRANDS_OPENAI_KEY;
-  if (!key || !/^[!-~]{16,4096}$/u.test(key) || key.startsWith("strands_box_")) {
+  const podUid = process.env.OCE_STRANDS_POD_UID;
+  const staged = manifest.stockStaged !== undefined;
+  if (
+    manifest.stockTransport !== true ||
+    (staged ? supplied !== undefined || !podUid : podUid !== undefined)
+  ) {
     throw new Error();
   }
+  let key = staged ? undefined : requireModelKey(supplied);
   const env = { HOME: "/home/node", PATH: process.env.PATH, EXPERIMENTAL_LINUX_SUPPORT: "TRUE" };
   await requireStockVersion(executable, env, shutdown.signal);
-  const config = prepareStockConfig();
+  const input = readFileSync("/etc/strands-box/box.toml");
+  const config = prepareStockConfig(input.toString());
   const control = await connectStockControl(undefined, undefined, shutdown.signal);
   if (shutdown.signal.aborted) {
     control.destroy();
@@ -36,6 +46,22 @@ async function main() {
   // Only Box run receives the real value. Its env:// route substitutes the
   // placeholder in the nested namespace. Never forward raw Box diagnostics.
   try {
+    if (staged) {
+      stopBox = () => control.destroy();
+      key = await holdStockKey(
+        control,
+        manifest.stockStaged,
+        podUid,
+        input,
+        readFileSync("/etc/strands-box/policy.dw"),
+        undefined,
+        undefined,
+        shutdown.signal,
+      );
+      if (shutdown.signal.aborted) {
+        return;
+      }
+    }
     const box = spawn(executable, ["run", "--config", config], {
       env: { ...env, OPENAI_API_KEY: key },
       stdio: ["pipe", "pipe", "ignore"],

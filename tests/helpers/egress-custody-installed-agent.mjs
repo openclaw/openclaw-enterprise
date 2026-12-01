@@ -5,7 +5,7 @@ import { record } from "./egress-observation-values.ts";
 import { selectLiveControllerPods } from "./egress-installed-stack.mjs";
 import { observeInstalledProtection } from "./egress-installed-agent.mjs";
 import { protectedConfigurationBody } from "./egress-connected-inputs.mjs";
-import { credentialFreeRepository } from "../fixtures/egress-custody-repository-origin.mjs";
+import { credentialFreeRepository } from "../fixtures/egress-custody-repository-origin.ts";
 
 export async function admitRepositoryAgent(
   setup,
