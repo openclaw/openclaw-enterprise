@@ -110,9 +110,10 @@ Pending-read stories use the real client's 15-second timeout; reset them to repl
 loading.
 
 In **Pages → Agent detail → Direct Agent grant roster**, expand **Morgan Chen**
-to see the full Principal ID and a single **Research chat** binding. It shows
-**View Agent in OCC**, **Chat access**, and **Stop Agent**. Open **Technical
-details** to see `agent:read`, `agent:operate`, and the IDs. Expand **Avery Patel**
+to see the full Principal ID and compare **Research chat** and **Research
+support**. Each row shows its scope, exact Agent permissions, and their meaning.
+Open **Role and binding IDs** to inspect both IDs. Open the **Actions** menu
+to check the removal confirmation. Expand **Avery Patel**
 to compare the administration binding. Expand the separate read-only Principal to see
 the **Research support** binding. The read-only Principal
 uses the ID because no name is available. The Service Principal is listed

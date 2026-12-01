@@ -7,6 +7,7 @@ import {
 } from "../api-client.mjs";
 import {
   button,
+  dismissOnBackdrop,
   element,
   revealStatus,
   setStatusTone,
@@ -61,25 +62,28 @@ function subjectLabel({ subjectKind, subjectId }: PolicyBinding) {
 
 const viewAgentLabel = "View Agent in OCC";
 
-function bindingCapabilities(role: PolicyRole | undefined, isPrincipal: boolean): string {
-  if (!role) {
+function bindingCapabilities(
+  permissions: PolicyRole["permissions"] | undefined,
+  isPrincipal: boolean,
+): string {
+  if (!permissions) {
     return "Permissions unavailable";
   }
-  if (!role.permissions.length) {
-    return "No permissions listed";
+  if (!permissions.length) {
+    return "No Agent permissions";
   }
   const labels = new Set<string>();
-  for (const { resourceKind, action } of role.permissions) {
-    if (resourceKind === "agent" && action === "read") {
+  for (const { action } of permissions) {
+    if (action === "read") {
       labels.add(viewAgentLabel);
-    } else if (resourceKind === "agent" && action === "operate") {
+    } else if (action === "operate") {
       if (isPrincipal) {
         labels.add("Chat access");
         labels.add("Stop Agent");
       } else {
         labels.add("Operate Agent");
       }
-    } else if (resourceKind === "agent" && action === "administer") {
+    } else if (action === "administer") {
       labels.add("Administer Agent");
     } else {
       labels.add("Other permissions");
@@ -127,7 +131,7 @@ function directGrantLabel(grants: readonly DirectGrant[]) {
 // reads the policy: the page rereads the caller's permission answers, which audit nothing.
 export function renderAgentAccess(
   context: AgentAccessContext,
-  agent: Pick<Agent, "id">,
+  agent: Pick<Agent, "id" | "name">,
   {
     onDenied,
     onWriting,
@@ -416,10 +420,10 @@ export function renderAgentAccess(
       const list = isPrincipal ? principals : others;
       list.append(element("li", {}, row));
       if (key === focusedSubject) {
-        const technicalDetails = Array.from(
+        const bindingIds = Array.from(
           row.querySelectorAll<HTMLDetailsElement>("details[data-binding-details]"),
         ).find((details) => details.dataset.bindingDetails === focusedBinding);
-        restoreFocus = technicalDetails?.querySelector<HTMLElement>(":scope > summary") ?? summary;
+        restoreFocus = bindingIds?.querySelector<HTMLElement>(":scope > summary") ?? summary;
       }
     }
     if (principals.childElementCount) {
@@ -515,21 +519,36 @@ export function renderAgentAccess(
     }: { blocked: boolean; isPrincipal: boolean; detailsOpen: boolean },
   ) {
     const title = role ? (role.name ?? "Unnamed role") : "Role unavailable";
-    const permissions = role?.permissions
-      .map(({ resourceKind, action }) => `${resourceKind}: ${action}`)
-      .join(", ");
+    const permissions = role?.permissions.filter(({ resourceKind }) => resourceKind === "agent");
     const descriptionId = `agent-access-binding-${encodeURIComponent(binding.id)}`;
-    // Removal deletes this binding at once; other bindings for this subject are not changed.
-    const remove = button("Remove binding", () => void removeBinding(binding), {
-      tone: "danger",
-      disabled: blocked,
+    const actionsId = `${descriptionId}-actions`;
+    const trigger = element(
+      "button",
+      {
+        type: "button",
+        className: "button button--sm agent-access-actions-trigger",
+        "aria-label": `Actions for ${title}`,
+        popovertarget: actionsId,
+        disabled: blocked,
+      },
+      "⋯",
+    );
+    const actions = element("div", {
+      id: actionsId,
+      className: "menu agent-access-actions",
+      popover: "auto",
     });
-    remove.setAttribute("aria-describedby", descriptionId);
+    actions.append(
+      button("Remove binding", () => {
+        actions.hidePopover();
+        trigger.focus();
+        confirmRemoveBinding(binding, title);
+      }),
+    );
     const details = element(
       "details",
       { className: "agent-access-binding-details", "data-binding-details": binding.id },
-      element("summary", { "aria-describedby": descriptionId }, "Technical details"),
-      ...(permissions ? [element("p", { className: "hint" }, permissions)] : []),
+      element("summary", { "aria-describedby": descriptionId }, "Role and binding IDs"),
       element(
         "p",
         { className: "hint" },
@@ -551,11 +570,59 @@ export function renderAgentAccess(
         "div",
         {},
         element("strong", { id: descriptionId }, title),
-        element("p", { className: "hint" }, bindingCapabilities(role, isPrincipal)),
+        element("p", { className: "hint" }, "Scope: This Agent"),
         details,
       ),
-      remove,
+      element(
+        "div",
+        {},
+        element(
+          "div",
+          { className: "agent-access-permissions" },
+          ...(permissions ?? []).map(({ resourceKind, action }) =>
+            element("code", {}, `${resourceKind}:${action}`),
+          ),
+        ),
+        element("p", { className: "hint" }, bindingCapabilities(permissions, isPrincipal)),
+      ),
+      element("div", { className: "agent-access-action-cell" }, trigger, actions),
     );
+  }
+
+  function confirmRemoveBinding(binding: PolicyBinding, roleName: string) {
+    const subject = state.names.get(binding.subjectId) ?? binding.subjectId;
+    const titleId = "agent-access-remove-title";
+    const descriptionId = "agent-access-remove-description";
+    const dialog = element("dialog", {
+      className: "dialog",
+      "aria-labelledby": titleId,
+      "aria-describedby": descriptionId,
+    });
+    dialog.append(
+      element("h2", { id: titleId }, "Remove binding?"),
+      element(
+        "p",
+        { id: descriptionId },
+        `Remove the ${roleName} binding for ${subject} on ${agent.name}? Other grants may still provide Agent access.`,
+      ),
+      element(
+        "div",
+        { className: "dialog-actions" },
+        button("Cancel", () => dialog.close()),
+        button(
+          "Remove binding",
+          () => {
+            dialog.close();
+            void removeBinding(binding);
+          },
+          { tone: "danger" },
+        ),
+      ),
+    );
+    dismissOnBackdrop(dialog);
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    section.append(dialog);
+    dialog.showModal();
   }
 
   // The two lists are read one at a time: a reader whose administration ended is refused, and

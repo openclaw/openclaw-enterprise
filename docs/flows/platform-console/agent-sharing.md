@@ -72,7 +72,8 @@ The panel filters the binding list to the current Namespace and exact Agent.
 It groups bindings by subject kind and ID and reads Role permissions from the
 already loaded list. A human Principal row can show a direct browser grant;
 it does not make an admission decision. Expand a row to inspect the full
-Principal ID, Roles, and bindings, including bindings whose Role is not listed.
+Principal ID, Role names, exact Agent permissions, and binding scope. If a Role
+is unavailable, the row still provides the Role and binding IDs.
 
 If it lists a human Principal, the panel requests the optional names for the
 exact Agent. The route in `apps/controller/src/index.ts` uses the existing human
@@ -118,7 +119,9 @@ five requests of up to 15 s each, about 75 s. Session expiry and sign-out still 
 
 `apps/controller/src/console/agents/access.mts:renderAgentAccess`
 
-Removal addresses only the selected Agent binding. The request client's existing
+The binding's Actions menu opens a confirmation that names the subject, Role,
+and Agent. Cancel closes the confirmation. Confirm sends the removal request
+for the selected Agent binding. The request client's existing
 success envelope handling also accepts the API's empty `204` deletion response.
 The panel retains discovery grants and explains other possible access sources.
 

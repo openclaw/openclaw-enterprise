@@ -4146,9 +4146,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 
 .agent-access-grant {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  align-items: start;
   gap: var(--space-4);
   padding-block: var(--space-3);
   border-top: 1px solid var(--color-border);
@@ -4157,6 +4157,22 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 
 .agent-access-grant p {
   margin-block: var(--space-1);
+}
+
+.agent-access-permissions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+
+.agent-access-permissions code {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding-inline: var(--space-1);
+}
+
+.agent-access-actions-trigger {
+  min-width: var(--control-h-sm);
 }
 
 .agent-access-binding-details > summary {
@@ -4183,9 +4199,12 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   }
 
   .agent-access-grant {
-    flex-direction: column;
-    align-items: flex-start;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--space-2);
+  }
+
+  .agent-access-action-cell {
+    grid-area: 1 / 2;
   }
 }
 
@@ -4564,7 +4583,7 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .plugin-actions-trigger {
   margin-inline-start: auto;
 }
-.plugin-actions {
+:is(.plugin-actions, .agent-access-actions) {
   inset: auto;
   position-area: bottom span-left;
   position-try-fallbacks: flip-block;

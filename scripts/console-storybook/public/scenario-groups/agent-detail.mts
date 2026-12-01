@@ -165,6 +165,7 @@ export function createAgentDetailScenarios({
   const adminPrincipal = "prn_7b422ce0-028e-46b2-aec2-f59a1340ae0c";
   const subjects = [
     [chatPrincipal, 2],
+    [chatPrincipal, 1],
     [adminPrincipal, 3],
     ["prn_05d55728-7dc3-45c0-856c-8f2dc196db1f", 1],
     ["spn_2faa7861-3d15-4e44-8f25-85917c574c9d", 1],
@@ -815,7 +816,7 @@ export function createAgentDetailScenarios({
           "Enter prn_person-demo as the existing Principal ID.",
           "Review the native-access disclosure and acknowledge it.",
           "Tab to Share Agent, press Enter once, and confirm focus remains on Share Agent when Agent access is shared.",
-          "Expand the Principal row. Select Remove binding on the direct Agent binding to remove it immediately; Namespace discovery remains.",
+          "Expand the Principal row. Open the binding’s Actions menu and select Remove binding. Confirm the removal and check that Namespace discovery remains.",
         ],
       },
       agentDirectGrantRoster: {
@@ -834,9 +835,9 @@ export function createAgentDetailScenarios({
           "Inspect direct grants by account display name when available. This is not a directory or an effective-access report.",
         steps: [
           "Compare Morgan Chen's chat grant to Avery Patel's administration grant.",
-          "Open Morgan Chen's row to see the full Principal ID. Research chat shows View Agent in OCC, Chat access, and Stop Agent.",
-          "Open Technical details to see both agent:read and agent:operate along with the Role and binding IDs.",
-          "Expand Avery Patel and the separate read-only Principal. Both show the same Technical details control, with the capabilities for their own Role.",
+          "Open Morgan Chen's row to compare Research chat and Research support. The scope and permission codes are visible for each binding.",
+          "Open Role and binding IDs for Research chat, then open its Actions menu. Select Remove binding and cancel the confirmation.",
+          "Expand Avery Patel and the separate read-only Principal. Compare the exact permissions for their Roles.",
           "The read-only Principal uses the full ID because no account name is available. The Service Principal is listed separately.",
         ],
         gap: "Simulated policy state and writes; no deployed Agent, account directory, or effective access check.",
@@ -859,7 +860,7 @@ export function createAgentDetailScenarios({
         description:
           "A binding whose Role was not listed stays visible without a guessed browser grant. Refresh sharing reads the current Role and restores the label.",
         steps: [
-          "Expand the Principal marked Browser grant unknown. Open the binding's Technical details to see the Role and binding IDs.",
+          "Expand the Principal marked Browser grant unknown. The binding shows Permissions unavailable. Open Role and binding IDs to see both IDs.",
           "Select Refresh sharing. The row shows Open Agent UI · administer when the Role is returned.",
         ],
       },
@@ -939,7 +940,9 @@ export function createAgentDetailScenarios({
         actions: [
           ...shareExistingPerson,
           { selector: ".agent-access-roster > li > details > summary", click: true },
+          { selector: ".agent-access-actions-trigger", click: true },
           click("Remove binding"),
+          { selector: ".agent-access dialog .button--danger", click: true },
         ],
         description:
           "The selected direct Agent binding was removed. Namespace discovery and unrelated grants are preserved.",

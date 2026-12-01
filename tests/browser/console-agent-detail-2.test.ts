@@ -872,7 +872,12 @@ test("Agent sharing grants existing people exact discovery and native access, th
     .getByRole("list", { name: "Principal grants" })
     .locator(":scope > li > details > summary")
     .click();
+  await panel.getByRole("button", { name: /^Actions for / }).click();
   await panel.getByRole("button", { name: "Remove binding", exact: true }).click();
+  await panel
+    .getByRole("dialog", { name: "Remove binding?" })
+    .getByRole("button", { name: "Remove binding", exact: true })
+    .click();
   await panel.getByText("Binding removed.", { exact: false }).waitFor();
   await panel.screenshot({ path: join(artifacts, "agent-sharing-removed.png") });
   const after: unknown = await fixture.addedAccessBindings(namespace.id);

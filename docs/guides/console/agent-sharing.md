@@ -32,8 +32,9 @@ happened to an earlier unanswered request.
 ## Remove a direct grant
 
 Under **Direct Agent grants**, find the person's account name or Principal ID.
-Expand the row to verify the full Principal ID and see its bindings. Find the
-applicable Role and select **Remove binding** next to it.
+Expand the row to verify the full Principal ID and compare each binding’s Role,
+permissions, and scope. Open the binding’s **Actions** menu, select **Remove
+binding**, and confirm the person, Role, and Agent before removing it.
 Namespace discovery remains, and other grants, groups
 or Installation administration may still provide access. The console does not
 delete the person, Agent or Roles. People without Installation administration

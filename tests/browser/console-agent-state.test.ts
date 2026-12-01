@@ -2114,18 +2114,33 @@ test("Access groups exact Agent grants and removes only the selected binding", a
   await administration.getByText("Administer Agent", { exact: true }).waitFor();
   await researchChat.getByText("Chat access · Stop Agent", { exact: true }).waitFor();
   assert.equal(await bindingRows.getByText("View Agent in OCC", { exact: true }).count(), 0);
-  await administration.getByText("Technical details", { exact: true }).click();
-  await researchChat.getByText("Technical details", { exact: true }).click();
+  // Exact permissions and the target scope are readable before opening the IDs disclosure.
+  await administration.getByText("agent:administer", { exact: true }).waitFor();
+  await researchChat.getByText("agent:operate", { exact: true }).waitFor();
+  await researchChat.getByText("Scope: This Agent", { exact: true }).waitFor();
+  await administration.getByText("Role and binding IDs", { exact: true }).click();
+  await researchChat.getByText("Role and binding IDs", { exact: true }).click();
   await administration.getByText(admin.roleId, { exact: true }).waitFor();
   await administration.getByText(admin.bindingId, { exact: true }).waitFor();
-  await administration.getByText("agent: administer", { exact: true }).waitFor();
+  const actions = administration.getByRole("button", {
+    name: "Actions for Runtime administration",
+  });
+  await actions.click();
+  await administration.getByRole("button", { name: "Remove binding", exact: true }).click();
+  const confirmation = panel.getByRole("dialog", { name: "Remove binding?" });
+  await confirmation.getByText(/Runtime administration/).waitFor();
+  await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.equal(await actions.evaluate((button) => button === document.activeElement), true);
+  await administration.getByText(admin.bindingId, { exact: true }).waitFor();
 
+  await actions.click();
+  await administration.getByRole("button", { name: "Remove binding", exact: true }).click();
   const deleted = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === `${policyPath}/access-bindings/${admin.bindingId}` &&
       response.request().method() === "DELETE",
   );
-  await administration.getByRole("button", { name: "Remove binding", exact: true }).click();
+  await confirmation.getByRole("button", { name: "Remove binding", exact: true }).click();
   assert.equal((await deleted).status(), 204);
   await panel.getByText("Binding removed.", { exact: false }).waitFor();
   const summaryLabel = row.locator(":scope > summary");
@@ -2172,20 +2187,20 @@ test("A return to the Access tab after a revoke shows the member notice, audited
   const accessTab = page.getByRole("tab", { name: "Access", exact: true });
   const configurationTab = page.getByRole("tab", { name: "Configuration", exact: true });
   const loaded = page.getByText("Current policy loaded.", { exact: true });
-  const remove = page.getByRole("button", { name: "Remove binding", exact: true });
+  const bindingActions = page.getByRole("button", { name: /^Actions for / });
   await accessTab.click();
   await loaded.waitFor();
   await page
     .getByRole("list", { name: "Principal grants" })
     .locator(":scope > li > details > summary")
     .click();
-  await waitForEnabled(remove.first());
+  await waitForEnabled(bindingActions.first());
   await configurationTab.click();
   await waitForIdleFetches(page);
   // An administrator's return reads the policy again and shows it as before.
   let sent = requests.length;
   await accessTab.click();
-  await waitForEnabled(remove.first());
+  await waitForEnabled(bindingActions.first());
   await waitForIdleFetches(page);
   assert.equal(await loaded.isVisible(), true);
   assert.equal(policyReads(sent).length, 2);
@@ -2203,7 +2218,7 @@ test("A return to the Access tab after a revoke shows the member notice, audited
   await waitForIdleFetches(page);
   sent = requests.length;
   await accessTab.click();
-  await waitForEnabled(remove.first());
+  await waitForEnabled(bindingActions.first());
   await waitForIdleFetches(page);
   assert.equal(policyReads(sent).length, 2);
   assert.equal(await shared.isVisible(), true);
@@ -2220,7 +2235,7 @@ test("A return to the Access tab after a revoke shows the member notice, audited
   await waitForIdleFetches(page);
   assert.equal(await accessTab.count(), 0);
   assert.equal(await loaded.count(), 0);
-  assert.equal(await remove.count(), 0);
+  assert.equal(await bindingActions.count(), 0);
   assert.equal(policyReads(sent).length, 1);
   assert.equal(iamDenials().length, 1);
 
@@ -2247,7 +2262,7 @@ test("A return to the Access tab after a revoke shows the member notice, audited
     .locator(":scope > li > details > summary")
     .first()
     .click();
-  await waitForEnabled(remove.first());
+  await waitForEnabled(bindingActions.first());
   assert.equal(iamDenials().length, 1);
 });
 
