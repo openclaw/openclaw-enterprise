@@ -51,6 +51,47 @@ index 3b0e0d28c1febc8ffa294a576bd949f7900b0b2b..9e8b771f7596dab03e08ede5e66c0883
    </Accordion>
    <Accordion title="api.runtime.logging">
      Logging.
+diff --git a/src/agents/node-plugin-tools.test.ts b/src/agents/node-plugin-tools.test.ts
+index 576e23bee5eee77d5c3e8e7e6d060edf186816bd..048e42c9b967ffe95c7ae3d18493ef5f10759ffa 100644
+--- a/src/agents/node-plugin-tools.test.ts
++++ b/src/agents/node-plugin-tools.test.ts
+@@ -192,7 +192,11 @@ function expectInvocation(
+       timeoutMs: mcp ? 120_000 : 30_000,
+       ...params,
+     },
+-    { scopes: ["operator.write"], ...(signal ? { signal } : {}) },
++    {
++      scopes: ["operator.write"],
++      nodeInvokeToolCallId: expect.any(String),
++      ...(signal ? { signal } : {}),
++    },
+   );
+ }
+
+@@ -291,6 +295,10 @@ describe("materializeNodeTools", () => {
+       { idempotencyKey: "turn-2:exec_0", params: { text: "second" } },
+       { idempotencyKey: "turn-1:exec_0", params: { text: "first" } },
+     ]);
++    // A replay shares the original model tool ID. Its dispatch key also contains a turn ID.
++    expect(
++      vi.mocked(callGatewayTool).mock.calls.map((call) => call[3]?.nodeInvokeToolCallId),
++    ).toEqual(["exec_0", "exec_0", "exec_0"]);
+   });
+
+   it("materializes connected node plugin tools and invokes their node command", async () => {
+@@ -609,7 +617,11 @@ describe("materializeNodeTools", () => {
+         nodeId: "node-c",
+         params: { server: "docs", tool: "search_c", arguments: {} },
+       }),
+-      { scopes: ["operator.write"], signal: expect.any(AbortSignal) },
++      {
++        scopes: ["operator.write"],
++        nodeInvokeToolCallId: expect.any(String),
++        signal: expect.any(AbortSignal),
++      },
+     );
+   });
+
 diff --git a/src/agents/openclaw-plugin-tools.ts b/src/agents/openclaw-plugin-tools.ts
 index 32d0bcfeb351928abe6e21d2b20796b9f5e7c930..68bf5eab15c1a939137f28d572443d78a4771e59 100644
 --- a/src/agents/openclaw-plugin-tools.ts
@@ -69,7 +110,7 @@ index 32d0bcfeb351928abe6e21d2b20796b9f5e7c930..68bf5eab15c1a939137f28d572443d78
          const payload = isRecord(raw) && "payload" in raw ? raw.payload : raw;
          if (mcpTool) {
 diff --git a/src/agents/tools/gateway.hosted-routing.test.ts b/src/agents/tools/gateway.hosted-routing.test.ts
-index 36e9a5f0fde3823bf726c3096d998079737537a1..20115ea939232bf9ac1585e935a01faaa192d4c7 100644
+index 36e9a5f0fde3823bf726c3096d998079737537a1..88846849815955d8fb2195c45ce07679c457abcb 100644
 --- a/src/agents/tools/gateway.hosted-routing.test.ts
 +++ b/src/agents/tools/gateway.hosted-routing.test.ts
 @@ -239,6 +239,28 @@ describe("Gateway tool identity and hosted routing", () => {
@@ -83,8 +124,8 @@ index 36e9a5f0fde3823bf726c3096d998079737537a1..20115ea939232bf9ac1585e935a01faa
 +        {},
 +        {
 +          nodeId: "n1",
-+          command: "mcp.tools.call",
-+          params: { toolCallId: "forged" },
++          command: "mcp.tools.call.v1",
++          params: { server: "docs", tool: "search", arguments: { toolCallId: "forged" } },
 +          idempotencyKey: "forged",
 +        },
 +        { nodeInvokeToolCallId: "call-bound" },
