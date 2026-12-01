@@ -696,8 +696,12 @@ function pluginRuntimeHelpers(
   includeOpenClawInstaller: boolean,
   includeWorkspaceProbeTransport = false,
   inspectedWorkspace = false,
-  computeOwnedCodex = false,
+  codexOwner?: "compute" | "provider",
 ): string {
+  // Provider-owned commands must match the stored admission byte for byte. Managed
+  // PAT launches already skip disabled-only preparation with the transport verifier.
+  const skipDisabledCatalog =
+    codexOwner === "provider" ? "" : " || !hasEnabledPluginSelections(runtime)";
   // Keep the shared OpenShell launcher within its command size limit.
   const transport = includeWorkspaceProbeTransport
     ? {
@@ -1211,7 +1215,7 @@ function startPluginRuntimeStatusServer(readiness) {
       return;
     }
 ${
-  computeOwnedCodex
+  codexOwner === "compute"
     ? `    if (request.method === "GET" && pathname === "/runtime/codex-attempts" && audit) {
       return audit.serve(request, response);
     }
@@ -2279,7 +2283,7 @@ async function installCodexPlugins(runtime, failures = [], request) {
   if (Object.keys(selections).length > 0 && typeof request !== "function") {
     throw new Error("Codex plugin preparation requires a native request caller.");
   }
-  if (process.env.CODEX_LOGIN_MODE === "api_key") {
+  if (process.env.CODEX_LOGIN_MODE === "api_key"${skipDisabledCatalog}) {
     return disableCodexSelectionsWithoutChatGptLogin(selections, failures, request);
   }
   const deadline = Date.now() + CODEX_PLUGIN_RUNTIME_INSTALL_DEADLINE_MS;
@@ -4511,7 +4515,7 @@ const { mkdirSync, mkdtempSync, rmSync } = require("node:fs");
 const { spawn, spawnSync } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
 
-${pluginRuntimeHelpers(!withNode, false, false, computeOwned)}
+${pluginRuntimeHelpers(!withNode, false, false, computeOwned ? "compute" : "provider")}
 ${AUTH_PROBE_FAILURE_HELPER}
 ${CODEX_FAILURE_OUTPUT_CLASS_HELPER}
 ${CODEX_STDERR_FILTER_HELPER}
@@ -5907,9 +5911,12 @@ export const PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
 export const COMPUTE_AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   nodeProgramArguments(agentRuntimeEntrypoint({ withNode: true, computeOwned: true })),
 );
+// This child must fit the 64 KiB command budget with audit reporting enabled.
+// Quality 8 leaves room for the launcher and keeps module initialization fast.
 export const COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  nodeProgramArguments(
+  compactNodeChildArguments(
     agentRuntimeEntrypoint({ withNode: true, computeOwned: true, protected: true }),
+    8,
   ),
 );
 

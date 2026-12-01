@@ -63,7 +63,7 @@
     "tests/integration/profile-renderer.test.ts",
     "tests/integration/production-keycloak-profile.test.ts",
     "tests/integration/database-snapshot-ordering.test.ts",
-    "tests/integration/profile-public-github-read.test.mjs",
+    "tests/integration/profile-public-github-read.test.ts",
     "tests/integration/profile-preflight-chart-parity.test.ts",
     "tests/conformance/runtime-logs-content.test.ts",
     "tests/conformance/runtime-logs-container-wire.test.ts",
@@ -83,6 +83,7 @@
     "tests/conformance/update-contributors.test.ts",
     "tests/conformance/socket-directory.test.ts",
     "tests/conformance/temporary-directory.test.ts",
+    "tests/conformance/postgres-backend-state.test.ts",
     "tests/integration/production-controller-security.test.ts",
     "tests/conformance/kubernetes-runtime-credentials.test.ts",
     "tests/conformance/openshell-gateway-wire.test.ts",
@@ -461,6 +462,13 @@
       "path": "tests/conformance/temporary-directory.test.ts"
     },
     {
+      "path": "tests/conformance/postgres-backend-state.test.ts",
+      "expectedTests": [
+        "Backend cleanup releases its client and preserves the write failure when rollback also fails",
+        "Backend binding fault applies once across leases and never to a direct pool query"
+      ]
+    },
+    {
       "path": "tests/conformance/utils.test.ts"
     },
     {
@@ -499,8 +507,9 @@
       ]
     },
     {
-      "path": "tests/integration/profile-public-github-read.test.mjs",
+      "path": "tests/integration/profile-public-github-read.test.ts",
       "expectedTests": [
+        "Codex profile admits the public GitHub reader only when selected",
         "Codex profile pairs tokenless public GitHub reader and the revision's exact network peer"
       ]
     },
@@ -797,7 +806,7 @@
         "Codex runtime cannot report installation success when its deadline expires before the first attempt",
         "Codex selected-plugin search stops before writes or continuation when its budget expires",
         "Codex runtime helper keeps pre-install native uncertainty generic",
-        "Codex runtime keeps disabled selected plugins default-denied while preserving install identity",
+        "Codex keeps disabled selections default-denied without remote plugin requests",
         "Codex runtime installs and reports only enabled selections in mixed plugin sets",
         "Codex runtime helper fails before readiness when catalog identity is absent",
         "Codex runtime helper rejects catalog drift before app grants and readiness",
