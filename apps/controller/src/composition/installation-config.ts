@@ -1972,11 +1972,12 @@ async function composeInstallationConfiguration(
         ? {}
         : {
             gatewayRuntimeAuditTarget: {
-              endpoint: `https://openclaw-enterprise-runtime-audit.${chartAudit.namespace}.svc:${chartAudit.port}/internal/runtime-audit`,
+              endpoint: chartAudit.endpoint,
               caBundle: await readPublicCaBundle(CHART_RUNTIME_AUDIT_CA_PATH),
               peer: {
                 namespace: chartAudit.namespace,
-                port: chartAudit.port,
+                // The existing Gateway policy follows the named API Pod port after a rollout.
+                port: "runtime-audit",
                 podLabels: {
                   "app.kubernetes.io/name": "openclaw-enterprise",
                   "app.kubernetes.io/instance": chartAudit.release,

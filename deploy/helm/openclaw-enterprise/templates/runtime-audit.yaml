@@ -1,5 +1,4 @@
 {{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled }}
-{{- $port := include "openclaw.runtimeAuditPort" . }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Issuer
@@ -60,7 +59,7 @@ spec:
     app.kubernetes.io/component: api
   ports:
     - name: runtime-audit
-      port: {{ $port }}
+      port: {{ include "openclaw.runtimeAuditServicePort" . }}
       targetPort: runtime-audit
 ---
 apiVersion: networking.k8s.io/v1
@@ -88,5 +87,5 @@ spec:
               openclaw.dev/workload-role: gateway
       ports:
         - protocol: TCP
-          port: {{ $port }}
+          port: runtime-audit
 {{- end }}

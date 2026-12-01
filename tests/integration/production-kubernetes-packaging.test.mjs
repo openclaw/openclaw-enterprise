@@ -1,3 +1,4 @@
+import { chartRuntimeAudit } from "../../apps/controller/src/composition/control-plane-audit.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
 import assert from "node:assert/strict";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
@@ -81,19 +82,25 @@ const execute = promisify(execFile);
 test("the single audit switch configures private Gateway HTTPS and scopes audit Secrets", async () => {
   const cases = [
     { audit: false, routing: true },
-    { audit: true, routing: true },
-    { audit: true, routing: true, apiPort: 10445 },
+    { audit: true, routing: true, listenerPort: 10445 },
+    { audit: true, routing: true, apiPort: 10445, listenerPort: 10446 },
+    { audit: true, routing: true, metricsPort: 10445, listenerPort: 10446 },
+    { audit: true, routing: true, apiPort: 10445, metricsPort: 10446, listenerPort: 10447 },
     { audit: true, routing: false },
   ];
-  for (const { audit, apiPort, routing } of cases) {
+  for (const { audit, apiPort, metricsPort, routing, listenerPort } of cases) {
     const privateAudit = audit && routing;
     const objects = await resources(
       (
-        await renderProductionChart({
-          ...(routing ? gatewayRoutingValues : {}),
-          "controlPlaneAudit.enabled": String(audit),
-          ...(apiPort === undefined ? {} : { "api.port": String(apiPort) }),
-        })
+        await renderProductionChart(
+          {
+            ...(routing ? gatewayRoutingValues : {}),
+            "controlPlaneAudit.enabled": String(audit),
+            ...(apiPort === undefined ? {} : { "api.port": String(apiPort) }),
+            ...(metricsPort === undefined ? {} : { "metrics.port": String(metricsPort) }),
+          },
+          { isUpgrade: metricsPort !== undefined },
+        )
       ).stdout,
     );
     const auditService = objects.find(
@@ -139,11 +146,35 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
       assert.equal(Boolean(caVolume), privateAudit && component === "worker");
       if (privateAudit) {
         const config = JSON.parse(auditConfig.value);
-        const port = apiPort === 10445 ? 10446 : 10445;
-        assert.equal(config.port, port);
+        // A Gateway keeps the Service URL in its immutable revision ConfigMap and replay
+        // grant. The API Pod listener can move when metrics takes its previous port.
+        assert.equal(config.servicePort, 10445);
+        assert.equal(config.listenerPort, listenerPort);
+        const runtime = chartRuntimeAudit(auditConfig.value);
+        assert.equal(
+          runtime.endpoint,
+          "https://openclaw-enterprise-runtime-audit.openclaw-system.svc:10445/internal/runtime-audit",
+        );
+        assert.equal(runtime.listenerPort, listenerPort);
+        if (metricsPort === 10445 && component === "api") {
+          for (const key of ["listenerPort", "servicePort"]) {
+            assert.throws(
+              () => chartRuntimeAudit(JSON.stringify({ ...config, [key]: 0 })),
+              /OCC_CHART_RUNTIME_AUDIT must identify/,
+            );
+          }
+        }
         assert.deepEqual(auditService.spec.ports, [
-          { name: "runtime-audit", port, targetPort: "runtime-audit" },
+          { name: "runtime-audit", port: 10445, targetPort: "runtime-audit" },
         ]);
+        if (component === "api") {
+          const listener = container.ports.find(({ name }) => name === "runtime-audit");
+          assert.equal(listener.containerPort, listenerPort);
+          assert.equal(
+            container.ports.filter(({ containerPort }) => containerPort === listenerPort).length,
+            1,
+          );
+        }
         assert.equal(auditService.spec.type, "ClusterIP");
         const leaf = findResource(objects, "Certificate", "openclaw-enterprise-runtime-audit-tls");
         assert.deepEqual(leaf.spec.dnsNames, [
@@ -165,7 +196,9 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
             "openclaw-enterprise.io/gateway"
           ],
         );
-        assert.deepEqual(ingress.spec.ingress[0].ports, [{ protocol: "TCP", port }]);
+        assert.deepEqual(ingress.spec.ingress[0].ports, [
+          { protocol: "TCP", port: "runtime-audit" },
+        ]);
         assert.deepEqual(
           tlsVolume?.secret.items ?? caVolume.secret.items,
           component === "api"

@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import test from "node:test";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { setImmediate } from "node:timers/promises";
+
+import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import type { AgentRevision } from "../../packages/contracts/src/index.ts";
+import { authenticatedHeaders } from "../helpers/auth-session.ts";
+import { createConsoleAppFixture, memberRole } from "../helpers/console-app.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { listen } from "../helpers/listen.ts";
+import { waitUntil, within } from "../helpers/wait-for.ts";
 
 // Real Fastify, authentication and native IAM admission. No runtime completion is simulated.
 test("HTTP chat authenticates and authorizes the exact Agent before reporting unavailable revisions", async (t) => {
@@ -62,7 +71,6 @@ test("Docker Compute reports absent HTTP capability before the Agent is deployed
 test("SSH Compute reports absent HTTP capability for an undeployed embedded Agent", async (t) => {
   const { SshComputeDriver } =
     await import("../../apps/controller/src/drivers/compute/ssh/index.ts");
-  const { createHarnessConfiguration } = await import("../helpers/harness-configuration.ts");
   const f = await createConsoleAppFixture(t, {
     computeDriver: new SshComputeDriver({
       ssh: { identityFile: "/unused/identity", knownHostsFile: "/unused/known-hosts" },
@@ -128,4 +136,143 @@ test("HTTP chat conceals and audits an Agent outside a service key's Namespace",
     resource: { kind: "agent", id: agent.id, namespaceId: other.id },
   });
   assert.ok(!JSON.stringify(denial).includes(issued.data.key));
+});
+
+test("HTTP chat records the reason for interruption during the final permission check", async (t) => {
+  const f = await createConsoleAppFixture(t);
+  await f.bootstrap();
+  const namespace = await f.createNamespace("HTTP chat rechecks", { ready: true });
+  const agent = await f.createAgent(
+    namespace.id,
+    "HTTP chat rechecks",
+    createHarnessConfiguration("openclaw", "gpt-4.1"),
+    { executionMode: "embedded" },
+  );
+  const { revision } = await f.seedActiveAgentRevision(namespace.id, agent.id);
+  const member = await f.createNamespaceMember("chat-member", namespace.id, [
+    ["read", "agent"],
+    ["operate", "agent"],
+  ]);
+  const session = await f.signIn(member.credentials);
+  const path = `/agents/${agent.id}/chat`;
+  let forwarded = false;
+  const port = await listen(
+    t,
+    createServer((request, response) => {
+      request.resume();
+      forwarded = true;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end('data: {"id":"completion-1"}\n\ndata: [DONE]\n\n');
+    }),
+  );
+  // Keep the real revision selection and authorization. Redirect only the Gateway transport.
+  const compute = f.controller.selectedDriver("compute");
+  assert.ok(compute instanceof KubernetesComputeDriver);
+  const select = compute.getChatCompletionsEndpoint.bind(compute);
+  t.mock.method(compute, "getChatCompletionsEndpoint", (active: AgentRevision) => {
+    const selected = select(active);
+    if (selected.status !== "available") {
+      return selected;
+    }
+    const url = new URL(selected.url);
+    url.protocol = "http:";
+    url.host = `127.0.0.1:${port}`;
+    return { ...selected, url: url.href };
+  });
+
+  for (const scenario of [
+    "identity timeout",
+    "authorization timeout",
+    "disconnect",
+    "revocation",
+  ] as const) {
+    await t.test(scenario, async (t) => {
+      forwarded = false;
+      const start = f.auditSink.events.length;
+      const reached = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<void>();
+      t.after(() => resume.resolve());
+      const iam = f.iamDriver;
+      // Block only the check after forwarding. Admission must complete normally.
+      if (scenario === "identity timeout" || scenario === "disconnect") {
+        const lookup = iam.lookupIdentity.bind(iam);
+        const hold: typeof iam.lookupIdentity = async (input) => {
+          if (forwarded) {
+            reached.resolve();
+            await resume.promise;
+            return lookup(input).finally(settled.resolve);
+          }
+          return lookup(input);
+        };
+        t.mock.method(iam, "lookupIdentity", hold);
+      } else {
+        const authorize = iam.authorize.bind(iam);
+        const hold: typeof iam.authorize = async (input) => {
+          if (forwarded && input.action === "operate" && input.resource.id === agent.id) {
+            reached.resolve();
+            await resume.promise;
+            return authorize(input).finally(settled.resolve);
+          }
+          return authorize(input);
+        };
+        t.mock.method(iam, "authorize", hold);
+      }
+
+      const client = new AbortController();
+      t.after(() => client.abort());
+      const result = f.fetch(
+        new Request(new URL(path, f.origin), {
+          method: "POST",
+          headers: authenticatedHeaders(session, { "content-type": "application/json" }),
+          body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }], stream: true }),
+          signal: client.signal,
+        }),
+      );
+      const interrupted = assert.rejects(result, {
+        code: scenario === "disconnect" ? "ABORT_ERR" : "ECONNRESET",
+      });
+      await within(
+        Promise.race([
+          reached.promise,
+          interrupted.then(() => assert.fail("The relay closed before the final IAM check.")),
+        ]),
+        "waiting for the final IAM check",
+      );
+      if (scenario === "disconnect") {
+        client.abort();
+      } else if (scenario === "revocation") {
+        // Native IAM must see the revoked grant before it answers.
+        const role = memberRole(f, "chat-member");
+        const index = role.permissions.findIndex(({ action }) => action === "operate");
+        assert.notEqual(index, -1);
+        role.permissions.splice(index, 1);
+        resume.resolve();
+      }
+      await within(interrupted, "waiting for the relay to close the stream", 9000);
+      const events = () =>
+        f.auditSink.events
+          .slice(start)
+          .filter((event) => event.action.startsWith("openclaw.agents.chat."));
+      await waitUntil("chat interruption record", () => events().length >= 2);
+      // A late IAM answer must not replace the terminal outcome or create another one.
+      resume.resolve();
+      await within(settled.promise, "waiting for the late IAM answer");
+      await setImmediate();
+      const recorded = events();
+      assert.deepEqual(
+        recorded.map((event) => event.action),
+        ["openclaw.agents.chat.admitted", "openclaw.agents.chat.interrupted"],
+      );
+      assert.equal(recorded[0]?.reasonCode, undefined);
+      const terminal = recorded[1]!;
+      assert.equal(terminal.requestId, recorded[0]?.requestId);
+      assert.equal(terminal.details?.revisionId, revision.id);
+      assert.equal(terminal.outcome, "failure");
+      assert.equal(
+        terminal.reasonCode,
+        scenario.endsWith("timeout") ? "PERMISSION_CHECK_UNAVAILABLE" : undefined,
+      );
+    });
+  }
 });

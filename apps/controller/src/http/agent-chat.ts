@@ -251,7 +251,13 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
       if (inFlightCheck !== undefined) {
         return inFlightCheck;
       }
-      const deadline = setTimeout(() => abort.abort(), 5_000);
+      const deadline = setTimeout(() => {
+        // A disconnect or another deadline can interrupt the relay before this check expires.
+        if (!abort.signal.aborted) {
+          unavailable();
+          abort.abort();
+        }
+      }, 5_000);
       inFlightCheck = (async () => {
         await current(options.reauthenticate()).catch((error: unknown) => {
           if (!abort.signal.aborted && requestFailure(error).status >= 500) {

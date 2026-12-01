@@ -1019,11 +1019,14 @@ function job(
   }
   const application = preflightContainer(applicationReference);
   const container: Container = selectFields(application, containerFields);
-  // The preflight does not run chat. The queue disk may still belong to the live API,
-  // and on the first upgrade with a queue, Helm has not created the claim yet.
-  if (component === "api" && container.volumeMounts) {
-    container.volumeMounts = container.volumeMounts.filter(
-      ({ name }) => name !== "http-chat-audit",
+  // Startup checks neither serve chat nor open the audit transport. The current API
+  // can own the queue claim. On first upgrade, Helm has yet to create the claim
+  // and cert-manager has yet to issue the listener and CA Secrets.
+  if (container.volumeMounts) {
+    container.volumeMounts = container.volumeMounts.filter(({ name }) =>
+      component === "api"
+        ? name !== "http-chat-audit" && name !== "runtime-audit-tls"
+        : name !== "runtime-audit-ca",
     );
   }
   // The image entrypoint is node; name it so a chart command cannot change the check.

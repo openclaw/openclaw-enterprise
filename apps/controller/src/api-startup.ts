@@ -545,7 +545,7 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
     if (privateGatewayRuntimeAudit && privateRuntimeAudit !== undefined) {
       gatewayAuditListener = await startGatewayRuntimeAuditListener(app, {
         host: settings.host,
-        port: privateRuntimeAudit.port,
+        port: privateRuntimeAudit.listenerPort,
         loadTls: async () => {
           const [key, cert] = await Promise.all([
             readFile(`${CHART_RUNTIME_AUDIT_TLS_DIRECTORY}/tls.key`),
