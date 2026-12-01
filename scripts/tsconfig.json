@@ -60,6 +60,7 @@
     "../deploy/helm/src/*.ts",
     "../deploy/runtime/native-tools/fetch.ts",
     "../deploy/runtime/with-pinned-matrix-sdk-crypto.mts",
+    "../deploy/runtime/workspace-gateway.mts",
     "../docs/snippets/openshell-quickstart/**/*.mts",
     "docs-site/compute-matrix.ts",
     "docs-site/serve.ts",
