@@ -297,12 +297,10 @@ need for Linux amd64 and arm64. For example, `["/usr/local/lib/oce/devtools/bin/
 | `/usr/local/lib/oce/devtools/bin/go`     | Go 1.27.3, its standard library, and `gofmt`                                     |
 | `/usr/local/lib/oce/devtools/bin/bun`    | Bun 1.4.4                                                                        |
 
-The image exposes these tools on `PATH` with root-owned links in
-`/usr/local/bin`. The native worker can read and execute the toolchains under
-`/usr`. The image also links `/opt/devtools` to the installed directory. Use the
-canonical paths in the table for the download client list and binary policies.
-Cargo uses the packaged Rust toolchain. Rustup manages its own
-toolchains. Rebuild the image and verify both architectures before using it.
+Root-owned links in `/usr/local/bin` expose the tools on `PATH`.
+`/opt/devtools` links to the same toolchain. Use the canonical paths above
+for binary policies. Cargo uses the packaged Rust toolchain. Rustup manages
+its own. Rebuild and verify both architectures.
 
 ## Verify both native architectures
 
