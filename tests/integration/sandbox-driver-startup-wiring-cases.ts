@@ -169,15 +169,15 @@ export function registerSandboxDriverStartupWiringCases() {
     for (const [key, message] of [
       [
         "credential_gateway",
-        /drivers\.credential_gateway is retired\. Select TokenService and Credential Proxy/,
+        /drivers\.credential_gateway is retired\. Select TokenService and a Sandbox/,
       ],
       [
         "credential_refresh",
-        /drivers\.credential_refresh is retired\. Select TokenService and Credential Proxy/,
+        /drivers\.credential_refresh is retired\. Select TokenService and a Sandbox/,
       ],
       [
         "credential_proxy",
-        /legacy drivers\.credential_proxy startup setting is retired\. Select TokenService with the bundled OpenShell Sandbox/,
+        /legacy drivers\.credential_proxy startup setting is retired\. Select TokenService and a Sandbox/,
       ],
     ] as const) {
       await rejectsAtStartup(

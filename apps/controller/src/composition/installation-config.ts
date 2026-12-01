@@ -668,7 +668,7 @@ function selectGitHubRepositoryDelivery(
 }
 
 const RETIRED_CREDENTIAL_DRIVERS_ADVICE =
-  "Select TokenService and Credential Proxy in the Installation configuration. See docs/guides/deploy/production-upgrade-credentials.md.";
+  "Select TokenService and a Sandbox that provides Credential Proxy, such as OpenShell or Strands Box. See docs/guides/deploy/production-upgrade-credentials.md.";
 
 function backendConfiguration(
   value: unknown,
@@ -968,7 +968,7 @@ async function composeInstallationConfiguration(
   }
   if (Object.hasOwn(drivers, "credential_proxy")) {
     throw new Error(
-      "The legacy drivers.credential_proxy startup setting is retired. Select TokenService with the bundled OpenShell Sandbox for credential delivery.",
+      `The legacy drivers.credential_proxy startup setting is retired. ${RETIRED_CREDENTIAL_DRIVERS_ADVICE}`,
     );
   }
   if (drivers.repo !== undefined) {

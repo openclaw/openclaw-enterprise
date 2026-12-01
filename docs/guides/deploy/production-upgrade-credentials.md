@@ -22,7 +22,8 @@ changes. Review and rehearse a coordinated upgrade with the target chart,
 controller, and Installation settings. Use the [Installation-change guide](production-installation-changes.md)
 for Secret and checksum handling only; do not apply its old-controller upgrade
 unchanged. Follow the [controller upgrade safeguards](production-upgrade.md#upgrade-the-control-plane).
-Select [TokenService and Credential Proxy](../../reference/drivers/selection.md#supported-selections).
+Select [TokenService and a Sandbox that provides Credential Proxy](../../reference/drivers/selection.md#supported-selections),
+such as OpenShell or Strands Box. OCC registers the paired proxy automatically.
 Include the required model provider endpoints (such as `api.openai.com:443`) for each
 exact Harness binary (for example, the architecture-specific Codex binary or
 `/usr/local/bin/node` for OpenClaw) in [`sandboxNetworkPolicyCeiling`](../../reference/sandbox-policies.md);
