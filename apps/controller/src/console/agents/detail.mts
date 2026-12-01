@@ -617,14 +617,16 @@ const deployedVersions = new Map<string, Map<string, number>>();
 // A recovery link opens a version tab far below the banner it sits in. Only the URL changed and
 // the page stayed at the top, so the link looked dead (finding 1586). The page the link opens,
 // switched in place, rebuilt or restored for Back, brings that tab into view and focuses it.
+type VersionDetailTarget = { deploy?: boolean; edit?: boolean };
+
 // Keyed by Namespace and target, so only the page the link names takes it, and by console load,
 // so a load the link did not start (Back before it landed, a later visit) never takes it.
 let linkedVersionView: {
   key: string;
   load: number;
   repositoryReview?: RepositoryReview;
-  deploy?: boolean;
-  edit?: boolean;
+  open?: VersionDetailTarget | undefined;
+  resumeConfiguration?: boolean;
 } | null = null;
 let consoleLoads = 0;
 
@@ -665,7 +667,7 @@ export function reviewRepositoryDraft(
     repositoryReview,
     key: JSON.stringify([namespaceId, target]),
     load: consoleLoads + 1,
-    deploy: true,
+    open: { deploy: true },
   };
   return target;
 }
@@ -678,7 +680,7 @@ export function noteConsoleLoad() {
   }
 }
 
-/** The link request for this page, if one names it: `{ deploy }` says how to open it. */
+/** Consume the navigation request only on the page it names. */
 function takeLinkedVersionView(key: string) {
   const linked = linkedVersionView?.key === key ? linkedVersionView : null;
   if (linked) {
@@ -1121,6 +1123,26 @@ export async function renderAgentDetail(
     `agents/${agentId}?revision=${encodeURIComponent(revision)}&tab=${tab}${reviewRequested && revision === "draft" ? "&reviewRepositories=1" : ""}`;
   const linkedKey = (revision = selected, tab = selectedTab) =>
     JSON.stringify([namespaceId, target(revision, tab)]);
+  // The entry point decides where to focus. Returning from a saved version to edit the
+  // draft has the same insertion point whether the reader uses a button, picker, or link.
+  function navigateVersion(
+    revision: string,
+    tab: string,
+    open?: VersionDetailTarget,
+    destination = target(revision, tab),
+  ) {
+    const resumeConfiguration =
+      selected !== "draft" && revision === "draft" && tab === "configuration" && !open?.deploy;
+    if (open || resumeConfiguration) {
+      linkedVersionView = {
+        key: linkedKey(revision, tab),
+        load: consoleLoads + 1,
+        open,
+        resumeConfiguration,
+      };
+    }
+    context.navigate(destination);
+  }
   // A link to one of this Agent's version tabs that brings the tab into view once it opens.
   // With `deploy`, a draft link brings that draft's Deploy new version into view instead.
   function versionLink(
@@ -1152,9 +1174,7 @@ export async function renderAgentDetail(
         openVersionDetail({ animate: true });
         return;
       }
-      // The load this navigation starts is the next one.
-      linkedVersionView = { key: linkedKey(revision, tab), load: consoleLoads + 1, deploy };
-      context.navigate(destination);
+      navigateVersion(revision, tab, { deploy }, destination);
     });
     return node;
   }
@@ -1163,7 +1183,7 @@ export async function renderAgentDetail(
       showLeaveBlock();
       return;
     }
-    context.navigate(target(revision, tab));
+    navigateVersion(revision, tab);
   };
   const headerNewVersion =
     selected !== "draft"
@@ -2006,6 +2026,9 @@ export async function renderAgentDetail(
     const smooth = animate && !globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     node.scrollIntoView({ block: "start", behavior: smooth ? "smooth" : "instant" });
   }
+  function configurationCaret(editor: HTMLTextAreaElement) {
+    return editor.selectionDirection === "backward" ? editor.selectionStart : editor.selectionEnd;
+  }
   function openVersionDetail({
     deploy = false,
     edit = false,
@@ -2112,11 +2135,11 @@ export async function renderAgentDetail(
   const linkedOnLoad = takeLinkedVersionView(linkedKey());
   let repositoryReview = linkedOnLoad?.repositoryReview;
   let repositoryReviewGeneration = 0;
-  if (linkedOnLoad && selectedTab !== "logs") {
+  if (linkedOnLoad?.open && selectedTab !== "logs") {
     scrollOnReveal = () => {
       scrollOnReveal = null;
       if (context.isCurrent() && !deleting) {
-        openVersionDetail({ deploy: linkedOnLoad.deploy, edit: linkedOnLoad.edit });
+        openVersionDetail(linkedOnLoad.open);
       }
     };
   }
@@ -2125,7 +2148,16 @@ export async function renderAgentDetail(
     updateSnapshotAccess?.();
     const linked = takeLinkedVersionView(linkedKey());
     if (linked && !deleting) {
-      openVersionDetail({ deploy: linked.deploy, edit: linked.edit });
+      if (linked.resumeConfiguration) {
+        const editor = detailPane.querySelector<HTMLTextAreaElement>("#configuration-json");
+        if (editor && editor.selectionStart !== editor.selectionEnd) {
+          const caret = configurationCaret(editor);
+          editor.setSelectionRange(caret, caret);
+        }
+      }
+      if (linked.open) {
+        openVersionDetail(linked.open);
+      }
     }
   });
   function showDetail() {
@@ -6762,12 +6794,7 @@ export async function renderAgentDetail(
           const edit = !configurationReadOnly();
           // The draft this navigation opens takes it with its editor open. Saving
           // patches the Configuration, which the API authorizes on its own.
-          linkedVersionView = {
-            key: linkedKey("draft", "configuration"),
-            load: consoleLoads + 1,
-            edit,
-          };
-          context.navigate(target("draft", "configuration"));
+          navigateVersion("draft", "configuration", { edit });
         });
         updateSnapshotAccess = () => {
           if (context.isCurrent() && entry.isConnected) {
@@ -7235,10 +7262,7 @@ export async function renderAgentDetail(
       editing
         ? {
             text: editor.value,
-            caret:
-              editor.selectionDirection === "backward"
-                ? editor.selectionStart
-                : editor.selectionEnd,
+            caret: configurationCaret(editor),
             initialText,
             baseline,
             reviewNote,
@@ -7772,7 +7796,7 @@ export async function renderAgentDetail(
     if (draftEditorBlocksNavigation()) {
       showLeaveBlock();
       // A recovery link refused here would look dead again: its refusal shows with the editor.
-      if (takeLinkedVersionView(linkedKey(nextRevision, nextTab))) {
+      if (takeLinkedVersionView(linkedKey(nextRevision, nextTab))?.open) {
         openVersionDetail({ animate: true });
       }
       return "blocked";
@@ -7799,8 +7823,8 @@ export async function renderAgentDetail(
     }
     void renderTab({ activated: true });
     // Logs scrolls to its output once that has loaded.
-    if (linked && nextTab !== "logs") {
-      openVersionDetail({ animate: true, deploy: linked.deploy, edit: linked.edit });
+    if (linked?.open && nextTab !== "logs") {
+      openVersionDetail({ animate: true, ...linked.open });
     }
     return true;
   });
