@@ -1539,7 +1539,6 @@ test(
       await nativeController.activateTokenServiceInstance(owner.id, storeIdentity),
       instanceId,
     );
-    installSelectedSandboxDrivers(nativeController, runtime);
     assert.equal(nativeController.selectedDriver("credential_proxy"), proxy);
     const pluginDriver = new OCCPluginDriver();
     nativeController.installPluginDrivers([pluginDriver]);

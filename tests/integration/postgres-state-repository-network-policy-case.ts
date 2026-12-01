@@ -762,10 +762,134 @@ export async function editStoredRepositoryGrants(
   assert.equal(regrant.statusCode, 409, regrant.body);
   assert.deepEqual(await stored(), cleared);
 
+  const reset = (policy: SandboxPolicy) =>
+    inject("PUT", path, {
+      expectedVersion: policy.version,
+      additions: policy.additions,
+      repositoryNetworkPolicy: [],
+      resetLegacyRepositoryPolicy: true,
+    });
+  const expectResetRefused = async (policy: SandboxPolicy) => {
+    const response = await reset(policy);
+    assert.equal(response.statusCode, 409, response.body);
+    assert.equal(response.json().error.code, "RESOURCE_CONFLICT");
+    assert.deepEqual(await stored(), policy);
+  };
+  await expectResetRefused(cleared);
+
+  const stop = () => inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/stop`);
+  const stopState = async () => {
+    const { rows } = await pool.query<{ state: string }>(
+      `SELECT state FROM occ.controller_work
+       WHERE namespace_id=$1 AND agent_id=$2 AND agent_target='stopped'
+       ORDER BY created_at DESC, idempotency_key DESC LIMIT 1`,
+      [namespace.id, agent.id],
+    );
+    return rows[0]?.state;
+  };
+  const waitForStop = (expected: "succeeded" | "failed_permanent") =>
+    waitFor(`Agent Stop ${expected}`, async () => (await stopState()) === expected || undefined);
+  const release = Promise.withResolvers<void>();
+  const stopRevision = fixture.computeDriver.stopRevision.bind(fixture.computeDriver);
+  let failStop = false;
+  let confirmingStop = false;
+  fixture.computeDriver.stopRevision = async (...args) => {
+    if (failStop) {
+      confirmingStop = true;
+      await release.promise;
+      throw new Error("Fixture Compute cannot confirm Stop");
+    }
+    return stopRevision(...args);
+  };
+  const worker = createControllerWorker({
+    pool: new pg.Pool({ connectionString: databaseUrl }),
+    drivers: createBackendWorkerDrivers(fixture.computeDriver, [], {
+      secretDriver: fixture.controller.selectedDriver("secret"),
+    }),
+    maxAttempts: 1,
+    pollIntervalMs: 20,
+    emit() {},
+  });
+  let resetPolicy: SandboxPolicy;
+  try {
+    const stopping = await stop();
+    assert.equal(stopping.statusCode, 202, stopping.body);
+    await worker.start();
+    await waitForStop("succeeded");
+
+    // Ordinary policy editing and repeated withdrawal cannot remove the deny-all fence.
+    const ordinary = await inject("PUT", path, {
+      expectedVersion: cleared.version,
+      additions: [addition],
+    });
+    assert.equal(ordinary.statusCode, 200, ordinary.body);
+    const network = { ...cleared, version: cleared.version + 1, additions: [addition] };
+    const repeated = await inject("PUT", path, {
+      ...withdrawal,
+      expectedVersion: network.version,
+      additions: [addition],
+    });
+    assert.equal(repeated.statusCode, 200, repeated.body);
+    const stillDenied = { ...network, version: network.version + 1 };
+    assert.deepEqual(await stored(), stillDenied);
+
+    // A retained revision can still need a Stop even after the active pointer is gone.
+    failStop = true;
+    const retry = await stop();
+    assert.equal(retry.statusCode, 202, retry.body);
+    await waitFor(
+      "Compute is confirming the retained revision Stop",
+      async () => (confirmingStop && (await stopState()) === "claimed") || undefined,
+    );
+    await expectResetRefused(stillDenied);
+    release.resolve();
+    await waitForStop("failed_permanent");
+    await expectResetRefused(stillDenied);
+
+    failStop = false;
+    const recover = await stop();
+    assert.equal(recover.statusCode, 202, recover.body);
+    await waitForStop("succeeded");
+    const removed = await reset(stillDenied);
+    assert.equal(removed.statusCode, 200, removed.body);
+    const { repositoryNetworkPolicy: _legacy, ...withoutLegacy } = stillDenied;
+    resetPolicy = { ...withoutLegacy, version: stillDenied.version + 1 };
+    assert.deepEqual(removed.json().data, resetPolicy);
+    assert.deepEqual(await stored(), resetPolicy);
+
+    const replacement = await inject(
+      "POST",
+      `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+    );
+    assert.equal(replacement.statusCode, 202, replacement.body);
+    const replacementId = replacement.json().data.id as string;
+    await waitFor("replacement revision reconciles without the legacy policy", async () => {
+      const work = await state.read((view) =>
+        view.operations.findWork(`agent_revision:${replacementId}:reconcile`),
+      );
+      if (work?.state === "failed_permanent") {
+        throw new Error(`Replacement revision failed: ${work.reasonCode}`);
+      }
+      return work?.state === "succeeded" || undefined;
+    });
+    const next = await state.read((view) =>
+      view.revisions.findRevision(namespace.id, agent.id, replacementId),
+    );
+    assert.equal(next?.sandboxPolicy?.repositoryNetworkPolicy, undefined);
+    assert.deepEqual(next?.sandboxPolicy?.additions, [addition]);
+    assert.deepEqual(
+      (await revisionRead())?.sandboxPolicy?.repositoryNetworkPolicy,
+      snapshotPolicy(grants),
+    );
+  } finally {
+    release.resolve();
+    await worker.stop();
+  }
+
   await deny("update");
-  const forbidden = await inject("PUT", path, { ...withdrawal, expectedVersion: cleared.version });
+  const forbidden = await reset(resetPolicy);
   assert.equal(forbidden.statusCode, 403, forbidden.body);
-  assert.deepEqual(await stored(), cleared);
+  assert.deepEqual(await stored(), resetPolicy);
 }
 
 export async function rejectStaleRepositoryPolicySave(

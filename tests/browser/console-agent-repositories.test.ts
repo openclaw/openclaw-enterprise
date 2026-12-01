@@ -1106,12 +1106,9 @@ for (const includeInstallationAccess of [false, true]) {
     assert.equal(response.status(), 200);
     const { data, meta }: RepositoryOptionListResponse = await response.json();
     assert.notEqual(meta?.notConfigured, true);
-    assert.deepEqual(
-      data.map(({ allowedProfiles }) => allowedProfiles),
-      includeInstallationAccess ? [["github-installation"]] : [],
-    );
-
-    // An installation-wide grant is not an individual repository choice.
+    // Agent discovery excludes the retired installation-wide profile, even when the
+    // underlying Repository Driver returns it for this Namespace.
+    assert.deepEqual(data, []);
     const section = page.getByRole("region", { name: "Repository access" });
     await section
       .getByRole("status")

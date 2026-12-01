@@ -1617,6 +1617,7 @@ export class OpenClawController {
     additions: readonly SandboxNetworkGrant[],
     repositoryNetworkPolicy?: readonly RepositoryNetworkGrant[],
     _resolveHarness?: HarnessResolver,
+    resetLegacyRepositoryPolicy = false,
   ): Promise<Readonly<SandboxPolicy>> {
     return this.composition.sandboxPolicyOperations.updateAgentSandboxPolicy(
       principalId,
@@ -1626,6 +1627,7 @@ export class OpenClawController {
       expectedVersion,
       additions,
       repositoryNetworkPolicy,
+      resetLegacyRepositoryPolicy,
     );
   }
 

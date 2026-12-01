@@ -94,3 +94,58 @@ DELETE FROM occ.iam_access_bindings b USING occ.credential_sources s
     AND (b.namespace_id, b.resource_id) = (s.namespace_id, s.id);
 --> statement-breakpoint
 DELETE FROM occ.credential_sources WHERE owner_capability = 'credential_proxy';
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION occ.guard_sandbox_repository_policy_update() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, occ AS $$
+BEGIN
+  IF NEW.version = OLD.version
+    AND NEW.document->'repositoryNetworkPolicy' IS DISTINCT FROM OLD.document->'repositoryNetworkPolicy' THEN
+    RAISE EXCEPTION 'Invalid repository network policy transition' USING ERRCODE = '23514';
+  END IF;
+  IF OLD.document ? 'repositoryNetworkPolicy' AND NOT (NEW.document ? 'repositoryNetworkPolicy') THEN
+    IF OLD.document->'repositoryNetworkPolicy' IS DISTINCT FROM '[]'::jsonb THEN
+      RAISE EXCEPTION 'Invalid repository network policy transition' USING ERRCODE = '23514';
+    END IF;
+
+    -- OCC locks the Agent before saving policy. A direct writer holding the policy row
+    -- must refuse if another transaction already holds the Agent lock.
+    PERFORM 1 FROM occ.agents
+      WHERE namespace_id = NEW.namespace_id AND id = NEW.agent_id
+        AND status = 'active' AND desired_runtime_state = 'stopped' AND active_revision_id IS NULL
+        AND COALESCE(jsonb_array_length(repository_access->'repositories'), 0) = 0
+      FOR UPDATE NOWAIT;
+    IF NOT FOUND OR NEW.version::bigint <> OLD.version::bigint + 1
+      OR NEW.document->'additions' IS DISTINCT FROM OLD.document->'additions'
+      OR EXISTS (
+        SELECT 1 FROM occ.controller_work w
+        WHERE w.namespace_id = NEW.namespace_id AND w.state IN ('queued', 'claimed') AND (
+          (w.agent_id = NEW.agent_id AND (w.agent_target = 'stopped' OR w.revision_id IS NOT NULL))
+          OR (w.work_kind = 'provisioning' AND EXISTS (
+            SELECT 1 FROM occ.agent_provisioning_work p
+            WHERE p.work_id = w.idempotency_key AND p.namespace_id = NEW.namespace_id
+              AND p.agent_id = NEW.agent_id
+          ))
+        )
+      ) OR (
+        SELECT w.state = 'failed_permanent' FROM occ.controller_work w
+        WHERE w.namespace_id = NEW.namespace_id AND w.agent_id = NEW.agent_id
+          AND w.agent_target = 'stopped'
+        ORDER BY w.created_at DESC, w.idempotency_key DESC LIMIT 1
+      ) IS TRUE THEN
+      RAISE EXCEPTION 'Agent is not ready to reset its retired repository network policy'
+        USING ERRCODE = '23514', CONSTRAINT = 'legacy_repository_policy_reset_not_ready';
+    END IF;
+  END IF;
+  IF NEW.document ? 'application' AND (
+    NEW.document ? 'repositoryNetworkPolicy'
+    OR EXISTS (
+      SELECT 1 FROM occ.agent_revisions
+      WHERE namespace_id = NEW.namespace_id AND agent_id = NEW.agent_id
+        AND id = NEW.document#>>'{application,revisionId}'
+        AND (admitted_spec->'sandbox_policy') ? 'repositoryNetworkPolicy'
+    )
+  ) THEN
+    RAISE EXCEPTION 'Repository network policy requires a new deployment' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;

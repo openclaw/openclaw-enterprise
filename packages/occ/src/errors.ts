@@ -766,6 +766,15 @@ export class ResourceStateConflictError extends ResourceConflictError {
   }
 }
 
+export class LegacyRepositoryPolicyResetNotReadyError extends ResourceStateConflictError {
+  constructor() {
+    super(
+      "Stop the Agent and wait for its workload to stop, then remove all saved Repository selections before resetting the legacy policy.",
+    );
+    this.name = "LegacyRepositoryPolicyResetNotReadyError";
+  }
+}
+
 /** Installation-wide repository delivery relied on the retired protected Proxy. */
 export class InstallationRepositoryAccessRetiredError extends ResourceStateConflictError {
   constructor() {

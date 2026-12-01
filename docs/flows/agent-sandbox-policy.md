@@ -101,10 +101,13 @@ of pending applications. The Worker records the expected provider version
 and settles the application as `applied` or `failed`. Deleting the Agent
 removes its policy and exact IAM access.
 
-For the separate Sandbox policy list, omission preserves saved grants and an
-explicit `[]` denies all. OCC checks SandboxPolicy `read` before looking up the
-list for an empty PUT. PUT uses Read Committed to observe revocations during
-IAM lock waits. Live application refuses explicit repository lists.
+For the separate Sandbox policy list, omission preserves saved grants. OCC
+checks SandboxPolicy `read` before looking up the list for an empty PUT. The
+explicit `[]` saves deny-all. A PUT with `resetLegacyRepositoryPolicy: true`
+and `[]` removes the saved empty list when the Agent has stopped, has no
+selected revision or saved Git access, and keeps its ordinary additions. Stop and reset leave
+historical revision policy snapshots intact. PUT uses Read Committed to observe
+revocations during IAM lock waits. Live application refuses explicit lists.
 
 On the Source-backed path, an authorized operator edits Git access in the Agent
 draft. Removing the selections requests withdrawal from the active revision

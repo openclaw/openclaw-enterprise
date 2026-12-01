@@ -2674,8 +2674,7 @@ test("Channel deployment guards the bound Source across policy refusal and recei
       throw error;
     }
   };
-  controller.registerDriver(channel);
-  controller.selectDriver("channel", channel.id);
+  controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
   const deployBound = (guarded: boolean) =>
     guarded
       ? fixture.request("POST", boundPath + "/deploy-first", { body: intent })

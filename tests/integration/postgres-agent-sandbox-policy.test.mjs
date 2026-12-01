@@ -1222,7 +1222,7 @@ test(
   "Agent policy HTTP preserves and withdraws stored repository grants",
   requiresPostgres,
   async (t) => {
-    const fixture = await createPolicyApp(t);
+    const fixture = await createPolicyApp(t, true);
     await editStoredRepositoryGrants(fixture, fixture.grant);
   },
 );

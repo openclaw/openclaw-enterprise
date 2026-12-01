@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { bindRepositoryPolicyAuthorization } from "./repository-network-policy.ts";
 import {
   checkedSandboxPolicySnapshot,
@@ -54,6 +55,7 @@ import type { ControllerTransactions } from "./controller-transactions.ts";
 import {
   DependencyUnavailableError,
   ProtectedExecutionNetworkPolicyError,
+  LegacyRepositoryPolicyResetNotReadyError,
   ResourceStateConflictError,
   SandboxNetworkPolicyConflictError,
   ScopeViolationError,
@@ -497,11 +499,12 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     expectedVersion: number,
     additions: readonly SandboxNetworkGrant[],
     repositoryNetworkPolicy?: readonly RepositoryNetworkGrant[],
+    resetLegacyRepositoryPolicy = false,
   ): Promise<Readonly<SandboxPolicy>> {
     requireNetworkPolicyFacet(facet);
     const target = { kind: "agent", id: agentId, namespaceId } as const;
     const sandboxPolicy = policyResource(namespaceId, agentId);
-    const explicitList = repositoryNetworkPolicy !== undefined;
+    const explicitList = repositoryNetworkPolicy !== undefined || resetLegacyRepositoryPolicy;
     const save = async (state: PlatformUnitOfWork) => {
       if (explicitList) {
         await holdAuthority(state);
@@ -527,7 +530,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         Array.isArray(repositoryNetworkPolicy) && repositoryNetworkPolicy.length === 0;
       const repositoryOnly = explicitList && Array.isArray(additions) && additions.length === 0;
       const clearsAll = clearsRepository && repositoryOnly;
-      if (!repositoryOnly) {
+      if (!repositoryOnly && !resetLegacyRepositoryPolicy) {
         requireNetworkPolicyAvailable();
       }
       await lockNamespace(state, namespaceId);
@@ -539,22 +542,39 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
         await state.sandboxPolicies.find(namespaceId, agentId),
         expectedVersion,
       );
-      // An empty list can start scoped policy or withdraw it. Check read access
-      // before branching on the saved list so a caller cannot tell which applies.
-      if (clearsRepository) {
+      // Check read access before disclosing whether there is a saved repository policy.
+      if (clearsRepository || resetLegacyRepositoryPolicy) {
         await authorize(principalId, "read", sandboxPolicy, iam, decide);
       }
-      // Omission retains the list. Withdrawing an existing list is independent of first-save support.
+      if (
+        resetLegacyRepositoryPolicy &&
+        (!clearsRepository ||
+          previous.repositoryNetworkPolicy?.length !== 0 ||
+          !isDeepStrictEqual(additions, previous.additions))
+      ) {
+        throw new ResourceStateConflictError(
+          "Reset requires a saved empty legacy repository policy and unchanged network additions.",
+        );
+      }
+      if (
+        resetLegacyRepositoryPolicy &&
+        (agent.desiredRuntimeState !== "stopped" ||
+          agent.activeRevisionId !== undefined ||
+          (agent.repositoryAccess?.repositories.length ?? 0) > 0)
+      ) {
+        throw new LegacyRepositoryPolicyResetNotReadyError();
+      }
+      // Omission retains the list. Withdrawal preserves an explicit deny-all record.
       const withdrawal = clearsRepository && previous.repositoryNetworkPolicy !== undefined;
       const edit = explicitList && !withdrawal;
       const active =
-        edit || additions.length > 0
+        !resetLegacyRepositoryPolicy && (edit || additions.length > 0)
           ? await activePolicyRevision(state, agent, previous.repositoryNetworkPolicy !== undefined)
           : undefined;
       if (active === null) {
         throw new ResourceStateConflictError(unreadableRevisionReason);
       }
-      if (edit || additions.length > 0) {
+      if (!resetLegacyRepositoryPolicy && (edit || additions.length > 0)) {
         if (active !== undefined && !unprotectedPolicyRevision(active)) {
           throw new ProtectedExecutionNetworkPolicyError(
             repositoryNetworkPolicy === undefined ? "save" : "saveRepository",
@@ -566,12 +586,16 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
           );
         }
       }
-      const repositoryGrants = withdrawal ? [] : previous.repositoryNetworkPolicy;
-      const admittedAdditions = clearsAll
-        ? []
-        : admitAgentNetworkPolicy(additions, expectedVersion + 1, undefined, {
-            repositoryCredentials: (agent.repositoryAccess?.repositories.length ?? 0) > 0,
-          }).additions;
+      let repositoryGrants: readonly RepositoryNetworkGrant[] | undefined;
+      let admittedAdditions = previous.additions;
+      if (!resetLegacyRepositoryPolicy) {
+        repositoryGrants = withdrawal ? [] : previous.repositoryNetworkPolicy;
+        admittedAdditions = clearsAll
+          ? []
+          : admitAgentNetworkPolicy(additions, expectedVersion + 1, undefined, {
+              repositoryCredentials: (agent.repositoryAccess?.repositories.length ?? 0) > 0,
+            }).additions;
+      }
       authority?.assertCurrent();
       const updated = await state.sandboxPolicies.save(
         {
