@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -46,15 +46,17 @@ export function registerManagedStartupNativeReplacementCases(): void {
       { name: "APP_TOKEN_SHA", value: "a".repeat(64) },
       { name: "NODE_COMPILE_CACHE", value: "/home/node/.openclaw-node/.cache/node-compile" },
     );
-    const root = await mkdtemp(join(tmpdir(), "oce-native-bootstrap-cache-"));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    // Keep the deliberately world-writable test mount beneath a private parent.
+    const parent = await mkdtemp(join(tmpdir(), "oce-native-bootstrap-"));
+    t.after(() => rm(parent, { recursive: true, force: true }));
+    const root = join(parent, "sandbox");
+    await mkdir(root);
     // Run the rendered bootstrap with Node's real startup cache enabled. Only
     // container paths are relocated; Gateway responses remain fixture transport.
     const bootstrap = fileURLToPath(
       new URL("../../deploy/runtime/openshell-bootstrap.cjs", import.meta.url),
     );
-    const runtimeRoot = await mkdtemp(join(tmpdir(), "oce-native-bootstrap-runtime-"));
-    t.after(() => rm(runtimeRoot, { recursive: true, force: true }));
+    const runtimeRoot = join(parent, "runtime");
     let request: ManagedSandboxRequest | undefined;
     const currentRequest = (): ManagedSandboxRequest => {
       assert.ok(request, "The Gateway must have received a Sandbox workload");
@@ -80,7 +82,7 @@ export function registerManagedStartupNativeReplacementCases(): void {
         NODE_COMPILE_CACHE: cache.replaceAll("/opt/oce/managed/private", runtimeRoot),
       };
       delete environment.NODE_DISABLE_COMPILE_CACHE;
-      const result = spawnSync(
+      return spawnSync(
         process.execPath,
         [
           "-e",
@@ -92,7 +94,6 @@ export function registerManagedStartupNativeReplacementCases(): void {
           env: environment,
         },
       );
-      return result;
     };
     let phase: ManagedSandboxPhase = "SANDBOX_PHASE_READY";
     let service: OpenShellServiceResponse | undefined;
@@ -160,31 +161,43 @@ export function registerManagedStartupNativeReplacementCases(): void {
       const { HOME: home, NODE_COMPILE_CACHE: cache } = currentRequest().spec.environment;
       assert.ok(home && cache);
       const line = bootstrapLine();
-      await runDocker(
-        [
-          "run",
-          "--rm",
-          "--pull=never",
-          "--network",
-          "none",
-          "--cap-drop",
-          "ALL",
-          "--user",
-          "10001:10001",
-          "--tmpfs",
-          "/sandbox:mode=1777",
-          "--env",
-          `NODE_COMPILE_CACHE=${cache}`,
-          "--entrypoint",
-          "node",
-          image,
-          "-e",
-          line +
-            '\nconst home = require("node:fs").statSync(process.argv[1]);' +
-            "if (home.uid !== process.getuid() || (home.mode & 0o777) !== 0o700) process.exit(1);",
-          home,
-        ],
-        { encoding: "utf8", timeout: 30000 },
+      const runImage = (mount: string, program: string) =>
+        runDocker(
+          [
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network",
+            "none",
+            "--cap-drop",
+            "ALL",
+            "--user",
+            "10001:10001",
+            "--tmpfs",
+            mount,
+            "--env",
+            `NODE_COMPILE_CACHE=${cache}`,
+            "--entrypoint",
+            "node",
+            image,
+            "-e",
+            program,
+            home,
+          ],
+          { encoding: "utf8", timeout: 30000 },
+        );
+      // Sticky permissions still let the mount owner replace the workload's data.
+      await runImage(
+        "/sandbox:uid=10002,gid=10001,mode=1777",
+        `const assert = require("node:assert/strict");
+         assert.throws(() => { ${line} }, /has owner UID 10002/);
+         assert.equal(require("node:fs").existsSync("/sandbox/oce"), false);`,
+      );
+      await runImage(
+        "/sandbox:mode=1777",
+        line +
+          '\nconst home = require("node:fs").statSync(process.argv[1]);' +
+          "if (home.uid !== process.getuid() || (home.mode & 0o777) !== 0o700) process.exit(1);",
       );
     }
     await chmod(root, 0o777);
@@ -223,8 +236,16 @@ export function registerManagedStartupNativeReplacementCases(): void {
     await driver.provisionHarness(next);
     assert.equal(starts, 1);
     await rm(runtimeRoot, { recursive: true });
+    // A remount can apply fsGroup again. Refuse the changed mode without
+    // repairing storage or losing the workspace from the first revision.
+    await chmod(root, 0o2770);
+    const remounted = launchBootstrap();
+    assert.match(remounted.stderr, /mode 2770.*writable without sticky protection/);
+    assert.equal((await stat(root)).mode & 0o7777, 0o2770);
+    await chmod(root, 0o1777);
     const replacement = launchBootstrap();
     assert.equal(replacement.status, 0, replacement.stderr);
+    assert.equal((await stat(root)).mode & 0o7777, 0o1777);
     assert.equal(
       await readFile(join(runtimeRoot, "home/workspace/USER.md"), "utf8"),
       "retained native workspace",

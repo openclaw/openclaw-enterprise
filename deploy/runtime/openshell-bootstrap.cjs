@@ -106,7 +106,15 @@ function prepareManaged({ root, runtimeRoot, directories, links, native }) {
   // The native node checks this ancestor before it can host workers. Refuse
   // before creating private state under a replaceable directory entry.
   if (native) {
-    const mode = fs.lstatSync(root).mode & 0o7777;
+    const stat = fs.lstatSync(root);
+    const mode = stat.mode & 0o7777;
+    const uid = process.geteuid();
+    if (stat.uid !== 0 && stat.uid !== uid) {
+      throw new Error(
+        `Managed OpenShell workspace root ${root} (mode ${mode.toString(8)}) has owner UID ${stat.uid}. ` +
+          `Use storage that presents the root as owned by UID 0 or the workload UID ${uid}.`,
+      );
+    }
     if ((mode & 0o022) !== 0 && (mode & 0o1000) === 0) {
       throw new Error(
         `Managed OpenShell workspace root ${root} (mode ${mode.toString(8)}) is group- or world-writable without sticky protection. ` +

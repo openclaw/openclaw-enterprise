@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
 updated: "2026-12-01"
-last_updated_session: authoring-run/942bb12c-8003-45f6-b891-b08dc1da7611
+last_updated_session: authoring-run/8ebaa687-7c30-4e90-866f-b4ad875224b2
 ---
 
 # Managed OpenShell workload flow
@@ -200,8 +200,9 @@ installation token only on the admitted request. This path
 requires an OpenClaw worker build that supports node-owned execution settings.
 
 For Dedicated OpenClaw, `deploy/runtime/openshell-bootstrap.cjs:prepareManaged`
-checks the mode of `/sandbox` before touching retained state. If the root is
-group- or world-writable without the sticky bit, it stops and reports the mode.
+checks the owner and mode of `/sandbox` before touching retained state. It
+stops if the owner is neither root nor the workload's effective UID, or if
+the mount is group- or world-writable without the sticky bit.
 The storage provider owns the mount and its permissions.
 
 The bootstrap creates the private
@@ -278,6 +279,8 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-01 20:06: Check mount ownership before preparing retained state. (authoring-run/8ebaa687-7c30-4e90-866f-b4ad875224b2 - 358d85289)
 
 - 2026-12-01 11:36: Trace native workspace root admission before retained state preparation. (authoring-run/942bb12c-8003-45f6-b891-b08dc1da7611 - 31fc7480f)
 

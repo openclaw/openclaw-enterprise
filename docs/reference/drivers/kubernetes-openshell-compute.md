@@ -57,9 +57,11 @@ unset, Kubernetes uses the cluster default.
 
 For Dedicated OpenClaw, run `stat -c '%a %u:%g %n' /sandbox` inside a fresh
 Sandbox and repeat after Pod replacement. Check the mode **after** Kubernetes
-applies `fsGroup`. A workload-owned `0700` mount works. If the provisioner
-owns the root and relies on group write access, preserve the sticky bit
-(for example, `3770` with a trusted owner and the workload's group).
+applies `fsGroup`. Inside the workload, the owner must be UID 0 or the
+workload's effective UID. This also applies with user namespaces. An
+unmapped owner does not qualify. A workload-owned `0700` mount works. For a
+root-owned mount that relies on group write access, preserve the sticky bit
+(for example, `3770` with the workload's group).
 
 The native bootstrap refuses a group- or world-writable root without the
 sticky bit (for example, `0777` or `2777`) before preparing retained state.
