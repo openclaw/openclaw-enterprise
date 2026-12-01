@@ -40,6 +40,10 @@ export const CreateInvalidConfiguration = {
   ...story("createInvalidConfiguration"),
   name: "Invalid Configuration JSON",
 };
+export const CreateInvalidPluginSelections = {
+  ...story("createInvalidPluginSelections", { frameHeight: "480px" }),
+  name: "Invalid Plugin selections JSON",
+};
 export const PluginsUnavailable = {
   ...story("createPluginsUnavailable"),
   name: "Plugin discovery needs a service account credential",

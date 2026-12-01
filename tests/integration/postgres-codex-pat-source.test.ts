@@ -10,6 +10,7 @@ import {
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import type { PluginDesiredState } from "../../packages/contracts/src/index.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -17,7 +18,7 @@ import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { credentialGatewayOverProviders } from "./sandbox-driver-credential-fixture.ts";
+import { openShellProviderStoreClient } from "./sandbox-driver-credential-fixture.ts";
 import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
@@ -55,13 +56,32 @@ test(
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     const base = `/namespaces/${namespaceId}`;
     // Exercise the selected native Drivers with controlled OpenShell transport.
-    const providerStore = credentialGatewayOverProviders();
+    const providerClient = openShellProviderStoreClient();
     const installation = {
       ...buildSandboxInstallation(),
       runtime: { nativeWorkerSupport: "custom-image" },
     };
-    Reflect.deleteProperty(installation.drivers, "credential_gateway");
-    Reflect.deleteProperty(installation.backend[0]?.drivers ?? {}, "credential_gateway");
+    Object.assign(installation.drivers, {
+      plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+    });
+    const sandboxPolicy = installation.drivers.sandbox.configuration.policy;
+    const artifactRule = {
+      name: "codex-plugin-artifacts",
+      binaries: OPEN_SHELL_CODEX_BINARIES.map((path) => ({ path })),
+      endpoints: [
+        {
+          host: "sdmntprsouthcentralus.oaiusercontent.com",
+          ports: [443],
+          protocol: "rest",
+          enforcement: "enforce",
+          access: "read_only",
+        },
+      ],
+    };
+    Object.assign(sandboxPolicy, {
+      networkPolicies: [...sandboxPolicy.networkPolicies, artifactRule],
+      codexArtifactRuleNames: [artifactRule.name],
+    });
     const core = new FakeSecretCoreV1Api();
     const placed = core.addNamespace(namespaceId);
     Object.assign(core.namespaces.get(placed)!, { apiVersion: "v1", kind: "Namespace" });
@@ -70,11 +90,11 @@ test(
       computeId: controller.selectedDriver("compute").id,
       tokenServiceId: "occ",
       core,
-      gatewayClient: completeOpenShellGatewayClient(providerStore.client),
+      gatewayClient: completeOpenShellGatewayClient(providerClient),
     });
     assert.ok(runtime.credentialDeliveryRegistration);
     assert.equal(Object.hasOwn(runtime.installation.drivers, "credential_gateway"), false);
-    const grants = ["auth.openai.com", "chatgpt.com"].map((host, index) => ({
+    const grants = ["auth.openai.com", "chatgpt.com", "api.openai.com"].map((host, index) => ({
       id: `codex-pat-${index}`,
       binary: OPEN_SHELL_CODEX_BINARIES[0],
       host,
@@ -119,6 +139,8 @@ test(
     native.registerDriver(tokenService);
     native.selectDriver("token_service", tokenService.id);
     installSelectedSandboxDrivers(native, runtime);
+    assert.ok(runtime.pluginDrivers);
+    native.installPluginDrivers(runtime.pluginDrivers);
     const app = createApp(native);
     const request = (method: string, path: string, body?: object) =>
       inject(method, path, body, app);
@@ -165,23 +187,35 @@ test(
     });
     assert.equal(configuration.statusCode, 201, configuration.body);
     const configurationId: string = configuration.json().data.id;
-    const createdAgent = await request("POST", `${base}/agents`, {
-      name: "PAT Agent",
-      executionMode: "dedicated",
-      configurationId,
-      harnessAuth: { method: "credential_source", sourceId },
-      credentialSources: [{ sourceId }],
-    });
-    assert.equal(createdAgent.statusCode, 201, createdAgent.body);
-    const agent = createdAgent.json().data;
-    const agentPath = `${base}/agents/${agent.id}`;
-    // The first deploy must select only the PAT preset's fixed requests within the Installation ceiling.
-    const deployment = await request("POST", `${agentPath}/deploy`);
-    assert.equal(deployment.statusCode, 202, deployment.body);
-    const revision = await state.read((view) =>
-      view.revisions.findRevision(namespaceId, agent.id, deployment.json().data.id),
-    );
-    const [binding] = revision?.credentialDeployment?.bindings ?? [];
+    async function deployAgent(
+      name: string,
+      plugins?: PluginDesiredState,
+      modelSourceId = sourceId,
+    ) {
+      const created = await request("POST", `${base}/agents`, {
+        name,
+        executionMode: "dedicated",
+        configurationId,
+        harnessAuth: { method: "credential_source", sourceId: modelSourceId },
+        credentialSources: [{ sourceId: modelSourceId }],
+        ...(plugins && { plugins }),
+      });
+      assert.equal(created.statusCode, 201, created.body);
+      const agentId: string = created.json().data.id;
+      const deployed = await request("POST", `${base}/agents/${agentId}/deploy`);
+      assert.equal(deployed.statusCode, 202, deployed.body);
+      const revision = await state.read((view) =>
+        view.revisions.findRevision(namespaceId, agentId, deployed.json().data.id),
+      );
+      assert.ok(revision?.credentialDeployment);
+      return revision;
+    }
+
+    // A model-only Agent sharing this PAT must receive only the fixed model requests.
+    const revision = await deployAgent("PAT Agent");
+    assert.ok(revision.sandboxPolicy);
+    assert.equal(Object.hasOwn(revision.sandboxPolicy.defaults, artifactRule.name), false);
+    const [binding] = revision.credentialDeployment?.bindings ?? [];
     assert.equal(binding?.sourceRef.id, sourceId);
     assert.equal(revision?.credentialSources?.[0]?.tokenServiceInstanceId, instanceId);
     assert.equal(binding?.consumer.kind, "model");
@@ -207,5 +241,70 @@ test(
       "POST chatgpt.com/backend-api/codex/responses",
     ]);
     assert.doesNotMatch(JSON.stringify(revision), new RegExp(pat));
+
+    const linear = "codex-plugin:linear@openai-curated-remote";
+    const linked = await deployAgent("Hosted plugin Agent", {
+      [linear]: { enabled: true },
+      "codex-plugin:slack@openai-curated-remote": { enabled: false },
+    });
+    // The Installation permits both architectures. This revision admits exactly one consumer.
+    assert.deepEqual(linked.sandboxPolicy?.defaults[artifactRule.name], {
+      name: artifactRule.name,
+      binaries: [{ path: OPEN_SHELL_CODEX_BINARIES[0] }],
+      endpoints: [
+        {
+          host: artifactRule.endpoints[0]!.host,
+          ports: [443],
+          protocol: "rest",
+          enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+          access: "NETWORK_ACCESS_PRESET_READ_ONLY",
+        },
+      ],
+    });
+    const linkedPolicy = linked.credentialDeployment;
+    assert.ok(linkedPolicy);
+    // The Plugin uses the same admitted model PAT projection.
+    assert.deepEqual(linkedPolicy.bindings, [binding]);
+    assert.equal(linkedPolicy.injectionPolicies.length, 1);
+    const [linkedInjection] = linkedPolicy.injectionPolicies;
+    assert.ok(linkedInjection);
+    assert.equal(linkedInjection.bindingRef, injection.bindingRef);
+    const remoteId = "plugin_asdk_app_69a089a326dc8191b32a3f2553f5be2c";
+    const hostedRequests = [
+      ["GET", "/backend-api/ps/plugins/search"],
+      ["GET", "/backend-api/ps/plugins/installed"],
+      ["GET", `/backend-api/ps/plugins/${remoteId}`],
+      ["POST", `/backend-api/ps/plugins/${remoteId}/install`],
+      // Mixed selections read disabled Slack to detect conflicting app ownership. Only Linear can install.
+      ["GET", "/backend-api/ps/plugins/plugin_asdk_app_69a1d78e929881919bba0dbda1f6436d"],
+      ["POST", "/backend-api/ps/apps/batch"],
+      ["POST", "/backend-api/ps/mcp"],
+    ].map(([method, path]) => ({
+      binary: OPEN_SHELL_CODEX_BINARIES[0],
+      host: "chatgpt.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method, path },
+    }));
+    // Exact set equality excludes other plugin IDs, alternate executables, and PAT delivery to package hosts.
+    const approvedRequests = new Set([...injection.allowedRequests, ...hostedRequests]);
+    assert.deepEqual(new Set(linkedInjection.allowedRequests), approvedRequests);
+    assert.deepEqual(new Set(linkedPolicy.networkAccessPolicy.allowed), approvedRequests);
+
+    const disabled = await deployAgent("Disabled plugin Agent", {
+      [linear]: { enabled: false },
+    });
+    assert.deepEqual(disabled.credentialDeployment, revision.credentialDeployment);
+    assert.deepEqual(disabled.sandboxPolicy?.defaults, revision.sandboxPolicy.defaults);
+
+    // A model-only Agent excludes plugin packages even when its model uses an API key.
+    const apiKey = await request("POST", `${base}/credential-sources`, {
+      name: "Model API key",
+      type: "static",
+      config: { provider_preset: "openai" },
+      secret: randomUUID(),
+    });
+    assert.equal(apiKey.statusCode, 201, apiKey.body);
+    const modelOnly = await deployAgent("API key Agent", undefined, apiKey.json().data.id);
+    assert.deepEqual(modelOnly.sandboxPolicy?.defaults, revision.sandboxPolicy.defaults);
   },
 );

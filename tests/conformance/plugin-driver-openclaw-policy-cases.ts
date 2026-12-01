@@ -15,7 +15,8 @@ import {
   validatePolicies,
 } from "../../apps/controller/src/drivers/plugin/runtime-translator.ts";
 import type {
-  LegacyCredentialSource,
+  ConnectionTemplateVersion,
+  CredentialSource,
   PluginApprover,
   PluginApprovers,
   PluginDriver,
@@ -161,39 +162,62 @@ test("dedicated OpenClaw admits Google and Slack together and validates Slack's 
       /Select distinct literal Slack tool names/,
     );
   }
-  const source: LegacyCredentialSource = {
+  const createdAt = "2026-09-08T00:00:00.000Z";
+  const source: CredentialSource = {
     id: "cs_slack",
     name: "Slack test account",
     namespaceId: "ns_test",
-    type: "bearer-token",
-    ownerCapability: "credential_gateway",
-    driverId: "credential-gateway-openshell",
-    createdAt: "2026-09-08T00:00:00.000Z",
+    type: "static",
+    ownerCapability: "token_service",
+    tokenServiceInstanceId: "occ",
+    connectionTemplateId: "ct_slack",
+    createdAt,
     state: "ready",
-    secrets: { token: { kind: "secret", id: "sec_slack", namespaceId: "ns_test" } },
-    config: {
-      protocol: "mcp",
-      host: "mcp.slack.com",
-      port: "443",
-      path: "/mcp",
-      env_var: "SLACK_MCP_TOKEN",
-    },
+    config: {},
   };
-  const broaderRestSource = {
+  const broaderRestSource: CredentialSource = {
     ...source,
     id: "cs_rest",
-    config: { ...source.config, protocol: "rest" },
+    connectionTemplateId: "ct_rest",
   };
+  const templates = new Map<string, ConnectionTemplateVersion>([
+    [
+      source.id,
+      {
+        templateId: "ct_slack",
+        version: 1,
+        createdAt,
+        mode: "static_bearer",
+        destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+      },
+    ],
+    [
+      broaderRestSource.id,
+      {
+        templateId: "ct_rest",
+        version: 1,
+        createdAt,
+        mode: "static_bearer",
+        destinations: [{ method: "GET", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+      },
+    ],
+  ]);
   const credentials: NonNullable<PluginDriver["credentials"]> = driver.credentials;
-  const slots = credentials.choices([source, broaderRestSource]);
+  const slots = credentials.choices([source, broaderRestSource], templates);
   const slackSlot = slots.find(({ pluginId }) => pluginId === slack.id);
   assert.ok(slackSlot);
   assert.equal(slackSlot.id, "account");
   assert.equal(slackSlot.label, "Slack user account");
   assert.deepEqual(slackSlot.sources, [{ id: source.id, name: source.name }]);
-  await driver.credentials.validate(selections, [source]);
+  await driver.credentials.validate(selections, [source], undefined, templates);
   await assert.rejects(
-    async () => driver.credentials.validate(selections, [{ ...broaderRestSource, id: source.id }]),
+    async () =>
+      driver.credentials.validate(
+        selections,
+        [{ ...broaderRestSource, id: source.id }],
+        undefined,
+        new Map([[source.id, templates.get(broaderRestSource.id)!]]),
+      ),
     /Select a ready Slack account/,
   );
   const mixedPlacement = { ...selections, ...occSelection() };

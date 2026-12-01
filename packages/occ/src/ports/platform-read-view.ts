@@ -9,6 +9,7 @@ import type { CredentialSourceReadRepository } from "./credential-sources.ts";
 import type { InstallationReadRepository } from "./installations.ts";
 import type { NamespaceReadRepository } from "./namespaces.ts";
 import type { PlatformOperationReadRepository } from "./platform-operations.ts";
+import type { PluginReleaseReadRepository } from "./plugin-releases.ts";
 import type { PresetReadRepository } from "./presets.ts";
 import type { RepositorySessionReadRepository } from "./repository-sessions.ts";
 import type { OAuthCredentialReadRepository } from "./oauth-credentials.ts";
@@ -28,6 +29,7 @@ export interface PlatformReadView {
   readonly credentialClients: CredentialClientReadRepository;
   readonly oauthCredentials: OAuthCredentialReadRepository;
   readonly presets: PresetReadRepository;
+  readonly pluginReleases: PluginReleaseReadRepository;
   readonly authenticationStates: AuthenticationStateReadRepository;
   readonly secrets: SecretReadRepository;
   readonly credentialSources: CredentialSourceReadRepository;
@@ -52,9 +54,10 @@ export const platformReadMethods = deepFreeze({
     "hasOutstandingCredentialWithdrawalWork",
   ],
   installations: ["findInstallation", "getInstallation"],
-  namespaces: ["findNamespace", "listNamespaces"],
+  namespaces: ["findNamespace", "listNamespaces", "findNamespaceRecord"],
   configurations: ["findConfiguration"],
   presets: ["findPreset", "listPresets", "listPresetSummaries"],
+  pluginReleases: ["find", "list"],
   connectionTemplates: [
     "findConnectionTemplate",
     "listConnectionTemplates",
@@ -156,6 +159,7 @@ export function createPlatformReadView(
     namespaces: bind(repositories.namespaces, methods.namespaces),
     configurations: bind(repositories.configurations, methods.configurations),
     presets: bind(repositories.presets, methods.presets),
+    pluginReleases: bind(repositories.pluginReleases, methods.pluginReleases),
     connectionTemplates: bind(repositories.connectionTemplates, methods.connectionTemplates),
     credentialClients: bind(repositories.credentialClients, methods.credentialClients),
     oauthCredentials: bind(repositories.oauthCredentials, methods.oauthCredentials),

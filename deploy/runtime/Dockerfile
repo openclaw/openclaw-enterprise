@@ -478,7 +478,9 @@ COPY --chmod=0444 deploy/runtime/openshell-bootstrap.cjs /opt/oce/runtime/opensh
 COPY --chmod=0444 deploy/runtime/openshell-worker.gitconfig /usr/local/lib/oce/openshell-worker.gitconfig
 COPY --chmod=0555 deploy/runtime/openshell-git-credential.cjs /usr/local/lib/oce/openshell-git-credential.cjs
 # OpenShell selects the workload UID. Its private child directory stays on the workload filesystem.
-RUN install -d -m 1777 -o root -g root /opt/oce/managed
+# The nonroot Gateway must be able to load the policy even after a restrictive checkout umask.
+RUN install -d -m 1777 -o root -g root /opt/oce/managed \
+    && chmod -R a=rX /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy
 COPY --from=openclaw-runtime-assets /source/ /app/node_modules/openclaw/
 # Keep the public launcher inside the package so workspace setup can find its templates.
 COPY --chmod=0755 deploy/runtime/workspace-gateway.mts /app/node_modules/openclaw/.oce/openclaw.mjs
@@ -538,7 +540,9 @@ RUN node -e 'const fs = require("node:fs"); const revision = process.argv[1]; if
 USER node
 RUN cd /usr/local/lib/oce && test ! -w . \
     && test -r openshell-worker.gitconfig && test ! -w openshell-worker.gitconfig \
-    && test -x openshell-git-credential.cjs && test ! -w openshell-git-credential.cjs
+    && test -x openshell-git-credential.cjs && test ! -w openshell-git-credential.cjs \
+    && cd platform-plugins/oce-managed-mcp-policy && test ! -w . \
+    && for file in openclaw.plugin.json package.json index.mjs; do test -r "$file" && test ! -w "$file" || exit 1; done
 
 # Keep this last: a client change then rebuilds only this layer (see repository-client-build).
 COPY --from=repository-client-build /build/.build/runtime-client/ /
