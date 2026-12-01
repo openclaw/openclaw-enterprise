@@ -3612,9 +3612,13 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   let denyRecipient = false;
   f.proxy.bindSourceRevisionResolver(async (sourceRef, agentId, revisionId) => {
     assert.deepEqual(sourceRef, repository.sourceRef);
+    resolvedRevisions.push(revisionId);
+    if (agentId === secondConfiguration.targetRef.agentId) {
+      assert.equal(revisionId, secondConfiguration.targetRef.revisionId);
+      throw new DependencyUnavailableError("The new recipient has no Source authority.");
+    }
     assert.equal(agentId, context.revision.agentId);
     assert.equal(revisionId, context.revision.id);
-    resolvedRevisions.push(revisionId);
     if (denyRecipient) {
       throw new DependencyUnavailableError("The Agent no longer has Source authority.");
     }
@@ -3635,6 +3639,7 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   await refresh("github-v2");
   assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
   const updates = f.state.updates.length;
+  assert.equal(updates, 1);
   denyRecipient = true;
   f.state.sandboxInventoryMode = "second-page";
   await assert.rejects(refresh("github-revoked"), DependencyUnavailableError);
@@ -3652,19 +3657,37 @@ test("canonical OpenShell Proxy preserves exact Repository authority through del
   assert.equal(f.state.updates.length, updates);
   effectiveDiscovery.provider_credentialed = true;
   assert.deepEqual(resolvedRevisions, Array(6).fill(context.revision.id));
+  // A withdrawal that starts during resolution must stop delivery before the Gateway sees a write.
+  const beforeWithdrawal = refreshResolutions;
   await assert.rejects(
     refresh("github-revoked-during-resolution", () => {
       denyRecipient = true;
     }),
     DependencyUnavailableError,
   );
+  assert.equal(refreshResolutions, beforeWithdrawal + 1);
   assert.equal(
     f.state.updates.length,
     updates,
     "revocation during resolution must prevent the write",
   );
+  assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
   denyRecipient = false;
+  assert.deepEqual(resolvedRevisions, Array(8).fill(context.revision.id));
   assert.deepEqual(f.sandbox.spec.policy, baseline);
+
+  // Checking only the original recipients would miss a Sandbox that attaches during resolution.
+  const newRecipient = addSecondSandboxTarget(f);
+  await assert.rejects(
+    refresh("github-new-peer", () => {
+      newRecipient.sandbox.spec.providers.push(f.state.provider!.metadata.name);
+    }),
+    DependencyUnavailableError,
+  );
+  assert.equal(resolvedRevisions.at(-1), newRecipient.context.revision.id);
+  assert.equal(f.state.updates.length, updates);
+  assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
+  assert.equal(f.sandboxes.pop(), newRecipient.sandbox);
 
   // A withdrawal retry must not report the optional Plugin revoked while the retained Git
   // policy is loaded but its native credential delivery is no longer ready.

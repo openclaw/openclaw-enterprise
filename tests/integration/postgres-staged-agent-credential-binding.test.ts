@@ -42,6 +42,7 @@ import {
   type CredentialProxyDriver,
   type CredentialSourceReference,
   type CredentialUpdateNotification,
+  type IAMDriver,
   type PrivateSecretStore,
   type ResolvedCredential,
 } from "../../packages/contracts/src/index.ts";
@@ -79,6 +80,41 @@ import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox
 import { oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
 
 type Wire = Record<string, unknown>;
+
+async function withRevokedSourceAccess(
+  iam: IAMDriver,
+  principalId: string,
+  source: CredentialSourceReference,
+  run: () => Promise<void>,
+) {
+  const descriptor = Object.getOwnPropertyDescriptor(iam, "authorize");
+  const authorize = iam.authorize;
+  iam.authorize = async function (this: IAMDriver, input) {
+    if (
+      input.principalId === principalId &&
+      input.resource.kind === source.kind &&
+      input.resource.namespaceId === source.namespaceId &&
+      input.resource.id === source.id
+    ) {
+      return {
+        driverId: iam.id,
+        allowed: false,
+        reason: "revoked",
+        evidence: { groupIds: [], bindingIds: [], roleIds: [], restrictionIds: [] },
+      };
+    }
+    return authorize.call(this, input);
+  };
+  try {
+    await run();
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(iam, "authorize", descriptor);
+    } else {
+      assert.ok(Reflect.deleteProperty(iam, "authorize"));
+    }
+  }
+}
 
 async function controlledRetirementTransport(
   t: TestContext,
@@ -3677,33 +3713,17 @@ test(
         );
 
         // IAM revocation immediately blocks direct OAuth renewal with Worker offline.
-        const iamDriver = box.controller.selectedDriver("iam");
-        const originalAuthorizeDescriptor = Object.getOwnPropertyDescriptor(iamDriver, "authorize");
-        const originalAuthorize = iamDriver.authorize.bind(iamDriver);
-        Object.assign(iamDriver, {
-          async authorize(input: Parameters<typeof originalAuthorize>[0]) {
-            if (
-              input.principalId === revision.servicePrincipalId &&
-              input.resource.kind === "credential_source" &&
-              input.resource.id === linearSource.id
-            ) {
-              return { driverId: iamDriver.id, allowed: false, reason: "revoked" };
-            }
-            return originalAuthorize(input);
+        await withRevokedSourceAccess(
+          box.controller.selectedDriver("iam"),
+          revision.servicePrincipalId,
+          linearRef,
+          async () => {
+            assert.equal(
+              await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
+              false,
+            );
           },
-        });
-        try {
-          assert.equal(
-            await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
-            false,
-          );
-        } finally {
-          if (originalAuthorizeDescriptor) {
-            Object.defineProperty(iamDriver, "authorize", originalAuthorizeDescriptor);
-          } else {
-            Reflect.deleteProperty(iamDriver, "authorize");
-          }
-        }
+        );
         assert.equal(
           await renewalAuthorizer!(linearRef, directBoxAgent.id, revision.id, subtest.signal),
           true,
@@ -5446,32 +5466,28 @@ test(
 
         // Revoking Agent servicePrincipalId credential_source:operate immediately refuses renewal.
         const openShellIam = openShellController.selectedDriver("iam");
-        const origOpenShellAuthorize = openShellIam.authorize.bind(openShellIam);
-        Object.assign(openShellIam, {
-          async authorize(input: Parameters<typeof origOpenShellAuthorize>[0]) {
-            if (
-              input.principalId === storedOpenClaw.servicePrincipalId &&
-              input.resource.kind === "credential_source" &&
-              input.resource.id === billingSource.id
-            ) {
-              return { driverId: openShellIam.id, allowed: false, reason: "revoked" };
-            }
-            return origOpenShellAuthorize(input);
+        // A bound copy would leak the original session into subsequent IAM calls.
+        const originalDescriptor = Object.getOwnPropertyDescriptor(openShellIam, "authorize");
+        await withRevokedSourceAccess(
+          openShellIam,
+          storedOpenClaw.servicePrincipalId,
+          billingSourceRef,
+          async () => {
+            await assert.rejects(
+              sourceRevisionResolver!(
+                billingSourceRef,
+                openclawAgent.id,
+                admittedOpenClaw.id,
+                sub.signal,
+              ),
+              DependencyUnavailableError,
+            );
           },
-        });
-        try {
-          await assert.rejects(
-            sourceRevisionResolver!(
-              billingSourceRef,
-              openclawAgent.id,
-              admittedOpenClaw.id,
-              sub.signal,
-            ),
-            DependencyUnavailableError,
-          );
-        } finally {
-          Object.assign(openShellIam, { authorize: origOpenShellAuthorize });
-        }
+        );
+        assert.deepEqual(
+          Object.getOwnPropertyDescriptor(openShellIam, "authorize"),
+          originalDescriptor,
+        );
 
         // Recording a pending withdrawal on the direct OAuth Source refuses OAuth renewal
         // while keeping the unwithdrawn static direct Source active.
