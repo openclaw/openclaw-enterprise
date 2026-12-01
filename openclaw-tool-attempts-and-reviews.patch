@@ -1,0 +1,954 @@
+diff --git a/docs/plugins/hooks/tool-policy.md b/docs/plugins/hooks/tool-policy.md
+index 22303294ee5486f682ed1997988fc1de6d5fa825..d198a3488883727d57f5ff3f3a2092991ed80cc9 100644
+--- a/docs/plugins/hooks/tool-policy.md
++++ b/docs/plugins/hooks/tool-policy.md
+@@ -29,6 +29,7 @@ contributions, and transcript persistence. Part of the [Plugin hooks](/plugins/h
+   example, with malformed or partial inputs)
+ - optional `event.runId`
+ - optional `event.toolCallId`
++- optional `event.attemptId` when a plugin subscribes to `exec_audit`. A blocked hook can receive this ID before the tool runs.
+ - context fields such as `ctx.agentId`, `ctx.sessionKey`, `ctx.sessionId`,
+   `ctx.runId`, `ctx.toolKind`, `ctx.toolInputKind`, and diagnostic `ctx.trace`
+ - optional `ctx.abortSignal`, which aborts when the owning tool call is
+@@ -351,6 +352,26 @@ Do not use this hook to enforce policy. As the
+ rather than assuming an observation or delivery hook will reject the operation
+ on failure.
+
++### Tool attempts and automatic reviews
++
++To receive tool observations, register an agent event subscription with
++`streams: ["exec_audit"]` and `payload: "metadata"`. OpenClaw sends each event
++with the session ID, run ID, tool name, and tool call ID.
++
++- `attempt_started` and `attempt_completed` share an `attemptId`. A repeat of the
++  same tool call gets a new attempt ID. A veto before tool execution produces
++  no start event. The completion reports the tool result. A pending approval
++  or background command has an unknown result.
++- `review` identifies the rule that started an automatic command review
++  (`reviewTrigger`), the review (`reviewId`), and the decision (`allow-once`,
++  `deny`, or `ask`). An `ask` decision sends the command to a human for approval.
++  Read the rationale from the matching review in the saved tool result, if
++  available. The event excludes the command, arguments, and rationale.
++
++The Gateway requests worker attempts only from workers that support this
++feature. A disconnect can lose an observation. Retries inside the tool or its
++network client are outside this scope.
++
+ ### Exec environment hook
+
+ `resolve_exec_env` lets plugins contribute environment variables to OpenClaw
+diff --git a/packages/gateway-protocol/src/schema/worker-admission.ts b/packages/gateway-protocol/src/schema/worker-admission.ts
+index c8c4cd38af0fc44cb971babf44ffac4949bc05aa..029c765c7c5b6ef07cbb511df40ec102425b0f23 100644
+--- a/packages/gateway-protocol/src/schema/worker-admission.ts
++++ b/packages/gateway-protocol/src/schema/worker-admission.ts
+@@ -67,6 +67,7 @@ export const WORKER_PROTOCOL_METHODS = [
+ ] as const;
+ export const WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE = "worker-transcript-commit-v1";
+ export const WORKER_LIVE_EVENT_PROTOCOL_FEATURE = "worker-live-event-v1";
++export const WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE = "worker-tool-attempts-v1";
+ export const WORKER_LAUNCH_V2_PROTOCOL_FEATURE = "worker-launch-v2";
+ export const WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE = "worker-execution-context-v2";
+ export const WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE = "worker-execution-authority-v1";
+@@ -88,6 +89,7 @@ export const WORKER_PROTOCOL_FEATURES = [
+   WORKER_GITHUB_REFRESH_PROTOCOL_FEATURE,
+   WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE,
+   WORKER_LIVE_EVENT_PROTOCOL_FEATURE,
++  WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
+   // Execution context is a build-bound V2 dialect. Do not advertise legacy
+   // launch V2: an older gateway would adopt this worker and send the old shape.
+   WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
+@@ -363,6 +365,21 @@ const WorkerLiveToolCommonProperties = {
+   hideFromChannelProgress: Type.Optional(Type.Literal(true)),
+ };
+
++const WorkerToolAttemptFields = {
++  name: WorkerIdentifierSchema,
++  toolCallId: WorkerIdentifierSchema,
++  attemptId: WorkerIdentifierSchema,
++};
++const WorkerToolAttemptSchema = Type.Union([
++  closedObject({ ...WorkerToolAttemptFields, phase: Type.Literal("attempt_started") }),
++  closedObject({
++    ...WorkerToolAttemptFields,
++    phase: Type.Literal("attempt_completed"),
++    outcome: Type.Enum(["succeeded", "failed", "cancelled", "blocked", "unknown"]),
++  }),
++]);
++export type WorkerToolAttempt = Static<typeof WorkerToolAttemptSchema>;
++
+ const WorkerLiveToolPayloadSchema = Type.Union([
+   closedObject({
+     ...WorkerLiveToolCommonProperties,
+@@ -514,6 +531,7 @@ export const WorkerLiveEventSchema = Type.Union([
+   closedObject({ kind: Type.Literal("assistant"), payload: WorkerLiveAssistantPayloadSchema }),
+   closedObject({ kind: Type.Literal("thinking"), payload: WorkerLiveThinkingPayloadSchema }),
+   closedObject({ kind: Type.Literal("tool"), payload: WorkerLiveToolPayloadSchema }),
++  closedObject({ kind: Type.Literal("exec_audit"), payload: WorkerToolAttemptSchema }),
+   closedObject({ kind: Type.Literal("approval"), payload: WorkerLiveApprovalPayloadSchema }),
+   closedObject({ kind: Type.Literal("lifecycle"), payload: WorkerLiveLifecyclePayloadSchema }),
+ ]);
+diff --git a/src/agents/agent-tools.before-tool-call.params.test.ts b/src/agents/agent-tools.before-tool-call.params.test.ts
+index 1ea0e08e4d0d7554b79253e5444e4451e7b6c02e..99698d0e08372fc5e6e3e918c39a17efd58fe05b 100644
+--- a/src/agents/agent-tools.before-tool-call.params.test.ts
++++ b/src/agents/agent-tools.before-tool-call.params.test.ts
+@@ -14,6 +14,7 @@ import {
+   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
+   SWARM_CODE_MODE_REQUEST_FINGERPRINT,
+ } from "./subagents/swarm/swarm-code-mode.js";
++import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
+ import type { AnyAgentTool } from "./tools/common.js";
+
+ afterEach(() => {
+@@ -122,3 +123,56 @@ it("lets explicit overrides replace non-configurable originals without invoking
+   expect(Object.getOwnPropertyDescriptor(original, "task")?.value).toBe("original");
+   expect(Object.getOwnPropertyDescriptor(original, symbol)?.value).toBe("original-private");
+ });
++
++it("pairs retries by attempt even when the second call finishes first, and skips vetoes", async () => {
++  using audit = collectToolAuditEvents();
++  const hookIds: string[] = [];
++  addTestHook({
++    registry: audit.registry,
++    pluginId: "attempt-gate",
++    hookName: "before_tool_call",
++    handler: (event: PluginHookBeforeToolCallEvent) => {
++      if (event.attemptId) {
++        hookIds.push(event.attemptId);
++      }
++      return event.params.block ? { block: true, blockReason: "vetoed" } : {};
++    },
++  });
++  initializeGlobalHookRunner(audit.registry);
++  const first = Promise.withResolvers<void>();
++  const started = Promise.withResolvers<void>();
++  const tool = wrapToolWithBeforeToolCallHook(
++    {
++      name: "read",
++      label: "Read",
++      description: "Read fixture",
++      parameters: Type.Object({}),
++      async execute(_id, params) {
++        if (typeof params === "object" && params !== null && Reflect.get(params, "wait")) {
++          started.resolve();
++          await first.promise;
++          throw new Error("private-failure");
++        }
++        return { content: [], details: {} };
++      },
++    },
++    { runId: "r", sessionId: "s" },
++  );
++  const pending = tool.execute("same", { wait: true, secret: "not-for-telemetry" });
++  await started.promise;
++  await tool.execute("same", {});
++  first.resolve();
++  await expect(pending).rejects.toThrow("private-failure");
++  await tool.execute("blocked", { block: true });
++  expect(hookIds).toHaveLength(3);
++  expect(new Set(hookIds).size).toBe(3);
++  expect(
++    audit.events.map(({ data }) => [data.phase, data.toolCallId, data.attemptId, data.outcome]),
++  ).toEqual([
++    ["attempt_started", "same", hookIds[0], undefined],
++    ["attempt_started", "same", hookIds[1], undefined],
++    ["attempt_completed", "same", hookIds[1], "succeeded"],
++    ["attempt_completed", "same", hookIds[0], "failed"],
++  ]);
++  expect(JSON.stringify(audit.events)).not.toMatch(/not-for-telemetry|private-failure/);
++});
+diff --git a/src/agents/agent-tools.before-tool-call.policy.ts b/src/agents/agent-tools.before-tool-call.policy.ts
+index 44f13edca8499b35072e8aa4593c3f22afebebce..5d1eb456c6219b5173b73c73513ee04b4381eadc 100644
+--- a/src/agents/agent-tools.before-tool-call.policy.ts
++++ b/src/agents/agent-tools.before-tool-call.policy.ts
+@@ -76,6 +76,7 @@ export async function runBeforeToolCallHook(args: {
+   toolKind?: PluginHookToolKind;
+   toolInputKind?: PluginHookToolInputKind;
+   toolCallId?: string;
++  attemptId?: string;
+   ctx?: HookContext;
+   signal?: AbortSignal;
+   approvalMode?: "request" | "report" | "deny" | "defer";
+@@ -251,6 +252,7 @@ export async function runBeforeToolCallHook(args: {
+           ...policyAdjustedToolIdentity,
+           ...(args.ctx?.runId && { runId: args.ctx.runId }),
+           ...(args.toolCallId && { toolCallId: args.toolCallId }),
++          ...(args.attemptId && { attemptId: args.attemptId }),
+           ...(policyAdjustedDerivedToolParams.derivedPaths
+             ? { derivedPaths: policyAdjustedDerivedToolParams.derivedPaths }
+             : {}),
+diff --git a/src/agents/agent-tools.before-tool-call.types.ts b/src/agents/agent-tools.before-tool-call.types.ts
+index acc50b492df3b7e7f8816c83bfb4bbbaa877558b..901cdbb8b03cb387a36f93076edbe123484a2cce 100644
+--- a/src/agents/agent-tools.before-tool-call.types.ts
++++ b/src/agents/agent-tools.before-tool-call.types.ts
+@@ -3,6 +3,7 @@
+  * Kept separate from the facade so implementation modules do not import back
+  * through the barrel that re-exports them.
+  */
++import type { WorkerToolAttempt } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+ import type { OpenClawConfig } from "../config/types.openclaw.js";
+ import type { DiagnosticToolTerminalReason } from "../infra/diagnostic-events.js";
+ import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+@@ -48,6 +49,8 @@ export type HookContext = {
+   turnSourceAccountId?: string;
+   turnSourceThreadId?: string | number;
+   onToolOutcome?: ToolOutcomeObserver;
++  /** Worker-local tools report attempt observations through the admitted live turn. */
++  reportToolAttempt?: (event: WorkerToolAttempt) => void;
+   allocateToolOutcomeOrdinal?: (toolCallId?: string) => number;
+   skillsSnapshot?: SkillSnapshot;
+   skillUsagePaths?: SkillUsagePath[];
+diff --git a/src/agents/agent-tools.before-tool-call.wrapper.ts b/src/agents/agent-tools.before-tool-call.wrapper.ts
+index f9546aca8f359c241f7df3b847311895046bcebb..7cc1b7168cc84ed118ea08be2b97b0b4eda8a346 100644
+--- a/src/agents/agent-tools.before-tool-call.wrapper.ts
++++ b/src/agents/agent-tools.before-tool-call.wrapper.ts
+@@ -84,6 +84,7 @@ import {
+ import { createGatewayToolPolicyAssertion } from "./gateway-tool-policy.js";
+ import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
+ import { DEFAULT_AGENT_TIMEOUT_MS } from "./timeout.js";
++import { prepareToolAttempt } from "./tool-attempt-events.js";
+ import {
+   markToolExecutionNotStarted as registerTrustedToolNoStartError,
+   markToolExecutionRefused,
+@@ -377,6 +378,7 @@ export function wrapToolWithBeforeToolCallHook(
+       }
+       const hookParams = normalizeCodeModeExecBeforeHookParams({ tool, params: preparedParams });
+       const hookMetadata = getCodeModeExecBeforeHookMetadata({ tool, params: preparedParams });
++      const attempt = ctx ? prepareToolAttempt(ctx, normalizedToolName, toolCallId) : undefined;
+       let outcome: HookOutcome;
+       try {
+         outcome = await runBeforeToolCallHook({
+@@ -384,6 +386,7 @@ export function wrapToolWithBeforeToolCallHook(
+           params: hookParams,
+           ...hookMetadata,
+           toolCallId,
++          attemptId: attempt?.attemptId,
+           ctx: ctx
+             ? { ...ctx, toolOwnerPluginId }
+             : toolOwnerPluginId
+@@ -483,7 +486,10 @@ export function wrapToolWithBeforeToolCallHook(
+                 if (timeoutMs !== undefined) {
+                   recordDiagnosticToolExecutionDeadline(executionStartedAt + timeoutMs);
+                 }
+-                return skillUseScope.run(() => (execute as ForwardedToolExecution)(...args));
++                return skillUseScope.run(() => {
++                  attempt?.start();
++                  return (execute as ForwardedToolExecution)(...args);
++                });
+               });
+             });
+           result = outcome.ownerDecision
+@@ -517,6 +523,22 @@ export function wrapToolWithBeforeToolCallHook(
+           rememberPendingTerminalPresentation(preparedTerminalPresentation, ctx?.runId, toolCallId);
+         }
+         const terminalDiagnostic = resolveToolResultTerminalDiagnostic(result, durationMs);
++        if (attempt) {
++          if (
++            signal?.aborted ||
++            (terminalDiagnostic.type === "tool.execution.error" &&
++              terminalDiagnostic.terminalReason === "cancelled")
++          ) {
++            attempt.finish("cancelled");
++          } else if (terminalDiagnostic.type === "tool.execution.blocked") {
++            attempt.finish("blocked");
++          } else {
++            attempt.finish(
++              terminalDiagnostic.type === "tool.execution.completed" ? "succeeded" : "failed",
++              result,
++            );
++          }
++        }
+         if (terminalDiagnostic.type === "tool.execution.completed" && !signal?.aborted) {
+           completed = true;
+           recordProgress?.();
+@@ -550,6 +572,7 @@ export function wrapToolWithBeforeToolCallHook(
+         }
+         return result;
+       } catch (err) {
++        attempt?.finish(signal?.aborted ? "cancelled" : "failed");
+         if (hookOptions.emitDiagnostics) {
+           emitTrustedDiagnosticEventWithPrivateData(
+             {
+diff --git a/src/agents/bash-tools.exec-host-gateway.integration.test.ts b/src/agents/bash-tools.exec-host-gateway.integration.test.ts
+index 6aff132534963d1130961f465f98da4b40e4a25a..d2f5192b6280ed1ab79b31d9bc8f315be99fd548 100644
+--- a/src/agents/bash-tools.exec-host-gateway.integration.test.ts
++++ b/src/agents/bash-tools.exec-host-gateway.integration.test.ts
+@@ -12,6 +12,7 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
+ import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+ import { createExecTool } from "./bash-tools.exec-run.js";
+ import { runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
++import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
+ import { callGatewayTool } from "./tools/gateway.js";
+
+ const spawn = vi.hoisted(() => vi.fn<ProcessSupervisor["spawn"]>());
+@@ -71,10 +72,42 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
+       cwd: root,
+       pathPrepend: [binDir, "/usr/bin", "/bin"],
+       runId: "dispatch-binding-run",
++      sessionId: "dispatch-session",
+       messageProvider: "webchat",
+     });
+   }
+
++  it("keeps the exact reviewer trigger, denial and transcript ID without exposing the command", async () => {
++    using audit = collectToolAuditEvents();
++    autoReviewer.mockResolvedValueOnce({
++      decision: "deny",
++      risk: "high",
++      rationale: "sample private reason",
++    });
++    const result = await makeTool("auto").execute("review-id", { command: "ls private-marker" });
++    expect(audit.events).toHaveLength(1);
++    const [event] = audit.events;
++    expect.assert(event);
++    expect(event).toMatchObject({
++      sessionId: "dispatch-session",
++      runId: "dispatch-binding-run",
++      data: {
++        name: "exec",
++        phase: "review",
++        toolCallId: "review-id",
++        reviewId: "guardian:review-id",
++        reviewTrigger: "allowlist-miss",
++        decision: "deny",
++      },
++    });
++    expect(result.details.approvalReviews?.[0]).toMatchObject({
++      id: event.data.reviewId,
++      rationale: "sample private reason",
++    });
++    expect(JSON.stringify(event.data)).not.toMatch(/private-marker|private reason/);
++    expect(spawn).not.toHaveBeenCalled();
++  });
++
+   it.each([
+     { approval: "auto", executable: "env", command: "env ls *.txt" },
+     { approval: "human", executable: "ls", command: "env ls *.txt" },
+diff --git a/src/agents/bash-tools.exec-host-gateway.ts b/src/agents/bash-tools.exec-host-gateway.ts
+index 9f5f3e1d533ec8a0e69b602b8b0c4b6bc0508c7a..0eb6b77e483abffa6dde913016eaf18c230730b9 100644
+--- a/src/agents/bash-tools.exec-host-gateway.ts
++++ b/src/agents/bash-tools.exec-host-gateway.ts
+@@ -87,6 +87,7 @@ import { inlineEvalFact, opaqueProgramAsk } from "./bash-tools.exec-interpreter-
+ import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
+ import { abortable } from "./embedded-agent-runner/run/abortable.js";
+ import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
++import { publishExecReview } from "./tool-attempt-events.js";
+
+ const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
+   kind: "one-shot",
+@@ -680,6 +681,10 @@ export async function processGatewayAllowlist(
+         publishGatewayGuardianReview(params, "aborted");
+         throw error;
+       }
++      // A worker delegates review to the Gateway, which publishes the one authoritative decision.
++      if (!params.approvalTransport) {
++        publishExecReview(params, params.toolCallId, reviewInput.reason, decision.decision);
++      }
+       const denialEscalated =
+         decision.decision === "deny" &&
+         recordAutoReviewDenial(params.sessionKey) >= MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS;
+diff --git a/src/agents/bash-tools.exec-host-node.integration.test.ts b/src/agents/bash-tools.exec-host-node.integration.test.ts
+index f0f581f33e09a0665691876f877cda6cf34471a7..1372987c8abe83a2c3d4bb70e0658aba8409c0a6 100644
+--- a/src/agents/bash-tools.exec-host-node.integration.test.ts
++++ b/src/agents/bash-tools.exec-host-node.integration.test.ts
+@@ -47,6 +47,7 @@ import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
+ import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
+ import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
+ import { createExecTool } from "./bash-tools.exec-run.js";
++import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
+
+ const rpc = vi.hoisted(() => vi.fn());
+ vi.mock("./tools/gateway.js", () => ({
+@@ -586,6 +587,7 @@ it.each([
+ });
+
+ it("collects live conversation context only when the node exec tool reaches review", async () => {
++  using audit = collectToolAuditEvents();
+   let currentTranscript: ExecAutoReviewTranscript | undefined;
+   const reviewTranscript = vi.fn(() => currentTranscript);
+   const autoReviewer = vi.fn<ExecAutoReviewer>(async () => ({
+@@ -601,6 +603,8 @@ it("collects live conversation context only when the node exec tool reaches revi
+     agentId: request.agentId,
+     sessionKey: request.sessionKey,
+     safeBins: [],
++    sessionId: "node-session",
++    runId: "node-run",
+     autoReviewer,
+     reviewTranscript,
+   });
+@@ -622,6 +626,17 @@ it("collects live conversation context only when the node exec tool reaches revi
+   );
+   expect(result.details).toMatchObject({ status: "failed", approvalReviewOutcome: "denied" });
+   expect(invokeCount).toBe(0);
++  expect(audit.events).toHaveLength(1);
++  expect(audit.events[0]).toMatchObject({
++    runId: "node-run",
++    sessionId: "node-session",
++    data: {
++      phase: "review",
++      reviewId: "guardian:node-live-review-context",
++      decision: "deny",
++      reviewTrigger: autoReviewer.mock.calls[0]?.[0].reason,
++    },
++  });
+ });
+
+ it("keeps ordinary node timeouts when background is requested", async () => {
+diff --git a/src/agents/bash-tools.exec-host-node.ts b/src/agents/bash-tools.exec-host-node.ts
+index 0a1ee9cffecc012c9e7077178cf6ee3d3087a893..0809730d7d10d043b2e8f1ac7dda50434630bb0f 100644
+--- a/src/agents/bash-tools.exec-host-node.ts
++++ b/src/agents/bash-tools.exec-host-node.ts
+@@ -53,6 +53,7 @@ import {
+ } from "./exec-node-path-prepend.js";
+ import type { AgentToolResult } from "./runtime/index.js";
+ import { hasObservedExit } from "./shell-call-receipt.js";
++import { publishExecReview } from "./tool-attempt-events.js";
+ import { callGatewayTool } from "./tools/gateway.js";
+
+ const APPROVED_NODE_INVOKE_SCOPES = [WRITE_SCOPE, APPROVALS_SCOPE];
+@@ -288,6 +289,15 @@ export async function executeNodeHostCommand(
+         ? await abortable(params.signal, pendingDecision)
+         : await pendingDecision;
+       params.signal?.throwIfAborted();
++      if (publishExecReview(params, params.toolCallId, autoReviewReason, decision.decision)) {
++        params.onApprovalReview?.({
++          id: `guardian:${params.toolCallId}`,
++          label: "Guardian",
++          status: decision.decision === "allow-once" ? "approved" : "denied",
++          riskLevel: decision.risk,
++          rationale: decision.rationale,
++        });
++      }
+       switch (decision.decision) {
+         case "deny":
+           return buildExecAutoReviewDeniedToolResult({
+diff --git a/src/agents/bash-tools.exec-host-node.types.ts b/src/agents/bash-tools.exec-host-node.types.ts
+index 6c938b2e31057aefdee64bef9e802db890e2148d..26fcd8f79d4597a533f6d84ede210edc7c0d7c07 100644
+--- a/src/agents/bash-tools.exec-host-node.types.ts
++++ b/src/agents/bash-tools.exec-host-node.types.ts
+@@ -1,8 +1,11 @@
+ import type { SystemRunExecutionContext } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
++import type { ExecToolApprovalReview } from "./bash-tools.exec-result.types.js";
+ import type { ExecHostCommandParams } from "./bash-tools.exec-types.js";
+
+ export type ExecuteNodeHostCommandParams = ExecHostCommandParams & {
+   workdir: string | undefined;
++  runId?: string;
++  onApprovalReview?: (review: ExecToolApprovalReview) => void;
+   executionContext?: SystemRunExecutionContext;
+   requestedNode?: string;
+   boundNode?: string;
+diff --git a/src/agents/bash-tools.exec-run.ts b/src/agents/bash-tools.exec-run.ts
+index de47ffad9c1688d2955823135934b9f369e62830..48b342d847f73afe58edf814514cf02a6e4510c0 100644
+--- a/src/agents/bash-tools.exec-run.ts
++++ b/src/agents/bash-tools.exec-run.ts
+@@ -487,6 +487,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
+           return finish(
+             await executeNodeHostCommand({
+               ...hostApprovalParams(),
++              runId: defaults?.runId,
++              onApprovalReview: (review) => (approvalReview = review),
+               workdir,
+               executionContext,
+               requestedNode: params.node?.trim(),
+diff --git a/src/agents/tool-attempt-events.test-support.ts b/src/agents/tool-attempt-events.test-support.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..44926eee756aa518643fc21d9cb31792973ad95f
+--- /dev/null
++++ b/src/agents/tool-attempt-events.test-support.ts
+@@ -0,0 +1,33 @@
++import type { AgentEventPayload } from "../infra/agent-events.js";
++import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
++import {
++  captureActivePluginRegistrySnapshot,
++  restoreActivePluginRegistrySnapshot,
++  setActivePluginRegistry,
++} from "../plugins/runtime.js";
++
++export function collectToolAuditEvents() {
++  const prior = captureActivePluginRegistrySnapshot();
++  const registry = createEmptyPluginRegistry();
++  const events: AgentEventPayload[] = [];
++  registry.agentEventSubscriptions.push({
++    pluginId: "test-tool-audit",
++    source: "test",
++    subscription: {
++      id: "test-tool-audit",
++      streams: ["exec_audit"],
++      payload: "metadata",
++      handle: (event) => {
++        events.push(event);
++      },
++    },
++  });
++  setActivePluginRegistry(registry);
++  return {
++    registry,
++    events,
++    [Symbol.dispose]() {
++      restoreActivePluginRegistrySnapshot(prior);
++    },
++  };
++}
+diff --git a/src/agents/tool-attempt-events.ts b/src/agents/tool-attempt-events.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..258d4c9b80a1e566ecf20e5bdae590aac9063d68
+--- /dev/null
++++ b/src/agents/tool-attempt-events.ts
+@@ -0,0 +1,92 @@
++import { randomUUID } from "node:crypto";
++import type { WorkerToolAttempt } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
++import { emitAgentEvent } from "../infra/agent-events.js";
++import type { ExecAutoReviewDecision, ExecAutoReviewInput } from "../infra/exec-auto-review.js";
++import { getActivePluginRegistry } from "../plugins/runtime.js";
++import { readToolResultDetails, readToolResultStatus } from "./tool-result-error.js";
++
++type ToolEventScope = {
++  runId?: string | null;
++  sessionId?: string | null;
++  sessionKey?: string;
++};
++
++export function wantsToolAttemptEvents(): boolean {
++  return (
++    getActivePluginRegistry()?.agentEventSubscriptions.some(({ subscription }) =>
++      subscription.streams?.includes("exec_audit"),
++    ) ?? false
++  );
++}
++
++export function publishExecReview(
++  scope: ToolEventScope,
++  toolCallId: string | undefined,
++  reviewTrigger: ExecAutoReviewInput["reason"],
++  decision: ExecAutoReviewDecision["decision"],
++) {
++  if (!scope.runId || !scope.sessionId || !toolCallId || !wantsToolAttemptEvents()) {
++    return false;
++  }
++  emitAgentEvent({
++    runId: scope.runId,
++    sessionId: scope.sessionId,
++    sessionKey: scope.sessionKey,
++    stream: "exec_audit",
++    data: {
++      phase: "review",
++      name: "exec",
++      toolCallId,
++      reviewId: `guardian:${toolCallId}`,
++      reviewTrigger,
++      decision,
++    },
++  });
++  return true;
++}
++
++export function prepareToolAttempt(
++  scope: ToolEventScope & { reportToolAttempt?: (event: WorkerToolAttempt) => void },
++  name: string,
++  toolCallId: string | undefined,
++) {
++  const { runId, sessionId, sessionKey, reportToolAttempt } = scope;
++  if (!runId || !sessionId || !toolCallId || (!reportToolAttempt && !wantsToolAttemptEvents())) {
++    return;
++  }
++  const identity = { name, toolCallId, attemptId: randomUUID() };
++  const report =
++    reportToolAttempt ??
++    ((data: WorkerToolAttempt) => {
++      emitAgentEvent({ runId, sessionId, sessionKey, stream: "exec_audit", data });
++    });
++  let started = false;
++  return {
++    attemptId: identity.attemptId,
++    start() {
++      started = true;
++      report({ ...identity, phase: "attempt_started" });
++    },
++    finish(
++      outcome: "succeeded" | "failed" | "cancelled" | "unknown" | "blocked",
++      result?: unknown,
++    ) {
++      if (!started) {
++        return;
++      }
++      started = false;
++      // A pending approval or a background process is not a completed command.
++      const status = name === "exec" ? readToolResultStatus(result) : undefined;
++      let terminal = outcome;
++      if (status === "approval-pending" || status === "running") {
++        terminal = "unknown";
++      } else if (
++        name === "exec" &&
++        readToolResultDetails(result)?.failureKind === "auto-review-denied"
++      ) {
++        terminal = "blocked";
++      }
++      report({ ...identity, phase: "attempt_completed", outcome: terminal });
++    },
++  };
++}
+diff --git a/src/gateway/worker-environments/live-events.test.ts b/src/gateway/worker-environments/live-events.test.ts
+index 0cc04f385d09262105c07d531d18811dbbd0248d..ae962b9c3b9377a4b1b32df7b1b869ea252f3b79 100644
+--- a/src/gateway/worker-environments/live-events.test.ts
++++ b/src/gateway/worker-environments/live-events.test.ts
+@@ -182,6 +182,22 @@ describe("worker live events", () => {
+     closeOpenClawAgentDatabasesForTest();
+   });
+
++  it("binds a worker attempt to its admitted Gateway session", async () => {
++    await ack(live(1, lifecycle({ phase: "start", startedAt: 100 })));
++    const payload = {
++      phase: "attempt_started" as const,
++      toolCallId: "call-1",
++      name: "read",
++      attemptId: "attempt-1",
++    };
++    await ack(live(2, { kind: "exec_audit", payload }));
++    expect(events.find((event) => event.stream === "exec_audit")).toMatchObject({
++      runId: RUN,
++      sessionId: SID,
++      data: payload,
++    });
++  });
++
+   it("persists cloud-worker progress for sessions tail", async () => {
+     const credential = ["trajectory", "credential", "secret"].join("-");
+     unsubscribe?.();
+diff --git a/src/gateway/worker-environments/live-events.ts b/src/gateway/worker-environments/live-events.ts
+index eb6721424c2ad0154c921468fa0bae5c5ba97fb3..96317e7181d6a4d1fa3f6580b14232f8bab2a9e9 100644
+--- a/src/gateway/worker-environments/live-events.ts
++++ b/src/gateway/worker-environments/live-events.ts
+@@ -340,6 +340,7 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
+     const event = {
+       runId: request.runId,
+       stream: request.event.kind,
++      ...(request.event.kind === "exec_audit" ? { sessionId: window.sessionId } : {}),
+       data: prepareWorkerLiveEventData(request.event),
+     };
+     if (
+diff --git a/src/gateway/worker-environments/worker-exec-approval.test.ts b/src/gateway/worker-environments/worker-exec-approval.test.ts
+index 44ed938e8cbd5d4d6e06bfde10f78a3ea20d752e..4dad2440b81f8b3cd011273920a1ceb2974c4368 100644
+--- a/src/gateway/worker-environments/worker-exec-approval.test.ts
++++ b/src/gateway/worker-environments/worker-exec-approval.test.ts
+@@ -11,6 +11,7 @@ import { prepareCoreToolPolicy } from "../../agents/prepared-tool-surface.js";
+ import * as completion from "../../agents/simple-completion-runtime.js";
+ import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+ import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
++import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-support.js";
+ import { createToolSurfacePresentationForTest } from "../../agents/tool-surface-plan.test-support.js";
+ import { callGatewayTool } from "../../agents/tools/gateway.js";
+ import type { OpenClawConfig } from "../../config/types.openclaw.js";
+@@ -205,6 +206,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
+   }
+
+   it("reviews worker exec on the Gateway and runs the node-admitted tool with the Agent timeout", async () => {
++    using audit = collectToolAuditEvents();
+     await using toolDirs = await fs.mkdtempDisposable(path.join(os.tmpdir(), "worker-tools-"));
+     const admitted = path.join(toolDirs.path, "node-admitted");
+     const other = path.join(toolDirs.path, "gateway-only");
+@@ -241,6 +243,19 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
+     });
+     const result = await tool.execute("worker-path", { command: "worker-marker" });
+     expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
++    expect(audit.events).toHaveLength(1);
++    expect(audit.events[0]).toMatchObject({
++      runId: identity.runId,
++      sessionId: identity.sessionId,
++      data: {
++        phase: "review",
++        toolCallId: "worker-path",
++        reviewId: "guardian:worker-path",
++        reviewTrigger: "allowlist-miss",
++        decision: "allow-once",
++      },
++    });
++    expect(JSON.stringify(audit.events[0]?.data)).not.toContain("worker-marker");
+     expect(result.content).toEqual([
+       expect.objectContaining({ text: expect.stringContaining("worker-approved") }),
+     ]);
+diff --git a/src/gateway/worker-environments/worker-exec-approval.ts b/src/gateway/worker-environments/worker-exec-approval.ts
+index aa0afad97e0a1bbe08e477a02f01665d315fd14b..c607ee07e17e225c63f1cc1268a525aca00bfb33 100644
+--- a/src/gateway/worker-environments/worker-exec-approval.ts
++++ b/src/gateway/worker-environments/worker-exec-approval.ts
+@@ -8,6 +8,7 @@ import { resolveExecReviewerDefaults } from "../../agents/bash-tools.exec-suppor
+ import { buildExecAutoReviewTranscript } from "../../agents/exec-auto-review-transcript.js";
+ import { createModelExecAutoReviewer } from "../../agents/exec-auto-reviewer.js";
+ import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
++import { publishExecReview } from "../../agents/tool-attempt-events.js";
+ import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+ import {
+   callAgentToolGatewayRequest,
+@@ -274,6 +275,14 @@ export function createWorkerExecApprovalRpc(
+       ),
+     );
+     assertCurrent();
++    if (request.operation === "review" && result.operation === "review") {
++      publishExecReview(
++        identity,
++        request.toolCallId,
++        request.review.reason,
++        result.decision.decision,
++      );
++    }
+     return { ok: true as const, result };
+   };
+ }
+diff --git a/src/gateway/worker-environments/worker-turn-execution.ts b/src/gateway/worker-environments/worker-turn-execution.ts
+index c9f9a056539e2ab3d622230358219bb2a4e96fb3..c9d320bd7f8626ccca567984395ea97c831eb87a 100644
+--- a/src/gateway/worker-environments/worker-turn-execution.ts
++++ b/src/gateway/worker-environments/worker-turn-execution.ts
+@@ -48,6 +48,7 @@ import {
+   emitProviderReplayRejected,
+   fitLaunchDescriptorWithRuntimeIdentity,
+   prepareWorkerAgentRuntimeIdentity,
++  workerLiveOptions,
+   windowInitialMessages,
+ } from "./worker-turn-payload.js";
+ import { prepareWorkerTurnPrompt, WORKER_CONTEXT_ENGINE_HOST } from "./worker-turn-prompt.js";
+@@ -604,10 +605,7 @@ export async function executeWorkerTurn(
+                 baseLeafId,
+                 nextSeq: (placement.lastTranscriptAckCursor ?? 0) + 1,
+               },
+-              liveEvents: {
+-                ackedSeq: placement.lastLiveEventAckCursor ?? 0,
+-                nextSeq: (placement.lastLiveEventAckCursor ?? 0) + 1,
+-              },
++              ...workerLiveOptions(placement.lastLiveEventAckCursor ?? 0, protocolFeatures),
+               toolAuthority,
+               ...(browser && allowedToolNames.includes("browser") ? { browser } : {}),
+               ...(computer && allowedToolNames.includes("computer") ? { computer } : {}),
+diff --git a/src/gateway/worker-environments/worker-turn-payload.test.ts b/src/gateway/worker-environments/worker-turn-payload.test.ts
+index 4bfae866a5f6fba0f7bdeb881f68d79d56c9dce6..13b456f43de5da7833b0cd41dd72b04297047b1b 100644
+--- a/src/gateway/worker-environments/worker-turn-payload.test.ts
++++ b/src/gateway/worker-environments/worker-turn-payload.test.ts
+@@ -1,5 +1,6 @@
+ import assert from "node:assert/strict";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
++import { WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+ import {
+   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES as MAX_BYTES,
+   WORKER_INFERENCE_MAX_CONTEXT_MESSAGES as MAX_MESSAGES,
+@@ -10,6 +11,7 @@ import { buildRuntimeContextCustomMessage } from "../../agents/embedded-agent-ru
+ import { prepareParticipationTestRun } from "../../agents/participation-ceiling.test-support.js";
+ import type { AgentMessage } from "../../agents/runtime/index.js";
+ import { createZeroUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
++import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-support.js";
+ import { testWorkerDescriptor } from "../../node-host/node-worker-supervisor.test-support.js";
+ import {
+   parseWorkerLaunchDescriptor,
+@@ -24,8 +26,24 @@ import {
+   assertSupportedTurn,
+   fitLaunchDescriptorWithRuntimeIdentity,
+   windowInitialMessages,
++  workerLiveOptions,
+ } from "./worker-turn-payload.js";
+
++it("requests worker observations only when the worker and subscribed plugin both support them", () => {
++  const features = [WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE];
++  expect(workerLiveOptions(7, features)).toEqual({ liveEvents: { ackedSeq: 7, nextSeq: 8 } });
++  using audit = collectToolAuditEvents();
++  expect(workerLiveOptions(7, [])).toEqual({ liveEvents: { ackedSeq: 7, nextSeq: 8 } });
++  const descriptor = testWorkerDescriptor("/work");
++  const request = workerLiveOptions(7, features);
++  const parsed = parseWorkerLaunchPlan({
++    ...descriptor,
++    assignment: { ...descriptor.assignment, ...request },
++  });
++  expect(parsed.assignment.observeToolAttempts).toBe(true);
++  expect(audit.events).toHaveLength(0);
++});
++
+ it("refuses participating input at direct worker execution preflight", () => {
+   expect(() =>
+     assertSupportedTurn({
+diff --git a/src/gateway/worker-environments/worker-turn-payload.ts b/src/gateway/worker-environments/worker-turn-payload.ts
+index 521c5b889b1d480e4c85de7012903e541245ac18..53a63491814731392278ab1b91c6b61b69c0669f 100644
+--- a/src/gateway/worker-environments/worker-turn-payload.ts
++++ b/src/gateway/worker-environments/worker-turn-payload.ts
+@@ -1,6 +1,9 @@
+ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+-import type { WorkerTranscriptMessage } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
++import {
++  WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
++  type WorkerTranscriptMessage,
++} from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+ import {
+   WORKER_INFERENCE_MAX_CONTEXT_MESSAGES,
+   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
+@@ -48,6 +51,7 @@ import { convertToLlm } from "../../agents/sessions/messages.js";
+ import { withSessionManagerWrite } from "../../agents/sessions/session-manager-write-admission.js";
+ import { SessionManager } from "../../agents/sessions/session-manager.js";
+ import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
++import { wantsToolAttemptEvents } from "../../agents/tool-attempt-events.js";
+ import { capturePresenceToolAuthority } from "../../agents/tools/presence-tool-authority.js";
+ import { hasNonzeroUsage, normalizeUsage } from "../../agents/usage.js";
+ import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+@@ -110,6 +114,16 @@ type PrepareWorkerAgentRuntimeIdentityParams = {
+   assertSourceCurrent: () => void;
+ };
+
++/** Do not send observation options to an older worker that rejects unknown launch keys. */
++export function workerLiveOptions(ackedSeq: number, protocolFeatures: readonly string[]) {
++  return {
++    liveEvents: { ackedSeq, nextSeq: ackedSeq + 1 },
++    ...(protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE) && wantsToolAttemptEvents()
++      ? { observeToolAttempts: true as const }
++      : {}),
++  };
++}
++
+ /** Keep input admission ordered before placement and transcript source checks. */
+ export function captureWorkerTurnInputAuthority(params: {
+   transcriptTarget: BoundAgentRunSessionTarget;
+diff --git a/src/plugins/hook-types.ts b/src/plugins/hook-types.ts
+index 1010f39b1907eae5ec191410d706888cddfc935b..b77fe2f46cb56be5a8e716f5840e83cbddfe58de 100644
+--- a/src/plugins/hook-types.ts
++++ b/src/plugins/hook-types.ts
+@@ -500,6 +500,8 @@ export type PluginHookBeforeToolCallEvent = {
+   toolInputKind?: PluginHookToolInputKind;
+   runId?: string;
+   toolCallId?: string;
++  /** Matches an observed tool execution when a plugin subscribes to exec_audit. */
++  attemptId?: string;
+   /**
+    * Optional best-effort destination path hints the host derived from `params`
+    * for well-known tool envelopes (e.g. `apply_patch`).
+diff --git a/src/plugins/registry.ts b/src/plugins/registry.ts
+index 90987de4756573c2a86d96cdf5792e477b0a858a..d3e19d6c7be202ba61c2aa37b73d3c71b869c400 100644
+--- a/src/plugins/registry.ts
++++ b/src/plugins/registry.ts
+@@ -83,6 +83,7 @@ const loadSteering = createLazyRuntimeModule(() => import("./host-hook-steering.
+ const HOST_OWNED_AGENT_EVENT_STREAMS = new Set<string>([
+   "lifecycle",
+   "tool",
++  "exec_audit",
+   "assistant",
+   "error",
+   "item",
+diff --git a/src/worker/embedded-agent-live.runtime.test.ts b/src/worker/embedded-agent-live.runtime.test.ts
+index 4235ca0248fb9b0c6641eca5f0bd2a33c967b839..73ca9db8f8a040f0e518086830d97e6f1876fa17 100644
+--- a/src/worker/embedded-agent-live.runtime.test.ts
++++ b/src/worker/embedded-agent-live.runtime.test.ts
+@@ -1,3 +1,4 @@
++import { Type } from "typebox";
+ import { Value } from "typebox/value";
+ import { afterEach, describe, expect, it, vi } from "vitest";
+ import {
+@@ -5,6 +6,7 @@ import {
+   type WorkerLiveEvent,
+ } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+ import { createDeferred } from "../../test/helpers/promise.js";
++import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
+ import {
+   jsonTool,
+   resultDetails,
+@@ -59,6 +61,53 @@ function liveFixture(preview = true) {
+ describe("createWorkerLiveRuntime", () => {
+   afterEach(() => vi.useRealTimers());
+
++  it("carries one ID per native tool attempt without sending the worker session", async () => {
++    const frames: WorkerLiveEvent[] = [];
++    const runtime = createWorkerLiveRuntime({
++      enqueuePreview(frame) {
++        frames.push(frame);
++        return true;
++      },
++      emitTerminal: async () => {},
++    });
++    let count = 0;
++    const nativeTool = wrapToolWithBeforeToolCallHook(
++      {
++        name: "read",
++        label: "Read fixture",
++        description: "Read fixture",
++        parameters: Type.Object({}),
++        async execute() {
++          count++;
++          return { content: [], details: { status: count === 1 ? "failed" : "completed" } };
++        },
++      },
++      {
++        runId: "worker-turn",
++        sessionId: "untrusted-worker-session",
++        reportToolAttempt: runtime.reportToolAttempt,
++      },
++    );
++    await nativeTool.execute("call-1", {});
++    await nativeTool.execute("call-1", {});
++    expect(frames).toHaveLength(4);
++    expect(frames.every((frame) => Value.Check(WorkerLiveEventSchema, frame))).toBe(true);
++    const rows = frames.flatMap((frame) => (frame.kind === "exec_audit" ? [frame.payload] : []));
++    expect(rows).toMatchObject([
++      { phase: "attempt_started", toolCallId: "call-1" },
++      { phase: "attempt_completed", outcome: "failed" },
++      { phase: "attempt_started", toolCallId: "call-1" },
++      { phase: "attempt_completed", outcome: "succeeded" },
++    ]);
++    const [first, end, second, last] = rows;
++    expect.assert(first && end && second && last);
++    expect(first.attemptId).toEqual(end.attemptId);
++    expect(second.attemptId).toEqual(last.attemptId);
++    expect(first.attemptId).not.toEqual(second.attemptId);
++    const forged = { kind: "exec_audit", payload: { ...first, sessionId: "forged" } };
++    expect(Value.Check(WorkerLiveEventSchema, forged)).toBe(false);
++  });
++
+   it("publishes a Code Mode guest's pending host call with its own tool name and ID", async () => {
+     const operation = createReplyOperation({
+       sessionKey: "agent:main:worker-host",
+diff --git a/src/worker/embedded-agent-live.runtime.ts b/src/worker/embedded-agent-live.runtime.ts
+index 9afc5b0ed1d84e4321389078aa92783e2cd45df7..03559f2a8bd31d8c6b18c1335507a0c2168aedb5 100644
+--- a/src/worker/embedded-agent-live.runtime.ts
++++ b/src/worker/embedded-agent-live.runtime.ts
+@@ -1,5 +1,8 @@
+ import { randomUUID } from "node:crypto";
+-import type { WorkerLiveEvent } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
++import type {
++  WorkerLiveEvent,
++  WorkerToolAttempt,
++} from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+ import {
+   mergeAgentRunAttemptTerminal,
+   normalizeAgentRunAttemptTerminal,
+@@ -389,5 +392,13 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
+       handleSessionEvent({ type: "tool_execution_end", ...tool, isError, result: null });
+     }
+   };
+-  return { handleSessionEvent, executeTool, enqueueRunFailure, emitTerminal };
++  const reportToolAttempt = (payload: WorkerToolAttempt) => {
++    // Telemetry must never interrupt a tool when the live preview transport closes.
++    try {
++      enqueueLive({ kind: "exec_audit", payload });
++    } catch {
++      // Preserve ordinary turn previews after a single failed observation.
++    }
++  };
++  return { handleSessionEvent, executeTool, enqueueRunFailure, emitTerminal, reportToolAttempt };
+ }
+diff --git a/src/worker/embedded-agent.runtime.ts b/src/worker/embedded-agent.runtime.ts
+index eb026c8a28525981e34d7dc7f1a123edfe463aa0..9712e3204aace3c108103e08c88095238fccf5df 100644
+--- a/src/worker/embedded-agent.runtime.ts
++++ b/src/worker/embedded-agent.runtime.ts
+@@ -343,6 +343,9 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
+                 sessionKey: params.sessionKey,
+                 sessionId: params.sessionId,
+                 runId: params.runId,
++                ...(params.observeToolAttempts
++                  ? { reportToolAttempt: liveRuntime.reportToolAttempt }
++                  : {}),
+               }),
+               toolSignal,
+             ),
+diff --git a/src/worker/launch-descriptor.ts b/src/worker/launch-descriptor.ts
+index c3abca0a59f1cee4fafbac7b4f64d2d80ddc1b2b..5094dd3f15bd51b52027c43d9acdd5b116cc1511 100644
+--- a/src/worker/launch-descriptor.ts
++++ b/src/worker/launch-descriptor.ts
+@@ -218,6 +218,7 @@ export function parseWorkerGitHubLaunchBinding(
+ }
+
+ const AssignmentSchema = workerProtocolObject({
++  observeToolAttempts: z.literal(true).optional(),
+   // Relay published 2026.9.8 assignments unchanged until the next supervisor dialect.
+   skillAuthoring: workerProtocolObject({ multipleProfiles: z.boolean() }).optional(),
+   skillResources: z

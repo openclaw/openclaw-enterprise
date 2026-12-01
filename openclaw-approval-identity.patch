@@ -1,0 +1,858 @@
+diff --git a/docs/plugins/sdk-runtime/gateway-and-nodes.md b/docs/plugins/sdk-runtime/gateway-and-nodes.md
+index 4506c87ee6b8fa17218c0957c78dbc74e82e29ef..bba9650b146d6e526019190bab092395efb27831 100644
+--- a/docs/plugins/sdk-runtime/gateway-and-nodes.md
++++ b/docs/plugins/sdk-runtime/gateway-and-nodes.md
+@@ -564,6 +564,15 @@ applicable policy also requires fresh publication admission.
+     dispatch through the supplied `invokeNode` callback, which revalidates the
+     current connection and pairing before forwarding the command.
+
++    The policy context can include `runId` and `toolCallId`. The Gateway takes
++    these IDs from the admitted runtime. If it has only a turn credential,
++    `toolCallId` is absent. Never read the call ID from the idempotency key or
++    tool arguments. Neither ID grants permission to run the tool.
++
++    `ctx.approvals.request(...)` returns the approval ID and decision. The
++    result can also include `reviewerId` when an authenticated person decided.
++    A reused grant does not identify a new reviewer.
++
+     A policy for `mcp.tools.call.v1` can provide
+     `allowLocalMcpTool({ nodeId, server, tool, pluginConfig })`. Returning
+     `true` admits that exact tool to same-node execution without calling the
+diff --git a/docs/plugins/sdk-runtime/state-and-system.md b/docs/plugins/sdk-runtime/state-and-system.md
+index 3b0e0d28c1febc8ffa294a576bd949f7900b0b2b..9e8b771f7596dab03e08ede5e66c0883de992703 100644
+--- a/docs/plugins/sdk-runtime/state-and-system.md
++++ b/docs/plugins/sdk-runtime/state-and-system.md
+@@ -135,11 +135,28 @@ keep the existing synchronous fallback.
+     api.runtime.events.onAgentEvent((event) => {
+       /* ... */
+     });
++    const stop = api.runtime.events.onApprovalDecision?.((event) => {
++      // Read event.runId, event.data.approvalId and event.data.decision.
++    });
++    if (stop) api.lifecycle.onDispose(stop);
+     api.runtime.events.onSessionTranscriptUpdate((update) => {
+       /* ... */
+     });
+     ```
+
++    `onApprovalDecision` observes successful operator resolutions for active
++    exec and plugin requests with an admitted run. A recorded decision can
++    allow or deny an action. It does not prove execution. This subscription is
++    local to the Gateway process. It has no history or replay. Timeouts,
++    automatic reviews, and rejected resolution attempts emit no operator decision.
++
++    Each event includes the run ID, session key, approval ID, decision, and
++    decision time. The tool call ID and session ID are present when known.
++    `reviewerId` is the authenticated profile ID or authenticated user ID.
++    Channel relays, devices, and shared credentials do not identify a person.
++    The Gateway omits this field for them. Limit access to the subscriber
++    and its output. These events do not include tool arguments or prompt text.
++
+   </Accordion>
+   <Accordion title="api.runtime.logging">
+     Logging.
+diff --git a/src/agents/openclaw-plugin-tools.ts b/src/agents/openclaw-plugin-tools.ts
+index 32d0bcfeb351928abe6e21d2b20796b9f5e7c930..68bf5eab15c1a939137f28d572443d78a4771e59 100644
+--- a/src/agents/openclaw-plugin-tools.ts
++++ b/src/agents/openclaw-plugin-tools.ts
+@@ -654,7 +654,11 @@ function* resolveOpenClawPluginToolSteps(
+             idempotencyKey: assistantTurnId ? `${assistantTurnId}:${toolCallId}` : toolCallId,
+             ...(nodeAgentSessionKey ? { sessionKey: nodeAgentSessionKey } : {}),
+           },
+-          { scopes: ["operator.write"], ...(signal ? { signal } : {}) },
++          {
++            scopes: ["operator.write"],
++            nodeInvokeToolCallId: toolCallId,
++            ...(signal ? { signal } : {}),
++          },
+         );
+         const payload = isRecord(raw) && "payload" in raw ? raw.payload : raw;
+         if (mcpTool) {
+diff --git a/src/agents/tools/gateway.hosted-routing.test.ts b/src/agents/tools/gateway.hosted-routing.test.ts
+index 36e9a5f0fde3823bf726c3096d998079737537a1..20115ea939232bf9ac1585e935a01faaa192d4c7 100644
+--- a/src/agents/tools/gateway.hosted-routing.test.ts
++++ b/src/agents/tools/gateway.hosted-routing.test.ts
+@@ -239,6 +239,28 @@ describe("Gateway tool identity and hosted routing", () => {
+     }
+   });
+
++  it("binds a node tool call to the admitted run without trusting the dispatch key", async () => {
++    await runHosted(async () => {
++      await callGatewayTool(
++        "node.invoke",
++        {},
++        {
++          nodeId: "n1",
++          command: "mcp.tools.call",
++          params: { toolCallId: "forged" },
++          idempotencyKey: "forged",
++        },
++        { nodeInvokeToolCallId: "call-bound" },
++      );
++      const call = hostedRequest();
++      expect(call.client?.internal?.agentRuntimeIdentity).toMatchObject({
++        nodeInvokeToolCallId: "call-bound",
++        operationalRunInstance: { runId: "run-1" },
++      });
++      expect(call.req.params).not.toHaveProperty("toolCallId");
++    });
++  });
++
+   it("dispatches hosted screen commands with the admitted UI identity", async () => {
+     await runHosted(async (caller) => {
+       await expect(callGatewayTool("ui.command", {}, screenCommand)).resolves.toEqual({ ok: true });
+diff --git a/src/agents/tools/gateway.ts b/src/agents/tools/gateway.ts
+index f4a046b2ffc95428c27ccdbc4b2874d4b072bf3c..1b4e81e7c757f4d65a876f93f18d3aa4ca80f742 100644
+--- a/src/agents/tools/gateway.ts
++++ b/src/agents/tools/gateway.ts
+@@ -386,6 +386,7 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
+   required?: boolean;
+   signal?: AbortSignal;
+   inProcess: boolean;
++  nodeInvokeToolCallId?: string;
+ }): Promise<string | AgentRuntimeIdentity | undefined> {
+   const optionalLocalIdentity = OPTIONAL_LOCAL_AGENT_RUNTIME_IDENTITY_METHODS.has(params.method);
+   if (
+@@ -421,7 +422,11 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
+     if (!verified) {
+       throw new Error("invalid agent runtime identity token");
+     }
+-    return verified;
++    // The current host knows this exact invocation. A worker's opaque run token
++    // cannot attest to a specific call and is never rewritten for a wire request.
++    return params.nodeInvokeToolCallId
++      ? { ...verified, nodeInvokeToolCallId: params.nodeInvokeToolCallId }
++      : verified;
+   }
+   // Independent CLI runs have local claims, not authority in the target Gateway.
+   if (optionalLocalIdentity && !params.required && !identity.gatewayContextResolver) {
+@@ -472,6 +477,7 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
+     const prepared: AgentRuntimeIdentityTokenParams = {
+       ...identity,
+       operationalRunInstance: identity.operationalRunInstance,
++      ...(params.nodeInvokeToolCallId ? { nodeInvokeToolCallId: params.nodeInvokeToolCallId } : {}),
+       approvalAuthority,
+       ...(lineageHandoff ? { executionIdentityToken: undefined } : {}),
+       ...(lineageHandoff
+@@ -618,6 +624,8 @@ export async function callGatewayTool<T = Record<string, unknown>>(
+     expectFinal?: boolean;
+     scopes?: OperatorScope[];
+     requireAgentRuntimeIdentity?: boolean;
++    /** Host-owned provenance. Never copy this value from node.invoke params. */
++    nodeInvokeToolCallId?: string;
+     signal?: AbortSignal;
+     onHelloOk?: CallGatewayOptions["onHelloOk"];
+     dispatchAuthority?: Parameters<typeof prepareQuestionGatewayDispatch>[0];
+@@ -643,6 +651,7 @@ export async function callGatewayTool<T = Record<string, unknown>>(
+     opts,
+     target: inProcess ? "local" : gateway.target,
+     required: extra?.requireAgentRuntimeIdentity,
++    nodeInvokeToolCallId: method === "node.invoke" ? extra?.nodeInvokeToolCallId : undefined,
+     signal: extra?.signal,
+     inProcess,
+   });
+diff --git a/src/gateway/agent-runtime-identity-token.test.ts b/src/gateway/agent-runtime-identity-token.test.ts
+index 36ee117af8b80e099b3a012c2c94bcff6fe29ae6..4c8b0206b4a1db6aeb95d0e920aa13278395a62b 100644
+--- a/src/gateway/agent-runtime-identity-token.test.ts
++++ b/src/gateway/agent-runtime-identity-token.test.ts
+@@ -325,6 +325,14 @@ it("round-trips explicit local turn provenance without inferring it from the ses
+   );
+ });
+
++it("authenticates a tool call independently of the turn token", async () => {
++  const token = await api.mint(runtimeParams({ nodeInvokeToolCallId: "call-verified" }));
++  await expect(api.verify(token)).resolves.toMatchObject({ nodeInvokeToolCallId: "call-verified" });
++  await expect(
++    api.verify(rewriteSignedPayload(token, { nodeInvokeToolCallId: "forged" }, false)),
++  ).resolves.toBeUndefined();
++});
++
+ it("preserves the signed payload structural acceptance boundary", async () => {
+   const token = await api.mint(runtimeParams({ sessionKey: "agent:main:main" }));
+   await expect(
+diff --git a/src/gateway/agent-runtime-identity-token.ts b/src/gateway/agent-runtime-identity-token.ts
+index 48b8335e7683a9a5d0fd1ee2a3c8935dca303299..c9f891f4807ec83f5e7a8451f20d93e6486f7fe9 100644
+--- a/src/gateway/agent-runtime-identity-token.ts
++++ b/src/gateway/agent-runtime-identity-token.ts
+@@ -52,6 +52,8 @@ export type AgentRuntimeIdentity = {
+   operationalRunInstance: OperationalRunInstanceRef;
+   delegatedAuthority: AgentRuntimeDelegatedAuthority;
+   approvalOwnerPluginId?: string;
++  /** A single host-issued node invocation. This is attribution only. */
++  nodeInvokeToolCallId?: string;
+   /** Signed host-admission provenance for approval visibility, never public request input. */
+   approvalRequesterProfileId?: string;
+   executionIdentity?: ExecutionIdentityAdmissionToken;
+@@ -237,6 +239,7 @@ const agentRuntimeIdentityTokenPayloadSchema = z.object({
+   operationalRunInstance: operationalRunInstanceSchema,
+   delegatedAuthority: delegatedAuthoritySchema,
+   approvalOwnerPluginId: z.string().optional().catch(undefined),
++  nodeInvokeToolCallId: normalizedRequiredStringSchema.optional().catch(undefined),
+   executionIdentity: z.unknown().optional(),
+   turnSourceChannel: z.string().optional().catch(undefined),
+   turnSourceLocal: z.literal(true).optional(),
+@@ -418,6 +421,7 @@ function parsePayload(value: unknown, nowMs: number): AgentRuntimeIdentityTokenP
+       operationalRunInstance,
+       delegatedAuthority,
+       ...(approvalOwnerPluginId ? { approvalOwnerPluginId } : {}),
++      ...(raw.nodeInvokeToolCallId ? { nodeInvokeToolCallId: raw.nodeInvokeToolCallId } : {}),
+       ...(turnSourceChannel ? { turnSourceChannel } : {}),
+       ...(turnSourceLocal ? { turnSourceLocal } : {}),
+       ...(turnSourceTo ? { turnSourceTo } : {}),
+@@ -555,6 +559,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
+       runId: operationalRunId,
+     },
+     delegatedAuthority,
++    ...(params.nodeInvokeToolCallId ? { nodeInvokeToolCallId: params.nodeInvokeToolCallId } : {}),
+     ...(normalizeOptionalString(params.approvalOwnerPluginId)
+       ? { approvalOwnerPluginId: normalizeOptionalString(params.approvalOwnerPluginId) }
+       : {}),
+diff --git a/src/gateway/exec-approval-manager.ts b/src/gateway/exec-approval-manager.ts
+index 3022bf28eb48b323cd9e487f09747d1eec36f8b7..7acc63aad8b1a41b3bbb56937293db2af8eb939b 100644
+--- a/src/gateway/exec-approval-manager.ts
++++ b/src/gateway/exec-approval-manager.ts
+@@ -1,3 +1,4 @@
++import { publishApprovalDecision } from "../infra/approval-decision-events.js";
+ import { prepareExecApprovalPresentation } from "../infra/approval-presentation.js";
+ import type { ExecApprovalDecision, ExecApprovalRequestPayload } from "../infra/exec-approvals.js";
+ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+@@ -287,6 +288,21 @@ export class ExecApprovalManager<
+         });
+         this.assertPendingPersistenceCurrent(localEntry);
+       }
++      // Only the winning operator decision gets attribution. Set it before
++      // releasing the waiting policy, and never borrow the losing caller's ID.
++      if (
++        result.outcome === "resolved" &&
++        localEntry &&
++        options.operatorReview &&
++        localResolutionSource === "operator"
++      ) {
++        publishApprovalDecision(
++          localEntry.record,
++          decision,
++          result.record.resolvedAtMs ?? nowMs,
++          options.operatorReview.reviewerId,
++        );
++      }
+       if (
+         result.outcome === "resolved" ||
+         result.outcome === "expired" ||
+diff --git a/src/gateway/exec-approval-manager.types.ts b/src/gateway/exec-approval-manager.types.ts
+index b587bac007cea96bb0d3cb2e967fa62209aecd3f..1d0b11c0fb53a372cd737c30704e7e4670b65e26 100644
+--- a/src/gateway/exec-approval-manager.types.ts
++++ b/src/gateway/exec-approval-manager.types.ts
+@@ -25,6 +25,8 @@ export type ExecApprovalReadAuthority = {
+ };
+
+ export type ExecApprovalResolveOptions = {
++  /** Set only by operator request handlers. Channel and device identity are not people. */
++  operatorReview?: { reviewerId?: string };
+   /** Explicit grant expiry override; undefined defers to the configured default. */
+   grantExpiresAtMs?: number | null;
+   assertCurrent?: () => void;
+diff --git a/src/gateway/node-invoke-plugin-approval.ts b/src/gateway/node-invoke-plugin-approval.ts
+index 4d8a3a2591655ff552058555f596e264d8b7c5ec..48857a73723eaf32de81a50aa5da6c044e332720 100644
+--- a/src/gateway/node-invoke-plugin-approval.ts
++++ b/src/gateway/node-invoke-plugin-approval.ts
+@@ -1,6 +1,10 @@
+ import { randomUUID } from "node:crypto";
+ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
++import {
++  bindApprovalAuditSource,
++  getApprovalReviewerId,
++} from "../infra/approval-decision-events.js";
+ import { sanitizeApprovalScope } from "../infra/approval-scope.js";
+ import {
+   sanitizeExecApprovalDisplayText,
+@@ -130,7 +134,8 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
+         severity: input.severity ?? "warning",
+         ...(allowedDecisions === undefined ? {} : { allowedDecisions }),
+         toolName: sanitizeOptionalMeta(input.toolName),
+-        toolCallId: normalizeOptionalString(input.toolCallId) ?? null,
++        toolCallId:
++          callerIdentity?.nodeInvokeToolCallId ?? normalizeOptionalString(input.toolCallId) ?? null,
+         agentId:
+           callerIdentity?.agentId ??
+           scopedAuthority?.agentId ??
+@@ -148,6 +153,19 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
+       const record = manager.create(request, timeoutMs, `plugin:${randomUUID()}`);
+       if (callerIdentity) {
+         record.agentRuntimeDelegatedAuthority = callerIdentity.delegatedAuthority;
++        bindApprovalAuditSource(record, {
++          kind: "plugin",
++          runId: callerIdentity.operationalRunInstance.runId,
++          sessionKey: callerIdentity.sessionKey,
++          ...(callerIdentity.delegatedAuthority.kind === "worker"
++            ? { sessionId: callerIdentity.delegatedAuthority.turnClaim.sessionId }
++            : {}),
++          ...(callerIdentity.nodeInvokeToolCallId
++            ? { toolCallId: callerIdentity.nodeInvokeToolCallId }
++            : {}),
++          pluginId: params.pluginId,
++          ...(request.toolName ? { toolName: request.toolName } : {}),
++        });
+         if (callerIdentity.executionIdentity) {
+           record.executionIdentityToken = callerIdentity.executionIdentity;
+         }
+@@ -192,7 +210,8 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
+       ) {
+         return { id: record.id, decision: null };
+       }
+-      return { id: record.id, decision };
++      const reviewerId = getApprovalReviewerId(record);
++      return { id: record.id, decision, ...(decision && reviewerId ? { reviewerId } : {}) };
+     },
+   };
+ }
+diff --git a/src/gateway/node-invoke-plugin-policy.test.ts b/src/gateway/node-invoke-plugin-policy.test.ts
+index d956fe53ecfd87e1e5fc828de3c484abcc6a9416..7467dcd373b174653f85e129c4e5d0732e522eeb 100644
+--- a/src/gateway/node-invoke-plugin-policy.test.ts
++++ b/src/gateway/node-invoke-plugin-policy.test.ts
+@@ -110,6 +110,61 @@ describe("applyPluginNodeInvokePolicy", () => {
+     resetPluginRuntimeStateForTest();
+   });
+
++  it("uses only the admitted runtime to link a node approval to the call", async (testContext) => {
++    const fixture = createPolicyApprovalFixture(
++      testContext,
++      {
++        validateAgentRuntimeDelegatedAuthority: () => true,
++      },
++      { validateAgentRuntimeApprovalAuthority: () => true },
++    );
++    await fixture.run(async () => {
++      const handle = vi.fn<Parameters<typeof createDemoPolicy>[0]>(async (ctx) => {
++        const approval = await ctx.approvals?.request({
++          title: "Inspect document",
++          description: "Request access",
++          toolCallId: "untrusted-input",
++        });
++        return { ok: true, payload: { approval, toolCallId: ctx.toolCallId, runId: ctx.runId } };
++      });
++      setDangerousDemoCommandRegistry([createDemoPolicy(handle)]);
++      const client = createRuntimeClient("run-bound");
++      const identity = client.internal!.agentRuntimeIdentity!;
++      identity.nodeInvokeToolCallId = "call-bound";
++      const { record, pending } = await fixture.request(client, {
++        idempotencyKey: "forged:call-id",
++        params: { toolCallId: "forged", runId: "run-forged" },
++      });
++      expect(record.request.toolCallId).toBe("call-bound");
++      expect(
++        await fixture.manager.resolve(record.id, "deny", "fake display name", {
++          operatorReview: { reviewerId: "reviewer-7" },
++        }),
++      ).toBe(true);
++      await expect(pending).resolves.toMatchObject({
++        ok: true,
++        payload: {
++          toolCallId: "call-bound",
++          runId: "run-bound",
++          approval: { id: record.id, decision: "deny", reviewerId: "reviewer-7" },
++        },
++      });
++      const anonymous = await fixture.request(createOperatorClient(), {
++        idempotencyKey: "run-forged:call-forged",
++        params: { toolCallId: "forged" },
++      });
++      expect(await fixture.manager.resolve(anonymous.record.id, "deny", "fake display name")).toBe(
++        true,
++      );
++      const second = await anonymous.pending;
++      expect(second).toMatchObject({
++        ok: true,
++        payload: { toolCallId: undefined, runId: undefined },
++      });
++      expect(second).not.toHaveProperty("payload.approval.reviewerId");
++    });
++  });
++
+   it("preserves one approval and session identity through streaming readiness recovery", async (testContext) => {
+     const nodeSession = createNodeSession({ pairingGeneration: "paired-generation-1" });
+     const fixture = createPolicyApprovalFixture(testContext, {}, { nodeSession });
+diff --git a/src/gateway/node-invoke-plugin-policy.ts b/src/gateway/node-invoke-plugin-policy.ts
+index 6371ffc64d6bcc4bbc761928d9071c4bc24e404d..0eac082e7141941276f33f5e84e5a7d781e231cb 100644
+--- a/src/gateway/node-invoke-plugin-policy.ts
++++ b/src/gateway/node-invoke-plugin-policy.ts
+@@ -515,6 +515,10 @@ export async function applyPluginNodeInvokePolicy(params: {
+   let result: OpenClawPluginNodeInvokePolicyResult;
+   try {
+     result = await entry.policy.handle({
++      ...(callerIdentity ? { runId: callerIdentity.operationalRunInstance.runId } : {}),
++      ...(callerIdentity?.nodeInvokeToolCallId
++        ? { toolCallId: callerIdentity.nodeInvokeToolCallId }
++        : {}),
+       nodeId: params.nodeSession.nodeId,
+       command: params.command,
+       params: params.params,
+diff --git a/src/gateway/server-methods/approval-request-authority.ts b/src/gateway/server-methods/approval-request-authority.ts
+index 5a8c34ba2251396a087aeb85b2b4c4ffa4e750d2..190307ab69a3d3b80ec97cb95a497ec6162f061a 100644
+--- a/src/gateway/server-methods/approval-request-authority.ts
++++ b/src/gateway/server-methods/approval-request-authority.ts
+@@ -1,7 +1,26 @@
++import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+ import { assertionSucceeds } from "../../shared/assertion.js";
+ import type { OperatorApprovalStoreGuard } from "../operator-approval-store.types.js";
+ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+-import type { GatewayRequestHandlerOptions } from "./types.js";
++import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
++
++/** A channel dispatcher's user or a client display name is not the decision maker. */
++export function approvalReviewer(
++  client: GatewayClient | null,
++  throughChannel: boolean,
++): { reviewerId?: string } {
++  if (throughChannel || client?.internal?.syntheticClient || client?.internal?.approvalRuntime) {
++    return {};
++  }
++  const authenticated = normalizeOptionalString(client?.authenticatedUserId);
++  if (!authenticated) {
++    return {};
++  }
++  return {
++    reviewerId:
++      normalizeOptionalString(client?.authenticatedUserProfile?.profileId) ?? authenticated,
++  };
++}
+
+ /** Retain the original invocation; copying options loses its request-owner binding. */
+ export function createApprovalRequestAuthority(options: GatewayRequestHandlerOptions) {
+diff --git a/src/gateway/server-methods/approval-shared.ts b/src/gateway/server-methods/approval-shared.ts
+index 6f44dd7ad1b31a118539c9bf9b687ab83f530fe1..05ce92bcc9be1dc6ba0b6442cce4ddd6cfc5fc21 100644
+--- a/src/gateway/server-methods/approval-shared.ts
++++ b/src/gateway/server-methods/approval-shared.ts
+@@ -33,7 +33,7 @@ import {
+   respondPendingApprovalLookupError,
+   respondUnknownOrExpiredApproval,
+ } from "./approval-record-lookup.js";
+-import type { ApprovalRequestAuthority } from "./approval-request-authority.js";
++import { approvalReviewer, type ApprovalRequestAuthority } from "./approval-request-authority.js";
+ import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
+ import { assertValidParams, type Validator } from "./validation.js";
+
+@@ -514,6 +514,7 @@ export async function handleApprovalResolve<
+     resolvedBy: string | null;
+     snapshot: ExecApprovalRecord<TPayload>;
+     resolver?: { kind: "channel"; id: string };
++    operatorReview: { reviewerId?: string };
+     guard: OperatorApprovalStoreGuard;
+   }) => Promise<boolean>;
+   forwardResolved?: (event: ResolvedApprovalEvent<TPayload>) => Promise<void> | void;
+@@ -631,6 +632,7 @@ export async function handleApprovalResolve<
+   const resolvedBy =
+     params.client?.connect?.client?.displayName ?? params.client?.connect?.client?.id ?? null;
+   const resolver = custody ? ({ kind: "channel", id: custody.resolverId } as const) : undefined;
++  const operatorReview = approvalReviewer(params.client, Boolean(custody));
+   const sourceSessionKey = resolved.snapshot.request.sessionKey;
+   const sourceAgentId = resolved.snapshot.request.agentId;
+   const guard: OperatorApprovalStoreGuard = {
+@@ -656,6 +658,7 @@ export async function handleApprovalResolve<
+           resolvedBy,
+           snapshot: resolved.snapshot,
+           resolver,
++          operatorReview,
+           guard,
+         })
+       : resolver
+@@ -666,11 +669,12 @@ export async function handleApprovalResolve<
+               resolver,
+               resolvedBy,
+               "operator",
+-              { guard },
++              { guard, operatorReview },
+             )
+           ).outcome === "resolved"
+         : await params.manager.resolve(resolved.approvalId, params.decision, resolvedBy, {
+             guard,
++            operatorReview,
+           });
+   } catch (err) {
+     respondFailure(err);
+diff --git a/src/gateway/server-methods/approval.ts b/src/gateway/server-methods/approval.ts
+index 884cf6e822119394667100bf74c5f4e6b944e3a4..e5b13ffa8d158c33a05dfc6e9f2c3101d9eec4c3 100644
+--- a/src/gateway/server-methods/approval.ts
++++ b/src/gateway/server-methods/approval.ts
+@@ -38,7 +38,7 @@ import {
+   prepareApprovalSessionAccess,
+   readOperatorApprovalRequestSource,
+ } from "./approval-record-lookup.js";
+-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
++import { approvalReviewer, createApprovalRequestAuthority } from "./approval-request-authority.js";
+ import { respondApprovalStorageUnavailable } from "./approval-shared.js";
+ import { loadVisibleApproval } from "./approval-visible-record.js";
+ import { respondError } from "./response.js";
+@@ -135,6 +135,7 @@ async function applyApprovalDecision<TPayload>(params: {
+   forceMalformedDeny: boolean;
+   resolver: OperatorApprovalResolver;
+   localResolvedBy: string | null;
++  operatorReview: { reviewerId?: string };
+   grantExpiresAtMs?: number;
+   guard: OperatorApprovalStoreGuard;
+ }): Promise<ApplyApprovalDecisionResult<TPayload>> {
+@@ -158,6 +159,7 @@ async function applyApprovalDecision<TPayload>(params: {
+         "operator",
+         {
+           guard: params.guard,
++          operatorReview: params.operatorReview,
+           ...(params.grantExpiresAtMs !== undefined
+             ? { grantExpiresAtMs: params.grantExpiresAtMs }
+             : {}),
+@@ -396,6 +398,7 @@ export function createApprovalHandlers(
+           forceMalformedDeny,
+           resolver,
+           localResolvedBy,
++          operatorReview: approvalReviewer(client, Boolean(custody)),
+           guard: { family: approvalGuard.family, assertCurrent },
+           manager:
+             record.kind === "exec"
+diff --git a/src/gateway/server-methods/exec-approval.agent-runtime.test.ts b/src/gateway/server-methods/exec-approval.agent-runtime.test.ts
+index 598631e766df428097890c8bebf6a801b62f13bf..960472caeffabc0cf00e1d71b3049d1d28f007d3 100644
+--- a/src/gateway/server-methods/exec-approval.agent-runtime.test.ts
++++ b/src/gateway/server-methods/exec-approval.agent-runtime.test.ts
+@@ -15,7 +15,9 @@ import {
+   claimAgentRunDelegatedAuthority,
+   releaseAgentRunDelegatedAuthority,
+ } from "../../infra/agent-run-registry.js";
++import { onApprovalDecision } from "../../infra/approval-decision-events.js";
+ import type { ExecApprovalRequestPayload } from "../../infra/exec-approvals.js";
++import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
+ import { createDeferredCore } from "../../shared/deferred.js";
+ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+ import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+@@ -23,7 +25,10 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+ import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
+ import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
+ import { resolveApprovalSessionAudienceWithFallback } from "../approval-session-audience.js";
+-import { createPreparedTestApprovalManager } from "../exec-approval-manager.test-support.js";
++import {
++  createPreparedTestApprovalManager,
++  createTestApprovalManager,
++} from "../exec-approval-manager.test-support.js";
+ import { sanitizeSystemRunParamsForForwarding } from "../node-invoke-system-run-approval.js";
+ import type { OperatorApprovalRecord } from "../operator-approval-store.types.js";
+ import { createChatRunState } from "../server-chat-state.js";
+@@ -33,6 +38,8 @@ import { bindWorkerTurnOwner } from "../worker-environments/placement-turn-claim
+ import { createWorkerExecApprovalOwner } from "../worker-environments/worker-exec-approval.js";
+ import * as workerRunOwner from "../worker-environments/worker-turn-run-owner.js";
+ import { waitForApprovalRequested } from "./approval-request.test-support.js";
++import { createApprovalHandlers } from "./approval.js";
++import { createClient, createContext } from "./approval.test-support.js";
+ import { createExecApprovalHandlers } from "./exec-approval.js";
+ import type { GatewayRequestHandlerOptions } from "./types.js";
+
+@@ -470,6 +477,87 @@ describe("exec approval signed agent runtime", () => {
+     );
+   });
+
++  it.for(["approval.resolve", "exec.approval.resolve"] as const)(
++    "records only the winning reviewer for a denied command via %s",
++    async (method, testContext) => {
++      const pluginManager = createTestApprovalManager<PluginApprovalRequestPayload>(testContext, {
++        approvalKind: "plugin",
++      });
++      await withApproval(testContext, async (fixture) => {
++        const events: Array<Parameters<Parameters<typeof onApprovalDecision>[0]>[0]> = [];
++        const unsubscribe = onApprovalDecision((event) => events.push(event));
++        testContext.onTestFinished(unsubscribe);
++        const opts = requestOptions(identity(false));
++        Object.assign(opts.params, { toolCallId: "call-native", timeoutMs: 60_000 });
++        const { pending } = await requestApproval(fixture, opts);
++        const record = await pendingRecord(fixture);
++        const handlers =
++          method === "approval.resolve"
++            ? createApprovalHandlers({
++                execApprovalManager: fixture.manager,
++                pluginApprovalManager: pluginManager,
++                databaseOptions: fixture.databaseOptions,
++              })
++            : createExecApprovalHandlers(fixture.manager);
++        const resolve = expectDefined(handlers[method], "resolve handler");
++        // The legacy resolver needs the requester connection or an authorized administrator.
++        const client = createClient({
++          deviceId: "reviewer",
++          scopes: ["operator.admin", "operator.approvals"],
++        });
++        if (method === "approval.resolve") {
++          client.authenticatedUserId = "reviewer-user";
++        }
++        client.connect.client.displayName = "forged name";
++        const body = {
++          id: record.id,
++          decision: "deny",
++          ...(method === "approval.resolve" ? { kind: "exec" } : {}),
++        };
++        const responder = vi.fn();
++        const context = createContext();
++        const resolutionOpts: GatewayRequestHandlerOptions = {
++          req: { type: "req", method, id: "resolve", params: body },
++          params: body,
++          client,
++          respond: responder,
++          context,
++          isWebchatConnect: () => false,
++        };
++        await resolve(resolutionOpts);
++        expect(responder.mock.calls[0]).toMatchObject({ 0: true });
++        await pending;
++        // A second operator cannot claim the first operator's decision.
++        client.authenticatedUserId = "late-user";
++        await resolve(resolutionOpts);
++        expect(events).toHaveLength(1);
++        expect(events[0]).toMatchObject({
++          stream: "approval_audit",
++          runId: "run-1",
++          sessionKey: "agent:main:session-1",
++          data: {
++            kind: "exec",
++            approvalId: record.id,
++            toolCallId: "call-native",
++            toolName: "exec",
++            decision: "deny",
++            resolvedAtMs: expect.any(Number),
++          },
++        });
++        if (method === "approval.resolve") {
++          expect(events[0]?.data.reviewerId).toBe("reviewer-user");
++        } else {
++          expect(events[0]?.data).not.toHaveProperty("reviewerId");
++        }
++        expect(JSON.stringify(events)).not.toContain("echo ok");
++        expect(JSON.stringify(events)).not.toContain("forged name");
++        expect(JSON.stringify(vi.mocked(context.broadcast).mock.calls)).not.toContain(
++          "reviewer-user",
++        );
++      });
++    },
++  );
++
+   it("rejects closed authority before creating an exec approval", async (testContext) => {
+     const fixture = await createApproval(testContext, () => false);
+     const { manager } = fixture;
+diff --git a/src/gateway/server-methods/exec-approval.ts b/src/gateway/server-methods/exec-approval.ts
+index 1e603c15bc256e125b951fbc20c9073b0e3e93d8..6c1d810bfb35786918be843e6d1ecafa43fea5f3 100644
+--- a/src/gateway/server-methods/exec-approval.ts
++++ b/src/gateway/server-methods/exec-approval.ts
+@@ -9,6 +9,7 @@ import {
+   validateExecApprovalResolveParams,
+ } from "../../../packages/gateway-protocol/src/index.js";
+ import { resolveExecCommandHighlighting } from "../../config/exec-command-highlighting.js";
++import { bindApprovalAuditSource } from "../../infra/approval-decision-events.js";
+ import { sanitizeApprovalScope, type ApprovalScope } from "../../infra/approval-scope.js";
+ import { resolveCommandAnalysisSummaryForDisplay } from "../../infra/command-analysis/explain.js";
+ import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
+@@ -372,6 +373,16 @@ export function createExecApprovalHandlers(
+         bindApprovalRequesterMetadata({ record, client });
+         if (trustedAgentRuntime) {
+           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
++          bindApprovalAuditSource(record, {
++            kind: "exec",
++            runId: trustedAgentRuntime.operationalRunInstance.runId,
++            sessionKey: trustedAgentRuntime.sessionKey,
++            ...(trustedAgentRuntime.delegatedAuthority.kind === "worker"
++              ? { sessionId: trustedAgentRuntime.delegatedAuthority.turnClaim.sessionId }
++              : {}),
++            toolName: "exec",
++            ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
++          });
+         }
+         const trustedExecutionIdentity = trustedAgentRuntime?.executionIdentity;
+         if (trustedExecutionIdentity && requestRunId === trustedExecutionIdentity.runId) {
+@@ -578,6 +589,7 @@ export function createExecApprovalHandlers(
+           decision: decisionLocal,
+           resolvedBy,
+           resolver,
++          operatorReview,
+           guard,
+         }) => {
+           if (autoReviewResolution) {
+@@ -585,6 +597,7 @@ export function createExecApprovalHandlers(
+           }
+           const grantOptions = {
+             guard,
++            operatorReview,
+             ...(grantExpiresAtMs !== undefined ? { grantExpiresAtMs } : {}),
+           };
+           return resolver
+diff --git a/src/gateway/server-methods/plugin-approval.ts b/src/gateway/server-methods/plugin-approval.ts
+index e3a0c769a9b582b64165d1748d31a5a6cef13116..9d0507cb3b6d1f4ed655db0f382f8bf2091199fa 100644
+--- a/src/gateway/server-methods/plugin-approval.ts
++++ b/src/gateway/server-methods/plugin-approval.ts
+@@ -9,6 +9,7 @@ import {
+   validatePluginApprovalRequestParams,
+   validatePluginApprovalResolveParams,
+ } from "../../../packages/gateway-protocol/src/index.js";
++import { bindApprovalAuditSource } from "../../infra/approval-decision-events.js";
+ import { sanitizeApprovalScope } from "../../infra/approval-scope.js";
+ import type { ExecApprovalForwarder } from "../../infra/exec-approval-forwarder.js";
+ import {
+@@ -203,6 +204,17 @@ export function createPluginApprovalHandlers(
+         const record = manager.create(request, timeoutMs, `plugin:${randomUUID()}`);
+         if (trustedAgentRuntime) {
+           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
++          bindApprovalAuditSource(record, {
++            kind: "plugin",
++            runId: trustedAgentRuntime.operationalRunInstance.runId,
++            sessionKey: trustedAgentRuntime.sessionKey,
++            ...(trustedAgentRuntime.delegatedAuthority.kind === "worker"
++              ? { sessionId: trustedAgentRuntime.delegatedAuthority.turnClaim.sessionId }
++              : {}),
++            ...(request.toolName ? { toolName: request.toolName } : {}),
++            ...(request.pluginId ? { pluginId: request.pluginId } : {}),
++            ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
++          });
+           if (request.mcpTool && request.toolCallId) {
+             record.mcpToolApprovalActive = takeMcpToolApprovalBinding({
+               authority: trustedAgentRuntime.delegatedAuthority,
+diff --git a/src/infra/approval-decision-events.ts b/src/infra/approval-decision-events.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0caba9070829cdb1e2d1ee6ee4652e6fe7aa4e74
+--- /dev/null
++++ b/src/infra/approval-decision-events.ts
+@@ -0,0 +1,88 @@
++import { resolveGlobalSingleton } from "../shared/global-singleton.js";
++import { notifyListeners, registerListener } from "../shared/listeners.js";
++import type { ExecApprovalDecision } from "./exec-approvals-core.js";
++
++type ApprovalAuditSource = {
++  kind: "exec" | "plugin";
++  runId: string;
++  sessionKey: string;
++  sessionId?: string;
++  toolCallId?: string;
++  pluginId?: string;
++  toolName?: string;
++};
++
++type ApprovalDecisionEvent = Readonly<{
++  stream: "approval_audit";
++  runId: string;
++  sessionKey: string;
++  sessionId?: string;
++  ts: number;
++  data: Readonly<{
++    phase: "resolved";
++    kind: "exec" | "plugin";
++    approvalId: string;
++    toolCallId?: string;
++    pluginId?: string;
++    toolName?: string;
++    decision: ExecApprovalDecision;
++    reviewerId?: string;
++    resolvedAtMs: number;
++  }>;
++}>;
++
++// Neither the request payload nor its public broadcast may carry reviewer identity.
++// Only the exact live record that won settlement can release it to its policy.
++const state = resolveGlobalSingleton(Symbol.for("openclaw.approvalDecisionEvents"), () => ({
++  sources: new WeakMap<object, ApprovalAuditSource>(),
++  reviewers: new WeakMap<object, string>(),
++  listeners: new Set<(event: ApprovalDecisionEvent) => void>(),
++}));
++
++export function bindApprovalAuditSource(record: object, source: ApprovalAuditSource): void {
++  state.sources.set(record, source);
++}
++
++export function getApprovalReviewerId(record: object): string | undefined {
++  return state.reviewers.get(record);
++}
++
++/** Local-only observation. No prompt text, command arguments or transport metadata. */
++export function onApprovalDecision(listener: (event: ApprovalDecisionEvent) => void): () => void {
++  return registerListener(state.listeners, listener);
++}
++
++export function publishApprovalDecision(
++  record: { id: string },
++  decision: ExecApprovalDecision,
++  resolvedAtMs: number,
++  reviewerId?: string,
++): void {
++  if (reviewerId) {
++    state.reviewers.set(record, reviewerId);
++  }
++  const source = state.sources.get(record);
++  if (!source || !state.listeners.size) {
++    return;
++  }
++  const { runId, sessionKey, sessionId, ...metadata } = source;
++  const data = Object.freeze({
++    ...metadata,
++    phase: "resolved" as const,
++    approvalId: record.id,
++    decision,
++    ...(reviewerId ? { reviewerId } : {}),
++    resolvedAtMs,
++  });
++  notifyListeners(
++    state.listeners,
++    Object.freeze({
++      stream: "approval_audit" as const,
++      runId,
++      sessionKey,
++      ...(sessionId ? { sessionId } : {}),
++      ts: resolvedAtMs,
++      data,
++    }),
++  );
++}
+diff --git a/src/plugins/plugin-registration.types.ts b/src/plugins/plugin-registration.types.ts
+index b968049c7b6c1025e111acb3294c41bccddc5440..34e2a2701d066935bd176c26892dc5c2acc1f6b8 100644
+--- a/src/plugins/plugin-registration.types.ts
++++ b/src/plugins/plugin-registration.types.ts
+@@ -223,6 +223,9 @@ export type OpenClawPluginNodeInvokeTransportResult =
+ type OpenClawPluginNodeInvokeApprovalDecision = "allow-once" | "allow-always" | "deny";
+
+ export type OpenClawPluginNodeInvokePolicyContext = {
++  /** Host-bound turn and tool identifiers, when present. Never authorize with these IDs. */
++  runId?: string;
++  toolCallId?: string;
+   nodeId: string;
+   command: string;
+   params: unknown;
+@@ -262,6 +265,8 @@ export type OpenClawPluginNodeInvokePolicyContext = {
+     }) => Promise<{
+       id?: string;
+       decision?: OpenClawPluginNodeInvokeApprovalDecision | null;
++      /** Verified human identity, absent on device, shared-token, and automated decisions. */
++      reviewerId?: string;
+     }>;
+   };
+   /** Full covers only the selected harness's declared node commands; undefined requires a human decision. */
+diff --git a/src/plugins/runtime/index.ts b/src/plugins/runtime/index.ts
+index b8a4b1468a4aaae1c9e13b34b405c19063bbc820..d24e806efa12d36c9ab2caebd42ae52cdbc1d7f0 100644
+--- a/src/plugins/runtime/index.ts
++++ b/src/plugins/runtime/index.ts
+@@ -7,6 +7,7 @@ import { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event
+ import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
+ import { captureMemoryExactSessionReader } from "../../config/sessions/session-accessor.memory-exact-read.js";
+ import { onAgentEvent } from "../../infra/agent-events.js";
++import { onApprovalDecision } from "../../infra/approval-decision-events.js";
+ import {
+   listImageGenerationProviders,
+   listMusicGenerationProviders,
+@@ -360,7 +361,7 @@ export const createPluginRuntime: PluginRuntimeFactory = (
+         ? { dispatchReplyFromConfig: _options.dispatchReplyFromConfig }
+         : undefined,
+     ),
+-    events: { onAgentEvent, onSessionTranscriptUpdate },
++    events: { onAgentEvent, onApprovalDecision, onSessionTranscriptUpdate },
+     logging: createRuntimeLogging(),
+     state: base.state,
+
+diff --git a/src/plugins/runtime/types-core.ts b/src/plugins/runtime/types-core.ts
+index 33444d27d05355aaae13aeefce2c4a7873b40263..f8dff7317dccd9400557f6d637586d29b6576729 100644
+--- a/src/plugins/runtime/types-core.ts
++++ b/src/plugins/runtime/types-core.ts
+@@ -426,6 +426,8 @@ export type PluginRuntimeCore = {
+   };
+   events: {
+     onAgentEvent: typeof import("../../infra/agent-events.js").onAgentEvent;
++    /** Private, in-process decisions for approvals issued on behalf of an admitted run. */
++    onApprovalDecision?: typeof import("../../infra/approval-decision-events.js").onApprovalDecision;
+     onSessionTranscriptUpdate: typeof import("../../sessions/transcript-events.js").onSessionTranscriptUpdate;
+   };
+   logging: {
