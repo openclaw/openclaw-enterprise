@@ -715,7 +715,7 @@ interface GatewayRuntimeAuditEnrollment {
 interface GatewayRuntimeAuditTarget {
   readonly endpoint: string;
   readonly caBundle: string;
-  readonly peer: KubernetesWorkloadPeer & { readonly port: number };
+  readonly peer: KubernetesWorkloadPeer & { readonly port: "runtime-audit" };
 }
 
 interface GatewayConfigurationSnapshot {

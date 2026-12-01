@@ -8,7 +8,8 @@ import type {
 interface ChartRuntimeAudit {
   readonly namespace: string;
   readonly release: string;
-  readonly port: number;
+  readonly endpoint: string;
+  readonly listenerPort: number;
 }
 
 export const CHART_RUNTIME_AUDIT_CA_PATH = "/etc/openclaw/runtime-audit-ca/ca.crt";
@@ -19,26 +20,32 @@ export function chartRuntimeAudit(value: string | undefined): ChartRuntimeAudit 
   if (value === undefined) {
     return undefined;
   }
+  const validPort = (port: unknown): port is number =>
+    typeof port === "number" && Number.isInteger(port) && port >= 1024 && port <= 65535;
   const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
   try {
     const parsed: unknown = JSON.parse(value);
     if (
       parsed !== null &&
       typeof parsed === "object" &&
-      Object.keys(parsed).length === 3 &&
+      Object.keys(parsed).length === 4 &&
       "namespace" in parsed &&
       typeof parsed.namespace === "string" &&
       dnsLabel.test(parsed.namespace) &&
       "release" in parsed &&
       typeof parsed.release === "string" &&
       dnsLabel.test(parsed.release) &&
-      "port" in parsed &&
-      typeof parsed.port === "number" &&
-      Number.isInteger(parsed.port) &&
-      parsed.port >= 1024 &&
-      parsed.port <= 65535
+      "servicePort" in parsed &&
+      validPort(parsed.servicePort) &&
+      "listenerPort" in parsed &&
+      validPort(parsed.listenerPort)
     ) {
-      return { namespace: parsed.namespace, release: parsed.release, port: parsed.port };
+      return {
+        namespace: parsed.namespace,
+        release: parsed.release,
+        endpoint: `https://openclaw-enterprise-runtime-audit.${parsed.namespace}.svc:${parsed.servicePort}/internal/runtime-audit`,
+        listenerPort: parsed.listenerPort,
+      };
     }
   } catch {
     // Report neither parser details nor the chart's environment value.

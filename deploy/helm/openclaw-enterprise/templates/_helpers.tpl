@@ -890,7 +890,10 @@ capabilities:
 {{- $raw -}}
 {{- end -}}
 
-{{- define "openclaw.runtimeAuditPort" -}}
+{{/* A revision stores its destination once. Only the Pod listener can move on upgrade. */}}
+{{- define "openclaw.runtimeAuditServicePort" -}}10445{{- end -}}
+
+{{- define "openclaw.runtimeAuditListenerPort" -}}
 {{- $ports := list (int .Values.api.port) -}}
 {{- if .Values.metrics.enabled -}}
 {{- $ports = append $ports (int .Values.metrics.port) -}}

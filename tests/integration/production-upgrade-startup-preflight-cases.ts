@@ -1600,6 +1600,50 @@ exec "$0.fixture" "$@"
     );
   });
 
+  test("startup preflight runs before the chart creates runtime audit storage and certificates", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    const f = await fixture(t, {
+      controllerOnly: true,
+      chart: {
+        values: (values) => ({
+          ...values,
+          controlPlaneAudit: { enabled: true },
+          gatewayRouting: { ...values.gatewayRouting, enabled: true },
+        }),
+        installation: (installation) => installation,
+      },
+    });
+    // This release has a routed Gateway and audit enabled, but no runtime TLS Secrets
+    // and no queue claim. Neither Job can depend on resources Helm has yet to create.
+    await f.run("--preflight-only");
+    for (const component of ["api", "worker"]) {
+      const job = await readEvidenceObject(f, `preflight-${component}-job.json`);
+      const pod = jobTemplate(evidenceObject(job.spec, "Job spec"));
+      const application = podContainers(pod.spec)[0]!;
+      const runtimeOnly = new Set(["http-chat-audit", "runtime-audit-tls", "runtime-audit-ca"]);
+      const mounts = evidenceArray(application.volumeMounts, "mounts");
+      for (const volume of [...podVolumes(pod.spec), ...mounts]) {
+        const name = field(volume, "name");
+        assert.ok(
+          typeof name === "string" && !runtimeOnly.has(name),
+          `${component} Job requires ${name}`,
+        );
+      }
+      // The startup check must still read the candidate Installation with audit enabled.
+      assert.ok(podVolumes(pod.spec).some((v) => v.name === "installation-startup"));
+      assert.ok(
+        containerEnvironment(application).some((v) => v.name === "OCC_CHART_RUNTIME_AUDIT"),
+      );
+      assert.match(
+        await f.readEvidence(`preflight-${component}.log`),
+        /installation-startup-ready/,
+      );
+    }
+    await assertStoppedBeforeWriters(f);
+  });
+
   test(
     "the image-upgrade startup preflight validates the API's mounted theme before stopping writers",
     { concurrency: true },
@@ -1633,6 +1677,8 @@ exec "$0.fixture" "$@"
               chart: {
                 values: (values) => ({
                   ...values,
+                  controlPlaneAudit: { enabled: true },
+                  gatewayRouting: { ...values.gatewayRouting, enabled: true },
                   api: { ...values.api, consoleTheme: { configMapName: themeName } },
                 }),
                 installation: (installation) => installation,

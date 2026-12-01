@@ -843,7 +843,7 @@ test("dedicated Gateway waits for its own audit grant and reuses the winning Sec
                 podSelector: { matchLabels: target.peer.podLabels },
               },
             ],
-            ports: [{ protocol: "TCP", port: target.peer.port }],
+            ports: [{ protocol: "TCP", port: "runtime-audit" }],
           },
         ],
       });
@@ -1414,11 +1414,11 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
 function gatewayAuditTarget(caBundle) {
   return {
     endpoint:
-      "https://openclaw-enterprise-runtime-audit.enterprise.svc:8444/internal/runtime-audit",
+      "https://openclaw-enterprise-runtime-audit.enterprise.svc:10445/internal/runtime-audit",
     caBundle,
     peer: {
       namespace: "enterprise",
-      port: 8444,
+      port: "runtime-audit",
       podLabels: {
         "app.kubernetes.io/name": "openclaw-enterprise",
         "app.kubernetes.io/instance": "fixture",
