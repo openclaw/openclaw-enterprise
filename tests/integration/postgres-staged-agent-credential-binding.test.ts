@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:https";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import test, { type TestContext } from "node:test";
 import pg from "pg";
+
+import {
+  type KubernetesObject,
+  type V1ConfigMap,
+  type V1Deployment,
+  type V1Secret,
+} from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
+import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
@@ -29,14 +40,16 @@ import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import type {
-  AgentRevision,
-  CredentialProxyDriver,
-  CredentialSourceReference,
-  CredentialUpdateNotification,
-  PrivateSecretStore,
-  ResolvedCredential,
+import {
+  ConfigurationValidationError,
+  type AgentRevision,
+  type CredentialProxyDriver,
+  type CredentialSourceReference,
+  type CredentialUpdateNotification,
+  type PrivateSecretStore,
+  type ResolvedCredential,
 } from "../../packages/contracts/src/index.ts";
+import { sha256Hex } from "../../packages/utils/src/index.ts";
 import {
   DependencyUnavailableError,
   OpenClawController,
@@ -52,13 +65,19 @@ import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.t
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { selection as boxSelection } from "../fixtures/strands-box.ts";
+import { tlsPinnedWorkspaceSetupCode } from "../fixtures/kubernetes-provider-endpoint.mjs";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { listen } from "../helpers/listen.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
-import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
+import {
+  createDedicatedDeployEnrollmentFixture,
+  createDedicatedDeployKubernetesFixture,
+} from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
 import { bindWireServer } from "../conformance/openshell-gateway-wire-fixture.ts";
 import {
   buildSandboxInstallation,
@@ -3271,6 +3290,584 @@ test(
         assert.equal(await boxOwner.currentStaticVersion(ref, t.signal), initial);
         const unrelated = await rotate(agentGrant.sourceId);
         assert.equal(unrelated.statusCode, 200, unrelated.body);
+      },
+    );
+
+    await t.test(
+      "stock AMD64 Strands Box admits, provisions, activates an Agent and refuses non-stock AMD64",
+      async (subtest) => {
+        await assert.rejects(
+          loadInstallationFile(subtest, {
+            ...installation,
+            backend: [],
+            sandboxNetworkPolicyCeiling: [],
+            drivers: {
+              ...installation.drivers,
+              sandbox: {
+                id: "strands-box-sandbox",
+                configuration: boxSelection(undefined, "amd64"),
+              },
+            },
+          }),
+          (error: unknown) => {
+            assert.ok(error instanceof ConfigurationValidationError);
+            assert.ok(
+              error.error.details.some(
+                ({ path, code, message }) =>
+                  path === "/kubernetes/nodeSelector" &&
+                  code === "INVALID_VALUE" &&
+                  message ===
+                    "Select explicitly qualified ARM64 nodes, or AMD64 nodes with the stock launcher.",
+              ),
+            );
+            return true;
+          },
+        );
+
+        async function saveAgent() {
+          const saved = await inject(
+            "POST",
+            `${base}/agents`,
+            {
+              name: `Box AMD64 Codex ${randomUUID()}`,
+              configurationId: codexConfiguration.json().data.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: nativeSource.id },
+              credentialSources: [{ sourceId: nativeSource.id }],
+            },
+            nativeApp,
+          );
+          assert.equal(saved.statusCode, 201, saved.body);
+          return saved.json().data;
+        }
+        const approved = await saveAgent();
+        const unapproved = await saveAgent();
+        const options = boxSelection(kubernetesNamespace, "amd64");
+        const agentGrant = {
+          profile: "openai-responses",
+          agentId: approved.id,
+          sourceId: nativeSource.id,
+        };
+        const stagedAmd64 = {
+          ...installation,
+          backend: [],
+          sandboxNetworkPolicyCeiling: [],
+          drivers: {
+            ...installation.drivers,
+            compute: {
+              ...installation.drivers.compute,
+              configuration: {
+                ...installation.drivers.compute.configuration,
+                network: {
+                  ...installation.drivers.compute.configuration.network,
+                  providerHarness: { mode: "namespace" as const, port: 18790 },
+                },
+              },
+            },
+            sandbox: {
+              id: "strands-box-sandbox",
+              configuration: {
+                ...options,
+                kubernetes: {
+                  ...options.kubernetes,
+                  stockLauncher: { namespace: kubernetesNamespace, agentGrants: [agentGrant] },
+                },
+              },
+            },
+          },
+        };
+        const box = await loadInstallationFile(subtest, stagedAmd64);
+        assert.ok(box?.sandboxDriver);
+        assert.ok(Reflect.set(box.computeDriver, "apiClients", admissionClients));
+        const boxed = selectedController(box);
+        const boxOwner = await installTokenServiceDriver(boxed, withCustody(box), state);
+        assert.ok(boxOwner);
+        const boxApp = createApp(boxed);
+
+        const before = await deploymentEffects(nativeSource.id, unapproved);
+        const refused = await inject("POST", `${base}/agents/${unapproved.id}/deploy`, {}, boxApp);
+        assert.equal(refused.statusCode, 409, refused.body);
+        assert.deepEqual(await deploymentEffects(nativeSource.id, unapproved), before);
+
+        const deployed = await inject("POST", `${base}/agents/${approved.id}/deploy`, {}, boxApp);
+        assert.equal(deployed.statusCode, 202, deployed.body);
+        const revision = await boxed.transact((unit) =>
+          unit.revisions.findRevision(namespaceId, approved.id, deployed.json().data.id),
+        );
+        assert.ok(revision);
+        assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
+
+        const harnessName = box.sandboxDriver.harnessResource!({
+          namespace: placedNamespace,
+          revision,
+        }).resourceName;
+        const gatewayName = `gateway-${digest(approved.id)}`;
+        const podUid = randomUUID();
+        const challenge = "a".repeat(64);
+        const directory = await temporaryDirectory(subtest, "oce-box-amd64-");
+        execFileSync(
+          "openssl",
+          [
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=" + podUid,
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
+            "-addext",
+            `subjectAltName=DNS:localhost,DNS:${harnessName}.${kubernetesNamespace}.svc,DNS:${harnessName}-status.${kubernetesNamespace}.svc`,
+            "-keyout",
+            `${directory}/key.pem`,
+            "-out",
+            `${directory}/peer.pem`,
+          ],
+          { stdio: "ignore" },
+        );
+        const tls = {
+          key: readFileSync(`${directory}/key.pem`),
+          cert: readFileSync(`${directory}/peer.pem`, "utf8"),
+        };
+
+        const { state: nodeState, nodeEnrollment } = createDedicatedDeployEnrollmentFixture();
+        nodeState.gatewayAppliesBinding = true;
+        const setupUrl = `wss://agents.example.test/namespaces/${namespaceId}/agents/${approved.id}/node`;
+        nodeEnrollment.createSetup = async () => {
+          nodeState.setupCalls += 1;
+          return {
+            setupId: "setup-amd64",
+            setupCode: tlsPinnedWorkspaceSetupCode(setupUrl, Date.now() + 600_000),
+            expiresAtMs: Date.now() + 600_000,
+          };
+        };
+
+        const amd64Transport = createDedicatedDeployKubernetesFixture(
+          {
+            namespace: kubernetesNamespace,
+            gatewayName,
+            state: nodeState,
+            revision,
+            sandboxDriver: box.sandboxDriver,
+            clock: undefined,
+          },
+          (save) => {
+            save({
+              apiVersion: "v1",
+              kind: "Namespace",
+              metadata: namespaceObject.metadata,
+              status: namespaceObject.status,
+            });
+            for (const policy of (box.computeDriver as unknown as FixtureDriver).networkPolicies(
+              { namespaceId },
+              { name: kubernetesNamespace, plane: "control" },
+            )) {
+              save(policy);
+            }
+          },
+        );
+        const pods: KubernetesObject[] = [];
+        const objectKey = (ref: KubernetesObject) =>
+          amd64Transport.key(
+            ref.kind!,
+            ref.metadata!.name!,
+            ref.metadata!.namespace ?? kubernetesNamespace,
+          );
+        const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
+          async read(ref: KubernetesObject) {
+            const stored = amd64Transport.objects.get(objectKey(ref));
+            if (!stored) {
+              if (ref.kind === "Secret" && ref.metadata?.name) {
+                return await core.readNamespacedSecret({
+                  name: ref.metadata.name,
+                  namespace: ref.metadata.namespace ?? kubernetesNamespace,
+                });
+              }
+              throw Object.assign(new Error("not found"), { statusCode: 404, code: 404 });
+            }
+            const copy = structuredClone(stored);
+            if (ref.kind === "NetworkPolicy" || ref.kind === "ConfigMap") {
+              return ObjectSerializer.deserialize(copy, `V1${ref.kind}`);
+            }
+            return copy;
+          },
+          async create(ref: KubernetesObject) {
+            const key = objectKey(ref);
+            assert.equal(amd64Transport.objects.has(key), false, `duplicate ${key}`);
+            const serialized =
+              ref.kind === "NetworkPolicy"
+                ? JSON.parse(JSON.stringify(ObjectSerializer.serialize(ref, "V1NetworkPolicy")))
+                : structuredClone(ref);
+            const created = {
+              ...serialized,
+              metadata: {
+                ...serialized.metadata,
+                namespace: serialized.metadata?.namespace ?? kubernetesNamespace,
+                uid: randomUUID(),
+                resourceVersion: "1",
+              },
+            };
+            amd64Transport.objects.set(key, created);
+            if (created.kind === "Deployment" && created.metadata.name === harnessName) {
+              const rsName = `${harnessName}-rs`;
+              const rsUid = randomUUID();
+              const rsRef = {
+                apiVersion: "apps/v1",
+                kind: "ReplicaSet",
+                name: rsName,
+                uid: rsUid,
+                controller: true,
+              };
+              amd64Transport.objects.set(amd64Transport.key("ReplicaSet", rsName), {
+                apiVersion: "apps/v1",
+                kind: "ReplicaSet",
+                metadata: {
+                  name: rsName,
+                  namespace: kubernetesNamespace,
+                  uid: rsUid,
+                  ownerReferences: [
+                    {
+                      apiVersion: "apps/v1",
+                      kind: "Deployment",
+                      name: harnessName,
+                      uid: created.metadata.uid,
+                      controller: true,
+                    },
+                  ],
+                },
+              });
+              const templateLabels =
+                (created as V1Deployment).spec?.template?.metadata?.labels ?? {};
+              const launcherPod = {
+                apiVersion: "v1" as const,
+                kind: "Pod" as const,
+                metadata: {
+                  name: `${harnessName}-pod`,
+                  namespace: kubernetesNamespace,
+                  uid: podUid,
+                  labels: structuredClone(templateLabels),
+                  ownerReferences: [rsRef],
+                },
+                status: {
+                  phase: "Running" as const,
+                  conditions: [{ type: "Ready", status: "True" as const }],
+                  initContainerStatuses: [
+                    {
+                      name: "initialize-listener",
+                      state: { terminated: { exitCode: 0, message: tls.cert } },
+                    },
+                  ],
+                  containerStatuses: [
+                    {
+                      name: "agent",
+                      restartCount: 0,
+                      state: { running: { startedAt: new Date().toISOString() } },
+                    },
+                    {
+                      name: "box-workload",
+                      restartCount: 0,
+                      state: { running: { startedAt: new Date().toISOString() } },
+                    },
+                  ],
+                },
+              };
+              pods.splice(0, pods.length, launcherPod);
+            }
+            if (
+              created.kind === "ConfigMap" &&
+              created.metadata.name === `${harnessName}-release`
+            ) {
+              nodeState.connected = true;
+            }
+            const copy = structuredClone(created);
+            if (created.kind === "NetworkPolicy" || created.kind === "ConfigMap") {
+              return ObjectSerializer.deserialize(copy, `V1${created.kind}`);
+            }
+            return copy;
+          },
+          async patch(ref: KubernetesObject) {
+            const key = objectKey(ref);
+            const current = amd64Transport.objects.get(key);
+            const updated = {
+              ...current,
+              ...structuredClone(ref),
+              apiVersion: ref.apiVersion ?? current?.apiVersion ?? "v1",
+              kind: ref.kind ?? current?.kind ?? "",
+              metadata: {
+                ...current?.metadata,
+                ...ref.metadata,
+                name: ref.metadata?.name ?? current?.metadata.name ?? "",
+                namespace: ref.metadata?.namespace ?? kubernetesNamespace,
+                uid: current?.metadata?.uid ?? randomUUID(),
+                resourceVersion: String(Number(current?.metadata?.resourceVersion ?? "0") + 1),
+              },
+            };
+            amd64Transport.objects.set(key, updated);
+            return structuredClone(updated);
+          },
+          async list(_apiVersion: string, kind: string) {
+            if (kind === "Pod") {
+              return { items: structuredClone(pods) };
+            }
+            return {
+              items: [...amd64Transport.objects.values()]
+                .filter((item) => item.kind === kind)
+                .map((item) => structuredClone(item)),
+            };
+          },
+          async delete(ref: KubernetesObject) {
+            amd64Transport.objects.delete(objectKey(ref));
+            if (ref.kind === "Deployment" && ref.metadata?.name === harnessName) {
+              pods.length = 0;
+            }
+          },
+        });
+
+        const readinessPort = await listen(
+          subtest,
+          createServer(tls, async (req, res) => {
+            assert.equal(req.method, "GET");
+            assert.equal(req.url, `/revisions/${revision.id}/readiness`);
+            const config = amd64Transport.objects.get(
+              amd64Transport.key("ConfigMap", harnessName),
+            ) as V1ConfigMap | undefined;
+            assert.ok(config?.data?.transportRef);
+            const tokenRef = JSON.parse(config.data.transportRef) as { name: string; key: string };
+            const transportSecret =
+              (amd64Transport.objects.get(amd64Transport.key("Secret", tokenRef.name)) as
+                V1Secret | undefined) ??
+              (await core
+                .readNamespacedSecret({ name: tokenRef.name, namespace: kubernetesNamespace })
+                .catch(() => undefined));
+            const transportToken = Buffer.from(
+              transportSecret?.data?.[tokenRef.key] ?? "",
+              "base64",
+            ).toString("utf8");
+            assert.equal(req.headers.authorization, `Bearer ${transportToken}`);
+
+            const materialSecret = amd64Transport.objects.get(
+              amd64Transport.key("Secret", `${harnessName}-material`),
+            ) as V1Secret | undefined;
+            if (!materialSecret?.data?.["material.json"]) {
+              res.end(JSON.stringify({ state: "starting" }));
+              return;
+            }
+            const parsed = JSON.parse(
+              Buffer.from(materialSecret.data["material.json"], "base64").toString("utf8"),
+            ) as { deliveries: Array<{ sourceId: string; version: string }> };
+            const delivery = parsed.deliveries[0]!;
+            const released = amd64Transport.objects.has(
+              amd64Transport.key("ConfigMap", `${harnessName}-release`),
+            );
+            res.end(
+              JSON.stringify({
+                state: released ? "serving" : "starting",
+                staged: {
+                  challenge,
+                  released,
+                  versions: { [delivery.sourceId]: delivery.version },
+                  policyHash: sha256Hex(config.data["policy.dw"]!),
+                  configHash: sha256Hex(config.data["box.toml"]!),
+                },
+              }),
+            );
+          }),
+        );
+
+        type DeploymentWrite = NonNullable<
+          typeof amd64Transport.clients.apps.createNamespacedDeployment
+        >;
+        const wrapGatewayWrite =
+          (fn: DeploymentWrite): DeploymentWrite =>
+          async (request, options) => {
+            const written = await fn(request, options);
+            if (request.body.metadata.name === gatewayName) {
+              amd64Transport.markReady(gatewayName);
+            }
+            return written;
+          };
+
+        assert.ok(
+          Reflect.set(
+            box.computeDriver,
+            "apiClients",
+            Promise.resolve({
+              ...amd64Transport.clients,
+              core: {
+                ...amd64Transport.clients.core,
+                listNamespace: core.listNamespace.bind(core),
+                async readNamespacedSecret(request: { name: string; namespace: string }) {
+                  try {
+                    return await amd64Transport.clients.core.readNamespacedSecret!(request);
+                  } catch {
+                    return await core.readNamespacedSecret(request);
+                  }
+                },
+                async listNamespacedPod(request: { labelSelector?: string; namespace: string }) {
+                  const labelSelector = request.labelSelector;
+                  if (labelSelector?.includes("openclaw.dev/workload-role=gateway")) {
+                    return amd64Transport.clients.core.listNamespacedPod!({
+                      ...request,
+                      labelSelector,
+                    });
+                  }
+                  return { items: structuredClone(pods) };
+                },
+              },
+              apps: {
+                ...amd64Transport.clients.apps,
+                createNamespacedDeployment: wrapGatewayWrite(
+                  amd64Transport.clients.apps.createNamespacedDeployment!,
+                ),
+                patchNamespacedDeployment: wrapGatewayWrite(
+                  amd64Transport.clients.apps.patchNamespacedDeployment!,
+                ),
+                replaceNamespacedDeployment: wrapGatewayWrite(
+                  amd64Transport.clients.apps.replaceNamespacedDeployment!,
+                ),
+                async listNamespacedDeployment() {
+                  return {
+                    items: [...amd64Transport.objects.values()].filter(
+                      (item) => item.kind === "Deployment",
+                    ),
+                  };
+                },
+              },
+              objects,
+              version: {
+                async getCode() {
+                  return { gitVersion: "v1.35.9+k3s1" };
+                },
+              },
+            }),
+          ),
+        );
+        assert.ok(Reflect.set(box.computeDriver, "nodeEnrollment", nodeEnrollment));
+        const serviceAddress = Reflect.get(box.sandboxDriver, "harnessServiceAddress").bind(
+          box.sandboxDriver,
+        );
+        Object.assign(box.sandboxDriver, {
+          observer: Promise.resolve(objects),
+          endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
+          harnessServiceAddress: async (
+            context: unknown,
+            diagnostic: boolean,
+            retainedPort?: number,
+          ) => {
+            const address: string = await serviceAddress(context, diagnostic, retainedPort);
+            return diagnostic ? `localhost:${readinessPort}` : address;
+          },
+        });
+
+        const worker = createControllerWorker({
+          pool: new pg.Pool({ connectionString: databaseUrl }),
+          drivers: withCustody(box),
+          pollIntervalMs: 15,
+          maxAttempts: 5,
+          emit() {},
+        });
+        try {
+          await worker.start();
+          await waitFor("AMD64 Strands Box Agent to activate", async () => {
+            const { rows } = await pool.query(
+              "SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND idempotency_key=$3",
+              [namespaceId, approved.id, `agent_revision:${revision.id}:reconcile`],
+            );
+            return rows[0]?.state === "succeeded" ? rows[0] : undefined;
+          });
+          const activeResponse = await inject(
+            "GET",
+            `${base}/agents/${approved.id}`,
+            undefined,
+            boxApp,
+          );
+          assert.equal(activeResponse.statusCode, 200, activeResponse.body);
+          assert.equal(activeResponse.json().data.activeRevisionId, revision.id);
+
+          assert.equal(
+            (await boxed.resolveAgentChat(principal.id, approved.id, namespaceId)).revision?.id,
+            revision.id,
+          );
+
+          const deployment = amd64Transport.objects.get(
+            amd64Transport.key("Deployment", harnessName),
+          ) as V1Deployment | undefined;
+          assert.ok(deployment);
+          assert.equal(
+            deployment.spec?.template?.spec?.nodeSelector?.["kubernetes.io/arch"],
+            "amd64",
+          );
+          const boxContainer = deployment.spec?.template?.spec?.containers?.find(
+            ({ name }) => name === "box-workload",
+          );
+          assert.deepEqual(boxContainer?.securityContext?.seccompProfile, {
+            type: "Localhost",
+            localhostProfile: "oce-strands-box-v0.3.1.json",
+          });
+
+          const config = amd64Transport.objects.get(
+            amd64Transport.key("ConfigMap", harnessName),
+          ) as V1ConfigMap | undefined;
+          assert.equal(config?.immutable, true);
+          const boxToml = config?.data?.["box.toml"] ?? "";
+          assert.ok(
+            boxToml.includes(
+              'exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/x86_64-linux-gnu", "/app/node_modules", "/opt/oce/runtime"]\n',
+            ),
+          );
+          assert.doesNotMatch(boxToml, /aarch64|lib64/u);
+
+          const release = amd64Transport.objects.get(
+            amd64Transport.key("ConfigMap", `${harnessName}-release`),
+          ) as V1ConfigMap | undefined;
+          assert.equal(release?.immutable, true);
+          const releaseData = JSON.parse(release?.data?.release ?? "{}") as {
+            sandboxId: string;
+            podUid: string;
+            configurationId: string;
+            configHash: string;
+            policyHash: string;
+          };
+          assert.equal(releaseData.sandboxId, deployment.metadata?.uid);
+          assert.equal(releaseData.podUid, podUid);
+          assert.equal(releaseData.configurationId, revision.configurationId);
+          assert.equal(releaseData.configHash, sha256Hex(boxToml));
+          assert.equal(releaseData.policyHash, sha256Hex(config?.data?.["policy.dw"] ?? ""));
+
+          const stop = await inject(
+            "POST",
+            `${base}/agents/${approved.id}/stop`,
+            undefined,
+            boxApp,
+          );
+          assert.equal(stop.statusCode, 202, stop.body);
+          await waitFor("AMD64 Strands Box Agent to stop", async () => {
+            const { rows } = await pool.query(
+              "SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND agent_target='stopped' ORDER BY created_at DESC LIMIT 1",
+              [namespaceId, approved.id],
+            );
+            return rows[0]?.state === "succeeded" ? rows[0] : undefined;
+          });
+          assert.equal(
+            amd64Transport.objects.has(amd64Transport.key("Deployment", harnessName)),
+            false,
+          );
+          assert.equal(
+            amd64Transport.objects.has(amd64Transport.key("ConfigMap", `${harnessName}-release`)),
+            false,
+          );
+          assert.equal(
+            amd64Transport.objects.has(amd64Transport.key("Secret", `${harnessName}-material`)),
+            false,
+          );
+        } finally {
+          await worker.stop();
+        }
       },
     );
 
