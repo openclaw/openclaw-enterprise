@@ -23,9 +23,13 @@ import {
   workspacePolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-config.ts";
 import { GITHUB_ACTIONS_DOWNLOADS_V1 } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
+import { supportsStrandsBoxCredentialDeployment } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
 import {
   STOCK_RESPONSES_MATCH,
+  stockModelDelivery,
   supportsStockPolicy,
+  validateStockRevision,
 } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
 import {
   STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT,
@@ -1334,7 +1338,7 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
   }
 });
 
-test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-except egress, and compiles grouped GET-only Actions downloads without egress credential blocks", () => {
+test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-except egress, and compiles grouped GET-only Actions downloads without egress credential blocks", async () => {
   const base = selection("oce-tenant");
   const stockWithRepo = {
     ...base,
@@ -1360,11 +1364,48 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
           { host: "api.github.com", ports: [443] },
         ],
         egressMode: "public-https-443" as const,
-        excludedCidrs: ["198.19.0.0/16", "2001:DB8:1::/48"],
+        excludedCidrs: ["11.64.0.0/16", "198.19.0.0/16", "2001:DB8:1::/48"],
       },
     },
   };
   assert.deepEqual(validateConfiguration(stockWithRepo), []);
+
+  // public-https-443 requires non-empty excludedCidrs (omitted and [] are both rejected).
+  const driverSelection = {
+    id: "strands-box-sandbox",
+    authentication: { mode: "inCluster" as const },
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    routing: gatewayRouting,
+  };
+  const omittedExcludedCidrs = {
+    ...stockWithRepo,
+    policy: {
+      network: {
+        endpoints: stockWithRepo.policy.network.endpoints,
+        egressMode: "public-https-443" as const,
+      },
+    },
+  };
+  assert.ok(validateConfiguration(omittedExcludedCidrs).length > 0);
+  assert.throws(() => new StrandsBoxSandboxDriver(omittedExcludedCidrs, driverSelection), {
+    name: "ConfigurationValidationError",
+  });
+
+  const emptyExcludedCidrs = {
+    ...stockWithRepo,
+    policy: {
+      network: {
+        endpoints: stockWithRepo.policy.network.endpoints,
+        egressMode: "public-https-443" as const,
+        excludedCidrs: [],
+      },
+    },
+  };
+  assert.ok(validateConfiguration(emptyExcludedCidrs).length > 0);
+  assert.throws(() => new StrandsBoxSandboxDriver(emptyExcludedCidrs, driverSelection), {
+    name: "ConfigurationValidationError",
+  });
+  assert.throws(() => strandsBoxPublicHttps443Egress([]), /non-empty excludedCidrs/u);
 
   // Invalid excludedCidrs, non-443 ports, and mismatched allowActionsDownloads are rejected.
   assert.ok(
@@ -1374,7 +1415,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
         network: {
           endpoints: stockWithRepo.policy.network.endpoints,
           egressMode: "pinned-endpoints",
-          excludedCidrs: ["198.19.0.0/16"],
+          excludedCidrs: ["11.64.0.0/16"],
         },
       },
     }).length > 0,
@@ -1577,4 +1618,144 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     "expected exactly 3 http:request rules (model, github.com, and 1 grouped Actions download rule)",
   );
   assert.doesNotMatch(toml, /results-receiver|blob\.core\.windows\.net/u);
+
+  // Saved-revision recovery preserves frozen Actions downloads when allowActionsDownloads is toggled to false.
+  const {
+    staged,
+    deployment: stagedDeployment,
+    stagedOptions,
+    route,
+    sourceId,
+  } = await stagedStockFixture();
+  const stagedGrant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
+  const optedOutOptions = {
+    ...stagedOptions,
+    kubernetes: {
+      ...stagedOptions.kubernetes,
+      stockLauncher: {
+        ...stagedOptions.kubernetes.stockLauncher!,
+        agentGrants: [
+          {
+            ...stagedGrant,
+            allowRepositoryAccess: true,
+            allowActionsDownloads: false,
+          },
+        ],
+      },
+    },
+    policy: {
+      ...stagedOptions.policy,
+      network: {
+        endpoints: [
+          { host: "api.openai.com", ports: [443] },
+          { host: "github.com", ports: [443] },
+          { host: "api.github.com", ports: [443] },
+        ],
+        egressMode: "public-https-443" as const,
+        excludedCidrs: ["11.64.0.0/16", "198.19.0.0/16"],
+      },
+    },
+  };
+  assert.deepEqual(validateConfiguration(optedOutOptions), []);
+  const savedNamespaceId = staged.revision.namespaceId;
+  const repoSourceId = "src-github-app-recovery";
+  const savedPolicy = {
+    ...stagedDeployment,
+    bindings: [
+      stagedDeployment.bindings[0]!,
+      {
+        bindingRef: "repository",
+        sourceRef: {
+          kind: "credential_source" as const,
+          namespaceId: savedNamespaceId,
+          id: repoSourceId,
+        },
+        consumer: { kind: "repository" as const },
+        projection: {
+          environment: "GITHUB_TOKEN",
+          presentation: "github_repository" as const,
+        },
+      },
+    ],
+    injectionPolicies: [
+      stagedDeployment.injectionPolicies[0]!,
+      { bindingRef: "repository", allowedRequests: [gitReadMatch] },
+    ],
+    networkAccessPolicy: {
+      allowed: [{ ...route, subject: "agent" as const }, gitReadMatch, ...actionsMatches],
+    },
+  };
+  assert.equal(staged.revision.harnessAuth?.method, "credential_source");
+  const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
+  const savedContext: Context = {
+    ...staged,
+    revision: {
+      ...staged.revision,
+      sandboxPolicy: {
+        ...staged.revision.sandboxPolicy!,
+        repositoryNetworkPolicy: admitRepositoryNetworkPolicy(
+          [{ repository: "acme/app", access: "read" }],
+          [{ repository: "acme/app", access: "read" }],
+        )!,
+      },
+      credentialDeployment: savedPolicy,
+      credentialSources: [
+        { sourceId, sourceType: "static", tokenServiceInstanceId },
+        { sourceId: repoSourceId, sourceType: "github-app-installation", tokenServiceInstanceId },
+      ],
+      repositoryCredentials: {
+        authorization: "credential_source",
+        driver: { id: "repo", implementation: "github" },
+        bindings: [
+          {
+            backendId: "github-backend",
+            repositoryRef: "app",
+            profile: "github-repository",
+            grant: {
+              providerInstanceId: "github-provider",
+              repositoryId: "1001",
+              grantId: "grant-1",
+            },
+          },
+        ],
+      },
+    },
+  };
+  const recoveredStaged = validateStockRevision(savedContext.revision, optedOutOptions);
+  assert.equal(recoveredStaged.sourceId, sourceId);
+  assert.ok(stockModelDelivery(savedContext, optedOutOptions));
+  const renderedRecovered = render(savedContext, optedOutOptions);
+  assert.ok(
+    renderedRecovered.data["policy.dw"]!.includes(
+      ".contains(context.input.host) && context.input.port == 443",
+    ),
+  );
+  assert.doesNotMatch(
+    renderedRecovered.data["box.toml"]!,
+    /results-receiver|blob\.core\.windows\.net/u,
+  );
+
+  // Fresh admission honors allowActionsDownloads: false; Worker recovery preserves the saved revision.
+  const optedOutDriver = new StrandsBoxSandboxDriver(optedOutOptions, {
+    ...driverSelection,
+    id: staged.revision.sandboxDriverId!,
+  });
+  const optedOutProxy = new StrandsBoxCredentialProxyDriver(optedOutDriver);
+  assert.equal(
+    supportsStrandsBoxCredentialDeployment({
+      sandbox: optedOutDriver,
+      proxy: optedOutProxy,
+      policy: savedPolicy,
+    }),
+    false,
+  );
+  assert.equal(
+    supportsStrandsBoxCredentialDeployment({
+      sandbox: optedOutDriver,
+      proxy: optedOutProxy,
+      policy: savedPolicy,
+      enforceAdmissionOptOut: false,
+    }),
+    true,
+  );
 });

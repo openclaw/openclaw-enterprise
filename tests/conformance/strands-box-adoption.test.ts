@@ -572,10 +572,29 @@ test("Strands Box checks the ConfigMap found after a create conflict", async () 
 });
 
 test("Strands Box public-https-443 provisions, adopts, and refuses tampered ipBlock.except rules without DNS lookups", async () => {
+  // Omitted or empty excludedCidrs is refused when egressMode is public-https-443.
+  assert.throws(
+    () =>
+      harness(undefined, gatewayRouting, {
+        endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
+        egressMode: "public-https-443",
+      }),
+    { name: "ConfigurationValidationError" },
+  );
+  assert.throws(
+    () =>
+      harness(undefined, gatewayRouting, {
+        endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
+        egressMode: "public-https-443",
+        excludedCidrs: [],
+      }),
+    { name: "ConfigurationValidationError" },
+  );
+
   const f = harness(undefined, gatewayRouting, {
     endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
     egressMode: "public-https-443",
-    excludedCidrs: ["198.19.0.0/16"],
+    excludedCidrs: ["11.64.0.0/16", "198.19.0.0/16"],
   });
 
   // Provisioning with an unresolvable host succeeds because public-https-443 skips DNS lookup().
@@ -593,7 +612,7 @@ test("Strands Box public-https-443 provisions, adopts, and refuses tampered ipBl
         {
           ipBlock: {
             cidr: "0.0.0.0/0",
-            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT, "198.19.0.0/16"],
+            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT, "11.64.0.0/16", "198.19.0.0/16"],
           },
         },
       ],

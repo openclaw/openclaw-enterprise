@@ -152,13 +152,18 @@ into `sandboxNetworkPolicyCeiling`.
   `oce-staged-http-*` rule for `/usr/local/bin/gh` with automatic TLS inspection,
   explicit `HEAD` denial, and no `credential_binding`. The rule stays absent from
   idle policy and is removed when the `repository` binding is withdrawn. Set
-  `policy.repositoryActionsDownloads: false` to opt out; see
+  `policy.repositoryActionsDownloads: false` to opt out for new revisions;
+  already-saved revisions retain their frozen hosts while live Source and
+  Namespace `actions` permissions remain approved. See
   [OpenShell SandboxDriver](../drivers/openshell-sandbox.md#github-actions-download-egress).
 - **Strands Box:** Admits the 141 hosts under `subject: "agent"` as one grouped
   Cedar `GET`-only rule with zero `[egress.*]` credential blocks when
   `allowRepositoryAccess: true` and `policy.network.egressMode: public-https-443`
-  are configured. Set `allowActionsDownloads: false` to opt out. Under default
-  `pinned-endpoints` mode, Actions download egress is omitted; see
+  (with required non-empty `policy.network.excludedCidrs` covering cluster Pod,
+  Service, and Node CIDRs) are configured. Set `allowActionsDownloads: false` to
+  opt out for new revisions; already-saved revisions retain their frozen hosts
+  while `public-https-443` and live `actions` permissions remain approved. Under
+  default `pinned-endpoints` mode, Actions download egress is omitted; see
   [In-Pod Strands Box](../drivers/strands-box.md#opt-in-github-repository-access).
 
 <a id="api-limits"></a>

@@ -115,27 +115,25 @@ export function validStrandsBoxNetworkMode(
   ) {
     return false;
   }
-  if (network.excludedCidrs !== undefined) {
-    if (
-      mode !== "public-https-443" ||
-      !Array.isArray(network.excludedCidrs) ||
-      network.excludedCidrs.length > 64
-    ) {
-      return false;
-    }
-    const seen = new Set<string>();
-    for (const cidr of network.excludedCidrs) {
-      const parsed = parseStrandsBoxExcludedCidr(cidr);
-      if (!parsed || seen.has(parsed.canonical)) {
-        return false;
-      }
-      seen.add(parsed.canonical);
-    }
+  if (mode === "pinned-endpoints") {
+    return network.excludedCidrs === undefined;
   }
   if (
-    mode === "public-https-443" &&
-    network.endpoints.some((endpoint) => endpoint.ports.some((port) => port !== 443))
+    !Array.isArray(network.excludedCidrs) ||
+    network.excludedCidrs.length === 0 ||
+    network.excludedCidrs.length > 64
   ) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const cidr of network.excludedCidrs) {
+    const parsed = parseStrandsBoxExcludedCidr(cidr);
+    if (!parsed || seen.has(parsed.canonical)) {
+      return false;
+    }
+    seen.add(parsed.canonical);
+  }
+  if (network.endpoints.some((endpoint) => endpoint.ports.some((port) => port !== 443))) {
     return false;
   }
   return true;
@@ -449,8 +447,10 @@ export function validateStockRevision(
   const egressMode = fromDriver
     ? (options.policy.network.egressMode ?? "pinned-endpoints")
     : options?.egressMode;
+  // Saved-revision execution preserves frozen Actions download grants even if
+  // the admission-only opt-out (grant.allowActionsDownloads: false) is later toggled.
   const allowActionsDownloads = fromDriver
-    ? grant?.allowActionsDownloads
+    ? allowRepositoryAccess && egressMode === "public-https-443"
     : options?.allowActionsDownloads;
   const endpoints = (fromDriver ? options.policy.network.endpoints : options?.endpoints) ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },

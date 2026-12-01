@@ -164,8 +164,11 @@ export function strandsBoxEndpointEgress({
 }
 
 export function strandsBoxPublicHttps443Egress(
-  excludedCidrs: readonly string[] = [],
+  excludedCidrs: readonly string[],
 ): readonly StrandsBoxEndpointEgressRule[] {
+  if (!Array.isArray(excludedCidrs) || excludedCidrs.length === 0) {
+    throw new Error("Strands Box public-https-443 egress requires non-empty excludedCidrs.");
+  }
   const ipv4: string[] = [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT];
   const ipv6: string[] = [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT];
   const seenV4 = new Set<string>(ipv4);

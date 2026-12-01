@@ -252,6 +252,7 @@ export function admitOpenShellRepositoryCredentials(
   input: OpenShellRepositorySourceSelection & {
     readonly grants: readonly RepositoryNetworkGrant[];
     readonly sandbox?: SandboxDriver | undefined;
+    readonly enforceAdmissionOptOut?: boolean;
   },
 ): ReturnType<NonNullable<ControllerOptions["repositoryCredentialAdmission"]>> {
   try {
@@ -268,6 +269,7 @@ export function admitOpenShellRepositoryCredentials(
       githubPullRequestCreationRequest(repository),
     );
     const actionsDownloadsEnabled =
+      input.enforceAdmissionOptOut === false ||
       !(input.sandbox instanceof OpenShellSandboxDriver) ||
       input.sandbox.repositoryActionsDownloadsEnabled;
     const uncredentialedNetworkRequests =

@@ -6808,6 +6808,7 @@ export class ControllerWorker {
           sandbox: this.sandbox,
           proxy: this.credentialDeploymentProxy,
           policy,
+          enforceAdmissionOptOut: false,
         }))
     ) {
       throw new DependencyUnavailableError("The whole-Agent model grant is no longer approved.");
@@ -6836,6 +6837,7 @@ export class ControllerWorker {
         grants,
         ceiling: this.tokenServiceDrivers?.installation.repositoryNetworkPolicyCeiling ?? [],
         sandbox: this.sandbox,
+        enforceAdmissionOptOut: false,
       };
       const admittedRepository =
         this.sandbox instanceof StrandsBoxSandboxDriver

@@ -31,6 +31,8 @@ import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
 import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
 import { compileStockRoutes } from "../../apps/controller/src/drivers/sandbox/strands-box-config.ts";
+import { validateStockRevision } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
+import type { StrandsBoxOptions } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell-staged-credential-policy.ts";
@@ -4240,8 +4242,91 @@ test(
       false,
     );
 
-    // OpenShell explicit opt-out (repositoryActionsDownloads: false) persists 0 Actions download hosts.
+    // Helper: run the real ControllerWorker against PostgreSQL on one persisted revision's reconcile work.
+    const reconcileSavedRevisionWithWorker = async (
+      workerRuntime: Awaited<ReturnType<typeof makeOpenShellRuntime>>["runtime"],
+      rev: Readonly<AgentRevision>,
+    ) => {
+      const compute = workerRuntime.computeDriver;
+      assert.ok(compute instanceof KubernetesComputeDriver);
+      const ready = ({ namespaceId: ns, agentId: agt, id }: Readonly<AgentRevision>) => ({
+        namespaceId: ns,
+        agentId: agt,
+        revisionId: id,
+        ready: true,
+      });
+      t.mock.method(compute, "preflight", async () => ({ warnings: [] }));
+      const prepare = t.mock.method(
+        compute,
+        "prepareRevision",
+        async (revision: AgentRevision, context?: ComputeRevisionContext) => {
+          assert.equal(typeof context?.configureCredentialDeployment, "function");
+          return ready(revision);
+        },
+      );
+      t.mock.method(compute, "observeRevision", async () => ({ state: "running" as const }));
+      t.mock.method(compute, "activateRevision", async () => {});
+      t.mock.method(compute, "stopRevision", async () => {});
+      t.mock.method(compute, "retireRevision", async () => {});
+
+      const workKey = `agent_revision:${rev.id}:reconcile`;
+      await pool.query(
+        `UPDATE occ.controller_work SET available_at = clock_timestamp() + interval '1 hour'
+         WHERE namespace_id = $1 AND idempotency_key <> $2 AND state = 'queued'`,
+        [namespaceId, workKey],
+      );
+      await pool.query(
+        `UPDATE occ.controller_work SET available_at = clock_timestamp()
+         WHERE namespace_id = $1 AND idempotency_key = $2 AND state = 'queued'`,
+        [namespaceId, workKey],
+      );
+
+      const workerPool = new pg.Pool({ connectionString: databaseUrl });
+      const worker = createControllerWorker({
+        pool: workerPool,
+        drivers: {
+          ...workerRuntime,
+          installation: {
+            ...workerRuntime.installation,
+            drivers: {
+              ...workerRuntime.installation.drivers,
+              secret: { ...workerRuntime.installation.drivers.secret, id: driver.id },
+            },
+          },
+          secretDriver: driver,
+        },
+        pollIntervalMs: 15,
+        maxAttempts: 1,
+        emit() {},
+      });
+      try {
+        await worker.start();
+        await waitFor(workKey, async () => {
+          const result = await state.read((view) => view.operations.findWork(workKey));
+          if (result?.state === "failed_permanent") {
+            assert.fail(`${workKey} failed: ${result.reasonCode}`);
+          }
+          return result?.state === "succeeded" ? result : undefined;
+        });
+        assert.ok(
+          prepare.mock.calls.some(({ arguments: [prepared] }) => prepared.id === rev.id),
+          `expected Worker to prepare persisted revision ${rev.id}`,
+        );
+        const activeAgent = await state.read((view) =>
+          view.agents.findAgent(namespaceId, rev.agentId),
+        );
+        assert.equal(activeAgent?.activeRevisionId, rev.id);
+      } finally {
+        await worker.stop();
+      }
+    };
+
+    // OpenShell explicit opt-out (repositoryActionsDownloads: false):
+    // (a) Recovering the already-persisted osRev under the opt-out Worker preserves its 141 frozen hosts.
+    // (b) Admitting a new revision under repositoryActionsDownloads: false persists 0 Actions download hosts.
     const openShellOptOut = await makeOpenShellRuntime(false);
+    await reconcileSavedRevisionWithWorker(openShellOptOut.runtime, osRev);
+
     const osOptOutAgent = await openShellOptOut.request("POST", `${base}/agents`, {
       name: `OpenShell Actions OptOut ${randomUUID()}`,
       configurationId: configId,
@@ -4328,7 +4413,7 @@ test(
                   ],
                   egressMode,
                   ...(egressMode === "public-https-443"
-                    ? { excludedCidrs: ["198.19.0.0/16"] }
+                    ? { excludedCidrs: ["11.64.0.0/16", "198.19.0.0/16"] }
                     : {}),
                 },
               },
@@ -4465,6 +4550,53 @@ test(
     );
     assert.equal(
       compiledBox.routes.some((r) => /results-receiver|blob\.core\.windows\.net/u.test(r.egress)),
+      false,
+    );
+
+    // Strands Box saved-revision recovery: toggling allowActionsDownloads: false preserves
+    // the already-persisted boxPublicRev through Worker reconciliation & stock validation,
+    // while a new revision deployed for the same Agent honors the opt-out (0 download hosts).
+    const boxOptOutForSameAgent = await makeBoxRuntime(
+      {
+        profile: "openai-responses",
+        agentId: boxPublicRev.agentId,
+        sourceId: modelSourceId,
+        allowRepositoryAccess: true,
+        allowActionsDownloads: false,
+      },
+      "public-https-443",
+    );
+    const optedOutBoxConfig = boxOptOutForSameAgent.runtime.installation.drivers.sandbox
+      ?.configuration as unknown as StrandsBoxOptions;
+    assert.ok(optedOutBoxConfig);
+    assert.equal(validateStockRevision(boxPublicRev, optedOutBoxConfig).sourceId, modelSourceId);
+    await reconcileSavedRevisionWithWorker(boxOptOutForSameAgent.runtime, boxPublicRev);
+    // Simulate completed Stop on the active revision, then deploy a fresh revision of the
+    // same Agent under allowActionsDownloads: false — the new revision must omit all 141 hosts.
+    await pool.query(
+      `UPDATE occ.agents
+         SET active_revision_id = NULL, desired_runtime_state = 'stopped'
+       WHERE namespace_id = $1 AND id = $2`,
+      [namespaceId, boxPublicRev.agentId],
+    );
+    const boxRedeployUnderOptOut = await boxOptOutForSameAgent.request(
+      "POST",
+      `${base}/agents/${boxPublicRev.agentId}/deploy`,
+      {},
+    );
+    assert.equal(boxRedeployUnderOptOut.statusCode, 202, boxRedeployUnderOptOut.body);
+    const boxSameAgentOptOutRev = await boxOptOutForSameAgent.boxed.transact((unit) =>
+      unit.revisions.findRevision(
+        namespaceId,
+        boxPublicRev.agentId,
+        boxRedeployUnderOptOut.json().data.id,
+      ),
+    );
+    assert.ok(boxSameAgentOptOutRev?.credentialDeployment);
+    assert.equal(
+      boxSameAgentOptOutRev.credentialDeployment.networkAccessPolicy.allowed.some((m) =>
+        GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(m.host),
+      ),
       false,
     );
 

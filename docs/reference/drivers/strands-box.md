@@ -289,18 +289,23 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
 - **Public HTTPS egress mode and Actions downloads:** `policy.network.egressMode`
   defaults to `pinned-endpoints`, which resolves each configured endpoint to
-  `/32` or `/128` Kubernetes `NetworkPolicy` peers and omits
-  [GitHub Actions download egress](../repository-credentials/access-levels.md#github-actions-download-egress).
+  `/32` or `/128` Kubernetes `NetworkPolicy` peers, forbids `excludedCidrs`, and
+  omits [GitHub Actions download egress](../repository-credentials/access-levels.md#github-actions-download-egress).
   Set `policy.network.egressMode: public-https-443` (with all configured
   endpoints on port `443`) to replace DNS-to-IP pinning with Kubernetes
   `NetworkPolicy` TCP `443` egress to `0.0.0.0/0` and `::/0` excluding RFC1918,
-  loopback, link-local, documentation, and reserved ranges plus any optional
-  canonical `policy.network.excludedCidrs`. Box Cedar policy remains the exact
-  hostname and HTTP method allowlist. Under `public-https-443` with
-  `allowRepositoryAccess: true`, eligible `actions: read` or `actions: write`
-  Sources automatically admit the 141-host Actions download bundle as one
-  grouped Cedar `GET`-only rule with zero `[egress.*]` credential blocks; set
-  `allowActionsDownloads: false` on the grant to opt out.
+  loopback, link-local, documentation, and reserved ranges plus a required
+  non-empty `policy.network.excludedCidrs` list naming the cluster's Pod,
+  Service, and Node CIDRs (for example, non-RFC1918 cluster ranges such as
+  `11.64.0.0/16`). Omitted or empty `excludedCidrs` is rejected under
+  `public-https-443`. Box Cedar policy remains the exact hostname and HTTP
+  method allowlist. Under `public-https-443` with `allowRepositoryAccess: true`,
+  eligible `actions: read` or `actions: write` Sources automatically admit the
+  141-host Actions download bundle as one grouped Cedar `GET`-only rule with
+  zero `[egress.*]` credential blocks; set `allowActionsDownloads: false` on
+  the grant to opt out for new revisions (already-saved revisions retain their
+  frozen download grants while their Source and Namespace `actions` permissions
+  remain approved).
 - **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
   to regenerate the profile from the node's RuntimeDefault with `seccomp.py`.
   The stock launcher needs the private PID namespace as well as the `0x1026`

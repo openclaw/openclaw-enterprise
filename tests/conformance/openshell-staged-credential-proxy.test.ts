@@ -4307,7 +4307,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   assert.ok(withActions);
   assert.equal(withActions.uncredentialedNetworkRequests?.length, 141);
 
-  // Explicit opt-out on OpenShell SandboxDriver omits Actions download egress cleanly.
+  // Explicit opt-out on OpenShell SandboxDriver omits Actions download egress for fresh admission.
   const optedOut = admitOpenShellRepositoryCredentials(actionsReg, {
     namespaceId: namespace.id,
     source: makeSource(actionsPerms),
@@ -4318,6 +4318,31 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(optedOut);
   assert.equal(optedOut.uncredentialedNetworkRequests, undefined);
+
+  // Saved-revision recovery (enforceAdmissionOptOut: false) preserves frozen download hosts while
+  // Source + Namespace actions:read remain granted, and still revokes them if actions:read is removed.
+  const recoveredUnderOptOut = admitOpenShellRepositoryCredentials(actionsReg, {
+    namespaceId: namespace.id,
+    source: makeSource(actionsPerms),
+    bindings: [actionsBinding],
+    grants,
+    ceiling,
+    sandbox: optOutSandbox,
+    enforceAdmissionOptOut: false,
+  });
+  assert.ok(recoveredUnderOptOut);
+  assert.equal(recoveredUnderOptOut.uncredentialedNetworkRequests?.length, 141);
+  const revokedActionsRecovery = admitOpenShellRepositoryCredentials(noActionsReg, {
+    namespaceId: namespace.id,
+    source: makeSource(noActionsPerms),
+    bindings: [noActionsBinding],
+    grants,
+    ceiling,
+    sandbox: optOutSandbox,
+    enforceAdmissionOptOut: false,
+  });
+  assert.ok(revokedActionsRecovery);
+  assert.equal(revokedActionsRecovery.uncredentialedNetworkRequests, undefined);
 
   // OpenShell compiles all 141 hosts into ONE grouped oce-staged-http-* rule (GET-only + HEAD deny, omitted tls, no credential_binding).
   const repoBinding = {

@@ -124,6 +124,7 @@ export type StagedRepositoryCredentialAdmission = (input: {
   readonly grants: readonly RepositoryNetworkGrant[];
   readonly ceiling: RepositoryNetworkPolicyCeiling;
   readonly sandbox?: SandboxDriver | undefined;
+  readonly enforceAdmissionOptOut?: boolean;
 }) =>
   | {
       readonly credentialRequests: readonly DeploymentRequestMatch[];
