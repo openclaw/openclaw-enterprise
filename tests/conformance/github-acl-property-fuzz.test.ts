@@ -626,13 +626,16 @@ test("strict monotonicity property fuzz: downgrading profiles, GraphQL modes, re
         return false;
       }
     };
-    if (!admits(candidateGrants, ceiling1)) {
-      assert.equal(
-        admits(candidateGrants, ceiling2),
-        false,
-        "tighter ceiling admitted a policy rejected by broader ceiling",
-      );
-    }
+    assert.equal(admits(candidateGrants, ceiling1), true);
+    assert.equal(
+      admits(candidateGrants, ceiling2),
+      candidateGrants.every(
+        (grant) =>
+          grant.access === "read" &&
+          ceiling2.some((limit) => limit.repository === grant.repository),
+      ),
+      "a read-only ceiling must reject write grants and repositories outside it",
+    );
 
     // Check restrictRepositoryPullRequestCreation never adds createPullRequests when a repo is dropped.
     const fullCreds = [{ repository: "org-one/repo-a" }, { repository: "org-one/repo-b" }];
