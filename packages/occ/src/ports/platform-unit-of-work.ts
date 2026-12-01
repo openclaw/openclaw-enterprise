@@ -15,6 +15,7 @@ import type { InstallationRepository } from "./installations.ts";
 import type { NamespaceRepository } from "./namespaces.ts";
 import type { PlatformOperationRepository } from "./platform-operations.ts";
 import { platformReadMethods, type PlatformReadView } from "./platform-read-view.ts";
+import type { PluginReleaseRepository } from "./plugin-releases.ts";
 import type { PresetRepository } from "./presets.ts";
 import type { RepositorySessionRepository } from "./repository-sessions.ts";
 import type { OAuthCredentialRepository } from "./oauth-credentials.ts";
@@ -44,6 +45,7 @@ export interface PlatformUnitOfWork extends PlatformReadView {
   readonly credentialClients: CredentialClientRepository;
   readonly oauthCredentials: OAuthCredentialRepository;
   readonly presets: PresetRepository;
+  readonly pluginReleases: PluginReleaseRepository;
   readonly authenticationStates: AuthenticationStateRepository;
   readonly secrets: SecretRepository;
   readonly credentialSources: CredentialSourceRepository;
@@ -100,6 +102,7 @@ export function bindPlatformUnitOfWork(
       "hasSecrets",
       "hasCredentialSources",
       "transitionNamespaceStatus",
+      "noteParticipantsRan",
       "markNamespaceDeleted",
     ]),
     configurations: bindRepository(repositories.configurations, lifetime, [
@@ -115,6 +118,11 @@ export function bindPlatformUnitOfWork(
       "lockPreset",
       "updatePreset",
       "deletePreset",
+    ]),
+    pluginReleases: bindRepository(repositories.pluginReleases, lifetime, [
+      ...platformReadMethods.pluginReleases,
+      "publish",
+      "purgeNamespace",
     ]),
     connectionTemplates: bindRepository(repositories.connectionTemplates, lifetime, [
       ...platformReadMethods.connectionTemplates,

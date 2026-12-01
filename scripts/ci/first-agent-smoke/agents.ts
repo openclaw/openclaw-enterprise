@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { defaultAgentModel } from "../../../apps/controller/src/console/agents/starter-model.mts";
-import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.ts";
 import {
   channelProxyDeploymentStep,
   isChannelProxyDeployment,
@@ -105,6 +105,15 @@ function deploymentWaitObserver(
         case "WORKSPACE_NODE_BINDING_PENDING":
           first(code, elapsed);
       }
+      if (code === "PREDECESSOR_STOP_YIELDED" && wireField(deployment, "status") === "running") {
+        // The field describes the work row at this poll.
+        const nextAttemptAt = wireField(progress, "nextAttemptAt");
+        if (typeof nextAttemptAt === "string") {
+          first("predecessor-stop-retry-queued", elapsed);
+        } else if (nextAttemptAt === null) {
+          first("predecessor-stop-retry-claimed", elapsed);
+        }
+      }
     } catch {
       // A diagnostic failure must not change the outcome of the poll.
     }
@@ -122,19 +131,57 @@ export async function waitForDeployment(
 ) {
   const observe = deploymentWaitObserver(options.context, options.now);
   const base = `/namespaces/${stack.namespaceId}/agents/${agentId}`;
+  // A controller rollout can close either polling socket before fetch receives headers.
+  // Share one retry across both GETs and all polls. Never replay the sibling read or a write.
+  let retryAvailable = true;
+  const read = (path: string, hasTime: () => boolean) =>
+    stack.api("GET", path).catch((error: unknown) => {
+      const eligible = retryAvailable;
+      retryAvailable = false;
+      const fetchError = error instanceof Error ? error.cause : undefined;
+      const socket = fetchError instanceof TypeError ? fetchError.cause : undefined;
+      if (
+        !eligible ||
+        !(socket instanceof Error) ||
+        !("code" in socket) ||
+        socket.code !== "UND_ERR_SOCKET" ||
+        !hasTime()
+      ) {
+        throw error;
+      }
+      const retry = stack.api("GET", path);
+      try {
+        log(
+          `deployment wait retrying ${path === base ? "Agent" : "deployment"} GET after UND_ERR_SOCKET`,
+        );
+      } catch {
+        // Reporting must not change the result of the read already in flight.
+      }
+      return retry;
+    });
   await waitFor(
     `${label} revision ${revisionId}`,
-    async () => {
-      const [deployment, agent] = await Promise.all([
-        stack.api("GET", `${base}/deployments/${revisionId}`),
-        stack.api("GET", base),
-      ]);
-      const status = wireField(deployment, "status");
-      if (status === "failed") {
-        throw new Error(
-          `${label}: deployment failed ${JSON.stringify(wireField(deployment, "error"))}`,
-        );
+    async (hasTime) => {
+      const deploymentRead = read(`${base}/deployments/${revisionId}`, hasTime);
+      const terminalCheck = deploymentRead.then((deployment) => {
+        if (deployment != null && wireField(deployment, "status") === "failed") {
+          retryAvailable = false;
+          throw new Error(
+            `${label}: deployment failed ${JSON.stringify(wireField(deployment, "error"))}`,
+          );
+        }
+      });
+      let agentRead: Promise<unknown>;
+      try {
+        agentRead = read(base, hasTime);
+      } catch (error) {
+        retryAvailable = false;
+        // Join both reads while preserving the settlement order of returned promises.
+        agentRead = Promise.reject(error);
       }
+      // Keep both reads at the same depth so the first rejection wins.
+      const [deployment, agent] = await Promise.all([deploymentRead, agentRead, terminalCheck]);
+      const status = wireField(deployment, "status");
       const active = wireField(agent, "activeRevisionId");
       const succeeded = status === "succeeded";
       observe?.(deployment, revisionId !== undefined && active === revisionId, succeeded);
@@ -145,7 +192,10 @@ export async function waitForDeployment(
     },
     10 * minute,
     options,
-  );
+  ).finally(() => {
+    // A losing read may settle after the wait has already failed.
+    retryAvailable = false;
+  });
 }
 
 // Pending or Running Agent Pods. A terminating Pod (deletionTimestamp set)
@@ -562,8 +612,8 @@ export async function readCodexWorkspaceFile(
 }
 
 export async function checkCodexWorkspaceFile(
-  stack: SmokeStack,
-  agent: SmokeAgent,
+  stack: Pick<SmokeStack, "api" | "namespaceId">,
+  agent: Pick<SmokeAgent, "id">,
   content: string,
   { write = false } = {},
 ) {
@@ -808,10 +858,6 @@ export async function createCodexAgent(
   modelCredential: string,
 ): Promise<CodexAdmission> {
   const base = `/namespaces/${stack.namespaceId}`;
-  const secret = await stack.api("POST", `${base}/secrets`, {
-    name: `smoke-codex-${randomUUID()}`,
-    value: modelCredential,
-  });
   const configurationValues: unknown = createHarnessConfiguration("codex", defaultAgentModel);
   const values = configurationValues as CodexValues;
   if (reader) {
@@ -822,10 +868,20 @@ export async function createCodexAgent(
       domains: { [reader.peer.address]: "allow" },
     };
   }
-  const configuration = await stack.api("POST", `${base}/configurations`, {
-    kind: "agent",
-    values,
-  });
+  const [secret, configuration, role] = await Promise.all([
+    stack.api("POST", `${base}/secrets`, {
+      name: `smoke-codex-${randomUUID()}`,
+      value: modelCredential,
+    }),
+    stack.api("POST", `${base}/configurations`, {
+      kind: "agent",
+      values,
+    }),
+    stack.api("POST", `${base}/iam/roles`, {
+      name: `Smoke ${label} Secret operate`,
+      permissions: [{ action: "operate", resourceKind: "secret" }],
+    }),
+  ]);
   const configurationId = wireField(configuration, "id") as string;
   const created = await stack.api("POST", `${base}/agents`, {
     name: `smoke-${label}`,
@@ -833,22 +889,21 @@ export async function createCodexAgent(
     executionMode: "dedicated",
     harnessAuth: { method: "api_key", source: wireField(secret, "ref") },
   });
-  const role = await stack.api("POST", `${base}/iam/roles`, {
-    name: `Smoke ${label} Secret operate`,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
-  });
-  await stack.api("POST", `${base}/iam/access-bindings`, {
-    subjectKind: "identity",
-    subjectId: wireField(created, "servicePrincipalId"),
-    roleId: wireField(role, "id"),
-    resourceKind: "secret",
-    resourceId: wireField(secret, "id"),
-  });
   const agentId = wireField(created, "id") as string;
-  const credentials = await stack.api("GET", `${base}/agents/${agentId}/runtime-credentials`);
-  if (!wireField(credentials, "transportConfigured")) {
-    await stack.api("POST", `${base}/agents/${agentId}/runtime-credentials`, {});
-  }
+  await Promise.all([
+    stack.api("POST", `${base}/iam/access-bindings`, {
+      subjectKind: "identity",
+      subjectId: wireField(created, "servicePrincipalId"),
+      roleId: wireField(role, "id"),
+      resourceKind: "secret",
+      resourceId: wireField(secret, "id"),
+    }),
+    stack.api("GET", `${base}/agents/${agentId}/runtime-credentials`).then(async (credentials) => {
+      if (!wireField(credentials, "transportConfigured")) {
+        await stack.api("POST", `${base}/agents/${agentId}/runtime-credentials`, {});
+      }
+    }),
+  ]);
   const agent = { label, id: agentId };
   stack.agents.push(agent);
   const revisionId = await deployAgent(stack, agent);

@@ -47,6 +47,7 @@ it does not use a suite manifest.
 | Read gateway logs and dedicated Agent logs through the CLI.                        | `occ agent logs` returns nonempty logs for the selected sources.                                                                                                                          | Smoke script: `readLogs`.                                                           |
 | Withdraw public Git reader access and deploy a revision without that access.       | The old workload and policy are removed and open connections close. The retired revision and the successor without reader access make no further reads; the control Agent retains access. | Smoke script: `proveRetirement`.                                                    |
 | Write and read Codex `USER.md`, then stop and start both Agents.                   | Stopped Pods terminate and new revisions start. Before another write, the Codex file matches the saved edit. A new edit also reads back exactly, and both Agents can chat.                | `checkCodexWorkspaceFile`, `stopAgent`, `deployAgent`, and `chatTurn`.              |
+| Move Agent A's channel proxy while sampling A and checking Agent B's workspace.    | B returns the expected marker before and after deployment. If timing permits, a new B-only edit saves and reads back exactly.                                                             | Smoke script: `observeChannelProxyWorkspaceReads`.                                  |
 
 <a id="run-it"></a>
 
@@ -92,17 +93,36 @@ steps. The script prints named stages, timing, assertions, and failure diagnosti
 An image build alone is not a passing lifecycle check. Verify that the run
 completes, including cleanup, before reporting success.
 
-Search for `wait observed` and the deployment label. Each line
-records the first poll that sees `deployment-succeeded`, `active-revision`, or
-a selected previous-attempt code. The selected codes are
+Search for `wait observed` and the deployment label. Each line records the first
+poll that sees a signal. Signals include `deployment-succeeded`, `active-revision`,
+and selected previous-attempt codes. The selected codes are
 `PREDECESSOR_STOP_YIELDED`, `REVISION_INCOMPLETE`, `WORKSPACE_NODE_PENDING`, and
 `WORKSPACE_NODE_BINDING_PENDING`. `elapsedMs` is the time since the wait started.
+
+If either GET loses its socket before receiving response headers (`UND_ERR_SOCKET`),
+the wait logs which GET was lost and retries that GET once. Both reads share one
+retry for the entire wait. The original deadline still applies. HTTP errors,
+invalid bodies, and writes do not get this retry.
+
 Each poll reads the deployment and Agent separately, so the responses are not an
 atomic snapshot. The wait completes when the same poll reports deployment status
 `succeeded` and the intended revision in the Agent's `activeRevisionId`. A
 previous-attempt code describes an earlier report, not the current cause of
-delay. These observations have polling granularity. They do not measure phase
-durations or prove that the Agent can serve requests.
+delay.
+
+When the last attempt yielded while stopping the previous revision, the
+deployment can report `running` in either state below.
+
+- `predecessor-stop-retry-queued` means the poll saw a queued retry.
+  `nextAttemptAt` says when the Worker may claim it. That time can already have
+  passed.
+- `predecessor-stop-retry-claimed` means the poll saw a claim. Here
+  `nextAttemptAt` is explicitly `null`. The lease may already have expired.
+
+A missing field produces neither signal. Polling can miss a state, and a later
+attempt can queue the work again. Subtracting the two times does not tell you
+how long the retry waited in the queue. Neither signal proves the Agent can
+serve requests.
 
 If a channel proxy deployment is slow, find its `wait` time in the log. Look
 for `sampled gateway Pod intervals` with the same deployment label. The three
@@ -179,6 +199,39 @@ samples during deployment, and an in-flight read can finish after deployment.
 The phases also use different proxy configurations and deployment concurrency.
 These samples cannot identify the cause of a failed read, establish continuous
 availability, or determine exact downtime.
+
+For `channel-proxy-move-deploy`, the `peer file check` line checks Agent B
+while Agent A changes its proxy. The script requires B's original `USER.md`
+marker before deployment. When an A read is unconfirmed and the deployment is
+still running, it starts one B read and continues sampling A.
+`during=confirmed-inside-action` means B returned its exact marker before the
+deployment ended. `during=confirmed-late` means the matching response arrived later. `during=not-attempted` means no A
+read triggered the sample. An unconfirmed or mismatched B read fails the phase.
+`peerReadCompletedMs` is the response completion offset from the observation
+start, or `-1` if no read was attempted.
+
+If B's read is confirmed before the deployment ends, the script sends one PUT
+to save a new B-only marker, then reads it back. The separate `peer save check`
+line reports `save` and `peerSaveCompletedMs`.
+
+- `confirmed-inside-action` means the PUT and matching readback completed before
+  A's deployment ended.
+- `confirmed-late` means both succeeded, but the readback completed after the
+  deployment ended.
+- `not-attempted` means no eligible B response arrived before the deployment
+  ended. The missed window does not fail the phase and provides no save evidence.
+- `failed` means the PUT or exact readback could not be confirmed. The phase
+  fails even if a later read finds the new marker. The script does not retry the
+  PUT because the write might have taken effect. An HTTP 421 response also
+  fails the check without resending the PUT.
+
+`peerSaveCompletedMs` records when the save check completed, using the same
+observation clock, or `-1` if no save was attempted. After a successful
+deployment, B must return the new marker if a save was attempted, or its original
+marker otherwise. A deployment failure skips this post-check and remains the
+primary error. A can recover before B's read or save completes. These samples
+do not establish continuous availability or an exact overlap with A's
+unconfirmed read.
 
 For tests with real model providers and browser interaction, use [QA Matrix Advisory](qa-advisory.md).
 A skipped job does not verify the installed Agent workflow.

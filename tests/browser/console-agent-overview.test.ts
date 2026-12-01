@@ -31,6 +31,7 @@ import {
   holdRequests,
   inViewport,
   login,
+  loginThroughForm,
   nativeValues,
   newPage,
   nextFrames,
@@ -1038,7 +1039,7 @@ test("A failed first version's page says nothing runs and offers one Open draft"
   assert.equal(await page.getByText(/^Historical version/).count(), 0);
   // The version's record stays; there is no runtime for diagnostics to check.
   await page.getByRole("tab", { name: "Deployment", exact: true }).click();
-  await page.getByRole("heading", { name: "This version’s deployment record" }).waitFor();
+  await page.getByRole("heading", { name: "v1 deployment record", exact: true }).waitFor();
   assert.equal(
     await page.getByRole("button", { name: "Run diagnostics for this version" }).count(),
     0,
@@ -4007,7 +4008,7 @@ for (const viewport of [
     await page.clock.pauseAt(new Date(now + 1000));
     await page.evaluate(() => globalThis.document.fonts.ready);
     // The reader scrolls the record's heading to 60% of the viewport, as the dogfood walk did.
-    const heading = page.getByRole("heading", { name: "This version’s deployment record" });
+    const heading = page.getByRole("heading", { name: "v2 deployment record", exact: true });
     const headingTop = () => heading.evaluate((node) => node.getBoundingClientRect().top);
     await page.evaluate(
       (top) => globalThis.scrollBy(0, top - globalThis.innerHeight * 0.6),
@@ -4388,16 +4389,15 @@ test("A slow return to retained Draft credentials keeps the wait in view", async
   await page.setViewportSize(viewport);
   await trackSettledFetches(page);
 
-  // Follow the same link twice so the second visit rechecks a previously opened draft.
-  await login(
+  // Sign in from the draft link, then return to the same draft through the snapshot shortcut.
+  await loginThroughForm(
     page,
     fixture,
-    detailUrl(fixture, namespace.id, agent.id, historical.id, "configuration"),
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
   );
   const settled = page.locator(settledView);
   const link = settled.getByRole("link", { name: "Draft credentials", exact: true });
   const save = settled.getByRole("button", { name: "Save authentication source", exact: true });
-  await link.click();
   await save.waitFor();
   await waitForIdleFetches(page);
   const requests = apiRequests(page, fixture.origin);
@@ -4419,8 +4419,8 @@ test("A slow return to retained Draft credentials keeps the wait in view", async
   try {
     await page.keyboard.press("Enter");
     assert.equal(required(await hold.requested).status(), 200);
-    await checking.waitFor();
-    assert.equal(await checking.count(), 1);
+    await checking.or(page.getByText("Reading this Agent.", { exact: true })).waitFor();
+    assert.equal(await checking.count(), 1, "returning to the draft keeps the snapshot in view");
     assert.ok(
       await original.evaluate((node) => node.isConnected && node.closest("[inert]") !== null),
     );
