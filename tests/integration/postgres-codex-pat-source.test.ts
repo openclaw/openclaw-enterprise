@@ -17,7 +17,7 @@ import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { credentialGatewayOverProviders } from "./sandbox-driver-credential-fixture.ts";
+import { openShellProviderStoreClient } from "./sandbox-driver-credential-fixture.ts";
 import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
@@ -55,7 +55,7 @@ test(
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     const base = `/namespaces/${namespaceId}`;
     // Exercise the selected native Drivers with controlled OpenShell transport.
-    const providerStore = credentialGatewayOverProviders();
+    const providerClient = openShellProviderStoreClient();
     const installation = {
       ...buildSandboxInstallation(),
       runtime: { nativeWorkerSupport: "custom-image" },
@@ -70,7 +70,7 @@ test(
       computeId: controller.selectedDriver("compute").id,
       tokenServiceId: "occ",
       core,
-      gatewayClient: completeOpenShellGatewayClient(providerStore.client),
+      gatewayClient: completeOpenShellGatewayClient(providerClient),
     });
     assert.ok(runtime.credentialDeliveryRegistration);
     assert.equal(Object.hasOwn(runtime.installation.drivers, "credential_gateway"), false);
