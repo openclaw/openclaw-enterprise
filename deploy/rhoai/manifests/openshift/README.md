@@ -36,9 +36,9 @@ oc kustomize deploy/rhoai/manifests/openshift/overlays/test/operators
 | `operators`         | PostgreSQL and cert-manager Namespaces, OperatorGroups, Subscriptions                     | Verify the pinned catalog entries.                                               |
 | `database`          | PostgreSQL cluster                                                                        | Wait for the PostgreSQL Operator and CRD.                                        |
 | `admission`         | Control-plane Namespace, fixed-UID SCC, and exact grants                                  | Review the SCC and its exact ServiceAccount grants.                              |
-| `openshell`         | OpenShell Namespace, RuntimeClass, workspace role, ingress and controller egress policies | Apply admission first; verify node labels and OpenShell pins.                    |
+| `openshell`         | OpenShell Namespace, RuntimeClass, ingress and controller egress policies                 | Apply admission first; verify node labels and OpenShell pins.                    |
 | `control-plane`     | PostgreSQL/API egress, Console Route                                                      | Run `prepare-inputs`; prepare `console-route.yaml` with this cluster's hostname. |
-| `routing`           | Envoy Namespace, exact controller SCC grants, GatewayClass                                | Verify Gateway API compatibility and select the Helm chart version.              |
+| `routing`           | Envoy Namespace, exact controller SCC grants, GatewayClass, supervisor ingress policy     | Verify Gateway API compatibility and select the Helm chart version.              |
 | `control-ui`        | Protected OAuth-proxy configuration                                                       | Complete the Control UI hostname and credential inputs.                          |
 | `control-ui-access` | Exact Gateway Service read role and user binding                                          | Render the grant for an existing OpenShift username.                             |
 
@@ -147,6 +147,7 @@ export ENVOY_SA="$(oc -n envoy-gateway-system get deployment "$ENVOY_DEPLOY" \
 oc -n envoy-gateway-system create rolebinding eg-private-dataplane-nonroot \
   --role=eg-nonroot-v2 --serviceaccount="envoy-gateway-system:$ENVOY_SA"
 oc -n envoy-gateway-system rollout status deployment/"$ENVOY_DEPLOY" --timeout=3m
+oc apply -f deploy/rhoai/manifests/openshift/base/routing/openshell-managed-supervisor-ingress.yaml
 oc -n envoy-gateway-system get service "$ENVOY_SERVICE"
 oc -n openclaw-system get gateway oce-agent-gateways
 ```
@@ -354,5 +355,5 @@ device for each browser.
 ## Optional OpenShell Git resources
 
 The optional `openshell-git/` resources prepare OpenShift service-CA objects for
-protected Git access. Their Helm fragments and supervisor egress rule need
-private inputs and an explicit rollout after the mTLS cutover.
+protected Git access. Their Helm fragments need private inputs and an explicit
+rollout after the mTLS cutover.

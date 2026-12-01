@@ -25,7 +25,8 @@ openshellGit:
           app.kubernetes.io/instance: openshell-gateway
     - namespaceSelector:
         matchLabels:
-          openshell.ai/openclaw-workspace: "true"
+          openshell.ai/managed-by: openshell
+          openshell.ai/gateway-id: openshell-gateway
       podSelector:
         matchLabels:
           openshell.ai/managed-by: openshell

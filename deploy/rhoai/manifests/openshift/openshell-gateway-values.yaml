@@ -1,4 +1,8 @@
 # OpenShift test-cluster profile for the pinned OpenShell v0.1.10 chart.
+# The gateway runs in managed workspace mode: OpenShell creates the workspace
+# namespaces and owns Sandbox storage. The service integration is a prototype
+# pending RFC review and cluster qualification.
+# Managed supervisors have unrestricted egress by OpenShell's own policy.
 # The plaintext, unauthenticated gateway is for isolated single-tenant clusters.
 # Its NetworkPolicy boundary matches namespace and pod labels, and labels are not
 # an authentication boundary: a user who can set them can reach the gateway.
@@ -9,17 +13,23 @@ server:
   disableTls: true
   auth:
     allowUnauthenticatedUsers: true
+  # Managed workspace PVCs otherwise take the cluster default StorageClass,
+  # silently changing the storage this profile assumes. Pin the same class the
+  # prepare-inputs profile selects for the OCE gateway PVC (gp3-csi).
+  workspaceStorageClass: gp3-csi
   drivers:
     kubernetes:
-      allowDriverConfig: true
       resourceAdmission:
         enabled: false
-      workspaceMode: operator
-      operatorNamespaceLabel: openshell.ai/openclaw-workspace=true
+      workspaceMode: managed
 # OpenShell 0.1.5 rejects Sandbox template labels unless the operator allows them.
-# Images: Red Hat Konflux builds of the v0.1.10-rhaiv.0 midstream release
+# Images: Red Hat Konflux builds of the v0.1.10-rhaiv.5 midstream release
 # (opendatahub-io/openshell), published on quay.io/opendatahub.
 gatewayConfig:
+  # OCE fetches sandbox service documents through the gateway and needs the
+  # gateway-mediated service URLs this chart disables by default.
+  openshell.gateway:
+    enable_gateway_service_routing: true
   openshell.drivers.kubernetes:
     allowed_pod_labels:
       - openclaw.dev/*
@@ -43,14 +53,14 @@ gateway:
   image:
     registry: quay.io
     repository: opendatahub/odh-openshell-gateway
-    digest: sha256:e4b89770ef55238cc45d9880614eda64b8ab9a76be5e6c81c63a350889eb0717
+    digest: sha256:4c0cdbc4588f8d262d7158fbc44bda39b8cd7f03b73c0d819d2a0a42d99ac4d1
 sandboxRuntime:
   image:
     registry: quay.io
     repository: opendatahub/odh-openshell-sandbox
-    digest: sha256:365d321345ea142a10d442f91bebeaf6d67dac4384b6dc29b4e72ada01a9b959
+    digest: sha256:ad139e2ba075f78ab48e2ac201c8c46a8c790726a59f4c7b7271ebe639da960a
 supervisor:
   image:
     registry: quay.io
     repository: opendatahub/odh-openshell-supervisor
-    digest: sha256:c2c8e9d3d19a1612074df0f637078064cff45b92d35c74b116a72fb503b3c1bc
+    digest: sha256:b168f4a14c68244befd1671d0996b2f39382e9fb1ccda20ba6134078e50317dc

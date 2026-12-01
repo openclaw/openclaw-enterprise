@@ -38,34 +38,29 @@ else:
     sys.exit("unexpected oc call: " + " ".join(arguments))
 """
 
-# Synthetic stand-in for the pinned openshell-workspace 0.1.6 chart render.
-# README section 4 renders this chart with `helm template openshell-workspace`
-# and strips namespaces; the kinds and names below are the chart contract, so
-# regenerate this fixture when the pinned chart changes.
-WORKSPACE_RENDERED = """\
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: openshell-workspace-sandbox-ssh
-  namespace: openclaw-workspace-template
----
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: openshell-sandbox
-  namespace: openclaw-workspace-template
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: openshell-workspace-sandbox
-  namespace: openclaw-workspace-template
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: openshell-workspace-sandbox
-  namespace: openclaw-workspace-template
+# Dispatches grant-tenant-access' tenant discovery and RoleBinding calls. The
+# apply stub drains the piped manifest so the script's create|apply chain runs.
+GRANT_OC_STUB = """#!/usr/bin/env python3
+import json, os, sys
+arguments = sys.argv[1:]
+with open(os.environ["OC_TEST_LOG"], "a") as log:
+    log.write(json.dumps(arguments) + "\\n")
+namespace = os.environ["OCC_NAMESPACE"]
+if arguments[:2] == ["get", "namespaces"]:
+    print(json.dumps({"items": [{"metadata": {"name": "tenant-test"}}]}))
+elif arguments[:2] == ["get", "namespace"]:
+    print(json.dumps({"metadata": {
+        "labels": {"openclaw.dev/namespace": namespace},
+        "annotations": {"openclaw.dev/namespace-id": namespace},
+    }}))
+elif "create" in arguments:
+    print("apiVersion: rbac.authorization.k8s.io/v1")
+    print("kind: RoleBinding")
+elif "apply" in arguments:
+    sys.stdin.read()
+    print("rolebinding.rbac.authorization.k8s.io applied")
+else:
+    sys.exit("unexpected oc call: " + " ".join(arguments))
 """
 
 
@@ -123,43 +118,74 @@ class PrepareInputsTests(unittest.TestCase):
             "oc discovery ran before the image refusal",
         )
 
-    def merge_fragment(self):
-        """Apply the README section 4 merge steps to the bootstrap Installation."""
-        rendered = self.inputs / "openshell-workspace-rendered.yaml"
-        rendered.write_text(WORKSPACE_RENDERED)
-        resources = self.inputs / "openshell-workspace-resources.json"
+    def test_grant_tenant_access_omits_removed_workspace_writer_grant(self):
+        # Operator mode granted the oce-openshell-workspace-writer ClusterRole,
+        # which service mode removed. Kubernetes accepts a RoleBinding whose
+        # roleRef resolves to nothing, so a leftover grant would create a dead
+        # binding silently. Run the script against a stub oc and assert the
+        # exact ClusterRole set it grants.
+        (self.directory / "commands/oc").write_text(GRANT_OC_STUB)
+        environment = dict(self.env, OCC_NAMESPACE="ns_0123456789abcdef")
         result = self.run_command(
-            "yq", "eval-all", "-o=json", "-I=0",
-            "[.] | del(.[].metadata.namespace)", str(rendered),
+            str(RHOAI / "scripts/grant-tenant-access"), environment=environment
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        resources.write_text(result.stdout)
+        calls = [
+            json.loads(line) for line in self.log.read_text().splitlines()
+        ]
+        creates = [
+            call for call in calls
+            if "create" in call and "rolebinding" in call
+        ]
+        grants = {
+            call[call.index("rolebinding") + 1]: next(
+                argument.split("=", 1)[1] for argument in call
+                if argument.startswith("--clusterrole=")
+            )
+            for call in creates
+        }
+        self.assertEqual(
+            grants,
+            {
+                "openclaw-enterprise-worker": "oce-openclaw-tenant-worker",
+                "openclaw-enterprise-api-observer":
+                    "oce-openclaw-gateway-observer",
+                "openclaw-enterprise-api-secrets":
+                    "oce-openclaw-tenant-api",
+                "openclaw-enterprise-api-configuration":
+                    "oce-openclaw-tenant-configuration",
+            },
+        )
+
+    def merge_fragment(self):
+        """Apply the README section 4 merge steps to the bootstrap Installation."""
         environment = dict(
             self.env,
             OPEN_SHELL_FRAGMENT=str(
                 RHOAI / "manifests/openshift/openshell-installation-fragment.yaml"
             ),
-            OPEN_SHELL_WORKSPACE_RESOURCES=str(resources),
             OPENSHELL_SERVICE_IP=OPENSHELL_SERVICE_IP,
         )
         for expression in [
             ". *= load(strenv(OPEN_SHELL_FRAGMENT))",
             ".drivers.compute.configuration.network.providerHarness.address = "
-            "strenv(OPENSHELL_SERVICE_IP) | "
-            ".drivers.sandbox.configuration.gateway.operatorWorkspaceResources = "
-            "load(strenv(OPEN_SHELL_WORKSPACE_RESOURCES))",
+            "strenv(OPENSHELL_SERVICE_IP)",
         ]:
             result = self.run_command(
                 "yq", "-i", expression, str(self.inputs / "installation.yaml"),
                 environment=environment,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-        return resources
 
     def installation(self):
         result = self.run_command(
             "yq", "-o=json", str(self.inputs / "installation.yaml")
         )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def yaml_document(self, path):
+        result = self.run_command("yq", "-o=json", ".", str(path))
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -306,30 +332,197 @@ class PrepareInputsTests(unittest.TestCase):
                 "credential_proxy", (self.inputs / f"{name}.yaml").read_text()
             )
 
-    def test_workspace_resources_keep_chart_identity_without_namespaces(self):
+    def test_merged_installation_selects_service_mode(self):
         self.prepare()
-        resources = json.loads(self.merge_fragment().read_text())
+        self.merge_fragment()
+        configuration = self.installation()["drivers"]["sandbox"]["configuration"]
+        # OpenShell owns the workspace in service mode. The schema requires the
+        # gateway key, and the loader refuses any operator key beside it.
+        self.assertEqual(configuration["integrationMode"], "service")
+        self.assertEqual(configuration["gateway"], {})
         self.assertEqual(
-            [
-                (resource["apiVersion"], resource["kind"], resource["metadata"]["name"])
-                for resource in resources
-            ],
-            [
-                ("networking.k8s.io/v1", "NetworkPolicy",
-                 "openshell-workspace-sandbox-ssh"),
-                ("v1", "ServiceAccount", "openshell-sandbox"),
-                ("rbac.authorization.k8s.io/v1", "Role",
-                 "openshell-workspace-sandbox"),
-                ("rbac.authorization.k8s.io/v1", "RoleBinding",
-                 "openshell-workspace-sandbox"),
-            ],
+            configuration["kubernetes"]["sandboxDataMount"],
+            {
+                "subPath": "workspace",
+                "mountPath": "/sandbox/oce/workspace",
+                "readOnly": False,
+            },
         )
-        for resource in resources:
-            self.assertNotIn("namespace", resource["metadata"])
+        self.assertNotIn("sandboxNamePrefix", configuration)
         self.assertEqual(
-            self.installation()["drivers"]["sandbox"]["configuration"]["gateway"]
-            ["operatorWorkspaceResources"],
-            resources,
+            configuration["kubernetes"]["serviceAccount"]["mode"],
+            "gatewayConfigured",
+        )
+        source_control = [
+            policy for policy in configuration["policy"]["networkPolicies"]
+            if policy["name"] == "source-control"
+        ]
+        self.assertEqual(len(source_control), 1)
+        for retired in (
+            "operatorNamespaceLabels",
+            "operatorWorkspaceResources",
+            "networkPolicyResources",
+        ):
+            self.assertNotIn(retired, configuration["gateway"])
+
+    def test_gateway_values_select_managed_workspace_mode(self):
+        values = self.yaml_document(
+            RHOAI / "manifests/openshift/openshell-gateway-values.yaml"
+        )
+        kubernetes = values["server"]["drivers"]["kubernetes"]
+        self.assertEqual(kubernetes["workspaceMode"], "managed")
+        # The gateway ignores operator-mode keys in managed mode; assert their
+        # absence as profile hygiene so no stale selector survives a repin.
+        self.assertNotIn("operatorNamespaceLabel", kubernetes)
+        self.assertNotIn("allowDriverConfig", kubernetes)
+        # Managed Sandbox templates send these labels; the gateway refuses
+        # unlisted keys.
+        self.assertIn(
+            "openclaw.dev/*",
+            values["gatewayConfig"]["openshell.drivers.kubernetes"]
+            ["allowed_pod_labels"],
+        )
+        # An unset StorageClass silently takes the cluster default; the profile
+        # assumes gp3-csi like its OCE gateway PVC.
+        self.assertEqual(values["server"]["workspaceStorageClass"], "gp3-csi")
+        self.assertFalse(
+            (RHOAI / "manifests/openshift/openshell-workspace-values.yaml").exists()
+        )
+
+    def test_network_policies_admit_managed_supervisors(self):
+        gateway = self.yaml_document(
+            RHOAI / "manifests/openshift/base/openshell/"
+            "openshell-gateway-network-policy.yaml"
+        )
+        routing = self.yaml_document(
+            RHOAI / "manifests/openshift/base/routing/"
+            "openshell-managed-supervisor-ingress.yaml"
+        )
+        supervisor_peer = {
+            "namespaceSelector": {
+                "matchLabels": {
+                    "openshell.ai/managed-by": "openshell",
+                    "openshell.ai/gateway-id": "openshell-gateway",
+                }
+            },
+            "podSelector": {
+                "matchLabels": {"openshell.ai/boundary-role": "supervisor"}
+            },
+        }
+        # The gateway policy carries the supervisor peer on the API port.
+        self.assertEqual(gateway["metadata"]["namespace"], "openshell-system")
+        gateway_rules = [
+            rule for rule in gateway["spec"]["ingress"]
+            if supervisor_peer in rule["from"]
+        ]
+        self.assertEqual(len(gateway_rules), 1)
+        self.assertIn(
+            {"protocol": "TCP", "port": 8080}, gateway_rules[0]["ports"]
+        )
+        # The Envoy policy mirrors the chart-rendered data-plane selector and
+        # admits the same peer on the HTTPS target port.
+        self.assertEqual(routing["metadata"]["namespace"], "envoy-gateway-system")
+        self.assertEqual(
+            routing["spec"]["podSelector"]["matchLabels"],
+            {
+                "app.kubernetes.io/component": "proxy",
+                "app.kubernetes.io/managed-by": "envoy-gateway",
+                "app.kubernetes.io/name": "envoy",
+                "gateway.envoyproxy.io/owning-gateway-namespace": "openclaw-system",
+                "gateway.envoyproxy.io/owning-gateway-name": "oce-agent-gateways",
+            },
+        )
+        self.assertEqual(
+            routing["spec"]["ingress"],
+            [{"from": [supervisor_peer],
+              "ports": [{"protocol": "TCP", "port": 10443}]}],
+        )
+        # Service mode refuses operatorWorkspaceResources, so the worker never
+        # writes the workspace roles named by this ClusterRole.
+        self.assertFalse(
+            (RHOAI / "manifests/openshift/base/openshell/"
+             "openshell-workspace-writer-clusterrole.yaml").exists()
+        )
+        kustomization = self.yaml_document(
+            RHOAI / "manifests/openshift/base/openshell/kustomization.yaml"
+        )
+        self.assertNotIn(
+            "openshell-workspace-writer-clusterrole.yaml",
+            kustomization["resources"],
+        )
+
+    def test_routing_kustomization_registers_managed_supervisor_ingress(self):
+        kustomization = self.yaml_document(
+            RHOAI / "manifests/openshift/base/routing/kustomization.yaml"
+        )
+        # overlays/test resolves routing only through this base, so a resource
+        # missing from this list never reaches any kustomize apply: managed
+        # supervisors cannot enroll through Envoy and provisioning hangs closed
+        # while the direct-file policy checks and the render check stay green.
+        self.assertIn(
+            "openshell-managed-supervisor-ingress.yaml",
+            kustomization["resources"],
+        )
+        overlay = self.yaml_document(
+            RHOAI / "manifests/openshift/overlays/test/routing/kustomization.yaml"
+        )
+        self.assertIn("../../../base/routing", overlay["resources"])
+        # Render the full example to prove inheritance carries the policy, not
+        # only that the base's own build accepts the file.
+        executable = shutil.which("kustomize", path=self.env["PATH"])
+        command = [executable, "build"]
+        if executable is None:
+            kubectl = shutil.which("kubectl", path=self.env["PATH"])
+            if kubectl is None:
+                self.skipTest("Install kustomize or kubectl to render the overlay.")
+            command = [kubectl, "kustomize"]
+        command.append(str(RHOAI / "manifests/openshift/overlays/test"))
+        result = self.run_command(*command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "name: openshell-managed-supervisor-ingress", result.stdout
+        )
+
+    def test_openshell_git_admits_managed_supervisors(self):
+        fragment = self.yaml_document(
+            RHOAI / "manifests/openshift/openshell-git/oce.fragment.yaml"
+        )
+        managed = [
+            client for client in fragment["openshellGit"]["clients"]
+            if (client.get("podSelector") or {}).get("matchLabels", {}).get(
+                "openshell.ai/boundary-role"
+            ) == "supervisor"
+        ]
+        self.assertEqual(len(managed), 1)
+        # Managed supervisors live in OpenShell-created namespaces; the
+        # operator-mode openshell.ai/openclaw-workspace label matches none of
+        # them, so a reverted selector silently cuts off the prepared Git
+        # service on 8445.
+        self.assertEqual(
+            managed[0]["namespaceSelector"],
+            {"matchLabels": {
+                "openshell.ai/managed-by": "openshell",
+                "openshell.ai/gateway-id": "openshell-gateway",
+            }},
+        )
+        self.assertEqual(
+            managed[0]["podSelector"],
+            {"matchLabels": {
+                "openshell.ai/managed-by": "openshell",
+                "openshell.ai/boundary-role": "supervisor",
+                "openshell.ai/gateway-id": "openshell-gateway",
+            }},
+        )
+        self.assertEqual(fragment["openshellGit"]["port"], 8445)
+        self.assertNotIn(
+            "openshell.ai/openclaw-workspace",
+            json.dumps(fragment["openshellGit"]["clients"]),
+        )
+        # The operator-mode egress rule is gone. It was never registered in a
+        # kustomization, so no render check catches its return.
+        self.assertFalse(
+            (RHOAI / "manifests/openshift/openshell-git/"
+             "supervisor-egress.yaml").exists()
         )
 
     def test_chart_renders_openshift_dns_peer_selector(self):
@@ -373,6 +566,151 @@ class PrepareInputsTests(unittest.TestCase):
                 selector.get("dns.operator.openshift.io/daemonset-dns"), "default"
             )
             self.assertNotIn("k8s-app", selector)
+
+    def test_envoy_supervisor_ingress_matches_chart_render(self):
+        helm = shutil.which("helm")
+        if helm is None:
+            # A silent skip would hide a wrong hand-copied Envoy selector in CI,
+            # where no cluster check catches it.
+            if os.environ.get("CI"):
+                self.fail("helm is not on PATH; the chart render guard cannot run")
+            self.skipTest("Install helm on PATH to render the Envoy policy.")
+        self.prepare()
+        # Render as the README routing section enables private routing: the same
+        # release name (oce) and namespace, plus the four gatewayRouting keys.
+        routing_values = self.inputs / "routing-values.yaml"
+        shutil.copyfile(self.inputs / "values.yaml", routing_values)
+        result = self.run_command(
+            "yq", "-i",
+            '.gatewayRouting.enabled = true | '
+            '.gatewayRouting.gatewayClassName = "eg" | '
+            '.gatewayRouting.apiKeySecretName = "occ-private-gateway-key" | '
+            '.gatewayRouting.hostname = '
+            '"occ-gateway-000000000000.envoy-gateway-system.svc.cluster.local"',
+            str(routing_values),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_command(
+            helm, "template", "oce",
+            str(REPOSITORY / "deploy/helm/openclaw-enterprise"),
+            "--namespace", "openclaw-system",
+            "-f", str(routing_values),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rendered = self.directory / "routing-rendered.yaml"
+        rendered.write_text(result.stdout)
+        result = self.run_command(
+            "yq", "eval-all", "-o=json", "-I=0",
+            '[select(.kind == "NetworkPolicy" and '
+            '.metadata.namespace == "envoy-gateway-system")]',
+            str(rendered),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        policies = [
+            policy for policy in json.loads(result.stdout)
+            if policy["spec"]["podSelector"].get("matchLabels", {}).get(
+                "app.kubernetes.io/component"
+            ) == "proxy"
+        ]
+        self.assertEqual(len(policies), 1, "chart rendered no Envoy data-plane policy")
+        chart = policies[0]
+        static = self.yaml_document(
+            RHOAI / "manifests/openshift/base/routing/"
+            "openshell-managed-supervisor-ingress.yaml"
+        )
+        # One wrong hand-copied label selects no Pods, supervisors cannot enroll
+        # through Envoy, and provisioning hangs fail-closed while every other
+        # offline check still passes.
+        chart_labels = chart["spec"]["podSelector"]["matchLabels"]
+        static_labels = static["spec"]["podSelector"]["matchLabels"]
+        self.assertEqual(static_labels, chart_labels)
+        supervisor_rule = next(
+            rule for rule in chart["spec"]["ingress"]
+            if any(
+                (peer.get("podSelector") or {}).get("matchLabels", {}).get(
+                    "openshell.ai/boundary-role"
+                ) == "supervisor"
+                for peer in rule.get("from") or []
+            )
+        )
+        chart_supervisor = next(
+            peer for peer in supervisor_rule["from"]
+            if (peer.get("podSelector") or {}).get("matchLabels", {}).get(
+                "openshell.ai/boundary-role"
+            ) == "supervisor"
+        )
+        # The chart's own supervisor peer selects only OCE tenant namespaces,
+        # proving the additive managed-namespace policy is required.
+        chart_namespaces = chart_supervisor["namespaceSelector"]["matchLabels"]
+        self.assertEqual(set(chart_namespaces), {"openclaw-enterprise.io/gateway"})
+        self.assertFalse(
+            any(key.startswith("openshell.ai/") for key in chart_namespaces)
+        )
+        static_peer = {
+            "namespaceSelector": {
+                "matchLabels": {
+                    "openshell.ai/managed-by": "openshell",
+                    "openshell.ai/gateway-id": "openshell-gateway",
+                }
+            },
+            "podSelector": {
+                "matchLabels": {"openshell.ai/boundary-role": "supervisor"}
+            },
+        }
+        self.assertEqual(
+            static["spec"]["ingress"],
+            [{"from": [static_peer],
+              "ports": [{"protocol": "TCP", "port": 10443}]}],
+        )
+        # The static port tracks the chart's HTTPS target port. The prepared
+        # values do not override it, so the chart default applies.
+        chart_defaults = self.yaml_document(
+            REPOSITORY / "deploy/helm/openclaw-enterprise/values.yaml"
+        )["gatewayRouting"]
+        overrides = self.yaml_document(routing_values)["gatewayRouting"]
+        target_port = overrides.get(
+            "envoyHttpsTargetPort", chart_defaults["envoyHttpsTargetPort"]
+        )
+        self.assertEqual(target_port, 10443)
+        self.assertEqual(
+            supervisor_rule["ports"],
+            [{"protocol": "TCP", "port": target_port}],
+        )
+        self.assertEqual(
+            static["spec"]["ingress"][0]["ports"][0]["port"], target_port
+        )
+        # Selector halves that derive from names must match their sources:
+        # gateway-id from fullnameOverride and owning-gateway-name from the
+        # `oce` release name the README helm commands use.
+        gateway_policy = self.yaml_document(
+            RHOAI / "manifests/openshift/base/openshell/"
+            "openshell-gateway-network-policy.yaml"
+        )
+        gateway_peer = next(
+            peer for rule in gateway_policy["spec"]["ingress"]
+            for peer in rule["from"]
+            if (peer.get("podSelector") or {}).get("matchLabels", {}).get(
+                "openshell.ai/boundary-role"
+            ) == "supervisor"
+        )
+        fullname = self.yaml_document(
+            RHOAI / "manifests/openshift/openshell-gateway-values.yaml"
+        )["fullnameOverride"]
+        for peer in (gateway_peer, static_peer):
+            self.assertEqual(
+                peer["namespaceSelector"]["matchLabels"][
+                    "openshell.ai/gateway-id"
+                ],
+                fullname,
+            )
+        self.assertEqual(
+            chart_labels["gateway.envoyproxy.io/owning-gateway-name"],
+            "oce-agent-gateways",
+        )
+        self.assertEqual(
+            static_labels["gateway.envoyproxy.io/owning-gateway-name"],
+            chart_labels["gateway.envoyproxy.io/owning-gateway-name"],
+        )
 
     def test_image_pins_overlay_matches_gateway_values(self):
         # The dashboard and mTLS procedures pass openshell-image-pins.yaml over

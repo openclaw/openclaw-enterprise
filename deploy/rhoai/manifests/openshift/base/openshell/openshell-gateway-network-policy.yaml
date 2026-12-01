@@ -25,9 +25,15 @@ spec:
             matchLabels:
               app.kubernetes.io/name: openclaw-enterprise
               app.kubernetes.io/component: worker
+        # Managed workspace supervisors run in OpenShell-generated namespaces.
+        # The chart's supervisorSandboxNamespaces helper selects them by the
+        # namespace pair managed-by + gateway-id and the supervisor boundary
+        # Pod label; gateway-id derives from fullnameOverride (openshell-gateway)
+        # in openshell-gateway-values.yaml.
         - namespaceSelector:
             matchLabels:
-              openshell.ai/openclaw-workspace: "true"
+              openshell.ai/managed-by: openshell
+              openshell.ai/gateway-id: openshell-gateway
           podSelector:
             matchLabels:
               openshell.ai/boundary-role: supervisor

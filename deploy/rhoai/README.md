@@ -114,17 +114,19 @@ oc apply -k deploy/rhoai/manifests/openshift/overlays/test/admission
 Install the pinned Agent Sandbox controller, then the OpenShell gateway chart
 with the OpenShift values. The values pin the Red Hat Konflux images published
 on `quay.io/opendatahub` and keep the plaintext, single-tenant gateway profile.
+Managed-mode qualification runs against agent-sandbox v1.0.3; do not pair the
+managed workspace mode with an older controller.
 
 ```bash
 : "${OCC_INPUT_DIRECTORY:?Set the private input directory}"
 install -d -m 700 "$OCC_INPUT_DIRECTORY/openshell-charts"
 
-curl -fL https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v0.5.2/sandbox.yaml \
-  -o "$OCC_INPUT_DIRECTORY/agent-sandbox-v0.5.2.yaml"
+curl -fL https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.3/sandbox.yaml \
+  -o "$OCC_INPUT_DIRECTORY/agent-sandbox-v1.0.3.yaml"
 printf '%s  %s\n' \
-  230ee446d6035f631577e1c6b857f6973a8f09a0a853675d3cc34ebfe47abd6b \
-  "$OCC_INPUT_DIRECTORY/agent-sandbox-v0.5.2.yaml" | sha256sum -c
-oc apply -f "$OCC_INPUT_DIRECTORY/agent-sandbox-v0.5.2.yaml"
+  725fafdabe6aac202a89dc57f1cfe0e2e92f3164c8c2bd343fffca52f7039d96 \
+  "$OCC_INPUT_DIRECTORY/agent-sandbox-v1.0.3.yaml" | sha256sum -c
+oc apply -f "$OCC_INPUT_DIRECTORY/agent-sandbox-v1.0.3.yaml"
 oc -n agent-sandbox-system rollout status \
   deployment/agent-sandbox-controller --timeout=5m
 
@@ -134,12 +136,12 @@ oc -n agent-sandbox-system rollout status \
 # "openshell" from 0.1.9 on (it was "helm-chart" before). Fetch the source
 # archive by its immutable commit, not the movable tag, and verify the
 # recorded checksum like every other downloaded artifact.
-export OPENSHELL_CHART_COMMIT=c2775b8df05619cdd57cb354ea8cd829ec79ee40
+export OPENSHELL_CHART_COMMIT=199442b7f89e2aed9ea6a2a636d46c061e77966e
 rm -f "$OCC_INPUT_DIRECTORY/openshell-charts/openshell-0.1.10.tgz"
 curl -fL "https://github.com/opendatahub-io/openshell/archive/${OPENSHELL_CHART_COMMIT}.tar.gz" \
   -o "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}.tar.gz" &&
   printf '%s  %s\n' \
-    2dfc1521437c0b16175b35056cf385ffdce96203c2416932f0225406c4d96906 \
+    a65a9e8c8cacc8e4f6354e6c108cd7ce6944bd1dc77c43fb8b3b259e93bca506 \
     "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}.tar.gz" |
     sha256sum -c &&
   tar -xzf "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}.tar.gz" \
@@ -150,12 +152,6 @@ curl -fL "https://github.com/opendatahub-io/openshell/archive/${OPENSHELL_CHART_
     "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}/deploy/helm/openshell/Chart.yaml" &&
   helm package "$OCC_INPUT_DIRECTORY/openshell-${OPENSHELL_CHART_COMMIT}/deploy/helm/openshell" \
     --destination "$OCC_INPUT_DIRECTORY/openshell-charts"
-helm pull oci://ghcr.io/nvidia/openshell/openshell-workspace \
-  --version 0.1.6 --destination "$OCC_INPUT_DIRECTORY/openshell-charts"
-printf '%s  %s\n' \
-  10452d43dcf24ff795239dc5daa0fffd509a16ff57739019f0ec084bb7ca37c5 \
-  "$OCC_INPUT_DIRECTORY/openshell-charts/openshell-workspace-0.1.6.tgz" \
-  | sha256sum -c
 
 oc create namespace openshell-system --dry-run=client -o yaml | oc apply -f -
 oc apply -f deploy/rhoai/manifests/openshift/base/openshell/openshell-gateway-network-policy.yaml
@@ -176,6 +172,12 @@ The controller egress policy is required: without it, the OCE chart's
 default-deny egress blocks the API and worker from the gateway, and Namespace
 provisioning never completes. Expect the SCC annotation `restricted-v2` and a
 Bound claim.
+
+The gateway runs in managed workspace mode: OpenShell creates and owns the
+workspace namespaces, and their PVCs live there. `server.workspaceStorageClass`
+selects their StorageClass, pinned to `gp3-csi` in the values; an empty value
+would silently take the cluster default. Managed supervisors have unrestricted
+egress by OpenShell's own policy.
 
 The plaintext gateway is for an isolated single-tenant cluster. Its
 NetworkPolicy matches namespace and pod labels, which are not an authentication
@@ -321,32 +323,22 @@ credentials only on a fresh install and never returns them, so keep the files.
 instead; see
 [production installation](../../docs/guides/deploy/production-installation.md#choose-bootstrap-credential-preparation).
 
-Render the pinned workspace chart and merge its four resources, the provider
-harness address, and the runtime class into the Installation:
+Merge the Installation fragment, the provider harness address, and the runtime
+class into the Installation:
 
 ```bash
-export OPEN_SHELL_CHART="$OCC_INPUT_DIRECTORY/openshell-charts/openshell-workspace-0.1.6.tgz"
-helm template openshell-workspace "$OPEN_SHELL_CHART" \
-  --namespace openclaw-workspace-template \
-  -f deploy/rhoai/manifests/openshift/openshell-workspace-values.yaml \
-  > "$OCC_INPUT_DIRECTORY/openshell-workspace-rendered.yaml"
-yq eval-all -o=json -I=0 '[.] | del(.[].metadata.namespace)' \
-  "$OCC_INPUT_DIRECTORY/openshell-workspace-rendered.yaml" \
-  > "$OCC_INPUT_DIRECTORY/openshell-workspace-resources.json"
 export OPEN_SHELL_FRAGMENT=deploy/rhoai/manifests/openshift/openshell-installation-fragment.yaml
-export OPEN_SHELL_WORKSPACE_RESOURCES="$OCC_INPUT_DIRECTORY/openshell-workspace-resources.json"
 yq -i '. *= load(strenv(OPEN_SHELL_FRAGMENT))' "$OCC_INPUT_DIRECTORY/installation.yaml"
 export OPENSHELL_SERVICE_IP="$(oc -n openshell-system get service openshell-gateway \
   -o jsonpath='{.spec.clusterIP}')"
-yq -i '.drivers.compute.configuration.network.providerHarness.address = strenv(OPENSHELL_SERVICE_IP) |
-  .drivers.sandbox.configuration.gateway.operatorWorkspaceResources = load(strenv(OPEN_SHELL_WORKSPACE_RESOURCES))' \
-  "$OCC_INPUT_DIRECTORY/installation.yaml"
-yq -e '.drivers.sandbox.configuration.gateway.operatorWorkspaceResources | length == 4' \
+yq -i '.drivers.compute.configuration.network.providerHarness.address = strenv(OPENSHELL_SERVICE_IP)' \
   "$OCC_INPUT_DIRECTORY/installation.yaml"
 deploy/rhoai/scripts/validate-installation "$OCC_INPUT_DIRECTORY/installation.yaml"
 oc apply -f deploy/rhoai/manifests/openshift/base/openshell/openshell-runtimeclass.yaml
-oc apply -f deploy/rhoai/manifests/openshift/base/openshell/openshell-workspace-writer-clusterrole.yaml
 ```
+
+The service integration is a prototype pending RFC review and cluster
+qualification.
 
 OCC is the Installation's TokenService
 (`drivers.token_service: {id: occ, configuration: {}}`) and pushes provider

@@ -25,7 +25,6 @@ oc get namespace "$tenant" -o json | jq -e --arg id "$OCC_NAMESPACE" '
 for grant in \
   openclaw-enterprise-worker:oce-openclaw-tenant-worker \
   openclaw-enterprise-api-observer:oce-openclaw-gateway-observer \
-  openclaw-enterprise-worker-openshell:oce-openshell-workspace-writer \
   openclaw-enterprise-api-secrets:oce-openclaw-tenant-api \
   openclaw-enterprise-api-configuration:oce-openclaw-tenant-configuration; do
   binding=${grant%%:*}
