@@ -6,6 +6,7 @@ import {
 } from "./repository-grant.ts";
 import {
   limitRepositoryApi,
+  restrictRepositoryPullRequestCreation,
   type RepositoryGitDeliveryResolver,
   type RepositoryGitRestAuthority,
 } from "../../access/delivery.ts";
@@ -13,6 +14,8 @@ import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type {
   AdmittedRepositoryBinding,
+  DeploymentRequestMatch,
+  GitHubAppInstallationCredentialSource,
   githubInstallationProfile as installationProfile,
   RepositoryApiLevel,
   RepositoryApiLimits,
@@ -384,6 +387,42 @@ export function validateGitHubRepositoryRegistry(
   });
 }
 
+function githubRepositoryGrantRepositoryId(
+  repository: Pick<GitHubRepositoryRegistration, "repository" | "repositoryId">,
+): string {
+  return repository.repositoryId ?? `github-repository:${repository.repository}`;
+}
+
+/** Resolve an admitted GitHub binding to its unique verified repository in a Source. */
+export function resolveGitHubAdmittedRepository(
+  registry: GitHubRepositoryRegistry | undefined,
+  namespaceId: string,
+  binding: AdmittedRepositoryBinding,
+  source: Readonly<GitHubAppInstallationCredentialSource>,
+): string | undefined {
+  if (
+    !registry ||
+    binding.profile !== "github-repository" ||
+    binding.backendId !== registry.backendId ||
+    binding.grant.providerInstanceId !== registry.providerInstanceId ||
+    source.namespaceId !== namespaceId ||
+    source.scope.appId !== registry.appId ||
+    source.scope.installationId !== registry.githubInstallationId
+  ) {
+    return undefined;
+  }
+  const registered = registry.repositories.find(
+    (entry) => entry.repositoryRef === binding.repositoryRef,
+  );
+  if (!registered || binding.grant.repositoryId !== githubRepositoryGrantRepositoryId(registered)) {
+    return undefined;
+  }
+  const matching = source.scope.repositories.filter((verified) =>
+    matchesConfiguredGitHubRepository(registered, verified),
+  );
+  return matching.length === 1 ? matching[0]!.repository.toLowerCase() : undefined;
+}
+
 /** Match only against a full repository name already verified by the selected GitHub Source. */
 export function matchesConfiguredGitHubRepository(
   configured: Pick<GitHubRepositoryRegistration, "repository" | "repositoryId">,
@@ -504,6 +543,16 @@ function scopedRestPermissions(policy: GitHubRepositoryRegistration["namespaces"
   };
 }
 
+/** The exact request used by stock gh for publication in an authorized repository. */
+export function githubPullRequestCreationRequest(repository: string) {
+  return {
+    binary: "/usr/local/bin/gh",
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: `/repos/${repository}/pulls` },
+  } satisfies DeploymentRequestMatch;
+}
+
 function registryGrantId(
   registry: GitHubRepositoryRegistry,
   fields: Readonly<Record<string, unknown>>,
@@ -571,7 +620,7 @@ export function resolveGitHubRepositoryBinding(
     throw new Error("repository-binding-not-authorized");
   }
   // Policy changes cannot preserve an earlier grant merely by retaining an operator label.
-  const repositoryId = repository.repositoryId ?? `github-repository:${repository.repository}`;
+  const repositoryId = githubRepositoryGrantRepositoryId(repository);
   const grantId = registryGrantId(registry, {
     repositoryRef,
     repositoryId,
@@ -733,12 +782,6 @@ export function createGitHubRepositoryDeliveryResolver(
           "Native Git requires finite repository access with a nonempty network policy.",
         );
       }
-      // The credential covers every bound repository, and a pull request can name any of them
-      // in the target's fork network as its head. Creation therefore needs a saved grant on each.
-      const granted = new Set(savedPolicy?.grants.map(({ repository }) => repository));
-      const scopedRest = scope.repositories.every(({ repository }) => granted.has(repository))
-        ? scope.scopedRest
-        : scope.scopedRest.map(({ createPullRequests, ...rest }) => Object.freeze(rest));
       return Object.freeze({
         binding: state.bindings[0]!,
         delivery: Object.freeze({
@@ -747,7 +790,14 @@ export function createGitHubRepositoryDeliveryResolver(
           repositories,
           permissions: scope.permissions,
           ...(nativeGit && { nativeGit: "v1" as const }),
-          ...(nativeGit && scopedRest.length > 0 && { scopedRest: Object.freeze(scopedRest) }),
+          ...(nativeGit &&
+            scope.scopedRest.length > 0 && {
+              scopedRest: restrictRepositoryPullRequestCreation(
+                scope.scopedRest,
+                repositories,
+                savedPolicy.grants,
+              ),
+            }),
         }),
       });
     }

@@ -1,7 +1,5 @@
 # Upgrade production images
 
-See [One Off Upgrades](one-off-upgrades.md).
-
 Upgrade [Kubernetes Compute releases](production-installation.md) with
 `scripts/upgrade-production-images` or [profile commands](production-upgrade-command.md)
 and the [OCC CLI](../cli.md#connect-to-your-installation).
@@ -247,6 +245,8 @@ acknowledged candidate write.
 
 ## Upgrade the control plane
 
+Review [credential upgrade preparation](production-upgrade-credentials.md).
+
 Before maintenance, [check for split-layout tenants](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations); shared-namespace releases refuse them.
 
 With `--controller-image`, add `--controller-compatibility-results FILE` to require
@@ -380,7 +380,7 @@ repeating checks.
 To check continuity, reopen the test conversation, find its marker, and get a
 fresh reply.
 
-After promotion, [verify the served Console](../../release/container-promotion.md#verify-the-served-console).
+After traffic selection, [verify the served Console](production-upgrade-console.md).
 
 ## Recover from a partial failure
 

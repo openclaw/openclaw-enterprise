@@ -2,10 +2,14 @@ export { OpenClawController } from "./controller.ts";
 export type { LegacyCredentialSourceMetadata } from "./credential-source-metadata.ts";
 export { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "./namespace-operations.ts";
 export type { CreateNamespaceInput } from "./namespace-operations.ts";
+export { namespaceCleanupPlan, participantCleanupSkippedDetail } from "./namespace-lifecycle.ts";
 export type {
+  NamespaceCleanupPlan,
   NamespaceLifecycleBinding,
   NamespaceLifecycleEvidence,
+  NamespaceLifecycleOptions,
 } from "./namespace-lifecycle.ts";
+export type { PersistedNamespace } from "./ports/namespaces.ts";
 export { recognizedRuntimeFailureValues, runtimeFailureCause } from "./runtime-failure-cause.ts";
 export type {
   CompleteNamespaceConnectionInput,
@@ -13,10 +17,12 @@ export type {
 } from "./oauth-consent.ts";
 export type {
   CreateConnectionTemplateInput,
-  CreateCredentialClientInput,
-  RotateCredentialClientInput,
   UpdateConnectionTemplateInput,
 } from "./connection-administration.ts";
+export type {
+  CreateCredentialClientInput,
+  RotateCredentialClientInput,
+} from "./credential-client-administration.ts";
 export type {
   CreateIAMAccessBindingInput,
   CreateIAMRoleInput,
@@ -37,10 +43,8 @@ export {
   repositoryApprovalFingerprint,
 } from "./repository-approval.ts";
 export {
-  postgresPreparedGitHubProof,
   preparedGitHubLive,
   preparedGitHubRejectedMaterialMatch,
-  readPreparedGitHubMetadata,
 } from "./state/prepared-github-state.ts";
 export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-state.ts";
 export type {
@@ -158,12 +162,10 @@ export {
   NetworkProxyEnforcementUnavailableError,
   ConfigurationSizeError,
   configurationSettingMessage,
-  CredentialGatewayNotConfiguredError,
   CredentialProxyAdmissionError,
   CredentialProxyRepositoryOnlyError,
   CredentialSourceConfigError,
   CredentialSourceDriverError,
-  CredentialSourceRegistrationConfigError,
   CredentialSourceRevisionError,
   CredentialSourceTypeNotOfferedError,
   CredentialSourceUnprotectedError,
@@ -231,7 +233,11 @@ export {
   AuditAppendUnavailableError,
   PostgresCommitOutcomeUnknownError,
 } from "./errors.ts";
-export type { CodexPermissionDenial, RuntimeLogsErrorCode } from "./errors.ts";
+export type {
+  CodexPermissionDenial,
+  RuntimeLogsErrorCode,
+  TokenServiceSourceInputReason,
+} from "./errors.ts";
 export {
   createRuntimeLogCursorCodec,
   maskRuntimeEventText,
@@ -372,7 +378,14 @@ export {
   isRepositoryExpiryCleanupWork,
   isRepositoryRuntimeRetirementWork,
   repositoryCleanupRevisionId,
+  repositoryCleanupWorkKey,
+  repositoryRemovalWorkKey,
+  repositoryRetirementWorkKey,
 } from "./repository-withdrawal.ts";
+export {
+  repositoryAccessAuthorizesStagedRevision,
+  type ResolveStagedRepositoryBinding,
+} from "./repository-credential-validation.ts";
 export { PostgresWorkQueue, repositoryWithdrawalStateSql } from "./state/postgres-work-queue.ts";
 export type {
   ClaimRequest,

@@ -1,4 +1,5 @@
 import {
+  importedPluginDigest,
   pathCovered,
   validRequestPath,
   type DeploymentCredentialBinding,
@@ -8,7 +9,8 @@ import {
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { openShellProviderName } from "../../backends/openshell.ts";
-import { managedMcpInstalls } from "../plugin/managed-catalog.ts";
+import { CODEX_HOSTED_PLUGIN_API } from "../plugin/hosted-catalog.ts";
+import { importedMcpInstall, managedMcpInstalls } from "../plugin/managed-catalog.ts";
 import { managedMcpRule } from "./openshell-managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./openshell-sandbox-errors.ts";
 import { openShellNetworkRouteMayOverlap } from "./openshell-policy.ts";
@@ -44,12 +46,42 @@ type McpCredentialRoute = OpenShellCredentialRouteBase & {
 };
 
 export type OpenShellCredentialRoute = RestCredentialRoute | McpCredentialRoute;
+
+/** OpenShell treats HEAD as GET. Deny it on hosted reads without changing retained model policies. */
+export function openShellHostedPluginMethodLimits(route: OpenShellCredentialRoute) {
+  if (
+    route.binding.consumer.kind === "model" &&
+    route.host === CODEX_HOSTED_PLUGIN_API.host &&
+    route.port === CODEX_HOSTED_PLUGIN_API.port &&
+    route.path.startsWith(CODEX_HOSTED_PLUGIN_API.pathPrefix) &&
+    route.protocol === "rest" &&
+    route.rules.some(({ allow }) => allow.method === "GET") &&
+    !route.rules.some(({ allow }) => allow.method === "HEAD")
+  ) {
+    return { deny_rules: requestPaths(route.path).map((path) => ({ method: "HEAD", path })) };
+  }
+  return {};
+}
+
 type MutableCredentialRoute =
   | (Omit<RestCredentialRoute, "rules"> & { rules: RestRule[] })
   | (Omit<McpCredentialRoute, "rules"> & { rules: McpRule[] });
 
 export function openShellProjectedCredentialProviderName(sourceId: string, environment: string) {
   return `${openShellProviderName(sourceId)}-${sha256Hex(environment, 24)}`;
+}
+
+export function openShellBindingProviderName(
+  binding: DeploymentCredentialBinding,
+  nativeSourceOwner: boolean,
+): string {
+  if (nativeSourceOwner) {
+    if (binding.projection.presentation !== "bearer") {
+      credentialPolicyFailure();
+    }
+    return openShellProviderName(binding.sourceRef.id);
+  }
+  return openShellCredentialProviderName(binding);
 }
 
 export function openShellCredentialProviderName(binding: DeploymentCredentialBinding): string {
@@ -160,13 +192,24 @@ type CheckedRequest =
       readonly port: number;
     };
 
-function checkedRequest(request: DeploymentRequestMatch): CheckedRequest {
+type ExecutableRequest = Extract<DeploymentRequestMatch, { readonly binary: string }>;
+
+function requireExecutable(request: DeploymentRequestMatch): asserts request is ExecutableRequest {
+  if (
+    "subject" in request ||
+    typeof request.binary !== "string" ||
+    !request.binary.startsWith("/")
+  ) {
+    credentialPolicyFailure();
+  }
+}
+
+function checkedRequest(request: ExecutableRequest): CheckedRequest {
   const selector = request.requestPolicy;
   const port = request.ports[0]?.from;
   const path = selector?.path;
   if (
     (selector?.type !== "http" && selector?.type !== "mcp") ||
-    !request.binary.startsWith("/") ||
     /[\0*?[\]]/.test(request.binary) ||
     request.binary.split("/").includes("..") ||
     !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(request.host) ||
@@ -202,7 +245,7 @@ function checkedRequest(request: DeploymentRequestMatch): CheckedRequest {
   };
 }
 
-function checkedHttpRequest(request: DeploymentRequestMatch) {
+function checkedHttpRequest(request: ExecutableRequest) {
   const checked = checkedRequest(request);
   if (checked.protocol !== "rest") {
     credentialPolicyFailure();
@@ -244,6 +287,7 @@ function networkCoversRequest(
 export function compileOpenShellCredentialPolicy(
   policy: DeploymentPolicy,
   defaultNetworks?: Readonly<Record<string, unknown>>,
+  nativeSourceOwner = false,
 ): {
   readonly credentialRoutes: readonly OpenShellCredentialRoute[];
   readonly publicRoutes: readonly OpenShellPublicRoute[];
@@ -261,9 +305,20 @@ export function compileOpenShellCredentialPolicy(
   ) {
     credentialPolicyFailure();
   }
+  // One native Provider has one placeholder. Reusing it would let either binding present the
+  // other's placeholder on an endpoint admitted for the same Provider.
+  if (
+    nativeSourceOwner &&
+    new Set(policy.bindings.map(({ sourceRef }) => sourceRef.id)).size !== policy.bindings.length
+  ) {
+    throw new OpenShellSandboxConfigurationFailure(
+      "The same native credential Source cannot be bound twice in one Sandbox.",
+    );
+  }
   const environments = new Set<string>();
   const routes = new Map<string, MutableCredentialRoute>();
   for (const network of policy.networkAccessPolicy.allowed) {
+    requireExecutable(network);
     if (network.requestPolicy !== undefined) {
       checkedRequest(network);
     }
@@ -290,13 +345,39 @@ export function compileOpenShellCredentialPolicy(
     }
     injections.delete(binding.bindingRef);
     environments.add(environment);
-    const provider = openShellCredentialProviderName(binding);
+    const provider = openShellBindingProviderName(binding, nativeSourceOwner);
+    const plugin = binding.consumer.kind === "plugin" ? binding.consumer : undefined;
+    const digest = plugin && importedPluginDigest(plugin.pluginId);
+    let importedInstall: ReturnType<typeof importedMcpInstall> | undefined;
     for (const request of requests) {
+      requireExecutable(request);
       const checked = checkedRequest(request);
       const { method, path, port, protocol } = checked;
-      const pluginId = binding.consumer.kind === "plugin" ? binding.consumer.pluginId : undefined;
+      // OCC has intersected each selected server's requests with its approved Template.
+      // An imported binding names exactly one server and one HTTPS transport endpoint.
+      // Derive its projection from the release and slot, never from a caller-supplied env.
+      if (digest && plugin) {
+        if (protocol !== "mcp" || plugin.connection !== "default") {
+          credentialPolicyFailure();
+        }
+        if (!importedInstall) {
+          try {
+            importedInstall = importedMcpInstall(
+              { digest },
+              {
+                name: plugin.requirement,
+                url: `https://${request.host}${port === 443 ? "" : `:${port}`}${path}`,
+              },
+            );
+          } catch {
+            credentialPolicyFailure();
+          }
+        }
+      }
       const install =
-        protocol === "mcp" ? managedMcpInstalls.find(({ id }) => id === pluginId) : undefined;
+        protocol === "mcp"
+          ? (importedInstall ?? managedMcpInstalls.find(({ id }) => id === plugin?.pluginId))
+          : undefined;
       if (protocol === "mcp") {
         if (
           !install ||
@@ -495,6 +576,7 @@ function openShellPublicRoutes(
     }
   >();
   for (const request of networkOnly) {
+    requireExecutable(request);
     const { method, path, port } = checkedHttpRequest(request);
     if (
       routes.some(

@@ -41,6 +41,7 @@ import { createPlatformReadView } from "../ports/platform-read-view.ts";
 import { postgresOAuthCredentials } from "./postgres-oauth-credentials.ts";
 import { postgresAuthenticationStates } from "./postgres-authentication-states.ts";
 import { postgresConnectionTemplates } from "./postgres-connection-templates.ts";
+import { postgresCredentialClients } from "./postgres-credential-clients.ts";
 import { postgresRepositorySessions } from "./postgres-repository-sessions.ts";
 import { projectAgentAuditRow, SELECT_AGENT_AUDIT } from "./postgres-agent-audit.ts";
 import {
@@ -67,6 +68,7 @@ import type {
   Identity,
   Installation,
   Namespace,
+  InspectedPluginPackage,
   PluginDesiredState,
   PluginDriverIdentity,
   PluginApprovers,
@@ -126,6 +128,7 @@ import type { ConfigurationOwnership, ConfigurationRepository } from "../ports/c
 import type { InstallationRepository } from "../ports/installations.ts";
 import type { IAMPolicyRepository } from "@openclaw-enterprise/contracts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
+import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
 import type { PlatformOperation } from "../ports/platform-operations.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
@@ -161,7 +164,7 @@ import {
   credentialSourcesMatch,
   validCredentialSourceSnapshots,
   validStandaloneCredentialDeployment,
-  namespaceRoleGrantsBeyondRead,
+  namespaceRoleGrantsLifecycleAccess,
   assertBindingSubjectNotEmail,
   validHarnessAuthSnapshot,
 } from "./platform-state.ts";
@@ -319,6 +322,10 @@ const RESOURCE_KINDS = new Set<string>(PLATFORM_RESOURCE_KINDS);
 const AUDIT_METADATA_KEY = "__occAuditMetadata";
 const SECRET_IDENTIFIER =
   /^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const CREDENTIAL_SOURCE_IDENTIFIER =
+  /^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const TOKEN_SERVICE_INSTANCE_IDENTIFIER =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const NAMESPACE_IDENTIFIER =
   /^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -466,6 +473,11 @@ function namespaceFromRow(row: PostgresRow): Readonly<PersistedNamespace> {
     row.deleted_at === null || row.deleted_at === undefined
       ? undefined
       : timestamp(row, "deleted_at");
+  // Only the reads that decide deletion select this column; the public projection omits it.
+  const participantsRan = row.participants_ran;
+  if (participantsRan !== undefined && typeof participantsRan !== "boolean") {
+    throw new PersistedStateInvalidError("Persisted Namespace participant history is invalid.");
+  }
   const existingNamespace = optionalText(row, "existing_namespace");
   return immutableCopy({
     id: text(row, "id"),
@@ -474,6 +486,7 @@ function namespaceFromRow(row: PostgresRow): Readonly<PersistedNamespace> {
     status: status as Namespace["status"],
     createdAt: timestamp(row, "created_at"),
     ...(deletedAt === undefined ? {} : { deletedAt }),
+    ...(participantsRan === undefined ? {} : { participantsRan }),
   });
 }
 
@@ -929,6 +942,7 @@ function revisionFromRow(
     execution_admission: StoredExecutionAdmission;
     secret_driver_id?: AgentRevision["secretDriverId"];
     secret_bindings?: AgentRevision["secretBindings"];
+    gateway_token_service_instance_id?: AgentRevision["gatewayTokenServiceInstanceId"];
     plugins?: AgentRevision["plugins"];
     plugin_approvers?: AgentRevision["pluginApprovers"];
     repository_credentials?: AgentRevision["repositoryCredentials"];
@@ -1003,6 +1017,19 @@ function revisionFromRow(
       : configurationRead("secretBindings", () =>
           secretBindingsFromJson(admitted.secret_bindings, metadata.namespaceId),
         );
+  const hasGatewaySource = Object.values(secretBindings ?? {}).some(
+    ({ source }) => source.kind === "credential_source",
+  );
+  if (
+    hasGatewaySource !== (admitted.gateway_token_service_instance_id !== undefined) ||
+    (admitted.gateway_token_service_instance_id !== undefined &&
+      !TOKEN_SERVICE_INSTANCE_IDENTIFIER.test(admitted.gateway_token_service_instance_id))
+  ) {
+    throw new SavedConfigurationReadError(
+      "secretBindings",
+      "Persisted AgentRevision Gateway credential owner is inconsistent.",
+    );
+  }
   if (!validPluginRevisionState(admitted.plugins)) {
     throw new SavedConfigurationReadError(
       "plugins",
@@ -1049,6 +1076,9 @@ function revisionFromRow(
       ? {}
       : { secretDriverId: admitted.secret_driver_id }),
     ...(secretBindings === undefined ? {} : { secretBindings }),
+    ...(admitted.gateway_token_service_instance_id === undefined
+      ? {}
+      : { gatewayTokenServiceInstanceId: admitted.gateway_token_service_instance_id }),
     ...(admitted.plugins === undefined ? {} : { plugins: admitted.plugins }),
     ...(admitted.plugin_approvers === undefined
       ? {}
@@ -1100,8 +1130,11 @@ function secretBindingsFromJson(value: unknown, namespaceId: string): SecretBind
     throw new PersistedStateInvalidError("Persisted Secret bindings are invalid.");
   }
   for (const { source } of Object.values(normalized)) {
-    if (source.namespaceId !== namespaceId || !SECRET_IDENTIFIER.test(source.id)) {
-      throw new PersistedStateInvalidError("Persisted Secret bindings reference invalid Secrets.");
+    const identifier = source.kind === "secret" ? SECRET_IDENTIFIER : CREDENTIAL_SOURCE_IDENTIFIER;
+    if (source.namespaceId !== namespaceId || !identifier.test(source.id)) {
+      throw new PersistedStateInvalidError(
+        "Persisted Secret bindings reference invalid resources.",
+      );
     }
   }
   return Object.keys(normalized).length === 0 ? undefined : immutableCopy(normalized);
@@ -1130,9 +1163,10 @@ function serializeSecretBindings(
   return normalized === undefined ? null : JSON.stringify(normalized);
 }
 
-function referencedSecretIds(
+function referencedBindingIds(
   namespaceId: string,
   bindings: SecretBindings | undefined,
+  kind: "secret" | "credential_source",
 ): readonly string[] {
   const normalized =
     bindings === undefined ? undefined : secretBindingsFromState(bindings, namespaceId);
@@ -1140,7 +1174,13 @@ function referencedSecretIds(
     return Object.freeze([]);
   }
   return Object.freeze(
-    Array.from(new Set(Object.values(normalized).map(({ source }) => source.id))),
+    Array.from(
+      new Set(
+        Object.values(normalized)
+          .filter(({ source }) => source.kind === kind)
+          .map(({ source }) => source.id),
+      ),
+    ),
   );
 }
 
@@ -2191,13 +2231,13 @@ export class PostgresPlatformState implements PlatformStateStore {
     const lifetime = new RepositoryTransactionLifetime();
     let started = false;
     let committing = false;
-    let acknowledged = false;
-    let failed = false;
     let discard = false;
+    let cleanupFailed = false;
     // A statement the client abandoned (query_timeout) may still run on this connection;
     // a ROLLBACK would only queue behind it, so the connection is discarded instead.
     let abandoned = false;
     let unit: PlatformUnitOfWork | undefined;
+    let result: T;
     try {
       try {
         client.on?.("error", onTransportError);
@@ -2267,7 +2307,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         this.contexts.set(activeUnit, context);
         run = () => transaction.work(activeUnit, context);
       }
-      const result = await this.currentTransaction.run(context, run);
+      const committedResult = await this.currentTransaction.run(context, run);
       await lifetime.finish();
       if (transportError) {
         throw transportError;
@@ -2297,12 +2337,10 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (command !== "COMMIT") {
         throw new PostgresCommitOutcomeUnknownError();
       }
-      acknowledged = true;
       committing = false;
       started = false;
-      return result;
+      result = committedResult;
     } catch (error) {
-      failed = true;
       discard ||= committing || transportError !== undefined || abandoned;
       await lifetime.finish();
       // An uncertain COMMIT, broken transport or abandoned statement must not be queried again.
@@ -2330,7 +2368,6 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (unit !== undefined) {
         this.contexts.delete(unit);
       }
-      let cleanupFailed = false;
       try {
         client.release(discard || transportError !== undefined);
       } catch {
@@ -2341,12 +2378,13 @@ export class PostgresPlatformState implements PlatformStateStore {
       } catch {
         cleanupFailed = true;
       }
-      // Preserve the original failure. A failure after acknowledged COMMIT can
-      // never be reported as definite rollback or authorize an automatic replay.
-      if (!failed && (cleanupFailed || transportError !== undefined) && acknowledged) {
-        throw new PostgresCommitOutcomeUnknownError();
-      }
     }
+    // A failure after acknowledged COMMIT can never be reported as definite
+    // rollback or authorize an automatic replay.
+    if (cleanupFailed || transportError !== undefined) {
+      throw new PostgresCommitOutcomeUnknownError();
+    }
+    return result;
   }
 
   private async currentInstallation(
@@ -2542,6 +2580,16 @@ export class PostgresPlatformState implements PlatformStateStore {
         );
         return Object.freeze(found.map((row) => namespaceFromRow(row)));
       },
+      findNamespaceRecord: async (namespaceId) => {
+        const found = decodeQueryRows(
+          await client.query(
+            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran
+               FROM occ.namespaces WHERE id = $1 AND deleted_at IS NULL`,
+            [namespaceId],
+          ),
+        )[0];
+        return found === undefined ? undefined : namespaceFromRow(found);
+      },
       createNamespace: async (namespace) => {
         await this.requireInitialized(context);
         // A tombstone keeps its name UNIQUE; say so instead of reporting a live Namespace.
@@ -2570,7 +2618,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       lockNamespace: async (namespaceId, options = {}) => {
         const found = decodeQueryRows(
           await client.query(
-            `SELECT id, name, existing_namespace, status, created_at, deleted_at
+            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran
                FROM occ.namespaces
                WHERE id = $1${options.includeDeleted === true ? "" : " AND deleted_at IS NULL"}
                FOR UPDATE`,
@@ -2631,6 +2679,14 @@ export class PostgresPlatformState implements PlatformStateStore {
         )[0];
         return found === undefined ? undefined : namespaceFromRow(found);
       },
+      noteParticipantsRan: async (namespaceId) => {
+        await this.requireInitialized(context);
+        await client.query(
+          `UPDATE occ.namespaces SET participants_ran = true
+             WHERE id = $1 AND deleted_at IS NULL`,
+          [namespaceId],
+        );
+      },
       markNamespaceDeleted: async (namespaceId, deletedAt) => {
         await this.requireInitialized(context);
         const updated = decodeQueryRows(
@@ -2688,6 +2744,41 @@ export class PostgresPlatformState implements PlatformStateStore {
       )[0];
       return found === undefined ? undefined : presetFromRow(found);
     };
+    const pluginReleases: PluginReleaseRepository = {
+      find: async (namespaceId, digest) => {
+        const result = await client.query(
+          "SELECT document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
+          [namespaceId, digest],
+        );
+        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+      },
+      list: async (namespaceId) =>
+        decodeQueryRows(
+          await client.query(
+            `SELECT jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
+          'description', document->'description', 'digest', digest, 'mcpServers',document->'mcpServers')) AS summary FROM occ.plugin_releases
+          WHERE namespace_id = $1 ORDER BY document->>'name', digest`,
+            [namespaceId],
+          ),
+        ).map(
+          (row) =>
+            row.summary as Pick<
+              InspectedPluginPackage,
+              "name" | "description" | "digest" | "version" | "mcpServers"
+            >,
+        ),
+      publish: async (namespaceId, actorId, release) => {
+        await client.query(
+          `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)
+           ON CONFLICT (namespace_id, digest) DO NOTHING`,
+          [namespaceId, release.digest, actorId, JSON.stringify(release)],
+        );
+      },
+      purgeNamespace: async (namespaceId) => {
+        await client.query("SELECT occ.purge_namespace_plugin_releases($1)", [namespaceId]);
+      },
+    };
+
     const presets: PresetRepository = {
       findPreset,
       listPresetSummaries: async (namespaceId) =>
@@ -2813,21 +2904,39 @@ export class PostgresPlatformState implements PlatformStateStore {
     const validateSecretBindingsAvailable = async (
       namespaceId: string,
       bindings: SecretBindings | undefined,
+      gatewayTokenServiceInstanceId?: string,
     ): Promise<void> => {
-      const secretIds = referencedSecretIds(namespaceId, bindings);
-      if (secretIds.length === 0) {
-        return;
+      const secretIds = referencedBindingIds(namespaceId, bindings, "secret");
+      if (secretIds.length > 0) {
+        const found = decodeQueryRows(
+          await client.query(
+            `SELECT id FROM occ.secrets
+               WHERE namespace_id = $1 AND id = ANY($2::text[])
+               ORDER BY id`,
+            [namespaceId, secretIds],
+          ),
+        );
+        if (found.length !== secretIds.length) {
+          throw new ScopeViolationError("Secret bindings reference unavailable Secret metadata.");
+        }
       }
-      const found = decodeQueryRows(
-        await client.query(
-          `SELECT id FROM occ.secrets
-             WHERE namespace_id = $1 AND id = ANY($2::text[])
-             ORDER BY id`,
-          [namespaceId, secretIds],
-        ),
-      );
-      if (found.length !== secretIds.length) {
-        throw new ScopeViolationError("Secret bindings reference unavailable Secret metadata.");
+      const sourceIds = referencedBindingIds(namespaceId, bindings, "credential_source");
+      if (sourceIds.length > 0) {
+        const found = decodeQueryRows(
+          await client.query(
+            `SELECT id FROM occ.credential_sources
+               WHERE namespace_id = $1 AND id = ANY($2::text[])
+                 AND type = 'static' AND state = 'ready' AND owner_capability = 'token_service'
+                 AND ($3::text IS NULL OR token_service_instance_id = $3)
+               ORDER BY id FOR SHARE`,
+            [namespaceId, sourceIds, gatewayTokenServiceInstanceId ?? null],
+          ),
+        );
+        if (found.length !== sourceIds.length) {
+          throw new ScopeViolationError(
+            "Secret bindings reference unavailable static CredentialSources.",
+          );
+        }
       }
     };
 
@@ -3582,9 +3691,21 @@ export class PostgresPlatformState implements PlatformStateStore {
                    AND ((r.admitted_spec #>> '{harness_auth,method}' = 'credential_source'
                          AND r.admitted_spec #>> '{harness_auth,sourceId}' = $2)
                      OR r.admitted_spec->'credential_sources' @> jsonb_build_array(
-                          jsonb_build_object('sourceId', $2::text)))
+                          jsonb_build_object('sourceId', $2::text))
+                     OR EXISTS (
+                       SELECT 1 FROM jsonb_each(COALESCE(r.admitted_spec->'secret_bindings', '{}'::jsonb)) AS binding(env, value)
+                       WHERE binding.value #>> '{source,kind}' = 'credential_source'
+                         AND binding.value #>> '{source,namespaceId}' = $1
+                         AND binding.value #>> '{source,id}' = $2
+                     ))
                )
                SELECT EXISTS (
+                 SELECT 1 FROM occ.configurations AS c,
+                   jsonb_each(COALESCE(c.secret_bindings, '{}'::jsonb)) AS binding(env, value)
+                 WHERE c.namespace_id = $1 AND binding.value #>> '{source,kind}' = 'credential_source'
+                   AND binding.value #>> '{source,namespaceId}' = $1
+                   AND binding.value #>> '{source,id}' = $2
+               ) OR EXISTS (
                  SELECT 1 FROM occ.agents
                  WHERE namespace_id = $1 AND harness_auth_credential_source_id = $2
                ) OR EXISTS (
@@ -3598,13 +3719,52 @@ export class PostgresPlatformState implements PlatformStateStore {
                    AND ((r.admitted_spec #>> '{harness_auth,method}' = 'credential_source'
                          AND r.admitted_spec #>> '{harness_auth,sourceId}' = $2)
                      OR r.admitted_spec->'credential_sources' @> jsonb_build_array(
-                          jsonb_build_object('sourceId', $2::text)))
+                          jsonb_build_object('sourceId', $2::text))
+                     OR EXISTS (
+                       SELECT 1 FROM jsonb_each(COALESCE(r.admitted_spec->'secret_bindings', '{}'::jsonb)) AS binding(env, value)
+                       WHERE binding.value #>> '{source,kind}' = 'credential_source'
+                         AND binding.value #>> '{source,namespaceId}' = $1
+                         AND binding.value #>> '{source,id}' = $2
+                     ))
                ) OR EXISTS (
-                 -- Before an Agent exists, its queued plan still holds the model source.
+                 -- A published replacement may still owe retirement of older revisions. Only
+                 -- successful activation proves retirement; superseded success does not.
+                 SELECT 1 FROM occ.agents AS a
+                 JOIN occ.agent_revisions AS active ON active.namespace_id = a.namespace_id
+                   AND active.agent_id = a.id AND active.id = a.active_revision_id
+                 JOIN occ.agent_revisions AS predecessor ON predecessor.namespace_id = a.namespace_id
+                   AND predecessor.agent_id = a.id AND predecessor.revision_number < active.revision_number
+                 WHERE a.namespace_id = $1
+                   AND EXISTS (
+                     SELECT 1 FROM jsonb_each(COALESCE(predecessor.admitted_spec->'secret_bindings', '{}'::jsonb)) AS binding(env, value)
+                     WHERE binding.value #>> '{source,kind}' = 'credential_source'
+                       AND binding.value #>> '{source,namespaceId}' = $1
+                       AND binding.value #>> '{source,id}' = $2
+                   )
+                   AND NOT EXISTS (
+                     SELECT 1 FROM occ.agent_revisions AS retired_by
+                     JOIN occ.controller_work AS completed ON completed.namespace_id = retired_by.namespace_id
+                       AND completed.agent_id = retired_by.agent_id AND completed.revision_id = retired_by.id
+                       AND completed.idempotency_key = 'agent_revision:' || retired_by.id || ':reconcile'
+                       AND completed.state = 'succeeded'
+                       AND completed.reason_code IN ('REVISION_ACTIVATED', 'REVISION_ALREADY_ACTIVE')
+                     WHERE retired_by.namespace_id = predecessor.namespace_id
+                       AND retired_by.agent_id = predecessor.agent_id
+                       AND retired_by.revision_number > predecessor.revision_number
+                       AND retired_by.revision_number <= active.revision_number
+                   )
+               ) OR EXISTS (
+                 -- Before an Agent exists, its queued plan still holds selected Sources.
                  SELECT 1 FROM occ.agent_provisioning_work AS p
                  WHERE p.namespace_id = $1 AND p.status IN ('queued', 'running')
-                   AND p.plan #>> '{harnessAuth,method}' = 'credential_source'
-                   AND p.plan #>> '{harnessAuth,sourceId}' = $2
+                   AND ((p.plan #>> '{harnessAuth,method}' = 'credential_source'
+                         AND p.plan #>> '{harnessAuth,sourceId}' = $2)
+                     OR EXISTS (
+                       SELECT 1 FROM jsonb_each(COALESCE(p.plan #> '{configuration,secretBindings}', '{}'::jsonb)) AS binding(env, value)
+                       WHERE binding.value #>> '{source,kind}' = 'credential_source'
+                         AND binding.value #>> '{source,namespaceId}' = $1
+                         AND binding.value #>> '{source,id}' = $2
+                     ))
                ) OR EXISTS (SELECT 1 FROM held_work WHERE NOT withdrawal) AS referenced,
                EXISTS (SELECT 1 FROM held_work WHERE withdrawal) AS withdrawal_work`,
             [namespaceId, credentialSourceId, CREDENTIAL_WITHDRAWAL_TARGET],
@@ -4460,7 +4620,11 @@ export class PostgresPlatformState implements PlatformStateStore {
           revision.secretBindings === undefined
             ? undefined
             : secretBindingsFromState(revision.secretBindings, revision.namespaceId);
-        await validateSecretBindingsAvailable(revision.namespaceId, secretBindings);
+        await validateSecretBindingsAvailable(
+          revision.namespaceId,
+          secretBindings,
+          revision.gatewayTokenServiceInstanceId,
+        );
         if (!validPluginRevisionState(revision.plugins)) {
           throw new ScopeViolationError("The AgentRevision plugin state is invalid.");
         }
@@ -4501,6 +4665,9 @@ export class PostgresPlatformState implements PlatformStateStore {
                 ? {}
                 : { secret_driver_id: revision.secretDriverId }),
               ...(secretBindings === undefined ? {} : { secret_bindings: secretBindings }),
+              ...(revision.gatewayTokenServiceInstanceId === undefined
+                ? {}
+                : { gateway_token_service_instance_id: revision.gatewayTokenServiceInstanceId }),
               ...(revision.plugins === undefined ? {} : { plugins: revision.plugins }),
               ...(revision.pluginApprovers === undefined
                 ? {}
@@ -4651,8 +4818,10 @@ export class PostgresPlatformState implements PlatformStateStore {
         ) {
           throw new ScopeViolationError("The IAM Role must belong to an available Namespace.");
         }
-        if (namespaceRoleGrantsBeyondRead(role)) {
-          throw new ScopeViolationError("Namespace IAM Roles support only Namespace read.");
+        if (namespaceRoleGrantsLifecycleAccess(role)) {
+          throw new ScopeViolationError(
+            "Namespace IAM Roles can read the Namespace or publish plugins in it.",
+          );
         }
         await client.query(
           "INSERT INTO occ.iam_roles (id, namespace_id, name, permissions) VALUES ($1, $2, $3, $4::jsonb)",
@@ -4772,10 +4941,10 @@ export class PostgresPlatformState implements PlatformStateStore {
             "The IAM AccessBinding Role does not exist in this Namespace.",
           );
         }
-        if (binding.resourceKind === "namespace" && namespaceRoleGrantsBeyondRead(role)) {
+        if (binding.resourceKind === "namespace" && namespaceRoleGrantsLifecycleAccess(role)) {
           throw new IAMPolicyValidationError(
             "/roleId",
-            "Namespace IAM Roles support only Namespace read.",
+            "Namespace IAM Roles can read the Namespace or publish plugins in it.",
           );
         }
         if (!(await lockTarget(namespace.id, binding.resourceKind, binding.resourceId))) {
@@ -5017,7 +5186,9 @@ export class PostgresPlatformState implements PlatformStateStore {
       connectionTemplates: postgresConnectionTemplates(client, () =>
         this.requireInitialized(context),
       ),
+      credentialClients: postgresCredentialClients(client, () => this.requireInitialized(context)),
       presets,
+      pluginReleases,
       authenticationStates: postgresAuthenticationStates(client, () =>
         this.requireInitialized(context),
       ),

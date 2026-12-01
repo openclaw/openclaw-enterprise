@@ -25,7 +25,7 @@ import { repositoryRemovalWorkKey } from "../../packages/occ/src/repository-with
 import {
   createAuthenticatedControllerRequest,
   createTestAuthPrincipal,
-} from "../helpers/auth-session.mjs";
+} from "../helpers/auth-session.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { relaySockets } from "../helpers/socket-relay.ts";
 import { fixture, prepare } from "../fixtures/prepared-repository-git.mjs";
@@ -47,7 +47,7 @@ import { startPreparedGitHubGitOwner } from "../../apps/controller/src/backends/
 import { startRepositoryReceiptServer } from "../../apps/controller/src/backends/repository-credentials/receipt-server.ts";
 import { UnixRepositoryCredentialControlClient } from "../../apps/controller/src/backends/repository-credentials/control-client.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import { createBackendWorkerDrivers } from "../helpers/postgres-backend-state.mjs";
+import { createBackendWorkerDrivers } from "../helpers/postgres-backend-runtime.mjs";
 import type {
   BackendDefinition,
   ComputeDriver,

@@ -10,7 +10,7 @@ node --test \
   tests/conformance/openshell-managed-bootstrap.test.ts \
   tests/conformance/openshell-gateway-wire.test.ts \
   tests/conformance/kubernetes-provider-harness.test.mjs \
-  tests/conformance/kubernetes-harness-workspace-volume.test.mjs \
+  tests/conformance/kubernetes-harness-workspace-volume.test.ts \
   tests/conformance/kubernetes-compute.test.mjs \
   tests/integration/sandbox-driver-startup.test.ts
 ```
@@ -159,4 +159,4 @@ it: use `OCC_TEST_QA_SCENARIOS=openshell-provider-replacement` with the Kubernet
 Codex preset.
 
 For an operator-approved existing cluster, use the
-[explicit cluster selection](openshell-git-replacement.md#existing-cluster-selection).
+[historical explicit cluster selection](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/testing/openshell-git-replacement.md#existing-cluster-selection).

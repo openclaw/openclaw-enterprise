@@ -30,6 +30,7 @@ import {
   rehearsalMigrationProbeArgs,
   returnedDatabaseConnections,
   returnedAgentSnapshot,
+  selectIndependentUpgradeImages,
   selectRehearsalControllers,
   verifyCompletedMigrationHistory,
 } from "../helpers/staging-upgrade-return.ts";
@@ -39,6 +40,42 @@ const controller = (digest: string, config: string, commit: string) => ({
   reference: `localhost/oce-rehearsal/controller@sha256:${digest.repeat(64)}`,
   configDigest: `sha256:${config.repeat(64)}`,
   revision: commit.repeat(40),
+});
+
+test("direct TUI upgrades require a changed digest for each selected image", () => {
+  const image = (name: string, digit: string) => `localhost/${name}@sha256:${digit.repeat(64)}`;
+  const current = { controller: image("controller", "1"), runtime: image("runtime", "2") };
+  const controller = image("controller", "3");
+  const runtime = image("runtime", "4");
+  const next = {
+    OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: controller,
+    OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE: runtime,
+  };
+  assert.equal(selectIndependentUpgradeImages(current, {}), undefined);
+  assert.deepEqual(selectIndependentUpgradeImages(current, next), { controller, runtime });
+  assert.throws(
+    () =>
+      selectIndependentUpgradeImages(current, {
+        OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: controller,
+      }),
+    /OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE/,
+  );
+  assert.throws(
+    () =>
+      selectIndependentUpgradeImages(current, {
+        ...next,
+        OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE: image("mirror/controller:renamed", "1"),
+      }),
+    { message: "controller upgrade image must change the digest" },
+  );
+  assert.throws(
+    () =>
+      selectIndependentUpgradeImages(current, {
+        ...next,
+        OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE: image("mirror/runtime:renamed", "2"),
+      }),
+    { message: "runtime upgrade image must change the digest" },
+  );
 });
 
 test("return rehearsal rejects different manifest references that contain the same controller", () => {

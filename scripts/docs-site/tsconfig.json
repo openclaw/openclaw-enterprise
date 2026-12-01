@@ -19,7 +19,8 @@
     "github-anchors.ts",
     "preview-client.mts",
     "public-markdown.ts",
-    "repository-limits.mts",
-    "site.mts"
+    "site.mts",
+    "word-count.ts",
+    "../../tests/docs/docs-length.test.ts"
   ]
 }
