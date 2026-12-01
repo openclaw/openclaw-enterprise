@@ -328,6 +328,9 @@ export class KubernetesSecretDriver implements SecretDriver {
       withValue: async (ref, use) => use(decodedValue((await read(ref)).secret)),
       delete: async (ref) => {
         try {
+          const current = await read(ref);
+          // Erase bytes before Kubernetes deletion, which can wait on a finalizer.
+          await replace(ref, current, JSON.stringify({ removed: true }));
           const { client, metadata } = await read(ref);
           await this.request(
             () =>

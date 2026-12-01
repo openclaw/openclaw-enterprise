@@ -2,6 +2,8 @@
 
 TokenService owns a managed static Source and its credential. OCC controls who may create, bind, update, or delete it. This example uses an OpenAI model; see [implementation status](../credential-sources.md#implementation-status) for provider coverage and work still in progress.
 
+OCC custody uses Kubernetes private storage by default. Operators can select [Vault KV v2](../drivers/vault-private-store.md) independently of public Kubernetes Secrets. Source APIs, permissions, and delivery remain the same.
+
 ## Console
 
 Open **Credentials**, select a Namespace, and select **Create Credential Source**. Choose **OpenAI API key**, **Codex PAT**, **Static credential**, or an approved static Connection Template; then enter the Source name and write-only value. Plain static includes no model preset or Template. Creation and usable Template discovery require Credential Source `create` in the Namespace. If Template discovery fails for another reason, built-in choices remain available; the API checks permission and TokenService support on submission. A `409` can occur after custody begins. Refresh the inventory; if the Source is absent, ask an operator to check the credential owner before retrying. For OAuth choices, see [connect an account](../connection-templates.md#connect-an-account).

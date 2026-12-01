@@ -3032,3 +3032,24 @@ export const nativeBrowserHandles = occSchema.table(
     index("native_browser_handle_expiry").on(table.installationId, table.expiresAt),
   ],
 );
+
+/** Backend acknowledgments survive owner retirement until external cleanup completes. */
+export const privateSecretReceipts = occSchema.table(
+  "private_secret_receipts",
+  {
+    storeId: text("store_id").notNull(),
+    ownerId: text("owner_id").notNull(),
+    createdAt: text("created_at").notNull(),
+    version: integer("version").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.storeId, table.ownerId] }),
+    check("private_secret_receipts_store_id_check", sql`${table.storeId} ~ '^[0-9a-f]{64}$'`),
+    check("private_secret_receipts_owner_id_check", sql`${table.ownerId} ~ '^[0-9a-f]{64}$'`),
+    check(
+      "private_secret_receipts_created_at_check",
+      sql`length(${table.createdAt}) BETWEEN 1 AND 64`,
+    ),
+    check("private_secret_receipts_version_check", sql`${table.version} > 0`),
+  ],
+);

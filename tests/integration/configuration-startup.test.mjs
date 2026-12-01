@@ -132,6 +132,57 @@ test("TokenService registration selection does not require a Sandbox or Credenti
   assert.equal(loaded.installation.drivers.credential_proxy, undefined);
 });
 
+test("OCC private-store selection preserves public Kubernetes Secrets and redacts Vault authentication", async (t) => {
+  const configuration = installation();
+  const vault = {
+    id: "vault-kv-v2",
+    configuration: {
+      origin: "https://vault.example.test",
+      mount: "oce",
+      prefix: "installation-a",
+      caFile: "/private/vault-ca.pem",
+      authentication: {
+        mount: "kubernetes",
+        role: "controller",
+        audience: "vault",
+        jwtFile: "/private/vault-jwt",
+      },
+    },
+  };
+  configuration.drivers.token_service = { id: "occ", configuration: { privateStore: vault } };
+  const path = await fixture(t, configuration);
+  const load = () =>
+    loadInstallationConfiguration({ mode: "development", environment: { OCC_CONFIG_PATH: path } });
+  const loaded = await load();
+  assert.equal(loaded.secretDriver.implementation, "occ/kubernetes-secret");
+  assert.deepEqual(loaded.installation.drivers.token_service.configuration.privateStore, vault);
+  const inspected = JSON.stringify(loaded.installation.drivers.token_service.startupConfiguration);
+  assert.ok(!inspected.includes("/private/") && !inspected.includes('"role"'));
+  assert.ok(inspected.includes("vault-kv-v2"));
+  // Invalid paths cannot change the same-origin HTTP endpoint, and OpenShell cannot accept OCC custody.
+  for (const mutate of [
+    (input) => {
+      input.drivers.token_service.configuration.privateStore.configuration.mount = "../sys";
+    },
+    (input) => {
+      input.drivers.token_service.configuration.privateStore.configuration.origin =
+        "http://vault.example.test";
+    },
+    (input) => {
+      input.drivers.token_service.configuration.privateStore.configuration.authentication.token =
+        "sentinel-authentication";
+    },
+    (input) => {
+      input.drivers.token_service.id = "openshell";
+    },
+  ]) {
+    const invalid = structuredClone(configuration);
+    mutate(invalid);
+    await writeFile(path, JSON.stringify(invalid));
+    await assert.rejects(load(), ConfigurationValidationError);
+  }
+});
+
 test("Credential Proxy startup preserves the selection and refuses retired keys", async (t) => {
   const configuration = credentialProxyInstallation();
   const path = await fixture(t, configuration);

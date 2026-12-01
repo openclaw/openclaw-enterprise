@@ -42,6 +42,7 @@ import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import type { OAuthAccountTokens } from "../../backends/token-service/oauth-connection.ts";
 
+import { vaultPrivateStoreSchema } from "../secret/vault-configuration.ts";
 import { withoutMutationDeadline } from "../../admission/mutation-deadline.ts";
 import { withComputeAbortSignal } from "../compute/operation-context.ts";
 import {
@@ -164,11 +165,34 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   static readonly implementation = "occ/token-service";
   static readonly configurationSchema: JSONSchema = Object.freeze({
     type: "object",
-    properties: Object.freeze({}),
+    properties: Object.freeze({ privateStore: vaultPrivateStoreSchema }),
     additionalProperties: false,
   });
 
-  static validateConfiguration(): readonly ErrorDetail[] {
+  static validateConfiguration(
+    configuration: Readonly<Record<string, unknown>>,
+  ): readonly ErrorDetail[] {
+    const selected = asRecord(configuration.privateStore);
+    if (selected) {
+      try {
+        const origin = asRecord(selected.configuration)?.origin;
+        if (typeof origin !== "string") {
+          throw new Error();
+        }
+        const url = new URL(origin);
+        if (url.protocol !== "https:" || url.origin !== origin || url.username || url.password) {
+          throw new Error();
+        }
+      } catch {
+        return [
+          {
+            path: "/privateStore/configuration/origin",
+            code: "INVALID_FORMAT",
+            message: "Use an HTTPS origin without credentials, a path, query, or fragment.",
+          },
+        ];
+      }
+    }
     return [];
   }
 
@@ -617,7 +641,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     } else {
       source = { ...common, consent: { ...input.consent, ...scopes } };
     }
-    return oauth.registerSource(this.oauthAccount(ref), source, input.grant, signal);
+    return withComputeAbortSignal(signal, () =>
+      oauth.registerSource(this.oauthAccount(ref), source, input.grant, signal),
+    );
   }
 
   /** Bundled recipients with immutable projections require a stopped Agent before rotation. */
@@ -811,11 +837,13 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
     if (found.type === "oauth2-refresh-token") {
-      const token = await this.oauth?.resolve(this.oauthAccount(ref), {
-        signal,
-        deadlineAt: new Date(Date.now() + 30_000).toISOString(),
-        minimumValidityMs: 0,
-      });
+      const token = await withComputeAbortSignal(signal, async () =>
+        this.oauth?.resolve(this.oauthAccount(ref), {
+          signal,
+          deadlineAt: new Date(Date.now() + 30_000).toISOString(),
+          minimumValidityMs: 0,
+        }),
+      );
       if (!token) {
         throw new ResourceStateConflictError("The OAuth credential is unavailable.");
       }
@@ -853,7 +881,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       if (!this.oauth) {
         throw new ResourceStateConflictError("OAuth custody is unavailable.");
       }
-      await this.oauth.refresh(this.oauthAccount(ref), signal);
+      await withComputeAbortSignal(signal, () =>
+        this.oauth!.refresh(this.oauthAccount(ref), signal),
+      );
       return { ...source, operationId: randomUUID() };
     }
     if (found.type === "github-app-installation") {
@@ -874,13 +904,16 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       oauthCredentials.listDueOAuthSources(this.tokenServiceInstanceId, limit, afterId),
     );
     const outcomes = await Promise.allSettled(
-      sources.map(({ id, namespaceId }) =>
-        oauth.refresh(
-          this.oauthAccount({ kind: "credential_source", namespaceId, id }),
-          AbortSignal.timeout(30_000),
-          "due",
-        ),
-      ),
+      sources.map(({ id, namespaceId }) => {
+        const signal = AbortSignal.timeout(30_000);
+        return withComputeAbortSignal(signal, () =>
+          oauth.refresh(
+            this.oauthAccount({ kind: "credential_source", namespaceId, id }),
+            signal,
+            "due",
+          ),
+        );
+      }),
     );
     return sourceMaintenanceResult(sources, limit, outcomes);
   }
@@ -1036,7 +1069,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
     if (found.type === "oauth2-refresh-token") {
-      const status = await this.oauth?.status(this.oauthAccount(ref), signal);
+      const status = await withComputeAbortSignal(signal, async () =>
+        this.oauth?.status(this.oauthAccount(ref), signal),
+      );
       if (!status) {
         throw new ResourceStateConflictError("OAuth custody is unavailable.");
       }
@@ -1104,7 +1139,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         if (!this.oauth) {
           throw new ResourceStateConflictError("OAuth custody is unavailable.");
         }
-        await this.oauth.retire(this.oauthAccount(ref), signal);
+        await withComputeAbortSignal(signal, () =>
+          this.oauth!.retire(this.oauthAccount(ref), signal),
+        );
         await this.state.transact((unit) =>
           unit.credentialSources.confirmOAuthRevocation(
             ref.namespaceId,
@@ -1143,23 +1180,13 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         if (githubApp) {
           await this.retireGitHubAppCredential(stored, signal);
         }
-        // Erase material before deletion; an installation Secret may remain terminating under a finalizer.
+        // The private store owns material erasure and conditional retirement.
         await withoutMutationDeadline(() =>
           withComputeAbortSignal(signal, async () => {
             if (githubApp) {
               // Keep the marker until the Source transaction commits so a retry can see retirement.
               await this.store.update(stored, removedCredential);
               return;
-            }
-            try {
-              await this.store.update(stored, removedCredential);
-            } catch (updateError) {
-              signal.throwIfAborted();
-              try {
-                await this.store.create(stored, removedCredential);
-              } catch {
-                throw updateError;
-              }
             }
             signal.throwIfAborted();
             await this.store.delete(stored);

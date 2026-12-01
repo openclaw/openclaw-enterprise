@@ -15,7 +15,7 @@ export interface PrivateSecretStore {
   /** Replace the exact current private value atomically. */
   compareAndSwap(ref: PrivateSecretRef, expected: string, value: string): Promise<boolean>;
   withValue<T>(ref: PrivateSecretRef, use: (value: string) => Promise<T>): Promise<T>;
-  /** Cleanup also works when create succeeded but the response was lost. */
+  /** Retire owned material. A store may require committed ownership evidence after an uncertain create. */
   delete(ref: PrivateSecretRef): Promise<void>;
 }
 

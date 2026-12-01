@@ -114,6 +114,7 @@ jobs:
             qa.push(
               { installation: 'compose', preset: 'Codex', scenarios: 'console-secrets,agent-audit,http-chat', focused: false },
               { installation: 'kubernetes', preset: 'Codex', scenarios: 'console-secrets,http-chat,gateway-startup-credentials', focused: false },
+              { installation: 'kubernetes', preset: 'Codex', scenarios: 'vault-gateway-startup-credentials', focused: true },
               { installation: 'kubernetes', preset: 'OpenClaw', scenarios: 'http-chat', focused: true },
               { installation: 'compose', preset: 'OpenClaw', scenarios: 'http-chat', focused: true },
             );

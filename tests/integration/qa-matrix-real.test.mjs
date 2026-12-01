@@ -129,6 +129,18 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
   `;
   const observed = await f.execRole(agent, "gateway", ["node", "-e", script, variable]);
   assert.equal(observed.stdout.trim(), createHash("sha256").update(value).digest("hex"));
+  const replacement = `qa-gateway-${randomUUID()}`;
+  registerQaSecret(replacement);
+  await f.api("PATCH", `${base}/credential-sources/${source.id}`, { secret: replacement });
+  const retained = await f.execRole(agent, "gateway", ["node", "-e", script, variable]);
+  assert.equal(retained.stdout.trim(), createHash("sha256").update(value).digest("hex"));
+  await f.deployAndWait(agent);
+  const replaced = await f.execRole(agent, "gateway", ["node", "-e", script, variable]);
+  assert.equal(replaced.stdout.trim(), createHash("sha256").update(replacement).digest("hex"));
+  const replacementGateway = await f.pod(agent, "gateway");
+  const replacementSecret = replacementGateway.spec.containers
+    .find(({ name }) => name === "gateway")
+    .env.find(({ name }) => name === variable).valueFrom.secretKeyRef.name;
   await stopQaAgent(f, agent);
   await f.waitFor(
     "stopped revision Gateway credential Secret removal",
@@ -140,6 +152,22 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
           "get",
           "secret",
           projection.name,
+          "--ignore-not-found",
+          "-o",
+          "name",
+        )
+      ).trim(),
+  );
+  await f.waitFor(
+    "replacement Gateway credential Secret removal",
+    async () =>
+      !(
+        await f.kubectl(
+          "-n",
+          replacementGateway.metadata.namespace,
+          "get",
+          "secret",
+          replacementSecret,
           "--ignore-not-found",
           "-o",
           "name",
@@ -486,12 +514,26 @@ test(
                 selection.cells.some(
                   (cell) =>
                     cell.installation === installation &&
-                    cell.scenarios.includes("gateway-startup-credentials"),
+                    cell.scenarios.some((scenario) =>
+                      ["gateway-startup-credentials", "vault-gateway-startup-credentials"].includes(
+                        scenario,
+                      ),
+                    ),
                 )
               ) {
                 // The Sandbox-none launcher does not select TokenService. Qualify
                 // the supported OCC owner on this run-owned installation only.
                 fixture.configuration.drivers.token_service = { id: "occ", configuration: {} };
+              }
+              if (
+                selection.cells.some(
+                  (cell) =>
+                    cell.installation === installation &&
+                    cell.scenarios.includes("vault-gateway-startup-credentials"),
+                )
+              ) {
+                const { prepareQaVault } = await import("../helpers/qa-vault.mjs");
+                await prepareQaVault(fixture);
               }
               await prepareQaPluginCatalogs(fixture);
               return fixture;
@@ -751,7 +793,9 @@ test(
                 } else {
                   scenarios.push(
                     [
-                      "gateway-startup-credentials",
+                      selectedCell.scenarios.includes("vault-gateway-startup-credentials")
+                        ? "vault-gateway-startup-credentials"
+                        : "gateway-startup-credentials",
                       async (agent, step) => {
                         await step(
                           "Source authorization, native Gateway delivery and revision cleanup",

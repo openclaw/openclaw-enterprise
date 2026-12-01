@@ -729,6 +729,13 @@
       "when": 1787000000104,
       "tag": "0104_namespace_participants_ran",
       "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1787000000105,
+      "tag": "0105_private_secret_receipts",
+      "breakpoints": true
     }
   ]
 }

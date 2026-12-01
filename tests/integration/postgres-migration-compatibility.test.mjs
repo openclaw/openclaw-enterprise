@@ -1823,6 +1823,7 @@ test(
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
+      [104, "prePrivateSecretReceipts"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2625,6 +2626,7 @@ test(
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
+      [104, "prePrivateSecretReceipts"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4464,6 +4466,7 @@ test(
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
+      [104, "prePrivateSecretReceipts"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -4613,6 +4616,7 @@ test(
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
+      [104, "prePrivateSecretReceipts"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -4800,6 +4804,7 @@ test(
       [101, "preNamespacePluginReleases"],
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
+      [104, "prePrivateSecretReceipts"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });

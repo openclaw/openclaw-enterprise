@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: 2026-11-22
-last_updated_session: authoring-run/81ce6a62-aa40-44d2-8f4f-48c6b97428fc
+updated: 2026-11-30
+last_updated_session: authoring-run/0030610b-5a2d-4921-a07a-c3ca2a6ba52e
 ---
 
 # Managed static credential source custody flow
@@ -22,11 +22,7 @@ A caller enrolls a credential through the authenticated Namespace Source API. Th
 ## Flow
 
 ```mermaid
----
-config:
-  htmlLabels: true
----
-flowchart TB
+graph TD
   A["<b>Source API</b><br/>Write-only credential"] --> B["<b>OCC</b><br/>Authorize and audit request"]
   B --> C["<b>TokenService</b><br/>Create Source and credential"]
   C -->|commit ready Source| D["<b>OCC</b><br/>Grant creator and audit separately"]
@@ -51,7 +47,9 @@ flowchart TB
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`
 
-Startup binds the selected TokenService instance to the Secret Driver's private store and the PostgreSQL Source catalog. The Source address includes the owning Namespace. The store sits outside the Namespace's workload Secrets. API composition takes the `credential_proxy_delivery` capability from the validated registration with `require`, so it can bind update notifications before Sandbox selection. Worker installs TokenService for Source resolution and does not bind the native Proxy’s Source placement resolver. A Source pins the TokenService instance that created it. Changing Driver selection does not transfer custody.
+Startup binds the selected TokenService instance to the PostgreSQL Source catalog and either the Secret Driver's default private store or independently selected Vault KV v2. The Source address includes the owning Namespace. The store sits outside the Namespace's workload Secrets. API composition takes the `credential_proxy_delivery` capability from the validated registration with `require`, so it can bind update notifications before Sandbox selection. Worker installs TokenService for Source resolution and does not bind the native Proxy’s Source placement resolver. A Source pins the TokenService instance that created it. Changing Driver selection does not transfer custody.
+
+For Vault, `apps/controller/src/drivers/secret/vault.ts:VaultPrivateSecretStore` verifies retention and authenticates using the projected Kubernetes JWT. API creates the Vault-specific store marker; Worker reads it. `packages/occ/src/state/postgres-state.ts:withPrivateSecretReceipts` uses the active owner transaction, or opens a short standalone transaction. Reads require the exact owner, key creation time, and committed KV version. Writes use native CAS and save the returned version with owner state. A failed database acknowledgment leaves the old receipt, so a newer Vault value is refused. Retirement writes a value-free marker and retains its acknowledgment for retries. The [Vault guide](../guides/vault-private-store.md) owns manual recovery and store switching.
 
 ### 2. Create the Source
 
@@ -83,6 +81,8 @@ An authorized Agent draft can bind a ready same-Namespace Source by ID without r
 
 ## Debugging and Verification
 
+Use the [Vault custody lane and Gateway QA scenario](../testing/vault.md) for Vault-specific proof and its limits.
+
 Run `node --test tests/integration/postgres-staged-agent-credential-binding.test.ts` with the [PostgreSQL test environment](../testing/postgresql.md#postgresql-test-environment). It exercises real Fastify routes, PostgreSQL application-role persistence, Native IAM, concrete TokenService custody, sanitized reads, updates, denial audit, retirement, and Agent draft binding. Source DELETE coverage uses the selected OpenShell Proxy and production gRPC client against a controlled loopback service. The Secret Driver's Kubernetes API transport is also controlled. This does not establish live Kubernetes storage, native OpenShell deletion, runtime delivery, or model execution.
 
 ## Related docs
@@ -97,6 +97,8 @@ Run `node --test tests/integration/postgres-staged-agent-credential-binding.test
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-11-30 21:38: Add independent Vault custody and transaction-bound receipts. (authoring-run/0030610b-5a2d-4921-a07a-c3ca2a6ba52e - 3d50a534da03c0d897a935d193bba692583693f8)
 
 - 2026-11-22 12:28: Retire the selected Proxy delivery copy before TokenService removes Source custody. (authoring-run/81ce6a62-aa40-44d2-8f4f-48c6b97428fc - 802c9adb9)
 

@@ -1,0 +1,18 @@
+{
+  "env": {
+    "OCC_TEST_VAULT_REAL": "1"
+  },
+  "requiredEnv": ["OCC_TEST_VAULT_CONFIGURATION_FILE", "OCC_TEST_VAULT_ADMIN_TOKEN_FILE"],
+  "prepare": {
+    "postgres": true,
+    "requiresPreparedStateForFile": true
+  },
+  "files": [
+    {
+      "path": "tests/integration/postgres-vault-token-service.test.ts",
+      "expectedTests": [
+        "Vault custody commits with Source and Client owners and refuses unacknowledged versions"
+      ]
+    }
+  ]
+}
