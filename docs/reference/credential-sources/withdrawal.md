@@ -131,13 +131,21 @@ The Console's **Open chat** and **Open Agent UI** use a separate Gateway
 connection. After native revocation, Codex can keep retrying the model
 connection without naming the withdrawal.
 
-Other failures also return `503`. In the selected version's **Configuration
-snapshot**, find the Source ID under **Harness authentication**. With
-`agent:read`, check
-`occ --namespace NAMESPACE_ID agent credential-withdrawal get AGENT_ID SOURCE_ID`.
-If the withdrawal is `pending` or `revoked`, complete
-[Stop](../agents/deployment.md#stop-and-resume), check that the draft uses an
-authorized model Source, then select **Deploy new version**.
+Other failures also return `503`. Check the withdrawal before taking the Agent offline.
+
+1. In the selected version's **Configuration snapshot**, find the Source ID
+   under **Harness authentication**. This requires `agent_revision:read` on
+   that version. If you cannot open it, ask someone with that access for the ID.
+2. With `agent:read`, run
+   `occ --namespace NAMESPACE_ID agent credential-withdrawal get AGENT_ID SOURCE_ID`.
+   Check the returned revision ID and state.
+3. If the selected version's withdrawal is `pending` or `revoked` and you need
+   to restore chat, check the saved draft **before Stop**. Confirm it uses an
+   authorized model Source and someone can [deploy it](../agents/deployment.md).
+   Stop requires `agent:operate`. Deployment separately requires `agent:deploy`,
+   read access to the Configuration and the applicable Source permissions.
+4. Once the recovery plan is ready, complete
+   [Stop](../agents/deployment.md#stop-and-resume) and select **Deploy new version**.
 
 ## Related
 
