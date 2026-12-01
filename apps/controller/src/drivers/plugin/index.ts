@@ -47,7 +47,11 @@ import {
   type CodexPluginCatalogReader,
 } from "./runtime-translator.ts";
 import { NativeCodexPluginCatalogReader } from "./stdio-catalog-reader.ts";
-import { discoverHostedPlugins, getHostedPlugin } from "./hosted-catalog.ts";
+import {
+  CODEX_HOSTED_PLUGIN_API,
+  discoverHostedPlugins,
+  getHostedPlugin,
+} from "./hosted-catalog.ts";
 import { deniedOpenClawSelection, openClawToolDenialMessage } from "./openclaw-tool-denial.ts";
 import {
   openClawPluginSettingConflict,
@@ -616,6 +620,44 @@ export class CodexPluginDriver extends BundledPluginDriverBase implements Plugin
     ) {
       throw new PluginPolicyValidationError("approvers");
     }
+  }
+
+  hostedAccountRequests(selections: PluginDesiredState) {
+    const entries = Object.entries(selections);
+    if (!entries.some(([, selection]) => selection.enabled)) {
+      return [];
+    }
+
+    const request = (method: "GET" | "POST", path: string) => ({
+      method,
+      host: CODEX_HOSTED_PLUGIN_API.host,
+      port: CODEX_HOSTED_PLUGIN_API.port,
+      path: `${CODEX_HOSTED_PLUGIN_API.pathPrefix}${path}`,
+    });
+    // All selectable entries in the recorded catalog contain a hosted app. Codex checks
+    // the app and tool policy before it uses the shared MCP transport for a normal turn.
+    const requests = [
+      request("GET", "plugins/search"),
+      request("GET", "plugins/installed"),
+      request("POST", "apps/batch"),
+      request("POST", "mcp"),
+    ];
+    for (const [pluginId, selection] of entries) {
+      const id = pluginId.startsWith(`${this.id}:`) ? pluginId : `${this.id}:${pluginId}`;
+      const entry = OPENAI_CURATED_CATALOG.find((plugin) => plugin.id === id);
+      if (!entry?.remoteId || entry.available === false) {
+        throw new ConfigurationHarnessError(
+          "The selected Codex plugin has no approved hosted account routes.",
+        );
+      }
+      // Mixed selections need disabled entries' details to detect conflicting shared apps.
+      const detail = `plugins/${entry.remoteId}`;
+      requests.push(request("GET", detail));
+      if (selection.enabled) {
+        requests.push(request("POST", `${detail}/install`));
+      }
+    }
+    return requests;
   }
 
   validateAgentConfiguration(

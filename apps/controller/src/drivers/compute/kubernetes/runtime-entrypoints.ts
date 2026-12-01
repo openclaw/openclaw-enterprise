@@ -696,7 +696,13 @@ function pluginRuntimeHelpers(
   includeOpenClawInstaller: boolean,
   includeWorkspaceProbeTransport = false,
   inspectedWorkspace = false,
+  immutableProviderCommand = false,
 ): string {
+  // Provider-owned commands must match the stored admission byte for byte. Managed
+  // PAT launches already skip disabled-only preparation with the transport verifier.
+  const skipDisabledCatalog = immutableProviderCommand
+    ? ""
+    : " || !hasEnabledPluginSelections(runtime)";
   // Keep the shared OpenShell launcher within its command size limit.
   const transport = includeWorkspaceProbeTransport
     ? {
@@ -2271,7 +2277,7 @@ async function installCodexPlugins(runtime, failures = [], request) {
   if (Object.keys(selections).length > 0 && typeof request !== "function") {
     throw new Error("Codex plugin preparation requires a native request caller.");
   }
-  if (process.env.CODEX_LOGIN_MODE === "api_key") {
+  if (process.env.CODEX_LOGIN_MODE === "api_key"${skipDisabledCatalog}) {
     return disableCodexSelectionsWithoutChatGptLogin(selections, failures, request);
   }
   const deadline = Date.now() + CODEX_PLUGIN_RUNTIME_INSTALL_DEADLINE_MS;
@@ -4503,7 +4509,7 @@ const { mkdirSync, mkdtempSync, rmSync } = require("node:fs");
 const { spawn, spawnSync } = require("node:child_process");
 const { performance } = require("node:perf_hooks");
 
-${pluginRuntimeHelpers(!withNode)}
+${pluginRuntimeHelpers(!withNode, false, false, !computeOwned)}
 ${AUTH_PROBE_FAILURE_HELPER}
 ${CODEX_FAILURE_OUTPUT_CLASS_HELPER}
 ${CODEX_STDERR_FILTER_HELPER}
