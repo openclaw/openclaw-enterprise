@@ -163,19 +163,21 @@ The worker emits fixed operational event classes through the same logger:
   worker process ran. A restart resets them. Maintenance, cleanup, and stop
   work carry no deployment timing.
 
-  For Kubernetes channel egress, `channelPrepareMs` measures channel preparation
-  in this pass. It includes `channelWaitInstalledMs`, the time spent checking that
-  the expected Envoy configuration is installed across the egress fleet, including
-  validation and polling. Both durations use a monotonic clock and sum repeated
-  calls within the pass, including calls that fail. A step that did not run has no
-  field. Do not add these durations together or add them to `prepareMs`.
+  Kubernetes timings below sum monotonic milliseconds per pass, including failed
+  or yielded calls unless noted. Zero is measured. Missing means no qualifying
+  call. These times fall within `prepareMs`.
 
-  During a dedicated Kubernetes replacement, `predecessorHarnessStopMs`
-  measures the Worker’s call to `harness.stop` for the active predecessor.
-  The timer starts after the old Gateway Pods are gone. A successful return
-  records the duration, including any cleanup inside that call. Later removal
-  of staged credentials and channel retirement are outside the timer. This
-  interval is part of `prepareMs`. Paths that skip the call omit the field.
+  In a dedicated replacement, follow the active predecessor in order.
+
+  - `predecessorGatewayRemovalMs` covers removal, including waiting for Gateway Pods.
+  - With the workload Namespace present, `predecessorHarnessStopMs` covers successful
+    `harness.stop` calls once those Pods are gone. It includes internal cleanup and
+    excludes later staged credential removal.
+  - `predecessorChannelRetireMs` covers channel retirement, including its fleet wait.
+
+  For the incoming channel, `channelPrepareMs` includes `channelWaitInstalledMs`,
+  the time validating and polling for the expected Envoy configuration across
+  the fleet. Do not add the wait to the total.
 
   On a replacement, `predecessorStoppingAtMs` gives the Unix time in milliseconds
   when the database first recorded the old revision entering the
