@@ -4606,7 +4606,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             })),
         );
         if (modelTemplate) {
-          // Hold the approved version through COMMIT. Never wait here: a Template editor
+          // Hold the selected version through COMMIT. Never wait here: a Template editor
           // can hold this row while waiting for our session, or DELETE for our Source.
           const pinned = await client.query(
             `SELECT id FROM occ.connection_templates

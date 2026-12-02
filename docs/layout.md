@@ -87,6 +87,11 @@ such as `drivers/compute/index.ts` or `drivers/iam/index.ts`, containing that
 Driver's interface, request, context, and result types. The root `index.ts` retains
 shared resource definitions and the public package exports.
 
+`credential-clients.ts` defines Client registrations, `connection-templates.ts`
+defines Template versions, and `connections.ts` defines consent sessions. Their
+counterparts under `api/` define the HTTP schemas and share OAuth URL and scope
+schemas from `api/oauth.ts`.
+
 Within `packages/occ/src/`, `index.ts` defines the package exports and
 `controller.ts` implements the public controller methods. `controller-composition.ts`
 assembles the operations and shared services for one controller. `ports/` owns

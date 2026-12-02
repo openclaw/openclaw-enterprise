@@ -12,18 +12,22 @@ author: stevenlee-oai
 
 ## Summary
 
-Some OAuth providers document their endpoints without publishing discovery metadata.
-The [current issuer check](https://github.com/openclaw/openclaw-enterprise/pull/7384)
-prevents administrators from using these providers even with a manual Connection Template.
+An OAuth Client can serve several Connection Templates. Each Template uses one
+token URL, and each Client needs an explicit list of URLs trusted to receive
+its credentials.
 
-Let administrators set `allowedTokenUrls` when registering an OAuth Client. Each
-Template version specifies one `tokenUrl`. OpenClaw Control Plane (OCC) can use a
-Client with a Template only if their issuers match exactly and the list contains that URL.
+Set `allowedTokenUrls` when registering an OAuth Client. OpenClaw Control Plane
+(OCC) can use the Client with a Template only if their issuers match exactly
+and the list contains that version's `tokenUrl`. Renewal uses the original URL.
 
-Manual Templates can then work without discovery. For Model Context Protocol (MCP)
-Templates, OCC verifies metadata at setup and before code exchange. In both cases,
-OCC shows the exact callback URL to register with the provider. Refresh uses the
-saved token URL without fetching metadata again.
+For manual Templates, administrators enter the provider settings. This works
+even when the provider publishes no metadata. For Model Context Protocol (MCP)
+Templates, OCC verifies metadata at setup and before code exchange.
+
+OCC shows the exact callback URL to register with the provider. A manual
+Template gets a distinct callback by default. An administrator can choose the
+shared callback if the provider always returns its issuer. For MCP, verified
+metadata determines the choice.
 
 ## Why keep the allowlist on the Client?
 
@@ -55,8 +59,10 @@ Starting with the Template gives them the callback URL before they register the 
 
 1. **Save the Template.** For `manual`, the administrator sets the issuer, authorization
    URL, token URL and optional revocation URL. Manual Templates require no issuer
-   metadata at setup, exchange or refresh. The Google starter stays unavailable for
-   consent until an administrator reviews and saves it.
+   metadata at setup, exchange or refresh. The administrator chooses whether to
+   share a callback. The Google starter shows **Setup required** until an
+   administrator reviews and saves the full configuration. A rename keeps the
+   existing version and leaves setup incomplete.
 
    For `mcp_discovery`, OCC verifies the resource, issuer, advertised endpoints and
    authentication methods. Discovery requires public addresses. If discovery fails,
@@ -78,13 +84,14 @@ Starting with the Template gives them the callback URL before they register the 
 4. **Connect an account.** OCC offers only Clients whose issuer matches and whose list
    includes the Template's token URL. Existing scope, visibility, TokenService and
    authentication rules still apply at consent and callback. For MCP, OCC also
-   fetches fresh issuer metadata at callback to confirm the issuer, token URL and
-   authentication method. Complete these checks before reading a secret or sending
+   fetches fresh metadata at callback to confirm the issuer, authorization URL,
+   token URL, authentication method and support for issuer reporting. Complete these checks before reading a secret or sending
    the code and PKCE verifier.
 
 For both Client types, OCC checks `state` and exchanges the code using PKCE.
 Refresh reuses the Client, authentication method and Template version saved at
-consent. It sends the refresh token to that version's allowed URL without discovery.
+consent. It sends the refresh token to that version's allowed URL, even if issuer
+metadata changes or becomes unavailable.
 
 Every token request, including refresh, must verify HTTPS, pin the resolved address
 and refuse redirects. For MCP, the sender must also check that all resolved addresses
@@ -96,26 +103,34 @@ Register the exact URL shown on the Template version. OCC chooses the path when 
 the version and combines it with OCC's configured public origin. Adding another issuer
 cannot change the path.
 
-The callback must identify the expected authorization server, even in an Installation
-with one issuer. Some servers return their issuer in the OAuth response parameter
-`iss`. OCC uses the shared path only when verified MCP metadata advertises that
-behavior with `authorization_response_iss_parameter_supported: true`.
+OCC must identify the authorization server even in an Installation with one issuer.
+A shared callback relies on the [authorization response issuer parameter](https://www.rfc-editor.org/rfc/rfc9207.html)
+(`iss`). A distinct callback also works with servers that omit it.
 
-| Template version                                 | Callback path          | Issuer check                                                   |
-| ------------------------------------------------ | ---------------------- | -------------------------------------------------------------- |
-| MCP with advertised support                      | `/oauth/callback`      | Require `iss` to match the saved issuer exactly.               |
-| All manual Templates and all other MCP Templates | `/oauth/callback/<id>` | Allow missing `iss`. If present, require the same exact match. |
+- **Manual.** Leave **Use shared callback URL** off by default. Enable it only
+  when the provider returns the exact configured issuer in `iss` on every
+  authorization response, including errors. The administrator checks this
+  requirement against the provider's behavior.
+- **MCP discovery.** OCC chooses automatically. Use the shared callback only
+  when verified issuer metadata reports
+  `authorization_response_iss_parameter_supported: true`. Otherwise use a
+  distinct callback. Failed discovery still blocks setup.
 
-For example, suppose both teams use manual Templates with
-`https://login.example.org/authorize`. Their different token URLs give them different
-callback paths.
+| Saved `useSharedCallback` | Callback path          | Issuer check                                            |
+| ------------------------- | ---------------------- | ------------------------------------------------------- |
+| `false`                   | `/oauth/callback/<id>` | Allow missing `iss`. Require an exact match if present. |
+| `true`                    | `/oauth/callback`      | Require `iss` to match the saved issuer exactly.        |
+
+Suppose both teams leave the manual setting off and use
+`https://login.example.org/authorize`. Their different token URLs give them
+different callback paths.
 
 - Team A uses `/oauth/callback/Xhul5EOFX0P5wrIuAh8-IA`.
 - Team B uses `/oauth/callback/9d3NAqq5rXwEuASGauSxYA`.
 
 Register both URLs if the teams share one Client. Use separate registrations if the
 provider permits only one redirect URI. The [distinct redirect URI defense](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.4.2.2)
-requires each authorization server to accept only its own exact callbacks, across
+requires each authorization server to accept only its own exact derived URLs across
 all its Client registrations.
 
 ### How OCC derives the ID
@@ -131,8 +146,12 @@ ID for a different combination.
 At consent start, OCC saves the exact redirect URI with the browser session, state, Client
 and Template version. For both paths, OCC uses `state` to find the session and compares
 the actual callback origin and path with the saved URI, excluding OAuth response
-parameters. OCC rejects any route or issuer mismatch before reading the secret or
-sending the code. It uses the same saved `redirect_uri` for exchange.
+parameters. Check the path and issuer even on an error response. Reject mismatches
+and missing required issuers before reading the secret or sending the code. Never
+switch paths during an attempt. OCC uses the same saved `redirect_uri` for exchange.
+
+Changing the callback setting creates an immutable version. Later attempts use
+the new URL. Pending attempts keep the original URL and issuer checks.
 
 ## Interface changes
 
@@ -140,11 +159,15 @@ sending the code. It uses the same saved `redirect_uri` for exchange.
 
 - Require `allowedTokenUrls` at OAuth Client registration. Return it as read-only Client
   configuration and show it in the Console.
-- Keep `tokenUrl` on each Template version. Show whether an administrator configured
-  the version manually or OCC verified the endpoints through MCP discovery.
-- Replace the Installation-wide `meta.redirectUri` with a read-only `redirectUri` on
-  each OAuth Template version. Show it before Client registration. Static bearer
-  Templates have no callback.
+- Keep one `tokenUrl` on each OAuth Template version. Accept `useSharedCallback`
+  only with manual settings. Default it to `false`. Return the effective value
+  on both manual and MCP versions.
+- Return `configured` on OAuth versions. This indicates that an administrator
+  saved the settings. Check Client availability separately.
+- Replace the Installation-wide `meta.redirectUri` with a read-only `redirectUri`
+  on configured OAuth versions. Show it before Client registration. If OCC lacks
+  a public origin, omit the URL and show **Public origin required** in the Console.
+  Static Templates have no callback.
 
 ### IAM
 
@@ -157,9 +180,9 @@ permissions. They cannot add a URL to a Client.
 Store the allowlist on the Client. Keep registrations unique by scope, issuer and
 Client ID. A Client without a list cannot use any token URL.
 
-Record verified `iss` support on the immutable Template version. Eligibility queries
-must distinguish manual versions saved by an administrator, untouched starters
-and versions with verified MCP metadata. Reuse the consent session's `redirectUri`.
+Record the callback choice on each configured, immutable OAuth Template version.
+The mode identifies its source (administrator settings or verified MCP discovery).
+Exclude unconfigured versions from consent. Reuse the session's `redirectUri`.
 
 ### Driver contracts
 
@@ -197,8 +220,10 @@ renewal for public Clients, verify redirect refusal with a real Gateway.
 A single URL per Client would prevent the teams above from sharing a registration.
 An immutable list supports both teams without an update API.
 
-Using the saved token URL lets refresh continue during a discovery outage. OCC can
-also keep sending credentials to that URL after the issuer stops advertising it.
+The [earlier issuer check](https://github.com/openclaw/openclaw-enterprise/pull/7384)
+assumed every provider published metadata. The explicit list lets an administrator
+configure a provider from its documented endpoints. It also lets refresh continue
+during a metadata outage or after the provider stops advertising a token URL.
 If the URL is no longer trusted, retire the affected grants. To use a different
 URL, reconnect the accounts.
 
@@ -209,8 +234,20 @@ Remove `hasOtherConnectionIssuer` and the per-session `issuerRequired` flag.
 
 ## Switching to the new rules
 
-Expire pending consent attempts. Administrators register Clients with explicit token
-URLs and configure the displayed callbacks at the provider. Users then restart consent.
+Expire pending Template consent attempts during the upgrade. Leave earlier Client
+allowlists empty and earlier versions unconfigured. Never infer permission from a
+Template, a previous exchange or a newer registration.
+
+An incompatible grant requires fresh consent. Mark renewal as failed with
+`consent_upgrade_required` and recovery action `reauthorize`. Stop scheduling
+renewal. Refuse forced renewal, new Plugin selection and token resolution even
+while an access token is unexpired. Keep the Source available for removal.
+Credentials already delivered can remain valid at the provider. Built-in device
+login is unaffected.
+
+Retire affected Sources. Administrators save the Template settings, register the
+displayed callback with the provider and register Clients with explicit allowed
+URLs. Users reconnect and select the replacement Sources.
 
 ## Acceptance Criteria
 
@@ -224,8 +261,10 @@ URLs and configure the displayed callbacks at the provider. Users then restart c
 - **Client selection.** Reject an unlisted path for the same issuer and a listed URL
   for a different issuer. Check both selection and direct requests. Verify that OCC
   reads no secret and sends no grant to the refused endpoint.
-- **Template validation.** Block consent with the untouched starter. At MCP setup
-  and exchange, reject missing or inconsistent metadata and private addresses.
+- **Template validation.** Keep the starter unconfigured through a rename. Block
+  consent until an administrator saves its settings. Distinguish that case from
+  a configured Template missing a public origin. At MCP setup and exchange,
+  reject missing required metadata, inconsistent metadata and private addresses.
   Reject an advertised but unlisted token URL at Client selection. Never fall back
   to manual mode.
 - **MCP refresh.** Test public and confidential Clients, including delegated renewal
@@ -233,15 +272,22 @@ URLs and configure the displayed callbacks at the provider. Users then restart c
   offline. In both cases, verify that refresh contacts only the original allowed
   endpoint and makes no discovery request. Reject a private DNS answer, invalid TLS
   certificate or redirect. Verify that no credentials reach a redirect target.
-- **Callback validation.** With one issuer, require a matching `iss` on the shared path.
-  With multiple issuers, complete consent without `iss` on the saved derived path for
-  both manual and MCP Templates without advertised support. Reject a mismatched `iss`,
-  swapped path or wrong callback mode before secret access or token traffic. Verify
-  the exact `redirect_uri` at authorization and exchange.
+- **Callback choice.** Check the manual default and explicit opt-in. For MCP,
+  reject manual overrides and derive the choice from verified issuer metadata.
+  Check the effective value and callback URL in the API and Console.
+- **Callback validation.** With one or more issuers, test both modes on success
+  and provider errors. Require the exact issuer on the shared path. Accept its
+  omission on the derived path. Reject a mismatched issuer or swapped path before
+  secret access or token traffic. Verify the exact `redirect_uri` at authorization
+  and exchange.
 - **Callback stability.** Reproduce both example paths. Vary each URL separately and
   verify that the ID changes. Editing scopes preserves it. Force a collision and verify
   that OCC rejects the new version and preserves the original callback. An edit during
-  consent preserves the pending session's path. Sessions from before the switch must restart.
+  consent preserves the pending session's path and issuer checks.
+- **Upgrade.** Require earlier attempts to restart. Verify that a new Template
+  version cannot reactivate an incompatible grant. Check the recovery status,
+  absence of repeated renewals and refusal to serve even an unexpired token.
+  Remove the Source and reconnect with an explicit allowlist.
 - **Secret registration.** Register a confidential Client before creating any Template.
   Verify that the Driver receives the exact list. For a public Client, verify that OCC
   enforces the list without calling `registerClientSecret`.

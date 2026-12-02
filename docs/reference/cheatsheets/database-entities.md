@@ -186,7 +186,8 @@ Pins the saved OAuth configuration and the HTTPS destinations that can receive t
 
 - `template_id`, `version`, `mode`
 - `issuer`, `authorization_url`, `token_url`, `revocation_url`
-- `scopes`, `authorization_parameters`, `observed_metadata`, `callback_path` (null until approval)
+- `scopes`, `authorization_parameters`, `observed_metadata`
+- `callback_path` (`/oauth/callback` for a shared callback, an endpoint-specific path for a distinct callback, or null for an unconfigured version)
 - `destinations` (exact host, port, and path for each allowed HTTPS destination)
 - `created_at`
 

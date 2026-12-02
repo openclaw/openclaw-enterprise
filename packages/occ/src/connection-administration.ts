@@ -19,16 +19,17 @@ import { ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { lockNamespace } from "./resource-scope.ts";
 
-interface ApprovedTemplateSettings {
+interface OAuthTemplateSettings {
   readonly scopes: readonly string[];
   readonly authorizationParameters?: Readonly<Record<string, string>>;
 }
 type TemplateInput =
   | StaticKeyTemplateValues
-  | (ApprovedTemplateSettings &
+  | (OAuthTemplateSettings &
       (
         | {
             readonly mode: "manual";
+            readonly useSharedCallback?: boolean;
             readonly issuer: string;
             readonly authorizationUrl: string;
             readonly tokenUrl: string;
@@ -63,13 +64,13 @@ export interface OAuthIssuerOperations {
 async function effectiveConnectionTemplate(
   input: TemplateInput,
   discover: DiscoverMcp,
-  approved = true,
+  configured = true,
 ): Promise<ConnectionTemplateSettings> {
   if (input.mode === "static") {
     return { mode: input.mode, destinations: normalizeStaticKeyDestinations(input.destinations) };
   }
   const settings = {
-    approved,
+    configured,
     scopes: [...input.scopes],
     authorizationParameters: input.authorizationParameters ?? {},
   };
@@ -78,6 +79,7 @@ async function effectiveConnectionTemplate(
     values = {
       ...settings,
       mode: input.mode,
+      useSharedCallback: configured && input.useSharedCallback === true,
       issuer: input.issuer,
       authorizationUrl: input.authorizationUrl,
       tokenUrl: input.tokenUrl,
@@ -95,10 +97,10 @@ async function effectiveConnectionTemplate(
     const offered = [...observed.requestedScopes, ...(observed.resourceScopes ?? [])];
     const allowed = new Set(offered.length ? offered : observed.supportedScopes);
     const supported = observed.supportedScopes && new Set(observed.supportedScopes);
-    const approvedScopes = new Set(settings.scopes);
+    const configuredScopes = new Set(settings.scopes);
     if (
-      approvedScopes.size &&
-      observed.requestedScopes.some((scope) => !approvedScopes.has(scope))
+      configuredScopes.size &&
+      observed.requestedScopes.some((scope) => !configuredScopes.has(scope))
     ) {
       throw new ConnectionTemplateValidationError(
         "scopes",
@@ -117,6 +119,7 @@ async function effectiveConnectionTemplate(
     values = {
       ...settings,
       mode: input.mode,
+      useSharedCallback: configured && observed.authorizationResponseIssParameterSupported === true,
       issuer: observed.issuer,
       authorizationUrl: observed.authorizationUrl,
       tokenUrl: observed.tokenUrl,
@@ -201,12 +204,12 @@ export function createConnectionAdministration({
     principalId: string,
     input: CreateConnectionTemplateInput,
     discover: DiscoverMcp,
+    setup: "starter" | "configured",
     audit?: (id: string) => AuditEvent,
     holdSession?: (unit: PlatformUnitOfWork) => Promise<void>,
-    approved = true,
   ): Promise<Readonly<ConnectionTemplate>> {
     await authorizeAdministration(principalId);
-    const values = await effectiveConnectionTemplate(input, discover, approved);
+    const values = await effectiveConnectionTemplate(input, discover, setup === "configured");
     return transact(async (state) => {
       await authorizeAdministration(principalId);
       await lockTemplateScope(state, input.namespaceId);

@@ -2817,11 +2817,17 @@ export const oauthConnectionTemplateVersions = occSchema.table(
     index("oauth_template_callback_idx").on(table.callbackPath),
     check(
       "oauth_template_callback_shape",
-      sql`${table.callbackPath} IS NULL OR CASE
-        WHEN ${table.mode}='mcp_discovery' AND ${table.observedMetadata}->'authorizationResponseIssParameterSupported'='true'::jsonb
-          THEN ${table.callbackPath}='/oauth/callback'
-        ELSE ${table.callbackPath} ~ '^/oauth/callback/[a-zA-Z0-9_-]{22}$'
-      END`,
+      sql`${table.callbackPath} IS NULL OR (
+        (${table.callbackPath}='/oauth/callback' OR ${table.callbackPath} ~ '^/oauth/callback/[a-zA-Z0-9_-]{22}$')
+        AND (${table.mode}='manual' OR (
+          ${table.mode}='mcp_discovery'
+          AND jsonb_typeof(${table.observedMetadata}->'resource')='string'
+          AND jsonb_typeof(${table.observedMetadata}->'serverUrl')='string'
+          AND ${table.observedMetadata} @> jsonb_build_object('issuer',${table.issuer},'authorizationUrl',${table.authorizationUrl},'tokenUrl',${table.tokenUrl})
+          AND coalesce(${table.observedMetadata}->'authorizationResponseIssParameterSupported','false'::jsonb)
+            = to_jsonb(${table.callbackPath}='/oauth/callback')
+        ))
+      ) IS TRUE`,
     ),
     check(
       "oauth_connection_template_versions_discovery",

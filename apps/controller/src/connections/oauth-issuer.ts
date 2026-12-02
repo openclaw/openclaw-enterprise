@@ -27,7 +27,7 @@ function invalidIssuer(): never {
   );
 }
 
-/** Recheck the saved MCP issuer before exchanging a code. Refresh uses the approved URL directly. */
+/** Recheck the saved MCP issuer before exchanging a code. */
 export function revalidateOAuthTokenEndpoint(
   input: ConnectionTemplateValues & { readonly tokenEndpointAuthMethod: OAuthClientAuthMethod },
   signal?: AbortSignal,
@@ -55,7 +55,7 @@ export function revalidateOAuthTokenEndpoint(
   );
 }
 
-/** The caller supplies the exact token URL and mode from the approved immutable Template. */
+/** The caller supplies the exact token URL and mode from the saved Template version. */
 export function fetchOAuthTokenEndpoint(
   endpoint: Pick<ConnectionTemplateValues, "mode" | "tokenUrl">,
   init: RequestInit,

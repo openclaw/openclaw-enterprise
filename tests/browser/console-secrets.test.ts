@@ -177,7 +177,7 @@ test("Credentials opens the unified inventory and lets an Installation administr
     .and(page.locator('[aria-current="page"]'))
     .waitFor();
   await sections.getByRole("link", { name: "Connection templates" }).click();
-  await page.getByText("https://accounts.google.com · Review required", { exact: true }).waitFor();
+  await page.getByText("https://accounts.google.com · Setup required", { exact: true }).waitFor();
   const editGoogle = page.getByRole("button", { name: "Edit Google OAuth", exact: true });
   await editGoogle.click();
   const googleEditor = dialog(page, "Edit connection template");
@@ -185,7 +185,8 @@ test("Credentials opens the unified inventory and lets an Installation administr
     await googleEditor.getByLabel("Template availability").locator("option:checked").textContent(),
     "Installation-wide",
   );
-  assert.equal(await googleEditor.getByLabel("Callback URL").count(), 0);
+  assert.equal(await googleEditor.getByLabel("Callback URL", { exact: true }).count(), 0);
+  assert.equal(await googleEditor.getByLabel("Use shared callback URL").isChecked(), false);
   // Edit the installed template in place. Saving must not append another Google template.
   const summary = googleEditor.locator("summary").filter({ hasText: /^API destinations \(26\)$/ });
   const table = googleEditor.getByRole("table", { name: "HTTPS destinations" });
@@ -222,7 +223,8 @@ test("Credentials opens the unified inventory and lets an Installation administr
     ),
   );
   assert.equal(template.current.oauthClientId, undefined);
-  assert.equal(template.current.approved, true);
+  assert.equal(template.current.configured, true);
+  assert.equal(template.current.useSharedCallback, false);
   const callback = template.current.redirectUri;
   assert.equal(new URL(callback).origin, fixture.origin);
   assert.match(new URL(callback).pathname, /^\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
@@ -279,6 +281,56 @@ test("Credentials opens the unified inventory and lets an Installation administr
   );
   await page.getByRole("button", { name: "Create connection template" }).click();
   assert.equal(await editor.getByLabel("Template availability").inputValue(), "");
+});
+
+test("a manual OAuth template shares its callback only when the administrator selects it", async (t) => {
+  const fixture = await clientConsoleFixture(t, { publicOrigin: true });
+  const namespace = await fixture.createNamespace("Callback setup", { ready: true });
+  const { page } = await newPage(t, fixture, { browser });
+  const issuer = "https://identity.example.test";
+  const prefill = new URLSearchParams({
+    namespace: namespace.id,
+    create: "1",
+    issuer,
+    tokenUrl: issuer + "/token",
+    useSharedCallback: "true",
+  });
+  await login(page, fixture, "/console/credentials/connection-templates?" + prefill);
+  const create = dialog(page, "Create connection template");
+  const toggle = page.getByRole("checkbox", { name: "Use shared callback URL" });
+  const callback = page.getByLabel("Callback URL", { exact: true });
+
+  // A link can suggest endpoints. Only the administrator can opt into a shared callback.
+  assert.equal(await create.getByLabel("Issuer URL", { exact: true }).inputValue(), issuer);
+  assert.equal(await create.getByLabel("Token URL").inputValue(), issuer + "/token");
+  assert.equal(await toggle.isChecked(), false);
+  await create.getByText(/every authorization response, including errors/).waitFor();
+  await create.getByLabel("Template name").fill("Directory OAuth");
+  await create.getByLabel("Authorization URL").fill(issuer + "/authorize");
+  await create.getByRole("textbox", { name: "Host", exact: true }).fill("directory.example.test");
+  await toggle.check();
+  const mode = create.getByLabel("OAuth configuration");
+  await mode.selectOption("mcp_discovery");
+  assert.equal(await toggle.isVisible(), false);
+  await mode.selectOption("manual");
+  assert.equal(await toggle.isChecked(), true);
+  await create.getByRole("button", { name: "Create template", exact: true }).click();
+
+  const edit = page.getByRole("button", { name: "Edit Directory OAuth" });
+  await edit.click();
+  assert.equal(await toggle.isChecked(), true);
+  assert.equal(await callback.inputValue(), fixture.origin + "/oauth/callback");
+
+  // A callback change must hide the old URL and pass the newly saved URL into registration.
+  await toggle.uncheck();
+  assert.equal(await callback.count(), 0);
+  await page.getByRole("button", { name: "Save changes and register OAuth client" }).click();
+  const registration = dialog(page, "Register credential client");
+  const updated = await registration.getByLabel("Callback URL", { exact: true }).inputValue();
+  assert.match(new URL(updated).pathname, /^\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
+  await registration.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(await toggle.isChecked(), false);
+  assert.equal(await callback.inputValue(), updated);
 });
 
 test("an administrator manages Static Templates without OAuth client registration", async (t) => {
@@ -394,9 +446,9 @@ test("a template needs an explicit availability when the administrator has no Na
   await availability.selectOption({ label: "Installation-wide" });
   const policy = editor.getByLabel("OAuth scope limit");
   assert.equal(await policy.locator("option:checked").textContent(), "No template limit");
-  await policy.selectOption({ label: "Limit to approved scopes" });
+  await policy.selectOption({ label: "Limit to allowed scopes" });
   // Whitespace in a restricted allowlist can never turn into an unrestricted template.
-  const scopes = editor.getByLabel("Approved OAuth scopes");
+  const scopes = editor.getByLabel("Allowed OAuth scopes");
   await scopes.fill("   ");
   await save.click();
   assert.equal(await scopes.evaluate((el) => el === document.activeElement), true);
@@ -456,8 +508,8 @@ test("a template needs an explicit availability when the administrator has no Na
   );
   const savedPolicy = editing.getByLabel("OAuth scope limit");
   assert.equal(await savedPolicy.locator("option:checked").textContent(), "No template limit");
-  await savedPolicy.selectOption({ label: "Limit to approved scopes" });
-  await editing.getByLabel("Approved OAuth scopes").fill("tools.read");
+  await savedPolicy.selectOption({ label: "Limit to allowed scopes" });
+  await editing.getByLabel("Allowed OAuth scopes").fill("tools.read");
   const updated = responseTo(
     page,
     "PATCH",
@@ -470,7 +522,7 @@ test("a template needs an explicit availability when the administrator has no Na
   await page.getByRole("button", { name: "Edit Company tools" }).click();
   const reopened = dialog(page, "Edit connection template");
   assert.equal(await reopened.getByLabel("OAuth scope limit").inputValue(), "restricted");
-  assert.equal(await reopened.getByLabel("Approved OAuth scopes").inputValue(), "tools.read");
+  assert.equal(await reopened.getByLabel("Allowed OAuth scopes").inputValue(), "tools.read");
 });
 
 test("an administrator registers independent OAuth clients with exact availability", async (t) => {
@@ -513,7 +565,7 @@ test("an administrator registers independent OAuth clients with exact availabili
   }
   assert.equal((await page.locator("body").innerText()).includes(privateValue), false);
 
-  // A Client retained without approved URLs needs replacement. Rotation cannot enable it.
+  // A Client retained without allowed token URLs needs replacement. Rotation cannot enable it.
   await page.route(
     fixture.origin + "/credential-clients",
     async (route) => {
@@ -525,7 +577,7 @@ test("an administrator registers independent OAuth clients with exact availabili
     { times: 1 },
   );
   await page.reload();
-  await row.getByText(/No token URLs are approved/).waitFor();
+  await row.getByText(/This client has no allowed token URLs/).waitFor();
   assert.equal(await row.getByRole("button", { name: /Rotate/ }).count(), 0);
 
   // Client availability is independent of Template storage and follows the selected Namespace.
@@ -692,8 +744,13 @@ test("an administrator registers and rotates a verified GitHub App signing key",
   assert.equal((await page.locator("body").innerText()).includes("BEGIN PRIVATE KEY"), false);
 });
 
-for (const outcome of ["lost", "versionless", "mismatched"]) {
-  test(`a ${outcome} Template creation response does not start Client registration`, async (t) => {
+for (const outcome of [
+  "is lost",
+  "omits the version",
+  "changes the token URL",
+  "changes the callback policy",
+]) {
+  test(`Client registration stops if the Template response ${outcome}`, async (t) => {
     const { fixture, namespace } = await createReadyConsoleNamespace(t, "Registration recovery");
     const { page } = await newPage(t, fixture, { browser });
     await login(page, fixture, secretsUrl(namespace));
@@ -710,13 +767,16 @@ for (const outcome of ["lost", "versionless", "mismatched"]) {
       }
       const response = await route.fetch();
       assert.equal(response.status(), 201);
-      if (outcome === "lost") {
+      if (outcome === "is lost") {
         return route.abort("failed");
       }
-      const payload: { data: { current: { version?: number; tokenUrl: string } } } =
-        await response.json();
-      if (outcome === "versionless") {
+      const payload: {
+        data: { current: { version?: number; tokenUrl: string; useSharedCallback: boolean } };
+      } = await response.json();
+      if (outcome === "omits the version") {
         delete payload.data.current.version;
+      } else if (outcome === "changes the callback policy") {
+        payload.data.current.useSharedCallback = true;
       } else {
         payload.data.current.tokenUrl = "https://identity.example.test/other-token";
       }

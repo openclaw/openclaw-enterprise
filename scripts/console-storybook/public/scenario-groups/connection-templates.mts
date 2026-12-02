@@ -31,7 +31,7 @@ export const connectionTemplateScenarios = {
     group: "Pages/Credentials",
     name: "Connection templates",
     steps: [
-      "Compare the setup method, availability and version. Google OAuth still needs review. Edit Support MCP to copy its callback URL.",
+      "Compare the setup method, availability and version. Google OAuth still needs setup. Edit Support MCP to copy its callback URL.",
       "Open Edit on Reporting API to inspect its HTTP method, host, port, and exact path or subtree. Static templates do not have OAuth clients.",
       "Switch the Namespace in the header. Installation-wide templates remain available in every Namespace.",
     ],
@@ -69,7 +69,7 @@ export const connectionTemplateScenarios = {
     description: "The administrator sees Installation-wide and Engineering clients in one catalog.",
     steps: [
       "Compare the Availability cells for Repository automation and Engineering repository App.",
-      "Expand Allowed token URLs under Customer operations reporting. The two endpoints are read-only. Archived reports has no approved URL and needs a new registration.",
+      "Expand Allowed token URLs under Customer operations reporting. The two endpoints are read-only. Archived reports has no allowed token URLs and needs a new registration.",
       "Choose Register client. Switch between OAuth 2.0 and GitHub App and inspect each kind's write-only fields and shared Availability picker.",
     ],
   },
@@ -213,7 +213,29 @@ export const connectionTemplateScenarios = {
     oauthCatalog: "ready",
     actions: openTemplate,
     description:
-      "Enter the authorization server and endpoints, then add each destination as a host, port and path. Manual setup needs no discovery. The preview uses a sample callback.",
+      "Enter the authorization server, endpoints and destinations. Leave Use shared callback URL off unless the provider returns the exact issuer in every authorization response. The preview uses a sample callback.",
+  },
+  credentialsManualSharedCallback: {
+    group: "Pages/Credentials",
+    name: "Manual OAuth with a shared callback",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "manual-shared",
+    actions: [{ selector: '[aria-label="Edit Support OAuth"]', click: true }],
+    description:
+      "This simulated provider returns the exact Issuer URL in iss on every authorization response, including errors.",
+    steps: [
+      "Clear Use shared callback URL. The old URL disappears until you save.",
+      "Save the new version and reopen Support OAuth. Copy the new callback URL and register it with the provider.",
+    ],
+  },
+  credentialsMcpWithoutIssuer: {
+    group: "Pages/Credentials",
+    name: "MCP without issuer responses",
+    path: "/console/credentials/connection-templates",
+    oauthCatalog: "mcp-without-iss",
+    actions: [editMcp],
+    description:
+      "This simulated MCP provider does not advertise iss support. Discovery selects a callback URL specific to its endpoints.",
   },
   credentialsTemplateWithoutNamespace: {
     group: "Pages/Credentials",
@@ -225,16 +247,16 @@ export const connectionTemplateScenarios = {
     description:
       "An administrator without a current Namespace must choose availability before saving a template or registering its OAuth client.",
   },
-  credentialsApprovedScopeLimit: {
+  credentialsAllowedScopeLimit: {
     group: "Pages/Credentials",
-    name: "Limit to approved scopes",
+    name: "Limit to allowed scopes",
     path: "/console/credentials/connection-templates",
     oauthCatalog: "ready",
     actions: [
       ...openTemplate,
       { selector: "#connection-template-scope-limit", value: "restricted" },
     ],
-    description: "Select Limit to approved scopes to enter the OAuth scopes callers may request.",
+    description: "Select Limit to allowed scopes to enter the OAuth scopes callers may request.",
   },
   credentialsMcpDiscovery: {
     group: "Pages/Credentials",
@@ -269,6 +291,8 @@ export const connectionTemplateScenarios = {
     oauthCatalog?:
       | "ready"
       | "missing-origin"
+      | "manual-shared"
+      | "mcp-without-iss"
       | "error"
       | "unconfirmed-save"
       | "github-app-verification-failed"

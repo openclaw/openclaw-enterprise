@@ -136,7 +136,7 @@ test("Google deployment describes only exact reviewed credential requests", asyn
     ),
   );
 
-  // A broad approved Template must not turn an unreviewed Gmail route into an injection rule.
+  // A broadly configured Template must not turn an unreviewed Gmail route into an injection rule.
   assert.ok(
     gmail.some(
       ({ match }) =>
@@ -227,7 +227,8 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     config: {},
   };
   const common = {
-    approved: true,
+    configured: true,
+    useSharedCallback: false,
     version: 1,
     createdAt,
     scopes: [],
@@ -273,7 +274,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     { id: staticSlack.id, name: staticSlack.name },
   ]);
   assert.ok(googleSlot && slackSlot);
-  // Imported endpoints use the same Namespace-approved Templates, with no manifest credential.
+  // Imported endpoints use the same Templates configured for the Namespace, with no manifest credential.
   const release = {
     name: "Shared tools",
     digest: "a".repeat(64),
