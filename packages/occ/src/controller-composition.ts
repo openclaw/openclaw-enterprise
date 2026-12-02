@@ -1,4 +1,3 @@
-import { createPlatformUninstallOperations } from "./platform-uninstall.ts";
 import { driverOperation } from "./driver-operation.ts";
 import {
   parseRepositoryNetworkPolicyCeiling,
@@ -98,7 +97,11 @@ import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { createAgentQueries, type ActiveAgentRevisionSelection } from "./agent-queries.ts";
 import { createDeploymentChannelChecks } from "./deployment-channels.ts";
 import { createAgentDeploymentOperations } from "./agent-deployment-requests.ts";
-import type { AgentModelGrant, ModelCredentialPreset } from "./agent-deployment-admission.ts";
+import type {
+  AgentModelGrant,
+  ModelCredentialPreset,
+  ModelCredentialPresetInput,
+} from "./agent-deployment-admission.ts";
 import type { DeployAgentInput } from "./deployment-authorization.ts";
 import { createAgentDraftOperations } from "./agent-drafts.ts";
 import { createAgentPluginValidation } from "./agent-plugin-validation.ts";
@@ -186,11 +189,9 @@ export interface ControllerOptions {
   ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   readonly agentModelGrant?: AgentModelGrant;
-  readonly modelCredentialPreset?: (input: {
-    readonly presetId: string;
-    readonly configuration: Readonly<Record<string, unknown>>;
-    readonly harness: RevisionHarnessDescriptor;
-  }) => ModelCredentialPreset | undefined;
+  readonly modelCredentialPreset?: (
+    input: ModelCredentialPresetInput,
+  ) => ModelCredentialPreset | undefined;
   /** Bundled composition verifies finite Git Source coverage against the current Repo registry. */
   readonly repositoryCredentialAdmission?: StagedRepositoryCredentialAdmission;
   /** Qualify the exact selected native recipient without extending a Driver contract. */
@@ -1206,43 +1207,53 @@ export function createControllerComposition(
       principalId,
     );
   }
+  async function uninstallPlatformDriver(
+    principalId: string,
+    driverId: string,
+    signal: AbortSignal,
+    recordStart: () => Promise<void>,
+  ): Promise<string[]> {
+    await authority.authorize(principalId, "administer", {
+      kind: "installation",
+      id: admittedInstallation.id,
+    });
+    const driver = options.platformDrivers?.find((entry) => entry.id === driverId);
+    if (!driver) {
+      throw new ScopeViolationError("The Platform Driver is not installed.");
+    }
+    const namespaces = await transactions.read((view) => view.namespaces.listNamespaces());
+    // External cleanup cannot roll back. Record intent before the first effect.
+    await recordStart();
+    const failed: string[] = [];
+    for (const namespace of namespaces) {
+      try {
+        signal.throwIfAborted();
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+        await driver.uninstallNamespace({ namespace, signal: deadline });
+        deadline.throwIfAborted();
+      } catch {
+        // Driver errors can contain credentials. Report only the affected Namespace.
+        failed.push(namespace.id);
+      }
+    }
+    return failed;
+  }
   function observeNamespaceLifecycle(
     namespace: Readonly<Namespace>,
     target: "ready" | "deleted",
     signal: AbortSignal,
     record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
-    lifecycleOptions?: NamespaceLifecycleOptions,
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult | NamespaceDeleteResult> {
     const { compute, participants } = drivers.namespaceLifecycle(selectedCompute);
     return reconcileNamespaceLifecycle(
       compute,
-      participants.map((participant) => {
-        if (!(options.platformDrivers ?? []).some((driver) => driver.id === participant.id)) {
-          return participant;
-        }
-        return {
-          ...participant,
-          hooks: {
-            ...participant.hooks,
-            ensureNamespace: (context) =>
-              platformState.transact(
-                async (unit) => {
-                  await unit.installations.holdPlatformDriver(participant.id, "shared");
-                  if (await unit.installations.findPlatformUninstall(participant.id)) {
-                    return { namespaceId: context.namespace.id, namespaceReady: true };
-                  }
-                  return participant.hooks.ensureNamespace(context);
-                },
-                { readCommitted: true },
-              ),
-          },
-        };
-      }),
+      participants,
       namespace,
       target,
       signal,
       record,
-      lifecycleOptions,
+      options,
     );
   }
   function pendingOperations(): readonly Readonly<ReconciliationOperation>[] {
@@ -1265,12 +1276,6 @@ export function createControllerComposition(
     repositoryPolicy.bindInstallation(repositoryAdmission, backends);
   }
   return {
-    platformUninstall: createPlatformUninstallOperations(
-      admittedInstallation.id,
-      options.platformDrivers ?? [],
-      transactions,
-      authority,
-    ),
     installation: admittedInstallation,
     agentCredentialRetry,
     agentCredentialWithdrawal,
@@ -1284,6 +1289,7 @@ export function createControllerComposition(
     deploymentRequests,
     drivers,
     getInstallationDeploymentInventory,
+    uninstallPlatformDriver,
     iamPolicy,
     installationCapabilityQueries,
     namespaces,

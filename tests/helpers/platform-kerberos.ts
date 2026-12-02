@@ -463,54 +463,6 @@ export async function runPlatformKerberos(t: TestContext) {
     return object(result.body.data);
   };
   assert.equal((await request("GET", "/installation")).status, 200);
-  const space = await api("POST", "/namespaces", { name: `platform-${suffix}` }, 201);
-  const namespaceId = string(space.id);
-  const tenant = kubernetesNamespaceName(namespaceId);
-  cleanupState.tenants.push(tenant);
-  await waitFor("the managed tenant Namespace", async () => {
-    const spaces = array(
-      object(
-        JSON.parse(
-          await kubectl(
-            "get",
-            "namespaces",
-            "-l",
-            `openclaw.dev/namespace=${namespaceId}`,
-            "-o",
-            "json",
-          ),
-        ),
-      ).items,
-    );
-    return spaces.some((space) => object(space.metadata).name === tenant);
-  });
-  // Use the chart's actual roles and accounts, bound only in this tenant.
-  for (const [role, account] of [
-    ["worker", "worker"],
-    ["configuration", "api"],
-    ["api", "api"],
-  ]) {
-    await apply({
-      apiVersion: "rbac.authorization.k8s.io/v1",
-      kind: "RoleBinding",
-      metadata: { name: `proof-${role}`, namespace: tenant },
-      roleRef: {
-        apiGroup: "rbac.authorization.k8s.io",
-        kind: "ClusterRole",
-        name: `${release}-openclaw-tenant-${role}`,
-      },
-      subjects: [{ kind: "ServiceAccount", name: `openclaw-enterprise-${account}`, namespace }],
-    });
-  }
-  await waitFor(
-    "the API Namespace to become ready",
-    async () => (await api("GET", `/namespaces/${namespaceId}`)).status === "ready",
-  );
-  const saveSecret = (name: string, value: string) =>
-    api("POST", `/namespaces/${namespaceId}/secrets`, { name, value }, 201);
-  const model = await saveSecret("model", modelKey);
-  const keytabSecret = await saveSecret("keytab", keytab);
-  const base = `/namespaces/${namespaceId}`;
   const values = createNativeTopologyConfiguration(
     "codex",
     process.env.OCC_TEST_OPENAI_MODEL!,
@@ -528,12 +480,66 @@ export async function runPlatformKerberos(t: TestContext) {
       },
     },
   );
-  const saved = await api("POST", `${base}/configurations`, { kind: "agent", values }, 201);
-  const draft = {
-    configurationId: saved.id,
-    executionMode: "dedicated",
-    harnessAuth: { method: "api_key", source: model.ref },
+  const createTenant = async (name: string) => {
+    const space = await api("POST", "/namespaces", { name }, 201);
+    const namespaceId = string(space.id);
+    const tenant = kubernetesNamespaceName(namespaceId);
+    cleanupState.tenants.push(tenant);
+    await waitFor("the managed tenant Namespace", async () => {
+      const spaces = array(
+        object(
+          JSON.parse(
+            await kubectl(
+              "get",
+              "namespaces",
+              "-l",
+              `openclaw.dev/namespace=${namespaceId}`,
+              "-o",
+              "json",
+            ),
+          ),
+        ).items,
+      );
+      return spaces.some((space) => object(space.metadata).name === tenant);
+    });
+    // Use the chart's actual roles and accounts, bound only in this tenant.
+    for (const [role, account] of [
+      ["worker", "worker"],
+      ["configuration", "api"],
+      ["api", "api"],
+    ]) {
+      await apply({
+        apiVersion: "rbac.authorization.k8s.io/v1",
+        kind: "RoleBinding",
+        metadata: { name: `proof-${role}`, namespace: tenant },
+        roleRef: {
+          apiGroup: "rbac.authorization.k8s.io",
+          kind: "ClusterRole",
+          name: `${release}-openclaw-tenant-${role}`,
+        },
+        subjects: [{ kind: "ServiceAccount", name: `openclaw-enterprise-${account}`, namespace }],
+      });
+    }
+    await waitFor(
+      "the API Namespace to become ready",
+      async () => (await api("GET", `/namespaces/${namespaceId}`)).status === "ready",
+    );
+    const base = `/namespaces/${namespaceId}`;
+    const saveSecret = (name: string, value: string) =>
+      api("POST", `${base}/secrets`, { name, value }, 201);
+    const model = await saveSecret("model", modelKey);
+    const keytabSecret = await saveSecret("keytab", keytab);
+    const saved = await api("POST", `${base}/configurations`, { kind: "agent", values }, 201);
+    const draft = {
+      configurationId: saved.id,
+      executionMode: "dedicated",
+      harnessAuth: { method: "api_key", source: model.ref },
+    };
+    return { namespaceId, tenant, base, keytabSecret, draft };
   };
+  const { namespaceId, tenant, base, keytabSecret, draft } = await createTenant(
+    `platform-${suffix}`,
+  );
   const agent = await api("POST", `${base}/agents`, { ...draft, name: "ticket-client" }, 201);
   const agentId = string(agent.id);
   const path = `${base}/agents/${agentId}`;
@@ -620,17 +626,17 @@ export async function runPlatformKerberos(t: TestContext) {
   await pauseKdc("STOP");
   const pending = await api("POST", `${path}/deploy`, undefined, 202);
   let revisionId = string(pending.id);
-  const pods = async (role: string) =>
+  const pods = async (role: string, space = tenant, owner = agentId) =>
     array(
       object(
         JSON.parse(
           await kubectl(
             "-n",
-            tenant,
+            space,
             "get",
             "pods",
             "-l",
-            `openclaw.dev/agent=${agentId},openclaw.dev/workload-role=${role}`,
+            `openclaw.dev/agent=${owner},openclaw.dev/workload-role=${role}`,
             "-o",
             "json",
           ),
@@ -1051,86 +1057,23 @@ export async function runPlatformKerberos(t: TestContext) {
     throw turnError;
   }
 
-  // A second real tenant establishes Installation-wide scope. Bind only the
-  // chart's existing roles; the source keytabs remain operator-owned Secrets.
-  const secondSpace = await api("POST", "/namespaces", { name: `platform-second-${suffix}` }, 201);
-  const secondId = string(secondSpace.id);
-  const secondTenant = kubernetesNamespaceName(secondId);
-  cleanupState.tenants.push(secondTenant);
-  await waitFor("second backing Namespace", async () => {
-    try {
-      return Boolean(await resource("namespace", secondTenant));
-    } catch {
-      return false;
-    }
-  });
-  const bindSecondWorker = () =>
-    apply({
-      apiVersion: "rbac.authorization.k8s.io/v1",
-      kind: "RoleBinding",
-      metadata: { name: "proof-worker", namespace: secondTenant },
-      roleRef: {
-        apiGroup: "rbac.authorization.k8s.io",
-        kind: "ClusterRole",
-        name: `${release}-openclaw-tenant-worker`,
-      },
-      subjects: [{ kind: "ServiceAccount", name: "openclaw-enterprise-worker", namespace }],
-    });
-  await bindSecondWorker();
-  for (const role of ["api", "configuration"]) {
-    await apply({
-      apiVersion: "rbac.authorization.k8s.io/v1",
-      kind: "RoleBinding",
-      metadata: { name: `proof-${role}`, namespace: secondTenant },
-      roleRef: {
-        apiGroup: "rbac.authorization.k8s.io",
-        kind: "ClusterRole",
-        name: `${release}-openclaw-tenant-${role}`,
-      },
-      subjects: [{ kind: "ServiceAccount", name: "openclaw-enterprise-api", namespace }],
-    });
-  }
-  await waitFor(
-    "second Namespace readiness",
-    async () => (await api("GET", `/namespaces/${secondId}`)).status === "ready",
-  );
-  const secondBase = `/namespaces/${secondId}`;
-  const secondModel = await api(
-    "POST",
-    `${secondBase}/secrets`,
-    { name: "model", value: modelKey },
-    201,
-  );
-  const secondKeytab = await api(
-    "POST",
-    `${secondBase}/secrets`,
-    { name: "keytab", value: keytab },
-    201,
-  );
-  const secondConfiguration = await api(
-    "POST",
-    `${secondBase}/configurations`,
-    { kind: "agent", values },
-    201,
-  );
+  const second = await createTenant(`platform-second-${suffix}`);
   const secondAgent = await api(
     "POST",
-    `${secondBase}/agents`,
+    `${second.base}/agents`,
     {
+      ...second.draft,
       name: "second-ticket-client",
-      configurationId: secondConfiguration.id,
-      executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: secondModel.ref },
       platformDrivers: ["tickets"],
     },
     201,
   );
-  const secondPath = `${secondBase}/agents/${string(secondAgent.id)}`;
+  const secondPath = `${second.base}/agents/${string(secondAgent.id)}`;
   approvedBindings.push({
     ...approved,
-    namespaceId: secondId,
+    namespaceId: second.namespaceId,
     agentId: string(secondAgent.id),
-    secretId: string(secondKeytab.id),
+    secretId: string(second.keytabSecret.id),
   });
   await projectApproval(true);
   // The first and unrelated Agents already have runtime credentials. The first has historical revisions.
@@ -1147,25 +1090,8 @@ export async function runPlatformKerberos(t: TestContext) {
       180000,
     );
   }
-  const harnessPods = async (targetTenant: string, targetAgent: string) =>
-    array(
-      object(
-        JSON.parse(
-          await kubectl(
-            "-n",
-            targetTenant,
-            "get",
-            "pods",
-            "-l",
-            `openclaw.dev/agent=${targetAgent},openclaw.dev/workload-role=agent`,
-            "-o",
-            "json",
-          ),
-        ),
-      ).items,
-    );
   const runningHarness = async (targetTenant: string, targetAgent: string) => {
-    const live = (await harnessPods(targetTenant, targetAgent)).filter(
+    const live = (await pods("agent", targetTenant, targetAgent)).filter(
       (pod) => !object(pod.metadata).deletionTimestamp && object(pod.status).phase === "Running",
     );
     assert.equal(live.length, 1, "expected one running Harness before uninstall");
@@ -1173,7 +1099,7 @@ export async function runPlatformKerberos(t: TestContext) {
   };
   const selected = [
     { targetTenant: tenant, targetAgent: agentId },
-    { targetTenant: secondTenant, targetAgent: string(secondAgent.id) },
+    { targetTenant: second.tenant, targetAgent: string(secondAgent.id) },
   ];
   // Prove the selectors find both live companions before relying on an empty result.
   for (const { targetTenant, targetAgent } of selected) {
@@ -1187,110 +1113,80 @@ export async function runPlatformKerberos(t: TestContext) {
   );
   const unrelatedRevision = (await api("GET", otherPath)).activeRevisionId;
   assert.ok(unrelatedRevision);
-  // Remove only this run's worker binding. A real Kubernetes authorization
-  // failure must leave cleanup pending and must survive worker restart.
-  await kubectl("-n", secondTenant, "delete", "rolebinding", "proof-worker");
-  const race = await Promise.all([
-    request("POST", "/platform-drivers/tickets/uninstall"),
-    request("POST", `${path}/deploy`),
-  ]);
-  assert.equal(race[0]!.status, 202);
-  // Admission can win before the uninstall record commits. A later admission
-  // fails with the same hidden-resource response as other scope violations.
-  if (race[1]!.status !== 202) {
-    assert.equal(race[1]!.status, 404);
-    assert.equal(asRecord(race[1]!.body.error)?.code, "NOT_FOUND");
-  }
-  await waitFor(
-    "partial uninstall failure",
-    async () => {
-      const progress = await api("GET", "/platform-drivers/tickets");
-      return (
-        progress.state !== "uninstalled" &&
-        array(progress.remainingRevisions).some((scope) => scope.namespaceId === secondId) &&
-        Boolean(progress.failure)
-      );
-    },
-    120000,
-  );
-  await kubectl("-n", namespace, "rollout", "restart", "deployment/openclaw-enterprise-worker");
-  await kubectl(
-    "-n",
-    namespace,
-    "rollout",
-    "status",
-    "deployment/openclaw-enterprise-worker",
-    "--timeout=120s",
-  );
-  assert.notEqual((await api("GET", "/platform-drivers/tickets")).state, "uninstalled");
-  await bindSecondWorker();
-  await api("POST", "/platform-drivers/tickets/uninstall", undefined, 202);
-  await waitFor(
-    "uninstall completes after restoring worker access",
-    async () => (await api("GET", "/platform-drivers/tickets")).state === "uninstalled",
-    180000,
-  );
-  const completed = await api("POST", "/platform-drivers/tickets/uninstall");
-  assert.equal(completed.state, "uninstalled");
-  assert.deepEqual(completed.remainingRevisions, []);
-  assert.deepEqual(completed.remainingNamespaces, []);
-  const assertRuntimeRemoved = async () => {
-    const survivingPod = await runningHarness(tenant, string(other.id));
-    assert.equal(object(survivingPod.metadata).uid, unrelatedUid, "unrelated Harness was replaced");
-    for (const { targetTenant, targetAgent } of selected) {
-      assert.equal(
-        (await harnessPods(targetTenant, targetAgent)).length,
-        0,
-        "selected Harness still exists",
-      );
-      for (const kind of ["secrets", "networkpolicies"]) {
-        const items = array(
-          object(JSON.parse(await kubectl("-n", targetTenant, "get", kind, "-o", "json"))).items,
-        );
-        assert.ok(
-          !items.some((item) => String(object(item.metadata).name).startsWith("platform-")),
-          "uninstall must remove companion Pods, projected keytabs, and lease Secrets",
-        );
-      }
-    }
+  const sourceIdentity = async (space: string, id: string) => {
+    const identity = (
+      await kubectl(
+        "-n",
+        space,
+        "get",
+        "secrets",
+        "-l",
+        `openclaw.dev/secret=${id}`,
+        "-o",
+        "jsonpath={range .items[*]}{.metadata.uid}{' '}{.metadata.resourceVersion}{end}",
+      )
+    ).trim();
+    assert.match(identity, /^[^ ]+ [^ ]+$/);
+    return identity;
   };
-  await assertRuntimeRemoved();
-  assert.equal(
-    (await api("GET", `${base}/secrets/${string(keytabSecret.id)}`)).id,
-    keytabSecret.id,
-  );
-  assert.equal(
-    (await api("GET", `${secondBase}/secrets/${string(secondKeytab.id)}`)).id,
-    secondKeytab.id,
-  );
-  assert.equal((await api("GET", otherPath)).activeRevisionId, unrelatedRevision);
-  // Static configuration is unchanged. Restart both processes and prove the
-  // completed record still blocks admission instead of re-enabling the Driver.
-  for (const component of ["api", "worker"]) {
-    await kubectl(
-      "-n",
-      namespace,
-      "rollout",
-      "restart",
-      `deployment/openclaw-enterprise-${component}`,
-    );
-    await kubectl(
-      "-n",
-      namespace,
-      "rollout",
-      "status",
-      `deployment/openclaw-enterprise-${component}`,
-      "--timeout=120s",
+  const sources = () =>
+    Promise.all([
+      sourceIdentity(tenant, string(keytabSecret.id)),
+      sourceIdentity(second.tenant, string(second.keytabSecret.id)),
+    ]);
+  const originalSources = await sources();
+
+  // The operator stops new use and waits for normal withdrawal to retire both
+  // revisions before calling the Namespace hook. No other writer uses this fixture.
+  await projectApproval(false);
+  for (const target of [path, secondPath]) {
+    await api("PATCH", target, { platformDrivers: [] });
+  }
+  for (const { targetTenant, targetAgent } of selected) {
+    await waitFor(
+      "ordinary retirement removes the companion, projections and lease",
+      async () => {
+        if ((await pods("agent", targetTenant, targetAgent)).length) {
+          return false;
+        }
+        const names = await kubectl(
+          "-n",
+          targetTenant,
+          "get",
+          "secrets,networkpolicies",
+          "-o",
+          "name",
+        );
+        return !names.includes("/platform-");
+      },
+      120000,
     );
   }
-  await assertRuntimeRemoved();
-  const repeated = await api("POST", "/platform-drivers/tickets/uninstall");
-  assert.equal(repeated.requestedAt, completed.requestedAt);
-  const refused = await request("POST", `${path}/deploy`);
-  assert.equal(refused.status, 404);
-  assert.equal(asRecord(refused.body.error)?.code, "NOT_FOUND");
-  assert.equal((await api("GET", path)).id, agentId);
+  const uninstall = () => request("POST", "/platform-drivers/tickets/uninstall");
+  assert.equal((await uninstall()).status, 204);
+  assert.equal((await uninstall()).status, 204);
+
+  // Static configuration still owns the registration. Remove it and roll out
+  // both processes before allowing new deployments.
+  const drivers = { ...configuration.drivers, platform: undefined };
+  await apply({
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: { name: "occ-installation-startup", namespace },
+    stringData: { "installation.yaml": JSON.stringify({ ...configuration, drivers }) },
+  });
+  for (const component of ["api", "worker"]) {
+    const deployment = `deployment/openclaw-enterprise-${component}`;
+    await kubectl("-n", namespace, "rollout", "restart", deployment);
+    await kubectl("-n", namespace, "rollout", "status", deployment, "--timeout=120s");
+  }
+  const removed = await uninstall();
+  assert.equal(removed.status, 404);
+  assert.equal(asRecord(removed.body.error)?.code, "NOT_FOUND");
+  assert.deepEqual(await sources(), originalSources);
+  assert.equal((await api("GET", otherPath)).activeRevisionId, unrelatedRevision);
+  assert.equal(object((await runningHarness(tenant, string(other.id))).metadata).uid, unrelatedUid);
   t.diagnostic(
-    "Two-Namespace uninstall, racing admission, RBAC cleanup retry, restart, repeated completion, source preservation, and unrelated workload checks passed.",
+    "Operator drain, repeated Namespace cleanup, configuration removal and resource preservation passed.",
   );
 }

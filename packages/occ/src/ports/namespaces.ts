@@ -5,14 +5,10 @@ export interface NamespaceReadRepository {
   findNamespace(namespaceId: string): Promise<Readonly<Namespace> | undefined>;
   listNamespaces(): Promise<readonly Readonly<Namespace>[]>;
   /**
-   * The stored row, including persistence-only facts the public projection omits.
-   * Uninstall may include a tombstone to finish external Namespace cleanup.
+   * The full live row, including persistence-only facts the public projection omits.
    * Only the lifecycle decision reads it; public reads never return this shape.
    */
-  findNamespaceRecord(
-    namespaceId: string,
-    options?: { readonly includeDeleted?: boolean },
-  ): Promise<Readonly<PersistedNamespace> | undefined>;
+  findNamespaceRecord(namespaceId: string): Promise<Readonly<PersistedNamespace> | undefined>;
 }
 
 /**

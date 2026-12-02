@@ -85,8 +85,6 @@ export function bindPlatformUnitOfWork(
     installations: bindRepository(repositories.installations, lifetime, [
       ...platformReadMethods.installations,
       "createInstallation",
-      "holdPlatformDriver",
-      "savePlatformUninstall",
       "selectTokenServiceInstance",
       "holdPrincipalAccount",
       "holdAuthenticationSession",

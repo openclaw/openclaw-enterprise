@@ -242,12 +242,13 @@ export class OpenClawController {
     return this.composition.validateBackendConfiguration();
   }
 
-  async getPlatformDriver(principalId: string, driverId: string) {
-    return this.composition.platformUninstall.get(principalId, driverId);
-  }
-
-  async uninstallPlatformDriver(principalId: string, driverId: string) {
-    return this.composition.platformUninstall.uninstall(principalId, driverId);
+  async uninstallPlatformDriver(
+    principalId: string,
+    driverId: string,
+    signal: AbortSignal,
+    recordStart: () => Promise<void>,
+  ) {
+    return this.composition.uninstallPlatformDriver(principalId, driverId, signal, recordStart);
   }
 
   async getInstallation(principalId: string): Promise<Readonly<Installation>> {

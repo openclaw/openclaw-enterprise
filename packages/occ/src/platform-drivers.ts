@@ -105,10 +105,6 @@ export async function admitPlatformDrivers(
     agent.executionMode,
     compute,
   )) {
-    await state.installations.holdPlatformDriver(driver.id, "shared");
-    if (await state.installations.findPlatformUninstall(driver.id)) {
-      throw new ScopeViolationError("The Platform Driver is uninstalling or uninstalled.");
-    }
     const resolved: PlatformSecret[] = [];
     const snapshot = await driver.admit(scope, async (id, digest) => {
       // The installed Driver selects the input under operator policy. Ordinary Agent

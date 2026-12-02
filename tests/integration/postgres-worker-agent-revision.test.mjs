@@ -6,7 +6,6 @@ import { GitHubNativeRepositorySender } from "../../apps/controller/src/drivers/
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-import { reconcilePlatformUninstalls } from "../../apps/controller/src/worker/platform-uninstall.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { createResourceScope } from "../fixtures/repository-credentials/resources.ts";
 import test, { after } from "node:test";
@@ -1781,8 +1780,26 @@ revisionTest(
     assert.equal((await fixture.currentAgent(owner)).activeRevisionId, undefined);
     assert.equal((await fixture.currentAgent(owner)).desiredRuntimeState, "stopped");
 
-    const unknownOwner = await fixture.agent("unknown-platform", { executionMode: "dedicated" });
     await fixture.stop();
+    // An operator must be able to finish an already recorded withdrawal after
+    // a Harness upgrade. The old version still cannot start.
+    const historical = await fixture.revision(owner, 2, {
+      harness: { ...fixture.productionHarness, version: "0.9.0", mode: "dedicated" },
+      platform: snapshot("kerberos"),
+    });
+    await fixture.state.transactWithQueue((_unit, queue) =>
+      queue.markPlatformWithdrawn(historical),
+    );
+    await fixture.start(compute);
+    await fixture.work(historical, "failed_permanent");
+    assert.equal(
+      (await fixture.workResult(historical)).rows[0].reason_code,
+      "PLATFORM_AUTHORITY_WITHDRAWN",
+    );
+    assert.ok(stopped.includes(historical.id));
+    await fixture.stop();
+
+    const unknownOwner = await fixture.agent("unknown-platform", { executionMode: "dedicated" });
     const unknown = await fixture.revision(unknownOwner, 1, { platform: snapshot("unknown") });
     await fixture.state.transactWithQueue(async (_unit, queue) => {
       await queue.markPlatformWithdrawn(unknown);
@@ -1799,135 +1816,6 @@ revisionTest(
     });
     assert.ok(stopped.includes(unknown.id));
     assert.deepEqual(starts, []);
-  },
-);
-
-revisionTest(
-  "uninstall sweeps rotate a failed schedule, avoid duplicates, and admit unrelated claims",
-  async (f, t) => {
-    const owner = await f.agent("sweep-target", { executionMode: "dedicated" });
-    const other = await f.agent("sweep-unrelated");
-    const snapshot = (scope) => ({
-      ...scope,
-      id: "tickets",
-      implementation: "uninstall-fixture",
-      settings: {},
-      runtime: {
-        secrets: [],
-        ephemeral: [],
-        mounts: [],
-        environment: [],
-        egress: [],
-        companion: { image: "fixture", command: ["fixture"] },
-        condition: { path: "/ready", maxAgeSeconds: 10 },
-      },
-    });
-    let namespaces = 0;
-    const driver = {
-      id: "tickets",
-      implementation: "uninstall-fixture",
-      capability: "platform",
-      namespaceLifecycleHooks: {
-        async ensureNamespace({ namespace }) {
-          return { namespaceId: namespace.id, namespaceReady: true };
-        },
-      },
-      async admit(scope) {
-        return snapshot(scope);
-      },
-      async authorize() {
-        return "allowed";
-      },
-      async prepare() {},
-      async cleanup() {},
-      async uninstallNamespace({ namespace }) {
-        namespaces++;
-        return { namespaceId: namespace.id, namespaceDeleted: true };
-      },
-    };
-    const revisions = [];
-    for (let i = 1; i <= 19; i++) {
-      revisions.push(await f.revision(owner, i, { platform: (scope) => [snapshot(scope)] }));
-    }
-    // Only the new uninstall work may retire this history during the test.
-    await f.observerPool.query(
-      "UPDATE occ.controller_work SET available_at = clock_timestamp() + interval '1 day' WHERE agent_id = $1",
-      [owner.id],
-    );
-    const otherRevision = await f.revision(other, 1);
-    const now = new Date().toISOString();
-    const record = {
-      driverId: driver.id,
-      implementation: driver.implementation,
-      state: "uninstalling",
-      requestedBy: f.actor.id,
-      requestedAt: now,
-      updatedAt: now,
-      attempt: 1,
-      dependentAgents: [{ namespaceId: owner.namespaceId, agentId: owner.id }],
-      remainingNamespaces: [owner.namespaceId],
-      remainingRevisions: revisions.map(({ id }) => ({
-        namespaceId: owner.namespaceId,
-        agentId: owner.id,
-        revisionId: id,
-      })),
-    };
-    await f.state.transact((unit) => unit.installations.savePlatformUninstall(record));
-    const status = () =>
-      f.state.read((view) => view.installations.findPlatformUninstall(driver.id));
-    const prototype = f.PostgresWorkQueue.prototype;
-    const enqueue = prototype.enqueue;
-    const attempts = new Map();
-    let blocked = true;
-    t.mock.method(prototype, "enqueue", async function (input, ...args) {
-      if (input.idempotencyKey.includes(":platform-uninstall:")) {
-        attempts.set(input.revisionId, (attempts.get(input.revisionId) ?? 0) + 1);
-        if (blocked && input.revisionId === revisions[0].id) {
-          throw new Error("one revision cannot be scheduled");
-        }
-      }
-      return enqueue.call(this, input, ...args);
-    });
-    const sweep = () =>
-      reconcilePlatformUninstalls(f.state, [driver], new AbortController().signal);
-    await sweep();
-    assert.ok(
-      attempts.size > 0 && attempts.size < revisions.length,
-      "one pass must not schedule all history",
-    );
-    assert.equal((await status()).failure, "PLATFORM_REVISION_CLEANUP_PENDING");
-    assert.equal((await status()).remainingRevisions.length, revisions.length);
-    assert.notEqual((await status()).remainingRevisions[0].revisionId, revisions[0].id);
-    await sweep();
-    await sweep();
-    assert.equal(
-      attempts.size,
-      revisions.length,
-      "later rows must get a turn despite the bad head row",
-    );
-    assert.equal(namespaces, 0);
-    const compute = { ...f.compute, admitPlatform() {} };
-    await f.start(compute, {
-      transformDrivers: (drivers) => ({ ...drivers, platformDrivers: [driver] }),
-    });
-    await f.work(otherRevision, "succeeded");
-    await waitFor("only the blocked revision remains", async () => {
-      const saved = await status();
-      return saved.remainingRevisions.length === 1 &&
-        saved.remainingRevisions[0].revisionId === revisions[0].id
-        ? true
-        : undefined;
-    });
-    assert.equal(namespaces, 0);
-    assert.equal((await f.currentAgent(other)).activeRevisionId, otherRevision.id);
-    for (const revision of revisions.slice(1)) {
-      assert.equal(attempts.get(revision.id), 1, "do not enqueue scheduled cleanup again");
-    }
-    blocked = false;
-    await waitFor("namespace cleanup runs once after the last revision", async () =>
-      (await status()).state === "uninstalled" ? true : undefined,
-    );
-    assert.equal(namespaces, 1);
   },
 );
 
@@ -2004,10 +1892,8 @@ revisionTest(
         return decision;
       },
       async prepare() {},
+      async uninstallNamespace() {},
       async cleanup() {},
-      async uninstallNamespace({ namespace }) {
-        return { namespaceId: namespace.id, namespaceDeleted: true };
-      },
     };
     const compute = {
       ...fixture.compute,

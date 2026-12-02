@@ -1077,7 +1077,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     }
   }
 
-  function pluginDiscoveryRequestSignal(reply: FastifyReply): AbortSignal {
+  function requestDisconnectSignal(reply: FastifyReply): AbortSignal {
     // The POST can finish parsing and its client disconnect while IAM resolves the caller.
     if (reply.raw.destroyed) {
       return AbortSignal.abort();
@@ -1954,50 +1954,47 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       return;
     }
 
+    if (operation.operationId === "uninstallPlatformDriver") {
+      const driverId = params.driverId!;
+      const target = { kind: "installation" as const, id: controller.installation.id };
+      const failed = await controller.uninstallPlatformDriver(
+        context.actorId,
+        driverId,
+        requestDisconnectSignal(reply),
+        () =>
+          options.auditSink.append(
+            event(operation, request, target, "access", context, undefined, {
+              outcome: "success",
+              details: { driverId, phase: "started" },
+            }),
+          ),
+      );
+      const remaining = { kind: "namespace", count: failed.length, ids: failed.slice(0, 20) };
+      await options.auditSink.append(
+        event(operation, request, target, "mutation", context, undefined, {
+          outcome: failed.length ? "failure" : "success",
+          details: { driverId, failedCount: remaining.count, failedNamespaceIds: remaining.ids },
+        }),
+      );
+      if (failed.length) {
+        const error = failure(
+          503,
+          "DEPENDENCY_UNAVAILABLE",
+          "Platform Driver cleanup is incomplete. Keep the Driver configured, correct the failure, and retry.",
+        );
+        error.remainingResources = [remaining];
+        canonicalFailure(reply, error);
+        return;
+      }
+      reply.status(204).send();
+      return;
+    }
+
     if (operation.operationId === "listNamespaces") {
       reply.send({
         data: await controller.listNamespaces(context.actorId),
         meta: { requestId: request.id },
       });
-      return;
-    }
-
-    if (operation.operationId === "getPlatformDriver") {
-      const data = await controller.getPlatformDriver(context.actorId, params.driverId!);
-      setAuditReadTarget(request, { kind: "installation", id: controller.installation.id });
-      reply.send({ data, meta: { requestId: request.id } });
-      return;
-    }
-    if (operation.operationId === "uninstallPlatformDriver") {
-      const data = await controller.transact(
-        async (unit) => {
-          const progress = await controller!.uninstallPlatformDriver(
-            context.actorId,
-            params.driverId!,
-          );
-          const mutation = event(
-            operation,
-            request,
-            { kind: "installation", id: controller!.installation.id },
-            "mutation",
-            context,
-          );
-          await unit.audit.append({
-            ...mutation,
-            details: {
-              ...mutation.details,
-              driverId: progress.driverId,
-              state: progress.state,
-              attempt: progress.attempt,
-            },
-          });
-          return progress;
-        },
-        { readCommitted: true },
-      );
-      reply
-        .status(data.state === "uninstalled" ? 200 : 202)
-        .send({ data, meta: { requestId: request.id } });
       return;
     }
 
@@ -2132,7 +2129,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 ...(body?.cursor === undefined ? {} : { cursor: body.cursor as string }),
                 ...(body?.q === undefined ? {} : { q: body.q as string }),
               },
-              pluginDiscoveryRequestSignal(reply),
+              requestDisconnectSignal(reply),
             )
           : await controller.discoverAgentPluginDetails(
               context.actorId,
@@ -2149,7 +2146,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                       },
                     }),
               },
-              pluginDiscoveryRequestSignal(reply),
+              requestDisconnectSignal(reply),
               readManagedMcpToolNames,
             );
       reply.header("cache-control", "no-store");
@@ -2180,7 +2177,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           ...(body?.cursor === undefined ? {} : { cursor: body.cursor as string }),
           ...(body?.q === undefined ? {} : { q: body.q as string }),
         },
-        pluginDiscoveryRequestSignal(reply),
+        requestDisconnectSignal(reply),
       );
       reply.header("cache-control", "no-store");
       reply.send({ data: catalog, meta: { requestId: request.id } });
@@ -2193,7 +2190,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         namespaceId,
         params.agentId as string,
         body as DiscoverSavedAgentPluginDetailsBody,
-        pluginDiscoveryRequestSignal(reply),
+        requestDisconnectSignal(reply),
         readManagedMcpToolNames,
       );
       reply.header("cache-control", "no-store");

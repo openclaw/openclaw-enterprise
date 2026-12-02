@@ -256,7 +256,7 @@
     {
       "path": "tests/integration/postgres-platform-uninstall.test.ts",
       "expectedTests": [
-        "PostgreSQL API and worker retain Platform uninstall barriers, cleanup progress, and retries across restart"
+        "Installation administrators clean Platform Driver Namespaces and retry partial failures"
       ]
     }
   ]

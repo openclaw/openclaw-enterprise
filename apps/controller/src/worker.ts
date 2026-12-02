@@ -1,4 +1,3 @@
-import { reconcilePlatformUninstalls } from "./worker/platform-uninstall.ts";
 import { revisionPlatformDrivers, resolvePlatformSecret } from "@openclaw-enterprise/occ";
 import { PlatformCheckpointError, type PlatformDriver } from "@openclaw-enterprise/contracts";
 import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
@@ -176,6 +175,7 @@ import {
   withYieldingComputeStop,
 } from "./drivers/compute/operation-context.ts";
 import type { OccMetrics, WorkKind, WorkOutcome } from "./metrics/index.ts";
+import { captureChannelDurations } from "./drivers/compute/channel-preparation-timing.ts";
 import { DeploymentTimings } from "./worker/deployment-timing.ts";
 import { HarnessExposureSweep } from "./worker/harness-exposure-sweep.ts";
 import {
@@ -1870,21 +1870,6 @@ export class ControllerWorker {
           this.claimedPassesSinceSweep = 0;
           await this.harnessExposureSweep.step();
           await this.sweepConnectionRevocation();
-          const reportUninstallError = (error: unknown) =>
-            this.emit({ event: "worker.error", code: workerPassErrorCode(error) });
-          try {
-            await reconcilePlatformUninstalls(
-              this.state,
-              this.platformDrivers,
-              this.abort.signal,
-              this.queueOptions,
-              reportUninstallError,
-            );
-          } catch (error) {
-            // Even a failed inventory read must not block unrelated queue claims.
-            this.abort.signal.throwIfAborted();
-            reportUninstallError(error);
-          }
           if (Date.now() >= this.nextClientCleanup) {
             this.nextClientCleanup = Date.now() + 30_000;
             await this.provisioningController?.cleanupCredentialClients();
@@ -2447,7 +2432,9 @@ export class ControllerWorker {
     this.validateNativeRepositorySandbox(revision);
     const timing = this.deployTimings.beginPreparation(claim.idempotencyKey);
     try {
-      const prepared = await this.prepareRevisionPass(claim, revision, context);
+      const prepared = await captureChannelDurations(revision.id, timing?.channel, () =>
+        this.prepareRevisionPass(claim, revision, context),
+      );
       timing?.observeReadiness(prepared.observation);
       return prepared;
     } catch (failure) {
@@ -2659,17 +2646,7 @@ export class ControllerWorker {
     prepare = false,
   ): Promise<void> {
     signal.throwIfAborted();
-    if (
-      (await this.state.read(async (view) => {
-        for (const snapshot of revision.platform ?? []) {
-          if (await view.installations.findPlatformUninstall(snapshot.id)) {
-            return true;
-          }
-        }
-        return false;
-      })) ||
-      (await this.queue.platformWithdrawn(revision))
-    ) {
+    if (await this.queue.platformWithdrawn(revision)) {
       throw new PlatformCheckpointError("withdrawn");
     }
     const missing = revision.platform?.filter(
@@ -2746,28 +2723,19 @@ export class ControllerWorker {
           }
         }
         if (prepare) {
-          await this.state.transact(
-            async (unit) => {
-              await unit.installations.holdPlatformDriver(driver.id, "shared");
-              if (await unit.installations.findPlatformUninstall(driver.id)) {
-                throw new PlatformCheckpointError("withdrawn");
-              }
-              const result = await driver.namespaceLifecycleHooks.ensureNamespace({
-                namespace,
-                signal,
-              });
-              if (
-                !result.namespaceReady ||
-                result.failure ||
-                result.namespaceId !== revision.namespaceId
-              ) {
-                throw new Error("Platform Namespace setup is unavailable.");
-              }
-              attempted.push(entry);
-              await driver.prepare(namespace, snapshot, signal);
-            },
-            { readCommitted: true },
-          );
+          const result = await driver.namespaceLifecycleHooks.ensureNamespace({
+            namespace,
+            signal,
+          });
+          if (
+            !result.namespaceReady ||
+            result.failure ||
+            result.namespaceId !== revision.namespaceId
+          ) {
+            throw new Error("Platform Namespace setup is unavailable.");
+          }
+          attempted.push(entry);
+          await driver.prepare(namespace, snapshot, signal);
         }
       }
       signal.throwIfAborted();

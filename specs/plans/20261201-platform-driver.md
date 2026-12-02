@@ -40,25 +40,17 @@ runtime. Production qualification requires the model to return a fresh nonce
 that the service issued to the approved principal. The deterministic run used a compatible node with the workspace sandbox
 enabled. Its model endpoint issued the tool call and the real service
 authenticated the principal. External-model verification remains pending.
-Driver removal and Namespace cleanup are tracked in
-[issue #7811](https://github.com/openclaw/openclaw-enterprise/issues/7811).
 
-## Operator uninstall follow-up
+## Operator uninstall (AC-5)
 
-The active proposal now includes AC-5 for
-[issue #7811](https://github.com/openclaw/openclaw-enterprise/issues/7811).
-Implementation adds an Installation-scoped API, a persisted admission barrier,
-revision withdrawal scheduling, and the idempotent Namespace uninstall hook.
-The [current reference](../../docs/reference/drivers/platform.md#uninstall) owns
-the operator contract. The PostgreSQL API/worker test passed without skips:
-`tests/integration/postgres-platform-uninstall.test.ts` covers two dependent
-Namespaces, draft-only selections, racing admission, cleanup failure, retry,
-restart, concurrent empty Namespace deletion, repeat completion, and an unrelated
-Agent. Its passive participants do not establish Kubernetes or ticket cleanup.
-The Kerberos scenario passed in a disposable Kubernetes cluster with the
-production Codex runtime, a deterministic local model endpoint, and a real
-MIT Kerberos service. The run removed the companion Pods, projected keytabs,
-and ticket leases in both Namespaces. The unrelated Harness kept its Pod UID,
-and both operator-owned source keytabs survived. Uninstall resumed after
-restoring worker permissions and restarting the worker. A new deployment was
-refused after completion. The run did not use external model credentials.
+For [#7811](https://github.com/openclaw/openclaw-enterprise/issues/7811),
+the operator prevents new use and drains dependent revisions before calling
+the [Namespace cleanup API](../../docs/reference/drivers/platform.md#uninstall).
+After success, the operator removes the static registration and rolls out the
+configuration. This replaces the earlier uninstall proposal that scheduled
+withdrawal and stored progress in PostgreSQL.
+
+The PostgreSQL API and worker case passed for two Namespaces, denial, partial
+failure, retry, repeat, audit, and preservation of another Driver's dependencies.
+The earlier Kubernetes run tested automatic withdrawal during uninstall.
+The revised operator sequence needs a separate [Kerberos run](../../docs/testing/kerberos.md).

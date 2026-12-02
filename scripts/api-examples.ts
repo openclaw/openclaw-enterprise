@@ -536,19 +536,6 @@ export const requestExamples = {
 
 // Values below are data members. The generator adds the common meta envelope.
 export const responseExamples = {
-  getPlatformDriver: { driverId: "tickets", implementation: "kerberos", state: "installed" },
-  uninstallPlatformDriver: {
-    driverId: "tickets",
-    implementation: "kerberos",
-    state: "uninstalling",
-    requestedBy: "prn_123e4567-e89b-42d3-a456-426614174000",
-    requestedAt: time,
-    updatedAt: time,
-    attempt: 1,
-    dependentAgents: [],
-    remainingRevisions: [],
-    remainingNamespaces: [namespaceId],
-  },
   createAgentAutomation: {
     id: "cron-example",
     configRevision: "revision-1",

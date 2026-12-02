@@ -190,10 +190,10 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preNamespaceParticipantsRan";
   }
   if (count === 104 && completedCount > 104) {
-    return "prePlatformDrivers";
+    return "preNarrowGitHubTokenScopes";
   }
   if (count === 105 && completedCount > 105) {
-    return "prePlatformUninstall";
+    return "prePlatformDrivers";
   }
   if (count === completedCount) {
     return "completed";

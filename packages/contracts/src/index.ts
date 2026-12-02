@@ -2088,5 +2088,4 @@ export type {
   PlatformRuntime,
   PlatformSecret,
   PlatformSnapshot,
-  PlatformUninstall,
 } from "./drivers/platform/index.ts";

@@ -61,10 +61,10 @@ const keyboardStep = {
 };
 ```
 
-Use `Enter`, `Space`, `Tab`, `Escape`, or an arrow key (`ArrowUp`, `ArrowDown`,
-`ArrowLeft`, `ArrowRight`). Pass the function returned by `pressKey` directly as
-`action`. Only declared keys appear in the strip and the timing JSON. The video
-still shows values visible on the page.
+Use `Enter`, `Space`, `Tab`, `Escape`, `Home`, `End`, `PageUp`, `PageDown`, or an
+arrow key (`ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`). Pass the function
+returned by `pressKey` directly as `action`. Only declared keys appear in the strip
+and the timing JSON. The video still shows values visible on the page.
 
 Each action runs once. If a response matters, start listening before triggering
 it. Omit `target` for outside events and keyboard steps to preserve focus.

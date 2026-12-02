@@ -1179,6 +1179,34 @@ test("Saved tool enablement keeps keyboard focus when its name loads", async (t)
   assert.deepEqual(writes, [], "keyboard navigation and discovery must not write the Agent");
 });
 
+test("Saved tool reviewer button keeps keyboard focus when the tool name loads", async (t) => {
+  const { page, dialog, row, summary, tool, detailsUrl, held } = await heldSavedPluginTools(
+    t,
+    "insert",
+  );
+  const input = page.locator("#agent-plugins");
+  const draft = await input.inputValue();
+  const jump = row.getByRole("button", { name: "Set reviewer for all tools", exact: true });
+  const reviewer = dialog.getByRole("combobox", { name: "Alpha default reviewer", exact: true });
+
+  await summary.press("Enter");
+  await row
+    .getByRole("combobox", { name: `${tool.id} require approval for`, exact: true })
+    .press("Tab");
+  assert.ok(await jump.evaluate(hasVisibleFocus), "Tab reaches the saved tool's reviewer button");
+
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  await summary.getByText(tool.name, { exact: true }).waitFor();
+  assert.ok(await jump.evaluate(hasVisibleFocus), "Focus stays on the same tool's reviewer button");
+
+  await page.keyboard.press("Enter");
+  assert.ok(
+    await reviewer.evaluate(hasVisibleFocus),
+    "Enter reaches the plugin's default reviewer",
+  );
+  assert.equal(await input.inputValue(), draft);
+});
+
 test("The first click toggles a saved plugin when tools load during the press", async (t) => {
   const { page, path, dialog, summary, pluginId, tool, detailsUrl, held } =
     await heldSavedPluginTools(t, "same");
@@ -3733,7 +3761,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
             candidates:
               body.kind === "channels" && (!body.ids || body.ids.includes("CEXIST123"))
                 ? [{ id: "CEXIST123", name: "existing-room" }]
-                : [],
+                : candidates.filter(({ id }) => body.kind === "users" && body.ids?.includes(id)),
             complete: true,
           };
     return route.fulfill({ json: { data, meta } });
@@ -3748,16 +3776,33 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   await pluginRow(dialog, pluginId).click();
   const tool = dialog.locator(`details.plugin-tool-row[data-tool="${toolId}"]`);
   await tool.locator("summary").click();
-  await tool.getByRole("combobox", { name: / tool approvers mode$/u }).selectOption("chosen");
+  const mode = tool.getByRole("combobox", { name: / tool approvers mode$/u });
+  for (let i = 0; i < 10 && !(await mode.evaluate(hasVisibleFocus)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  assert.ok(await mode.evaluate(hasVisibleFocus));
+  await page.keyboard.press("End");
+  assert.equal(await mode.inputValue(), "chosen");
   const people = tool.getByRole("combobox", { name: / tool approvers people$/u });
   const next = tool.getByRole("button", { name: "Next page" });
   const previous = tool.getByRole("button", { name: "Previous page" });
   const pane = dialog.locator(".plugin-detail");
   const draft = page.locator("#agent-plugins");
   const before = await draft.inputValue();
-  const first = await discoveryResponse(page, directoryUrl, () => people.click());
+  const first = await discoveryResponse(page, directoryUrl, () => page.keyboard.press("Tab"));
   assert.deepEqual(lookupBody(first.request().postDataJSON()), browse);
-  await tool.getByRole("option", { name: /Morgan Kim.*@morgan\.kim/u }).waitFor();
+  const morgan = tool.getByRole("option", { name: /Morgan Kim.*@morgan\.kim/u });
+  await morgan.waitFor();
+
+  function ringFits(box: Element) {
+    const clip = box.closest(".plugin-detail")!;
+    const style = getComputedStyle(box);
+    const width = parseFloat(style.outlineWidth);
+    const ring = width + parseFloat(style.outlineOffset);
+    const top = clip.getBoundingClientRect().top + clip.clientTop;
+    const rect = box.getBoundingClientRect();
+    return width > 0 && rect.top - ring >= top && rect.bottom + ring <= top + clip.clientHeight;
+  }
 
   // A clipped option is still "visible" to Playwright. Hit-test each label without scrolling it.
   async function expectPage(identities: [string, string][]) {
@@ -3779,15 +3824,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
     }
     assert.ok(await people.evaluate(hasVisibleFocus));
     assert.ok(
-      await people.evaluate((node) => {
-        const box = node.closest(".slack-directory-input")!;
-        const clip = node.closest(".plugin-detail")!;
-        const style = getComputedStyle(box);
-        const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
-        const top = clip.getBoundingClientRect().top + clip.clientTop;
-        const rect = box.getBoundingClientRect();
-        return rect.top - ring >= top && rect.bottom + ring <= top + clip.clientHeight;
-      }),
+      await tool.locator(".slack-directory-input").evaluate(ringFits),
       "the search and its focus ring fit inside the pane",
     );
     assert.equal(await people.getAttribute("aria-activedescendant"), null);
@@ -3795,6 +3832,8 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
     assert.equal(await draft.inputValue(), before);
   }
 
+  // Check the focus ring on first entry, before scrolling to the pager or any result.
+  await expectPage([]);
   assert.equal(pathRequests(requests, "POST", lookupPath).length, 1);
   await next.evaluate((node) => node.scrollIntoView({ block: "end" }));
   assert.ok(
@@ -3852,6 +3891,115 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   assert.equal(await draft.inputValue(), before);
   await settlePageRequests(page);
   assert.equal(pathRequests(requests, "POST", lookupPath).length, 2);
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+
+  // On a phone, selecting Morgan wraps the last row and makes the results scrollable.
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await morgan.waitFor();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  const results = tool.getByRole("listbox");
+  await results.getByRole("option", { selected: true }).waitFor();
+  const selected = await draft.inputValue();
+
+  await page.keyboard.press("Tab");
+  assert.ok(await results.evaluate((node) => node.matches(":focus-visible")));
+  assert.ok(await results.evaluate(ringFits), "results focus ring fits inside the pane");
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => {
+    const list = document.activeElement;
+    return list && list.scrollTop > 0 && list.scrollTop + list.clientHeight === list.scrollHeight;
+  });
+  await page.keyboard.press("Tab");
+  assert.ok(await next.evaluate(hasVisibleFocus));
+  assert.equal(await morgan.getAttribute("aria-selected"), "true");
+  assert.equal(await draft.inputValue(), selected);
+  assert.deepEqual(pathRequests(requests, "PATCH", path), []);
+});
+
+test("An IME can compose an approver name without selecting a Slack user", async (t) => {
+  const { fixture, namespace, agent, page, requests } = await savedSlackDirectoryAgent(t, {
+    harnessAuth: null,
+  });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const directoryUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
+  const person = { id: "UTEST105", name: "minseo.kim", displayName: "김민서" };
+  const queries: string[] = [];
+  await page.route(directoryUrl, (route) => {
+    const body = lookupBody(route.request().postDataJSON());
+    if (body.query !== undefined) {
+      queries.push(body.query);
+    }
+    const matches = body.ids
+      ? body.ids.includes(person.id)
+      : person.displayName.includes(body.query ?? "");
+    return route.fulfill({
+      json: {
+        data: {
+          workspaceId: "TTEST123",
+          workspaceName: "Test workspace",
+          candidates: body.kind === "users" && matches ? [person] : [],
+          complete: true,
+        },
+        meta: { requestId: "req_test_slack_directory" },
+      },
+    });
+  });
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  await page.getByLabel("Default plugin approvers mode", { exact: true }).selectOption("chosen");
+  const people = page.getByRole("combobox", { name: "Default plugin approvers people" });
+  const match = page.getByRole("option", { name: /김민서.*@minseo\.kim/u });
+  const clean = page.getByText("No plugin changes to save.", { exact: true });
+  await people.focus();
+  await match.waitFor();
+  await clean.waitFor();
+
+  // Let Chromium own the preedit so the picker receives real composing key events.
+  const cdp = await page.context().newCDPSession(page);
+  const keys = await people.evaluateHandle((node) => {
+    const seen: { key: string; composing: boolean; trusted: boolean }[] = [];
+    node.addEventListener("keydown", (event) => {
+      if (event instanceof KeyboardEvent) {
+        seen.push({ key: event.key, composing: event.isComposing, trusted: event.isTrusted });
+      }
+    });
+    return seen;
+  });
+  const response = await discoveryResponse(page, directoryUrl, async () => {
+    await cdp.send("Input.imeSetComposition", { text: "김", selectionStart: 1, selectionEnd: 1 });
+  });
+  assert.equal(lookupBody(response.request().postDataJSON()).query, "김");
+  await match.waitFor();
+  await page.keyboard.press("ArrowDown");
+  const activeDuringComposition = await people.getAttribute("aria-activedescendant");
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await keys.jsonValue(), [
+    { key: "ArrowDown", composing: true, trusted: true },
+    { key: "Enter", composing: true, trusted: true },
+  ]);
+  await settlePageRequests(page);
+  assert.equal(await people.inputValue(), "김");
+  assert.equal(activeDuringComposition, null);
+  assert.deepEqual(queries, ["김"]);
+  assert.equal(await people.evaluate((node) => node === document.activeElement), true);
+  assert.equal(await people.getAttribute("aria-activedescendant"), null);
+  assert.equal(await page.locator(".slack-directory-chip").count(), 0);
+  assert.equal(await match.isVisible(), true);
+  assert.equal(await match.getAttribute("aria-selected"), "false");
+  assert.equal(await clean.isVisible(), true);
+
+  // Finish the composition, then deliberately choose the same person with the keyboard.
+  await page.keyboard.insertText("김");
+  await match.waitFor();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page
+    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST105"]')
+    .getByText("김민서 (@minseo.kim)")
+    .waitFor();
+  await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
   assert.deepEqual(pathRequests(requests, "PATCH", path), []);
 });
 

@@ -1,17 +1,12 @@
 import type { TokenServiceInstance } from "./token-service.ts";
-import type { Installation, PlatformUninstall } from "@openclaw-enterprise/contracts";
+import type { Installation } from "@openclaw-enterprise/contracts";
 
 export interface InstallationReadRepository {
-  findPlatformUninstall(driverId: string): Promise<Readonly<PlatformUninstall> | undefined>;
-  listPlatformUninstalls(): Promise<readonly Readonly<PlatformUninstall>[]>;
   findInstallation(installationId: string): Promise<Readonly<Installation> | undefined>;
   getInstallation(): Promise<Readonly<Installation> | undefined>;
 }
 
 export interface InstallationRepository extends InstallationReadRepository {
-  /** Serializes admission/setup (shared) against uninstall and its cleanup (exclusive). */
-  holdPlatformDriver(driverId: string, mode: "shared" | "exclusive"): Promise<void>;
-  savePlatformUninstall(record: PlatformUninstall): Promise<void>;
   createInstallation(installation: Installation): Promise<Readonly<Installation>>;
   selectTokenServiceInstance(
     candidate: TokenServiceInstance,

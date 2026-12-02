@@ -83,10 +83,6 @@ workflows have their own triggers.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`
   or on a designated development-branch push that matches the reviewed commit.
 
-The exclusive [Kerberos QA scenario](kerberos.md) also covers Platform Driver
-uninstall across two Namespaces, cleanup failure, retry, and restart. It remains
-a separately selected runtime proof, outside the default advisory matrix.
-
 For account-creation races, see the
 [PostgreSQL account provisioning checks](../flows/local-password-authentication.md#debugging-and-verification).
 

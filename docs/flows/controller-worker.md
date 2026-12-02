@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-01
-last_updated_session: 01a2340d-2a2f-7b01-912f-9e5cc95757c8
+last_updated_session: authoring-run/dac5a822-f728-4ed2-adc8-37f5093230e6
 ---
 
 # Controller Worker Flow
@@ -152,9 +152,6 @@ For [Platform Drivers](../reference/drivers/platform.md), `checkPlatform` verifi
 operator approval, pinned Secrets, and ordinary IAM. Unavailable checks block
 starts and renewals until retry. `withdrawPlatform` records refusal, retires
 only that revision, and preserves newer deployments.
-
-[Platform Driver uninstall](platform-driver-uninstall.md) owns Installation-wide
-cleanup and restart behavior.
 
 For a deployment with an explicit [repository network policy](../reference/sandbox-policies.md#repository-network-policy),
 including `[]`, the worker also rechecks the original actor’s `read` and `update`
@@ -435,8 +432,6 @@ a failed retry keeps the active runtime) or whose predecessor stop yielded
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
-
-- 2026-12-01 16:14: Link the Platform Driver uninstall flow. (01a2340d-2a2f-7b01-912f-9e5cc95757c8 - 2962310)
 
 - 2026-12-01 23:19: Describe privileged Platform reads, retry, and withdrawal of a single revision. (authoring-run/dac5a822-f728-4ed2-adc8-37f5093230e6 - 1b0efbc266bdc102e50824d3b0953e1e0430f486)
 

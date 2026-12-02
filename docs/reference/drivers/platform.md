@@ -65,48 +65,34 @@ invalidate a service ticket copied outside it. Restrict service access and ticke
 
 ## Uninstall
 
-`GET /platform-drivers/{driverId}` returns the installed state or saved uninstall
-progress. `POST /platform-drivers/{driverId}/uninstall` begins cleanup or retries
-a failed attempt. Both operations require `administer` on the singleton
-Installation. The API audits the requesting actor and Driver ID. Worker progress
-records identify the initiating actor, affected revisions, remaining Namespaces,
-and sanitized failure codes.
+Before uninstall, the operator must stop new use and wait for dependent
+workloads and revision cleanup to finish. Keep deployments and Namespace
+changes paused until all API and worker instances load the updated configuration.
+OCC does not check this precondition or prevent concurrent use.
 
-The POST commits a barrier against new revision admission and Namespace setup.
-An admission transaction that already holds the shared barrier commits first;
-uninstall includes its revision. The worker withdraws active, candidate, and
-retiring revisions using that Driver. It stops their workloads and cleans their
-revision resources before invoking `PlatformDriver.uninstallNamespace` for each
-Namespace that could have run setup. This hook must be idempotent and remove
-only that Driver's Namespace dependencies. A concurrently deleted Namespace
-keeps its scope in the database tombstone until the uninstall hook runs. It must preserve source Secrets,
-other Drivers, and Compute infrastructure. An unrelated newer deployment remains
-selected. Cleanup can retire a recorded revision after its Harness version
-changes. This exception cannot authorize a new start. Immutable revision
-snapshots remain unchanged.
+`POST /platform-drivers/{driverId}/uninstall` requires `administer` on the
+singleton Installation. The API calls the configured Driver's
+`uninstallNamespace` hook for every live Namespace, including those with no
+Agents. Each call receives the Namespace and an abort signal. Remove only the
+Driver's own dependencies. Resolve when cleanup is complete, even if nothing
+exists. Throw if cleanup is incomplete. Preserve Namespace infrastructure,
+other Drivers, and operator-owned resources.
 
-While cleanup is incomplete, the API returns HTTP 202 with `uninstalling` or
-`failed` progress. Inspect `dependentAgents` (including draft-only selections),
-`remainingRevisions`, `remainingNamespaces`, and
-`failure`. Worker restart preserves this state. Revision cleanup outages retry
-through the work queue. A Namespace hook failure or missing Driver configuration
-sets `failed`; restore the dependency or the original configuration and repeat
-the POST. Removal finishes only when both remaining lists are empty. Repeating a
-completed uninstall returns HTTP 200 and the same `uninstalled` record.
+The API audits the caller, Driver, and outcome. HTTP 204 means every call
+succeeded. On hook failure, HTTP 503 includes the failed Namespace count and
+up to 20 IDs in `error.remainingResources`. Correct the failure and repeat
+the POST. After an interruption or lost response, repeat it as well. Every
+request visits all live Namespaces again.
 
-Keep the Driver configuration available until completion. Then remove its entry
-from `drivers.platform`. The completed database record prevents unchanged static
-configuration from enabling setup, admission, or lease renewal after restart.
-There is no reinstall operation for that Driver ID. Remove the ID from affected
-Agent drafts before deploying them again. Uninstall stops dependent revisions;
-it does not automatically deploy a replacement.
-
-Kerberos has no separate Namespace dependency to remove. Compute removes its
-companion workload, projected keytab, network rules, and authorization lease
-before the Namespace hook completes. The source keytab and signed operator
-approval files remain operator-owned. The existing cleanup-only Kerberos handler
-can still retire saved revisions after configuration is already missing. It
-cannot authorize a start or complete another Driver's uninstall hook.
-
-See [Kerberos setup](../../guides/integrations/kerberos.md) and the
+A recorded withdrawal can finish retiring an older Harness version after an
+upgrade. The worker still checks revision ownership, Harness identity, and
+Compute identity. It cannot start that older version. See the
 [worker flow](../../flows/controller-worker.md).
+
+The Driver remains usable until the operator removes its static registration
+and rolls out the change. An unknown Driver ID returns HTTP 404. See
+[Kerberos removal](../../guides/integrations/kerberos.md#remove-the-driver).
+
+If Kerberos configuration is already missing, a cleanup-only handler can
+still retire saved Kerberos revisions. It checks ownership and cannot start a
+workload. Other implementations need their own cleanup handler.
