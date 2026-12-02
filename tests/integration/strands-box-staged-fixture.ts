@@ -233,7 +233,7 @@ export async function attachStagedBoxKubernetesHarness(
         { namespaceId },
         { name: kubernetesNamespace, plane: "control" },
       )) {
-        save(policy);
+        save({ ...policy, metadata: { ...policy.metadata } });
       }
     },
   );

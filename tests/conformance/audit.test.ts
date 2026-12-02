@@ -702,19 +702,23 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
     sessionId: "valid-session",
     eventId: validEventId,
   });
-  await waitUntil("valid observation to drain past invalid queued rows", () =>
-    received.some(
-      (entry) => entry.path === "/internal/runtime-audit" && entry.body.eventId === validEventId,
-    ),
-  );
   const observer = new DatabaseSync(join(queueDirectory, "observations.sqlite"), {
     readOnly: true,
   });
   try {
-    const rows = observer
-      .prepare("SELECT revision_id, held_status FROM observations ORDER BY rowid")
-      .all() as { revision_id: string; held_status: number | null }[];
-    assert.equal(rows.length, 2);
+    const stored = observer.prepare(
+      "SELECT revision_id, held_status FROM observations ORDER BY rowid",
+    );
+    // The sink deletes a delivered row after the receiver has answered.
+    await waitUntil(
+      "valid observation to drain past invalid queued rows",
+      () =>
+        received.some(
+          (entry) =>
+            entry.path === "/internal/runtime-audit" && entry.body.eventId === validEventId,
+        ) && stored.all().length === 2,
+    );
+    const rows = stored.all() as { revision_id: string; held_status: number | null }[];
     assert.deepEqual(
       rows.map((row) => row.held_status),
       [400, 400],
