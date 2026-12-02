@@ -53,6 +53,14 @@ const previewOAuthSource: OAuthSource = {
   ref: { kind: "credential_source", namespaceId, id: oauthSourceId },
   createdAt: "2026-09-01T12:00:00.000Z",
 };
+const registeringId = "cs_00000000-0000-4000-8000-000000000029";
+const registeringOAuthSource: OAuthSource = {
+  ...previewOAuthSource,
+  id: registeringId,
+  name: "Unfinished support login",
+  state: "registering",
+  ref: { kind: "credential_source", namespaceId, id: registeringId },
+};
 const proxySourceId = "cs_00000000-0000-4000-8000-000000000025";
 const previewProxySource: ProxySource = {
   id: proxySourceId,
@@ -121,9 +129,9 @@ export const credentialSourceScenarios = {
     name: "Credentials",
     path,
     oauthCatalog: "ready",
-    initialCredentialSources: previewInventory,
+    initialCredentialSources: [registeringOAuthSource, ...previewInventory],
     description:
-      "Inspect readable static, OAuth, and protected Proxy Source metadata. This preview uses the interim combined Credentials route while Channel consumers move off Namespace Secrets; the fixture contains no credential values or Proxy configuration.",
+      "Inspect static, OAuth, and protected Proxy Sources. An unfinished OAuth registration remains visible so an administrator can disconnect it. The preview contains no credential values.",
   },
   credentialsSourceEmpty: {
     group: "Pages/Credentials",
