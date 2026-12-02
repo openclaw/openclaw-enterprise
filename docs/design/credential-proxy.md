@@ -1,96 +1,134 @@
+---
+tags: [human_verified]
+last_verified: "2026-12-03"
+---
+
 <a id="why-an-agent-needs-a-credential-proxy"></a>
 
 # How Agent credentials work
 
-An operator selects the model credential, Plugin connections, or repositories an
-Agent may use. For managed CredentialSource delivery, the OpenClaw Control Plane
-(OCC) checks the selection and saves the approved bindings and policies in an
-Agent revision. The Harness uses a placeholder instead of the upstream credential.
-[Direct authentication](../reference/harness-execution.md#harness-authentication)
-is a separate path that gives the credential to the executing Harness.
+[TokenService](../reference/drivers/selection.md#supported-selections) keeps each
+managed credential. A **[Credential Source](../reference/credential-sources.md)**
+identifies it in a Namespace. For each Source, decide two things.
 
-## Enroll and deploy
+1. **Which Agents can use it?** Each Agent needs permission to use the Source.
+   Several Agents can share a Source and have different access.
+2. **Where may the credential go?** For a request from the Agent’s runtime (the
+   Harness), the approved destinations and operations determine when the request
+   can carry the credential. For a messaging connection, you authorize the
+   OpenClaw Gateway itself to receive a copy.
 
-A [CredentialSource](../reference/credential-sources.md) identifies an enrolled
-credential in a Namespace. The selected [TokenService](../reference/drivers/selection.md#supported-selections)
-maintains the credential and renews eligible tokens. A
-[Connection Template](../reference/connection-templates.md) can define consent
-or approved destinations. OAuth also uses an eligible client registration.
+<a id="enroll-and-deploy"></a>
 
-The operator selects a Source for the [model](../reference/agents.md) or a
-[Plugin connection](../reference/agent-plugins.md). For
-[Git](../reference/repository-credentials.md), the operator selects a GitHub App
-client and approved repositories; OCC creates or reuses the shared Source. OCC
-checks Source and Repository authority and derives two distinct policies: which
-requests the Agent may send, and which requests may receive each credential.
-[Compute](../reference/drivers/compute.md) prepares an idle
-[Sandbox](../reference/drivers/sandbox.md). Sandbox installs network policy;
-[Credential Proxy](../reference/drivers/credential-proxy.md) prepares credential
-delivery and injection rules. The Worker checks authorization again and releases
-the Agent only after preparation succeeds.
+## What you configure
+
+- **[Model](../reference/credential-sources/managed-static.md).** Select the
+  Source for model requests, such as an API key or a Codex login.
+- **[Plugins](../guides/topics/openclaw-plugins.md).** Connect an account or
+  select a Source. Choose which tools the Agent can use.
+- **[Git](../reference/repository-credentials/access-levels.md#native-git-delivery).**
+  The Harness uses Git as a tool. Configure it separately under repository access.
+  Choose a GitHub App Client and Read or Read/write access for each repository.
+- **[Channels](../guides/integrations/channels.md).** Select the Sources the
+  Gateway needs to send and receive messages.
+
+At deployment, the OpenClaw Control Plane (OCC) finds or creates the Git
+installation token Source if needed. It checks the deployer’s and Agent’s
+permissions and saves the approved Sources and their uses in the Agent revision.
+
+## How the Agent uses each credential
+
+The **Harness** calls the model and runs tools. Its managed credentials go through
+the [Credential Proxy Driver](../reference/drivers/credential-proxy.md). This lets
+the Harness use a placeholder while the service receives the credential.
+[Sandbox network policy](../reference/sandbox-policies.md) decides which requests
+can leave. Credential Proxy sets up the rules for adding a credential to an
+allowed request.
+
+The **OpenClaw Gateway** connects to messaging services outside that request path.
+When you [bind a Source](../reference/configuration/secrets.md#secret-bindings) to
+the Gateway, the [Compute Driver](../reference/drivers/compute.md) delivers a
+usable copy at startup. Credential Proxy rules cannot restrict that copy.
 
 ```mermaid
 ---
 config:
+  theme: base
   htmlLabels: true
+  themeVariables:
+    fontSize: 15px
+    lineColor: "#657483"
+    edgeLabelBackground: "#FFFFFF"
   flowchart:
-    nodeSpacing: 22
+    curve: linear
+    nodeSpacing: 24
     rankSpacing: 28
 ---
 flowchart TB
-  OCC["<b>OCC</b><br/>Admits bindings<br/>and policies"] -->|network policy| S["<b>Sandbox</b><br/>Enforces requests"]
-  OCC -->|injection policy| P["<b>Credential Proxy</b><br/>Prepares delivery"]
-  T["<b>TokenService</b><br/>Keeps credential"] -->|credential or Provider| P
-  P -->|binding if required| S
-  A["<b>Agent</b><br/>Sends request"] -->|request| S
-  S -->|permitted request| U["<b>Upstream service</b>"]
+  S["<b>Agent revision</b><br/>Approved Sources and uses"]
+  S -->|For Harness requests| P["<b>Credential Proxy Driver</b><br/>Sets up request rules"]
+  S -->|For Gateway startup| C["<b>Compute Driver</b><br/>Prepares a copy"]
+  P -->|Add the credential| R["<b>Matching request</b><br/>Sent to the service"]
+  C -->|Deliver at startup| G["<b>OpenClaw Gateway</b><br/>Holds the credential"]
   classDef record fill:#EDF3F8,stroke:#8EA5BA,color:#23394D,stroke-width:1px
   classDef operation fill:#EAF4F1,stroke:#83A8A0,color:#21413B,stroke-width:1px
-  classDef external fill:#F1EDF5,stroke:#A392B1,color:#352847,stroke-width:1px
-  class OCC record
-  class S,P,T,A operation
-  class U external
+  classDef recipient fill:#F1EDF5,stroke:#A392B1,color:#352847,stroke-width:1px
+  class S record
+  class P,C operation
+  class R,G recipient
 ```
 
-## Send, renew, and withdraw
-
-For native OpenShell delivery, the supervisor checks both installed policies
-locally and substitutes the credential on a matching request. Native Git makes
-no request-time call to OCC. Git grants repository Read or Read/write access;
-GitHub enforces branch rules. Pull requests are outside this Git-only path.
-The upstream service enforces the credential's permissions. See the
-[request architecture](credential-proxy-architecture.md).
-
-TokenService commits replacements before delivery is updated. Withdrawal removes
-one Agent's authority and detaches its binding; Stop removes the deployment but
-keeps the Source. See [Source lifecycle](../flows/credential-source-lifecycle.md)
-and [withdrawal](../reference/credential-sources/withdrawal.md).
-
 <a id="which-checks-does-openshell-provide"></a>
+<a id="which-path-checks-the-request"></a>
 
-## Which path checks the request?
+### Example 1. A Git push through OpenShell
 
-Native OpenShell checks the deployed policies locally. Credential 1.0 retires the
-legacy protected metadata and repository exchanges instead of migrating their
-extra checks. Their deprecated `LegacyEgressProxyDriver` implementation remains
-pending removal.
+An Agent has Read access to `acme/docs` and Read/write access to `acme/site`.
+OpenShell checks the deployed rules locally, without calling OCC. It blocks a
+push to `acme/docs` and adds the token to a push to `acme/site`. GitHub still
+checks permissions and branch rules.
 
-## Read one repository's identity
+### Example 2. A Slack connection at startup
 
-For public repository metadata, admit network access to `api.github.com:443` for
-the requesting executable. A request such as
-`GET https://api.github.com/repos/acme/widgets` returns GitHub's full response
-without a CredentialSource, token, or OCC callback. Current editable
-[Sandbox additions](../reference/sandbox-policies.md#authority-and-admission)
-grant executable, host, and port access; they do not restrict HTTP method or
-path. A Git Repository grant does not authorize REST access. Private repository
-metadata requires a separately authorized credentialed API path.
+For Slack Socket Mode, select two ready static Sources held by OCC TokenService.
+Kubernetes gives the dedicated Gateway the app token to connect and the bot token
+to reply. To let the Harness call Slack tools, configure the Slack Plugin
+separately.
+
+<a id="send-renew-and-withdraw"></a>
+
+## When to redeploy
+
+TokenService can renew eligible tokens. You replace static credentials yourself.
+In either case, rotation changes the value and preserves the Agent’s saved rules.
+
+- **Credential Proxy.** On runtimes that support live updates, the Proxy can
+  update the delivery copy for a running Agent (push).
+  [Pulling the credential on demand](../../specs/rfcs/20261124-credential-design-1-0/token-service-instance-and-updates.md#notify-the-proxy-when-a-credential-changes)
+  is planned. If the runtime reads the value only at startup,
+  [deploy a new revision](../reference/drivers/strands-box.md#rotation-and-retirement-limits).
+- **Gateway.** The Compute Driver needs a
+  [new Agent revision](../reference/drivers/kubernetes-compute/gateway-credentials.md)
+  to deliver the replacement. Restarting a Pod for the same revision reuses the
+  old copy.
+
+**Deploy a new revision on either path when you switch Sources or change the
+approved requests.** To end access sooner, withdraw the binding and confirm
+removal, or stop the Agent. If a credential leaks, revoke it at the issuer.
 
 <a id="read-further"></a>
+<a id="read-one-repositorys-identity"></a>
+<a id="read-one-repository-s-identity"></a>
 
 ## Follow the credential through the system
 
-Start with [current support and limits](../reference/credential-sources.md#implementation-status),
-then use the [operator setup guide](../guides/credential-proxy.md). The
-[Credential Design 1.0 RFC](../../specs/rfcs/20261124-credential-design-1-0/index.md)
-links the detailed decisions and historical amendments.
+See [setup](../guides/credential-proxy.md),
+[supported configurations](../reference/credential-sources.md#implementation-status),
+[rotation](../guides/deploy/credential-lifecycle.md),
+[withdrawal](../reference/credential-sources/withdrawal.md) and the
+[design RFC](../../specs/rfcs/20261124-credential-design-1-0/index.md).
+[Credential Proxy architecture](credential-proxy-architecture.md) covers request checks,
+including [public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata).
+
+[Direct model authentication](../reference/harness-execution.md#harness-authentication)
+is a separate option that gives the Harness the credential itself.
