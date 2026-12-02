@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-02
-last_updated_session: authoring-run/7e490e9f-2294-4629-9a47-fb8e0f637349
+last_updated_session: authoring-run/14ce22b9-3e18-450c-916c-c4604ab75839
 ---
 
 # Credential source lifecycle flow
@@ -93,7 +93,7 @@ For [model requests](../reference/credential-sources/managed-static.md#native-mo
 
 [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies. It permits `HEAD` under a Plugin `GET` rule. For manual OAuth, the Template must cover `HEAD` on that host, port and full path.
 
-OCC rechecks all model, Plugin and direct Template versions together. A mismatch returns `409`. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks the model Template version through commit or returns `409`. The revision saves that version and the exact model POST.
+OCC rechecks all model, Plugin and direct Template versions together. A mismatch returns `409`. After the final Template read, OCC rechecks the selected Drivers before asking State to create the revision. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks the model Template version through commit or returns `409`. The revision saves that version and the exact model POST.
 
 [Strands Box](strands-box-companion.md#managed-source-startup) `agentGrants` pairs the dedicated Codex Agent with its preset OpenAI Source. Both policies grant [Responses](../../apps/controller/src/drivers/sandbox/strands-box-model.ts) to `subject: "agent"`. Worker authenticates the launcher before delivery and rechecks access before release.
 
@@ -207,6 +207,8 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 
 ## Changelog
 
+- 2026-12-02 05:32: Recheck selected Drivers after the final Template read. (authoring-run/14ce22b9-3e18-450c-916c-c4604ab75839 - bfaa8b7b8ed6b4e5e476acaf098b5d472ede4f67)
+
 - 2026-12-02 01:05: Distinguish model, Plugin and direct Template checks. (authoring-run/7e490e9f-2294-4629-9a47-fb8e0f637349 - dc50b4378d0c7d4326fb0064a7e7dc4aef66afb6)
 
 - 2026-12-02 01:03: Distinguish model Template approval from the OpenShell HEAD check for Plugin reads. (authoring-run/7a73c64c-33e4-4a1c-9a7f-66e264012154 - 838ec3f027c91a84615b33f7f358c2add3d2fec9)
@@ -274,9 +276,5 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 - 2026-11-23 08:44: Trace Plugin selection of a Template-associated Source. (authoring-run/82130fc5-2b62-4e13-b10f-9521fbd7b536 - 5dcfdf664)
 
 - 2026-11-23 08:04: Distinguish Template consent from the fixed built-in Codex OAuth preset. (authoring-run/cc0bf76f-7449-4eac-b151-d064ddc9580e - e4a24549373e8e111a15ec6da6b753eca4449646)
-
-- 2026-11-23 05:38: Trace manual Agent credential delivery retry, authorization preflight, and per-Source outcomes. (authoring-run/7ccae64a-f7c3-40b7-8cc2-d7825d7b0eb4 - 44e86dc26)
-
-- 2026-11-23 01:53: Change Source associations and metadata to use a Template ID while preserving the OAuth consent version. (01a1f7eb-2091-7c21-9b03-27f01f958b69 - cd806684a)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

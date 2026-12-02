@@ -5618,12 +5618,73 @@ test(
 
       await t.test(
         "Codex narrows a wildcard to the inference route and enforces both the Template and ceiling",
-        async () => {
+        async (codex) => {
           const { template, source, agent } = await createTemplateCodex("Custom Codex");
           assert.equal(source.connectionTemplateId, template.id);
           assert.deepEqual(source.config, {});
 
+          await codex.test("a delivery owner swap during the final Template read", async (race) => {
+            const agentGrant: StockBoxGrant = {
+              profile: "openai-responses",
+              agentId: agent.id,
+              sourceId: source.id,
+            };
+            const config = stockBoxInstallation({ agentGrants: [agentGrant] });
+            const other = await loadInstallationFile(race, config);
+            const capability = "credential_proxy_delivery";
+            const replacement = other?.credentialDeliveryRegistration?.require(capability);
+            assert.ok(replacement);
+            nativeController.registerDriver(replacement);
+            race.after(() => {
+              nativeController.selectDriver(capability, proxy.id);
+            });
+            const before = await deploymentEffects(source.id, agent);
+            assert.deepEqual(before, { ...noDeploymentEffects, roles: before.roles });
+
+            // Only this Agent's candidate can schedule a swap at the next await, the Template read.
+            const selected = runtime.computeDriver;
+            assert.ok(selected instanceof KubernetesComputeDriver);
+            const admit = selected.admitRevision.bind(selected);
+            let swapFailure: unknown;
+            const hook = race.mock.method(selected, "admitRevision", (draft: AgentRevision) => {
+              const result = admit(draft);
+              assert.equal(draft.agentId, agent.id);
+              assert.deepEqual(draft.credentialSources, [
+                sourceSnapshot(source.id, template.id, 1),
+              ]);
+              queueMicrotask(() => {
+                try {
+                  nativeController.selectDriver(capability, replacement.id);
+                } catch (error) {
+                  swapFailure = error;
+                }
+              });
+              return result;
+            });
+            // Check the admission failure itself, since HTTP can mask internal dependency errors.
+            const attempt = race.mock.method(nativeController, "deployAgentWithAuthorization");
+            const refused = remember(
+              await inject("POST", `${base}/agents/${agent.id}/deploy`, codexRoute, nativeApp),
+            );
+            assert.ifError(swapFailure);
+            assert.equal(hook.mock.callCount(), 1);
+            assert.equal(nativeController.selectedDriver(capability), replacement);
+            assert.equal(refused.statusCode, 503, refused.body);
+            assert.equal(refused.json().error.code, "DEPENDENCY_UNAVAILABLE");
+            assert.equal(attempt.mock.callCount(), 1);
+            const [called] = attempt.mock.calls;
+            assert.ok(called?.result);
+            await assert.rejects(called.result, {
+              name: DependencyUnavailableError.name,
+              message: "The staged credential enforcing Drivers changed during admission.",
+            });
+            assert.deepEqual(await deploymentEffects(source.id, agent), before);
+          });
+
+          // The same app admits the same request once the original delivery pair is restored.
+          assert.equal(nativeController.selectedDriver("credential_proxy_delivery"), proxy);
           const revision = await deploy(agent.id, codexRoute);
+          assert.equal((await deploymentEffects(source.id, agent)).work, 1);
           assert.deepEqual(revision.harness.configuration, {
             modelProvider: {
               protocol: "openai-responses",
