@@ -1,3 +1,4 @@
+import { PlatformDriverParams, PlatformDriverResponse } from "./platform-uninstall.ts";
 import {
   DriverConfigurationsResponse,
   ConfigurationValidationResponse,
@@ -478,6 +479,38 @@ export const occApiRoutes = [
         500: ErrorResponseRef,
         503: ErrorResponseRef,
       },
+    },
+  },
+  {
+    operationId: "getPlatformDriver",
+    method: "GET",
+    path: "/platform-drivers/:driverId",
+    action: "openclaw.platform_drivers.read",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Read Platform Driver uninstall progress",
+    tags: ["Installation"],
+    schema: {
+      params: PlatformDriverParams,
+      querystring: EmptyQuery,
+      response: { 200: PlatformDriverResponse, ...readErrors },
+    },
+  },
+  {
+    operationId: "uninstallPlatformDriver",
+    method: "POST",
+    path: "/platform-drivers/:driverId/uninstall",
+    action: "openclaw.platform_drivers.uninstall",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Uninstall a Platform Driver and clean its dependent revisions and Namespaces",
+    tags: ["Installation"],
+    schema: {
+      params: PlatformDriverParams,
+      querystring: EmptyQuery,
+      response: { 200: PlatformDriverResponse, 202: PlatformDriverResponse, ...mutationErrors },
     },
   },
   {

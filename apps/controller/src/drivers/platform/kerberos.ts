@@ -274,6 +274,11 @@ function kerberosDriver(id: string, config: Configuration): PlatformDriver {
         throw new PlatformCheckpointError(decision);
       }
     },
+    async uninstallNamespace({ namespace, signal }) {
+      signal.throwIfAborted();
+      // Compute releases revision effects first. The approval file and source keytab are operator-owned.
+      return { namespaceId: namespace.id, namespaceDeleted: true };
+    },
     cleanup: cleanupKerberos,
   } satisfies PlatformDriver);
 }

@@ -868,6 +868,10 @@ interface IAMSubjectSource {
 }
 
 interface PlatformSnapshot {
+  readonly platformUninstalls: Map<
+    string,
+    Readonly<import("@openclaw-enterprise/contracts").PlatformUninstall>
+  >;
   readonly egressSendReceipts: Map<string, StoredSendReceipt>;
   installation: Readonly<Installation> | undefined;
   tokenServiceInstance: Readonly<TokenServiceInstance> | undefined;
@@ -1038,6 +1042,7 @@ function copyStoredMap<K, V>(source: ReadonlyMap<K, V>): Map<K, Readonly<V>> {
 
 function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
   return {
+    platformUninstalls: new Map(snapshot.platformUninstalls),
     installation:
       snapshot.installation === undefined ? undefined : storedCopy(snapshot.installation),
     tokenServiceInstance: snapshot.tokenServiceInstance,
@@ -1562,6 +1567,12 @@ function repositories(
   preparedTokenProof: PreparedTokenCurrentProof,
 ): PlatformUnitOfWork {
   const installations: InstallationRepository = {
+    findPlatformUninstall: async (id) => snapshot.platformUninstalls.get(id),
+    listPlatformUninstalls: async () => [...snapshot.platformUninstalls.values()],
+    holdPlatformDriver: async () => undefined,
+    savePlatformUninstall: async (record) => {
+      snapshot.platformUninstalls.set(record.driverId, immutableCopy(record));
+    },
     findInstallation: async (installationId) =>
       snapshot.installation?.id === installationId
         ? immutableCopy(snapshot.installation)
@@ -1643,9 +1654,10 @@ function repositories(
           .filter((namespace) => namespace.deletedAt === undefined)
           .map((namespace) => publicNamespace(namespace)),
       ),
-    findNamespaceRecord: async (namespaceId) => {
+    findNamespaceRecord: async (namespaceId, options) => {
       const namespace = snapshot.namespaces.get(namespaceId);
-      return namespace !== undefined && namespace.deletedAt === undefined
+      return namespace !== undefined &&
+        (options?.includeDeleted || namespace.deletedAt === undefined)
         ? // Mirror the column default: a row that never recorded participant effects reads false.
           immutableCopy({ participantsRan: false, ...namespace })
         : undefined;
@@ -4916,6 +4928,7 @@ function finalizeAgentDeletion(
 /** Process-local, single-writer state. No restart or multi-process durability. */
 export class InMemoryPlatformState implements PlatformStateStore {
   private snapshot: PlatformSnapshot = {
+    platformUninstalls: new Map(),
     installation: undefined,
     tokenServiceInstance: undefined,
     namespaces: new Map(),

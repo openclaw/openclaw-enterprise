@@ -88,7 +88,7 @@ the paths.
 | [Authentication](#authentication) | 23 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 14 operations |
-| [Installation](#installation) | 10 operations |
+| [Installation](#installation) | 12 operations |
 | [Namespaces](#namespaces) | 9 operations |
 | [Agents](#agents) | 61 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
@@ -2957,6 +2957,8 @@ Browser consent completion page
 | [`PUT /model-providers/{modelProviderId}`](#put-modelprovidersmodelproviderid) | Replace model provider settings if the saved fingerprint matches |
 | [`GET /namespaces/{namespaceId}/model-providers`](#get-namespacesnamespaceidmodelproviders) | List the model providers available when creating an Agent |
 | [`GET /observability`](#get-observability) | Get the configured external observability destination |
+| [`GET /platform-drivers/{driverId}`](#get-platformdriversdriverid) | Read Platform Driver uninstall progress |
+| [`POST /platform-drivers/{driverId}/uninstall`](#post-platformdriversdriveriduninstall) | Uninstall a Platform Driver and clean its dependent revisions and Namespaces |
 
 #### `GET /installation`
 
@@ -3872,6 +3874,156 @@ Example response
 {
   "data": {
     "url": null
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /platform-drivers/{driverId}`
+
+<span id="get-platformdriversdriverid"></span>
+
+Read Platform Driver uninstall progress
+
+**Operation ID:** `getPlatformDriver`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `driverId` | path | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,39}$` | "tickets" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object or object` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "driverId": "tickets",
+    "implementation": "kerberos",
+    "state": "installed"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /platform-drivers/{driverId}/uninstall`
+
+<span id="post-platformdriversdriveriduninstall"></span>
+
+Uninstall a Platform Driver and clean its dependent revisions and Namespaces
+
+**Operation ID:** `uninstallPlatformDriver`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `driverId` | path | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,39}$` | "tickets" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `202` | Accepted |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object or object` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "attempt": 1,
+    "dependentAgents": [],
+    "driverId": "tickets",
+    "implementation": "kerberos",
+    "remainingNamespaces": [
+      "ns_123e4567-e89b-42d3-a456-426614174000"
+    ],
+    "remainingRevisions": [],
+    "requestedAt": "2026-10-01T12:00:00.000Z",
+    "requestedBy": "prn_123e4567-e89b-42d3-a456-426614174000",
+    "state": "uninstalling",
+    "updatedAt": "2026-10-01T12:00:00.000Z"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+**`202` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object or object` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "attempt": 1,
+    "dependentAgents": [],
+    "driverId": "tickets",
+    "implementation": "kerberos",
+    "remainingNamespaces": [
+      "ns_123e4567-e89b-42d3-a456-426614174000"
+    ],
+    "remainingRevisions": [],
+    "requestedAt": "2026-10-01T12:00:00.000Z",
+    "requestedBy": "prn_123e4567-e89b-42d3-a456-426614174000",
+    "state": "uninstalling",
+    "updatedAt": "2026-10-01T12:00:00.000Z"
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"

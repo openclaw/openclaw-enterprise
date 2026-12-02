@@ -42,3 +42,18 @@ enabled. Its model endpoint issued the tool call and the real service
 authenticated the principal. External-model verification remains pending.
 Driver removal and Namespace cleanup are tracked in
 [issue #7811](https://github.com/openclaw/openclaw-enterprise/issues/7811).
+
+## Operator uninstall follow-up
+
+The active proposal now includes AC-5 for
+[issue #7811](https://github.com/openclaw/openclaw-enterprise/issues/7811).
+Implementation adds an Installation-scoped API, a persisted admission barrier,
+revision withdrawal scheduling, and the idempotent Namespace uninstall hook.
+The [current reference](../../docs/reference/drivers/platform.md#uninstall) owns
+the operator contract. The PostgreSQL API/worker test passed without skips:
+`tests/integration/postgres-platform-uninstall.test.ts` covers two dependent
+Namespaces, draft-only selections, racing admission, cleanup failure, retry,
+restart, concurrent empty Namespace deletion, repeat completion, and an unrelated
+Agent. Its passive participants do not establish Kubernetes or ticket cleanup.
+The expanded Kerberos QA scenario remains unrun. Production runtime uninstall
+proof requires its disposable cluster, images, and authorized model prerequisites.

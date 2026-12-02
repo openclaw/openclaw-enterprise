@@ -11,6 +11,7 @@ from each trace; for commands to run locally, see [Testing](../testing/README.md
 - [Production image upgrades](../flows/coordinated-production-upgrade.md) and
   [interrupted preflight cleanup](../flows/coordinated-production-upgrade/preflight-cleanup.md)
 - [Controller worker and durable reconciliation](../flows/controller-worker.md)
+- [Platform Driver uninstall](../flows/platform-driver-uninstall.md)
 - [Logging](../flows/common-logging.md)
 - [Audit ledger](../flows/audit-ledger.md)
 - [Docker Compose development](../flows/docker-compose-development.md): [stack startup](../flows/docker-compose-development/startup.md) and [Agent execution limits](../flows/docker-compose-development/agent-execution.md)

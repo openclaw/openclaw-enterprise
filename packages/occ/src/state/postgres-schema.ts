@@ -110,6 +110,40 @@ export const tokenServiceInstances = occSchema.table(
   ],
 );
 
+export const platformUninstalls = occSchema.table(
+  "platform_uninstalls",
+  {
+    installationId: text("installation_id")
+      .notNull()
+      .references(() => installation.id, { onDelete: "restrict" }),
+    driverId: text("driver_id").primaryKey(),
+    progress: jsonb("progress")
+      .$type<import("@openclaw-enterprise/contracts").PlatformUninstall>()
+      .notNull(),
+  },
+  (table) => [
+    check("platform_uninstalls_driver_valid", sql`${table.driverId} ~ '^[a-z][a-z0-9-]{0,39}$'`),
+    check(
+      "platform_uninstalls_progress_valid",
+      sql`(
+      jsonb_typeof(${table.progress}) = 'object'
+      AND ${table.progress}->>'driverId' = ${table.driverId}
+      AND length(${table.progress}->>'implementation') > 0
+      AND ${table.progress}->>'state' IN ('uninstalling','failed','uninstalled')
+      AND length(${table.progress}->>'requestedBy') > 0
+      AND length(${table.progress}->>'requestedAt') > 0
+      AND length(${table.progress}->>'updatedAt') > 0
+      AND jsonb_typeof(${table.progress}->'attempt') = 'number' AND (${table.progress}->>'attempt')::numeric >= 1
+      AND jsonb_typeof(${table.progress}->'dependentAgents') = 'array'
+      AND jsonb_typeof(${table.progress}->'remainingRevisions') = 'array'
+      AND jsonb_typeof(${table.progress}->'remainingNamespaces') = 'array'
+      AND (NOT (${table.progress} ? 'failure') OR (jsonb_typeof(${table.progress}->'failure') = 'string' AND length(${table.progress}->>'failure') BETWEEN 1 AND 256))
+      AND (${table.progress}->>'state' <> 'uninstalled' OR (${table.progress}->'remainingRevisions' = '[]'::jsonb AND ${table.progress}->'remainingNamespaces' = '[]'::jsonb))
+    ) IS TRUE`,
+    ),
+  ],
+);
+
 export const namespaces = occSchema.table(
   "namespaces",
   {

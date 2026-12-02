@@ -1875,6 +1875,9 @@ revisionTest(
       },
       async prepare() {},
       async cleanup() {},
+      async uninstallNamespace({ namespace }) {
+        return { namespaceId: namespace.id, namespaceDeleted: true };
+      },
     };
     const compute = {
       ...fixture.compute,

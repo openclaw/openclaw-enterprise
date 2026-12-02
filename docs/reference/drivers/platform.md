@@ -63,13 +63,48 @@ releases revision-owned material. A failed candidate also releases its
 companion and keytab when OCC records terminal failure. Stopping a Pod cannot
 invalidate a service ticket copied outside it. Restrict service access and ticket lifetime at the KDC.
 
-Before removing a Driver, stop or replace its dependent Agents. If a worker
-restarts after Kerberos has already been removed, it can still retire saved
-Kerberos revisions. Compute owns their Pod, Secret copies, and cache. A
-cleanup-only handler checks the saved owner and cannot start a workload.
-An unknown implementation still requires its own cleanup handler. An
-[uninstall API and lifecycle hook](https://github.com/openclaw/openclaw-enterprise/issues/7811)
-for all dependent Agents and Namespaces remain follow-up work.
+## Uninstall
+
+`GET /platform-drivers/{driverId}` returns the installed state or saved uninstall
+progress. `POST /platform-drivers/{driverId}/uninstall` begins cleanup or retries
+a failed attempt. Both operations require `administer` on the singleton
+Installation. The API audits the requesting actor and Driver ID. Worker progress
+records identify the initiating actor, affected revisions, remaining Namespaces,
+and sanitized failure codes.
+
+The POST commits a barrier against new revision admission and Namespace setup.
+An admission transaction that already holds the shared barrier commits first;
+uninstall includes its revision. The worker withdraws active, candidate, and
+retiring revisions using that Driver. It stops their workloads and cleans their
+revision resources before invoking `PlatformDriver.uninstallNamespace` for each
+Namespace that could have run setup. This hook must be idempotent and remove
+only that Driver's Namespace dependencies. A concurrently deleted Namespace
+keeps its scope in the database tombstone until the uninstall hook runs. It must preserve source Secrets,
+other Drivers, and Compute infrastructure. An unrelated newer deployment remains
+selected. Immutable revision snapshots remain unchanged.
+
+While cleanup is incomplete, the API returns HTTP 202 with `uninstalling` or
+`failed` progress. Inspect `dependentAgents` (including draft-only selections),
+`remainingRevisions`, `remainingNamespaces`, and
+`failure`. Worker restart preserves this state. Revision cleanup outages retry
+through the work queue. A Namespace hook failure or missing Driver configuration
+sets `failed`; restore the dependency or the original configuration and repeat
+the POST. Removal finishes only when both remaining lists are empty. Repeating a
+completed uninstall returns HTTP 200 and the same `uninstalled` record.
+
+Keep the Driver configuration available until completion. Then remove its entry
+from `drivers.platform`. The completed database record prevents unchanged static
+configuration from enabling setup, admission, or lease renewal after restart.
+There is no reinstall operation for that Driver ID. Remove the ID from affected
+Agent drafts before deploying them again. Uninstall stops dependent revisions;
+it does not automatically deploy a replacement.
+
+Kerberos has no separate Namespace dependency to remove. Compute removes its
+companion workload, projected keytab, network rules, and authorization lease
+before the Namespace hook completes. The source keytab and signed operator
+approval files remain operator-owned. The existing cleanup-only Kerberos handler
+can still retire saved revisions after configuration is already missing. It
+cannot authorize a start or complete another Driver's uninstall hook.
 
 See [Kerberos setup](../../guides/integrations/kerberos.md) and the
 [worker flow](../../flows/controller-worker.md).

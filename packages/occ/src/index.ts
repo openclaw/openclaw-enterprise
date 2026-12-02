@@ -455,3 +455,5 @@ export {
 } from "./repository-network-policy.ts";
 
 export { revisionPlatformDrivers, resolvePlatformSecret } from "./platform-drivers.ts";
+
+export { platformUninstallWorkKey } from "./platform-uninstall.ts";

@@ -106,6 +106,15 @@ Stores numbered, immutable snapshots of Agent settings accepted for deployment.
 - `admitted_spec` (includes requested `harness.overrides`, resolved `harness.configuration`, and optional Platform Driver snapshots)
 - `admitted_at`
 
+### `platform_uninstalls`
+
+Stores Installation-wide [Platform Driver uninstall progress](../drivers/platform.md#uninstall).
+`installation_id` identifies the singleton Installation; `driver_id` is the
+permanent record key. `progress` stores the implementation, state, initiating
+actor, timestamps, attempt number, dependent Agents, remaining revisions and Namespaces, and optional
+failure code. Completed records prevent static configuration from enabling the
+Driver again.
+
 ### `platform_withdrawals`
 
 Records the irreversible withdrawal of one Agent revision. The row contains

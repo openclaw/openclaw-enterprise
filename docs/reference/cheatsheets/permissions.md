@@ -209,3 +209,6 @@ bindings can still be listed or deleted. Groups and Restrictions cannot be
 managed through this API.
 
 Per-Agent policy editing configuration requires Installation and exact-Agent `administer`. See [policy authority](../sandbox-policies.md#authority-and-admission).
+
+Platform Driver status and uninstall require `administer` on the singleton
+Installation. See [Platform Driver uninstall](../drivers/platform.md#uninstall).

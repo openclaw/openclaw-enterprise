@@ -29,3 +29,17 @@ Check renewal, reacquisition, withdrawal of a signed binding after a worker
 restart, and cleanup separately. The scenario removes the Helm releases,
 test tenant, and KDC. Delete the
 disposable cluster to remove any default Namespace that bootstrap created.
+
+The same scenario also uninstalls the Driver across two Namespaces. It races a
+deployment with uninstall, removes the disposable worker's tenant RoleBinding
+to cause a real cleanup failure, restarts the worker, restores access, and retries.
+It checks companion and projected-keytab removal, absence of lease Secrets,
+source-keytab preservation, an unrelated Agent, repeated completion, and restart
+with unchanged static Driver configuration. This requires the runtime prerequisites
+above; PostgreSQL-only tests do not establish these Kubernetes outcomes.
+
+`tests/integration/postgres-platform-uninstall.test.ts` runs in
+`postgres-application`. It exercises the real API, IAM, database locks, queue, and
+worker across failure and restart. Its passive Driver and Compute participants
+prove lifecycle coordination; they do not prove Kubernetes deletion or ticket
+behavior. Follow [PostgreSQL setup](postgresql.md) to run it in an owned database.

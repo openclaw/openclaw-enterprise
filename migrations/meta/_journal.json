@@ -736,6 +736,13 @@
       "when": 1787000000105,
       "tag": "0105_platform_drivers",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1787000000106,
+      "tag": "0106_platform_uninstall",
+      "breakpoints": true
     }
   ]
 }

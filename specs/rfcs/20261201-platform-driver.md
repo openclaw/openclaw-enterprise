@@ -121,8 +121,8 @@ all dependent revision workloads and their resources are removed. Revision
 cleanup continues to use the existing `cleanup` hook in reverse order.
 
 Add Installation-scoped status and uninstall operations:
-`GET /api/platform-drivers/:driverId` and
-`POST /api/platform-drivers/:driverId/uninstall`. Both require `administer` on
+`GET /platform-drivers/:driverId` and
+`POST /platform-drivers/:driverId/uninstall`. Both require `administer` on
 the singleton Installation through IAM. Record the actor, Driver ID, request,
 cleanup attempts, failures, and completion through ordinary audit persistence.
 The POST returns durable progress; repeating it retries incomplete work or

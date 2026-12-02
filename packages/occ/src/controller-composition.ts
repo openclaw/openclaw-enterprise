@@ -1,3 +1,4 @@
+import { createPlatformUninstallOperations } from "./platform-uninstall.ts";
 import { driverOperation } from "./driver-operation.ts";
 import {
   parseRepositoryNetworkPolicyCeiling,
@@ -1210,17 +1211,38 @@ export function createControllerComposition(
     target: "ready" | "deleted",
     signal: AbortSignal,
     record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
-    options?: NamespaceLifecycleOptions,
+    lifecycleOptions?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult | NamespaceDeleteResult> {
     const { compute, participants } = drivers.namespaceLifecycle(selectedCompute);
     return reconcileNamespaceLifecycle(
       compute,
-      participants,
+      participants.map((participant) => {
+        if (!(options.platformDrivers ?? []).some((driver) => driver.id === participant.id)) {
+          return participant;
+        }
+        return {
+          ...participant,
+          hooks: {
+            ...participant.hooks,
+            ensureNamespace: (context) =>
+              platformState.transact(
+                async (unit) => {
+                  await unit.installations.holdPlatformDriver(participant.id, "shared");
+                  if (await unit.installations.findPlatformUninstall(participant.id)) {
+                    return { namespaceId: context.namespace.id, namespaceReady: true };
+                  }
+                  return participant.hooks.ensureNamespace(context);
+                },
+                { readCommitted: true },
+              ),
+          },
+        };
+      }),
       namespace,
       target,
       signal,
       record,
-      options,
+      lifecycleOptions,
     );
   }
   function pendingOperations(): readonly Readonly<ReconciliationOperation>[] {
@@ -1243,6 +1265,12 @@ export function createControllerComposition(
     repositoryPolicy.bindInstallation(repositoryAdmission, backends);
   }
   return {
+    platformUninstall: createPlatformUninstallOperations(
+      admittedInstallation.id,
+      options.platformDrivers ?? [],
+      transactions,
+      authority,
+    ),
     installation: admittedInstallation,
     agentCredentialRetry,
     agentCredentialWithdrawal,

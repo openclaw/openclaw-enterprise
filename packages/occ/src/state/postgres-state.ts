@@ -2439,6 +2439,41 @@ export class PostgresPlatformState implements PlatformStateStore {
     const queue = new PostgresWorkQueue(client, this.queueOptions);
 
     const installations: InstallationRepository = {
+      findPlatformUninstall: async (id) => {
+        const result = await client.query(
+          "SELECT progress FROM occ.platform_uninstalls WHERE driver_id=$1",
+          [id],
+        );
+        return (
+          result.rows[0] as
+            { progress: import("@openclaw-enterprise/contracts").PlatformUninstall } | undefined
+        )?.progress;
+      },
+      listPlatformUninstalls: async () => {
+        const result = await client.query(
+          "SELECT progress FROM occ.platform_uninstalls ORDER BY driver_id",
+        );
+        return result.rows.map(
+          (row) =>
+            (row as { progress: import("@openclaw-enterprise/contracts").PlatformUninstall })
+              .progress,
+        );
+      },
+      holdPlatformDriver: async (id, mode) => {
+        await client.query(
+          mode === "shared"
+            ? "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
+            : "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+          ["platform_driver:" + id],
+        );
+      },
+      savePlatformUninstall: async (record) => {
+        const installation = await this.requireInitialized(context);
+        await client.query(
+          "INSERT INTO occ.platform_uninstalls (installation_id, driver_id, progress) VALUES ($1,$2,$3::jsonb) ON CONFLICT (driver_id) DO UPDATE SET progress=EXCLUDED.progress",
+          [installation.id, record.driverId, JSON.stringify(record)],
+        );
+      },
       findInstallation: async (installationId) => {
         const installation = await this.currentInstallation(context);
         return installation?.id === installationId ? immutableCopy(installation) : undefined;
@@ -2587,12 +2622,12 @@ export class PostgresPlatformState implements PlatformStateStore {
         );
         return Object.freeze(found.map((row) => namespaceFromRow(row)));
       },
-      findNamespaceRecord: async (namespaceId) => {
+      findNamespaceRecord: async (namespaceId, options) => {
         const found = decodeQueryRows(
           await client.query(
             `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran
-               FROM occ.namespaces WHERE id = $1 AND deleted_at IS NULL`,
-            [namespaceId],
+               FROM occ.namespaces WHERE id = $1 AND ($2::boolean OR deleted_at IS NULL)`,
+            [namespaceId, options?.includeDeleted === true],
           ),
         )[0];
         return found === undefined ? undefined : namespaceFromRow(found);

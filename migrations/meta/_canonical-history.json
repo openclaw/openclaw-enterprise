@@ -841,6 +841,14 @@
       "tag": "0105_platform_drivers",
       "breakpoints": true,
       "sha256": "318be2f4998b05ae166cda78258378b176005bc0a7a1902523d39dd2934d6c01"
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1787000000106,
+      "tag": "0106_platform_uninstall",
+      "breakpoints": true,
+      "sha256": "c9fac97d03dd1325a6c6f68b35949565a61eaf3db6f8d9f8e096e71562c46838"
     }
   ],
   "initialSchemaStates": {

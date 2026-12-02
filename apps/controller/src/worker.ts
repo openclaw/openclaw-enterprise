@@ -1,3 +1,4 @@
+import { reconcilePlatformUninstalls } from "./worker/platform-uninstall.ts";
 import { revisionPlatformDrivers, resolvePlatformSecret } from "@openclaw-enterprise/occ";
 import { PlatformCheckpointError, type PlatformDriver } from "@openclaw-enterprise/contracts";
 import { oauthIssuerOperations } from "./connections/oauth-issuer.ts";
@@ -1877,6 +1878,12 @@ export class ControllerWorker {
         if (this.stopping) {
           break;
         }
+        await reconcilePlatformUninstalls(
+          this.state,
+          this.platformDrivers,
+          this.abort.signal,
+          this.queueOptions,
+        );
         const claim = await this.queue.claim();
         this.claimedLastPass = claim !== undefined;
         if (claim !== undefined) {
@@ -2643,7 +2650,17 @@ export class ControllerWorker {
     prepare = false,
   ): Promise<void> {
     signal.throwIfAborted();
-    if (await this.queue.platformWithdrawn(revision)) {
+    if (
+      (await this.state.read(async (view) => {
+        for (const snapshot of revision.platform ?? []) {
+          if (await view.installations.findPlatformUninstall(snapshot.id)) {
+            return true;
+          }
+        }
+        return false;
+      })) ||
+      (await this.queue.platformWithdrawn(revision))
+    ) {
       throw new PlatformCheckpointError("withdrawn");
     }
     const missing = revision.platform?.filter(
@@ -2720,19 +2737,28 @@ export class ControllerWorker {
           }
         }
         if (prepare) {
-          const result = await driver.namespaceLifecycleHooks.ensureNamespace({
-            namespace,
-            signal,
-          });
-          if (
-            !result.namespaceReady ||
-            result.failure ||
-            result.namespaceId !== revision.namespaceId
-          ) {
-            throw new Error("Platform Namespace setup is unavailable.");
-          }
-          attempted.push(entry);
-          await driver.prepare(namespace, snapshot, signal);
+          await this.state.transact(
+            async (unit) => {
+              await unit.installations.holdPlatformDriver(driver.id, "shared");
+              if (await unit.installations.findPlatformUninstall(driver.id)) {
+                throw new PlatformCheckpointError("withdrawn");
+              }
+              const result = await driver.namespaceLifecycleHooks.ensureNamespace({
+                namespace,
+                signal,
+              });
+              if (
+                !result.namespaceReady ||
+                result.failure ||
+                result.namespaceId !== revision.namespaceId
+              ) {
+                throw new Error("Platform Namespace setup is unavailable.");
+              }
+              attempted.push(entry);
+              await driver.prepare(namespace, snapshot, signal);
+            },
+            { readCommitted: true },
+          );
         }
       }
       signal.throwIfAborted();

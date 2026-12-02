@@ -1,5 +1,10 @@
 import type { Driver } from "../index.ts";
-import type { Namespace, SecretBackendRef } from "../../index.ts";
+import type {
+  Namespace,
+  NamespaceLifecycleContext,
+  NamespaceDeleteResult,
+  SecretBackendRef,
+} from "../../index.ts";
 import type { NamespaceLifecycleHooks } from "../namespace-lifecycle.ts";
 
 export interface PlatformScope {
@@ -69,6 +74,7 @@ export class PlatformCheckpointError extends Error {
 export interface PlatformDriver extends Driver {
   readonly capability: "platform";
   readonly namespaceLifecycleHooks: NamespaceLifecycleHooks;
+  uninstallNamespace(context: NamespaceLifecycleContext): Promise<NamespaceDeleteResult>;
   admit(
     scope: PlatformScope,
     resolve: (id: string, digest: string) => Promise<PlatformSecret>,
@@ -84,4 +90,19 @@ export interface PlatformDriver extends Driver {
     snapshot: Readonly<PlatformSnapshot>,
     signal: AbortSignal,
   ): Promise<void>;
+}
+
+/** Persisted uninstall progress contains identifiers only, never Driver configuration. */
+export interface PlatformUninstall {
+  readonly driverId: string;
+  readonly implementation: string;
+  readonly state: "uninstalling" | "failed" | "uninstalled";
+  readonly requestedBy: string;
+  readonly requestedAt: string;
+  readonly updatedAt: string;
+  readonly attempt: number;
+  readonly dependentAgents: readonly { readonly namespaceId: string; readonly agentId: string }[];
+  readonly remainingRevisions: readonly PlatformScope[];
+  readonly remainingNamespaces: readonly string[];
+  readonly failure?: string;
 }

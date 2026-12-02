@@ -62,3 +62,20 @@ For withdrawal, remove the binding from the list and sign the updated list.
 Revoking a keytab `operate` grant does not withdraw Platform access. Verify that the affected Harness and its Platform Secrets disappear.
 For recovery, restore a valid binding, then deploy a new revision.
 An old revision with a recorded withdrawal cannot start again.
+
+## Uninstall the Driver
+
+As an Installation administrator, send
+`POST /platform-drivers/tickets/uninstall`. This stops dependent Agent revisions
+in the Installation. Poll `GET /platform-drivers/tickets` until `state` is
+`uninstalled`. Keep the Driver configuration and source keytab available while
+cleanup runs. For `failed`, inspect `failure` and the remaining lists, restore
+the failed dependency, and repeat the POST. See the
+[uninstall contract](../../reference/drivers/platform.md#uninstall) for retry
+and restart behavior.
+
+After completion, remove `tickets` from `drivers.platform` and affected Agent
+drafts. Deploy those Agents again when they have another supported configuration.
+Verify that the companion Pods, projected keytabs, and ticket lease Secrets are
+absent. The source keytab and operator approval files are preserved; remove them
+separately only when they are no longer needed.

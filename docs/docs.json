@@ -1325,6 +1325,7 @@
               "flows/common-logging",
               "flows/audit-ledger",
               "flows/controller-worker",
+              "flows/platform-driver-uninstall",
               "flows/agent-deployment-diagnostics",
               "flows/agent-runtime-logs",
               "flows/platform-console",

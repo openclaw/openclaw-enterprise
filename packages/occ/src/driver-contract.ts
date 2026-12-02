@@ -212,7 +212,7 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
   if (driver.capability === "platform") {
     return (
       validNamespaceLifecycleHooks(driver.namespaceLifecycleHooks) &&
-      ["admit", "authorize", "prepare", "cleanup"].every(
+      ["admit", "authorize", "prepare", "cleanup", "uninstallNamespace"].every(
         (key) => typeof candidate[key] === "function",
       )
     );

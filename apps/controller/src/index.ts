@@ -1962,6 +1962,45 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       return;
     }
 
+    if (operation.operationId === "getPlatformDriver") {
+      const data = await controller.getPlatformDriver(context.actorId, params.driverId!);
+      setAuditReadTarget(request, { kind: "installation", id: controller.installation.id });
+      reply.send({ data, meta: { requestId: request.id } });
+      return;
+    }
+    if (operation.operationId === "uninstallPlatformDriver") {
+      const data = await controller.transact(
+        async (unit) => {
+          const progress = await controller!.uninstallPlatformDriver(
+            context.actorId,
+            params.driverId!,
+          );
+          const mutation = event(
+            operation,
+            request,
+            { kind: "installation", id: controller!.installation.id },
+            "mutation",
+            context,
+          );
+          await unit.audit.append({
+            ...mutation,
+            details: {
+              ...mutation.details,
+              driverId: progress.driverId,
+              state: progress.state,
+              attempt: progress.attempt,
+            },
+          });
+          return progress;
+        },
+        { readCommitted: true },
+      );
+      reply
+        .status(data.state === "uninstalled" ? 200 : 202)
+        .send({ data, meta: { requestId: request.id } });
+      return;
+    }
+
     const namespaceId = params.namespaceId;
     if (!namespaceId) {
       throw failure(400, "INVALID_REQUEST", "The request does not match the operation contract.");
