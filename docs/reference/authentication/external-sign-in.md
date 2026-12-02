@@ -211,10 +211,12 @@ version, disabled state, or session binding, so it cannot disable an account or
 revoke its sessions online. Enable an external provider to use these controls.
 
 Password sign-in has the password-only profile's
-[failure-counting limit](../authentication.md#session-lifecycle): only failed sign-ins
-spend it, and a spent email is slowed and answered with `429` and `Retry-After`. The
-recovery account and Installation administrators are slowed, never refused: their
-correct password still signs in. A browser with a valid
+[failure-counting limit](../authentication.md#session-lifecycle). Only failed
+sign-ins spend the budget. Once it runs out, the API delays the response.
+The recovery account and Installation administrators eligible for password
+sign-in can still sign in on that attempt with the correct password. Under
+`recovery-only`, only the recovery account can do so. If the limit blocks
+sign-in, the API returns `429` with `Retry-After`. A browser with a valid
 [known-device cookie](../authentication.md#known-devices) for the email spends its own
 budget instead. Google and OIDC start, callback, and result each allow 30
 requests/minute and four active per client address, eight active in all; a sign-in

@@ -150,10 +150,12 @@ returns `500 INTERNAL_ERROR`, not usable-session proof.
 
 In both profiles, after 10 failed sign-ins per minute per email, or 20
 per client address with [`api.trustedProxy`](settings/production.md#external-sign-in-and-trusted-proxies),
-attempts wait 1–8 s and return `429` with `Retry-After`, repeated in the message, whether
-or not the email exists; an Installation administrator's correct password still signs in, and so does
-the recovery account's with an external provider. Successful sign-ins spend nothing. Without
-one, browsers share the ingress address and startup logs
+the API delays responses by 1–8 s. A correct password still works on that
+attempt for the recovery account and eligible Installation administrators.
+Under `recovery-only`, only the recovery account qualifies. When the limit blocks
+sign-in, even for an unknown email, the API returns `429` and repeats
+`Retry-After` in the message. Successful sign-ins spend nothing.
+Without a trusted proxy, browsers share the ingress address and startup logs
 `authentication.sign-in-limit-warning`. A successful sign-in within the budget
 clears that email's failures, not the address's; an administrator's success in
 the slowed lane does not, so pacing lasts until the minute rolls over. The first
