@@ -2173,6 +2173,7 @@ test(
         bindingRef: "model",
         allowedRequests: [
           {
+            presentation: { header: "authorization" },
             binary: "/usr/local/bin/node",
             host: grant.host,
             ports: grant.ports,
@@ -2184,7 +2185,9 @@ test(
 
     assert.deepEqual(
       revision?.credentialDeployment?.networkAccessPolicy.allowed,
-      revision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests,
+      revision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests.map(
+        ({ presentation: _presentation, ...match }) => match,
+      ),
     );
     assert.ok(revision);
     // Exercise the PostgreSQL CHECK separately with a candidate mixed policy. Only the
@@ -2210,7 +2213,6 @@ test(
       },
       projection: {
         environment: "GOG_ACCESS_TOKEN",
-        presentation: "bearer",
       },
     };
     mixedSpec.plugins = {
@@ -2227,7 +2229,7 @@ test(
     mixedSpec.credential_deployment.bindings.push(pluginBinding);
     mixedSpec.credential_deployment.injectionPolicies.push({
       bindingRef: pluginBinding.bindingRef,
-      allowedRequests: [pluginRequest],
+      allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
     });
     const structurallyValid = async (spec: unknown) =>
       (
@@ -2272,7 +2274,7 @@ test(
     // The network grant covers the whole destination, but injecting a Plugin credential
     // still requires a request selector.
     const requestShape = await pool.query(
-      "SELECT occ.deployment_request_matches_have_valid_shape($1::jsonb) AS network, occ.deployment_request_matches_have_valid_shape($2::jsonb) AS injection",
+      "SELECT occ.deployment_request_matches_have_valid_shape($1::jsonb) AS network, occ.credential_injection_rules_are_valid($2::jsonb) AS injection",
       [
         JSON.stringify(missingSelector.credential_deployment.networkAccessPolicy.allowed),
         JSON.stringify(missingSelector.credential_deployment.injectionPolicies[1].allowedRequests),
@@ -2288,11 +2290,11 @@ test(
     duplicatePluginConsumer.credential_deployment.bindings.push({
       ...pluginBinding,
       bindingRef: "duplicate",
-      projection: { environment: "OTHER_TOKEN", presentation: "bearer" },
+      projection: { environment: "OTHER_TOKEN" },
     });
     duplicatePluginConsumer.credential_deployment.injectionPolicies.push({
       bindingRef: "duplicate",
-      allowedRequests: [pluginRequest],
+      allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
     });
     assert.equal(
       await structurallyValid(duplicatePluginConsumer),
@@ -2382,6 +2384,7 @@ test(
         bindingRef: "model",
         allowedRequests: [
           {
+            presentation: { header: "authorization" },
             binary: codexGrant.binary,
             host: codexGrant.host,
             ports: codexGrant.ports,
@@ -2393,7 +2396,9 @@ test(
 
     assert.deepEqual(
       codexRevision?.credentialDeployment?.networkAccessPolicy.allowed,
-      codexRevision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests,
+      codexRevision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests.map(
+        ({ presentation: _presentation, ...match }) => match,
+      ),
     );
 
     const searchableCodexAgent = await createDedicatedAgent(`Native Codex search ${randomUUID()}`, {
@@ -2442,18 +2447,22 @@ test(
     assert.deepEqual(searchableRevision?.credentialDeployment?.injectionPolicies, [
       {
         bindingRef: "model",
-        allowedRequests: ["/v1/responses", "/v1/alpha/search"].map((path) => ({
-          binary: codexGrant.binary,
-          host: codexGrant.host,
-          ports: codexGrant.ports,
-          requestPolicy: { type: "http", method: "POST", path },
-        })),
+        allowedRequests: ["/v1/responses", "/v1/alpha/search"]
+          .map((path) => ({
+            binary: codexGrant.binary,
+            host: codexGrant.host,
+            ports: codexGrant.ports,
+            requestPolicy: { type: "http", method: "POST", path },
+          }))
+          .map((request) => ({ ...request, presentation: { header: "authorization" } })),
       },
     ]);
 
     assert.deepEqual(
       searchableRevision?.credentialDeployment?.networkAccessPolicy.allowed,
-      searchableRevision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests,
+      searchableRevision?.credentialDeployment?.injectionPolicies[0]?.allowedRequests.map(
+        ({ presentation: _presentation, ...match }) => match,
+      ),
     );
 
     assert.ok(revision);
@@ -3113,7 +3122,13 @@ test(
         ];
         assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, allowed);
         assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
-          { bindingRef: "model", allowedRequests: allowed },
+          {
+            bindingRef: "model",
+            allowedRequests: allowed.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
         ]);
         const ref = {
           sourceRef: revision.credentialDeployment!.bindings[0]!.sourceRef,
@@ -3709,7 +3724,13 @@ test(
             },
           ];
           assert.deepEqual(next.credentialDeployment.injectionPolicies, [
-            { bindingRef: "model", allowedRequests: requests },
+            {
+              bindingRef: "model",
+              allowedRequests: requests.map((request) => ({
+                ...request,
+                presentation: { header: "authorization" },
+              })),
+            },
           ]);
           assert.deepEqual(
             next.credentialDeployment.injectionPolicies,
@@ -3781,7 +3802,7 @@ test(
         bindingRef: "model",
         sourceRef: { kind: "credential_source", namespaceId, id: sourceId },
         consumer: { kind: "model", providerId },
-        projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+        projection: { environment: "OPENAI_API_KEY" },
       });
       const modelRequest = (binary: string, host: string, port: number, path: string) => ({
         binary,
@@ -3839,7 +3860,10 @@ test(
             "/v1/responses",
           );
           assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
-            { bindingRef: "model", allowedRequests: [route] },
+            {
+              bindingRef: "model",
+              allowedRequests: [{ ...route, presentation: { header: "authorization" } }],
+            },
           ]);
           assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [route]);
 
@@ -3946,12 +3970,15 @@ test(
             {
               bindingRef: "model",
               allowedRequests: [
-                modelRequest(
-                  OPEN_SHELL_CODEX_BINARIES[0],
-                  "llm-v2.example.test",
-                  8443,
-                  "/v1/responses",
-                ),
+                {
+                  ...modelRequest(
+                    OPEN_SHELL_CODEX_BINARIES[0],
+                    "llm-v2.example.test",
+                    8443,
+                    "/v1/responses",
+                  ),
+                  presentation: { header: "authorization" },
+                },
               ],
             },
           ]);
@@ -4022,12 +4049,15 @@ test(
             {
               bindingRef: "model",
               allowedRequests: [
-                modelRequest(
-                  "/usr/local/bin/node",
-                  "llm.example.test",
-                  443,
-                  "/v1/chat/completions",
-                ),
+                {
+                  ...modelRequest(
+                    "/usr/local/bin/node",
+                    "llm.example.test",
+                    443,
+                    "/v1/chat/completions",
+                  ),
+                  presentation: { header: "authorization" },
+                },
               ],
             },
           ]);
@@ -4040,7 +4070,10 @@ test(
             {
               bindingRef: "model",
               allowedRequests: [
-                modelRequest("/usr/local/bin/node", "llm.example.test", 443, "/v1/responses"),
+                {
+                  ...modelRequest("/usr/local/bin/node", "llm.example.test", 443, "/v1/responses"),
+                  presentation: { header: "authorization" },
+                },
               ],
             },
           ]);
