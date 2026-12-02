@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,6 +14,61 @@ const wrapper = fileURLToPath(
 const linearEvidence = fileURLToPath(
   new URL("../../scripts/ci/k3d-quickstart/linear-evidence.ts", import.meta.url),
 );
+
+test("quickstart registers the staged token as a Codex PAT and keeps its ready Source ID", async (t) => {
+  const run = await mkdtemp(join(tmpdir(), "oce-quickstart-source-"));
+  t.after(() => rm(run, { recursive: true, force: true }));
+  execFileSync(process.execPath, ["scripts/ci/k3d-quickstart/setup-blocks.ts", run], {
+    cwd: new URL("../../", import.meta.url),
+    timeout: 30_000,
+  });
+
+  // Run only the generated registration step, without starting a cluster or contacting OCC.
+  const before = await readFile(join(run, "setup-before-browser.sh"), "utf8");
+  const registration = before
+    .split("\n\n")
+    .find((block) => block.includes('"$base/credential-sources"'));
+  assert.ok(registration);
+  const token = randomUUID();
+  const tokenFile = join(run, "staged token");
+  await writeFile(tokenFile, token + "\n", { mode: 0o600 });
+  const script = `
+base=/namespaces/fixture
+resource_prefix=fixture
+request() {
+  [[ "$*" == "POST $base/credential-sources --data-binary @-" ]]
+  cat > "$RUN_DIR/request.json"
+  printf '%s\\n' "$FIXTURE_RESPONSE"
+}
+${registration}
+printf '%s\\n' "$modelSource"
+`;
+  const register = (state: string) =>
+    spawnSync("bash", ["-euo", "pipefail", "-c", script], {
+      cwd: run,
+      env: {
+        PATH: process.env.PATH,
+        RUN_DIR: run,
+        CODEX_TOKEN_FILE: tokenFile,
+        FIXTURE_RESPONSE: JSON.stringify({ data: { state, id: "fixture-source" } }),
+      },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+  const ready = register("ready");
+  assert.equal(ready.status, 0, ready.stderr);
+  assert.equal(ready.stdout, "fixture-source\n");
+  assert.deepEqual(JSON.parse(await readFile(join(run, "request.json"), "utf8")), {
+    name: "fixture-model",
+    type: "static",
+    config: { provider_preset: "codex-pat" },
+    secret: token,
+  });
+
+  const pending = register("pending");
+  assert.equal(pending.status, 4);
+  assert.equal(pending.stdout, "");
+});
 
 test(
   "quickstart setup failure projects startup and deployment diagnostics without private output",
