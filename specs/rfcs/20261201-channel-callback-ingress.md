@@ -120,9 +120,10 @@ The `channels` listener runs on the Envoy Pods that serve the private `https`
 listener for every Agent. Public callback traffic therefore shares capacity
 with administrative routing. This follows the existing public `sandbox`
 listener and adds no infrastructure, but a flood of callback requests can
-degrade private routing. [Request limits](#request-limits) bound that load.
-A separate public Envoy fleet would remove the shared capacity; see
-[Rationale and alternatives](#rationale-and-alternatives).
+degrade private routing. This proposal adds no rate or connection limit in
+Envoy; the operator's public ingress can limit requests before they reach it.
+Envoy limits or a separate public fleet would reduce that exposure; see
+[Unresolved questions](#unresolved-questions).
 
 ### Route and trust boundary
 
@@ -152,7 +153,9 @@ off administrative routes: every admitted request reaches the Gateway as
 The trust decision is that **OCE admits the request by path and method only,
 and the Teams SDK authenticates it**. The SDK verifies the token's signature,
 issuer, and audience against the configured app ID. An unauthenticated request
-reaches the Gateway process, which refuses it before Agent work starts.
+reaches the Gateway process, which refuses it before Agent work starts. The
+native plugin refuses a request without a bearer token before it reads the
+body, and caps the body size of the rest.
 
 The planned [access design](../../docs/design/access.md) lets the Ingress
 Gateway forward only requests that the OpenClaw Access Gateway (OAG) admitted.
@@ -173,17 +176,6 @@ With Gateway managed mode off, a native administrator can still edit Teams
 access settings in the Gateway's writable configuration after deployment, as
 for Slack. A native edit cannot publish a callback: Compute creates the route
 only from the revision that OCE deployed.
-
-### Request limits
-
-The callback route gets a request body limit and a local rate limit, and the
-`channels` listener gets a connection limit, so unauthenticated requests cannot
-exhaust an Agent's Gateway or the shared Envoy Pods. Envoy Gateway offers
-`BackendTrafficPolicy` (`requestBuffer`, local `rateLimit`) and
-`ClientTrafficPolicy` (`connection.connectionLimit`). Implementation must
-qualify on v1.6.7 that these policies can target one route and one listener
-without changing the private listener. PR #7771 does not implement these limits
-yet. Until then, only the operator's public ingress can limit these requests.
 
 ### Lifecycle
 
@@ -258,9 +250,6 @@ only simpler option; see [Rationale and alternatives](#rationale-and-alternative
   hostname mismatch at startup, and save and admission refuse unsupported
   callback settings and native Teams accounts. Verify with Helm and Compute
   integration tests.
-- **AC-6 — Limits:** A callback body above the limit and requests above the
-  rate are refused by Envoy before the Gateway, and private routes keep
-  answering during the excess load. Verify on a real cluster.
 
 ## Delivery and verification
 
@@ -268,7 +257,7 @@ PR #7771 implements this proposal with the Teams Channel Driver. Its plan,
 `specs/plans/0056-teams-channel-support.md`, records live replies through Helm
 Envoy behind a Microsoft Dev Tunnel (AC-1, AC-2), Slack and Teams isolation on
 Helm (AC-3), and Compute and Helm tests (AC-4, AC-5). A public certificate on
-the listener itself is untested, and AC-6 is not implemented.
+the listener itself is untested.
 
 ## Rationale and alternatives
 
@@ -299,12 +288,14 @@ the listener itself is untested, and AC-6 is not implemented.
 - **Token checks in Envoy.** Should Envoy also validate Microsoft's token, so
   unauthenticated requests stop before the Gateway? Decided by OCE maintainers;
   the SDK check stays required either way.
-- **Fleet.** Is sharing the private routing fleet acceptable with the proposed
-  limits, or is a separate public fleet required? Decided by OCE maintainers.
+- **Fleet and limits.** Is sharing the private routing fleet acceptable as
+  proposed? The options are to accept it with the operator's ingress as the
+  limit, to add rate and connection limits in Envoy, or to require a separate
+  public fleet. Envoy Gateway has `BackendTrafficPolicy` and
+  `ClientTrafficPolicy` for such limits; their scope to one route and one
+  listener is not qualified on v1.6.7. Decided by OCE maintainers.
 - **Milestone.** Does a provider-authenticated public listener fit the approved
   milestones before OAG exists? Decided by OCE maintainers.
-- **Limit values.** The body size, rate, and connection limits need values and
-  qualification on Envoy Gateway v1.6.7. Owned by the implementation PR.
 - **Cross-tenant tokens.** A token from another tenant is untested against the
   SDK check. Owned by the implementation PR.
 
