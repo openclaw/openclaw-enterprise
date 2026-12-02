@@ -353,8 +353,7 @@ export function supportsStockPolicy(
           if (
             left.host === right.host &&
             left.port === right.port &&
-            (pathStringPrefixes(left.path, right.path) ||
-              pathStringPrefixes(right.path, left.path))
+            (pathStringPrefixes(left.path, right.path) || pathStringPrefixes(right.path, left.path))
           ) {
             return false;
           }
