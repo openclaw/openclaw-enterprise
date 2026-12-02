@@ -6741,6 +6741,7 @@ html:has(#create-agent-form) {
 .workspace-file-panel .configuration-editor {
   min-height: 260px;
 }
+.workspace-file-caption .badge,
 .workspace-file-mobile {
   display: none;
 }
@@ -6769,6 +6770,17 @@ html:has(#create-agent-form) {
   }
   .workspace-file-panel .agent-form {
     padding: var(--space-4);
+  }
+  .workspace-file-caption {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-2);
+  }
+  .workspace-file-caption .badge {
+    display: inline-block;
+    /* Keep the badge inside the label's line height when typing makes it appear. */
+    padding-block: 0;
   }
   .workspace-file-panel .configuration-editor {
     min-height: 300px;
