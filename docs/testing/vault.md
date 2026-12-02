@@ -31,11 +31,15 @@ Set `OCC_TEST_VAULT_CONFIGURATION_FILE` to the private Vault configuration file 
 
 ## Protected Proxy delivery
 
-Set `OCC_TEST_VAULT_CONFIGURATION_FILE` and select `tests/integration/openshell-withdrawal-real.test.ts` in lane `openshell`. Follow the [OpenShell prerequisites and cleanup workflow](openshell.md), including an approved OpenAI API key, model, runtime images, Helm, and disposable k3d cluster. The selected test uses Vault for private custody. It checks a real protected model request, a failed delivery and retry of the committed Vault version, and withdrawal from one Agent while another Agent can still use the shared Source. Without the variable, the test uses the existing private store.
+Set `OCC_TEST_VAULT_CONFIGURATION_FILE` and select `tests/integration/openshell-withdrawal-real.test.ts` in lane `openshell`. Follow the [OpenShell prerequisites and cleanup workflow](openshell.md), including an approved OpenAI API key, model, runtime images, Helm, and disposable k3d cluster. The selected test uses Vault for private custody. It checks a real protected model request, credential replacement, and withdrawal from one Agent while another Agent can still use the shared Source. Without the variable, the test uses the existing private store.
 
 ## Controlled origin and route denial
 
 With the same Vault configuration and [OpenShell prerequisites](openshell.md), select `tests/integration/openshell-optional-plugin-withdrawal-real.test.ts` in lane `openshell`. The case imports a Plugin, binds a static bearer Source through a Connection Template, and deploys a real OpenClaw Agent. Its disposable HTTPS MCP origin records request paths and credential digests. The case checks an admitted request at that origin, denies an off-route request without an origin receipt, fails the first Proxy delivery after replacement, retries the committed Vault version, and checks the replacement digest at the origin. It does not use a production Plugin service.
+
+## Real Slack MCP
+
+To add a real Slack MCP call to the same optional Plugin case, set `OCC_TEST_SLACK_MCP_TOKEN_FILE` to a mode `0600` file containing an approved Slack MCP OAuth user token, and set `OCC_TEST_SLACK_CHANNEL_ID` to an approved test channel. Keep `OCC_TEST_VAULT_CONFIGURATION_FILE` set; the test refuses Slack enrollment without it. The dedicated OpenClaw Agent calls `slack_read_channel` with a future timestamp and checks for an empty response. The test verifies Vault custody for the model and Slack Sources. Remove the private token file after cleanup.
 
 ## Qualification limits
 
