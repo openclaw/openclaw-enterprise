@@ -110,6 +110,18 @@ export function failure(
   return new RequestFailure(status, code, message, details);
 }
 
+export function throwIfRateLimited(
+  reply: FastifyReply,
+  retryAfter: number | undefined,
+  operation: string,
+  code = "RATE_LIMITED",
+): void {
+  if (retryAfter !== undefined) {
+    reply.header("retry-after", String(retryAfter));
+    throw failure(429, code, `Too many ${operation} requests. Wait before retrying.`);
+  }
+}
+
 export function dependencyUnavailable(): RequestFailure {
   return failure(503, "DEPENDENCY_UNAVAILABLE", "A required platform dependency is unavailable.");
 }
