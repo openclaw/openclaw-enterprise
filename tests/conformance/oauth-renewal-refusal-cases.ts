@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import test from "node:test";
 
-import type { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import type {
   OAuthConnectionClient,
   OAuthConnectionGrant,
@@ -11,22 +10,7 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { listen } from "../helpers/listen.ts";
-import type { createTestSecretDriver } from "../helpers/secret-driver.ts";
-
-type TestSecretDriver = ReturnType<typeof createTestSecretDriver>;
-
-interface RenewalRefusalFixtures {
-  oauthCustody(
-    grant: OAuthConnectionGrant,
-    signal: AbortSignal,
-  ): Promise<{
-    driver: TestSecretDriver;
-    custody: Awaited<ReturnType<OAuthGrantStore["create"]>>["custody"];
-    service: OAuthGrantStore;
-    worker: OAuthGrantStore;
-  }>;
-  connectionGrant(issuer: string): OAuthConnectionRegistration & OAuthConnectionGrant;
-}
+import { connectionGrant, loopbackClient, oauthCustody } from "./oauth-connection-fixtures.ts";
 
 async function readRefreshForm(request: IncomingMessage): Promise<URLSearchParams> {
   const body: AsyncIterable<unknown, unknown, undefined> = request;
@@ -38,10 +22,7 @@ async function readRefreshForm(request: IncomingMessage): Promise<URLSearchParam
   return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }
 
-export function registerOAuthRenewalRefusalCases({
-  oauthCustody,
-  connectionGrant,
-}: RenewalRefusalFixtures): void {
+export function registerOAuthRenewalRefusalCases(): void {
   test("OAuth renewal retries cancellation before dispatch and quarantines a lost issuer reply", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
     const requests: URLSearchParams[] = [];
@@ -54,21 +35,34 @@ export function registerOAuthRenewalRefusalCases({
     const grant = connectionGrant("http://127.0.0.1:" + port);
     const { driver, custody, service, worker } = await oauthCustody(grant, t.signal);
     const resolveClient = async (): Promise<OAuthConnectionClient> => ({
-      registration: grant,
+      ...loopbackClient(grant),
       readSecret: async () => assert.fail("public clients have no secret"),
     });
     const accepted = (await service.observe(custody, t.signal, 0)).token;
     assert.ok(accepted);
     t.mock.timers.setTime(Date.parse(accepted.nextRefreshAt));
+
+    const beforeClaim = new AbortController();
+    await assert.rejects(
+      worker.renew(custody, beforeClaim.signal, async () => {
+        beforeClaim.abort(new Error("Worker stopped before the custody claim."));
+        return resolveClient();
+      }),
+      { message: "Worker stopped before the custody claim." },
+    );
+    assert.equal(requests.length, 0);
+    assert.deepEqual((await service.observe(custody, t.signal, 0)).token, accepted);
+
     const stop = new AbortController();
     const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
-    // The control plane cancels while the Secret Driver is committing the intent.
+    // Now cancel after the Secret Driver commits the claim, before the transport can send.
     t.mock.method(
       driver.privateSecrets,
       "compareAndSwap",
-      async (...args: Parameters<TestSecretDriver["privateSecrets"]["compareAndSwap"]>) => {
+      async (...args: Parameters<typeof swap>) => {
+        const claimed = await swap(...args);
         stop.abort(new Error("Worker stopped during the custody claim."));
-        return swap(...args);
+        return claimed;
       },
       { times: 1 },
     );
@@ -127,7 +121,7 @@ export function registerOAuthRenewalRefusalCases({
     const { version } = accepted;
     const readSecret = t.mock.fn(async () => storedSecret);
     const resolveClient = async (): Promise<OAuthConnectionClient> => ({
-      registration: grant,
+      ...loopbackClient(grant),
       readSecret,
     });
     // A registration store outage keeps the same upstream grant. Re-observing the old SQL due
@@ -138,7 +132,7 @@ export function registerOAuthRenewalRefusalCases({
     const down = await service.renew(
       custody,
       t.signal,
-      async () => ({ registration: grant, readSecret: unavailable }),
+      async () => ({ ...loopbackClient(grant), readSecret: unavailable }),
       version,
     );
     assert.equal(down.failureCode, "client_unavailable");
@@ -149,7 +143,7 @@ export function registerOAuthRenewalRefusalCases({
     const previousDue = await worker.renew(
       custody,
       t.signal,
-      async () => ({ registration: grant, readSecret: unavailable }),
+      async () => ({ ...loopbackClient(grant), readSecret: unavailable }),
       version,
     );
     assert.deepEqual(previousDue, down);

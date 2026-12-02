@@ -127,11 +127,15 @@ export async function assertRetiredOAuthGrantRequiresConsent({
         state,
         store,
         controller.resolveConnectionClient.bind(controller),
-        async () => ({
-          accessToken: renewedDeviceToken,
-          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-          grantedScopes: [],
-        }),
+        async ({ attempt }) => {
+          await attempt.claim();
+          attempt.sending();
+          return {
+            accessToken: renewedDeviceToken,
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            grantedScopes: [],
+          };
+        },
       ),
     );
     assert.equal(

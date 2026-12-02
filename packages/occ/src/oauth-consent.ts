@@ -349,7 +349,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
           input.code!,
           secret,
           signal,
-          (init) => issuer.fetchToken(version, init),
+          (init) => issuer.fetchToken(version, { init, attempt: undefined }),
         ),
       );
       const source = await owner.createSource(
@@ -467,7 +467,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
             return value;
           }),
       }),
-      fetchToken: (init: RequestInit) => issuer.fetchToken(version, init),
+      fetchToken: (request) => issuer.fetchToken(version, request),
     };
   }
 
