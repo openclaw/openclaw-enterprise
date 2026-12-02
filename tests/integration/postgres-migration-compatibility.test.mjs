@@ -2271,6 +2271,135 @@ async function seedGitHubRepoSource(db, namespaceId, instanceId) {
   return { repoSourceId, scope };
 }
 
+/** A standalone GitHub PR revision spec for `repoSourceId`, valid since 0103. */
+function gitHubPrSpec(
+  admitRepositoryNetworkPolicy,
+  baseSpec,
+  { namespaceId, instanceId, repoSourceId },
+  { subjectKind, access = "write", version = 1 },
+) {
+  const subject = subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/bin/git" };
+  const ghSubject =
+    subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/local/bin/gh" };
+  const modelSubject =
+    subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/bin/model-client" };
+  const modelReq = {
+    ...modelSubject,
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+  };
+  const gitInfo = {
+    ...subject,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/acme/app.git/info/refs" },
+  };
+  const gitUpload = {
+    ...subject,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: "/acme/app.git/git-upload-pack" },
+  };
+  const gitReceive = {
+    ...subject,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: "/acme/app.git/git-receive-pack" },
+  };
+  const ghPrCreate = {
+    ...ghSubject,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "POST", path: "/repos/acme/app/pulls" },
+  };
+  const ghMeta = {
+    ...ghSubject,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/repos/acme/app" },
+  };
+  const grants = [{ repository: "acme/app", access }];
+  const policy = admitRepositoryNetworkPolicy(grants, [
+    { repository: "acme/app", access: "write" },
+  ]);
+  const repoInjections =
+    access === "write"
+      ? [gitInfo, gitUpload, gitReceive, ghPrCreate]
+      : [gitInfo, gitUpload, ghPrCreate];
+  const candidate = structuredClone(baseSpec);
+  candidate.harness = {
+    ...(candidate.harness ?? {}),
+    id: "codex",
+    mode: "dedicated",
+  };
+  candidate.execution_admission = {
+    version: 8,
+    mode: "standalone",
+    repositoryNetworkPolicyVersion: 1,
+  };
+  candidate.sandbox_policy = {
+    driverId: "sandbox",
+    implementation: subjectKind === "agent" ? "strands-box" : "openshell",
+    version,
+    defaults: {},
+    additions: [],
+    repositoryNetworkPolicy: policy,
+  };
+  candidate.repository_credentials = {
+    authorization: "credential_source",
+    driver: {
+      id: "repo-github",
+      implementation: "github-app",
+    },
+    bindings: [
+      {
+        repositoryRef: "acme-app",
+        profile: "github-repository",
+        backendId: "repo-github",
+        grant: {
+          providerInstanceId: "github-app-1",
+          repositoryId: "acme/app",
+          grantId: "grant-1",
+        },
+      },
+    ],
+  };
+  candidate.credential_sources = [
+    ...candidate.credential_sources,
+    {
+      sourceId: repoSourceId,
+      sourceType: "github-app-installation",
+      tokenServiceInstanceId: instanceId,
+    },
+  ];
+  candidate.credential_deployment = {
+    driver: {
+      id: "sandbox",
+      implementation: subjectKind === "agent" ? "strands-box" : "openshell",
+      configurationId: "a".repeat(64),
+    },
+    proxyDriverId: subjectKind === "agent" ? "sandbox" : "staged-proxy",
+    networkAccessPolicy: {
+      allowed: [modelReq, ...repoInjections, ghMeta],
+    },
+    bindings: [
+      candidate.credential_deployment.bindings[0],
+      {
+        bindingRef: "repository",
+        sourceRef: { kind: "credential_source", namespaceId, id: repoSourceId },
+        consumer: { kind: "repository" },
+        projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
+      },
+    ],
+    injectionPolicies: [
+      { bindingRef: "model", allowedRequests: [modelReq] },
+      { bindingRef: "repository", allowedRequests: repoInjections },
+    ],
+  };
+  return candidate;
+}
+
 async function assertStrandsBoxAgentGitHubPrUpgrade(
   db,
   namespaceId,
@@ -2306,132 +2435,13 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
   ];
   await insert(preAgentModel, 3);
 
-  const repositoryNetworkPolicy = admitRepositoryNetworkPolicy(
-    [{ repository: "acme/app", access: "write" }],
-    [{ repository: "acme/app", access: "write" }],
-  );
-  const makeGitHubPrSpec = ({ subjectKind, access = "write", version = 1 }) => {
-    const subject = subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/bin/git" };
-    const ghSubject =
-      subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/local/bin/gh" };
-    const modelSubject =
-      subjectKind === "agent" ? { subject: "agent" } : { binary: "/usr/bin/model-client" };
-    const modelReq = {
-      ...modelSubject,
-      host: "api.openai.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
-    };
-    const gitInfo = {
-      ...subject,
-      host: "github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "GET", path: "/acme/app.git/info/refs" },
-    };
-    const gitUpload = {
-      ...subject,
-      host: "github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "POST", path: "/acme/app.git/git-upload-pack" },
-    };
-    const gitReceive = {
-      ...subject,
-      host: "github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "POST", path: "/acme/app.git/git-receive-pack" },
-    };
-    const ghPrCreate = {
-      ...ghSubject,
-      host: "api.github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "POST", path: "/repos/acme/app/pulls" },
-    };
-    const ghMeta = {
-      ...ghSubject,
-      host: "api.github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method: "GET", path: "/repos/acme/app" },
-    };
-    const grants = [{ repository: "acme/app", access }];
-    const policy = admitRepositoryNetworkPolicy(grants, [
-      { repository: "acme/app", access: "write" },
-    ]);
-    const repoInjections =
-      access === "write"
-        ? [gitInfo, gitUpload, gitReceive, ghPrCreate]
-        : [gitInfo, gitUpload, ghPrCreate];
-    const candidate = structuredClone(baseSpec);
-    candidate.harness = {
-      ...(candidate.harness ?? {}),
-      id: "codex",
-      mode: "dedicated",
-    };
-    candidate.execution_admission = {
-      version: 8,
-      mode: "standalone",
-      repositoryNetworkPolicyVersion: 1,
-    };
-    candidate.sandbox_policy = {
-      driverId: "sandbox",
-      implementation: subjectKind === "agent" ? "strands-box" : "openshell",
-      version,
-      defaults: {},
-      additions: [],
-      repositoryNetworkPolicy: access === "write" ? repositoryNetworkPolicy : policy,
-    };
-    candidate.repository_credentials = {
-      authorization: "credential_source",
-      driver: {
-        id: "repo-github",
-        implementation: "github-app",
-      },
-      bindings: [
-        {
-          repositoryRef: "acme-app",
-          profile: "github-repository",
-          backendId: "repo-github",
-          grant: {
-            providerInstanceId: "github-app-1",
-            repositoryId: "acme/app",
-            grantId: "grant-1",
-          },
-        },
-      ],
-    };
-    candidate.credential_sources = [
-      ...candidate.credential_sources,
-      {
-        sourceId: repoSourceId,
-        sourceType: "github-app-installation",
-        tokenServiceInstanceId: instanceId,
-      },
-    ];
-    candidate.credential_deployment = {
-      driver: {
-        id: "sandbox",
-        implementation: subjectKind === "agent" ? "strands-box" : "openshell",
-        configurationId: "a".repeat(64),
-      },
-      proxyDriverId: subjectKind === "agent" ? "sandbox" : "staged-proxy",
-      networkAccessPolicy: {
-        allowed: [modelReq, ...repoInjections, ghMeta],
-      },
-      bindings: [
-        candidate.credential_deployment.bindings[0],
-        {
-          bindingRef: "repository",
-          sourceRef: { kind: "credential_source", namespaceId, id: repoSourceId },
-          consumer: { kind: "repository" },
-          projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" },
-        },
-      ],
-      injectionPolicies: [
-        { bindingRef: "model", allowedRequests: [modelReq] },
-        { bindingRef: "repository", allowedRequests: repoInjections },
-      ],
-    };
-    return candidate;
-  };
+  const makeGitHubPrSpec = (options) =>
+    gitHubPrSpec(
+      admitRepositoryNetworkPolicy,
+      baseSpec,
+      { namespaceId, instanceId, repoSourceId },
+      options,
+    );
 
   // Before migration 0103, binary-subject GitHub PR is accepted while Agent-subject GitHub PR is rejected.
   const preCheckBinary = await db.app.query(
@@ -2561,6 +2571,8 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
   insert,
   upgrade,
 ) {
+  const { admitRepositoryNetworkPolicy } =
+    await import("../../packages/contracts/src/repository-network-policy.ts");
   const { PostgresPlatformState } = await import("../../packages/occ/src/state/postgres-state.ts");
   const staticTemplateId = `ctp_${randomUUID()}`;
   const oauthTemplateId = `ctp_${randomUUID()}`;
@@ -2570,6 +2582,24 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
 
   // A GitHub Source with the narrowed 0105 grant must keep its exact scope across 0107.
   const { repoSourceId, scope } = await seedGitHubRepoSource(db, namespaceId, instanceId);
+  // 0107 replaces the validator for every consumer kind; repository bindings stay valid.
+  const repositoryDeploymentValid = async () =>
+    Promise.all(
+      ["binary", "agent"].map(async (subjectKind) => {
+        const spec = gitHubPrSpec(
+          admitRepositoryNetworkPolicy,
+          baseSpec,
+          { namespaceId, instanceId, repoSourceId },
+          { subjectKind },
+        );
+        const { rows } = await db.app.query(
+          "SELECT occ.standalone_credential_deployment_is_valid($1::jsonb, $2) AS valid",
+          [JSON.stringify(spec), namespaceId],
+        );
+        return rows[0].valid;
+      }),
+    );
+  assert.deepEqual(await repositoryDeploymentValid(), [true, true]);
 
   // The current-version foreign keys are deferred until each template and its first version exist.
   await db.app.query("BEGIN");
@@ -2757,6 +2787,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
     ).rows,
     [{ github_app_scope: scope }],
   );
+  assert.deepEqual(await repositoryDeploymentValid(), [true, true]);
 
   assert.deepEqual(
     (
