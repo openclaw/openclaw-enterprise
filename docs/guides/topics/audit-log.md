@@ -242,8 +242,9 @@ Set `limit` to 1–100 records per page. The default is 50. Send `nextCursor` as
 OCC keeps the first page's time window.
 
 OCC saves a disclosure record before it sends each page, including an empty
-page. The list also answers while Control Plane audit is off, so stored history
-stays readable. If it cannot confirm the write, it returns `503` and withholds the page.
+page. If it cannot confirm the write, it returns `503` and withholds the page.
+While Control Plane audit is off the list answers `501`; stored history is
+readable again when audit is on.
 Give your platform operator the request ID if the error persists.
 
 ### Open the message for a turn
