@@ -12,6 +12,11 @@ Credential Proxy. Agents can share one finite Namespace token. Proxy injects it
 only for each Agent’s admitted operations. See [setup](../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 and [access levels](repository-credentials/access-levels.md).
 
+With the [OpenShell custody preview](credential-sources/openshell.md#github-app-custody), register
+the GitHub App Client in the Agent's Namespace. Its Workspace Secret holds the
+signing key. Keep the API running to mint and verify each short-lived token
+and update the shared Provider. See [renewal checks](../guides/repository-credentials/openshell-git-renewal.md).
+
 <a id="native-git-from-the-agent-to-github"></a>
 
 ## Prepared Git through the repository sender
@@ -25,7 +30,7 @@ service account) and Kubernetes Compute without a Sandbox Driver. Git presents
 the Agent's repository session bearer to the broker. The broker presents a
 repository-scoped installation token to GitHub.
 
-Only the Worker holds the App signing key and verifies the installation token.
+For prepared Git, only the Worker holds the App signing key and verifies the installation token.
 The broker gets the token and deadline over a private socket, verifies TLS, and
 checks cancellation, the deadline, and each pushed ref. Reads cover the repository. See the
 [prepared session flow](../flows/agent-repository-credentials.md#prepared-repository-sessions)

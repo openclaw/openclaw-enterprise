@@ -39,7 +39,9 @@ exact-set GitHub App Source (for example after a repository access downgrade or 
 change), the Proxy refuses delivery of renewed tokens for that shared Source, including during
 manual rotation. OCC logs `git-source.delivery-recipient-warning` with the blocked `agentId`,
 `revisionId` and `reason`. For a repository access downgrade, it queues withdrawal if needed.
-Authorized peers resume refresh automatically once detachment completes.
+If the reason is `repository_policy_changed`, check the Installation ceiling and
+repository registry. Stop or withdraw revisions whose frozen requests no longer
+qualify. Authorized peers resume refresh automatically once detachment completes.
 Independent per-peer refresh while another peer's withdrawal is pending is tracked as a follow-up. With OpenShell custody, the authoritative Provider and profile remain
 until Source deletion.
 

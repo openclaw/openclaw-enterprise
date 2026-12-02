@@ -2,6 +2,13 @@
 
 For Source-backed Git, TokenService renews the GitHub installation token for every Agent attached to the Source. It refuses delivery, and `POST .../rotate` answers 503, while any attached Agent is withdrawn or no longer covered by its saved repository access; see [withdrawal](../../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent). A request still needs a valid Source credential and must match the revision's Repository grant. Token expiry does not withdraw the grant.
 
+Keep the API running for scheduled renewal. With [OpenShell custody](../../reference/credential-sources/openshell.md#github-app-custody),
+the API checks every attached Agent before updating the shared Provider. After
+a failure, check `git-source.maintenance-failed` and
+`git-source.delivery-recipient-warning`. If the Installation ceiling or registry
+changed, stop or withdraw the affected revision and deploy with the new grant.
+The API checks delivery again on later scans.
+
 Use [Source-backed Git enrollment](../repository-credentials.md#set-github-app-access-for-an-openshell-agent) and the operator shell
 from [first Agent setup](../deploy/deploy-first-agent.md), which defines `request`.
 Set the Agent and Namespace IDs. Confirm the Namespace is ready before listing

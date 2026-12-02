@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-02
-last_updated_session: authoring-run/1dff846f-465e-4243-83bb-f357bfc755a9
+last_updated_session: authoring-run/505aeca0-2a60-49f4-8304-5713900ce665
 ---
 
 # Credential source lifecycle flow
@@ -177,7 +177,13 @@ Delivery failure leaves committed material in custody. PATCH audits the update a
 
 OCC TokenService reads the registered GitHub App Client and checks Namespace readiness, registry grants, and the Installation `repositoryNetworkPolicyCeiling`, pinning any ceiling-qualified owner onto short-name selections. It releases the database connection before GitHub enrollment. If registry IDs are missing, the issuer checks the installation account with a signed App request, refuses an owner mismatch before requesting a token, and otherwise mints by repository name; with IDs it mints by ID. Both requests use verified HTTPS. TokenService verifies exact repository scope, IDs, permissions, expiry, and the Installation ceiling against GitHub's returned `owner/name` identities before saving the Source and private token under the Namespace and Client locks. If an unexpected response falls outside the ceiling or a known save failure occurs, TokenService attempts best-effort token revocation and persists no Source; an unknown commit outcome skips revocation. Deployment preparation skips reusable Sources whose full scope exceeds the ceiling and retires any newly enrolled Source whose verified scope does not match the Agent's admitted grants.
 
-The API scans ready GitHub App Sources every five seconds. When a token is within 45 seconds of expiry, TokenService rechecks the registry and Installation ceiling, mints using verified IDs under the Source lock, commits a replacement, and notifies Proxy. Before renewal is due, a pending delivery record retries the same committed version across API restarts. The [OAuth scan](connection-templates.md#5-renew-the-grant) runs independently. Shutdown drains both scans before closing PostgreSQL.
+With OCC custody, the API scans ready GitHub App Sources every five seconds. When a token is within 45 seconds of expiry, TokenService rechecks the registry and Installation ceiling, mints using verified IDs under the Source lock, commits a replacement, and notifies Proxy. Before renewal is due, a pending delivery record retries the same committed version across API restarts. The [OAuth scan](connection-templates.md#5-renew-the-grant) runs independently. Shutdown drains both scans before closing PostgreSQL.
+
+With OpenShell custody, `apps/controller/src/composition/token-service.ts:scheduleTokenServiceMaintenance` schedules the same checked issuer through `apps/controller/src/drivers/token-service/openshell-github.ts`. The selected owner locks the Namespace, Source and Client for renewal. It reads the signing key from the original Workspace Secret. The Secret grants no Gateway renewal authority. Only the verified installation token goes into the directly attached Provider. The owner starts renewal 45 seconds before reaching the Gateway’s five-minute minimum remaining lifetime.
+
+A Provider update can reach every attached Sandbox. Before minting and again before writing, the owner checks each recipient's current authorization and loaded policy. The Worker and renewal use the same checks for the Installation ceiling and frozen Git and publication requests. A stale recipient blocks the shared update. See [withdrawal](../reference/credential-sources/withdrawal.md). Proxy verifies serving receipts after the conditional write. The API repeats those checks on subsequent scans, including after restart. An unconfirmed delivery can therefore recover without another mint.
+
+For retirement, the owner advances the Provider version before reading the current token. A delayed renewal targeting an earlier version cannot replace the token during revocation. The owner revokes that token or waits through expiry and clock skew before removing the Provider. Earlier tokens and tokens from interrupted requests can remain valid until issuer expiry.
 
 #### Retry delivery
 
@@ -187,7 +193,7 @@ For an Agent credential push, OCC selects unwithdrawn bindings from the active r
 
 A principal denial requests restored access and names only explicitly selected or readable Sources.
 
-OCC sends Proxy each authorized Source reference and TokenService-bound resolver. For OCC custody, Proxy retries the conditional update and verifies serving receipts, including stale targets at the same version. The update can affect other Agents using that Provider. For OpenShell custody, success verifies Provider metadata; verify delivery on the running Sandbox. OCC reports `succeeded`, `resolution_failed`, or `delivery_failed` per Source. See [verification scope](../reference/credential-sources.md#implementation-status).
+OCC sends Proxy each authorized Source reference and TokenService-bound resolver. For OCC custody, Proxy retries the conditional update and verifies serving receipts, including stale targets at the same version. The update can affect other Agents using that Provider. For OpenShell custody, success verifies Provider metadata and, for Git, each attached Sandbox’s serving receipt. Verify the intended operation in the running Sandbox. OCC reports `succeeded`, `resolution_failed`, or `delivery_failed` per Source. See [verification scope](../reference/credential-sources.md#implementation-status).
 
 #### Retire the Source
 
@@ -218,6 +224,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 10:16: Trace GitHub App signing, recipient checks, scheduled renewal and retirement under OpenShell custody. (authoring-run/505aeca0-2a60-49f4-8304-5713900ce665 - 53ccc55cdd46c08cfcaccabdd042c678198a21cd)
 
 - 2026-12-02 10:15: Trace the saved Provider identity, Gateway renewal and attachment of published accounts. (authoring-run/1dff846f-465e-4243-83bb-f357bfc755a9 - 6f2058db777a13c9d0a7f1c195ff73f5be354662)
 

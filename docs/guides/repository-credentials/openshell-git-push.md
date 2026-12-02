@@ -44,10 +44,13 @@ registry ConfigMap. Set the Backend's `registryPath` to
 `/etc/openclaw/repository-registry/registry.json`.
 
 As Installation administrator, open **Credentials → Credential clients → Register
-client**. Select **GitHub App**, choose **Installation-wide** or the Agent's
-Namespace, enter the App ID, and select its PEM signing key. TokenService verifies
-the key and keeps it private. Use **Rotate GitHub App key** on the same Client to
-replace it later; existing installation tokens keep their own expiry.
+client**. Select **GitHub App** and choose the Agent's Namespace. With OCC custody
+you can also choose **Installation-wide**. For the OpenShell development preview,
+first configure [Workspace custody](../../reference/credential-sources/openshell.md#github-app-custody)
+and the separate operator identity. Enter the App ID and select its PEM signing
+key. TokenService verifies the key and keeps it private. Use **Rotate GitHub App
+key** on the same Client to replace it later. Existing installation tokens keep
+their own expiry.
 
 <a id="2-bind-the-agent-and-deploy-once"></a>
 

@@ -9,9 +9,10 @@ OCC stores the Source metadata and the identities of the Gateway objects it owns
 | [Static Source](#static-sources)      | A generic key, an OpenAI API key or a Codex PAT                                |
 | [Template OAuth](#oauth-accounts)     | A manual Template and a confidential Namespace Client with a controlled issuer |
 | [Codex device login](#oauth-accounts) | Enrollment with the built-in preset. Live renewal remains unverified.          |
+| [GitHub App](#github-app-custody)     | A Namespace Client and finite repository grants with API-scheduled renewal     |
 
-Use OCC TokenService for GitHub App Sources and for consent with public OAuth
-Clients or MCP-discovered Templates. See [current support](../credential-sources.md#implementation-status)
+Use OCC TokenService for consent with public OAuth Clients or MCP-discovered
+Templates. See [current support](../credential-sources.md#implementation-status)
 for Agent and Plugin limits.
 
 ## Configure the Installation
@@ -34,7 +35,7 @@ for Agent and Plugin limits.
 Direct Provider attachment uses the management connection. Configure a separate
 `operatorTls` identity for Namespace Client registration and for callers that
 need to read credentials, including PAT discovery in the Console and hosted Apps.
-Enable operator authentication on the Gateway. For confidential Clients, also
+Enable operator authentication on the Gateway. For confidential OAuth and GitHub App Clients, also
 enable Workspace Secrets and Secret reveal.
 
 ```text
@@ -109,16 +110,48 @@ If deletion stays pending, restore access to the original Gateway so cleanup can
 finish. Removing the Provider stops local renewal and preserves the shared Client
 Secret for other accounts. Revoke the upstream grant separately at the issuer.
 
+## GitHub App custody
+
+[Register the GitHub App Client](../../guides/repository-credentials/openshell-git-push.md#1-configure-source-backed-repository-access)
+in the Agent’s ready Namespace with a generated placement. Configure the Gateway as
+above, the repository registry and the Installation ceiling. Supply the API and
+Worker with the operator identity. TokenService verifies the PEM signing key with
+GitHub before registration or rotation. A single Workspace Secret holds the key. It
+grants no Gateway renewal access. Only the verified, short-lived installation token
+goes into the directly attached Provider.
+
+Keep the API running. Its maintenance loop starts renewal 45 seconds before the
+Gateway’s five-minute minimum remaining lifetime. The selected owner checks each
+attached Agent’s current authorization and loaded policy before minting and again
+before updating the Provider. One stale recipient blocks the shared update. After
+the write, Proxy verifies serving receipts. Later scans repeat that check. See
+[renewal checks](../../guides/repository-credentials/openshell-git-renewal.md) and
+[withdrawal](withdrawal.md).
+
+Key rotation affects the next mint. Source retirement revokes the current token or
+waits through expiry and clock skew before removing the Provider. Retry retirement
+if revocation is unconfirmed. Superseded tokens and tokens issued during interrupted
+requests may remain valid until issuer expiry.
+
+If enrollment fails, ask a Namespace administrator to check whether the Source
+exists. A lost response can follow a successful commit. If enrollment fails before
+commit, TokenService tries to revoke the grant and remove the objects it can verify. A process
+interruption or an unconfirmed Gateway response can leave an unreferenced Profile or
+Provider. It cannot renew by itself. Remove it only after verifying Workspace and
+object ownership, or retire the disposable Namespace.
+
 ## Verification limits
 
 The [Gateway tests](../../testing/manual-tests.md) use PostgreSQL, OpenShell
 0.1.11 and controlled credentials. They cover Client recovery, Template consent,
 shared Client rotation, renewal and interrupted account setup. The device login
 test uses a synthetic issuer. It does not establish renewal with a live Codex account.
+The GitHub test uses a controlled issuer to check scope, key rotation, scheduled
+renewal and retirement.
 
 A [live Dedicated OpenClaw run](https://github.com/openclaw/openclaw-enterprise/pull/7349)
 at `5c41b32aa` completed an OpenAI model turn, observed a synthetic replacement,
 withdrew delivery and deleted the static Source. Live Codex PAT authentication and
 Plugin execution with this custody option remain unverified. After a manual
 credential push, verify delivery in the running Sandbox. The API checks Provider
-metadata.
+metadata and, for Git, attached Sandbox serving receipts.
