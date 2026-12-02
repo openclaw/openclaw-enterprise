@@ -183,9 +183,7 @@ returns `409 RESOURCE_CONFLICT` if the Agent also has a separately saved
 policy update retains the saved list. Use an Agent draft without that list.
 [Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
 
-Native Git requires dedicated Codex with a supported TokenService model Source
-and the paired OpenShell Sandbox and Credential Proxy. Use the
-[inspected role images](../guides/deploy/production-installation-preparation.md#build-a-controller-for-native-git).
+Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Dedicated OpenClaw requires service mode. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
 A dedicated Agent with only standalone TokenService model revisions can add
 native Git after Stop. An Agent with earlier unscoped Git needs a new Agent ID.
 Clear the Agent's repository selections to request withdrawal on its running
@@ -262,6 +260,6 @@ complete change signals. Editing works without logs or suggestions.
 
 See the [operator workflow](../guides/topics/agent-sandbox-policy.md),
 [Driver contract](drivers/sandbox.md), [API](api.md), and
-[source flow](../flows/agent-sandbox-policy.md). See [runtime coverage](../testing/openshell-coverage.md#agent-network-policy)
-and the [implementation plan](../../specs/plans/0045-python-sandbox-policy-denials.md)
-for verification and qualification limits.
+[source flow and verification](../flows/agent-sandbox-policy.md#debugging-and-verification).
+The [implementation plan](../../specs/plans/0045-python-sandbox-policy-denials.md)
+records the original runtime qualification.

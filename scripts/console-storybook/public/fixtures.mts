@@ -43,6 +43,7 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
   > &
   Parameters<typeof installationDriverConfigurations>[0] & {
     oauthCatalog?: string;
+    group?: string;
     initialCredentialSources?: readonly CredentialSourceResponse["data"][];
     namespaceRechecks?: readonly (string | number)[];
     namespaceName?: string;
@@ -52,7 +53,6 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     sessionUser?: unknown;
     extraSecrets?: readonly { id: string; name: string }[];
     slackBindings?: boolean | "app" | readonly string[];
-    slackGrantMissing?: string;
     auth?: null | string;
     namespaceDeleteOutcome?: string;
     namespaceDeleteRetryStatusFailure?: "unavailable" | "invalid";
@@ -61,6 +61,7 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     oauthPollCreateDenied?: boolean;
     observabilityUrl?: string;
     repositoryOptions?: readonly RepositoryOption[];
+    pluginImport?: "admin" | "denied" | "invalid";
     pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
     pluginCapabilities?: Omit<
       NonNullable<Parameters<typeof installationFixture>[0]["pluginCapabilities"]>,
@@ -182,11 +183,24 @@ const namespaceId = "ns_00000000-0000-4000-8000-000000000001";
 const lookupSiblingNamespaceId = "ns_00000000-0000-4000-8000-000000000003";
 const candidateRevisionId = "rev_00000000-0000-4000-8000-000000000007";
 const secretRef = (id: string): SecretReference => ({ kind: "secret", namespaceId, id });
+const slackSources: Record<string, { id: string; name: string }> = {
+  SLACK_APP_TOKEN: { id: "cs_00000000-0000-4000-8000-000000000041", name: "Slack app token" },
+  SLACK_BOT_TOKEN: { id: "cs_00000000-0000-4000-8000-000000000042", name: "Slack bot token" },
+  SLACK_BACKUP_TOKEN: { id: "cs_00000000-0000-4000-8000-000000000043", name: "Slack backup token" },
+};
+const sourceRef = (id: string) => ({ kind: "credential_source" as const, namespaceId, id });
 const auth: HarnessAuthBinding = { method: "api_key", source: secretRef("sec_demo_model") };
 
 // This is a presentation fixture, not a controller implementation or backend test double.
 // Every request stays inside this frame. Unsupported requests fail visibly, never go live.
 export function installFixture(scenario: FixtureScenario, evidence: FixtureEvidence) {
+  let publishedPlugin = false;
+  const previewDigest = "4db48de7d3d1e7d2986f913a3687b238d08744b86585a6f14900e5c5c8d47e74";
+  const previewPluginId = "occ-import:" + previewDigest;
+  const previewSource = { id: "cs_00000000-0000-4000-8000-000000000092", name: "Reports account" };
+  // Only Agent-scoped advice counts denied bindings the caller cannot read.
+  const deniedSecrets = scenario.secretOperateDenied ?? [];
+  const operateDenied = deniedSecrets.filter((id) => id !== scenario.unreadableSecretId);
   const namespaceRechecks = [...(scenario.namespaceRechecks ?? [])];
   let podRolloverStatusReads = 0;
   let harnessStatusReads = 0;
@@ -216,6 +230,25 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const credentialSources = new Map<string, StoredCredentialSource>(
     (scenario.initialCredentialSources ?? []).map((source) => [source.id, source]),
   );
+  // Slack and Create Agent previews use simulated public Credential Source metadata.
+  const sourceBackedSlack =
+    scenario.group === "Pages/Create Agent" ||
+    scenario.group === "Flows" ||
+    Boolean(scenario.slack);
+  if (sourceBackedSlack) {
+    for (const { id, name } of Object.values(slackSources)) {
+      credentialSources.set(id, {
+        id,
+        namespaceId,
+        name: `${name} (simulated)`,
+        type: "static",
+        config: {},
+        state: "ready",
+        ref: sourceRef(id),
+        createdAt,
+      });
+    }
+  }
   const deviceLogins = new Map<string, DeviceLogin>();
   const cancelledDeviceLogins = new Set<string>();
   let deniedDeviceSourceCreate = false;
@@ -275,9 +308,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   for (const secret of [
     secretMetadata("sec_demo_model", "Demo model API key (simulated)"),
     secretMetadata("sec_demo_service_account", "Demo Service Accounts token (simulated)"),
-    secretMetadata("sec_demo_slack_app_token", "Slack app token (simulated)"),
-    secretMetadata("sec_demo_slack_bot_token", "Slack bot token (simulated)"),
-    secretMetadata("sec_demo_slack_backup_token", "Slack backup token (simulated)"),
+    secretMetadata("sec_demo_model_backup", "Backup model key (simulated)"),
     ...(scenario.extraSecrets ?? []).map((secret) => secretMetadata(secret.id, secret.name)),
   ]) {
     secrets.set(secret.id, secret);
@@ -319,33 +350,11 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           ? ["SLACK_APP_TOKEN"]
           : ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"];
     for (const key of keys) {
-      config.secretBindings[key] = {
-        source: { ...secretRef(`sec_demo_${key.toLowerCase()}`) },
-        delivery: { type: "env" },
-      };
-    }
-    // The demo Agent was granted the Slack Secrets it binds, unless the scenario left one out:
-    // an administrator's console reads these grants (finding 1920).
-    roles.push(
-      storedIdentity({
-        id: "role_demo_secret_operate",
-        namespaceId,
-        name: "Agent Secret operate",
-        permissions: [{ action: "operate", resourceKind: "secret" }],
-      }),
-    );
-    for (const key of keys.filter((name) => name !== scenario.slackGrantMissing)) {
-      bindings.push(
-        storedIdentity({
-          id: `binding_demo_${key.toLowerCase()}`,
-          namespaceId,
-          subjectKind: "identity",
-          subjectId: "identity_demo_agent",
-          roleId: "role_demo_secret_operate",
-          resourceKind: "secret",
-          resourceId: `sec_demo_${key.toLowerCase()}`,
-        }),
-      );
+      const source = slackSources[key];
+      if (!source) {
+        throw new Error(`Unsupported simulated Slack binding ${key}`);
+      }
+      config.secretBindings[key] = { source: sourceRef(source.id), delivery: { type: "env" } };
     }
   }
   configs.set(config.id, config);
@@ -754,6 +763,48 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         const selectedPreset = presets.find((item) => item.id === resource.split("/")[1]);
         return selectedPreset ? response(selectedPreset) : error(404);
       }
+      if (
+        scenario.pluginImport &&
+        method === "POST" &&
+        (resource === "plugin-releases/preview" || resource === "plugin-releases")
+      ) {
+        if (scenario.pluginImport === "denied") {
+          return error(403, "FORBIDDEN");
+        }
+        if (scenario.pluginImport === "invalid") {
+          return error(422, "INVALID_REQUEST", "The package contains an unsafe relative path.");
+        }
+        const preview = {
+          format: "claude",
+          name: "weekly-reports",
+          version: "1.0.0",
+          description: "Prepare a weekly summary from the reporting service.",
+          digest: previewDigest,
+          archiveSha256: "0".repeat(64),
+          skills: ["weekly-summary"],
+          mcpServers: [
+            { name: "reports", url: "https://reports.example.com/mcp", bearerEnv: "REPORTS_TOKEN" },
+          ],
+          unsupported: [
+            {
+              component: "hooks",
+              reason: "This component does not run on the dedicated OpenClaw worker.",
+            },
+          ],
+        };
+        if (resource === "plugin-releases") {
+          if (
+            typeof body !== "object" ||
+            body === null ||
+            !("digest" in body) ||
+            body.digest !== preview.digest
+          ) {
+            return error(422, "INVALID_REQUEST");
+          }
+          publishedPlugin = true;
+        }
+        return response(preview);
+      }
       if (resource === "agents/plugins" && method === "POST" && scenario.pluginDiscovery) {
         return servePluginDiscovery(scenario.pluginDiscovery, "catalog", body, response, error);
       }
@@ -761,7 +812,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         return servePluginDiscovery(scenario.pluginDiscovery, "details", body, response, error);
       }
       if (resource === "channel-directory/lookup" && method === "POST") {
-        return serveChannelDirectory(body, secrets, evidence);
+        return serveChannelDirectory(body, credentialSources, evidence);
       }
       if (resource === "credential-sources") {
         if (method === "GET") {
@@ -850,6 +901,20 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         if (method === "GET") {
           return response(source);
         }
+        if (method === "PATCH") {
+          const input = body !== null && typeof body === "object" ? Object(body) : {};
+          if (
+            source.type !== "static" ||
+            "ownerCapability" in source ||
+            source.state !== "ready" ||
+            typeof input.secret !== "string" ||
+            input.secret.trim() === ""
+          ) {
+            return error(400, "INVALID_REQUEST", "Choose a replacement static credential value.");
+          }
+          // The preview returns public metadata only and never retains the supplied value.
+          return response(source);
+        }
         if (method === "DELETE") {
           credentialSources.delete(id);
           return new Response(null, { status: 204 });
@@ -861,6 +926,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       }
       if (resource === "permissions" && method === "GET") {
         return response({
+          publishPlugins: scenario.pluginImport === "admin" || scenario.pluginImport === "invalid",
           delete: !scenario.namespaceDeleteDenied && !scenario.namespaceDeleteRestricted,
           agents: {
             create: !scenario.readOnlyPermissionSummary && !scenario.agentCreateRestricted,
@@ -877,7 +943,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         });
       }
       if (resource === "permissions/secrets" && method === "GET") {
-        return response({ operateDenied: scenario.secretOperateDenied ?? [] });
+        return response({ operateDenied });
       }
       // Members can configure browser access; guided provisioning remains administrator-only.
       if (resource === "agent-capabilities" && method === "GET") {
@@ -917,6 +983,66 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                 : scenario.auth === "api-source"
                   ? { hostedCredential: "api_key" }
                   : {}),
+            ...(publishedPlugin && {
+              credentialSlots: [
+                {
+                  pluginId: previewPluginId,
+                  releaseSha256: previewDigest,
+                  id: "reports",
+                  label: "reports",
+                  serverUrl: "https://reports.example.com/mcp",
+                  toolDiscovery: true,
+                  sources: [previewSource],
+                },
+              ],
+            }),
+          });
+        }
+        if (
+          suffix === "/plugins/details" &&
+          method === "POST" &&
+          publishedPlugin &&
+          body &&
+          typeof body === "object" &&
+          "pluginId" in body &&
+          body.pluginId === previewPluginId
+        ) {
+          const connection = "managedConnection" in body ? body.managedConnection : undefined;
+          if (
+            !connection ||
+            typeof connection !== "object" ||
+            !("slot" in connection) ||
+            connection.slot !== "reports" ||
+            !("sourceId" in connection) ||
+            connection.sourceId !== previewSource.id
+          ) {
+            return error(403, "FORBIDDEN");
+          }
+          return response({
+            id: previewPluginId,
+            name: "weekly-reports 1.0.0 (4db48de7d3d1)",
+            tools: [
+              { id: "read_report", name: "read_report", description: "Read this week's report." },
+              {
+                id: "publish_report",
+                name: "publish_report",
+                description: "Publish the reviewed report.",
+              },
+            ],
+          });
+        }
+        if (suffix === "/plugins" && method === "POST" && publishedPlugin) {
+          return response({
+            plugins: [
+              {
+                id: previewPluginId,
+                name: "weekly-reports 1.0.0 (4db48de7d3d1)",
+                description: "Prepare a weekly summary from the reporting service.",
+                selectableWithoutTools: true,
+                tools: [],
+              },
+            ],
+            nextCursor: null,
           });
         }
         if (suffix === "/plugins" && method === "POST" && scenario.pluginDiscovery) {
@@ -945,7 +1071,10 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           );
         }
         if (suffix === "/permissions/secrets" && method === "GET") {
-          return response({ operateDenied: scenario.secretOperateDenied ?? [] });
+          return response({
+            operateDenied,
+            unreadableOperateDenied: deniedSecrets.length - operateDenied.length,
+          });
         }
         if (
           suffix === "/native-admin/launch" &&

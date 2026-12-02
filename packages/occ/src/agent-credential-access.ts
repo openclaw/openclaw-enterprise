@@ -19,6 +19,7 @@ import {
   type CredentialSourceReference,
   type CredentialSourceSnapshot,
   type HarnessAuthBinding,
+  type InspectedPluginPackage,
   type PluginDriver,
   type PluginDeploymentDescription,
   type RevisionHarnessDescriptor,
@@ -109,7 +110,7 @@ function agentOperateSources(
     referenced.set(`${kind}\u0000${id}`, { kind, namespaceId: agent.namespaceId, id });
   };
   for (const binding of Object.values(secretBindings)) {
-    add("secret", binding.source.id);
+    add(binding.source.kind, binding.source.id);
   }
   if (isSecretHarnessAuth(agent.harnessAuth)) {
     add("secret", agent.harnessAuth.source.id);
@@ -126,6 +127,29 @@ function agentOperateSources(
     add("credential_source", id);
   }
   return referenced.values();
+}
+
+export type StaticBearerTemplateVersion = Extract<
+  ConnectionTemplateVersion,
+  { mode: "static_bearer" }
+>;
+
+export async function qualifyStaticBearerModelTemplate(
+  state: PlatformReadView,
+  namespaceId: string,
+  templateId: string,
+): Promise<StaticBearerTemplateVersion> {
+  const template = await state.connectionTemplates.findConnectionTemplate(templateId);
+  if (
+    !template ||
+    (template.namespaceId !== undefined && template.namespaceId !== namespaceId) ||
+    template.current.mode !== "static_bearer"
+  ) {
+    throw new ResourceStateConflictError(
+      "The Harness credential source requires an approved static Bearer Connection Template in this Namespace.",
+    );
+  }
+  return template.current;
 }
 
 export function createAgentCredentialAccess({
@@ -195,9 +219,10 @@ export function createAgentCredentialAccess({
           continue;
         }
         if (
-          source.connectionTemplateId !== undefined ||
-          (source.type !== "static" &&
-            (source.type !== "oauth2-refresh-token" || source.consent.kind !== "builtin_codex"))
+          source.type !== "static" &&
+          (source.type !== "oauth2-refresh-token" ||
+            source.consent.kind !== "builtin_codex" ||
+            source.connectionTemplateId !== undefined)
         ) {
           throw new ResourceStateConflictError(
             "Template-associated Source admission is not implemented.",
@@ -207,6 +232,9 @@ export function createAgentCredentialAccess({
           throw new ResourceStateConflictError(
             "This TokenService source must authenticate the selected Agent Harness.",
           );
+        }
+        if (source.type === "static" && source.connectionTemplateId !== undefined) {
+          await qualifyStaticBearerModelTemplate(state, namespaceId, source.connectionTemplateId);
         }
       } else {
         if (source.ownerCapability !== "credential_proxy" || source.egress === undefined) {
@@ -386,6 +414,11 @@ export function createAgentCredentialAccess({
     harness: RevisionHarnessDescriptor,
     compute: ComputeDriver,
     selected: readonly SelectedPluginBinding[],
+    releases?: Readonly<Record<string, InspectedPluginPackage>>,
+    modelTemplate?: {
+      readonly sourceId: string;
+      readonly version: StaticBearerTemplateVersion;
+    },
   ) {
     const explicit = agent.credentialSources ?? [];
     if (sandbox === undefined && (explicit.length > 0 || selected.length > 0)) {
@@ -421,11 +454,12 @@ export function createAgentCredentialAccess({
       sources,
       agent.harnessAuth,
       plugin.templates,
+      releases,
     );
     const staged = selected.filter(({ sourceId }) => plugin.templates.has(sourceId));
     const descriptions =
       staged.length > 0
-        ? await describePluginBindings(driver, agent.plugins, staged, sources)
+        ? await describePluginBindings(driver, agent.plugins, staged, sources, releases)
         : new Map<string, PluginDeploymentDescription>();
     const snapshots: CredentialSourceSnapshot[] = [];
     for (const source of sources) {
@@ -437,7 +471,9 @@ export function createAgentCredentialAccess({
       });
       compute.validateHarnessCredentialSources?.(harness, [source]);
       if (isManagedTokenServiceSource(source)) {
-        const current = plugin.templates.get(sourceId);
+        const current =
+          plugin.templates.get(sourceId) ??
+          (modelTemplate?.sourceId === sourceId ? modelTemplate.version : undefined);
         snapshots.push({
           sourceId,
           tokenServiceInstanceId: source.tokenServiceInstanceId,
@@ -449,7 +485,7 @@ export function createAgentCredentialAccess({
       } else {
         const proxy = sourceDrivers.credentialSourceOwner(source);
         if (!offersProtectedType(source.type)) {
-          throw new CredentialSourceTypeNotOfferedError("proxy");
+          throw new CredentialSourceTypeNotOfferedError();
         }
         snapshots.push({ sourceId, credentialProxyId: proxy.id, sourceType: source.type });
       }

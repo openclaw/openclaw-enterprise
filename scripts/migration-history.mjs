@@ -165,6 +165,33 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 95 && completedCount > 95) {
     return "preNamespaceGitHubAppClients";
   }
+  if (count === 96 && completedCount > 96) {
+    return "preOAuthEndpointAuthority";
+  }
+  if (count === 97 && completedCount > 97) {
+    return "preSharedGitSourceRepositoryGrants";
+  }
+  if (count === 98 && completedCount > 98) {
+    return "preGatewayStartupCredentials";
+  }
+  if (count === 99 && completedCount > 99) {
+    return "preNativeGitHubPullRequestPublication";
+  }
+  if (count === 100 && completedCount > 100) {
+    return "preAgentDeploymentSubjects";
+  }
+  if (count === 101 && completedCount > 101) {
+    return "preNamespacePluginReleases";
+  }
+  if (count === 102 && completedCount > 102) {
+    return "preStrandsBoxAgentGitHubPr";
+  }
+  if (count === 103 && completedCount > 103) {
+    return "preNamespaceParticipantsRan";
+  }
+  if (count === 104 && completedCount > 104) {
+    return "preNarrowGitHubTokenScopes";
+  }
   if (count === completedCount) {
     return "completed";
   }
@@ -279,6 +306,265 @@ function catalogAtMigrationCount(count, completedCount) {
   refuse("an incomplete or unsupported development history is installed");
 }
 
+/** @param {import("pg").PoolClient} client @param {string} installationId */
+async function requireInstallation(client, installationId) {
+  const { rows: installations } = await client.query(
+    "SELECT id = $1 AS matches FROM occ.installation LIMIT 2",
+    [installationId],
+  );
+  if (installations.length !== 1 || installations[0]?.matches !== true) {
+    refuse("the selected migration database does not own the expected Installation");
+  }
+}
+
+// Resolve and quote table names before BEGIN. LOCK must precede the first
+// snapshot so a REPEATABLE READ migrator sees commits up to lock acquisition.
+// EXCLUSIVE conflicts with ROW SHARE (SELECT ... FOR UPDATE/SHARE) as well as
+// DML locks, while still allowing plain SELECT (ACCESS SHARE).
+/** @param {import("pg").PoolClient} client */
+async function maintenanceLockStatement(client) {
+  const { rows } = await client.query(`
+    SELECT pg_catalog.string_agg(pg_catalog.format('%I.%I', schemaname, tablename),
+                                 ', ' ORDER BY schemaname, tablename) AS tables
+    FROM pg_catalog.pg_tables WHERE schemaname IN ('occ', 'drizzle')`);
+  const tables = rows[0]?.tables;
+  if (typeof tables !== "string" || !tables) {
+    refuse("no tables found for a pending separate migration");
+  }
+  return `LOCK TABLE ${tables} IN EXCLUSIVE MODE NOWAIT`;
+}
+
+/** @param {import("pg").PoolClient} client @param {string} statement */
+async function lockMaintenanceTables(client, statement) {
+  try {
+    await client.query(statement);
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "55P03")) {
+      throw error;
+    }
+    throw Object.assign(
+      new Error(
+        "A conflicting database lock blocked the separate migration. Keep writers stopped, " +
+          "reconcile outstanding transactions, the original Job and migration history. Do not replay the Job.",
+      ),
+      { code: "MIGRATION_DATABASE_BUSY" },
+    );
+  }
+}
+
+/**
+ * @param {import("pg").PoolClient} client
+ * @param {number} installedCount
+ * @param {number} targetCount
+ */
+async function checkMigration0095(client, installedCount, targetCount) {
+  // 0095 retires Credential Gateway, legacy ServiceAccount PATs, pre-cutover OAuth custody,
+  // and standalone v8 Repository revisions without Source-backed authorization. Check the
+  // same blockers as 0095 before writers stop; apply rechecks atomically in SQL.
+  if (installedCount === 0 || installedCount >= 95 || targetCount < 95) {
+    return;
+  }
+  const checks = [
+    // 0007 created occ.service_accounts with credential.
+    installedCount >= 8
+      ? `EXISTS (
+          SELECT 1 FROM occ.service_accounts
+          WHERE credential->>'kind' = 'access_token' AND credential ? 'secretRef'
+        ) AS service_account_pat`
+      : "false AS service_account_pat",
+    // 0070 added owner_capability = 'token_service', occ.saved_connections, and occ.connection_token_custody.
+    installedCount >= 70
+      ? `(EXISTS (SELECT 1 FROM occ.credential_sources WHERE owner_capability = 'token_service' AND type = 'oauth2-refresh-token')
+          OR EXISTS (SELECT 1 FROM occ.saved_connections)
+          OR EXISTS (SELECT 1 FROM occ.connection_token_custody)) AS oauth_custody`
+      : "false AS oauth_custody",
+    // 0082 created occ.authentication_states.
+    installedCount >= 82
+      ? `EXISTS (
+          SELECT 1 FROM occ.authentication_states
+          WHERE kind = 'device_authorization'
+            AND phase NOT IN ('ready', 'cancelled')
+            AND expires_at > pg_catalog.now()
+        ) AS device_login`
+      : "false AS device_login",
+    // 0069 created occ.oauth_clients with secret_driver_id.
+    installedCount >= 69
+      ? `EXISTS (
+          SELECT 1 FROM occ.oauth_clients WHERE secret_driver_id IS NOT NULL
+        ) AS confidential_oauth_client`
+      : "false AS confidential_oauth_client",
+    // 0082 created occ.authentication_states; 0069 created occ.oauth_connection_template_versions.
+    installedCount >= 82
+      ? `EXISTS (
+          SELECT 1 FROM occ.authentication_states a
+          LEFT JOIN occ.oauth_connection_template_versions v
+            ON v.template_id = a.connection_template_id AND v.version = a.connection_template_version
+          WHERE a.kind = 'oauth_connection' AND v.oauth_client_id IS NULL
+        ) AS oauth_consent_missing_client`
+      : "false AS oauth_consent_missing_client",
+    // 0088 introduced standalone v8 execution admission.
+    installedCount >= 88
+      ? `EXISTS (
+          SELECT 1 FROM occ.agent_revisions
+          WHERE admitted_spec #>> '{execution_admission,mode}' = 'standalone'
+            AND admitted_spec #> '{execution_admission,version}' = '8'::jsonb
+            AND admitted_spec ? 'repository_credentials'
+            AND admitted_spec #> '{repository_credentials,authorization}' IS DISTINCT FROM '"credential_source"'::jsonb
+        ) AS standalone_repository_revision`
+      : "false AS standalone_repository_revision",
+  ];
+  // 0032 created occ.credential_sources; 0060 added owner_capability (defaulting existing rows to
+  // credential_gateway), occ.egress_installations, and occ.egress_send_receipts; 0043 added
+  // occ.credential_withdrawals; 0084 added occ.egress_installations.retired (default false).
+  if (installedCount >= 33) {
+    const legacyFilter =
+      installedCount >= 60 ? "WHERE owner_capability = 'credential_gateway'" : "";
+    let egressInstallationRef = "";
+    if (installedCount >= 84) {
+      egressInstallationRef = `OR EXISTS (
+        SELECT 1 FROM occ.egress_installations i
+        WHERE (i.namespace_id, i.agent_id, i.revision_id) = (r.namespace_id, r.agent_id, r.id)
+          AND NOT i.retired
+      )`;
+    } else if (installedCount >= 60) {
+      egressInstallationRef = `OR EXISTS (
+        SELECT 1 FROM occ.egress_installations i
+        WHERE (i.namespace_id, i.agent_id, i.revision_id) = (r.namespace_id, r.agent_id, r.id)
+      )`;
+    }
+    const withdrawalCheck =
+      installedCount >= 44
+        ? `OR EXISTS (
+            SELECT 1 FROM occ.credential_withdrawals w
+            WHERE (w.namespace_id, w.credential_source_id) = (s.namespace_id, s.id)
+              AND w.state = 'pending'
+          )`
+        : "";
+    const sendReceiptCheck =
+      installedCount >= 60
+        ? `OR EXISTS (
+            SELECT 1 FROM occ.egress_send_receipts r
+            WHERE r.authorized_dispatch IS NOT NULL AND NOT r.settled
+              AND r.binding #>> '{material,source,namespaceId}' = s.namespace_id
+              AND r.binding #>> '{material,source,source,id}' = s.id
+          )`
+        : "";
+    checks.push(
+      `EXISTS (
+        WITH legacy AS (
+          SELECT namespace_id, id FROM occ.credential_sources ${legacyFilter}
+        ), referenced_revisions AS (
+          SELECT r.namespace_id, r.admitted_spec
+          FROM occ.agent_revisions r
+          WHERE EXISTS (
+            SELECT 1 FROM occ.agents a
+            WHERE (a.namespace_id, a.id, a.active_revision_id) = (r.namespace_id, r.agent_id, r.id)
+          ) OR EXISTS (
+            SELECT 1 FROM occ.controller_work w
+            WHERE (w.namespace_id, w.agent_id, w.revision_id) = (r.namespace_id, r.agent_id, r.id)
+              AND w.state IN ('queued', 'claimed')
+          ) ${egressInstallationRef}
+        )
+        SELECT 1 FROM legacy s WHERE
+          EXISTS (
+            SELECT 1 FROM referenced_revisions r WHERE r.namespace_id = s.namespace_id AND (
+              (r.admitted_spec #>> '{harness_auth,method}' = 'credential_source'
+                AND r.admitted_spec #>> '{harness_auth,sourceId}' = s.id)
+              OR r.admitted_spec->'credential_sources' @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('sourceId', s.id))
+            )
+          ) OR EXISTS (
+            SELECT 1 FROM occ.agent_provisioning_work w WHERE w.namespace_id = s.namespace_id
+              AND w.status IN ('queued', 'running') AND (
+                (w.plan #>> '{harnessAuth,method}' = 'credential_source' AND w.plan #>> '{harnessAuth,sourceId}' = s.id)
+                OR w.plan->'credentialSources' @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('sourceId', s.id))
+              )
+          ) ${withdrawalCheck} ${sendReceiptCheck}
+      ) AS credential_gateway_pending`,
+    );
+  } else {
+    checks.push("false AS credential_gateway_pending");
+  }
+
+  /** @type {{ rows: { service_account_pat: boolean, oauth_custody: boolean, device_login: boolean, confidential_oauth_client: boolean, oauth_consent_missing_client: boolean, standalone_repository_revision: boolean, credential_gateway_pending: boolean }[] }} */
+  const { rows } = await client.query(`SELECT ${checks.join(", ")}`);
+  const status = rows[0];
+  if (!status) {
+    throw new Error("Could not check credential cutover prerequisites for migration 0095.");
+  }
+  const cutoverBlockers = [
+    status.service_account_pat && "issued ServiceAccount access-token credentials",
+    status.oauth_custody && "existing OAuth custody",
+    status.confidential_oauth_client && "confidential OAuth Clients",
+    status.oauth_consent_missing_client && "pending OAuth consent missing its selected Client",
+    status.standalone_repository_revision &&
+      "retained standalone Repository revisions without Source-backed authorization",
+    status.credential_gateway_pending && "active Credential Gateway delivery or pending work",
+  ].filter(Boolean);
+  if (cutoverBlockers.length > 0) {
+    if (status.device_login) {
+      cutoverBlockers.push("outstanding Codex device logins");
+    }
+    throw Object.assign(
+      new Error(
+        `Migration 0095 is blocked by ${cutoverBlockers.join("; ")}. ` +
+          "Resolve these prerequisites on the installed release before upgrading (see docs/guides/deploy/production-upgrade-credentials.md).",
+      ),
+      { code: "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED" },
+    );
+  }
+  if (status.device_login) {
+    throw Object.assign(
+      new Error("Cancel or let outstanding Codex device logins expire before cutover."),
+      { code: "MIGRATION_DEVICE_LOGIN_PENDING" },
+    );
+  }
+}
+
+/**
+ * @param {import("pg").PoolClient} client
+ * @param {number} installedCount
+ * @param {number} targetCount
+ */
+async function checkMigration0097(client, installedCount, targetCount) {
+  // 0095 changes OAuth custody. Once installed, check the same blockers in
+  // the same order as 0097 before writers stop. Apply rechecks in SQL.
+  if (installedCount >= 95 && installedCount < 97 && targetCount >= 97) {
+    /** @type {{ rows: { source: boolean, consent: boolean, confidential: boolean }[] }} */
+    const { rows } = await client.query(
+      `SELECT EXISTS (SELECT 1 FROM occ.credential_sources WHERE oauth_provenance = 'connection_template') AS source,
+              EXISTS (SELECT 1 FROM occ.authentication_states WHERE kind = 'oauth_connection') AS consent,
+              EXISTS (SELECT 1 FROM occ.oauth_clients WHERE kind = 'oauth2' AND token_service_instance_id IS NOT NULL) AS confidential`,
+    );
+    if (!rows[0]) {
+      throw new Error("Could not check OAuth prerequisites for migration 0097.");
+    }
+    const { source, consent, confidential } = rows[0];
+    if (source || consent) {
+      const blockers = [
+        consent && "retained OAuth consent",
+        source && "template-backed OAuth Sources",
+      ]
+        .filter(Boolean)
+        .join(" and ");
+      throw Object.assign(
+        new Error(
+          `Migration 0097 is blocked by ${blockers}. Ask the credential owner to reconcile these records on the installed release before upgrading.`,
+        ),
+        { code: "MIGRATION_OAUTH_CONNECTIONS_PENDING" },
+      );
+    }
+    if (confidential) {
+      throw Object.assign(
+        new Error(
+          "Migration 0097 is blocked by confidential OAuth Clients. " +
+            "Ask the Client owner to remove these Clients on the installed release and complete private-material cleanup before retrying the upgrade.",
+        ),
+        { code: "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED" },
+      );
+    }
+  }
+}
+
 /**
  * @param {Pick<import("pg").Pool, "connect">} pool
  * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined }} [options]
@@ -303,7 +589,7 @@ export async function migrateWithHistory(
     }
     await client.query("SELECT pg_catalog.pg_advisory_lock($1, $2)", lock);
     locked = true;
-    const history = await preflight(client, manifest, classifyReceipts);
+    const { history, installedCount } = await preflight(client, manifest, classifyReceipts);
     // Check first-install intent while holding the migration lock. A separate --check
     // could observe empty history and then lose a race to another installer.
     if (expectEmpty && history !== "empty") {
@@ -319,15 +605,7 @@ export async function migrateWithHistory(
       if (history === "empty") {
         refuse("the selected migration database has empty Installation history");
       }
-      // Read the actual ledger owner before applying SQL, on the same client
-      // and under the same advisory lock used by the stock migrator.
-      const { rows: installations } = await client.query(
-        "SELECT id = $1 AS matches FROM occ.installation LIMIT 2",
-        [installationId],
-      );
-      if (installations.length !== 1 || installations[0]?.matches !== true) {
-        refuse("the selected migration database does not own the expected Installation");
-      }
+      await requireInstallation(client, installationId);
     }
     if (requireCurrent) {
       if (history !== "completed") {
@@ -358,6 +636,13 @@ export async function migrateWithHistory(
         );
       }
     }
+    // Check 0095 credential cutover and 0097 OAuth endpoint authority preconditions before
+    // stopping writers, while the old controller can still settle or revoke affected records.
+    // The 0095 and 0097 SQL transactions recheck atomically on apply.
+    if (checkOnly) {
+      await checkMigration0095(client, installedCount, migrations.length);
+      await checkMigration0097(client, installedCount, migrations.length);
+    }
     if (!checkOnly) {
       if (history === "completed") {
         // Keep Drizzle's refusal on read-only sessions, including standbys,
@@ -371,7 +656,26 @@ export async function migrateWithHistory(
       // Pass the verified SQL to Drizzle's stock migrator without reading mutable
       // source files again. Its receipt read and transaction share this backend.
       const db = drizzle(client);
-      await db.dialect.migrate(migrations, db.session, { migrationsFolder: directory });
+      const session = db.session;
+      // Only the Installation-specific maintenance Job requires stopped writers.
+      // Preserve Drizzle's own receipt selection, transaction and SQL bytes.
+      const migrationSession =
+        installationId === undefined || history === "completed"
+          ? session
+          : {
+              execute: session.execute.bind(session),
+              all: session.all.bind(session),
+              /** @param {(tx: unknown) => Promise<void>} apply */
+              transaction: async (apply) => {
+                const statement = await maintenanceLockStatement(client);
+                return session.transaction(async (/** @type {unknown} */ tx) => {
+                  await lockMaintenanceTables(client, statement);
+                  await requireInstallation(client, installationId);
+                  await apply(tx);
+                });
+              },
+            };
+      await db.dialect.migrate(migrations, migrationSession, { migrationsFolder: directory });
     }
     return history;
   } finally {

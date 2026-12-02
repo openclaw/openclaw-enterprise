@@ -297,7 +297,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
     case "HARNESS_CREDENTIAL_BOOTSTRAP_TIMEOUT":
       return "Harness credential initialization exceeded its deadline. Correct the cause and deploy again.";
     case "RUNTIME_AUTHENTICATION_FAILED":
-      return "The model provider rejected this version's credential (HTTP 401 or 403). Check that the key or token is valid and can use the selected model, update or replace the Agent's model credential, then deploy a new version.";
+      return "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.";
     case "RUNTIME_CPU_STARVED":
       return "Deployment runtime did not get enough CPU to finish its startup model check, because of a CPU limit below one core or a busy node. Ask an Installation administrator to raise the limit, or an operator to free node capacity, then deploy a new version.";
     // Model-probe codes come from the runtime wrapper's startup model check
@@ -400,6 +400,8 @@ function deploymentErrorMessage(code: string, agentId: string): string {
       return "The Sandbox gateway refuses this revision's Harness Pod labels. Ask an admin to allow them in the gateway configuration, then deploy again.";
     case "CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT":
       return "Two credential sources the Agent binds use the same environment variable. Bind only one source per variable, for example one openai source and bearer-token sources with distinct env_var values, then deploy again.";
+    case "GATEWAY_CREDENTIAL_DELIVERY_REFUSED":
+      return "The selected Compute Driver refused Gateway credential delivery. Ask a platform operator to check the worker diagnostic, then correct the credential bindings and deploy again.";
     case "CREDENTIAL_WITHDRAWN":
       return "The Harness credential source was withdrawn from this revision, so the revision cannot start. Bind a replacement source or another authentication method, then deploy again.";
     case "CREDENTIAL_GATEWAY_MISMATCH":

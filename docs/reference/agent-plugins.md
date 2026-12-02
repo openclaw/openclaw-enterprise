@@ -7,7 +7,7 @@ checks policy before saving and [at startup](#failures-and-boundaries).
 
 ## Current support
 
-Dedicated OpenClaw on Kubernetes supports both packages together (`plugins[id].enabled`).
+Dedicated OpenClaw on Kubernetes supports both bundled packages together (`plugins[id].enabled`).
 [Google Workspace](../../apps/controller/plugins/oce-google-workspace/plugin.json) installs a Gateway skill and worker CLI.
 [Slack](../guides/topics/plugins-configure.md#configure-a-hosted-mcp-plugin) discovers tools through `tools/list`.
 Agent selections govern worker, Gateway and OpenShell access. Workers advertise 128 MCP tools at most.
@@ -16,6 +16,8 @@ Live [Slack OAuth qualification](https://github.com/openclaw/openclaw-enterprise
 covered a selected search through an Agent and an OpenShell denial for an
 unselected direct tool request. Static Slack MCP and Google OAuth live execution
 remain separate proof boundaries.
+
+Dedicated OpenClaw accepts [imported skills and hosted MCP servers](namespace-plugin-releases.md). Workspace skills can take precedence.
 
 Embedded OpenClaw supports the bundled Diffs plugin and its `diffs` tool, with
 plugin/tool enablement and `provider_default` or `none` approval. Both use the
@@ -258,13 +260,13 @@ Otherwise the gateway validates it before launch, and incompatibility prevents
 launch; see the
 [compatibility check](../flows/agent-plugin-approvals.md#3-check-the-selected-gateway-before-launch).
 
-The Console resolves display names with the selected same-Namespace bot Secret,
+The Console resolves display names with the selected same-Namespace bot Credential Source,
 which stays on the server. Selecting a person shows their name and handle; the policy
 stores their workspace-qualified Slack user ID. A saved name the Console cannot resolve
-shows **Name unavailable** and stays selected. During Agent creation, choose a Secret
+shows **Name unavailable** and stays selected. During Agent creation, choose a Source
 beside the approver field; this search-only selection does not bind it to the Agent.
 An existing Slack channel binding supplies the initial selection. Lookup requires
-Agent create or edit and Secret `operate`; operators can paste user IDs instead. The
+Agent create or edit and Source `operate`; operators can paste user IDs instead. The
 [Slack Channel Driver](drivers/slack-channel.md) describes workspace display,
 scopes, and pagination.
 
@@ -359,9 +361,7 @@ authentication, runtime compatibility, and raw native approver lists that
 conflict with inherited Agent policy are startup checks; their failures leave
 the candidate failed or unready without changing the earlier Agent write.
 
-Namespace plugin configuration, arbitrary catalogs, importing an owner's Codex
-configuration, plugin-specific settings/credential APIs, Code Mode, and new
-plugin permission restrictions are outside this feature. Existing sandbox,
+Importing an owner's Codex configuration and Code Mode are outside this feature. Existing sandbox,
 network, filesystem, managed policy, and authorization controls remain in force.
 An approval setting does not grant filesystem access or isolate plugin code.
 

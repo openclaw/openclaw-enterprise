@@ -419,13 +419,28 @@ export class PluginDiscoveryError extends Error {
 
 /** Safe channel-directory outcomes contain no upstream response or token. */
 export class ChannelDirectoryError extends Error {
+  /** `invalid_request`: caller input that the provider refuses, such as context or a cursor. */
   readonly reason:
-    "credentials_rejected" | "missing_scope" | "rate_limited" | "invalid_response" | "unavailable";
+    | "invalid_request"
+    | "credentials_rejected"
+    | "missing_scope"
+    | "rate_limited"
+    | "invalid_response"
+    | "unavailable";
 
-  constructor(reason: ChannelDirectoryError["reason"]) {
+  /** For `invalid_request`: the refused request fields. */
+  readonly details?: readonly import("@openclaw-enterprise/contracts").ErrorDetail[];
+
+  constructor(
+    reason: ChannelDirectoryError["reason"],
+    details?: readonly import("@openclaw-enterprise/contracts").ErrorDetail[],
+  ) {
     super("Channel directory lookup failed.");
     this.name = "ChannelDirectoryError";
     this.reason = reason;
+    if (details !== undefined) {
+      this.details = details;
+    }
   }
 }
 
@@ -451,8 +466,18 @@ export class RecoveryPasswordPolicyError extends ScopeViolationError {
   }
 }
 
+export type TokenServiceSourceInputReason = "line_break_not_allowed";
+
 /** A submitted source field failed validation by the selected TokenService. */
-export class TokenServiceSourceInputError extends ScopeViolationError {}
+export class TokenServiceSourceInputError extends ScopeViolationError {
+  readonly reason: TokenServiceSourceInputReason | undefined;
+
+  constructor(message: string, reason?: TokenServiceSourceInputReason) {
+    super(message);
+    this.name = "TokenServiceSourceInputError";
+    this.reason = reason;
+  }
+}
 
 /** This registration was refused before the TokenService attempted any material write. */
 
@@ -1436,14 +1461,12 @@ export class SandboxGatewayUnauthorizedError extends Error {
 }
 
 /**
- * A Credential Gateway cannot attach this exact AgentRevision's credential sources: two of them
- * would place their placeholders in the same Sandbox environment variable. The revision's
- * source list and each source's config are fixed, so retrying cannot change the outcome; the
- * worker fails the deployment with `code`. The message stays in the controller; status shows a
- * fixed text.
+ * Credential sources cannot be delivered for this exact AgentRevision. The admitted delivery
+ * cannot succeed without changing the bindings or source material, so the worker fails the
+ * deployment with `code`. The message stays in the controller; status shows fixed text.
  */
 export class CredentialSourceRevisionError extends Error {
-  readonly code: "CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT";
+  readonly code: "CREDENTIAL_SOURCE_ENVIRONMENT_CONFLICT" | "GATEWAY_CREDENTIAL_DELIVERY_REFUSED";
 
   constructor(code: CredentialSourceRevisionError["code"], message: string) {
     super(message);
@@ -1556,16 +1579,6 @@ export class IAMRoleInUseError extends ResourceConflictError {
   }
 }
 
-/** The Installation selects no Credential Gateway, so credential sources are unavailable. */
-export class CredentialGatewayNotConfiguredError extends Error {
-  constructor() {
-    super(
-      "This Installation has no Credential Gateway, so credential sources are unavailable. An Installation administrator must select the OpenShell Credential Gateway Driver; see https://docs-enterprise.openclaw.org/reference/credential-sources/",
-    );
-    this.name = "CredentialGatewayNotConfiguredError";
-  }
-}
-
 /**
  * A Driver rejected nonsecret source configuration before registration, or OCC rejected a
  * `config` or `secrets` field the type's catalog does not list or a required one that is
@@ -1582,25 +1595,6 @@ export class CredentialSourceConfigError extends Error {
     this.name = "CredentialSourceConfigError";
     this.field = field;
     this.group = group;
-  }
-}
-
-/**
- * A Credential Gateway refuses, at registration, a config value of the create request that
- * `validateSourceConfig` could not check, because the rule needs the Namespace's runtime
- * placement (OpenShell: a `token_url` naming the tenant's own gateway). The Driver refuses it
- * before any gateway write. A ScopeViolationError, so OCC's gateway wrapper passes it through;
- * HTTP answers 400 with the field, as for CredentialSourceConfigError (finding 2536). Raised after
- * the create grant; the message names only the type and the rule, never a submitted value.
- */
-export class CredentialSourceRegistrationConfigError extends ScopeViolationError {
-  readonly field: string;
-  readonly group = "config" as const;
-
-  constructor(field: string, message: string) {
-    super(message);
-    this.name = "CredentialSourceRegistrationConfigError";
-    this.field = field;
   }
 }
 
@@ -1628,16 +1622,14 @@ export class StoredCredentialSourceConfigError extends ResourceStateConflictErro
 }
 
 /**
- * The selected credential owner does not offer the source type. This Installation property
+ * The selected Credential Proxy does not offer the source type. This Installation property
  * is reported only after the caller's grant and source lookup, so it reveals nothing a 403
  * or 404 hides. The message identifies the configuration to check.
  */
 export class CredentialSourceTypeNotOfferedError extends ResourceStateConflictError {
-  constructor(owner: "gateway" | "proxy" = "gateway") {
+  constructor() {
     super(
-      owner === "proxy"
-        ? "The Credential Proxy does not offer this credential source type. An Installation administrator must check the selected Credential Proxy's provider configuration and any required token issuer."
-        : "The Credential Gateway does not offer this credential source type. An Installation administrator must enable it, for example toolBinaries for OpenShell bearer-token; see https://docs-enterprise.openclaw.org/reference/drivers/openshell-credential-gateway/",
+      "The Credential Proxy does not offer this credential source type. An Installation administrator must check the selected Credential Proxy's provider configuration and any required token issuer.",
     );
     this.name = "CredentialSourceTypeNotOfferedError";
   }
