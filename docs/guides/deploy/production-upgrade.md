@@ -173,11 +173,6 @@ Installation changes update the mutable Secret or select its staged immutable
 successor and restart OCC with the new checksum. Keep supplied candidate files
 unchanged for recovery.
 
-### Prepare the API audit queue volume
-
-Before upgrading to a release with the HTTP chat audit queue,
-[prepare its volume](production-installation-changes.md#name-the-api-audit-queue-storageclass).
-
 ### Apply other Installation changes
 
 Unsupported candidate settings stop the helper with `candidate
