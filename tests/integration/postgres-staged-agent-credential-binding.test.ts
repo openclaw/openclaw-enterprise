@@ -3276,103 +3276,124 @@ test(
         );
         await assertRefusedBoxDeploy(unapproved, box.app);
 
-        const deployed = await request(
-          "POST",
-          `${base}/agents/${approved.id}/deploy`,
-          {},
-          202,
-          box.app,
-        );
-        const revision = await box.controller.transact((unit) =>
-          unit.revisions.findRevision(namespaceId, approved.id, deployed.id),
-        );
-        assert.ok(revision);
-        assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
+        type Harness = Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>;
+        const deployAndStop = async (previous?: Harness) => {
+          const deployed = await request(
+            "POST",
+            `${base}/agents/${approved.id}/deploy`,
+            {},
+            202,
+            box.app,
+          );
+          const revision = await box.controller.transact((unit) =>
+            unit.revisions.findRevision(namespaceId, approved.id, deployed.id),
+          );
+          assert.ok(revision);
+          assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
 
-        const harness = await attachStagedBoxKubernetesHarness(subtest, {
-          box: box.drivers,
-          namespaceId,
-          kubernetesNamespace,
-          namespaceObject,
-          placedNamespace,
-          agentId: approved.id,
-          revision,
-          core,
-        });
+          const harness = await attachStagedBoxKubernetesHarness(subtest, {
+            box: box.drivers,
+            namespaceId,
+            kubernetesNamespace,
+            namespaceObject,
+            placedNamespace,
+            agentId: approved.id,
+            revision,
+            core,
+            ...(previous && { retainedObjects: previous.retainedObjects }),
+          });
 
-        await withWorker(
-          box.drivers,
-          async () => {
-            await waitForReconcileWork(
-              approved.id,
-              revision.id,
-              "AMD64 Strands Box Agent to activate",
-            );
-            assert.equal(
-              (await request("GET", `${base}/agents/${approved.id}`, undefined, 200, box.app))
-                .activeRevisionId,
-              revision.id,
-            );
-            assert.equal(
-              (await box.controller.resolveAgentChat(principal.id, approved.id, namespaceId))
-                .revision?.id,
-              revision.id,
-            );
+          await withWorker(
+            box.drivers,
+            async () => {
+              await waitForReconcileWork(
+                approved.id,
+                revision.id,
+                "AMD64 Strands Box Agent to activate",
+              );
+              assert.equal(
+                (await request("GET", `${base}/agents/${approved.id}`, undefined, 200, box.app))
+                  .activeRevisionId,
+                revision.id,
+              );
+              assert.equal(
+                (await box.controller.resolveAgentChat(principal.id, approved.id, namespaceId))
+                  .revision?.id,
+                revision.id,
+              );
 
-            const deployment = harness.getObject<V1Deployment>("Deployment", harness.harnessName);
-            assert.ok(deployment);
-            assert.equal(
-              deployment.spec?.template?.spec?.nodeSelector?.["kubernetes.io/arch"],
-              "amd64",
-            );
-            const boxContainer = deployment.spec?.template?.spec?.containers?.find(
-              ({ name }) => name === "box-workload",
-            );
-            assert.deepEqual(boxContainer?.securityContext?.seccompProfile, {
-              type: "Localhost",
-              localhostProfile: "oce-strands-box-v0.3.1.json",
-            });
+              const deployment = harness.getObject<V1Deployment>("Deployment", harness.harnessName);
+              assert.ok(deployment);
+              assert.equal(
+                deployment.spec?.template?.spec?.nodeSelector?.["kubernetes.io/arch"],
+                "amd64",
+              );
+              const boxContainer = deployment.spec?.template?.spec?.containers?.find(
+                ({ name }) => name === "box-workload",
+              );
+              assert.deepEqual(boxContainer?.securityContext?.seccompProfile, {
+                type: "Localhost",
+                localhostProfile: "oce-strands-box-v0.3.1.json",
+              });
 
-            const config = harness.getObject<V1ConfigMap>("ConfigMap", harness.harnessName);
-            assert.equal(config?.immutable, true);
-            const boxToml = config?.data?.["box.toml"] ?? "";
-            assert.ok(
-              boxToml.includes(
-                'exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/x86_64-linux-gnu", "/app/node_modules", "/opt/oce/runtime"]\n',
-              ),
-            );
-            assert.doesNotMatch(boxToml, /aarch64|lib64/u);
+              const config = harness.getObject<V1ConfigMap>("ConfigMap", harness.harnessName);
+              assert.equal(config?.immutable, true);
+              const boxToml = config?.data?.["box.toml"] ?? "";
+              assert.ok(
+                boxToml.includes(
+                  'exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/x86_64-linux-gnu", "/app/node_modules", "/opt/oce/runtime"]\n',
+                ),
+              );
+              assert.doesNotMatch(boxToml, /aarch64|lib64/u);
 
-            const release = harness.getObject<V1ConfigMap>(
-              "ConfigMap",
-              `${harness.harnessName}-release`,
-            );
-            assert.equal(release?.immutable, true);
-            const releaseData = JSON.parse(release?.data?.release ?? "{}") as {
-              sandboxId: string;
-              podUid: string;
-              configurationId: string;
-              configHash: string;
-              policyHash: string;
-            };
-            assert.equal(releaseData.sandboxId, deployment.metadata?.uid);
-            assert.equal(releaseData.podUid, harness.podUid);
-            assert.equal(releaseData.configurationId, revision.configurationId);
-            assert.equal(releaseData.configHash, sha256Hex(boxToml));
-            assert.equal(releaseData.policyHash, sha256Hex(config?.data?.["policy.dw"] ?? ""));
+              const release = harness.getObject<V1ConfigMap>(
+                "ConfigMap",
+                `${harness.harnessName}-release`,
+              );
+              assert.equal(release?.immutable, true);
+              const releaseData = JSON.parse(release?.data?.release ?? "{}") as {
+                sandboxId: string;
+                podUid: string;
+                configurationId: string;
+                configHash: string;
+                policyHash: string;
+              };
+              assert.equal(releaseData.sandboxId, deployment.metadata?.uid);
+              assert.equal(releaseData.podUid, harness.podUid);
+              assert.equal(releaseData.configurationId, revision.configurationId);
+              assert.equal(releaseData.configHash, sha256Hex(boxToml));
+              assert.equal(releaseData.policyHash, sha256Hex(config?.data?.["policy.dw"] ?? ""));
 
-            await request("POST", `${base}/agents/${approved.id}/stop`, undefined, 202, box.app);
-            const stopResult = await waitForStopWork(
-              approved.id,
-              "AMD64 Strands Box Agent to stop",
-            );
-            assert.equal(stopResult.state, "succeeded", stopResult.reason_code ?? "");
-            assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
-            assert.equal(harness.hasObject("ConfigMap", `${harness.harnessName}-release`), false);
-            assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
-          },
-          5,
-        );
+              await request("POST", `${base}/agents/${approved.id}/stop`, undefined, 202, box.app);
+              const stopResult = await waitForStopWork(
+                approved.id,
+                "AMD64 Strands Box Agent to stop",
+              );
+              assert.equal(stopResult.state, "succeeded", stopResult.reason_code ?? "");
+              assert.equal(
+                harness.hasObject("Deployment", `gateway-${digest(approved.id)}`),
+                false,
+              );
+              assert.equal(
+                harness.hasObject("ConfigMap", `${harness.harnessName}-listener`),
+                false,
+              );
+              assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
+              assert.equal(harness.hasObject("ConfigMap", harness.harnessName), false);
+              assert.equal(harness.hasObject("ConfigMap", `${harness.harnessName}-release`), false);
+              assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
+            },
+            5,
+          );
+          return { revision, harness };
+        };
+
+        const first = await deployAndStop();
+        // Keep the saved Agent and the tenant objects left by Stop across revisions.
+        const next = await deployAndStop(first.harness);
+        assert.notEqual(next.revision.id, first.revision.id);
+        assert.notEqual(next.harness.podUid, first.harness.podUid);
+        assert.equal(next.harness.hasObject("Deployment", first.harness.harnessName), false);
       },
     );
 

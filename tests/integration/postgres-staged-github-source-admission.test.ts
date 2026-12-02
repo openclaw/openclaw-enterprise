@@ -3883,6 +3883,14 @@ test(
       return { payload, resourceVersion: secret.metadata.resourceVersion };
     };
 
+    // Kubernetes also creates this ConfigMap. The Box selector must exclude it.
+    await kube.create({
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: { name: "kube-root-ca.crt", namespace: k8sNamespace },
+      data: { "ca.crt": tls.ca.toString("utf8") },
+    });
+
     // A signed-in rotation delivers the newly issued token to this exact target.
     const rotated = await active.request("POST", rotatePath);
     assert.equal(rotated.statusCode, 200, rotated.body);
