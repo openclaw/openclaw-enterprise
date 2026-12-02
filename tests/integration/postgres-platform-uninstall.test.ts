@@ -246,9 +246,12 @@ fixtures.revisionTest(
     await f.stop();
     cleanupUnavailable = false;
     await start();
+    // Graceful shutdown can interrupt a claimed pass. The restarted worker must
+    // wait for its real 30-second database lease; it must not steal a live claim.
     await waitUntil(
       "Namespace hook failure is durable after revision cleanup",
       async () => (await status()).state === "failed",
+      { timeoutMs: 45000, intervalMs: 100 },
     );
     assert.equal(
       (await status()).remainingRevisions.length,
