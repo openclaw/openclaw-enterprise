@@ -15,6 +15,7 @@ import {
   createToolAudit,
   toolAdmissionBudgetMs,
   toolAdmissionRefused,
+  toolAuditStartedMessage,
   toolDiagnosticTypes,
 } from "./tools.mjs";
 
@@ -231,9 +232,10 @@ function resolveToolAdmissionBudget(config) {
 
 function createService(runtime, config) {
   let subscriptions;
+  const nativeWorker = Boolean(process.env.OPENCLAW_NATIVE_WORKER_PROFILE);
   return {
     id,
-    start() {
+    start(context) {
       if (subscriptions) {
         return;
       }
@@ -241,8 +243,15 @@ function createService(runtime, config) {
       let sink;
       try {
         sink = createAuditSink();
-      } catch {
-        process.emitWarning("Runtime audit could not start. Gateway audit records may be missing.");
+      } catch (error) {
+        // The before_tool_call hook refuses every tool call with session, run and call IDs.
+        process.emitWarning(
+          `Runtime audit could not start: ${error instanceof Error ? error.message : "unknown error"} ` +
+            (nativeWorker
+              ? "The Gateway refuses its own tool calls until audit starts. Worker tools still run. "
+              : "The Gateway refuses tool calls until audit starts. ") +
+            "Gateway audit records are missing.",
+        );
         return;
       }
       if (!sink) {
@@ -253,7 +262,7 @@ function createService(runtime, config) {
       const turns = new Map();
       const mcpTools = sink.source === "openclaw" ? managedMcpToolNames(config) : new Set();
       const sessionFor = (runId) => resolveSession(turns, runId);
-      const hasApprovalDecisions = typeof runtime.events.onApprovalDecision === "function";
+      const workerRunsTools = sink.source === "openclaw" && nativeWorker;
       const tools = createToolAudit(
         sink,
         (sessionId, runId) => {
@@ -263,14 +272,14 @@ function createService(runtime, config) {
         (tool) => mcpTools.has(tool),
         resolveToolAdmissionBudget(config),
         sessionFor,
-        { hasApprovalDecisions },
+        workerRunsTools,
       );
       const owner = { sink, turns, inputs, tools };
       setup.defer(registerManagedMcpAudit(sink, sessionFor, getPluginRuntimeGatewayRequestScope));
       setup.defer(
         onInternalDiagnosticEvent(tools.observeDiagnostic, { include: toolDiagnosticTypes }),
       );
-      if (hasApprovalDecisions) {
+      if (typeof runtime.events.onApprovalDecision === "function") {
         setup.defer(runtime.events.onApprovalDecision(tools.observeApprovalDecision));
       }
       setup.defer(
@@ -308,6 +317,8 @@ function createService(runtime, config) {
         }
       });
       subscriptions = setup.move();
+      // A positive signal that the plugin loaded, and which tool calls it admits.
+      context?.logger?.info?.(toolAuditStartedMessage(sink.source, workerRunsTools));
     },
     stop() {
       subscriptions?.dispose();

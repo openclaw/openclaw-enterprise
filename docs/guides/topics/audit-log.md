@@ -104,8 +104,9 @@ For network decisions, see [OpenShell audit](openshell-audit.md).
 The Gateway retries network errors and HTTP 408, 429 and 5xx after
 15 seconds. HTTP 204 confirms delivery. Other responses hold the event.
 The Gateway keeps 256 events per revision, source and endpoint, up to
-512 per Agent. Held events count toward both limits. Pod replacement
-preserves events. Agent deletion removes them. A full or unavailable
+512 per Agent. It also keeps up to 64 held events. Held events do not
+count toward the other limits. When a 65th event is held, the Gateway
+deletes the oldest held event and warns. Pod replacement preserves events. Agent deletion removes them. A full or unavailable
 queue can lose new events. The Gateway warns.
 A new Gateway can deliver signed records from an older revision to the same endpoint.
 
@@ -117,12 +118,14 @@ kubectl exec -n "$namespace" "$pod" -c gateway -- node /app/oce-plugins/oce-runt
 ```
 
 `pending` counts events awaiting delivery. `held` lists event IDs and HTTP
-statuses. `otherScope` counts records for another revision, source or endpoint.
+statuses. `droppedHeld` counts held events that the Gateway deleted. Those records are missing. `otherScope` counts records for another revision, source or endpoint.
 OCC checks the original signature and revision. The old credential remains revoked.
 A signature does not prove when the record was signed.
 A changed endpoint prevents delivery.
 
 Correct the cause of the refusal. Set `eventId` to the held ID.
+If the Agent queue or the event’s original scope is full, the event stays
+held. Retry after a pending event leaves the queue.
 
 ```sh
 kubectl exec -n "$namespace" "$pod" -c gateway -- node /app/oce-plugins/oce-runtime-audit/sink.mjs retry "$eventId"
@@ -274,6 +277,14 @@ request body, or classifier text. A deleted message, an inactive revision,
 a duplicate call ID or a missing review ID can prevent the read. The API
 omits unsupported arguments. It withholds a field that names a password,
 secret, token or key, or has 20 or more mixed-case letters and digits in a row.
+
+Only a call that chat history names can have a `tool_content.linked` event.
+Dedicated Codex links its shell commands, including the `/usr/bin/bash -c '…'`
+form it uses, and Guardian review reasons. OpenClaw, embedded or dedicated,
+links arguments and exec review reasons only for tools that the model calls
+directly. In Code Mode the model sends one `exec` script, and the calls that
+the script makes are not in chat history, so they have no link. OpenClaw turns
+on Code Mode by default for models that prefer it.
 
 The Gateway can link a browser chat turn to its input in all three runtimes.
 For HTTP chat in embedded and dedicated OpenClaw, the link is available when

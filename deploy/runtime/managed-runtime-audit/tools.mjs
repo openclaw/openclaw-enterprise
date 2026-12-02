@@ -44,6 +44,15 @@ export const toolAdmissionRefused = Object.freeze({
   blockReason: "OpenClaw Control Plane could not record tool admission.",
 });
 
+// A dedicated OpenClaw worker runs shell and file tools in its Sandbox. The
+// pinned worker runs no Gateway hook first, so the Gateway only observes them.
+export function toolAuditStartedMessage(source, workerRunsTools) {
+  return workerRunsTools
+    ? `Runtime audit started for ${source}. Gateway tool calls require audit admission. ` +
+        "Worker tools run without it and are recorded after they start."
+    : `Runtime audit started for ${source}. Tool calls require audit admission.`;
+}
+
 export const toolDiagnosticTypes = [
   "tool.execution.started",
   "tool.execution.completed",
@@ -112,7 +121,7 @@ export function createToolAudit(
   isManagedMcpTool = () => false,
   admissionBudgetMs = toolAdmissionBudgetMs,
   sessionFor = () => undefined,
-  { hasApprovalDecisions = false } = {},
+  workerRunsTools = false,
 ) {
   const calls = new Map();
   const pendingApprovals = new Map();
@@ -198,7 +207,7 @@ export function createToolAudit(
     }
     // Check the durable attempt before emitting a request for a call that
     // has left the cache or is being replayed after a Gateway restart.
-    if (acceptAttempt && !acceptAttempt(name)) {
+    if (acceptAttempt && !acceptAttempt(name, current)) {
       return;
     }
     if (current) {
@@ -247,6 +256,26 @@ export function createToolAudit(
       bindPendingReviews(call.identity);
     }
     return call;
+  }
+
+  function recordAdmissionRefusal(call, callerSignal) {
+    // Stock diagnostics have no attempt ID. After a refusal their call-level
+    // block could be our own, so do not report a second policy denial.
+    call.admissionRefused = true;
+    if (!call.requestAcknowledged && !call.requestQueued) {
+      call.requestQueued = true;
+      sink.emit(call.request);
+    }
+    if (!callerSignal?.aborted && !call.auditDenyRecorded) {
+      call.auditDenyRecorded = true;
+      sink.emit({
+        action: "openclaw.runtime.policy.decided",
+        ...call.identity,
+        observedBy: "gateway_hook",
+        policy: "gateway_tool_audit",
+        decision: "deny",
+      });
+    }
   }
 
   function recordApproval({
@@ -427,14 +456,34 @@ export function createToolAudit(
       }
       const attemptId = native ? event.attemptId : randomUUID();
       const attemptKey = native ? nativeAttemptKey(scope, attemptId) : undefined;
+      let untrackedRefusal = false;
       const call = rememberCall(
         scope,
         event.toolName,
         eventTime(),
         "gateway_hook",
-        attemptKey ? (name) => sink.recordNativeAttempt?.(attemptKey, name, "pending") : undefined,
+        attemptKey
+          ? (name, current) => {
+              const accepted = sink.recordNativeAttempt?.(attemptKey, name, "pending");
+              if (!accepted) {
+                if (current) {
+                  recordAdmissionRefusal(current, context.abortSignal);
+                } else {
+                  untrackedRefusal = true;
+                }
+              }
+              return accepted;
+            }
+          : undefined,
       );
       if (!call) {
+        // After a restart or cache eviction the refused call is not in memory.
+        // Track it so that the stock block diagnostic is not a tool policy denial.
+        const refused =
+          untrackedRefusal && rememberCall(scope, event.toolName, eventTime(), "gateway_hook");
+        if (refused) {
+          recordAdmissionRefusal(refused, context.abortSignal);
+        }
         return toolAdmissionRefused;
       }
       if (attemptKey) {
@@ -470,23 +519,7 @@ export function createToolAudit(
         if (attemptKey) {
           sink.recordNativeAttempt(attemptKey, call.identity.toolName, "refused");
         }
-        // Stock diagnostics have no attempt ID. After a refusal their call-level
-        // block could be our own, so do not report a second policy denial.
-        call.admissionRefused = true;
-        if (!call.requestAcknowledged && !call.requestQueued) {
-          call.requestQueued = true;
-          sink.emit(call.request);
-        }
-        if (!callerSignal?.aborted && !call.auditDenyRecorded) {
-          call.auditDenyRecorded = true;
-          sink.emit({
-            action: "openclaw.runtime.policy.decided",
-            ...call.identity,
-            observedBy: "gateway_hook",
-            policy: "gateway_tool_audit",
-            decision: "deny",
-          });
-        }
+        recordAdmissionRefusal(call, callerSignal);
         return toolAdmissionRefused;
       }
     },
@@ -498,12 +531,17 @@ export function createToolAudit(
       }
       const scope = scopeFor(sessionId, runId, data.toolCallId);
       const occurredAt = eventTime(ts);
-      if (stream === "tool" && data.phase === "start") {
+      // A worker reports each tool attempt with the ID its call uses. Its tool
+      // starts also include Code Mode `exec`, which wraps those calls.
+      if (stream === "tool" && data.phase === "start" && !workerRunsTools) {
         rememberCall(scope, data.name, occurredAt, "runtime");
       }
       if (stream !== "approval" || sink.source !== "openclaw" || data.kind !== "exec") {
         return;
       }
+      // Only the request carries an approval ID. The public resolution has no
+      // approval ID and also reports timeouts as denials. Only the private
+      // decision stream can record a resolution.
       if (data.phase === "requested" && data.status === "pending") {
         recordApproval({
           ...scope,
@@ -512,10 +550,6 @@ export function createToolAudit(
           policy: "exec_policy",
           reviewerType: "human",
         });
-      } else if (!hasApprovalDecisions && data.phase === "resolved" && data.status === "denied") {
-        // Older Gateways report denials only in public progress. If the private
-        // stream exists, its decision and reviewer must own the resolution.
-        recordApproval({ ...scope, approvalId: data.approvalId, occurredAt, decision: "deny" });
       }
     },
     observeDiagnostic(event, metadata) {

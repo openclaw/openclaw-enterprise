@@ -378,6 +378,15 @@ test("tool content withholds secrets that have no known prefix", () => {
   assert.deepEqual(runtimeToolArgumentSummary("exec", { command: "cat notes/todo-2026.txt" }), {
     command: "cat notes/todo-2026.txt",
   });
+  // A path or a command is withheld for a credential word inside a name too.
+  for (const path of ["/workspace/api_token.txt", "/workspace/dbPassword.txt", "ACCESS_KEY.pem"]) {
+    assert.equal(runtimeToolArgumentSummary("read", { path }), undefined, path);
+    assert.equal(runtimeToolArgumentSummary("exec", { command: `cat ${path}` }), undefined, path);
+  }
+  assert.deepEqual(
+    runtimeToolArgumentSummary("exec", { command: "ls", cwd: "/workspace/my_secrets" }),
+    { command: "ls" },
+  );
 });
 
 test("tool content withholds credential flags, token formats, and Unicode dash lookalikes", () => {
@@ -432,6 +441,77 @@ test("tool content withholds credential flags, token formats, and Unicode dash l
   ]) {
     assert.ok(permittedRuntimeToolText(`Denied: command uses ${flag}`) === undefined, flag);
   }
+});
+
+test("Codex shell commands link their arguments only for a simple file command", () => {
+  const emitted: Record<string, unknown>[] = [];
+  const tools = createToolAudit({
+    source: "codex",
+    emit(event: Record<string, unknown>) {
+      emitted.push(event);
+    },
+    pendingReviewIds: () => [],
+    updateReview: () => {},
+  });
+  // The Codex transcript mirror writes this shape for a native command item.
+  const sessionId = randomUUID();
+  const runId = randomUUID();
+  const call = (id: string, name: string, args: Record<string, unknown>) => {
+    const messageId = randomUUID();
+    tools.observeTranscript({
+      target: { sessionId },
+      sessionId,
+      runId,
+      messageId,
+      message: {
+        role: "assistant",
+        __openclaw: { runId },
+        content: [{ type: "toolCall", id, name, arguments: args }],
+      },
+    });
+    return messageId;
+  };
+  const command = "/usr/bin/bash -c 'cat AuditDir/ReadMe-Notes.txt'";
+  const messageId = call("exec-1", "bash", { command, cwd: "/sandbox/work" });
+  assert.deepEqual(runtimeToolArgumentSummary("exec", { command, cwd: "/sandbox/work" }), {
+    command,
+    cwd: "/sandbox/work",
+  });
+  // A script, a second command, nested quotes, another interpreter, or a
+  // credential word in the quoted text stays closed.
+  for (const unsupported of [
+    "/usr/bin/bash -c 'curl https://example.invalid'",
+    "/usr/bin/bash -c 'cat a; rm b'",
+    "/usr/bin/bash -c 'cat a' && rm b",
+    "/usr/bin/bash -c 'cat a'\\''b'",
+    "/usr/bin/bash -c 'cat token-file'",
+    "/usr/bin/bash -c 'cat AuditDir/api_token.txt'",
+    "/usr/bin/bash -c 'cat AuditDir/apiToken.json'",
+    "/usr/bin/bash -c 'cat .aws/credentials'",
+    "/usr/bin/python3 -c 'cat a'",
+    "/usr/bin/bash -x -c 'cat a'",
+  ]) {
+    assert.equal(
+      runtimeToolArgumentSummary("exec", { command: unsupported }),
+      undefined,
+      unsupported,
+    );
+    call(`exec-${randomUUID()}`, "bash", { command: unsupported });
+  }
+  // A Code Mode script names no call it makes, so it gets no link.
+  call("call_outer", "exec", { title: "Read notes", code: "await tools.read({ path: 'a' })" });
+  assert.deepEqual(emitted, [
+    {
+      action: "openclaw.runtime.tool_content.linked",
+      sessionId,
+      turnId: runId,
+      toolCallId: "exec-1",
+      toolName: "exec",
+      observedBy: "runtime",
+      transcriptMessageId: messageId,
+      contentKind: "arguments",
+    },
+  ]);
 });
 
 test("standalone runtime audit modules stay self-contained and hash empty references", async () => {

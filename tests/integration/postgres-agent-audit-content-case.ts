@@ -22,6 +22,7 @@ import { selfSigned } from "../helpers/certificates.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { credential, startListener } from "./postgres-agent-audit-gateway-case.ts";
+import { fillToolStore } from "./postgres-agent-audit-tools-case.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 type Socket = EventEmitter<{ message: [raw: Buffer] }> & {
@@ -116,32 +117,6 @@ async function startTranscript(t: TestContext, gatewayKey: string, sessionId: st
   const address = server.address();
   assert.ok(address && typeof address === "object");
   return { endpoint: `wss://127.0.0.1:${address.port}`, messages, fetched, paths };
-}
-
-// Fill a disposable review database to the real production page limit.
-// A small write can fit on an existing page. Force each write to allocate
-// another page so the producer sees SQLITE_FULL, even with that free space.
-function fillReviewStore(db: DatabaseSync) {
-  db.exec(`
-    PRAGMA max_page_count = 4096;
-    CREATE TABLE capacity_filler (data BLOB NOT NULL);
-    CREATE TRIGGER capacity_write BEFORE INSERT ON review_links BEGIN
-      INSERT INTO capacity_filler VALUES (zeroblob(16384));
-    END;
-  `);
-  const insert = db.prepare("INSERT INTO capacity_filler VALUES (zeroblob(?))");
-  for (const bytes of [65536, 3100]) {
-    for (;;) {
-      try {
-        insert.run(bytes);
-      } catch (err) {
-        assert.equal((err as { errcode?: number }).errcode, 13, "SQLite must report SQLITE_FULL");
-        break;
-      }
-    }
-  }
-  assert.equal(db.prepare("PRAGMA page_count").get()?.page_count, 4096);
-  assert.equal(db.prepare("PRAGMA freelist_count").get()?.freelist_count, 0);
 }
 
 export async function checkClassifierReads(
@@ -694,7 +669,7 @@ export async function checkClassifierReads(
     delayed.exec(`CREATE TRIGGER hold_revocation BEFORE INSERT ON observations
       WHEN json_extract(NEW.body, '$.reviewStatus') = 'conflict'
       BEGIN SELECT RAISE(IGNORE); END`);
-    fillReviewStore(full);
+    fillToolStore(full, "review_links", 4096);
     notify(lost, "approved");
     save(issued, randomUUID());
     const blocked = guard
