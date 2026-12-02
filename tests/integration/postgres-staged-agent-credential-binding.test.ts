@@ -4796,6 +4796,40 @@ test(
         );
         assert.match(reverseZaiCollision.error.message, /distinct environment variables/);
 
+        // Configuration variables are reserved against direct bindings only: an Agent without
+        // a direct binding keeps deploying when its Configuration names the model variable.
+        const modelOnlyEnvConfig = (
+          await directRequest(
+            "POST",
+            `${directBase}/configurations`,
+            {
+              kind: "agent",
+              values: { ...openclawConfigValues, env: { vars: { OPENAI_API_KEY: "x" } } },
+            },
+            201,
+          )
+        ).data;
+        const modelOnlyEnvAgent = (
+          await directRequest(
+            "POST",
+            `${directBase}/agents`,
+            {
+              name: `Model only with Configuration variable ${randomUUID()}`,
+              configurationId: modelOnlyEnvConfig.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+              credentialSources: [{ sourceId: modelSource.id }],
+            },
+            201,
+          )
+        ).data;
+        await directRequest(
+          "POST",
+          `${directBase}/agents/${modelOnlyEnvAgent.id}/deploy`,
+          {},
+          202,
+        );
+
         // Plugin env collision at admission -> 409.
         const slackTemplate = (
           await directRequest(
