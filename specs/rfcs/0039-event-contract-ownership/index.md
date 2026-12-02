@@ -82,7 +82,8 @@ requested it, yet cannot verify the tool call. For example, two tools may
 share a worker's turn credential. A call ID in a request cannot tell the
 Gateway which tool requested approval.
 
-The Helm chart leaves Control Plane audit off by default. When it is enabled, the Installation
+The Helm chart leaves Control Plane audit off by default; while audit is off,
+neither mode emits approval records. When audit is enabled, the Installation
 operator chooses `controlPlaneAudit.approvalReporting`.
 
 | Setting               | When the enforcement owner can verify the call | When it can verify only the turn and the human decision |
@@ -95,8 +96,9 @@ authenticated reviewer. It contains the winning decision, its original
 time and a stable event ID. It has no tool, message, attempt or content
 link. It tells the reader who resolved that approval during the turn.
 It gives no authority over other calls and says nothing about execution.
-Omit it if the reviewer, turn or winning settlement is uncertain. Public
-progress and caller-supplied IDs cannot fill in missing evidence.
+Omit it if the session, turn, approval, reviewer or winning settlement is
+uncertain. Public progress and caller-supplied IDs cannot fill in missing
+evidence.
 
 Bind the setting to the revision at admission. A revision without a saved
 choice uses `call-only`, even if the operator later enables `include-turn`.
@@ -104,30 +106,37 @@ Reject unknown values and record policy changes. Apply the choice before
 queueing. Check it against the original registration on receipt and replay.
 Execution, admission and evidence access follow the same rules in both modes.
 
-**Turning audit off.** The listener and the Gateways stop separately. Show
-each revision as pending until its auditing Gateway stops or is replaced
-without capture and its live grant is withdrawn. Surface failed maintenance.
-Maintenance can interrupt a turn. Before cutoff the old Gateway can still
-queue decisions and an in-flight append can commit. After cutoff, capture
-and delivery stay off. Disabling audit preserves committed history.
+**Turning audit off.** The listener and the Gateways stop separately. OCC
+shows each revision as pending until its auditing Gateway stops or is replaced
+without capture and its live grant is withdrawn. OCC surfaces failed
+maintenance. Maintenance can interrupt a turn. Before cutoff the old Gateway
+can still queue decisions and an in-flight append can commit. After cutoff,
+capture and delivery stay off. Disabling audit preserves committed history.
 Queued records can survive on the Agent volume, subject to capacity, storage
-and retention. Report delayed, held or lost evidence.
+and retention. The Gateway and queue status report delayed, held or lost
+evidence.
 
 **Turning audit back on.** Re-enrollment keeps the revision's saved choice.
 Send surviving records only to the original destination. Verify the original
 revision, source and signature, including after credential rotation on the
 same revision. Keep the body, event ID and time. Held records still require
-authorized release. Leave the disabled interval empty. Never repeat an
-approval or tool action to reconstruct evidence.
+authorized release. Leave the post-cutoff disabled interval empty. Never repeat
+an approval or tool action to reconstruct evidence.
 
 **Enabling turn records.** Upgrade receivers and readers first. Before
 enrolling a revision in `include-turn`, require evidence for the selected
-Gateway image digest and runtime path. Both the collector and the trusted
-winning-decision signal must work. Check the running digest against that
-evidence. If support is missing or unknown, refuse the opt-in and preserve
-the existing registration. Tell the operator which revision, image and
-capability failed and how to deploy a qualified image or a `call-only`
-revision. Retain read and replay support when switching back.
+Gateway image digest and runtime path. Both the managed runtime producer and
+the trusted winning-decision signal must work. If support is missing or
+unknown, refuse `include-turn` enrollment without silently falling back to
+`call-only`, preserve any currently serving revision and its existing
+registration, and leave an unenrolled Agent unregistered. After startup,
+check the running Gateway Pod's observed digest against that evidence before
+marking the revision ready. If the observed digest does not match, do not
+mark the revision ready or silently fall back to `call-only`, and preserve
+any currently serving revision and its existing registration. Tell the
+operator which revision, image and capability failed and how to deploy a
+qualified image or switch the Installation back to `call-only` before
+deploying. Retain read and replay support when switching back.
 
 Verify both modes with a duplicated decision, a substituted call ID and a
 reader without access. Disable audit with a queued decision, delay or fail
