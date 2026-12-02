@@ -185,6 +185,13 @@ ReplicaSet and Deployment reads share a two-second deadline.
 For `channel-proxy-move-deploy-a`, two log samples share the remaining time.
 The test reports `channelPrepareMs` for the longest channel preparation in the Worker sample.
 That time includes `channelWaitInstalledMs` when the Worker waits for the proxy configuration.
+
+During the channel move, `predecessorHarnessStopMs` gives the longest successful
+stop of the previous active Harness in the sampled Worker passes. It starts after
+the old Gateway is gone and ends before the Worker retires the channel. The two
+longest intervals can come from different passes. A short log sample can miss
+the stop entirely.
+
 The Harness log shows when the workspace node reported a connection.
 
 - `revisionToEarliestSampledHelloMs` runs from revision creation to the earliest connection in the sample.

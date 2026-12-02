@@ -256,6 +256,7 @@ import {
   workspaceSetupVerifier,
 } from "../workspace-setup-runtime.ts";
 import { requireHarnessAuthMethod } from "../harness-auth-method.ts";
+import { startChannelTimer } from "../channel-preparation-timing.ts";
 import { ComputeLifecycleDispatcher } from "../lifecycle-hooks.ts";
 import {
   importedMcpInstall,
@@ -9738,7 +9739,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
       // (withYieldingGatewayDrain): the Harness then keeps running until a retry sees the
       // Gateway's Pods gone (finding 1088).
       await this.removeStoppedGateway(revision, namespace);
+      const finish =
+        revision.harness.mode === "dedicated"
+          ? startChannelTimer(revision.id, "predecessorHarnessStopMs")
+          : undefined;
       await this.shutdownRevisionRuntime(revision, namespace);
+      finish?.();
     }
     if (enabledChannelEntries(revision.configuration).length > 0) {
       await this.channelEgress?.retire(revision);

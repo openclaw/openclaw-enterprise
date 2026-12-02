@@ -171,7 +171,10 @@ import {
   withYieldingComputeStop,
 } from "./drivers/compute/operation-context.ts";
 import type { OccMetrics, WorkKind, WorkOutcome } from "./metrics/index.ts";
-import { captureChannelDurations } from "./drivers/compute/channel-preparation-timing.ts";
+import {
+  captureChannelDurations,
+  capturePredecessorStop,
+} from "./drivers/compute/channel-preparation-timing.ts";
 import { DeploymentTimings } from "./worker/deployment-timing.ts";
 import { HarnessExposureSweep } from "./worker/harness-exposure-sweep.ts";
 import {
@@ -2554,12 +2557,16 @@ export class ControllerWorker {
         // The transaction already released this claim and refunded its attempt.
         throw new WorkClaimLostError();
       }
+      let replacementCandidateId: string | undefined;
       if (
         stopResult?.phase === "stopping" &&
         stopResult.predecessorRevisionId === previous.id &&
         stopResult.candidateRevisionId === claim.revisionId
       ) {
         this.deployTimings.recordPredecessorStopping(claim.idempotencyKey, stopResult.stoppingAt);
+        if (candidate?.id === stopResult.candidateRevisionId) {
+          replacementCandidateId = candidate.id;
+        }
       }
       await this.closeRevisionCredentials(claim, previous);
       if (drain === "wait") {
@@ -2567,7 +2574,9 @@ export class ControllerWorker {
         await this.retireRevisionCredentials(claim, previous);
       } else {
         try {
-          await this.stopYieldingDrain(claim, previous);
+          await capturePredecessorStop(replacementCandidateId, previous.id, () =>
+            this.stopYieldingDrain(claim, previous),
+          );
         } catch (error) {
           throw error instanceof ComputeStopYieldedError
             ? new PredecessorStopYieldedError(error)
