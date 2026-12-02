@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { runLauncher } from "./k3d-launcher-fixture.ts";
 
 export function registerLauncherLifecycleCases() {
@@ -83,6 +84,64 @@ export function registerLauncherLifecycleCases() {
     await assert.rejects(
       runLauncher(context, "docker", ["reset"], { resourceOwner: "openclaw-ci-foreign" }),
       /resource owned by another prefix/,
+    );
+  });
+
+  test("k3d refuses to reuse or clean up another container endpoint's state", async (context) => {
+    // The system and user Podman sockets share one state directory name, so a
+    // journal created against one socket must refuse the other's selection
+    // instead of reusing a cluster or handing cleanup the wrong service.
+    const foreignEndpoint = "unix:///run/podman/podman.sock";
+    for (const action of ["test", "down"] as const) {
+      await assert.rejects(
+        runLauncher(context, "podman", [action, "--harness", "openclaw"], {
+          platform: "Linux",
+          stateContainerEndpoint: foreignEndpoint,
+        }),
+        {
+          code: 1,
+          stderr: new RegExp(
+            `prepared state belongs to the ${foreignEndpoint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} container endpoint`,
+          ),
+        },
+        action,
+      );
+    }
+  });
+
+  test("k3d refuses a foreign container endpoint behind a custom state directory", async (context) => {
+    // OCC_K3D_STATE_DIR removes the engine-specific directory name, so the
+    // journal's recorded endpoint is the only remaining identity check.
+    const stateDirectory = await temporaryDirectory(context, "oce-k3d-custom-state-");
+    await assert.rejects(
+      runLauncher(context, "docker", ["test"], {
+        stateDirOverride: stateDirectory,
+        stateContainerEndpoint: "unix:///run/podman/podman.sock",
+      }),
+      /prepared state belongs to the unix:\/\/\/run\/podman\/podman\.sock container endpoint/,
+    );
+  });
+
+  test("k3d refuses a foreign endpoint before reset-resume preparation", async (context) => {
+    // Reset preserves state.json but removes env and ready; the resume
+    // branch must not recreate the database before the endpoint refusal.
+    await assert.rejects(
+      runLauncher(context, "docker", ["test", "--harness", "openclaw"], {
+        afterReset: true,
+        stateContainerEndpoint: "unix:///run/podman/podman.sock",
+        refuseBeforePrepare: true,
+      }),
+      /prepared state belongs to the unix:\/\/\/run\/podman\/podman\.sock container endpoint/,
+    );
+  });
+
+  test("k3d refuses an unreadable journal before preparation", async (context) => {
+    await assert.rejects(
+      runLauncher(context, "docker", ["test", "--harness", "openclaw"], {
+        corruptState: true,
+        refuseBeforePrepare: true,
+      }),
+      /prepared state is unreadable; run \.\/scripts\/k3d down/,
     );
   });
 }

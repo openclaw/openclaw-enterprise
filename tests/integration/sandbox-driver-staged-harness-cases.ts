@@ -983,7 +983,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
     [
       sharedPluginSource.id,
       {
-        mode: "static_bearer",
+        mode: "static",
         templateId: "ctp_shared",
         version: 1,
         createdAt: "2026-01-01T00:00:00Z",
@@ -1000,7 +1000,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
     [
       sharedPluginSource.id,
       {
-        mode: "static_bearer",
+        mode: "static",
         templateId: "ctp_shared",
         version: 1,
         createdAt: "2026-01-01T00:00:00Z",
@@ -1020,7 +1020,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
       templates: sharedGetOnlyTemplates,
     }),
     false,
-    "static_bearer GET-only templates must not implicitly admit HEAD on OpenShell",
+    "static GET-only templates must not implicitly admit HEAD on OpenShell",
   );
   assert.equal(
     supportsOpenShellCredentialDeployment({

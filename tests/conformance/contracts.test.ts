@@ -93,7 +93,7 @@ test("inference URLs preserve canonical private IPv4 destinations and reject uns
   }
 });
 
-test("static bearer templates canonicalize and version every approved HTTP destination", () => {
+test("Static Templates canonicalize and version every approved HTTP destination", () => {
   const destinations = normalizeStaticKeyDestinations([
     { host: "service.example.org", port: 8443, path: "/reports/**", method: "GET" },
     { host: "10.77.43.42", port: 443, path: "/v1/responses", method: "POST" },
@@ -103,7 +103,7 @@ test("static bearer templates canonicalize and version every approved HTTP desti
     { host: "10.77.43.42", port: 443, path: "/v1/responses", method: "POST" },
     { host: "service.example.org", port: 8443, path: "/reports/**", method: "GET" },
   ]);
-  const template = { mode: "static_bearer" as const, destinations };
+  const template = { mode: "static" as const, destinations };
   assert.equal(
     connectionValuesChanged(template, { ...template, destinations: [...destinations].reverse() }),
     false,
@@ -375,12 +375,29 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     },
   ];
   assert.deepEqual(intersectCredentialRequests(reviewed, withGet.destinations), [reviewed[0]]);
+  // A method-limited destination keeps only HTTP rules with a listed method: a rule
+  // without a request policy or an MCP rule gets nothing, though both fit an unlimited row.
+  const unlimited = [{ host: "api.example.org", port: 443, path: "/**" }];
+  const getOnly = [{ ...unlimited[0]!, methods: ["GET" as const] }];
+  const transportOnly = {
+    binary: "/usr/bin/curl",
+    host: "api.example.org",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const mcp = {
+    ...transportOnly,
+    requestPolicy: { type: "mcp" as const, method: "tools/call", path: "/v1/mcp" },
+  };
+  for (const rule of [transportOnly, mcp]) {
+    assert.deepEqual(intersectCredentialRequests([rule], getOnly), []);
+    assert.deepEqual(intersectCredentialRequests([rule], unlimited), [rule]);
+  }
 });
 
 test("a provider request must match a static template's approved method and destination", () => {
   const provider = { baseUrl: "https://10.77.43.42/v1", protocol: "openai-responses" as const };
   const request = inferenceKeyDestination(provider.baseUrl, provider.protocol);
-  const template = { mode: "static_bearer" as const, destinations: [request] };
+  const template = { mode: "static" as const, destinations: [request] };
   assert.equal(modelProviderRequestApproved(provider, template), true);
   assert.equal(
     modelProviderRequestApproved(provider, {

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-02
-last_updated_session: authoring-run/14ce22b9-3e18-450c-916c-c4604ab75839
+last_updated_session: authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653
 ---
 
 # Credential source lifecycle flow
@@ -57,9 +57,9 @@ graph TD
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 
-OCC checks `credential_source:create` and validates any static Template. TokenService creates the Source and stores the credential privately. OCC grants the creator access, audits completion, and returns nonsecret metadata. See the [custody flow](token-service-static-custody.md) for failures between commits.
+OCC checks `credential_source:create` and validates the Static Template, if any. TokenService [stores the credential](token-service-static-custody.md). OCC grants access, audits creation and returns nonsecret Source metadata.
 
-The OpenShell TokenService checks a static credential against the [native size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing a Provider profile or changing a Provider.
+OpenShell TokenService enforces the [size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing profiles or changing Providers.
 
 The deprecated legacy Proxy still exposes a separate [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md). Credential 1.0 retires it; ordinary metadata reads have only a Sandbox network rule.
 
@@ -87,11 +87,11 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 OCC checks each Source’s readiness, owner, Namespace and permissions for the caller and Agent.
 
-For [model requests](../reference/credential-sources/managed-static.md#native-model-requests), OCC checks the destination against the preset or static Bearer Template. Saved grants and derived requests must fit the Installation ceiling.
+For [model requests](../reference/credential-sources/managed-static.md#native-model-requests), OCC checks the destination against the preset or Static Template. Saved grants and derived requests must fit the Installation ceiling.
 
-[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and a static Bearer or verified manual OAuth Template with explicit methods and DNS hosts on port 443. OCC rejects reserved `credentialSources[].environment` names and collisions with Secret bindings or normalized Configuration variables, including aliases. OCC uses the Source ID to identify the consumer. For OpenShell, HTTP rules replace the port grant for one executable per destination. Whole-Agent Sandboxes use `subject: "agent"`. The built-in OpenShell and Strands Box Drivers refuse direct delivery.
+[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox and a Static Template or verified manual OAuth Template with explicit methods and DNS hosts on port 443. OCC rejects reserved `credentialSources[].environment` names and collisions with Secret bindings or normalized Configuration variables, including aliases. OCC uses the Source ID to identify the consumer. For OpenShell, HTTP rules replace the port grant for one executable per destination. Whole-Agent Sandboxes use `subject: "agent"`. The built-in OpenShell and Strands Box Drivers refuse direct delivery.
 
-[OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies. It permits `HEAD` under a Plugin `GET` rule. For manual OAuth, the Template must cover `HEAD` on that host, port and full path.
+[OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies. It permits `HEAD` under a Plugin `GET` rule. A static Template or a manual OAuth Template with `methods` must cover `HEAD` on that host, port and full path.
 
 OCC rechecks all model, Plugin and direct Template versions together. A mismatch returns `409`. After the final Template read, OCC rechecks the selected Drivers before asking State to create the revision. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks every frozen Template version through commit or returns `409`. The revision saves that version and the exact model POST.
 
@@ -206,6 +206,8 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 09:27: Rename Static Templates. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
 
 - 2026-12-02 05:32: Recheck selected Drivers after the final Template read. (authoring-run/14ce22b9-3e18-450c-916c-c4604ab75839 - bfaa8b7b8ed6b4e5e476acaf098b5d472ede4f67)
 

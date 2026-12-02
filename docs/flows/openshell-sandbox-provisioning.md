@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
 updated: 2026-12-02
-last_updated_session: authoring-run/8394b4c5-f543-4ab6-ae2f-a8d26abd0100
+last_updated_session: authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -102,6 +102,10 @@ graph TD
 cap manifests at 32 MiB. Network/HTTP 408/429/5xx/618 failures allow eight cancelable
 60-second attempts starting within 120 seconds. Retries remove partial `0600`
 archives, preserving existing files.
+
+The launcher enables `enable_gateway_service_routing` in the OpenShell chart.
+OCC and the Agent Gateway use this listener for HTTP and WebSocket connections
+to the Harness. OpenShell 0.1.11 disables the listener's service routes by default.
 
 `prepareOpenShell`/[installAgentSandbox](../../scripts/ci/openshell.ts) validate cached/pulled native
 manifest/config/CRI identity before apply (`Never`); CRI misses retry. Overrides remain intact.
@@ -417,6 +421,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 09:37: Enable Harness service routing in the Gateway chart. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
 
 - 2026-12-02 05:36: Explain how a revision selects its staged supervisor. (authoring-run/8394b4c5-f543-4ab6-ae2f-a8d26abd0100 - bfaa8b7b8ed6b4e5e476acaf098b5d472ede4f67)
 

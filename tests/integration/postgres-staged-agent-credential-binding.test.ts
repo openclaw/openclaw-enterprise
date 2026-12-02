@@ -563,7 +563,7 @@ test(
     const template = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Plugin API access",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "GET", host: "api.example.test", port: 443, path: "/v1/**" }],
     });
     assert.equal(template.statusCode, 201, template.body);
@@ -594,7 +594,7 @@ test(
     // Installation-wide Templates are available in either ready Namespace.
     const installedTemplate = await inject("POST", "/connection-templates", {
       displayName: "Installed API access",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "GET", host: "api.example.test", port: 443, path: "/shared/**" }],
     });
     assert.equal(installedTemplate.statusCode, 201, installedTemplate.body);
@@ -634,7 +634,7 @@ test(
       .json()
       .data.find(
         (entry: { namespaceId?: string; current: { mode: string } }) =>
-          entry.namespaceId === undefined && entry.current.mode !== "static_bearer",
+          entry.namespaceId === undefined && entry.current.mode !== "static",
       );
     assert.ok(installationOAuthTemplate);
     const wrongMode = remember(
@@ -674,7 +674,7 @@ test(
       { code: "23514" },
     );
     const advanced = await inject("PATCH", `/connection-templates/${templateId}`, {
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "GET", host: "api.example.test", port: 443, path: "/v2/**" }],
     });
     assert.equal(advanced.statusCode, 200, advanced.body);
@@ -1739,10 +1739,11 @@ test(
         await worker.stop();
       }
     };
+    type StopWork = { id: string; state: string; reason_code: string | null };
     const waitForStopWork = (agentId: string, label = "the Agent Stop work to complete") =>
       waitFor(label, async () => {
-        const { rows } = await pool.query<{ state: string; reason_code: string | null }>(
-          "SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND agent_target='stopped' ORDER BY created_at DESC LIMIT 1",
+        const { rows } = await pool.query<StopWork>(
+          "SELECT idempotency_key AS id, state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND agent_target='stopped' ORDER BY created_at DESC LIMIT 1",
           [namespaceId, agentId],
         );
         return ["succeeded", "failed_permanent"].includes(rows[0]?.state ?? "")
@@ -1909,7 +1910,7 @@ test(
       {
         namespaceId,
         displayName: "Gmail Plugin access",
-        mode: "static_bearer",
+        mode: "static",
         destinations: [
           { method: "GET", host: "gmail.googleapis.com", port: 443, path: "/gmail/v1/users/**" },
         ],
@@ -2476,7 +2477,7 @@ test(
       {
         namespaceId,
         displayName: "Slack MCP",
-        mode: "static_bearer",
+        mode: "static",
         destinations: [{ method: "POST", ...slack.endpoint }],
       },
       201,
@@ -2927,7 +2928,7 @@ test(
         arch?: "arm64" | "amd64";
         agentGrants?: StockBoxGrant[];
         stockLauncher?: boolean;
-        providerHarness?: boolean;
+        providerHarness?: "pod-spec" | "private-status";
         sandboxNetworkPolicyCeiling?: typeof installation.sandboxNetworkPolicyCeiling;
       } = {},
     ) => {
@@ -2935,7 +2936,7 @@ test(
         arch = "arm64",
         agentGrants = [],
         stockLauncher = true,
-        providerHarness = false,
+        providerHarness,
         sandboxNetworkPolicyCeiling = [],
       } = options;
       const box = boxSelection(stockLauncher ? kubernetesNamespace : undefined, arch);
@@ -2953,6 +2954,9 @@ test(
                 network: {
                   ...installation.drivers.compute.configuration.network,
                   providerHarness: { mode: "namespace" as const, port: 18790 },
+                  ...(providerHarness === "private-status" && {
+                    pluginStatusProxySourceCidrs: ["10.42.0.1/32"],
+                  }),
                 },
               },
             },
@@ -2998,6 +3002,7 @@ test(
       );
       assert.equal(refused.statusCode, 409, refused.body);
       assert.deepEqual(await deploymentEffects(nativeSource.id, targetAgent), before);
+      return refused.json().error;
     };
     const createCodexAgent = (prefix: string) =>
       createDedicatedAgent(`${prefix} ${randomUUID()}`, {
@@ -3239,7 +3244,7 @@ test(
     );
 
     await t.test(
-      "stock AMD64 Strands Box admits, provisions, activates an Agent and refuses non-stock AMD64",
+      "AMD64 rejects a Strands Box installation without the stock launcher",
       async (subtest) => {
         await assert.rejects(
           loadInstallationFile(
@@ -3260,120 +3265,212 @@ test(
             return true;
           },
         );
+      },
+    );
 
+    for (const { mode, name } of [
+      {
+        mode: "pod-spec",
+        name: "stock AMD64 Strands Box admits, provisions and activates twice without private status",
+      },
+      {
+        mode: "private-status",
+        name: "stock AMD64 Strands Box binds the saved node before the routed replacement Gateway starts",
+      },
+    ] as const) {
+      await t.test(name, async (subtest) => {
         const approved = await createCodexAgent("Box AMD64 Codex");
-        const unapproved = await createCodexAgent("Box AMD64 Codex");
         const box = await mountStockBox(
           subtest,
           stockBoxInstallation({
             arch: "amd64",
-            providerHarness: true,
+            providerHarness: mode,
             agentGrants: [
               { profile: "openai-responses", agentId: approved.id, sourceId: nativeSource.id },
             ],
           }),
         );
-        await assertRefusedBoxDeploy(unapproved, box.app);
+        if (mode === "pod-spec") {
+          await assertRefusedBoxDeploy(await createCodexAgent("Box AMD64 Codex"), box.app);
+        }
 
-        const deployed = await request(
-          "POST",
-          `${base}/agents/${approved.id}/deploy`,
-          {},
-          202,
-          box.app,
-        );
-        const revision = await box.controller.transact((unit) =>
-          unit.revisions.findRevision(namespaceId, approved.id, deployed.id),
-        );
-        assert.ok(revision);
-        assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
+        type Harness = Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>;
+        const deployAndStop = async (previous?: Harness) => {
+          const deployed = await request(
+            "POST",
+            `${base}/agents/${approved.id}/deploy`,
+            {},
+            202,
+            box.app,
+          );
+          const revision = await box.controller.transact((unit) =>
+            unit.revisions.findRevision(namespaceId, approved.id, deployed.id),
+          );
+          assert.ok(revision);
+          assert.deepEqual(revision.executionAdmission, { version: 8, mode: "standalone" });
 
-        const harness = await attachStagedBoxKubernetesHarness(subtest, {
-          box: box.drivers,
-          namespaceId,
-          kubernetesNamespace,
-          namespaceObject,
-          placedNamespace,
-          agentId: approved.id,
-          revision,
-          core,
-        });
+          const harness = await attachStagedBoxKubernetesHarness(subtest, {
+            box: box.drivers,
+            namespaceId,
+            kubernetesNamespace,
+            namespaceObject,
+            placedNamespace,
+            agentId: approved.id,
+            revision,
+            core,
+            ...(previous && { retainedObjects: previous.retainedObjects }),
+          });
 
-        await withWorker(
-          box.drivers,
-          async () => {
-            await waitForReconcileWork(
-              approved.id,
-              revision.id,
-              "AMD64 Strands Box Agent to activate",
-            );
-            assert.equal(
-              (await request("GET", `${base}/agents/${approved.id}`, undefined, 200, box.app))
-                .activeRevisionId,
-              revision.id,
-            );
-            assert.equal(
-              (await box.controller.resolveAgentChat(principal.id, approved.id, namespaceId))
-                .revision?.id,
-              revision.id,
-            );
+          await withWorker(
+            box.drivers,
+            async () => {
+              await waitForReconcileWork(
+                approved.id,
+                revision.id,
+                "AMD64 Strands Box Agent to activate",
+              );
+              assert.equal(
+                (await request("GET", `${base}/agents/${approved.id}`, undefined, 200, box.app))
+                  .activeRevisionId,
+                revision.id,
+              );
+              assert.equal(
+                (await box.controller.resolveAgentChat(principal.id, approved.id, namespaceId))
+                  .revision?.id,
+                revision.id,
+              );
 
-            const deployment = harness.getObject<V1Deployment>("Deployment", harness.harnessName);
-            assert.ok(deployment);
-            assert.equal(
-              deployment.spec?.template?.spec?.nodeSelector?.["kubernetes.io/arch"],
-              "amd64",
-            );
-            const boxContainer = deployment.spec?.template?.spec?.containers?.find(
-              ({ name }) => name === "box-workload",
-            );
-            assert.deepEqual(boxContainer?.securityContext?.seccompProfile, {
-              type: "Localhost",
-              localhostProfile: "oce-strands-box-v0.3.1.json",
-            });
+              if (mode === "private-status") {
+                // The first pairing applies on a running Gateway. Its replacement must
+                // start with the saved device already bound to the new revision.
+                const expected = { revisionId: revision.id, deviceId: "node-1" };
+                assert.deepEqual(harness.firstGatewayStart(), {
+                  atStart: previous ? expected : undefined,
+                  current: expected,
+                });
+              } else {
+                assert.equal(harness.firstGatewayStart(), "pod-spec");
+              }
 
-            const config = harness.getObject<V1ConfigMap>("ConfigMap", harness.harnessName);
-            assert.equal(config?.immutable, true);
-            const boxToml = config?.data?.["box.toml"] ?? "";
-            assert.ok(
-              boxToml.includes(
-                'exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/x86_64-linux-gnu", "/app/node_modules", "/opt/oce/runtime"]\n',
-              ),
-            );
-            assert.doesNotMatch(boxToml, /aarch64|lib64/u);
+              const deployment = harness.getObject<V1Deployment>("Deployment", harness.harnessName);
+              assert.ok(deployment);
+              assert.equal(
+                deployment.spec?.template?.spec?.nodeSelector?.["kubernetes.io/arch"],
+                "amd64",
+              );
+              const boxContainer = deployment.spec?.template?.spec?.containers?.find(
+                ({ name }) => name === "box-workload",
+              );
+              assert.deepEqual(boxContainer?.securityContext?.seccompProfile, {
+                type: "Localhost",
+                localhostProfile: "oce-strands-box-v0.3.1.json",
+              });
 
-            const release = harness.getObject<V1ConfigMap>(
-              "ConfigMap",
-              `${harness.harnessName}-release`,
-            );
-            assert.equal(release?.immutable, true);
-            const releaseData = JSON.parse(release?.data?.release ?? "{}") as {
-              sandboxId: string;
-              podUid: string;
-              configurationId: string;
-              configHash: string;
-              policyHash: string;
-            };
-            assert.equal(releaseData.sandboxId, deployment.metadata?.uid);
-            assert.equal(releaseData.podUid, harness.podUid);
-            assert.equal(releaseData.configurationId, revision.configurationId);
-            assert.equal(releaseData.configHash, sha256Hex(boxToml));
-            assert.equal(releaseData.policyHash, sha256Hex(config?.data?.["policy.dw"] ?? ""));
+              const config = harness.getObject<V1ConfigMap>("ConfigMap", harness.harnessName);
+              assert.equal(config?.immutable, true);
+              const boxToml = config?.data?.["box.toml"] ?? "";
+              assert.ok(
+                boxToml.includes(
+                  'exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "/usr/lib/x86_64-linux-gnu", "/app/node_modules", "/opt/oce/runtime"]\n',
+                ),
+              );
+              assert.doesNotMatch(boxToml, /aarch64|lib64/u);
 
-            await request("POST", `${base}/agents/${approved.id}/stop`, undefined, 202, box.app);
-            const stopResult = await waitForStopWork(
-              approved.id,
-              "AMD64 Strands Box Agent to stop",
-            );
-            assert.equal(stopResult.state, "succeeded", stopResult.reason_code ?? "");
-            assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
-            assert.equal(harness.hasObject("ConfigMap", `${harness.harnessName}-release`), false);
-            assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
-          },
-          5,
-        );
-      },
-    );
+              const release = harness.getObject<V1ConfigMap>(
+                "ConfigMap",
+                `${harness.harnessName}-release`,
+              );
+              assert.equal(release?.immutable, true);
+              const releaseData = JSON.parse(release?.data?.release ?? "{}") as {
+                sandboxId: string;
+                podUid: string;
+                configurationId: string;
+                configHash: string;
+                policyHash: string;
+              };
+              assert.equal(releaseData.sandboxId, deployment.metadata?.uid);
+              assert.equal(releaseData.podUid, harness.podUid);
+              assert.equal(releaseData.configurationId, revision.configurationId);
+              assert.equal(releaseData.configHash, sha256Hex(boxToml));
+              assert.equal(releaseData.policyHash, sha256Hex(config?.data?.["policy.dw"] ?? ""));
+
+              const path = `${base}/agents/${approved.id}`;
+              const held = mode === "pod-spec" && !previous ? harness.holdPodOnDelete() : undefined;
+              const material = `${harness.harnessName}-material`;
+              const materialUid = harness.getObject("Secret", material)?.metadata?.uid;
+              let firstStopId: string | undefined;
+              try {
+                const stop = held
+                  ? `${path}/stop?expectedActiveRevisionId=${revision.id}`
+                  : `${path}/stop`;
+                await request("POST", stop, undefined, 202, box.app);
+                if (held) {
+                  // Only the saved UID identifies the Pod. Queued work alone cannot prove refusal.
+                  type Attempt = { id: string; outcome: string; reason: string };
+                  const first = await waitFor("first Stop attempt", async () => {
+                    const { rows } = await pool.query<Attempt>(
+                      `SELECT w.idempotency_key AS id, a.outcome, a.details->>'reasonCode' AS reason
+                       FROM occ.controller_work w JOIN occ.audit_events a ON a.details->>'workId'=w.idempotency_key
+                       WHERE w.namespace_id=$1 AND w.agent_id=$2 AND w.agent_target='stopped'
+                       AND a.action='reconcile' AND a.details->>'attemptCount'='1'`,
+                      [namespaceId, approved.id],
+                    );
+                    return rows[0];
+                  });
+                  assert.equal(first.outcome, "failure");
+                  assert.equal(first.reason, "DEPENDENCY_UNAVAILABLE");
+                  firstStopId = first.id;
+                  assert.equal(held.listedUid(), harness.podUid);
+                  assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
+                  assert.ok(materialUid);
+                  assert.equal(harness.getObject("Secret", material)?.metadata?.uid, materialUid);
+                  const error = await assertRefusedBoxDeploy(approved, box.app);
+                  assert.equal(error.code, "RESOURCE_CONFLICT");
+                  assert.equal(
+                    error.message,
+                    "Replacing an active staged managed-credential revision is not supported. Complete Stop before deploying again.",
+                  );
+                  const agent = await request("GET", path, undefined, 200, box.app);
+                  assert.equal(agent.activeRevisionId, revision.id);
+                  assert.equal(agent.desiredRuntimeState, "stopped");
+                }
+              } finally {
+                held?.release();
+              }
+              const stopResult = await waitForStopWork(
+                approved.id,
+                "AMD64 Strands Box Agent to stop",
+              );
+              assert.equal(stopResult.state, "succeeded", stopResult.reason_code ?? "");
+              if (firstStopId) {
+                assert.equal(stopResult.id, firstStopId);
+              }
+              assert.equal(
+                harness.hasObject("Deployment", `gateway-${digest(approved.id)}`),
+                false,
+              );
+              assert.equal(
+                harness.hasObject("ConfigMap", `${harness.harnessName}-listener`),
+                false,
+              );
+              assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
+              assert.equal(harness.hasObject("ConfigMap", harness.harnessName), false);
+              assert.equal(harness.hasObject("ConfigMap", `${harness.harnessName}-release`), false);
+              assert.equal(harness.hasObject("Secret", material), false);
+            },
+            5,
+          );
+          return { revision, harness };
+        };
+
+        const first = await deployAndStop();
+        // Keep the saved Agent and the tenant objects left by Stop across revisions.
+        const next = await deployAndStop(first.harness);
+        assert.notEqual(next.revision.id, first.revision.id);
+        assert.notEqual(next.harness.podUid, first.harness.podUid);
+        assert.equal(next.harness.hasObject("Deployment", first.harness.harnessName), false);
+      });
+    }
 
     await t.test(
       "a missing tenant Namespace cannot confirm a mixed Gateway and Proxy withdrawal",
@@ -5846,7 +5943,7 @@ test(
       },
     );
 
-    await t.test("static_bearer model Connection Templates", async (t) => {
+    await t.test("static model Connection Templates", async (t) => {
       const retirementClients = Reflect.get(compute, "apiClients");
       assert.ok(Reflect.set(compute, "apiClients", admissionClients));
       t.after(() => {
@@ -5867,7 +5964,7 @@ test(
         request(
           "POST",
           "/connection-templates",
-          { displayName, namespaceId, mode: "static_bearer", destinations },
+          { displayName, namespaceId, mode: "static", destinations },
           201,
         );
       const responses = (
@@ -6077,7 +6174,7 @@ test(
               url: `/connection-templates/${template.id}`,
               headers: { host: new URL(editor.origin).host, ...authenticatedHeaders(editor) },
               payload: {
-                mode: "static_bearer",
+                mode: "static",
                 destinations: [post("llm-v2.example.test", 8443, "/v1/responses")],
               },
             });
