@@ -340,10 +340,11 @@ export async function composePostgresDevelopment(
       ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
       resolveHarness: resolveApprovedHarness,
       auditSink: state.auditSink,
+      // Stored history stays readable with audit off; each page still saves its disclosure.
+      agentAuditCursorSecret: config.authSecret,
       ...(auditEnabled
         ? {
             durableRequestAuditSink: state.auditSink,
-            agentAuditCursorSecret: config.authSecret,
             ...(config.privateGatewayRuntimeAudit ? { gatewayRuntimeAuditWriter: state } : {}),
             ...(config.privateGatewayRuntimeAudit && config.openShellAuditHeaders !== undefined
               ? { openShellRuntimeAudit: { writer: state, headers: config.openShellAuditHeaders } }

@@ -371,10 +371,11 @@ export async function composeProduction(
       ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
       resolveHarness: resolveApprovedProductionHarness,
       auditSink: state.auditSink,
+      // Stored history stays readable with audit off; each page still saves its disclosure.
+      agentAuditCursorSecret: config.authSecret,
       ...(auditEnabled
         ? {
             durableRequestAuditSink: state.auditSink,
-            agentAuditCursorSecret: config.authSecret,
             ...(config.privateGatewayRuntimeAudit ? { gatewayRuntimeAuditWriter: state } : {}),
             ...(config.privateGatewayRuntimeAudit && config.openShellAuditHeaders !== undefined
               ? { openShellRuntimeAudit: { writer: state, headers: config.openShellAuditHeaders } }

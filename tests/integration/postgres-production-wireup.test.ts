@@ -1253,6 +1253,17 @@ test(
         record(persistedDefaultAgent.data).configurationId,
         recordId(defaultConfiguration.data),
       );
+      // Control Plane audit is off here. Stored Agent history stays readable: the route
+      // answers and checks the reader's direct Agent grant instead of 501.
+      const agentHistory = await request(
+        "GET",
+        `/namespaces/${defaultNamespaceId}/agents/${recordId(defaultAgent.data)}/audit-events`,
+      );
+      assert.equal(
+        agentHistory.status,
+        403,
+        "no direct read_audit grant; never 501 with audit off",
+      );
       await runSuccessfulBootstrap(existingOnlyEnvironment, "installation.already-bootstrapped");
       assert.deepEqual(
         await defaultNamespaceRows(pool),
