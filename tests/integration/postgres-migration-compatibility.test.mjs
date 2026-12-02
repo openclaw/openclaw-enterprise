@@ -1312,39 +1312,41 @@ const legacyExecutionAdmission = { version: 2, mode: "unprotected" };
 // the unprotected decision it was admitted under. Existing revisions have no first-deployment
 // recovery binding; every other stored field stays identical.
 function upgradedCanonicalData(data) {
+  // Agent drafts and admitted revisions both replace the old proxy Secret reference.
+  function upgradedProxy({ network_proxy_secret_id: _old, ...value }) {
+    return {
+      ...value,
+      network_proxy_url: value.network_proxy_url ?? null,
+      network_proxy_credential_source_id: value.network_proxy_credential_source_id ?? null,
+    };
+  }
+
   return {
     ...data,
     agents: data.agents.map(({ value }) => {
       const current = {
-        ...value,
+        ...upgradedProxy(value),
         predecessor_replacement: value.predecessor_replacement ?? null,
-        network_proxy_url: value.network_proxy_url ?? null,
-        network_proxy_credential_source_id: value.network_proxy_credential_source_id ?? null,
       };
       delete current.restart_generation;
       delete current.restart_domain;
-      delete current.network_proxy_secret_id;
       return { value: current };
     }),
-    agent_revisions: data.agent_revisions.map(
-      ({ value: { network_proxy_secret_id: _old, ...value } }) => ({
-        value: {
-          ...value,
-          network_proxy_url: value.network_proxy_url ?? null,
-          network_proxy_credential_source_id: value.network_proxy_credential_source_id ?? null,
-          network_proxy_admission: value.network_proxy_admission ?? null,
-          network_proxy_token_service_instance_id:
-            value.network_proxy_token_service_instance_id ?? null,
-          first_deployment_digest: null,
-          admitted_spec: Object.hasOwn(value.admitted_spec, "execution_admission")
-            ? value.admitted_spec
-            : {
-                ...value.admitted_spec,
-                execution_admission: legacyExecutionAdmission,
-              },
-        },
-      }),
-    ),
+    agent_revisions: data.agent_revisions.map(({ value }) => ({
+      value: {
+        ...upgradedProxy(value),
+        network_proxy_admission: value.network_proxy_admission ?? null,
+        network_proxy_token_service_instance_id:
+          value.network_proxy_token_service_instance_id ?? null,
+        first_deployment_digest: null,
+        admitted_spec: Object.hasOwn(value.admitted_spec, "execution_admission")
+          ? value.admitted_spec
+          : {
+              ...value.admitted_spec,
+              execution_admission: legacyExecutionAdmission,
+            },
+      },
+    })),
   };
 }
 

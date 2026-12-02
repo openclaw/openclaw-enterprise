@@ -1095,33 +1095,40 @@ test(
       "The initial direct channel route must not use the upstream proxy.",
     );
 
-    const proxySource = await topology.adminRequest(
-      "POST",
-      `/namespaces/${namespaceId}/credential-sources`,
-      {
-        name: "Gateway upstream proxy credential",
-        type: "static",
-        secret: proxy.authorization,
-      },
-    );
-    assert.equal(proxySource.status, 201);
+    const enrollProxySource = async (name: string, secret: string) => {
+      const source = await topology.adminRequest(
+        "POST",
+        `/namespaces/${namespaceId}/credential-sources`,
+        { name, type: "static", secret },
+      );
+      assert.equal(source.status, 201);
+      return source.data.id;
+    };
+    const proxySourceId = await enrollProxySource("Gateway proxy", proxy.authorization);
     const role = await topology.adminRequest("POST", `/namespaces/${namespaceId}/iam/roles`, {
       name: "Gateway upstream proxy operator",
       permissions: [{ action: "operate", resourceKind: "credential_source" }],
     });
     assert.equal(role.status, 201);
-    const grant = await topology.adminRequest(
-      "POST",
-      `/namespaces/${namespaceId}/iam/access-bindings`,
-      {
-        subjectKind: "identity",
-        subjectId: topology.secretApi.assignmentPrincipalId,
-        roleId: role.data.id,
-        resourceKind: "credential_source",
-        resourceId: proxySource.data.id,
-      },
-    );
-    assert.equal(grant.status, 201);
+    const grantOperator = async (
+      roleId: string,
+      resourceKind: "credential_source" | "agent",
+      resourceId: string,
+    ) => {
+      const grant = await topology.adminRequest(
+        "POST",
+        `/namespaces/${namespaceId}/iam/access-bindings`,
+        {
+          subjectKind: "identity",
+          subjectId: topology.secretApi.assignmentPrincipalId,
+          roleId,
+          resourceKind,
+          resourceId,
+        },
+      );
+      assert.equal(grant.status, 201);
+    };
+    await grantOperator(role.data.id, "credential_source", proxySourceId);
     // The containment probe reads real audit records as the human test operator.
     // Native IAM requires a direct read_audit grant for this exact Agent.
     const auditRole = await topology.adminRequest("POST", `/namespaces/${namespaceId}/iam/roles`, {
@@ -1129,19 +1136,8 @@ test(
       permissions: [{ action: "read_audit", resourceKind: "agent" }],
     });
     assert.equal(auditRole.status, 201);
-    const auditGrant = await topology.adminRequest(
-      "POST",
-      `/namespaces/${namespaceId}/iam/access-bindings`,
-      {
-        subjectKind: "identity",
-        subjectId: topology.secretApi.assignmentPrincipalId,
-        roleId: auditRole.data.id,
-        resourceKind: "agent",
-        resourceId: agentId,
-      },
-    );
-    assert.equal(auditGrant.status, 201);
-    const selection = { url: proxy.url, credentialSourceId: proxySource.data.id };
+    await grantOperator(auditRole.data.id, "agent", agentId);
+    const selection = { url: proxy.url, credentialSourceId: proxySourceId };
     const saved = await topology.request("PATCH", path, { networkProxy: selection });
     assert.equal(saved.status, 200);
     const direct = await topology.request("GET", `${path}/revisions/${directRevisionId}`);
@@ -1591,16 +1587,7 @@ test(
       { kind: "agent", values: source.values, secretBindings: source.secretBindings },
     );
     assert.equal(peerConfiguration.status, 201);
-    const peerSource = await topology.adminRequest(
-      "POST",
-      `/namespaces/${namespaceId}/credential-sources`,
-      {
-        name: "Peer Gateway upstream proxy credential",
-        type: "static",
-        secret: peerProxy.authorization,
-      },
-    );
-    assert.equal(peerSource.status, 201);
+    const peerSourceId = await enrollProxySource("Peer proxy", peerProxy.authorization);
     const peer = await topology.adminRequest("POST", `/namespaces/${namespaceId}/agents`, {
       name: `proxy-peer-${randomUUID()}`,
       configurationId: peerConfiguration.data.id,
@@ -1609,7 +1596,7 @@ test(
       ...(typeof agent.gatewayManagedMode === "boolean"
         ? { gatewayManagedMode: agent.gatewayManagedMode }
         : {}),
-      networkProxy: { url: peerProxy.url, credentialSourceId: peerSource.data.id },
+      networkProxy: { url: peerProxy.url, credentialSourceId: peerSourceId },
     });
     assert.equal(peer.status, 201);
     const peerId = text(peer.data.id);
@@ -1925,29 +1912,9 @@ test(
     });
     // A configured HTTPS endpoint with the wrong hostname or an untrusted CA must fail
     // before Envoy can send its credential-bearing CONNECT, with no direct fallback.
-    const badSource = await topology.adminRequest(
-      "POST",
-      `/namespaces/${namespaceId}/credential-sources`,
-      {
-        name: "Bad-certificate proxy credential",
-        type: "static",
-        secret: badProxy.authorization,
-      },
-    );
-    assert.equal(badSource.status, 201);
-    assert.equal(
-      (
-        await topology.adminRequest("POST", `/namespaces/${namespaceId}/iam/access-bindings`, {
-          subjectKind: "identity",
-          subjectId: topology.secretApi.assignmentPrincipalId,
-          roleId: role.data.id,
-          resourceKind: "credential_source",
-          resourceId: badSource.data.id,
-        })
-      ).status,
-      201,
-    );
-    const badSelection = { url: badProxy.url, credentialSourceId: badSource.data.id };
+    const badSourceId = await enrollProxySource("Wrong-host proxy", badProxy.authorization);
+    await grantOperator(role.data.id, "credential_source", badSourceId);
+    const badSelection = { url: badProxy.url, credentialSourceId: badSourceId };
     assert.equal(
       (await topology.request("PATCH", path, { networkProxy: badSelection })).status,
       200,
@@ -2006,7 +1973,7 @@ test(
     );
     // An explicit withdrawal leaves the exact running revision until managed retirement.
     // The non-proxy successor then drains and clears that credential's Envoy slot.
-    const withdrawal = `${path}/credential-sources/${badSource.data.id}`;
+    const withdrawal = `${path}/credential-sources/${badSourceId}`;
     assert.equal((await topology.adminRequest("POST", `${withdrawal}/withdraw`)).status, 202);
     await waitFor("Proxy Source withdrawal waits for managed retirement", async () => {
       const current = await topology.adminRequest("GET", `${withdrawal}/withdrawal`);
@@ -2029,16 +1996,11 @@ test(
     // Draft admission sees metadata only. Compute refuses an otherwise valid static Source
     // with malformed Basic material before it can reserve or fill a credential slot.
     const invalidValue = `not-basic-${randomUUID()}`;
-    const invalidSource = await topology.adminRequest(
-      "POST",
-      `/namespaces/${namespaceId}/credential-sources`,
-      { name: "Malformed upstream proxy credential", type: "static", secret: invalidValue },
-    );
-    assert.equal(invalidSource.status, 201);
+    const invalidSourceId = await enrollProxySource("Malformed Basic", invalidValue);
     assert.equal(
       (
         await topology.adminRequest("PATCH", path, {
-          networkProxy: { url: badProxy.url, credentialSourceId: invalidSource.data.id },
+          networkProxy: { url: badProxy.url, credentialSourceId: invalidSourceId },
         })
       ).status,
       200,

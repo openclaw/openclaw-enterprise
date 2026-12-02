@@ -387,6 +387,10 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
     `${prefix}_00000000-0000-4000-8000-00000000000${digit}`;
   const namespaceId = id("ns", 1);
   const installationId = id("ins", 2);
+  const envBinding = (kind: "secret" | "credential_source", id: string) => ({
+    source: { kind, namespaceId, id },
+    delivery: { type: "env" },
+  });
 
   async function lifecycleFixture(
     t: TestContext,
@@ -580,26 +584,11 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
         },
       };
       Object.assign(first.configuration.secretBindings, {
-        SLACK_APP: {
-          source: { kind: "credential_source", namespaceId, id: id("cs", 5) },
-          delivery: { type: "env" },
-        },
-        SLACK_BOT: {
-          source: { kind: "credential_source", namespaceId, id: id("cs", 6) },
-          delivery: { type: "env" },
-        },
-        SLACK_REPLY_MODE: {
-          source: { kind: "secret", namespaceId, id: id("sec", 8) },
-          delivery: { type: "env" },
-        },
-        PAUSED_SLACK_SIGNING: {
-          source: { kind: "secret", namespaceId, id: id("sec", 9) },
-          delivery: { type: "env" },
-        },
-        PAUSED_SLACK_SENDERS: {
-          source: { kind: "secret", namespaceId, id: id("sec", 1) },
-          delivery: { type: "env" },
-        },
+        SLACK_APP: envBinding("credential_source", id("cs", 5)),
+        SLACK_BOT: envBinding("credential_source", id("cs", 6)),
+        SLACK_REPLY_MODE: envBinding("secret", id("sec", 8)),
+        PAUSED_SLACK_SIGNING: envBinding("secret", id("sec", 9)),
+        PAUSED_SLACK_SENDERS: envBinding("secret", id("sec", 1)),
       });
       await f.run("stop");
       await f.run("deploy");
@@ -633,10 +622,7 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
     later.configuration.values = {
       channels: { slack: { enabled: true, botToken: { source: "env", id: "SLACK_BOT" } } },
     };
-    later.configuration.secretBindings.SLACK_BOT = {
-      source: { kind: "secret", namespaceId, id: id("sec", 8) },
-      delivery: { type: "env" },
-    };
+    later.configuration.secretBindings.SLACK_BOT = envBinding("secret", id("sec", 8));
     await assert.rejects(f.run("stop"), /public Namespace Secret.*recreate.*Credential Sources/);
     assert.equal(
       f.requests.some((wire) => wire.startsWith("POST")),
@@ -663,18 +649,9 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
       },
     };
     Object.assign(later.configuration.secretBindings, {
-      SLACK_APP: {
-        source: { kind: "credential_source", namespaceId, id: id("cs", 5) },
-        delivery: { type: "env" },
-      },
-      SLACK_BOT: {
-        source: { kind: "credential_source", namespaceId, id: id("cs", 6) },
-        delivery: { type: "env" },
-      },
-      SUPPORT_SENDERS: {
-        source: { kind: "secret", namespaceId, id: id("sec", 8) },
-        delivery: { type: "env" },
-      },
+      SLACK_APP: envBinding("credential_source", id("cs", 5)),
+      SLACK_BOT: envBinding("credential_source", id("cs", 6)),
+      SUPPORT_SENDERS: envBinding("secret", id("sec", 8)),
     });
     await assert.rejects(
       f.run("stop"),
