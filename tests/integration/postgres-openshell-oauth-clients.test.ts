@@ -10,7 +10,10 @@ import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sa
 import { supportsOpenShellRenewal } from "../../apps/controller/src/drivers/token-service/openshell-refresh.ts";
 import { controlledOAuthIssuer, type ControlledTokenRequest } from "../helpers/oauth-issuer.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { createPostgresOpenShellTokenService } from "../helpers/postgres-openshell-token-service.ts";
+import {
+  checkWorkspaceMembership,
+  createPostgresOpenShellTokenService,
+} from "../helpers/postgres-openshell-token-service.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
 const publicOrigin = "https://occ-connections.test";
@@ -635,6 +638,10 @@ async function exerciseConfidentialClient(
   const first = await connectAccount(fixture, registration);
   const accounts = [first];
   if (method === "client_secret_basic") {
+    await checkWorkspaceMembership(t, fixture, {
+      sourceRef: { kind: "credential_source", namespaceId: fixture.namespaceId, id: first.id },
+      tokenServiceInstanceId: fixture.controller.currentTokenServiceInstanceId(),
+    });
     // Two accounts share one Client secret but must rotate their grants independently.
     const second = await connectAccount(fixture, registration);
     assert.equal(second.secretName, first.secretName);

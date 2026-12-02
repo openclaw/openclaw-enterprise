@@ -14,7 +14,10 @@ import {
 } from "../fixtures/repository-credentials/shared-keys.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { startOpenShellGitHubIssuer } from "../helpers/openshell-github-app-issuer.ts";
-import { createPostgresOpenShellTokenService } from "../helpers/postgres-openshell-token-service.ts";
+import {
+  checkWorkspaceMembership,
+  createPostgresOpenShellTokenService,
+} from "../helpers/postgres-openshell-token-service.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresOpenShellTokenService>>;
 
@@ -81,38 +84,6 @@ async function checkFailedEnrollment(
       ({ method, target }) => method === "DELETE" && target === "/installation/token",
     ),
   );
-}
-
-async function checkWorkspaceMembership(
-  t: TestContext,
-  fixture: Fixture,
-  instance: Parameters<Fixture["owner"]["resolveNativeProvider"]>[0],
-) {
-  const { owner, client } = fixture;
-  assert.ok(client instanceof GrpcOpenShellGatewayClient);
-  await owner.resolveNativeProvider(instance, t.signal);
-  const members = t.mock.method(client, "hasNoWorkspaceMembers", async () => false);
-  await assert.rejects(
-    owner.resolveNativeProvider(instance, t.signal),
-    /exclusively managed Workspace/,
-  );
-  await assert.rejects(
-    owner.resolveCredential(instance, t.signal),
-    /exclusively managed Workspace/,
-  );
-  await owner.resolveNativeProvider(instance, t.signal, "withdrawal");
-  members.mock.restore();
-  // Recheck membership after the operator has read the credential.
-  let checked = false;
-  const unavailable = t.mock.method(client, "hasNoWorkspaceMembers", async () => {
-    if (checked) {
-      throw new Error("Membership read unavailable");
-    }
-    checked = true;
-    return true;
-  });
-  await assert.rejects(owner.resolveCredential(instance, t.signal), /Membership read unavailable/);
-  unavailable.mock.restore();
 }
 
 async function checkScheduledRenewal(
