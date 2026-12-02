@@ -1917,6 +1917,11 @@ export class OpenClawController {
     return this.composition.transactions.transact(work, options);
   }
 
+  /** Share one read snapshot, and so one IAM policy load, across the IAM decisions in `work`. */
+  async readSnapshot<T>(work: () => Promise<T>): Promise<T> {
+    return this.composition.transactions.read(async () => work());
+  }
+
   /** Compensate a Driver side effect if the owning resource transaction fails. */
   registerRollback(rollback: () => Promise<void>): void {
     this.composition.transactions.registerRollback(rollback);
