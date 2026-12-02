@@ -189,6 +189,36 @@ function succeededDeployment(namespace: NamespaceWire, agent: AgentWire, revisio
 const browser = fileBrowser();
 
 const atBottom = (node: Element) => node.scrollTop + node.clientHeight >= node.scrollHeight - 24;
+const atFullBottom = (node: Element) => node.scrollHeight - node.clientHeight - node.scrollTop < 1;
+
+// Wait for a keyboard smooth scroll to both reach its target and emit scrollend so a later
+// filter resize or opposite-direction key press cannot race an active compositor animation.
+async function settlePaneScroll(
+  pane: Locator,
+  action: () => Promise<void>,
+  predicate: (node: Element) => boolean,
+  message: string,
+) {
+  await pane.evaluate((node) => {
+    const state = node as Element & { __scrollEnded?: boolean };
+    state.__scrollEnded = false;
+    node.addEventListener(
+      "scrollend",
+      () => {
+        state.__scrollEnded = true;
+      },
+      { once: true },
+    );
+  });
+  await action();
+  await waitForCondition(
+    async () =>
+      (await pane.evaluate(
+        (node) => (node as Element & { __scrollEnded?: boolean }).__scrollEnded === true,
+      )) && (await pane.evaluate(predicate)),
+    message,
+  );
+}
 
 function logWordBounds(message: Locator, word: string) {
   return message.evaluate((span, word) => {
@@ -3457,9 +3487,10 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   // A reader who scrolled up keeps their place when more rows become visible.
   await filter.fill("keep");
   assert.equal(await pane.evaluate(overflows), true);
-  await pane.press("Home");
-  await waitForCondition(
-    () => pane.evaluate((node) => node.scrollTop === 0),
+  await settlePaneScroll(
+    pane,
+    () => pane.press("Home"),
+    (node) => node.scrollTop === 0,
     "the oldest log line",
   );
   await filter.fill("");
@@ -3472,8 +3503,7 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   });
 
   // Scrolling with the wheel leaves focus on Following, so End alone won't resume reads.
-  await pane.press("End");
-  await waitForCondition(() => pane.evaluate(atBottom), "the newest log line");
+  await settlePaneScroll(pane, () => pane.press("End"), atFullBottom, "the newest log line");
   const following = page.getByRole("button", { name: "Following", exact: true });
   await following.focus();
   await pane.hover();
@@ -3497,8 +3527,12 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   assert.equal(await settledFetches(page, path), readsBeforePause);
   await pane.focus();
   assert.equal(await pane.evaluate((node) => node === document.activeElement), true);
-  await page.keyboard.press("End");
-  await waitForCondition(() => pane.evaluate(atBottom), "End reaches the newest loaded line");
+  await settlePaneScroll(
+    pane,
+    () => page.keyboard.press("End"),
+    atFullBottom,
+    "End reaches the newest loaded line",
+  );
   await pause.waitFor({ state: "hidden" });
   assert.equal(await paneTop(), beforePauseTop, "resuming leaves the log pane in place");
   await page.clock.runFor(2_000);
@@ -3506,18 +3540,14 @@ test("Follow leaves filtered rows and status lines untouched on an idle poll", a
   await pane.getByText("waiting while the reader scrolls", { exact: true }).waitFor();
   assert.equal(await pause.isVisible(), false);
   assert.equal((await accessibleDescription(pane)).includes(pauseHint), false);
-  // Let End finish scrolling before Filter changes the length of the log.
-  await waitForCondition(
-    () => pane.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop < 1),
-    "the last line has settled",
-  );
   await filter.fill("keep");
   assert.equal(await pane.evaluate(overflows), true);
 
   // Reading earlier lines pauses automatic updates, but a manual Refresh is still active.
-  await pane.press("Home");
-  await waitForCondition(
-    () => pane.evaluate((node) => node.scrollTop === 0),
+  await settlePaneScroll(
+    pane,
+    () => pane.press("Home"),
+    (node) => node.scrollTop === 0,
     "the oldest log line",
   );
   await page.clock.runFor(2_000);
