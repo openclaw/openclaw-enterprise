@@ -12,7 +12,7 @@ import type {
 } from "../../packages/occ/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import {
@@ -577,6 +577,7 @@ test("a permitted Namespace member can still create a Secret and delete an empty
       secrets: { create: canCreateSecret },
       installation: { administer: false },
       delete: canDeleteNamespace,
+      publishPlugins: false,
     });
   }
   const secret = { name: "Shared model", value: "synthetic-value" };

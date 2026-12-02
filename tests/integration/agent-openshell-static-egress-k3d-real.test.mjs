@@ -47,7 +47,7 @@ import { tryDirectTcp } from "../helpers/egress-custody-observations.mjs";
 import {
   encodeSyntheticEvents,
   syntheticResponsesEvents,
-} from "../fixtures/synthetic-egress-provider.mjs";
+} from "../fixtures/synthetic-egress-provider.ts";
 
 const inputsPath = process.env.OCC_TEST_EGRESS_CONNECTED_INPUTS;
 const selected = process.env.OCC_TEST_EGRESS_CONNECTED === "1" || inputsPath !== undefined;

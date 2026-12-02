@@ -50,9 +50,9 @@ import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
@@ -1635,8 +1635,6 @@ async function stagedCredentialScenario(
     ports: [{ from: 443, to: 443 }],
   };
   const installation = buildSandboxInstallation();
-  Reflect.deleteProperty(installation.drivers, "credential_gateway");
-  Reflect.deleteProperty(installation.backend[0]!.drivers, "credential_gateway");
   Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
   installation.drivers.compute.id = fixture.compute.id;
   const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;

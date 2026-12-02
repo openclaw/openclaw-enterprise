@@ -16,7 +16,7 @@ import { DriverConfigurationRegistry, InstalledDriver } from "../../packages/occ
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { openShellExchangeCapabilities } from "../../apps/controller/src/drivers/egress-proxy/openshell-exchange-capabilities.ts";
+import { openShellExchangeCapabilities } from "../../apps/controller/src/drivers/sandbox/openshell-middleware/openshell-exchange-capabilities.ts";
 import {
   OpenShellLegacyEgressProxyDriver,
   openShellEgressConfiguration,
@@ -24,7 +24,7 @@ import {
 import * as releaseFixture from "../fixtures/driver-packages/protected-execution-driver/index.ts";
 import * as repositoryFixture from "../fixtures/driver-packages/protected-execution-driver/repository-git.ts";
 import { createExternalSandboxDriver } from "../../apps/controller/src/composition/driver-packages.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 const sensitive = "SECRET-DO-NOT-LEAK";
 const releaseConfiguration = {

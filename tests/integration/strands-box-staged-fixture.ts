@@ -1,0 +1,438 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHmac, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:https";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+
+import {
+  KubernetesObjectApi,
+  type KubernetesObject,
+  type V1ConfigMap,
+  type V1Deployment,
+  type V1Pod,
+  type V1Secret,
+} from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
+import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
+import type { AgentRevision } from "../../packages/contracts/src/index.ts";
+import { sha256Hex } from "../../packages/utils/src/index.ts";
+import {
+  createDedicatedDeployEnrollmentFixture,
+  createDedicatedDeployKubernetesFixture,
+} from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
+import { tlsPinnedWorkspaceSetupCode } from "../fixtures/kubernetes-provider-endpoint.mjs";
+import type { loadInstallationFile } from "../helpers/installation-file.ts";
+import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
+import type { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
+import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
+import { listen } from "../helpers/listen.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+
+type InstalledRuntime = NonNullable<Awaited<ReturnType<typeof loadInstallationFile>>>;
+type SecretCore = ReturnType<typeof useInstallationSecretDriver>["core"];
+
+async function generateBoxPeerTls(
+  t: TestContext,
+  podUid: string,
+  harnessName: string,
+  kubernetesNamespace: string,
+) {
+  const directory = await temporaryDirectory(t, "oce-box-peer-");
+  const keyPath = join(directory, "key.pem");
+  const certPath = join(directory, "peer.pem");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:P-256",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      `/CN=${podUid}`,
+      "-addext",
+      "basicConstraints=critical,CA:FALSE",
+      "-addext",
+      `subjectAltName=DNS:localhost,DNS:${harnessName}.${kubernetesNamespace}.svc,DNS:${harnessName}-status.${kubernetesNamespace}.svc`,
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+    ],
+    { stdio: "ignore" },
+  );
+  return { key: readFileSync(keyPath), cert: readFileSync(certPath, "utf8") };
+}
+
+function deserializeStoredObject<T extends KubernetesObject>(object: T): T {
+  const copy = structuredClone(object);
+  if (copy.kind === "NetworkPolicy" || copy.kind === "ConfigMap") {
+    return ObjectSerializer.deserialize(copy, `V1${copy.kind}`) as T;
+  }
+  return copy;
+}
+
+async function startStagedBoxReadinessListener(
+  t: TestContext,
+  options: {
+    tls: { key: Buffer; cert: string };
+    revisionId: string;
+    harnessName: string;
+    kubernetesNamespace: string;
+    challenge: string;
+    transport: ReturnType<typeof createDedicatedDeployKubernetesFixture>;
+    core: SecretCore;
+  },
+) {
+  const { tls, revisionId, harnessName, kubernetesNamespace, challenge, transport, core } = options;
+  return listen(
+    t,
+    createServer(tls, async (req, res) => {
+      assert.equal(req.method, "GET");
+      assert.equal(req.url, `/revisions/${revisionId}/readiness`);
+      const config = transport.objects.get(transport.key("ConfigMap", harnessName)) as
+        V1ConfigMap | undefined;
+      assert.ok(config?.data?.transportRef);
+      const tokenRef = JSON.parse(config.data.transportRef) as { name: string; key: string };
+      const transportSecret =
+        (transport.objects.get(transport.key("Secret", tokenRef.name)) as V1Secret | undefined) ??
+        (await core
+          .readNamespacedSecret({ name: tokenRef.name, namespace: kubernetesNamespace })
+          .catch(() => undefined));
+      const transportToken = Buffer.from(
+        transportSecret?.data?.[tokenRef.key] ?? "",
+        "base64",
+      ).toString("utf8");
+      assert.equal(req.headers.authorization, `Bearer ${transportToken}`);
+
+      const materialSecret = transport.objects.get(
+        transport.key("Secret", `${harnessName}-material`),
+      ) as V1Secret | undefined;
+      if (!materialSecret?.data?.["material.json"]) {
+        res.end(JSON.stringify({ state: "starting" }));
+        return;
+      }
+      const parsed = JSON.parse(
+        Buffer.from(materialSecret.data["material.json"], "base64").toString("utf8"),
+      ) as {
+        proofKey: string;
+        deliveries: Array<{ sourceId: string; version: string; value: string }>;
+      };
+      const delivery = parsed.deliveries[0]!;
+      const materialProof = createHmac("sha256", Buffer.from(parsed.proofKey, "hex"))
+        .update(challenge)
+        .update(delivery.value)
+        .digest("hex");
+      const released = transport.objects.has(transport.key("ConfigMap", `${harnessName}-release`));
+      res.end(
+        JSON.stringify({
+          state: released ? "serving" : "starting",
+          staged: {
+            challenge,
+            materialProof,
+            released,
+            versions: { [delivery.sourceId]: delivery.version },
+            policyHash: sha256Hex(config.data["policy.dw"]!),
+            configHash: sha256Hex(config.data["box.toml"]!),
+          },
+        }),
+      );
+    }),
+  );
+}
+
+/**
+ * Wires an in-memory Kubernetes API transport and TLS-pinned readiness listener onto
+ * a loaded stock Strands Box installation so the real controller worker can reconcile,
+ * verify materialProof/release attestation, activate, and stop an Agent end-to-end.
+ */
+export async function attachStagedBoxKubernetesHarness(
+  t: TestContext,
+  options: {
+    box: InstalledRuntime;
+    namespaceId: string;
+    kubernetesNamespace: string;
+    namespaceObject: { metadata: Record<string, unknown>; status?: Record<string, unknown> };
+    placedNamespace: { id: string; name: string; status: "ready"; createdAt: string };
+    agentId: string;
+    revision: Readonly<AgentRevision>;
+    core: SecretCore;
+  },
+) {
+  const {
+    box,
+    namespaceId,
+    kubernetesNamespace,
+    namespaceObject,
+    placedNamespace,
+    agentId,
+    revision,
+    core,
+  } = options;
+  assert.ok(box.sandboxDriver);
+  const harnessName = box.sandboxDriver.harnessResource!({
+    namespace: placedNamespace,
+    revision,
+  }).resourceName;
+  const gatewayName = `gateway-${digest(agentId)}`;
+  const podUid = randomUUID();
+  const tls = await generateBoxPeerTls(t, podUid, harnessName, kubernetesNamespace);
+
+  const { state: nodeState, nodeEnrollment } = createDedicatedDeployEnrollmentFixture();
+  nodeState.gatewayAppliesBinding = true;
+  const setupUrl = `wss://agents.example.test/namespaces/${namespaceId}/agents/${agentId}/node`;
+  nodeEnrollment.createSetup = async () => {
+    nodeState.setupCalls += 1;
+    return {
+      setupId: `setup-${digest(agentId)}`,
+      setupCode: tlsPinnedWorkspaceSetupCode(setupUrl, Date.now() + 600_000),
+      expiresAtMs: Date.now() + 600_000,
+    };
+  };
+
+  const transport = createDedicatedDeployKubernetesFixture(
+    {
+      namespace: kubernetesNamespace,
+      gatewayName,
+      state: nodeState,
+      revision,
+      sandboxDriver: box.sandboxDriver,
+      clock: undefined,
+    },
+    (save) => {
+      save({
+        apiVersion: "v1",
+        kind: "Namespace",
+        metadata: namespaceObject.metadata as { name: string; [field: string]: unknown },
+        status: namespaceObject.status,
+      });
+      for (const policy of (box.computeDriver as unknown as FixtureDriver).networkPolicies(
+        { namespaceId },
+        { name: kubernetesNamespace, plane: "control" },
+      )) {
+        save(policy);
+      }
+    },
+  );
+
+  const pods: V1Pod[] = [];
+  const objectKey = (ref: KubernetesObject) =>
+    transport.key(ref.kind!, ref.metadata!.name!, ref.metadata!.namespace ?? kubernetesNamespace);
+  const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
+    async read(ref: KubernetesObject) {
+      const stored = transport.objects.get(objectKey(ref));
+      if (!stored) {
+        if (ref.kind === "Secret" && ref.metadata?.name) {
+          return core.readNamespacedSecret({
+            name: ref.metadata.name,
+            namespace: ref.metadata.namespace ?? kubernetesNamespace,
+          });
+        }
+        throw Object.assign(new Error("not found"), { statusCode: 404, code: 404 });
+      }
+      return deserializeStoredObject(stored);
+    },
+    async create(ref: KubernetesObject) {
+      const key = objectKey(ref);
+      assert.equal(transport.objects.has(key), false, `duplicate ${key}`);
+      const serialized =
+        ref.kind === "NetworkPolicy"
+          ? JSON.parse(JSON.stringify(ObjectSerializer.serialize(ref, "V1NetworkPolicy")))
+          : structuredClone(ref);
+      const created = {
+        ...serialized,
+        metadata: {
+          ...serialized.metadata,
+          namespace: serialized.metadata?.namespace ?? kubernetesNamespace,
+          uid: randomUUID(),
+          resourceVersion: "1",
+        },
+      };
+      transport.objects.set(key, created);
+      if (created.kind === "Deployment" && created.metadata.name === harnessName) {
+        const rsName = `${harnessName}-rs`;
+        const rsUid = randomUUID();
+        transport.save({
+          apiVersion: "apps/v1",
+          kind: "ReplicaSet",
+          metadata: {
+            name: rsName,
+            namespace: kubernetesNamespace,
+            uid: rsUid,
+            ownerReferences: [
+              {
+                apiVersion: "apps/v1",
+                kind: "Deployment",
+                name: harnessName,
+                uid: created.metadata.uid,
+                controller: true,
+              },
+            ],
+          },
+        });
+        const startedAt = new Date();
+        pods.splice(0, pods.length, {
+          apiVersion: "v1",
+          kind: "Pod",
+          metadata: {
+            name: `${harnessName}-pod`,
+            namespace: kubernetesNamespace,
+            uid: podUid,
+            labels: structuredClone(
+              (created as V1Deployment).spec?.template?.metadata?.labels ?? {},
+            ),
+            ownerReferences: [
+              {
+                apiVersion: "apps/v1",
+                kind: "ReplicaSet",
+                name: rsName,
+                uid: rsUid,
+                controller: true,
+              },
+            ],
+          },
+          status: {
+            phase: "Running",
+            conditions: [{ type: "Ready", status: "True" }],
+            initContainerStatuses: [
+              {
+                name: "initialize-listener",
+                image: "oce-init",
+                imageID: "oce-init",
+                ready: true,
+                restartCount: 0,
+                state: { terminated: { exitCode: 0, message: tls.cert } },
+              },
+            ],
+            containerStatuses: ["agent", "box-workload"].map((name) => ({
+              name,
+              image: `oce-${name}`,
+              imageID: `oce-${name}`,
+              ready: true,
+              restartCount: 0,
+              state: { running: { startedAt } },
+            })),
+          },
+        });
+      }
+      if (created.kind === "ConfigMap" && created.metadata.name === `${harnessName}-release`) {
+        nodeState.connected = true;
+      }
+      return deserializeStoredObject(created);
+    },
+    patch: transport.clients.objects.patch,
+    async list(_apiVersion: string, kind: string) {
+      if (kind === "Pod") {
+        return { items: structuredClone(pods) };
+      }
+      return {
+        items: [...transport.objects.values()]
+          .filter((item) => item.kind === kind)
+          .map((item) => structuredClone(item)),
+      };
+    },
+    async delete(ref: KubernetesObject) {
+      transport.objects.delete(objectKey(ref));
+      if (ref.kind === "Deployment" && ref.metadata?.name === harnessName) {
+        pods.length = 0;
+      }
+    },
+  });
+
+  const readinessPort = await startStagedBoxReadinessListener(t, {
+    tls,
+    revisionId: revision.id,
+    harnessName,
+    kubernetesNamespace,
+    challenge: "a".repeat(64),
+    transport,
+    core,
+  });
+
+  type DeploymentWrite = NonNullable<typeof transport.clients.apps.createNamespacedDeployment>;
+  const wrapGatewayWrite =
+    (fn: DeploymentWrite): DeploymentWrite =>
+    async (request, opts) => {
+      const written = await fn(request, opts);
+      if (request.body.metadata.name === gatewayName) {
+        transport.markReady(gatewayName);
+      }
+      return written;
+    };
+
+  assert.ok(
+    Reflect.set(
+      box.computeDriver,
+      "apiClients",
+      Promise.resolve({
+        ...transport.clients,
+        core: {
+          ...transport.clients.core,
+          listNamespace: core.listNamespace.bind(core),
+          async readNamespacedSecret(request: { name: string; namespace: string }) {
+            return transport.clients.core.readNamespacedSecret!(request).catch(() =>
+              core.readNamespacedSecret(request),
+            );
+          },
+          async listNamespacedPod(request: { labelSelector?: string; namespace: string }) {
+            if (request.labelSelector?.includes("openclaw.dev/workload-role=gateway")) {
+              return transport.clients.core.listNamespacedPod!({
+                ...request,
+                labelSelector: request.labelSelector,
+              });
+            }
+            return { items: structuredClone(pods) };
+          },
+        },
+        apps: {
+          ...transport.clients.apps,
+          createNamespacedDeployment: wrapGatewayWrite(
+            transport.clients.apps.createNamespacedDeployment!,
+          ),
+          patchNamespacedDeployment: wrapGatewayWrite(
+            transport.clients.apps.patchNamespacedDeployment!,
+          ),
+          replaceNamespacedDeployment: wrapGatewayWrite(
+            transport.clients.apps.replaceNamespacedDeployment!,
+          ),
+          async listNamespacedDeployment() {
+            return {
+              items: [...transport.objects.values()].filter((item) => item.kind === "Deployment"),
+            };
+          },
+        },
+        objects,
+        version: {
+          async getCode() {
+            return { gitVersion: "v1.35.9+k3s1" };
+          },
+        },
+      }),
+    ),
+  );
+  assert.ok(Reflect.set(box.computeDriver, "nodeEnrollment", nodeEnrollment));
+  const serviceAddress = Reflect.get(box.sandboxDriver, "harnessServiceAddress").bind(
+    box.sandboxDriver,
+  );
+  Object.assign(box.sandboxDriver, {
+    observer: Promise.resolve(objects),
+    endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
+    harnessServiceAddress: async (context: unknown, diagnostic: boolean, retainedPort?: number) => {
+      const address: string = await serviceAddress(context, diagnostic, retainedPort);
+      return diagnostic ? `localhost:${readinessPort}` : address;
+    },
+  });
+
+  return {
+    harnessName,
+    podUid,
+    getObject: <T extends KubernetesObject>(kind: string, name: string) =>
+      transport.objects.get(transport.key(kind, name)) as T | undefined,
+    hasObject: (kind: string, name: string) => transport.objects.has(transport.key(kind, name)),
+  };
+}
