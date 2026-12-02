@@ -71,13 +71,11 @@ export const resolveModelCredentialPreset: NonNullable<
       projection: { environment: "CODEX_ACCESS_TOKEN", presentation: "bearer" },
     };
   }
-  const approvedTemplate =
-    presetId === "openai"
-      ? openAiStaticTemplate
-      : presetId === undefined && template?.mode === "static_bearer"
-        ? template
-        : undefined;
-  if (approvedTemplate === undefined) {
+  if (presetId !== undefined && presetId !== "openai") {
+    return undefined;
+  }
+  const approvedTemplate = presetId === "openai" ? openAiStaticTemplate : template;
+  if (approvedTemplate?.mode !== "static_bearer") {
     return undefined;
   }
   if (

@@ -129,6 +129,29 @@ function agentOperateSources(
   return referenced.values();
 }
 
+export type StaticBearerTemplateVersion = Extract<
+  ConnectionTemplateVersion,
+  { mode: "static_bearer" }
+>;
+
+export async function qualifyStaticBearerModelTemplate(
+  state: PlatformReadView,
+  namespaceId: string,
+  templateId: string,
+): Promise<StaticBearerTemplateVersion> {
+  const template = await state.connectionTemplates.findConnectionTemplate(templateId);
+  if (
+    !template ||
+    (template.namespaceId !== undefined && template.namespaceId !== namespaceId) ||
+    template.current.mode !== "static_bearer"
+  ) {
+    throw new ResourceStateConflictError(
+      "The Harness credential source requires an approved static Bearer Connection Template in this Namespace.",
+    );
+  }
+  return template.current;
+}
+
 export function createAgentCredentialAccess({
   authority,
   iamPolicy,
@@ -160,32 +183,6 @@ export function createAgentCredentialAccess({
     for (const { sourceId } of bindings) {
       await authorizeSourceOperate(principalId, namespaceId, sourceId);
     }
-  }
-
-  /** Qualify a static Bearer Connection Template used by a Harness model Source. */
-  async function qualifyStaticBearerModelTemplate(
-    state: PlatformReadView,
-    namespaceId: string,
-    source: Readonly<Extract<CredentialSource, { readonly type: "static" }>>,
-  ): Promise<Extract<ConnectionTemplateVersion, { readonly mode: "static_bearer" }>> {
-    if (source.connectionTemplateId === undefined) {
-      throw new ResourceStateConflictError(
-        "The Harness credential source requires an approved static Bearer Connection Template in this Namespace.",
-      );
-    }
-    const template = await state.connectionTemplates.findConnectionTemplate(
-      source.connectionTemplateId,
-    );
-    if (
-      !template ||
-      (template.namespaceId !== undefined && template.namespaceId !== namespaceId) ||
-      template.current.mode !== "static_bearer"
-    ) {
-      throw new ResourceStateConflictError(
-        "The Harness credential source requires an approved static Bearer Connection Template in this Namespace.",
-      );
-    }
-    return template.current;
   }
 
   /**
@@ -237,7 +234,7 @@ export function createAgentCredentialAccess({
           );
         }
         if (source.type === "static" && source.connectionTemplateId !== undefined) {
-          await qualifyStaticBearerModelTemplate(state, namespaceId, source);
+          await qualifyStaticBearerModelTemplate(state, namespaceId, source.connectionTemplateId);
         }
       } else {
         if (source.ownerCapability !== "credential_proxy" || source.egress === undefined) {
@@ -420,7 +417,7 @@ export function createAgentCredentialAccess({
     releases?: Readonly<Record<string, InspectedPluginPackage>>,
     modelTemplate?: {
       readonly sourceId: string;
-      readonly version: ConnectionTemplateVersion;
+      readonly version: StaticBearerTemplateVersion;
     },
   ) {
     const explicit = agent.credentialSources ?? [];

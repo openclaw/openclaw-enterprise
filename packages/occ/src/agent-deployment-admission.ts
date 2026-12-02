@@ -91,7 +91,11 @@ import { resolveConfiguredHarnessId, type ModelPolicyAgent } from "./configured-
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { ControllerWorkRecorder } from "./controller-work-recorder.ts";
-import type { AgentCredentialAccess } from "./agent-credential-access.ts";
+import {
+  qualifyStaticBearerModelTemplate,
+  type AgentCredentialAccess,
+  type StaticBearerTemplateVersion,
+} from "./agent-credential-access.ts";
 import {
   runtimeCredentialOperation,
   runtimeCredentialStatus,
@@ -173,7 +177,7 @@ type ModelCredentialAuthority =
   | { readonly kind: "preset"; readonly presetId: SourceProviderPresetId | "builtin_codex" }
   | {
       readonly kind: "static_bearer_template";
-      readonly template: Extract<ConnectionTemplateVersion, { readonly mode: "static_bearer" }>;
+      readonly template: StaticBearerTemplateVersion;
     };
 
 interface PreparedModelCredentialDeployment {
@@ -276,6 +280,50 @@ export interface DeploymentAdmissionDependencies {
   readonly workRecorder: Pick<ControllerWorkRecorder, "record">;
 }
 
+function isFixedCodexModel(authority: ModelCredentialAuthority): boolean {
+  return (
+    authority.kind === "preset" &&
+    (authority.presetId === "builtin_codex" || authority.presetId === "codex-pat")
+  );
+}
+
+function frozenModelRouteMatches(
+  harness: RevisionHarnessDescriptor,
+  authority: ModelCredentialAuthority,
+  preset: ModelCredentialPreset,
+): boolean {
+  if (isFixedCodexModel(authority)) {
+    return !Object.hasOwn(harness.configuration ?? {}, "modelProvider");
+  }
+  const resolved = asRecord(harness.configuration?.modelProvider);
+  try {
+    const { provider } = preset;
+    if (
+      !provider ||
+      !resolved ||
+      resolved.protocol !== provider.protocol ||
+      typeof resolved.baseUrl !== "string"
+    ) {
+      return false;
+    }
+    const approved = inferenceKeyDestination(provider.baseUrl, provider.protocol);
+    const frozen = inferenceKeyDestination(resolved.baseUrl, provider.protocol);
+    if (!isDeepStrictEqual(frozen, approved)) {
+      return false;
+    }
+    if (authority.kind === "preset") {
+      return true;
+    }
+    return (
+      modelProviderRequestApproved(provider, authority.template) &&
+      preset.destinations.length === 1 &&
+      isDeepStrictEqual(preset.destinations[0], approved)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function createAgentDeploymentAdmission(dependencies: DeploymentAdmissionDependencies) {
   function prepareCredentialDelivery(sandbox: SandboxDriver | undefined) {
     if (sandbox === undefined || dependencies.supportsCredentialDeployment === undefined) {
@@ -328,19 +376,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   ): Promise<ModelCredentialAuthority> {
     if (source.type === "static") {
       if (source.connectionTemplateId !== undefined) {
-        const template = await state.connectionTemplates.findConnectionTemplate(
+        const template = await qualifyStaticBearerModelTemplate(
+          state,
+          agent.namespaceId,
           source.connectionTemplateId,
         );
-        if (
-          !template ||
-          (template.namespaceId !== undefined && template.namespaceId !== agent.namespaceId) ||
-          template.current.mode !== "static_bearer"
-        ) {
-          throw new ResourceStateConflictError(
-            "The Harness credential source requires an approved static Bearer Connection Template in this Namespace.",
-          );
-        }
-        return { kind: "static_bearer_template", template: template.current };
+        return { kind: "static_bearer_template", template };
       }
       const presetId = source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY];
       if (isSourceProviderPresetId(presetId)) {
@@ -384,6 +425,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           : "The selected model has no matching approved source preset and explicit inference route.",
       );
     }
+    if (!frozenModelRouteMatches(harness, authority, preset)) {
+      throw new ResourceStateConflictError(
+        "The frozen Harness model route does not match the admitted source preset.",
+      );
+    }
     return { source, authority, preset, agentGrant, ...delivery };
   }
 
@@ -397,9 +443,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     }: PreparedModelCredentialDeployment,
     networkGrants: readonly SandboxNetworkGrant[],
   ) {
-    const fixedCodexModel =
-      authority.kind === "preset" &&
-      (authority.presetId === "builtin_codex" || authority.presetId === "codex-pat");
+    const fixedCodexModel = isFixedCodexModel(authority);
     const presetBinaries = preset.binaries ?? (preset.defaultBinary ? [preset.defaultBinary] : []);
     const automaticNetwork: DeploymentRequestMatch[] = [];
     const requests: DeploymentRequestMatch[] = preset.destinations.map((destination) => {
@@ -1306,54 +1350,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         configuration.values,
         sandbox,
       );
-      if (stagedModel !== undefined) {
-        let matches: boolean;
-        if (
-          fixedPat ||
-          (stagedModel.source.type === "oauth2-refresh-token" &&
-            stagedModel.source.consent.kind === "builtin_codex")
-        ) {
-          // Built-in account destinations come from the fixed server-owned preset.
-          matches = !Object.hasOwn(revisionHarness.configuration ?? {}, "modelProvider");
-        } else {
-          const resolvedProvider = asRecord(revisionHarness.configuration?.modelProvider);
-          try {
-            const approvedDestination =
-              stagedModel.preset.provider === undefined
-                ? undefined
-                : inferenceKeyDestination(
-                    stagedModel.preset.provider.baseUrl,
-                    stagedModel.preset.provider.protocol,
-                  );
-            matches =
-              stagedModel.preset.provider !== undefined &&
-              approvedDestination !== undefined &&
-              resolvedProvider?.protocol === stagedModel.preset.provider.protocol &&
-              typeof resolvedProvider.baseUrl === "string" &&
-              isDeepStrictEqual(
-                inferenceKeyDestination(
-                  resolvedProvider.baseUrl,
-                  stagedModel.preset.provider.protocol,
-                ),
-                approvedDestination,
-              ) &&
-              (stagedModel.authority.kind !== "static_bearer_template" ||
-                (modelProviderRequestApproved(
-                  stagedModel.preset.provider,
-                  stagedModel.authority.template,
-                ) &&
-                  stagedModel.preset.destinations.length === 1 &&
-                  isDeepStrictEqual(stagedModel.preset.destinations[0], approvedDestination)));
-          } catch {
-            matches = false;
-          }
-        }
-        if (!matches) {
-          throw new ResourceStateConflictError(
-            "The frozen Harness model route does not match the admitted source preset.",
-          );
-        }
-      }
       dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
       const modelTemplate =
         modelSource && modelAuthority?.kind === "static_bearer_template"
