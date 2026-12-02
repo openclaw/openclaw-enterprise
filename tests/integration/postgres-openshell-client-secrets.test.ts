@@ -159,7 +159,19 @@ test(
     assert.ok(
       !published.body.includes(original.id) && !published.body.includes(input.clientSecret),
     );
-    const replacement = randomUUID();
+    // The Gateway limits encoded bytes. A rejected rotation must preserve the previous value.
+    const replacement = "界".repeat(2730) + "ab"; // Exactly 8,192 UTF-8 bytes.
+    const tooLarge = await inject("POST", path + "/rotate", {
+      kind: "oauth2",
+      clientSecret: replacement + "c",
+    });
+    assert.equal(tooLarge.statusCode, 400);
+    assert.match(tooLarge.body, /8,192 UTF-8 bytes/);
+    assert.ok(!tooLarge.body.includes("界"));
+    assert.ok(
+      (await verifier.revealSecret(workspace, original.name, t.signal)) === input.clientSecret,
+    );
+
     const rotated = await inject("POST", path + "/rotate", {
       kind: "oauth2",
       clientSecret: replacement,
@@ -172,6 +184,16 @@ test(
       await controller.withOAuthClientSecret(metadata, async (value) => value === replacement),
       true,
     );
+
+    // Membership can change after registration. A newly listed member blocks rotation.
+    const membership = t.mock.method(client, "hasNoWorkspaceMembers", async () => false);
+    const refused = await inject("POST", path + "/rotate", {
+      kind: "oauth2",
+      clientSecret: randomUUID(),
+    });
+    membership.mock.restore();
+    assert.equal(refused.statusCode, 409, refused.body);
+    assert.ok((await verifier.revealSecret(workspace, original.name, t.signal)) === replacement);
 
     // An out-of-band operator violates exclusive ownership between completed requests. Matching
     // names, labels and destinations must still never authorize use or cleanup of its new Secret.

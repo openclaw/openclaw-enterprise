@@ -125,7 +125,7 @@ export async function installTokenServiceDriver(
       `openshell:${backend.id}:${storeIdentity}`,
     );
     const owner = new OpenShellTokenServiceDriver({
-      id: selection.id,
+      driverId: selection.id,
       tokenServiceInstanceId: instanceId,
       backend,
       storeIdentity,
