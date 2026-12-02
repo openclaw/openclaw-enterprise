@@ -81,7 +81,7 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 OCC checks Source readiness, ownership, Namespace and caller and Agent permissions. A preset or the current Static Template must approve the model destination. Saved grants or derived [model requests](../reference/credential-sources/managed-static.md#native-model-requests) must fit the Installation ceiling.
 
-OCC checks Plugin requests against the current Template. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) compiles the policy against Sandbox defaults. Its GET rules also allow HEAD. For each Plugin GET, a manual OAuth Template must allow HEAD on the same host, port and full path. OCC rejects unsupported or ambiguous policies before saving the revision and queuing deployment.
+OCC checks Plugin requests against the current Template. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) compiles the policy against Sandbox defaults. Its GET rules also allow HEAD. For each Plugin GET, a static Template or a manual OAuth Template with `methods` must allow HEAD on the same host, port and full path. OCC rejects unsupported or ambiguous policies before saving the revision and queuing deployment.
 
 [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks the model’s Static Template version through commit or returns `409`. The revision freezes the version and exact POST.
 

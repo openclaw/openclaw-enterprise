@@ -1133,7 +1133,10 @@ test(
     assert.equal(getOnly.statusCode, 200, getOnly.body);
     const refused = await inject("POST", `${url}/deploy`, {}, app);
     assert.equal(refused.statusCode, 409, refused.body);
-    assert.match(refused.json().error.message, /cannot enforce the Plugin credential policy/);
+    assert.match(
+      refused.json().error.message,
+      /cannot enforce the Plugin credential policy\. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path\./,
+    );
     const withHead = await inject("PATCH", starterPath, {
       ...googleSettings,
       destinations: [{ ...gmail, methods: ["GET", "HEAD"] }],

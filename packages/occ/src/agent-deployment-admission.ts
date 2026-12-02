@@ -699,7 +699,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     if (!supported) {
       throw new ResourceStateConflictError(
         descriptions.size > 0
-          ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy."
+          ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy. On OpenShell, a Template that permits GET must also permit HEAD for the same host, port and path."
           : "The staged model credential and network policy cannot be enforced.",
       );
     }
