@@ -259,7 +259,7 @@ test("A Namespace publisher can import without Agents, then an Agent owner can s
     body: {
       namespaceId: namespace.id,
       displayName: "Reports API",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [
         { method: "POST", host: "reports.example.com", port: 443, path: "/mcp" },
         { method: "POST", host: "secondary.example.com", port: 443, path: "/mcp" },
@@ -1939,7 +1939,7 @@ async function managedSlackPluginFixture(t: TestContext, withSibling = false) {
     body: {
       namespaceId: namespace.id,
       displayName: "Slack bearer",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
     },
   });

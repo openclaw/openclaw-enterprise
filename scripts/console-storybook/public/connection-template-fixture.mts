@@ -63,7 +63,7 @@ export function createConnectionTemplateFixture(
           current: {
             templateId: "ctp_00000000-0000-4000-8000-000000000005",
             version: 1,
-            mode: "static_bearer",
+            mode: "static",
             destinations: [
               { host: "reports.example.com", port: 443, path: "/reports/**", method: "GET" },
             ],
@@ -296,8 +296,8 @@ export function createConnectionTemplateFixture(
           template.displayName = displayName;
         }
         const sameStaticSettings =
-          config.mode === "static_bearer" &&
-          template.current.mode === "static_bearer" &&
+          config.mode === "static" &&
+          template.current.mode === "static" &&
           JSON.stringify(config.destinations) === JSON.stringify(template.current.destinations);
         if (config.mode !== undefined && !sameStaticSettings) {
           template.current = {
@@ -305,7 +305,7 @@ export function createConnectionTemplateFixture(
             templateId: template.id,
             version: template.current.version + 1,
             createdAt,
-            ...(config.mode !== "static_bearer" && {
+            ...(config.mode !== "static" && {
               issuerVerification: {
                 tokenEndpointAuthMethods:
                   config.mode === "mcp_discovery"
@@ -330,7 +330,7 @@ export function createConnectionTemplateFixture(
           templateId: id,
           version: 1,
           createdAt,
-          ...(config.mode !== "static_bearer" && {
+          ...(config.mode !== "static" && {
             issuerVerification: {
               tokenEndpointAuthMethods:
                 config.mode === "mcp_discovery"
