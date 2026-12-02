@@ -3907,10 +3907,13 @@ def poll(namespace, agent, deployment):
     raw = read_occ("--namespace", namespace, "agent", "deployment-status", agent, deployment)
     try:
         record = json.loads(raw.decode("utf-8"), parse_constant=invalid_constant)
-        status = record.get("status") if isinstance(record, dict) else None
     except (ValueError, RecursionError):
-        status = None
-    if status not in ("queued", "running", "succeeded", "failed"):
+        record = None
+    if (not isinstance(record, dict)
+            or record.get("namespaceId") != namespace
+            or record.get("agentId") != agent
+            or record.get("deploymentId") != deployment
+            or record.get("status") not in ("queued", "running", "succeeded", "failed")):
         die(f"OCC returned an invalid deployment status for {deployment}.")
     # Match json_file_name byte for byte, including non-ASCII IDs.
     key = f"{namespace}--{agent}--{deployment}".encode("utf-8")
@@ -3930,7 +3933,7 @@ def poll(namespace, agent, deployment):
             os.unlink(snapshot.name)
         except FileNotFoundError:
             pass
-    return status
+    return record["status"]
 
 
 def saved_name(inventory, namespace, agent):

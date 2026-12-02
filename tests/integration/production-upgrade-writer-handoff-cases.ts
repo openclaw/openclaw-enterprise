@@ -1555,35 +1555,53 @@ exec "$real_python" "$@"
     const running = JSON.stringify({ ...identity, status: "running" });
     assert.equal(await readFile(snapshot, "utf8"), running);
 
+    const setStatusResponse = async (stdout: string, exitCode?: number) => {
+      await writeFile(
+        join(f.directory, "state.json"),
+        JSON.stringify({
+          ...(await f.state()),
+          deploymentStatusResponses: { rev_new: { stdout, exitCode } },
+        }),
+      );
+    };
+
     // A successful CLI can also return an invalid state. Shell output capture
     // strips trailing newlines, so compare the state inside the JSON document.
-    await writeFile(
-      join(f.directory, "state.json"),
-      JSON.stringify({
-        ...(await f.state()),
-        deploymentStatusResponses: {
-          rev_new: { stdout: JSON.stringify({ ...identity, status: "succeeded\n" }) },
-        },
-      }),
-    );
+    await setStatusResponse(JSON.stringify({ ...identity, status: "succeeded\n" }));
     await assert.rejects(f.run("--resume"), /invalid deployment status/);
     assert.equal(await readFile(snapshot, "utf8"), running);
     assert.equal(existsSync(join(f.evidence, "completed")), false);
 
     // A real CLI exit of 124 is still a command failure, even with valid output.
-    await writeFile(
-      join(f.directory, "state.json"),
-      JSON.stringify({
-        ...(await f.state()),
-        deploymentStatusResponses: {
-          rev_new: { stdout: JSON.stringify({ ...identity, status: "succeeded" }), exitCode: 124 },
-        },
-      }),
-    );
+    const succeeded = JSON.stringify({ ...identity, status: "succeeded" });
+    await setStatusResponse(succeeded, 124);
     const failure = await expectUpgradeFailure(f.run("--resume"), "the CLI failure must propagate");
     assert.equal(failure.code, 124);
     assert.doesNotMatch(failure.stderr, /upgrade timeout/);
     assert.equal(await readFile(snapshot, "utf8"), running);
+
+    // Every identity field must bind a successful status to the accepted deployment.
+    for (const key of ["namespaceId", "agentId", "deploymentId"] as const) {
+      for (const value of ["unexpected-identity", undefined]) {
+        await setStatusResponse(JSON.stringify({ ...identity, [key]: value, status: "succeeded" }));
+        const problem = value === undefined ? "missing" : "mismatched";
+        const invalid = await expectUpgradeFailure(
+          f.run("--resume"),
+          `expected ${problem} ${key} to fail`,
+        );
+        assert.equal(invalid.code, 1);
+        assert.match(invalid.stderr, /OCC returned an invalid deployment status for rev_new\./);
+        assert.doesNotMatch(invalid.stderr, /unexpected-identity/);
+        assert.equal(await readFile(snapshot, "utf8"), running);
+        assert.equal(existsSync(join(f.evidence, "completed")), false);
+      }
+    }
+
+    await setStatusResponse(succeeded);
+    await f.run("--resume");
+    assert.equal(await readFile(snapshot, "utf8"), succeeded);
+    assert.equal(existsSync(join(f.evidence, "completed")), true);
+    assert.equal((await f.state()).dispatches, 1);
   });
 
   registerAcceptedAgentDeployNoticeTest(fixture);
