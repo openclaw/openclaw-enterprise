@@ -59,7 +59,7 @@
       ]
     },
     {
-      "path": "tests/integration/native-admin-k3d-real.test.mjs",
+      "path": "tests/integration/native-admin-k3d-real.test.ts",
       "expectedTests": [
         "production native admin UI opens through OCC and preserves Agent boundaries",
         "two people share an embedded native Gateway with selective stream withdrawal"

@@ -365,6 +365,12 @@ export function createAgentDetailScenarios({
     { selector: ".agent-access-consent input", click: true },
     click("Share Agent"),
   ] satisfies StoryAction[];
+  const savedChatGPTPluginCatalog = {
+    auth: "oauth",
+    pluginCapabilities,
+    pluginDiscovery,
+  } satisfies Pick<AgentDetailScenario, "auth" | "pluginCapabilities" | "pluginDiscovery">;
+
   // Keep these groups separate to preserve their original catalog insertion points.
   return {
     savedLogin: {
@@ -373,10 +379,8 @@ export function createAgentDetailScenarios({
         name: "Saved ChatGPT login for plugin editing (Experimental)",
         path: `${draft}&tab=plugins`,
         deployed: true,
-        auth: "oauth",
+        ...savedChatGPTPluginCatalog,
         agentPlugins: structuredClone(pluginSelectionState),
-        pluginCapabilities,
-        pluginDiscovery,
         description:
           "Plugin browsing uses the Agent's saved credential source without another login. Saving plugin selections never replaces authentication.",
         steps: [
@@ -502,6 +506,10 @@ export function createAgentDetailScenarios({
         steps: [
           "Review the selected version and saved draft settings.",
           "Check the new-version notice has an even, neutral border without a blue stripe. Its message stays visible when Configuration opens for editing, including at phone width.",
+          "Edit Configuration. Make the draft long enough to scroll and select a word with Shift+Left. Use the keyboard to choose v1, then Draft. Tab from the heading to Configuration JSON and type X. It appears before the word.",
+          "Reset and repeat, but use Open draft in the v1 page header. Tab from the heading to the editor. X still inserts before the word.",
+          "Reset and repeat, but return from v1 with Edit current Configuration. The editor has focus and the caret is visible. Type X and check that the word stays intact.",
+          "Reset Open draft, select v1, then choose Edit current Configuration. Check that the New version notice and focused editor are visible when both fit.",
           "Turn off Gateway managed mode and confirm the current version still requests it on.",
           "Return to the draft, edit and save Configuration, then deploy the new version.",
           "Inspect the admitted version and its deployment activity.",
@@ -516,10 +524,11 @@ export function createAgentDetailScenarios({
         description:
           "The draft has no upstream proxy. The editor labels its Gateway-channel-only scope and the next-deployment lifecycle.",
         steps: [
-          "Enter an HTTP or HTTPS endpoint and optionally select a proxy credential Secret.",
-          "Save the setting, then inspect the current version to confirm its snapshot did not change.",
+          "Edit Configuration with valid JSON, then enter an HTTP or HTTPS proxy endpoint and optionally select a credential Secret. Confirm Save Configuration waits.",
+          "Choose Cancel proxy edits. Confirm the proxy edit clears and your Configuration edit remains.",
+          "Save Configuration and confirm proxy controls wait while it saves. After it finishes, enter and save a proxy setting, then inspect the current version and confirm its snapshot did not change.",
         ],
-        gap: "Simulated UI proof; no proxy, Secret backend, or Gateway runs.",
+        gap: "Simulated UI proof. No proxy, Secret backend, or Gateway runs.",
       },
       networkProxySaved: {
         group: "Pages/Agent detail",
@@ -547,7 +556,8 @@ export function createAgentDetailScenarios({
           { selector: "#agent-network-proxy-url", value: "socks5://proxy.example:1080" },
           click("Save Network proxy for next deployment"),
         ],
-        description: "The editor rejects an unsupported proxy URL before sending an Agent update.",
+        description:
+          "An unsupported URL keeps the setting unsaved. Check that the URL has focus and its error appears above the usual help. Correct the URL and check that the error clears.",
         gap: "Simulated UI proof; server admission is separate.",
       },
       networkProxySaveError: {
@@ -994,6 +1004,7 @@ export function createAgentDetailScenarios({
           "Change a draft setting. Focus Save Configuration and press Enter; “Checking Configuration…” takes focus while Save is disabled.",
           "If you stay in the editor, focus returns to Edit Configuration with “Configuration saved.” as its description.",
           "Edit and save once more. Move focus to the Agents link before the save finishes; focus stays on the link.",
+          "Edit and save again. While saving, press Shift+Tab until the model key link has focus (twice with the default keyboard settings). Check that it keeps focus after the save, then press Enter. Storybook requests the key’s Credentials page in a new tab. Use a signed-in Console to check the dialog itself.",
           "Visit Plugins, then Channels, then Configuration. Edit and save a setting, then use browser Back while the save is in progress. Configuration stays open to show the result.",
           "After “Configuration saved.”, use Back once to return to Channels. Forward returns to Configuration without saving again.",
         ],
@@ -1485,10 +1496,8 @@ export function createAgentDetailScenarios({
         name: "Return before plugin prefetch starts",
         path: draft,
         deployed: true,
-        auth: "codex_pat",
+        ...savedChatGPTPluginCatalog,
         agentPlugins: structuredClone(pluginSelectionState),
-        pluginCapabilities,
-        pluginDiscovery,
         actions: [click("Plugins"), click("Configuration")],
         description:
           "The fixture leaves Plugins while catalog prefetch is deferred. Returning can load the catalog without losing saved selections.",
@@ -1496,7 +1505,7 @@ export function createAgentDetailScenarios({
           "After the initial Configuration view settles, select Plugins and open Configure plugins. Calendar should load and Load plugins should be enabled; Loading plugins must not persist.",
           "Close and reopen the picker. Calendar's saved policy is unchanged. Repeat from Reset story to inspect the skipped prefetch again.",
         ],
-        gap: "Catalog responses and the saved Agent are simulated. This verifies Console recovery, not plugin installation or a live runtime.",
+        gap: "The saved ChatGPT login, catalog responses, and Agent are simulated. This verifies Console recovery without installing a plugin or running an Agent.",
       },
       pluginsSearchWhileLoading: {
         ...slackMcpBase,
@@ -1711,22 +1720,20 @@ export function createAgentDetailScenarios({
         name: "Edit plugins in new version",
         path: draft,
         deployed: true,
-        auth: "codex_pat",
+        ...savedChatGPTPluginCatalog,
         agentPlugins: structuredClone(pluginSelectionState),
-        pluginCapabilities,
-        pluginDiscovery,
         actions: [click("Plugins")],
         description:
           "Edit Agent-owned plugin selections on the draft while the admitted version keeps its original snapshot.",
         steps: [
-          "The first catalog page loads in the background when the Plugins tab opens, using the saved Service Accounts token. Open Configure plugins to review Calendar's saved policy.",
+          "The first catalog page loads in the background when the Plugins tab opens, using the simulated saved ChatGPT login. Open Configure plugins to review Calendar's saved policy.",
           "Open Calendar and inspect the tool IDs beneath their titles. Type create into Filter tools, then clear it; filtering should keep the cursor in the search box.",
           "In Available, select Calendar, filter tools by create, and expand Create event. Switch to Configured, filter plugins by Calendar, and choose Calendar with a different tool filter. Round-trip the tabs: each keeps its selection, query, tool filter, and expanded rows without another catalog request.",
           "In Configured, open More actions and choose Remove Calendar. Its details clear even though Available still lists it. Add Calendar again from Available; Configured must not restore the removed detail state.",
           "In Configure plugins, change Calendar's tool policy, add Documents from the next page, and select Done.",
           "Select Save plugin selections. The tab updates in place: the page keeps its scroll and focus moves to Plugin selections saved. Then select Deploy new version and compare the new version with the earlier immutable plugin snapshot.",
         ],
-        gap: "Catalog and deployment responses are simulated. This does not verify plugin access, installation, policy enforcement, or a live Agent turn.",
+        gap: "The saved ChatGPT login, catalog, and deployment responses are simulated. This does not verify plugin access, installation, policy enforcement, or a live Agent turn.",
       },
     } satisfies Record<string, AgentDetailScenario>,
 
@@ -2250,8 +2257,45 @@ export function createAgentDetailScenarios({
           "Press Enter while that poll is pending. The button becomes busy and keeps focus. When the refresh discovers v8 and replaces the panel, its Refresh deployment button keeps focus in the same position.",
           "Wait for the v8 retry notice. Refresh deployment is enabled again and remains focused. Confirm the lower heading still reads v7 deployment record. Reset the story to repeat.",
           "Reset and repeat the refresh. While it is pending, press Shift+Tab to focus Deployment details. When the v8 retry notice appears, Enter folds the focused disclosure and Space reopens it.",
+          "Reset and leave Deployment details open. During v7's quiet poll, press Refresh deployment, then aim at Refresh record in the v7 record. Keep the pointer still as v8 appears and shows its retry notice. Click once and confirm the v7 record refreshes. Reset and repeat, clicking while v8 is still loading.",
         ],
         gap: "Storybook simulates the version list and the failed deployment read. The Controller browser regression covers the real version discovery and read failure.",
+      },
+      deploymentReplacementFold: {
+        group: "Pages/Agent detail",
+        name: "Fold deployment details while a newer version loads",
+        path: `${candidateVersion}&tab=deployment`,
+        deployed: true,
+        candidateDeploymentStatus: "queued",
+        rules: [
+          {
+            suffix: `/agents/${newerDeployment.agentId}/revisions`,
+            skip: 1,
+            data: [newerDeployment],
+          },
+          {
+            method: "GET",
+            suffix: `/deployments/${newerDeployment.id}`,
+            delayMs: 8_000,
+            data: {
+              deploymentId: newerDeployment.id,
+              namespaceId: newerDeployment.namespaceId,
+              agentId: newerDeployment.agentId,
+              status: "queued",
+              cleanup: null,
+              progress: { lastAttempt: null, nextAttemptAt: "2026-09-26T23:10:08.000Z" },
+              error: null,
+              warnings: [],
+            } satisfies AgentDeploymentStatusWire,
+          },
+        ],
+        description:
+          "Refresh discovers v8. Its simulated status takes eight seconds to arrive, giving you time to fold the open details.",
+        steps: [
+          "With v7’s Deployment details open, choose Refresh deployment. Check that the details stay open as v8 starts loading.",
+          "Fold the details while v8 is loading. When the read finishes, check that Latest visible deployment shows v8 queued, the details stay folded and v7 remains the selected record.",
+          "Reset and repeat without folding. The details stay open when the queued response arrives.",
+        ],
       },
       deploymentCompletesRereadFails: {
         group: "Pages/Agent detail",
@@ -2260,16 +2304,23 @@ export function createAgentDetailScenarios({
         deployed: true,
         candidateDeploymentStatus: "running",
         candidateActivates: true,
-        // The page's own Agent read answers; the reread after the deployment completes fails.
+        // Fail the first Agent reread after deployment completes so a manual retry can recover.
         rules: [
-          { suffix: "/agents/agt_00000000-0000-4000-8000-000000000001", skip: 1, status: 503 },
+          {
+            suffix: "/agents/agt_00000000-0000-4000-8000-000000000001",
+            skip: 1,
+            once: true,
+            status: 503,
+          },
         ],
         description:
-          "v7's deployment completes, but the Agent reread that would make it current fails. The notice says the deployment completed and that the current version could not be refreshed, rather than Deploying beside Completed. The deployment and the failure are simulated.",
+          "v7's simulated deployment completes and the Agent reread fails once. The Console shows v6 as the last known selection until a manual refresh confirms v7.",
         steps: [
           'On arrival the notice begins "Deploying version" and Selected for service reads v6.',
-          'Within about 5 s the notice reads "Deployed version · read-only admitted snapshot. Its deployment completed, but the current version could not be refreshed."',
+          'After about 5 s the notice begins "Deployed version" and says the current version could not be refreshed.',
+          'The summary reads "Last known selection" with v6. In Viewing version, find "v6 · Last known selection" and keep viewing v7. The text below says "The last known selection was v6. Browsing does not deploy or roll back."',
           'Open Deployment. Latest visible deployment reads "v7 · Completed" and the summary warns "Current version and history may be out of date." Deployment details says the current version and version history could not be refreshed.',
+          'Select Refresh deployment. Selected for service now reads v7, and the picker still shows v7, now labeled "Selected for service". Return to Configuration and check that the notice begins "Current version".',
         ],
       },
       deploymentStatusReadRecovers: {
@@ -2561,18 +2612,18 @@ export function createAgentDetailScenarios({
       },
       draftCredentialRejected: {
         group: "Pages/Agent detail",
-        name: "Next step after a rejected credential",
+        name: "Next step after authentication fails",
         path: draft,
         deployed: true,
         candidateDeploymentStatus: "failed",
         candidateCredentialRejected: true,
         description:
-          "The provider rejected v7's model credential and the draft still uses it. Prepare this version keeps Check authentication and credentials open and never says Ready to deploy: deploying again does not fix the credential.",
+          "Model authentication failed when v7 started. The draft still uses the same credential.",
         steps: [
-          "In Prepare this version, the first step has a check and the second an open ring with the detail The last deployment's model credential was rejected.",
-          "Beside Deploy new version the status asks to update or replace the credential in Credentials first. Deploy stays enabled because a Secret value can be updated in place.",
+          "In Prepare this version, check that the first step has a check. The second has an open ring and reports the authentication failure on a previous deployment.",
+          "Beside Deploy new version, check that the status asks you to check the credential and replace it if needed. Deploy stays enabled because a Secret value can change in place.",
         ],
-        gap: "The rejected credential is simulated deployment evidence; this story does not call a model provider.",
+        gap: "This story simulates a failed deployment. It does not call a model provider.",
       },
       draftRetiredSetting: {
         group: "Pages/Agent detail",
@@ -2591,7 +2642,7 @@ export function createAgentDetailScenarios({
       },
       credentialRejectedBindingEditor: {
         group: "Pages/Agent detail",
-        name: "Rejected credential, binding editor cannot deploy",
+        name: "Authentication failed, binding editor cannot deploy",
         path: draft,
         deployed: true,
         candidateDeploymentStatus: "failed",
@@ -2614,7 +2665,7 @@ export function createAgentDetailScenarios({
         description:
           "Simulated recovery for an editor with Agent update, Configuration read and bound-source operate, but no Agent deploy. Secret metadata is readable; Secret update is not needed to choose an authentication source.",
         steps: [
-          "Read Deployment needs attention: choose a valid authentication source in Credentials, and ask an Installation administrator for Agent deploy on it. It must not instruct this actor to deploy or offer Deploy again.",
+          "Check that Deployment needs attention asks you to check the authentication source in Credentials and request Agent deploy from an Installation administrator. It must not ask you to deploy or offer Deploy again.",
           "Select Open Credentials. Confirm the draft Credentials tab is selected and focused, and Save authentication source is enabled. Save the selected source and check the saved feedback; Deploy new version remains unavailable.",
           "Repeat at 390px. Check the recovery message, link and keyboard focus remain usable.",
         ],
@@ -2622,7 +2673,7 @@ export function createAgentDetailScenarios({
       },
       credentialRejectedHiddenSecretUpdater: {
         group: "Pages/Agent detail",
-        name: "Rejected credential, hidden Secret updater cannot rebind",
+        name: "Authentication failed, hidden Secret updater cannot rebind",
         path: draft,
         deployed: true,
         candidateDeploymentStatus: "failed",
@@ -2686,6 +2737,7 @@ export function createAgentDetailScenarios({
           "The recovery banner names the model configured for v7 and leads with Open Configuration draft so the operator can correct the model and deploy the same Agent.",
         steps: [
           "Open v7 Logs and confirm the failed version, then go Back. Select Open Configuration draft. The Configuration tab scrolls into view and receives focus. No deployment starts.",
+          "Edit Configuration. Select a word backward with Shift+Left, revisit v7 and choose Open Configuration draft. Tab from the Configuration tab to the editor. X inserts before the word.",
           "From the draft, open Channels, then Repositories. Select example/application without saving, then follow Open Configuration draft in the recovery card.",
           "Focus returns to Repositories with your selection intact and a reminder to save or cancel. Choose Cancel, then go Back once to Channels and Forward to Repositories.",
           "At phone width, the failure, both recovery links, and selected version are still near the top.",
@@ -3249,7 +3301,11 @@ export function createAgentDetailScenarios({
           "Inspect Source, Previous instance, and Include debug in the controls card; toggle the two options and check their selected states.",
           "Expand the runtime.startup_phase row. Drag across part of the message and check that the fields stay open. Click to close the row, then press Enter to reopen it.",
           "Check the local date, time, and UTC offset in each timestamp. From 320px up, each timestamp stays on one line; below about 400px it takes a line of its own, with the level beside the origin under it. When the Logs card is narrower than 662px (at 1000px and below, and from 1101px to about 1280px, where the card sits beside the version list), the message moves under the time, level, and origin instead of shrinking.",
-          "Turn off Previous instance and scroll to the newest row. Select Follow and wait until the output fills the pane. Enter runtime.startup_phase in Filter, then clear Filter. Check that Following stays on and the next line appears at the bottom. Select Following to stop. At 390px, check that the controls remain usable, each log level stays on one line, and long messages wrap without horizontal scrolling.",
+          "Turn off Previous instance and scroll to the newest row. Select Follow and wait until the output fills the pane. Enter runtime.startup_phase in Filter, then clear Filter. Check that Following stays on and the next line appears at the bottom.",
+          "With Following on, scroll up in the log. Check that the hint says updates are paused and the line you are reading stays in place. Scroll to the bottom to resume. Scroll up again, focus the log and press End to resume. Repeat at 320px and check that the full hint is readable.",
+          "At the bottom, drag across a word and hold until new lines arrive. The word should stay under the pointer. Release without scrolling away. Follow should catch up on the next poll.",
+          "Select Following to stop. At 390px, check that the controls remain usable, each log level stays on one line, and long messages wrap without horizontal scrolling.",
+          "At 1440 px and 390 px, wheel to the bottom of the page outside the log pane. Click Filter and type runtime.startup_phase. Add a letter that matches no line. Check that the pointer stays over Filter and the match count stays visible. Clear Filter with the keyboard.",
         ],
         gap: "Runtime records and refreshes are simulated UI evidence; source reads, filtering, and following require real backend verification.",
       },

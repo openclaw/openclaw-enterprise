@@ -9,7 +9,7 @@ import {
   type SecretBindings,
 } from "../../packages/contracts/src/index.ts";
 import { ConfigurationHarnessError } from "../../packages/occ/src/index.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 import {
   unboundReferenceRefusal,
@@ -340,8 +340,7 @@ export function checkChannelBindings(driver: KubernetesComputeDriver, revision: 
     slack({ accounts: { ops: account } });
   const slackToken = (botToken: OpenClawConfigurationValue) =>
     slack({ appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" }, botToken });
-  const botReference = () =>
-    slackToken({ source: "env", provider: "default", id: "SLACK_BOT_TOKEN" });
+  const slackConfig = slackToken({ source: "env", provider: "default", id: "SLACK_BOT_TOKEN" });
   const appBinding = { SLACK_APP_TOKEN: secretBindings.SLACK_APP_TOKEN };
 
   const validateChannelAuth = (
@@ -357,7 +356,7 @@ export function checkChannelBindings(driver: KubernetesComputeDriver, revision: 
   // public Namespace Secret in a Slack credential field.
   assert.throws(
     () =>
-      validateChannelAuth(botReference(), {
+      validateChannelAuth(slackConfig, {
         ...appBinding,
         SLACK_BOT_TOKEN: {
           source: {
@@ -371,13 +370,21 @@ export function checkChannelBindings(driver: KubernetesComputeDriver, revision: 
   );
 
   assert.throws(
-    () => validateChannelAuth(botReference(), { ...appBinding }),
+    () => validateChannelAuth(slackConfig, appBinding),
     // A row stored before Configuration save checked it: admission names the setting and the
     // missing binding, as save does.
     missingBotBinding,
   );
+  assert.throws(
+    () => validateChannelAuth(slackConfig, { SLACK_BOT_TOKEN: secretBindings.SLACK_BOT_TOKEN }),
+    {
+      name: "ConfigurationHarnessError",
+      message: unboundReferenceRefusal("channels.slack.appToken", "SLACK_APP_TOKEN"),
+    },
+  );
+  validateChannelAuth(slackConfig, secretBindings);
   // Agent save passes null bindings: OCC's Configuration save runs the channel binding rule.
-  validateChannelAuth(botReference(), null);
+  validateChannelAuth(slackConfig, null);
   // A binding name is an own key (an inherited one such as "constructor" binds nothing), and an
   // env SecretRef id that is not a plain name, or is longer than 32 characters, is quoted and
   // shortened, so the message keeps its 256-character cap.
@@ -492,4 +499,12 @@ export function checkChannelBindings(driver: KubernetesComputeDriver, revision: 
   for (const name of ["$OPS", "${x}", "${OPS_NAME:-ops}"]) {
     validateChannelAuth(slackAccount({ name }), {});
   }
+
+  // PATH is reserved. Admission checks the whole map only when a channel reads a reference.
+  const invalidBindings = { ...secretBindings, PATH: secretBindings.SLACK_APP_TOKEN };
+  validateChannelAuth(slackAccount({ name: "ops" }), invalidBindings);
+  assert.throws(
+    () => validateChannelAuth(slackAccount({ name: "${SLACK_APP_TOKEN}" }), invalidBindings),
+    { message: "AgentRevision Secret bindings are invalid." },
+  );
 }

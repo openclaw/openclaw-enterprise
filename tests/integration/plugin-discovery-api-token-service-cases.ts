@@ -9,7 +9,7 @@ import {
 } from "../../packages/contracts/src/api/connection-templates.ts";
 import { DEVICE_ACCOUNT_ID, DEVICE_OAUTH_ACCESS_TOKEN } from "../helpers/device-token-service.ts";
 import { CredentialSourceResponse } from "../../packages/contracts/src/api/resources.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { grantRole } from "../helpers/iam-grants.ts";
 import { startProviderServer } from "../helpers/provider-http-transport.ts";
 import { createFixture, readyLogin } from "./device-authorization-api-fixture.ts";
