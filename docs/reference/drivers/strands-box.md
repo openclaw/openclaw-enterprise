@@ -290,7 +290,7 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 - **No repository access.** Without
   `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
 - **Direct API Sources:** No extra grant flag is needed. Attach direct
-  `static_bearer` or verified `manual` OAuth Sources in
+  `static` or verified `manual` OAuth Sources in
   `agent.credentialSources` with safe placeholder names, list each exact DNS
   host on port `443` in `policy.network.endpoints` (IPv4 literals and wildcards
   are rejected), and keep prefixes disjoint across bindings and public routes.

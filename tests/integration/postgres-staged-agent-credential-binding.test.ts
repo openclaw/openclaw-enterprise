@@ -3525,7 +3525,7 @@ test(
           {
             namespaceId,
             displayName: "Box Stripe Direct API",
-            mode: "static_bearer",
+            mode: "static",
             destinations: [
               { host: "api.stripe.com", port: 443, path: "/v1/charges/**", method: "GET" },
               { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
@@ -3542,7 +3542,7 @@ test(
           {
             namespaceId,
             displayName: "Box OpenAI Overlap API",
-            mode: "static_bearer",
+            mode: "static",
             destinations: [{ host: "api.openai.com", port: 443, path: "/v1/**", method: "GET" }],
           },
           201,
@@ -6547,7 +6547,7 @@ test(
               directRequest(
                 "PATCH",
                 `/connection-templates/${crmTemplateV1.id}`,
-                { mode: "static_bearer", destinations },
+                { mode: "static", destinations },
                 200,
               );
             // The subtree denies both a narrower HEAD and a HEAD at the subtree base.

@@ -1538,7 +1538,7 @@ test(
       {
         namespaceId,
         displayName: "Direct Google API",
-        mode: "static_bearer",
+        mode: "static",
         destinations: [{ ...discovery, method: "GET" }],
       },
       app,
@@ -1613,7 +1613,7 @@ test(
       "PATCH",
       `/connection-templates/${directTemplateId}`,
       {
-        mode: "static_bearer",
+        mode: "static",
         destinations: [{ ...discovery, method: "GET", path: directPath }],
       },
       app,

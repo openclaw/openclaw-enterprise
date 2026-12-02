@@ -3374,7 +3374,7 @@ test(
       const template = await tightened.request("POST", "/connection-templates", {
         namespaceId,
         displayName: `Direct GET ${path}`,
-        mode: "static_bearer",
+        mode: "static",
         destinations: [{ host: "api.github.com", port: 443, path, method: "GET" }],
       });
       assert.equal(template.statusCode, 201, template.body);
@@ -4021,7 +4021,7 @@ test(
     const ghUserTemplate = await active.request("POST", "/connection-templates", {
       namespaceId,
       displayName: "GitHub User Direct API",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ host: "api.github.com", port: 443, path: "/user", method: "GET" }],
     });
     assert.equal(ghUserTemplate.statusCode, 201, ghUserTemplate.body);
@@ -4058,7 +4058,7 @@ test(
       const template = await coexistBox.request("POST", "/connection-templates", {
         namespaceId,
         displayName: `GitHub Repo Overlap Direct API ${access}`,
-        mode: "static_bearer",
+        mode: "static",
         destinations: [{ host: "api.github.com", port: 443, path, method: "GET" }],
       });
       assert.equal(template.statusCode, 201, template.body);
