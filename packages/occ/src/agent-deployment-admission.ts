@@ -679,7 +679,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     const injections: CredentialInjectionPolicy[] = [];
     const agentCeiling: DeploymentRequestMatch[] = [];
     const replacedL4Port443 = new Set<string>();
-    const environments = new Set<string>(reservedEnvironments);
+    const environments = new Set<string>();
     function reserveEnvironment(name: string): void {
       const expanded = expandEnvironmentNames(name);
       if (expanded.some((candidate) => environments.has(candidate))) {
@@ -764,7 +764,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
     }
     for (const { environment, source, destinations } of directBindings) {
-      if (!isAllowedDirectCredentialEnvironment(environment)) {
+      // Configuration and Secret binding names are reserved against direct bindings only, so
+      // Agents without one keep the model, Plugin and repository names they deployed with.
+      if (
+        !isAllowedDirectCredentialEnvironment(environment) ||
+        expandEnvironmentNames(environment).some((name) => reservedEnvironments.has(name))
+      ) {
         throw new ResourceStateConflictError(
           "Credential bindings require distinct environment variables.",
         );
