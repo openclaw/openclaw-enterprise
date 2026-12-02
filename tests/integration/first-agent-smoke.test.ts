@@ -547,6 +547,14 @@ case "$6" in
       error=$SMOKE_SNAPSHOT_ERROR
     else
       /bin/cat "$SMOKE_REPLICASET_PROJECTION"
+      if [ -n "$SMOKE_REPLICASET_STALL" ]; then
+        exec "$SMOKE_TEST_NODE" -e '
+          const fs = require("node:fs");
+          const marker = process.env.SMOKE_REPLICASET_STALL;
+          fs.writeFileSync(marker, String(process.pid));
+          setTimeout(() => fs.appendFileSync(marker, " expired"), 10_000);
+        '
+      fi
       error=$SMOKE_REPLICASET_ERROR
     fi
     if [ -n "$error" ]; then
@@ -763,7 +771,7 @@ esac
     harnessFields?: string[];
     podName?: string;
     snapshot?: { name: string; stdout?: string; stderr?: string; fields?: string };
-    replicaSet?: { stdout: string; stderr?: string; fields?: string };
+    replicaSet?: { stdout: string; stderr?: string; fields?: string; stall?: true };
   }[] = [
     {
       label: "initial Harness is Ready before Gateway creation",
@@ -829,6 +837,11 @@ esac
       label: "valid ReplicaSet without a verified snapshot",
       snapshot: { name: configMap, stdout: splitTiming.snapshot.stdout.replace("true", "false") },
       replicaSet: { stdout: replicaSetOutput },
+    },
+    {
+      ...splitTiming,
+      label: "stalled ReplicaSet preserves snapshot timing",
+      replicaSet: { stdout: replicaSetOutput, stall: true },
     },
     ...invalidReplicaSets.map(([label, stdout, stderr]) => ({
       ...splitTiming,
@@ -1022,8 +1035,13 @@ esac
           await writeFile(podList, JSON.stringify({ items: observation.items }));
           await writeFile(snapshotProjection, observation.snapshot?.stdout ?? "");
           await writeFile(replicaSetProjection, observation.replicaSet?.stdout ?? "");
+          const stallMarker = observation.replicaSet?.stall
+            ? join(directory, "stalled-replicaset.pid")
+            : undefined;
           const result = await withEnvironment(
             {
+              SMOKE_TEST_NODE: process.execPath,
+              SMOKE_REPLICASET_STALL: stallMarker,
               SMOKE_SNAPSHOT_ERROR: observation.snapshot?.stderr,
               SMOKE_REPLICASET_ERROR: observation.replicaSet?.stderr,
             },
@@ -1061,6 +1079,11 @@ esac
           }
           assert.deepEqual(lines.splice(0), expected, observation.label);
           assert.deepEqual(warnings, [], observation.label);
+          if (stallMarker) {
+            const pid = await readFile(stallMarker, "utf8");
+            assert.match(pid, /^[1-9][0-9]*$/u, observation.label);
+            assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" });
+          }
         }
         // Timing must neither convert a selection failure to success nor log either candidate.
         await writeFile(podList, JSON.stringify({ items: [pod, pod] }));
