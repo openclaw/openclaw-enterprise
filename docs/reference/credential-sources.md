@@ -79,6 +79,10 @@ The caller needs `credential_source:create` on a ready Namespace. The response c
 
 Exact GET requires `credential_source:read` and returns all nonsecret metadata for that Source, even when TokenService cannot report refresh status. List requires Namespace `read` and includes only Sources the caller may read. A Source's saved `ready` state does not establish whether a particular deployment can use it.
 
+An OAuth Source in `registering` is still waiting for enrollment to finish. It
+cannot supply credentials. If enrollment failed, an administrator can disconnect
+the Source from Credentials before starting again.
+
 OCC uses the recorded TokenService instance for Source status, replacement, refresh, and deletion.
 
 An associated Source reports `connectionTemplateId`. For Template-based OAuth, `OAuthCredentialSource.consent` records the original Template version, OAuth client, principal and scopes. A successful Codex device login creates a `builtin_codex` Source with trusted account metadata and the fixed issuer/client preset. It needs no Template. Both kinds expose only nonsecret metadata.
