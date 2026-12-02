@@ -186,11 +186,11 @@ For `channel-proxy-move-deploy-a`, two log samples share the remaining time.
 The test reports `channelPrepareMs` for the longest channel preparation in the Worker sample.
 That time includes `channelWaitInstalledMs` when the Worker waits for the proxy configuration.
 
-During the channel move, `predecessorHarnessStopMs` gives the longest successful
-stop of the previous active Harness in the sampled Worker passes. It starts after
-the old Gateway is gone and ends before the Worker retires the channel. The two
-longest intervals can come from different passes. A short log sample can miss
-the stop entirely.
+For a dedicated Kubernetes replacement, `predecessorHarnessStopMs` gives the
+longest successful call to stop the active predecessor's Harness in the sample.
+The call runs after Gateway removal and before the Worker removes staged
+credentials or retires the channel. The longest stop and the longest channel
+preparation can come from different passes. The sample can miss the stop.
 
 The Harness log shows when the workspace node reported a connection.
 

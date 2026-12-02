@@ -170,11 +170,12 @@ The worker emits fixed operational event classes through the same logger:
   calls within the pass, including calls that fail. A step that did not run has no
   field. Do not add these durations together or add them to `prepareMs`.
 
-  On dedicated Kubernetes replacements, `predecessorHarnessStopMs` measures
-  the active predecessor's Harness shutdown. The Worker starts the monotonic
-  timer after the old Gateway Pods are gone. It records the duration only if
-  Harness shutdown returns successfully, before channel retirement. This time
-  is part of `prepareMs`.
+  During a dedicated Kubernetes replacement, `predecessorHarnessStopMs`
+  measures the Worker’s call to `harness.stop` for the active predecessor.
+  The timer starts after the old Gateway Pods are gone. A successful return
+  records the duration, including any cleanup inside that call. Later removal
+  of staged credentials and channel retirement are outside the timer. This
+  interval is part of `prepareMs`. Paths that skip the call omit the field.
 
   On a replacement, `predecessorStoppingAtMs` gives the Unix time in milliseconds
   when the database first recorded the old revision entering the

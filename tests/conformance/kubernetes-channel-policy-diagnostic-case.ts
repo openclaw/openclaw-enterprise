@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mock } from "node:test";
 import { CHANNEL_EGRESS_IMAGE } from "../../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts";
+import type { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { createOccLogger, createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
 import { ControllerWorker } from "../../apps/controller/src/worker.ts";
 import type { ClaimedWork } from "../../packages/occ/src/index.ts";
@@ -170,6 +171,18 @@ export async function checkChannelPolicyDiagnostic() {
   let failStop = true;
   let harnessMs = 17;
   const clock = mock.method(performance, "now", () => elapsed);
+  // Simulate latency at the Credential Proxy cleanup boundary. This revision has no
+  // staged credentials, so the real cleanup returns immediately.
+  const compute = driver as unknown as KubernetesComputeDriver;
+  const remove = compute["removeStagedCredentialDeployment"].bind(compute);
+  let delayedRemoval = false;
+  compute["removeStagedCredentialDeployment"] = (...args: Parameters<typeof remove>) => {
+    if (args[0] === serving) {
+      delayedRemoval = true;
+      elapsed += 200;
+    }
+    return remove(...args);
+  };
   const listPods = clients.core.listNamespacedPod;
   clients.core.listNamespacedPod = async (request) => {
     const selector = request.labelSelector ?? "";
@@ -243,6 +256,7 @@ export async function checkChannelPolicyDiagnostic() {
     assert.equal(Object.hasOwn(failed, "predecessorHarnessStopMs"), false);
     failStop = false;
     const first = await prepare(2, generic);
+    assert.ok(delayedRemoval);
     assert.equal(first.predecessorHarnessStopMs, 17);
     assert.equal(Object.hasOwn(first, "channelWaitInstalledMs"), false);
     assert.equal(
