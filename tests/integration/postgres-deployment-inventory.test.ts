@@ -168,7 +168,13 @@ test(
       const reply = await inject("GET", path);
       const queries = sql.mock.callCount() - before;
       assert.equal(reply.statusCode, 200, reply.body);
-      return { revisions: reply.json().data as { deploymentStatus: string | null }[], queries };
+      return {
+        revisions: reply.json().data as {
+          deploymentStatus: string | null;
+          deploymentErrorCode: string | null;
+        }[],
+        queries,
+      };
     };
     const small = await read();
     assert.equal(small.revisions.length, 1);
@@ -190,5 +196,15 @@ test(
       populated.queries <= small.queries + 2,
       `a page of settled revisions must not add per-revision queries (${small.queries} to ${populated.queries})`,
     );
+
+    // An unclaimed queued revision keeps its own attempt read, so it still reports queued, not running.
+    const queuedBefore = populated.revisions.filter(
+      ({ deploymentStatus }) => deploymentStatus === "queued",
+    ).length;
+    await appendRevisionHistory(pool, revision.id, principal.id, settled + 1, 1, "queued");
+    const waiting = await read();
+    const queued = waiting.revisions.filter(({ deploymentStatus }) => deploymentStatus === "queued");
+    assert.equal(queued.length, queuedBefore + 1);
+    assert.ok(queued.every(({ deploymentErrorCode }) => deploymentErrorCode === null));
   },
 );
