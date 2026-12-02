@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
+import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
 import {
   AgentResponse,
@@ -9,6 +10,7 @@ import {
   type ChannelDirectoryLookupInput,
   type ChannelDirectoryResult,
   type ChannelDriver,
+  type ChannelProviderDriver,
   type Restriction,
 } from "../../packages/contracts/src/index.ts";
 import { ChannelDirectoryError, DriverSelectionError } from "../../packages/occ/src/index.ts";
@@ -34,12 +36,12 @@ type ProviderResult = Omit<ChannelDirectoryResult, "candidates"> & {
 };
 
 async function configuredController(
-  secretDriver: ReturnType<typeof createTestSecretDriver>,
-  qualified: () => boolean = () => true,
+  options: Pick<ControllerAppOptions, "secretDriver" | "channelDrivers">,
+  qualified = () => true,
 ) {
   const fixture = await createInjectedControllerFixture(
     {
-      secretDriver,
+      ...options,
       gatewayStartupSourceDelivery: (compute, owner) =>
         compute.id === "compute-integration" &&
         owner instanceof OCCTokenServiceDriver &&
@@ -50,18 +52,25 @@ async function configuredController(
   return { fixture, request: requestForFixture(fixture) };
 }
 
-test("Channel directory accepts Slack's null terminal cursor without losing prior matches", async () => {
-  const secretDriver = createTestSecretDriver();
+async function directoryFixture(
+  namespaceName: string,
+  token: string,
+  channelDrivers: readonly ChannelProviderDriver[],
+  secretDriver = createTestSecretDriver(),
+) {
   const { controller, fixture, namespace } = await readyNamespaceFixture(
-    await configuredController(secretDriver),
-    "slack-terminal-cursor",
+    await configuredController({ secretDriver, channelDrivers }),
+    namespaceName,
   );
-  const { source } = await enrollStaticSource(
-    controller,
-    namespace.id,
-    "directory-bot",
-    "xoxb-directory-fixture",
-  );
+  const { source } = await enrollStaticSource(controller, namespace.id, "directory-bot", token);
+  assert(fixture.controller, "bootstrap must create the controller");
+  const path = `/namespaces/${namespace.id}/channel-directory/lookup`;
+  const lookup = (body: Record<string, unknown>) =>
+    controller.request("POST", path, { body: { sourceId: source.id, ...body } });
+  return { occ: fixture.controller, lookup };
+}
+
+test("Channel directory accepts Slack's null terminal cursor without losing prior matches", async () => {
   let terminalCursor: null | number = null;
   const driver = new SlackChannelDriver(async (url) => {
     const request = new URL(url instanceof Request ? url.url : url);
@@ -81,11 +90,11 @@ test("Channel directory accepts Slack's null terminal cursor without losing prio
       response_metadata: { next_cursor: secondPage ? terminalCursor : "page-two" },
     });
   });
-  assert(fixture.controller, "bootstrap must create the controller");
-  fixture.controller.installChannelDrivers([{ provider: "slack", driver }]);
-  const path = `/namespaces/${namespace.id}/channel-directory/lookup`;
-  const body = { provider: "slack", sourceId: source.id, kind: "channels", query: "ann" };
-  const found = await controller.request("POST", path, { body });
+  const { lookup } = await directoryFixture("slack-terminal-cursor", "xoxb-directory-fixture", [
+    { provider: "slack", driver },
+  ]);
+  const body = { provider: "slack", kind: "channels", query: "ann" };
+  const found = await lookup(body);
   assert.deepEqual(checkedInjectedBody(found, 200, ChannelDirectoryLookupResponse).data, {
     workspaceId: "TWORKSPACE",
     candidates: [
@@ -96,7 +105,7 @@ test("Channel directory accepts Slack's null terminal cursor without losing prio
   });
   // Accepting the documented null sentinel must not accept arbitrary cursor types.
   terminalCursor = 7;
-  const invalid = await controller.request("POST", path, { body });
+  const invalid = await lookup(body);
   checkedInjectedError(invalid, 503, "CHANNEL_DIRECTORY_INVALID_RESPONSE");
 });
 
@@ -110,16 +119,6 @@ test("Channel directory lookup reaches only the named provider's Driver", async 
     secretReads += 1;
     return withValue(ref, use);
   };
-  const { controller, fixture, namespace } = await readyNamespaceFixture(
-    await configuredController(secretDriver),
-    "channel-provider-dispatch",
-  );
-  const { source } = await enrollStaticSource(
-    controller,
-    namespace.id,
-    "directory-bot",
-    "xoxb-provider-dispatch",
-  );
   const slackCalls: string[] = [];
   const slack = new SlackChannelDriver(async (url) => {
     const request = new URL(url instanceof Request ? url.url : url);
@@ -157,7 +156,15 @@ test("Channel directory lookup reaches only the named provider's Driver", async 
       return { workspaceId: input.context?.team ?? "", candidates: [], complete: true };
     },
   };
-  assert(fixture.controller, "bootstrap must create the controller");
+  const { occ, lookup: requestLookup } = await directoryFixture(
+    "channel-provider-dispatch",
+    "xoxb-provider-dispatch",
+    [
+      { provider: "slack", driver: slack },
+      { provider: "other", driver: other },
+    ],
+    secretDriver,
+  );
   // OCC refuses a lookup schema that is open or that Driver configuration schemas would refuse
   // (malformed keywords, unknown formats, bad patterns) when it installs the set, not per request.
   const closed = { type: "object", additionalProperties: false };
@@ -169,19 +176,14 @@ test("Channel directory lookup reaches only the named provider's Driver", async 
   ]) {
     assert.throws(
       () =>
-        fixture.controller!.installChannelDrivers([
+        occ.installChannelDrivers([
           { provider: "other", driver: { ...other, directoryContextSchema } },
         ]),
       DriverSelectionError,
     );
   }
-  fixture.controller.installChannelDrivers([
-    { provider: "slack", driver: slack },
-    { provider: "other", driver: other },
-  ]);
-  const path = `/namespaces/${namespace.id}/channel-directory/lookup`;
-  const lookup = (body: Record<string, unknown>) =>
-    controller.request("POST", path, { body: { sourceId: source.id, kind: "users", ...body } });
+
+  const lookup = (body: Record<string, unknown>) => requestLookup({ kind: "users", ...body });
 
   // Clients written before provider selection send no provider; they keep reaching Slack.
   const legacy = await lookup({ query: "mem" });
@@ -256,32 +258,18 @@ test("Channel directory lookup reaches only the named provider's Driver", async 
 });
 
 test("Slack directory refuses a non-bot Source before sending its value to Slack", async () => {
-  const secretDriver = createTestSecretDriver();
-  const { controller, fixture, namespace } = await readyNamespaceFixture(
-    await configuredController(secretDriver),
-    "slack-directory-token-role",
-  );
   const unrelatedValue = `unrelated-static-credential-${randomUUID()}`;
-  const { source } = await enrollStaticSource(
-    controller,
-    namespace.id,
-    "directory-bot",
-    unrelatedValue,
-  );
   let transportRequests = 0;
   const driver = new SlackChannelDriver(async () => {
     transportRequests += 1;
     return Response.json({ ok: false, error: "invalid_auth" });
   });
-  assert(fixture.controller, "bootstrap must create the controller");
-  fixture.controller.installChannelDrivers([{ provider: "slack", driver }]);
+  const { lookup } = await directoryFixture("slack-directory-token-role", unrelatedValue, [
+    { provider: "slack", driver },
+  ]);
 
   // Exact Source authorization permits its use, but does not identify it as a Slack bot token.
-  const refused = await controller.request(
-    "POST",
-    `/namespaces/${namespace.id}/channel-directory/lookup`,
-    { body: { sourceId: source.id, kind: "users", query: "member" } },
-  );
+  const refused = await lookup({ kind: "users", query: "member" });
   const { error } = checkedInjectedError(refused, 400, "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED");
   assert.equal(
     error.message,
@@ -297,7 +285,7 @@ test("Channel directory lookup checks the exact edit target and Source before an
   const originalWithValue = secretDriver.privateSecrets.withValue.bind(secretDriver.privateSecrets);
   let revokeOnRead: Restriction | undefined;
   let qualified = true;
-  const controller = await configuredController(secretDriver, () => qualified);
+  const controller = await configuredController({ secretDriver }, () => qualified);
   const fixture = controller.fixture;
   let custodyReads = 0;
   secretDriver.privateSecrets.withValue = (ref, use) =>

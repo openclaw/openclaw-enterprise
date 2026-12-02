@@ -231,6 +231,9 @@ export async function createInjectedControllerFixture(
       ...(controller
         ? { controller }
         : {
+            ...(options.channelDrivers === undefined
+              ? {}
+              : { channelDrivers: options.channelDrivers }),
             createController(installation) {
               const baseState = new InMemoryPlatformState({
                 auditSink,
@@ -246,9 +249,6 @@ export async function createInjectedControllerFixture(
                   : { gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery }),
                 ...(options.backends === undefined ? {} : { backends: options.backends }),
               });
-              if (options.channelDrivers) {
-                controller.installChannelDrivers(options.channelDrivers);
-              }
               if (options.backends?.length) {
                 // Association alone must never provision an upstream account or credential.
                 const backend = options.backends[0]!;
