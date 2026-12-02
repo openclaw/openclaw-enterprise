@@ -200,9 +200,9 @@ export function workspaceSetupFixture(
   for (const target of [
     { name: namespace, plane: "execution" },
     { name: control, plane: "control" },
-  ]) {
+  ] as const) {
     for (const policy of driver.networkPolicies({ namespaceId: tenant.id }, target)) {
-      save(policy);
+      save({ ...policy });
     }
   }
   const read =
