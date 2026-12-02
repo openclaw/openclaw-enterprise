@@ -1054,6 +1054,33 @@ export function registerDeploymentPolicyCases(): void {
     };
     assert.deepEqual(validateDeploymentPolicy(policy, context), []);
 
+    // A direct Source request must use port 443, even when the Source and ceiling allow another.
+    const port8443: DeploymentRequestMatch = { ...request, ports: [{ from: 8443, to: 8443 }] };
+    assert.deepEqual(
+      validateDeploymentPolicy(
+        {
+          ...policy,
+          networkAccessPolicy: { allowed: [port8443] },
+          injectionPolicies: [{ bindingRef: binding.bindingRef, allowedRequests: [port8443] }],
+        },
+        {
+          ...context,
+          ceiling: [{ ...context.ceiling[0]!, ports: [{ from: 8443, to: 8443 }] }],
+          authorityForBinding: () => ({
+            destinations: [{ host: "api.example.org", port: 8443, path: "/v1/**", method: null }],
+            allowedRequests: [port8443],
+            projection: { environment: "REST_API_TOKEN", presentation: "bearer" },
+          }),
+        },
+      ).map(({ path, message }) => [path, message]),
+      [
+        [
+          "/injectionPolicies/0/allowedRequests/0",
+          "A direct credential Source request needs a DNS host, port 443 and a standard HTTP method.",
+        ],
+      ],
+    );
+
     // Disallowed HTTP method on manual OAuth destination is rejected by sourceCoversRequest.
     const postRequest: DeploymentRequestMatch = {
       ...request,

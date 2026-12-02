@@ -201,6 +201,23 @@ export function isDirectTemplateDnsHost(host: string): boolean {
   return host.length <= 253 && dnsHostPattern.test(host);
 }
 
+/** A request for a direct credential Source: one DNS host, port 443 only and a standard HTTP method. */
+export function isDirectCredentialSourceRequest(request: {
+  readonly host: string;
+  readonly ports: readonly { readonly from: number; readonly to: number }[];
+  readonly requestPolicy?: { readonly type: string; readonly method: string };
+}): boolean {
+  const { host, ports, requestPolicy } = request;
+  return (
+    isDirectTemplateDnsHost(host) &&
+    ports.length === 1 &&
+    ports[0]?.from === 443 &&
+    ports[0]?.to === 443 &&
+    requestPolicy?.type === "http" &&
+    isStandardHttpMethod(requestPolicy.method)
+  );
+}
+
 /** Accept an exact DNS name or canonical RFC 1918 IPv4 address. */
 export function isApprovedDestinationHost(host: string): boolean {
   if (isDirectTemplateDnsHost(host)) {
