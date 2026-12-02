@@ -124,6 +124,8 @@ file cannot prove that the Sandbox let the Agent open it.
 
 The Gateway keeps three SQLite files beside the delivery queue. Each
 file is on the Agent's state volume. The files survive a Gateway restart.
+The Gateway does not wait for the disk on each write. If the node
+crashes, the queue and these files can lose the writes of the last moments.
 
 - `native-attempts.sqlite` stores each native attempt ID as a hash. It
   prevents a second admission of the same attempt. Its limit is 64 MiB.

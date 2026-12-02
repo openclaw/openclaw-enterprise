@@ -129,7 +129,9 @@ function openQueue(command, directory = defaultPaths.queueDirectory) {
     }
     db.exec(`
       PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
+      -- A commit must not wait for the disk on the Gateway's event loop. The
+      -- log keeps commits across a Gateway crash; a node crash can lose the last ones.
+      PRAGMA synchronous = NORMAL;
       PRAGMA max_page_count = 1024;
       CREATE TABLE IF NOT EXISTS observations (
         scope TEXT NOT NULL,
@@ -163,7 +165,7 @@ function openToolStore(directory, filename, pages) {
     db.exec(`
       PRAGMA page_size = 4096;
       PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
+      PRAGMA synchronous = NORMAL;
       PRAGMA max_page_count = ${pages};
     `);
     if (
