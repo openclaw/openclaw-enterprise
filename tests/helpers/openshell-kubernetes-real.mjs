@@ -168,7 +168,7 @@ const requiredWorkspaceMounts = Object.freeze([
     mountPath: "/sandbox/.openclaw-runtime/home/.codex/generated_images",
     readOnly: false,
   },
-  { subPath: "workspace", mountPath: "/sandbox/enterprise", readOnly: false },
+  { subPath: "workspace", mountPath: "/sandbox/oce/workspace", readOnly: false },
 ]);
 
 // The OpenShell proof's installation cleanups, each its own registration on a bounded teardown
@@ -774,7 +774,6 @@ function createOpenShellSandboxConfiguration({
   configuration.drivers.sandbox = {
     id: "sandbox-openshell-kubernetes",
     configuration: {
-      integrationMode: "legacy",
       gateway: {
         readiness: {
           serviceName: "openshell-gateway",
@@ -799,7 +798,7 @@ function createOpenShellSandboxConfiguration({
         sandboxDataMount: {
           claimName: "workspace-placeholder",
           subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
+          mountPath: "/sandbox/oce/workspace",
           readOnly: false,
         },
         userNamespaces: false,
@@ -819,7 +818,6 @@ function createOpenShellSandboxConfiguration({
           },
         ],
       },
-      sandboxNamePrefix: "os",
     },
   };
   configuration.drivers.sandbox.configuration.kubernetes.agentResources.requests[

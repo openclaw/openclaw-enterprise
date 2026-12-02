@@ -1,4 +1,5 @@
 import { inferenceKeyDestination } from "../../packages/contracts/src/index.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { createReplacementNodeObservation } from "./openshell-workspace-node-observation.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { runOpenShellStage } from "./openshell-stage.ts";
@@ -1500,7 +1501,7 @@ function createIntegrationSandboxDriverFactory(
         options.kubernetes.sandboxDataMount = {
           claimName: workspace.claimName,
           subPath: workspace.subPath,
-          mountPath: "/sandbox/enterprise",
+          mountPath: "/sandbox/oce/workspace",
           readOnly: false,
         };
       }
@@ -1540,7 +1541,7 @@ function createIntegrationSandboxDriverFactory(
           },
         ];
       }
-      return new OpenShellSandboxDriver(options, {
+      return new ManagedOpenShellSandbox(options, {
         id: selection.id,
         implementation: "openshell",
         backend: backendFor(gatewayClient),
@@ -1549,7 +1550,7 @@ function createIntegrationSandboxDriverFactory(
 
     // Preserve the real Driver's HOME so Compute and the Harness agree on hook paths.
     // These configuration and identity methods perform no gateway I/O.
-    const configurationDriver = new OpenShellSandboxDriver(selection.configuration, {
+    const configurationDriver = new ManagedOpenShellSandbox(selection.configuration, {
       id: selection.id,
       implementation: "openshell",
       backend: backendFor(undefined),
@@ -1562,7 +1563,7 @@ function createIntegrationSandboxDriverFactory(
       facets: Object.freeze(["networking", "filesystem", "process"]),
       networkPolicy: { live: true, wildcards: true, portRanges: true },
       admitNetworkPolicy(additions, version, defaults) {
-        return new OpenShellSandboxDriver(selection.configuration, {
+        return new ManagedOpenShellSandbox(selection.configuration, {
           id: selection.id,
           implementation: "openshell",
           backend: backendFor(undefined),
