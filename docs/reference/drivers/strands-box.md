@@ -310,11 +310,14 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 - **Live rotation.** Box reads refreshed GitHub App and OAuth tokens from the
   Pod's credential service without restarting the Pod. On a conflicting Secret
   write, the Driver reads the latest Secret and resolves the token again. Each
-  material or refresh file can hold up to 64 KiB of UTF-8 JSON. An oversized
-  renewal leaves the previous file in place. Updating a static model or API
-  Source returns `409` while an active or retained revision references it. To
-  rotate a static key, retire the revision, update the Source and deploy a new
-  revision under the same registration.
+  material or refresh file can hold up to 64 KiB of UTF-8 JSON. Each delivered
+  secret value (model keys, direct API keys, and refreshed tokens) must be
+  16–4096 printable non-whitespace ASCII characters (`0x21`–`0x7E`, no spaces,
+  control characters, or non-ASCII bytes) and must not start with
+  `strands_box_`. An oversized renewal leaves the previous file in place.
+  Updating a static model or API Source returns `409` while an active or
+  retained revision references it. To rotate a static key, retire the revision,
+  update the Source and deploy a new revision under the same registration.
 - **Withdrawal.** OCC refuses new HTTP chats when you withdraw the model Source.
   Withdrawing only a GitHub App or direct API Source leaves the model eligible
   for chat. After any Source withdrawal, the next refresh check refuses delivery

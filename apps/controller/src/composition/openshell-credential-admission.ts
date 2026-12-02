@@ -26,7 +26,10 @@ import {
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
 import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell.ts";
-import { compileOpenShellCredentialPolicy } from "../drivers/sandbox/openshell-credential-policy.ts";
+import {
+  compileOpenShellCredentialPolicy,
+  openShellHostedPluginMethodLimits,
+} from "../drivers/sandbox/openshell-credential-policy.ts";
 import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell-git-network-policy.ts";
 import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-app-source.ts";
 
@@ -77,14 +80,16 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
       sandbox.admitNetworkPolicy([], 1).defaults,
       proxy.nativeSourceOwner,
     );
-    // OpenShell also accepts HEAD for a GET rule. Check the whole compiled route
-    // against this Source's Template before its method constraints are discarded.
+    // OpenShell also accepts HEAD for a GET rule unless deny_rules explicitly blocks HEAD.
+    // Direct credential_source GET-only routes emit explicit HEAD deny_rules via
+    // openShellHostedPluginMethodLimits; check any remaining GET route against the Source's Template.
     for (const route of credentialRoutes) {
       if (
         (route.binding.consumer.kind !== "plugin" &&
           route.binding.consumer.kind !== "credential_source") ||
         route.protocol !== "rest" ||
-        !route.rules.some(({ allow }) => allow.method === "GET")
+        !route.rules.some(({ allow }) => allow.method === "GET") ||
+        openShellHostedPluginMethodLimits(route).deny_rules !== undefined
       ) {
         continue;
       }

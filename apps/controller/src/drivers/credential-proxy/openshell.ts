@@ -313,9 +313,11 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     },
   ): Promise<void> {
     const { client, workspace, signal } = input;
+    if (!this.sourceRevisionResolver) {
+      throw new OpenShellCredentialDeliveryRefusedError();
+    }
     const repositoryProvider =
       input.name === openShellProjectedCredentialProviderName(input.sourceRef.id, "GITHUB_TOKEN");
-    const checkRecipients = repositoryProvider || this.sourceRevisionResolver !== undefined;
     const listRecipients = async () => {
       if (!client.listSandboxes) {
         throw new OpenShellCredentialDeliveryRefusedError();
@@ -344,9 +346,6 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       return recipients;
     };
     const listAuthorizedRecipients = async () => {
-      if (!checkRecipients) {
-        return undefined;
-      }
       const recipients = await listRecipients();
       for (const { sandbox } of recipients) {
         if (sandbox.configurationActivated !== false) {
@@ -399,7 +398,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         });
       }
     } else {
-      for (const { sandbox, sandboxId } of recipients ?? (await listRecipients())) {
+      for (const { sandbox, sandboxId } of recipients) {
         targets.push({ sandboxId, sandboxName: sandbox.name });
       }
     }

@@ -1,10 +1,11 @@
+import { CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT } from "../compute/kubernetes/runtime-entrypoints.ts";
 import { managedCredentialAliasesEnvironment } from "./openshell-plugin-runtime.ts";
 
 /** The canonical Sandbox process stays idle until Compute activates its prepared launch. */
 export function stagedHarnessSupervisor(
   command: readonly string[],
   workerRepositories?: readonly string[],
-  forwardDirectPlaceholders = false,
+  forwardDirectPlaceholders: boolean | "codex" = false,
 ): string {
   if (!forwardDirectPlaceholders) {
     return String.raw`
@@ -127,6 +128,7 @@ const server = net.createServer((peer) => {
       const environment = { ...process.env };
       delete environment.OPENCLAW_NODE_WORKER_EXECUTION;
       delete environment.OCE_CODEX_CHATGPT_ACCOUNT;
+      delete environment[${JSON.stringify(CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT)}];
       delete environment[${JSON.stringify(managedCredentialAliasesEnvironment)}];
       const pluginAliases = {};
       const toolData = {};
@@ -198,7 +200,11 @@ const server = net.createServer((peer) => {
         for (const key of [...directCredentialPlaceholders.keys()].sort()) {
           orderedPlaceholders[key] = directCredentialPlaceholders.get(key);
         }
-        toolData.directCredentialPlaceholders = JSON.stringify(orderedPlaceholders);
+        ${
+          forwardDirectPlaceholders === "codex"
+            ? `environment[${JSON.stringify(CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT)}] = JSON.stringify(orderedPlaceholders);`
+            : `toolData.directCredentialPlaceholders = JSON.stringify(orderedPlaceholders);`
+        }
       }
       if (Object.keys(toolData).length > 0) {
         environment.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify({

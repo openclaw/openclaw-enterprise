@@ -16002,6 +16002,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ) {
       openShellProgram = "pat";
     }
+    const hasDirectBindings =
+      sandbox?.implementation === "openshell" &&
+      revision.credentialDeployment?.bindings.some(
+        ({ consumer }) => consumer.kind === "credential_source",
+      ) === true;
     return {
       providerOwned,
       protected: this.hasProtectedCodexAdmission(revision),
@@ -16011,6 +16016,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       ...(revision.egressPlan?.repositoryGitAuthorization === "network-policy" && {
         nativeGit: true,
       }),
+      ...(hasDirectBindings && { directCredentialShellEnv: true }),
     };
   }
 

@@ -1861,3 +1861,126 @@ test("staged Box with allowManagedApiSources routes static and rotating direct A
     }
   }
 });
+
+test("strands-box-model rejects duplicate sourceId entries in revision.credentialSources", async () => {
+  const { staged, stagedOptions } = await stagedStockFixture();
+  const baseDeployment = staged.revision.credentialDeployment!;
+  const modelSourceId = baseDeployment.bindings[0]!.sourceRef.id;
+  const directSourceId = "cs_dup_direct";
+  const directBinding = {
+    bindingRef: `credential_source:${directSourceId}`,
+    sourceRef: {
+      kind: "credential_source" as const,
+      namespaceId: staged.namespace.id,
+      id: directSourceId,
+    },
+    consumer: { kind: "credential_source" as const, sourceId: directSourceId },
+    projection: { environment: "STRIPE_API_KEY", presentation: "bearer" as const },
+  };
+  const directRequest = {
+    subject: "agent" as const,
+    host: "api.stripe.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/charges" },
+  };
+  const apiDriver = new StrandsBoxSandboxDriver(
+    {
+      ...stagedOptions,
+      kubernetes: {
+        ...stagedOptions.kubernetes,
+        stockLauncher: {
+          ...stagedOptions.kubernetes.stockLauncher,
+          agentGrants: [
+            {
+              ...stagedOptions.kubernetes.stockLauncher.agentGrants[0]!,
+              allowManagedApiSources: true,
+            },
+          ],
+        },
+      },
+      policy: {
+        network: {
+          endpoints: [
+            ...stagedOptions.policy.network.endpoints,
+            { host: "api.stripe.com", ports: [443] },
+          ],
+        },
+      },
+    },
+    {
+      id: staged.revision.sandboxDriverId!,
+      authentication: { mode: "inCluster" },
+      dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+      routing: gatewayRouting,
+    },
+  );
+  const tokenServiceInstanceId =
+    staged.revision.harnessAuth.method === "credential_source"
+      ? staged.revision.harnessAuth.tokenServiceInstanceId!
+      : "ts";
+  const dupRevision = {
+    ...staged.revision,
+    credentialDeployment: {
+      ...baseDeployment,
+      bindings: [baseDeployment.bindings[0]!, directBinding],
+      injectionPolicies: [
+        baseDeployment.injectionPolicies[0]!,
+        { bindingRef: directBinding.bindingRef, allowedRequests: [directRequest] },
+      ],
+      networkAccessPolicy: {
+        allowed: [...baseDeployment.networkAccessPolicy.allowed, directRequest],
+      },
+    },
+    credentialSources: [
+      {
+        sourceId: modelSourceId,
+        sourceType: "static" as const,
+        tokenServiceInstanceId,
+      },
+      {
+        sourceId: modelSourceId,
+        sourceType: "static" as const,
+        tokenServiceInstanceId,
+      },
+    ],
+  };
+  await assert.rejects(apiDriver.prepareStagedHarness({ ...staged, revision: dupRevision }, []), {
+    code: "SANDBOX_HARNESS_UNSUPPORTED",
+  });
+});
+
+test("stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores prototype properties", async (t) => {
+  const dir = await temporaryDirectory(t, "strands-credsd-proto-");
+  const socketPath = join(dir, "credsd.sock");
+  const refreshPath = join(dir, "tokens.json");
+  await writeFile(refreshPath, JSON.stringify({ tokens: {} }));
+  const nowMs = Date.parse("2026-12-01T00:00:00.000Z");
+  const server = await startStockCredsd({
+    socketPath,
+    refreshPath,
+    now: () => nowMs,
+    credentials: [
+      {
+        credential: "api_proto",
+        sourceId: "constructor",
+        format: "bearer",
+        initial: {
+          version: "v1",
+          value: "initial_valid_token_value_12345",
+          expiresAt: "2026-12-01T01:00:00.000Z",
+        },
+      },
+    ],
+  });
+  t.after(() => server.close());
+  const rpc = credsdClient(socketPath);
+  const res = await rpc({ method: "credential/get", params: { credential: "api_proto" } });
+  assert.deepEqual(res.result, {
+    material: {
+      type: "access_token",
+      token: "initial_valid_token_value_12345",
+      token_type: "Bearer",
+    },
+    expires_at: "2026-12-01T01:00:00.000Z",
+  });
+});

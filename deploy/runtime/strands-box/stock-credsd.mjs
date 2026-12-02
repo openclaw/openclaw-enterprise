@@ -35,7 +35,9 @@ function resolveCurrentToken(entry, refreshPath, nowMs, rotations) {
   const { initial, sourceId } = entry;
   const rotation = rotations.get(sourceId);
   const initialExpiry = Date.parse(initial.expiresAt);
-  const refreshed = refreshPath ? loadRefreshTokens(refreshPath)[sourceId] : undefined;
+  const refreshTokens = refreshPath ? loadRefreshTokens(refreshPath) : undefined;
+  const refreshed =
+    refreshTokens && Object.hasOwn(refreshTokens, sourceId) ? refreshTokens[sourceId] : undefined;
   if (
     !refreshed ||
     typeof refreshed !== "object" ||

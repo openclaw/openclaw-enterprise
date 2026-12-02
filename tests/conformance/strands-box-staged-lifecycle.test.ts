@@ -14,6 +14,7 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
+import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
@@ -2178,4 +2179,376 @@ test("staged Box accepts a 64 KiB refresh and keeps it when renewal grows by one
     message: "Strands Box tokens.json exceeds 65536 bytes.",
   });
   assert.deepEqual(secret(), retained);
+});
+
+test("Strands Box renewal authorizer denies direct OAuth renewal when a pending finite repository withdrawal exists on the same Pod", async (t) => {
+  const installationId = "ins_" + randomUUID();
+  const installation = {
+    id: installationId,
+    name: "Box co-located withdrawal test",
+    createdAt: new Date().toISOString(),
+  };
+  const store = new InMemoryPlatformState();
+  await store.transact((unit) => unit.installations.createInstallation(installation));
+  const secretDriver = createTestSecretDriver();
+  const base = createInstallationDriverConfiguration();
+  const drivers = await loadInstallationFile(t, {
+    ...base,
+    drivers: { ...base.drivers, token_service: { id: "occ", configuration: {} } },
+  });
+  assert.ok(drivers);
+  const runtime = { ...drivers, secretDriver };
+  const bootstrap = new OpenClawController(installation, { state: store });
+  await installTokenServiceDriver(bootstrap, runtime, store);
+  const owner = bootstrap.selectedDriver("token_service");
+  const instanceId = bootstrap.currentTokenServiceInstanceId();
+
+  const {
+    staged,
+    stagedOptions,
+    sandbox: driver,
+    sourceId: modelSourceId,
+    deployment: baseDeployment,
+  } = await stagedStockFixture({
+    instanceId,
+    registerSource: async (ns) => {
+      await store.transact((unit) => unit.namespaces.createNamespace(ns));
+      const source = await owner.createSource(
+        {
+          type: "static",
+          namespaceId: ns.id,
+          name: "Box model",
+          secret: randomUUID(),
+          config: { provider_preset: "openai" },
+          lifecycleConfig: { settings: {} },
+        },
+        t.signal,
+      );
+      return source.id;
+    },
+  });
+
+  const namespaceId = staged.namespace.id;
+  const agentId = staged.revision.agentId;
+  const revisionId = staged.revision.id;
+  const oauthSourceId = "cs_" + randomUUID();
+  const githubSourceId = "cs_" + randomUUID();
+  const githubClientId = "ccr_" + randomUUID();
+  const templateId = "ctp_" + randomUUID();
+  const now = new Date().toISOString();
+
+  const oauthClientId = "ccr_" + randomUUID();
+  await store.transact(async (unit) => {
+    await unit.credentialClients.create({
+      id: oauthClientId,
+      namespaceId,
+      kind: "oauth2",
+      displayName: "Linear OAuth Client",
+      issuer: "https://auth.linear.example",
+      clientId: "linear-client",
+      tokenEndpointAuthMethod: "none",
+      createdAt: now,
+    });
+    await unit.credentialClients.create({
+      id: githubClientId,
+      namespaceId,
+      kind: "github-app",
+      displayName: "GitHub App Client",
+      appId: "12345",
+      tokenServiceInstanceId: instanceId,
+      createdAt: now,
+    });
+    await unit.connectionTemplates.createConnectionTemplate({
+      id: templateId,
+      namespaceId,
+      displayName: "Box Linear Manual OAuth",
+      createdAt: now,
+      current: {
+        templateId,
+        version: 1,
+        mode: "manual",
+        issuer: "https://auth.linear.example",
+        authorizationUrl: "https://auth.linear.example/authorize",
+        tokenUrl: "https://auth.linear.example/token",
+        scopes: ["read"],
+        authorizationParameters: {},
+        destinations: [{ host: "api.linear.app", port: 443, path: "/graphql", methods: ["POST"] }],
+        issuerVerification: { tokenEndpointAuthMethods: ["none"] },
+        createdAt: now,
+      },
+    });
+    await unit.credentialSources.createCredentialSource({
+      id: oauthSourceId,
+      namespaceId,
+      name: "Direct OAuth",
+      ownerCapability: "token_service",
+      type: "oauth2-refresh-token",
+      tokenServiceInstanceId: instanceId,
+      connectionTemplateId: templateId,
+      consent: {
+        kind: "connection_template",
+        version: 1,
+        oauthClientId,
+        ownerPrincipalId: "operator",
+        requestedScopes: ["read"],
+        grantedScopes: ["read"],
+      },
+      state: "ready",
+      createdAt: now,
+      backendRef: { provider: "occ" },
+    });
+    await unit.credentialSources.createCredentialSource({
+      id: githubSourceId,
+      namespaceId,
+      name: "GitHub App",
+      ownerCapability: "token_service",
+      type: "github-app-installation",
+      tokenServiceInstanceId: instanceId,
+      clientId: githubClientId,
+      scope: {
+        appId: "12345",
+        installationId: "67890",
+        repositories: [{ repositoryId: "111", repository: "acme/app" }],
+        permissions: { metadata: "read", contents: "read" },
+      },
+      state: "ready",
+      createdAt: now,
+      backendRef: { provider: "occ" },
+    });
+  });
+
+  const grantOptions = {
+    ...stagedOptions,
+    kubernetes: {
+      ...stagedOptions.kubernetes,
+      stockLauncher: {
+        ...stagedOptions.kubernetes.stockLauncher,
+        namespace: kubernetesNamespaceName(namespaceId),
+        agentGrants: [
+          {
+            agentId,
+            sourceId: modelSourceId,
+            profile: "openai-responses" as const,
+            allowRepositoryAccess: true,
+            allowManagedApiSources: true,
+          },
+        ],
+      },
+    },
+  };
+  const grantDriver = new StrandsBoxSandboxDriver(grantOptions, {
+    id: driver.id,
+    authentication: { mode: "inCluster" },
+    routing: gatewayRouting,
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+  });
+  const grantProxy = new StrandsBoxCredentialProxyDriver(grantDriver);
+  const registration = new InstalledDriver(
+    { id: grantDriver.id, implementation: grantDriver.implementation, configuration: grantOptions },
+    { capabilities: { sandbox: grantDriver, credential_proxy_delivery: grantProxy } },
+  );
+
+  const combinedBindings = [
+    ...baseDeployment.bindings,
+    {
+      bindingRef: "repository",
+      sourceRef: { kind: "credential_source" as const, namespaceId, id: githubSourceId },
+      consumer: { kind: "repository" as const },
+      projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+    },
+    {
+      bindingRef: `credential_source:${oauthSourceId}`,
+      sourceRef: { kind: "credential_source" as const, namespaceId, id: oauthSourceId },
+      consumer: { kind: "credential_source" as const, sourceId: oauthSourceId },
+      projection: { environment: "PARTNER_API_TOKEN", presentation: "bearer" as const },
+    },
+  ];
+  const repoRequest = {
+    subject: "agent" as const,
+    host: "github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http" as const,
+      method: "GET" as const,
+      path: "/acme/app.git/info/refs",
+    },
+  };
+  const oauthRequest = {
+    subject: "agent" as const,
+    host: "api.linear.app",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST" as const, path: "/graphql" },
+  };
+  const configurationId = "cfg_" + randomUUID();
+  const repoGrants = [{ repository: "acme/app", access: "read" as const }];
+  const combinedRevision = {
+    ...staged.revision,
+    configurationId,
+    sandboxPolicy: {
+      ...staged.revision.sandboxPolicy!,
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(repoGrants, repoGrants)!,
+    },
+    repositoryCredentials: {
+      authorization: "credential_source" as const,
+      driver: { id: "github", implementation: "github/app" },
+      bindings: [
+        {
+          repositoryRef: "acme-app",
+          profile: "github-repository",
+          backendId: "backend_github",
+          grant: { providerInstanceId: "github-app", repositoryId: "111", grantId: "grant-1" },
+        },
+      ],
+    },
+    credentialDeployment: {
+      ...baseDeployment,
+      driver: registration.ref,
+      networkAccessPolicy: {
+        allowed: [...baseDeployment.networkAccessPolicy.allowed, repoRequest, oauthRequest],
+      },
+      bindings: combinedBindings,
+      injectionPolicies: [
+        ...baseDeployment.injectionPolicies,
+        { bindingRef: "repository", allowedRequests: [repoRequest] },
+        { bindingRef: `credential_source:${oauthSourceId}`, allowedRequests: [oauthRequest] },
+      ],
+    },
+    credentialSources: [
+      {
+        sourceId: modelSourceId,
+        sourceType: "static" as const,
+        tokenServiceInstanceId: instanceId,
+      },
+      {
+        sourceId: githubSourceId,
+        sourceType: "github-app-installation" as const,
+        tokenServiceInstanceId: instanceId,
+      },
+      {
+        sourceId: oauthSourceId,
+        sourceType: "oauth2-refresh-token" as const,
+        tokenServiceInstanceId: instanceId,
+        connectionTemplate: { id: templateId, version: 1 },
+      },
+    ],
+  };
+
+  await store.transact(async (unit) => {
+    await unit.configurations.createConfiguration({
+      id: combinedRevision.configurationId,
+      namespaceId,
+      kind: "agent",
+      generation: 1,
+      createdAt: now,
+    });
+    await unit.agents.createAgent({
+      id: agentId,
+      namespaceId,
+      name: "colocated-box-agent",
+      configurationId: combinedRevision.configurationId,
+      backendId: null,
+      harnessAuth: { method: "credential_source", sourceId: modelSourceId },
+      credentialSources: [
+        { sourceId: modelSourceId },
+        { sourceId: githubSourceId },
+        { sourceId: oauthSourceId, environment: "PARTNER_API_TOKEN" },
+      ],
+      executionMode: "dedicated",
+      gatewayManagedMode: true,
+      servicePrincipalId: combinedRevision.servicePrincipalId,
+      status: "active",
+      desiredRuntimeState: "running",
+      activeRevisionId: revisionId,
+      createdAt: now,
+      repositoryAccess: {
+        defaultProfile: "github-repository",
+        githubAppClientId: githubClientId,
+        repositories: [{ repositoryRef: "acme-app", access: "read" }],
+      },
+    });
+    await unit.revisions.createRevision(combinedRevision);
+    await unit.agents.transitionAgentDesiredRuntimeState(
+      namespaceId,
+      agentId,
+      "stopped",
+      "running",
+    );
+    await unit.operations.append({
+      kind: "agent_revision",
+      action: "reconcile",
+      namespaceId,
+      resourceId: revisionId,
+      actorId: "original-deployer",
+    });
+  });
+
+  const renewalBinding = t.mock.method(grantProxy, "bindRenewalAuthorizer");
+  const controller = new OpenClawController(installation, {
+    state: store,
+    driverConfigurations: [
+      {
+        capability: "sandbox",
+        driverId: grantDriver.id,
+        implementation: "strands-box",
+        definition: {
+          configurationSchema: StrandsBoxSandboxDriver.configurationSchema,
+          validateConfiguration: StrandsBoxSandboxDriver.validateConfiguration,
+          configurationContributions: [SandboxNetworkPolicyConfiguration],
+        },
+      },
+    ],
+  });
+  controller.installDriver(
+    new InstalledDriver(
+      { id: "allow-iam", implementation: "test/iam", configuration: {} },
+      {
+        capabilities: {
+          iam: {
+            capability: "iam",
+            id: "allow-iam",
+            implementation: "test/iam",
+            async lookupIdentity() {
+              return undefined;
+            },
+            async authorize() {
+              return {
+                driverId: "allow-iam",
+                allowed: true,
+                reason: "test",
+                evidence: { groupIds: [], bindingIds: [], roleIds: [], restrictionIds: [] },
+              };
+            },
+          },
+        },
+      },
+    ),
+    ["iam"],
+  );
+  controller.installDriver(registration, ["sandbox", "credential_proxy_delivery"]);
+  await installTokenServiceDriver(
+    controller,
+    { ...runtime, credentialDeliveryRegistration: registration },
+    store,
+  );
+  const [authorize] = renewalBinding.mock.calls[0]!.arguments;
+  renewalBinding.mock.restore();
+
+  const oauthRef = { kind: "credential_source" as const, namespaceId, id: oauthSourceId };
+  assert.equal(
+    await authorize(oauthRef, agentId, revisionId, t.signal),
+    true,
+    "direct OAuth renewal is allowed while no repository withdrawal is pending",
+  );
+
+  await store.transact((unit) =>
+    unit.repositorySessions.withdrawFinite(
+      { namespaceId, agentId, revisionId },
+      new Date(Date.now() + 1000).toISOString(),
+    ),
+  );
+  assert.equal(
+    await authorize(oauthRef, agentId, revisionId, t.signal),
+    false,
+    "pending finite repository withdrawal on the same Pod must deny direct OAuth renewal",
+  );
 });

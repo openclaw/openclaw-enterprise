@@ -356,9 +356,9 @@ export async function installTokenServiceDriver(
             revisionCredentialSourceSnapshot(revision, sourceRef.id),
           ) ||
           withdrawals.length > 0 ||
+          withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined) ||
           (isRepositorySource &&
             (!isNativeStagedRepositoryRevision(revision) ||
-              withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined) ||
               !repositoryAccessAuthorizesStagedRevision(
                 agent.repositoryAccess,
                 revision,

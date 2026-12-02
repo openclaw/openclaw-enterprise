@@ -599,8 +599,10 @@ export function validateStockRevision(
   }
   const bindingSourceIds = new Set(policy.bindings.map(({ sourceRef }) => sourceRef.id));
   if (revision.credentialSources?.length) {
+    const snapshotSourceIds = new Set(revision.credentialSources.map(({ sourceId }) => sourceId));
     if (
       revision.credentialSources.length !== bindingSourceIds.size ||
+      snapshotSourceIds.size !== revision.credentialSources.length ||
       revision.credentialSources.some(
         (snapshot) =>
           !bindingSourceIds.has(snapshot.sourceId) ||

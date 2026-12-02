@@ -909,6 +909,16 @@ async function fixture(
     assert.ok(version);
     return version;
   });
+  proxy.bindSourceRevisionResolver(async (_sourceRef, agentId, revisionId) => {
+    assert.equal(agentId, context.revision.agentId);
+    assert.equal(revisionId, context.revision.id);
+    return {
+      revision: context.revision,
+      activeBindingRefs: new Set(
+        context.revision.credentialDeployment!.bindings.map(({ bindingRef }) => bindingRef),
+      ),
+    };
+  });
   const suppliedBinding = {
     binding,
     resolveCredential: async () => {
@@ -1615,6 +1625,16 @@ test("native Proxy isolates model and Google Plugin delivery and rotates only th
   record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
 
   // The Google Source update leaves the separately authorized model Source untouched.
+  f.proxy.bindSourceRevisionResolver(async (_sourceRef, agentId, revisionId) => {
+    assert.equal(agentId, context.revision.agentId);
+    assert.equal(revisionId, context.revision.id);
+    return {
+      revision: context.revision,
+      activeBindingRefs: new Set(
+        context.revision.credentialDeployment!.bindings.map(({ bindingRef }) => bindingRef),
+      ),
+    };
+  });
   await f.proxy.notifyCredentialUpdated(
     { sourceRef: pluginSourceRef, version: "google-v2" },
     async () => ({ credential: "synthetic-google-token-v2", version: "google-v2" }),
@@ -2139,6 +2159,29 @@ test("OpenShell Source notification checks a Sandbox attached during resolution 
     OpenShellCredentialDeliveryRefusedError,
   );
   assert.equal(checkedPeer, true);
+  assert.equal(f.state.updates.length, 0);
+});
+
+test("OpenShell Source notification fails closed when sourceRevisionResolver is unbound for non-repository Sources", async (t) => {
+  const f = await fixture(t);
+  await f.configure();
+  f.observeServing();
+  const unboundProxy = f.createProxy("occ/token-service");
+  unboundProxy.bindSourceNamespaceResolver(async () => namespace);
+  unboundProxy.bindSourceVersionResolver(async () => "source-v2");
+  let resolved = 0;
+  await assert.rejects(
+    unboundProxy.notifyCredentialUpdated(
+      { sourceRef: binding.sourceRef, version: "source-v2" },
+      async () => {
+        resolved += 1;
+        return { credential: "synthetic-material-v2", version: "source-v2" };
+      },
+      t.signal,
+    ),
+    OpenShellCredentialDeliveryRefusedError,
+  );
+  assert.equal(resolved, 0);
   assert.equal(f.state.updates.length, 0);
 });
 
