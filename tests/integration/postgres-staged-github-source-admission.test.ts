@@ -31,12 +31,13 @@ import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
 import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
 import { compileStockRoutes } from "../../apps/controller/src/drivers/sandbox/strands-box-config.ts";
-import { validateStockRevision } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
-import type { StrandsBoxOptions } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
 import type { OpenShellSandboxProviderStatus } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell-staged-credential-policy.ts";
-import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import {
+  StrandsBoxSandboxDriver,
+  type StrandsBoxOptions,
+} from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
 import { validateStockRevision } from "../../apps/controller/src/drivers/sandbox/strands-box-model.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/token-service/codex-device-authorization.ts";
 import { decodeGitHubAppSourceCredential } from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
@@ -4361,8 +4362,9 @@ test(
       false,
     );
 
-    // 2) Strands Box: public-https-443 persists 141 subject:"agent" GET-only hosts under existing migrations 0101+0103;
-    //    allowActionsDownloads: false and pinned-endpoints omit them cleanly.
+    // 2) Strands Box: stock Box defaults to public-https-443 (with omitted egressMode & excludedCidrs),
+    //    persisting 141 subject:"agent" GET-only hosts by default under existing migrations 0101+0103;
+    //    optional excludedCidrs works cleanly; allowActionsDownloads: false and pinned-endpoints omit them.
     const boxOptions = boxSelection(k8sNamespace, "amd64");
     const boxBaseInstallation = structuredClone(baseInstallation);
     Reflect.deleteProperty(boxBaseInstallation.drivers, "credential_gateway");
@@ -4374,7 +4376,10 @@ test(
         allowRepositoryAccess?: boolean;
         allowActionsDownloads?: boolean;
       },
-      egressMode: "pinned-endpoints" | "public-https-443",
+      networkOptions: {
+        egressMode?: "pinned-endpoints" | "public-https-443";
+        excludedCidrs?: readonly string[];
+      } = {},
     ) => {
       const installation = {
         ...boxBaseInstallation,
@@ -4411,10 +4416,12 @@ test(
                     { host: "github.com", ports: [443] },
                     { host: "api.github.com", ports: [443] },
                   ],
-                  egressMode,
-                  ...(egressMode === "public-https-443"
-                    ? { excludedCidrs: ["11.64.0.0/16", "198.19.0.0/16"] }
-                    : {}),
+                  ...(networkOptions.egressMode === undefined
+                    ? {}
+                    : { egressMode: networkOptions.egressMode }),
+                  ...(networkOptions.excludedCidrs === undefined
+                    ? {}
+                    : { excludedCidrs: networkOptions.excludedCidrs }),
                 },
               },
             },
@@ -4480,7 +4487,10 @@ test(
     };
 
     const deployBoxAgent = async (
-      egressMode: "pinned-endpoints" | "public-https-443",
+      networkOptions: {
+        egressMode?: "pinned-endpoints" | "public-https-443";
+        excludedCidrs?: readonly string[];
+      } = {},
       allowActionsDownloads?: boolean,
     ) => {
       const bootstrap = await makeBoxRuntime(
@@ -4490,10 +4500,10 @@ test(
           sourceId: randomUUID(),
           allowRepositoryAccess: true,
         },
-        egressMode,
+        networkOptions,
       );
       const agentRes = await bootstrap.request("POST", `${base}/agents`, {
-        name: `Box Actions ${egressMode} ${randomUUID()}`,
+        name: `Box Actions ${networkOptions.egressMode ?? "default"} ${randomUUID()}`,
         configurationId: configId,
         executionMode: "dedicated",
         harnessAuth: { method: "credential_source", sourceId: modelSourceId },
@@ -4514,7 +4524,7 @@ test(
           allowRepositoryAccess: true,
           ...(allowActionsDownloads === undefined ? {} : { allowActionsDownloads }),
         },
-        egressMode,
+        networkOptions,
       );
       const deployed = await active.request("POST", `${base}/agents/${boxAgentId}/deploy`, {});
       assert.equal(deployed.statusCode, 202, deployed.body);
@@ -4526,7 +4536,8 @@ test(
       return rev;
     };
 
-    const boxPublicRev = await deployBoxAgent("public-https-443");
+    // Default Stock Box (egressMode omitted, excludedCidrs omitted) admits all 141 Actions download hosts!
+    const boxPublicRev = await deployBoxAgent();
     const boxActionsAllowed = boxPublicRev.credentialDeployment!.networkAccessPolicy.allowed.filter(
       (m) => GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(m.host),
     );
@@ -4556,16 +4567,13 @@ test(
     // Strands Box saved-revision recovery: toggling allowActionsDownloads: false preserves
     // the already-persisted boxPublicRev through Worker reconciliation & stock validation,
     // while a new revision deployed for the same Agent honors the opt-out (0 download hosts).
-    const boxOptOutForSameAgent = await makeBoxRuntime(
-      {
-        profile: "openai-responses",
-        agentId: boxPublicRev.agentId,
-        sourceId: modelSourceId,
-        allowRepositoryAccess: true,
-        allowActionsDownloads: false,
-      },
-      "public-https-443",
-    );
+    const boxOptOutForSameAgent = await makeBoxRuntime({
+      profile: "openai-responses",
+      agentId: boxPublicRev.agentId,
+      sourceId: modelSourceId,
+      allowRepositoryAccess: true,
+      allowActionsDownloads: false,
+    });
     const optedOutBoxConfig = boxOptOutForSameAgent.runtime.installation.drivers.sandbox
       ?.configuration as unknown as StrandsBoxOptions;
     assert.ok(optedOutBoxConfig);
@@ -4600,7 +4608,19 @@ test(
       false,
     );
 
-    const boxOptOutRev = await deployBoxAgent("public-https-443", false);
+    // Explicit public-https-443 with optional non-RFC1918 excludedCidrs also admits all 141 hosts.
+    const boxExplicitCidrsRev = await deployBoxAgent({
+      egressMode: "public-https-443",
+      excludedCidrs: ["11.64.0.0/16", "198.19.0.0/16"],
+    });
+    assert.equal(
+      boxExplicitCidrsRev.credentialDeployment!.networkAccessPolicy.allowed.filter((m) =>
+        GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(m.host),
+      ).length,
+      141,
+    );
+
+    const boxOptOutRev = await deployBoxAgent({ egressMode: "public-https-443" }, false);
     assert.equal(
       boxOptOutRev.credentialDeployment!.networkAccessPolicy.allowed.some((m) =>
         GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(m.host),
@@ -4608,7 +4628,7 @@ test(
       false,
     );
 
-    const boxPinnedRev = await deployBoxAgent("pinned-endpoints");
+    const boxPinnedRev = await deployBoxAgent({ egressMode: "pinned-endpoints" });
     assert.equal(
       boxPinnedRev.credentialDeployment!.networkAccessPolicy.allowed.some((m) =>
         GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(m.host),

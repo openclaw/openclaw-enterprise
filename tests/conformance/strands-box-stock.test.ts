@@ -1370,14 +1370,30 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   };
   assert.deepEqual(validateConfiguration(stockWithRepo), []);
 
-  // public-https-443 requires non-empty excludedCidrs (omitted and [] are both rejected).
   const driverSelection = {
     id: "strands-box-sandbox",
     authentication: { mode: "inCluster" as const },
     dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
     routing: gatewayRouting,
   };
-  const omittedExcludedCidrs = {
+
+  // Stock Box defaults to public-https-443 with omitted egressMode and omitted excludedCidrs,
+  // enabling Actions downloads by default when allowRepositoryAccess is true.
+  const defaultStockWithRepo = {
+    ...stockWithRepo,
+    policy: {
+      network: {
+        endpoints: stockWithRepo.policy.network.endpoints,
+      },
+    },
+  };
+  assert.deepEqual(validateConfiguration(defaultStockWithRepo), []);
+  const defaultStockDriver = new StrandsBoxSandboxDriver(defaultStockWithRepo, driverSelection);
+  assert.equal(defaultStockDriver.networkEgressMode, "public-https-443");
+  assert.equal(defaultStockDriver.agentResponsesGrant?.allowActionsDownloads, true);
+
+  // Explicit egressMode: "public-https-443" also accepts omitted excludedCidrs (built-in ranges still apply).
+  const explicitPublicNoCidrs = {
     ...stockWithRepo,
     policy: {
       network: {
@@ -1386,11 +1402,55 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
       },
     },
   };
-  assert.ok(validateConfiguration(omittedExcludedCidrs).length > 0);
-  assert.throws(() => new StrandsBoxSandboxDriver(omittedExcludedCidrs, driverSelection), {
-    name: "ConfigurationValidationError",
-  });
+  assert.deepEqual(validateConfiguration(explicitPublicNoCidrs), []);
+  assert.equal(
+    new StrandsBoxSandboxDriver(explicitPublicNoCidrs, driverSelection).networkEgressMode,
+    "public-https-443",
+  );
 
+  // Explicit pinned-endpoints hardening opt-out disables Actions downloads on Stock Box.
+  const pinnedOptOut = {
+    ...stockWithRepo,
+    policy: {
+      network: {
+        endpoints: stockWithRepo.policy.network.endpoints,
+        egressMode: "pinned-endpoints" as const,
+      },
+    },
+  };
+  assert.deepEqual(validateConfiguration(pinnedOptOut), []);
+  const pinnedOptOutDriver = new StrandsBoxSandboxDriver(pinnedOptOut, driverSelection);
+  assert.equal(pinnedOptOutDriver.networkEgressMode, "pinned-endpoints");
+  assert.equal(pinnedOptOutDriver.agentResponsesGrant?.allowActionsDownloads, false);
+
+  // Receiver mode (no stockLauncher) still defaults to pinned-endpoints and accepts non-443 ports.
+  const receiverDefault = {
+    ...selection(),
+    policy: {
+      network: {
+        endpoints: [{ host: "model.example.test", ports: [31443] }],
+      },
+    },
+  };
+  assert.deepEqual(validateConfiguration(receiverDefault), []);
+  assert.equal(
+    new StrandsBoxSandboxDriver(receiverDefault, driverSelection).networkEgressMode,
+    "pinned-endpoints",
+  );
+  // Receiver mode with omitted egressMode still rejects excludedCidrs because receiver defaults to pinned-endpoints.
+  assert.ok(
+    validateConfiguration({
+      ...selection(),
+      policy: {
+        network: {
+          endpoints: [{ host: "api.openai.com", ports: [443] }],
+          excludedCidrs: ["11.64.0.0/16"],
+        },
+      },
+    }).length > 0,
+  );
+
+  // Empty excludedCidrs array [] is still rejected under public-https-443 (both explicit and stock default).
   const emptyExcludedCidrs = {
     ...stockWithRepo,
     policy: {
@@ -1405,7 +1465,36 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   assert.throws(() => new StrandsBoxSandboxDriver(emptyExcludedCidrs, driverSelection), {
     name: "ConfigurationValidationError",
   });
-  assert.throws(() => strandsBoxPublicHttps443Egress([]), /non-empty excludedCidrs/u);
+  assert.throws(
+    () => strandsBoxPublicHttps443Egress(["not-a-cidr"]),
+    /Invalid Strands Box excluded/u,
+  );
+
+  // Built-in IPv4/IPv6 exclusions always render when excludedCidrs is omitted or empty.
+  assert.deepEqual(strandsBoxPublicHttps443Egress(), [
+    {
+      to: [
+        {
+          ipBlock: {
+            cidr: "0.0.0.0/0",
+            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT],
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+    {
+      to: [
+        {
+          ipBlock: {
+            cidr: "::/0",
+            except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT],
+          },
+        },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+  ]);
 
   // Invalid excludedCidrs, non-443 ports, and mismatched allowActionsDownloads are rejected.
   assert.ok(
@@ -1538,7 +1627,14 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     ],
   };
 
-  // Admitted by default under public-https-443, refused under pinned-endpoints or explicit opt-out.
+  // Admitted by default (egressMode omitted or public-https-443), refused under pinned-endpoints or explicit opt-out.
+  assert.equal(
+    supportsStockPolicy(policy, {
+      endpoints: stockWithRepo.policy.network.endpoints,
+      allowRepositoryAccess: true,
+    }),
+    true,
+  );
   assert.equal(
     supportsStockPolicy(policy, {
       endpoints: stockWithRepo.policy.network.endpoints,
@@ -1651,8 +1747,6 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
           { host: "github.com", ports: [443] },
           { host: "api.github.com", ports: [443] },
         ],
-        egressMode: "public-https-443" as const,
-        excludedCidrs: ["11.64.0.0/16", "198.19.0.0/16"],
       },
     },
   };

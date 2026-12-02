@@ -572,15 +572,7 @@ test("Strands Box checks the ConfigMap found after a create conflict", async () 
 });
 
 test("Strands Box public-https-443 provisions, adopts, and refuses tampered ipBlock.except rules without DNS lookups", async () => {
-  // Omitted or empty excludedCidrs is refused when egressMode is public-https-443.
-  assert.throws(
-    () =>
-      harness(undefined, gatewayRouting, {
-        endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
-        egressMode: "public-https-443",
-      }),
-    { name: "ConfigurationValidationError" },
-  );
+  // Empty excludedCidrs array [] is still refused under public-https-443.
   assert.throws(
     () =>
       harness(undefined, gatewayRouting, {
@@ -591,6 +583,48 @@ test("Strands Box public-https-443 provisions, adopts, and refuses tampered ipBl
     { name: "ConfigurationValidationError" },
   );
 
+  // Omitted excludedCidrs succeeds under public-https-443 and applies all built-in IPv4/IPv6 exclusions.
+  const builtInOnly = harness(undefined, gatewayRouting, {
+    endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
+    egressMode: "public-https-443",
+  });
+  await builtInOnly.provision();
+  const builtInPolicy = builtInOnly.resources.get(builtInOnly.policy);
+  assert.ok(builtInPolicy?.spec?.egress);
+  const builtInIpRules = builtInPolicy.spec.egress.filter(
+    (rule) =>
+      Array.isArray((rule as { to?: unknown[] }).to) &&
+      (rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+  );
+  assert.deepEqual(builtInIpRules, [
+    {
+      to: [
+        { ipBlock: { cidr: "0.0.0.0/0", except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT] } },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+    {
+      to: [{ ipBlock: { cidr: "::/0", except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT] } }],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+  ]);
+  await builtInOnly.provision();
+  assert.deepEqual(builtInOnly.patches, []);
+
+  // Cross-mode fail-closed check: a NetworkPolicy carrying /32 rules cannot be adopted under public-https-443.
+  const stalePinned = structuredClone(builtInPolicy);
+  stalePinned.spec!.egress = [
+    ...stalePinned.spec!.egress!.filter(
+      (rule) =>
+        !Array.isArray((rule as { to?: unknown[] }).to) ||
+        !(rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+    ),
+    { to: [{ ipBlock: { cidr: "192.0.2.1/32" } }], ports: [{ protocol: "TCP", port: 443 }] },
+  ];
+  builtInOnly.resources.set(builtInOnly.policy, stalePinned);
+  await assert.rejects(builtInOnly.provision(), /public-https-443 egress rules differ/);
+
+  // Optional excludedCidrs are appended cleanly to the built-in ranges.
   const f = harness(undefined, gatewayRouting, {
     endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
     egressMode: "public-https-443",
@@ -644,4 +678,25 @@ test("Strands Box public-https-443 provisions, adopts, and refuses tampered ipBl
   ipv4Rule.to[0].ipBlock.except = ["10.0.0.0/8"];
   f.resources.set(f.policy, tampered);
   await assert.rejects(f.provision(), /public-https-443 egress rules differ/);
+
+  // Cross-mode fail-closed check (reverse): a NetworkPolicy with 0.0.0.0/0 public-https-443 rules
+  // cannot be adopted under pinned-endpoints (receiver default).
+  const pinnedReceiver = harness();
+  await pinnedReceiver.provision();
+  const pinnedPolicy = structuredClone(pinnedReceiver.resources.get(pinnedReceiver.policy)!);
+  pinnedPolicy.spec!.egress = [
+    ...pinnedPolicy.spec!.egress!.filter(
+      (rule) =>
+        !Array.isArray((rule as { to?: unknown[] }).to) ||
+        !(rule as { to: { ipBlock?: unknown }[] }).to.some((peer) => peer.ipBlock !== undefined),
+    ),
+    {
+      to: [
+        { ipBlock: { cidr: "0.0.0.0/0", except: [...STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT] } },
+      ],
+      ports: [{ protocol: "TCP", port: 443 }],
+    },
+  ];
+  pinnedReceiver.resources.set(pinnedReceiver.policy, pinnedPolicy);
+  await assert.rejects(pinnedReceiver.provision(), /endpoint rule differs/);
 });

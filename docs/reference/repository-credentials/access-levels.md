@@ -156,14 +156,17 @@ into `sandboxNetworkPolicyCeiling`.
   already-saved revisions retain their frozen hosts while live Source and
   Namespace `actions` permissions remain approved. See
   [OpenShell SandboxDriver](../drivers/openshell-sandbox.md#github-actions-download-egress).
-- **Strands Box:** Admits the 141 hosts under `subject: "agent"` as one grouped
+- **Strands Box:** For the stock launcher, `policy.network.egressMode` defaults
+  to `public-https-443` (with built-in RFC1918, CGNAT, loopback, link-local,
+  metadata, and IPv6-private exclusions plus optional `policy.network.excludedCidrs`
+  for non-RFC1918 cluster ranges), so eligible `actions: read` or `actions: write`
+  Sources admit the 141 hosts by default under `subject: "agent"` as one grouped
   Cedar `GET`-only rule with zero `[egress.*]` credential blocks when
-  `allowRepositoryAccess: true` and `policy.network.egressMode: public-https-443`
-  (with required non-empty `policy.network.excludedCidrs` covering cluster Pod,
-  Service, and Node CIDRs) are configured. Set `allowActionsDownloads: false` to
-  opt out for new revisions; already-saved revisions retain their frozen hosts
-  while `public-https-443` and live `actions` permissions remain approved. Under
-  default `pinned-endpoints` mode, Actions download egress is omitted; see
+  `allowRepositoryAccess: true` is configured. Set `allowActionsDownloads: false`
+  to opt out for new revisions (already-saved revisions retain their frozen hosts
+  while `public-https-443` and live `actions` permissions remain approved), or
+  set `policy.network.egressMode: pinned-endpoints` to restore static-IP L3/L4
+  pinning (which omits Actions downloads). See
   [In-Pod Strands Box](../drivers/strands-box.md#opt-in-github-repository-access).
 
 <a id="api-limits"></a>
