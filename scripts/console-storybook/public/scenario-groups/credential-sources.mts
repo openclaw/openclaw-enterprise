@@ -31,7 +31,7 @@ const previewTemplateSource: StaticSource = {
   connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000005",
 };
 const oauthSourceId = "cs_00000000-0000-4000-8000-000000000024";
-const previewOAuthSource: OAuthSource = {
+const previewOAuthSource = {
   id: oauthSourceId,
   namespaceId,
   name: "Support OAuth",
@@ -52,7 +52,7 @@ const previewOAuthSource: OAuthSource = {
   state: "ready",
   ref: { kind: "credential_source", namespaceId, id: oauthSourceId },
   createdAt: "2026-09-01T12:00:00.000Z",
-};
+} satisfies OAuthSource;
 const proxySourceId = "cs_00000000-0000-4000-8000-000000000025";
 const previewProxySource: ProxySource = {
   id: proxySourceId,
@@ -77,6 +77,13 @@ const previewInventory = [
   previewTemplateSource,
   {
     ...previewOAuthSource,
+    // This grant predates the Template and Client used for new sign-ins.
+    connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000014",
+    consent: {
+      ...previewOAuthSource.consent,
+      oauthClientId: "ccr_00000000-0000-4000-8000-000000000016",
+      clientId: "support-demo-legacy",
+    },
     status: {
       state: "failed",
       refresh: {
