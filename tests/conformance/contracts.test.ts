@@ -375,6 +375,23 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     },
   ];
   assert.deepEqual(intersectCredentialRequests(reviewed, withGet.destinations), [reviewed[0]]);
+  // A method-limited destination keeps only HTTP rules with a listed method: a rule
+  // without a request policy or an MCP rule gets nothing, though both fit an unlimited row.
+  const unlimited = [{ host: "api.example.org", port: 443, path: "/**" }];
+  const getOnly = [{ ...unlimited[0]!, methods: ["GET" as const] }];
+  const transportOnly = {
+    binary: "/usr/bin/curl",
+    host: "api.example.org",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const mcp = {
+    ...transportOnly,
+    requestPolicy: { type: "mcp" as const, method: "tools/call", path: "/v1/mcp" },
+  };
+  for (const rule of [transportOnly, mcp]) {
+    assert.deepEqual(intersectCredentialRequests([rule], getOnly), []);
+    assert.deepEqual(intersectCredentialRequests([rule], unlimited), [rule]);
+  }
 });
 
 test("a provider request must match a static template's approved method and destination", () => {
