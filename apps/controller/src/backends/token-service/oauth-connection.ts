@@ -609,6 +609,7 @@ export class OAuthAccountTokens {
                 if (
                   source?.state !== "ready" ||
                   schedule?.due !== false ||
+                  schedule.nextRefreshAt === undefined ||
                   schedule.scheduledVersion === notifiedVersion
                 ) {
                   return;

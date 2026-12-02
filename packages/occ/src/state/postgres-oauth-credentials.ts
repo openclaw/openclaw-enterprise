@@ -11,11 +11,19 @@ export function postgresOAuthCredentials(client: PostgresQueryClient): OAuthCred
   return {
     findTokenCustody: async (namespaceId, sourceId) => {
       const { rows } = await client.query(
-        "SELECT secret_ref, scheduled_version, next_refresh_at <= now() AS due FROM occ.connection_token_custody WHERE namespace_id=$1 AND credential_source_id=$2",
+        `SELECT secret_ref, scheduled_version, to_json(next_refresh_at) AS next_refresh_at,
+                next_refresh_at <= now() AS due
+         FROM occ.connection_token_custody WHERE namespace_id=$1 AND credential_source_id=$2`,
         [namespaceId, sourceId],
       );
       const row = rows[0] as
-        { secret_ref: unknown; scheduled_version: unknown; due: boolean } | undefined;
+        | {
+            secret_ref: unknown;
+            scheduled_version: unknown;
+            next_refresh_at: string | null;
+            due: boolean | null;
+          }
+        | undefined;
       if (!row) {
         return undefined;
       }
@@ -33,6 +41,7 @@ export function postgresOAuthCredentials(client: PostgresQueryClient): OAuthCred
         sourceId,
         secret,
         due: row.due === true,
+        ...(row.next_refresh_at == null ? {} : { nextRefreshAt: row.next_refresh_at }),
         ...(row.scheduled_version == null
           ? {}
           : { scheduledVersion: String(row.scheduled_version) }),

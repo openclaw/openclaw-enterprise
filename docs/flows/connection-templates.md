@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: 2026-12-02
-last_updated_session: authoring-run/0672e1f6-c872-4c01-a124-da91a1614577
+last_updated_session: authoring-run/22904710-f87c-4cb8-a329-53f9642d5191
 ---
 
 # How OCC saves a connection template
@@ -118,7 +118,7 @@ After exchange, OCC sends the grant and consent details to the selected TokenSer
 
 The API checks for due OAuth Sources on a five-second schedule independent of Git maintenance. The selected TokenService can also renew during an authorized API read. The Worker resolves only an eligible current access token and can retry deployment after API renewal. Template-backed renewal revalidates the original consent version's token endpoint before reading the registered Client's current secret or sending the refresh grant. An unavailable or changed issuer endpoint stops the request; OCC never substitutes the current Template version or another Client. A Template update can affect later admission. The existing grant keeps its issuer endpoint and scope ceiling. TokenService records the next renewal and any narrower granted scopes.
 
-TokenService sends a configured delivery notification before it records the new grant’s schedule. If delivery fails, it can mark the previous schedule due so maintenance can redeliver the grant without another issuer exchange while the grant remains valid. It leaves an acknowledged grant alone. If the schedule no longer matches the version that renewal started from, TokenService first checks that the failed notification still refers to the current ready grant.
+TokenService sends a configured delivery notification before it records the new grant’s schedule. If delivery fails, it can make an active schedule due so maintenance can redeliver the valid grant without another issuer exchange. It leaves an acknowledged grant alone. If a newer renewal stopped the timer, the late failure leaves it stopped. If the schedule no longer matches the version that renewal started from, TokenService first checks that the failed notification still refers to the current ready grant.
 
 Before recording a renewal, TokenService locks the Source and reads the private grant again. If it finds a different ready grant, it leaves the scheduled version and granted scopes unchanged. If delivery of that grant is still unacknowledged, it can move a later future check forward to the grant’s renewal time. It leaves stopped, due, and earlier checks unchanged. If the failure handler cannot record a retry and no owner observes the grant, the old timer can remain in place.
 
@@ -145,6 +145,8 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 19:48: Keep a stopped renewal timer unchanged when an older delivery fails. (authoring-run/22904710-f87c-4cb8-a329-53f9642d5191 - e25bf9d72cf39f6b17b46c7bcc07db55cefb5f63)
 
 - 2026-12-02 10:49: Explain OAuth delivery retries and when an older renewal can bring the next check forward. (authoring-run/0672e1f6-c872-4c01-a124-da91a1614577 - 0e805602e35c34c48b092dd3b08e42e9667ca0ac)
 

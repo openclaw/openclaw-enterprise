@@ -403,17 +403,19 @@ test(
 
     const deliveryFailed = (error: unknown) =>
       error instanceof CredentialDeliveryFailedError && error.credentialUpdated;
-    // Hold one API owner's notification until a read on the other owner has
-    // renewed its expired grant. SQL still points to the original grant.
+    // Hold one API owner's notification while the other owner renews its expired
+    // grant. SQL still points to the original grant.
     for (const outcome of [
       "newer fails",
       "both succeed",
       "older fails",
       "cleanup read fails with an earlier timer",
       "cleanup read fails with a later timer",
+      "older fails after a terminal scope rejection",
     ] as const) {
       await t.test(`out-of-order OAuth notifications when ${outcome}`, async (st) => {
-        const olderFails = outcome === "older fails";
+        const terminal = outcome === "older fails after a terminal scope rejection";
+        const olderFails = outcome === "older fails" || terminal;
         const earlierTimer = outcome === "cleanup read fails with an earlier timer";
         const laterTimer = outcome === "cleanup read fails with a later timer";
         const cleanupFails = earlierTimer || laterTimer;
@@ -471,10 +473,43 @@ test(
           assert.ok(advance > 0);
           st.mock.method(Date, "now", () => realNow() + advance);
           issuedLifetime = cleanupFails ? 600 : 120;
-          // Only the last grant narrows the scopes. SQL must retain the original
+          // Only the later-timer grant narrows the scopes. SQL must retain the original
           // scopes until maintenance successfully redelivers that grant.
           if (laterTimer) {
             refreshScopes = "read";
+          }
+          if (terminal) {
+            // The newer issuer response exceeds the grant. It stops the original timer
+            // without changing the scheduled version while the older sender is paused.
+            refreshScopes = "read later.addition";
+            const refreshed = await rotate();
+            assert.equal(refreshed.statusCode, 503, refreshed.body);
+            assert.equal(refreshed.json().error.code, "DEPENDENCY_UNAVAILABLE");
+            assert.equal(grantType, "refresh_token");
+            assert.equal(refreshCalls, exchangesBefore + 2);
+            const status = await replica.status(ref, st.signal);
+            assert.equal(status.state, "failed");
+            assert.equal(status.failureCode, "grant_scope_mismatch");
+            const stopped = await readScheduleRow();
+            assert.equal(stopped.scheduled_version, start.scheduledVersion);
+            assert.equal(stopped.next_refresh_at, null);
+            assert.equal(stopped.due, null);
+            assert.deepEqual(stopped.granted_scopes, ["read"]);
+
+            release.resolve();
+            await late;
+            assert.deepEqual(await readScheduleRow(), stopped, "late failure restarted renewal");
+            const scan = await owner.maintainOAuthSources(10);
+            assert.equal(scan.failed, false);
+            assert.equal(scan.deliveryFailed, false);
+            assert.deepEqual(
+              await readScheduleRow(),
+              stopped,
+              "maintenance rewrote the stopped row",
+            );
+            assert.deepEqual(deliveries.slice(offset), []);
+            assert.equal(refreshCalls, exchangesBefore + 2);
+            return;
           }
           const failedReads: string[] = [];
           if (cleanupFails) {
@@ -586,11 +621,6 @@ test(
       });
     }
 
-    refreshScopes = "read later.addition";
-    const refreshed = await rotate();
-    assert.equal(refreshed.statusCode, 503, refreshed.body);
-    assert.equal(refreshed.json().error.code, "DEPENDENCY_UNAVAILABLE");
-    assert.equal(grantType, "refresh_token");
     const afterRefresh = await inject("GET", `${sources}/${source.id}`);
     assert.equal(afterRefresh.statusCode, 200, afterRefresh.body);
     assert.equal(afterRefresh.json().data.status.refresh.failureCode, "grant_scope_mismatch");
