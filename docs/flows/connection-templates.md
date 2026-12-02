@@ -26,9 +26,12 @@ graph TD
   Admin -->|MCP server URL| Discovery["OCC reads provider metadata"]
   Discovery --> Version
   Version --> Saved["OCC returns the saved version"]
-  Admin -->|Confidential client| Secret["TokenService stores its secret"]
+  Admin -->|Confidential client| Reserve["OCC reserves the Client and its store"]
+  Reserve --> Secret["TokenService stores its secret"]
   Admin -->|Public client| Publish["OCC publishes the client registration"]
-  Secret --> Publish
+  Secret -->|Commit receipt and audit| Publish
+  Secret -->|Publication fails| Recover["Worker checks the hidden reservation"]
+  Recover -->|Failed registration in a deleting Namespace| Teardown["Confirm removal of the original store"]
 ```
 
 ### Consent and token custody
@@ -65,9 +68,31 @@ For manual OAuth, OCC authorizes Installation administration and verifies the en
 
 If the save response lacks a valid version, the Console keeps the editor open and disables another save. Close the editor to refresh the catalog and check whether the change was saved before continuing registration.
 
-OCC records the selected Installation or Namespace scope for either Client kind. For an OAuth2 secret or GitHub App key, OCC reserves a hidden row and asks the selected TokenService to store the material under the Client's private address. A public OAuth2 Client needs only metadata. OCC publishes the Client and records the audit.
+A public OAuth Client needs only metadata. For a confidential Client or GitHub App,
+OCC reserves the Client ID and TokenService instance before the private write.
+A Driver that needs an external store ID supplies it at this step. OCC locks the
+reservation, calls the Driver once and commits the returned receipt, publication
+and audit together. Public listings omit both private references. Rotation and
+retirement use the original object. The bundled OCC Driver derives its address
+from the Client and needs no receipt.
 
-Rotation replaces the private value at the same address. OAuth2 code exchange and refresh read the current secret. The GitHub issuer uses the current signing key and checks the Client's scope against the Source's Namespace before reading it. A pending consent attempt, Agent repository selection or retained Source can block Client deletion. On deletion or interrupted creation, the worker uses the hidden registration to retry private cleanup.
+`packages/occ/src/credential-client-cleanup.ts:createCredentialClientCleanup`
+handles unpublished reservations and retired Clients separately. A pending consent,
+Agent repository selection or Source can prevent retirement. After a failed
+registration, OCC can release a reservation if it knows the write never started.
+Otherwise the Worker retries cleanup at the reserved address. When a Driver
+finds an orphan, OCC commits its immutable ID on the hidden row before deletion.
+The Worker can then verify absence after a lost delete response. For a Driver
+that returns receipts, OCC keeps the reservation while an unseen write could
+still complete.
+
+During authorized Namespace deletion,
+`packages/occ/src/namespace-operations.ts:checkNamespaceDeletion` can transfer
+an unreferenced failed registration with a known store to teardown. This locks
+out publication and regular cleanup. In
+`packages/occ/src/namespace-lifecycle.ts:reconcileNamespaceLifecycle`, the Driver
+checks for orphans before participant cleanup. OCC releases the reservation only
+after the Driver confirms removal of the original store.
 
 ### 3. Authorize the account in the browser
 
@@ -101,6 +126,8 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Debugging and Verification
 
+- For a hidden Client, follow [registration recovery](../reference/connection-templates.md#recover-an-interrupted-client-registration). The PostgreSQL cases in `tests/integration/postgres-connection-templates.test.ts` exercise publication, concurrent deletion and a blocked handoff. They do not verify a remote Gateway.
+
 - If registration or rotation raises `ResourceConflictError` with `cannot run in a controller transaction`, call the lifecycle method outside that transaction. Preserve the independent reservation commit and any caller-supplied audit commit.
 
 - If the callback redirects with `unknown_session`, start consent again in the signed-in browser that opened it. An expired or consumed attempt cannot complete.
@@ -120,6 +147,8 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 ## Changelog
 
 - 2026-12-02 10:49: Explain OAuth delivery retries and when an older renewal can bring the next check forward. (authoring-run/0672e1f6-c872-4c01-a124-da91a1614577 - 0e805602e35c34c48b092dd3b08e42e9667ca0ac)
+
+- 2026-12-02 09:50: Trace private Client receipts, Worker retries and Namespace teardown. (authoring-run/a6dbdebd-0031-42ac-9f47-54dc40162d1d - 81550dd77eb887931d09ffeef4ba81d0965b437c)
 
 - 2026-12-02 09:27: Use Static Template and `mode: static` for credentials that an operator supplies. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
 

@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { ConnectionTemplate } from "../../packages/contracts/src/index.ts";
-import { ResourceConflictError } from "../../packages/occ/src/index.ts";
+import {
+  DependencyUnavailableError,
+  PostgresCommitOutcomeUnknownError,
+  ResourceConflictError,
+} from "../../packages/occ/src/index.ts";
 import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
@@ -556,6 +560,214 @@ test(
     );
     await controller.cleanupCredentialClients();
     assert.equal(core.secrets.size, 0);
+  },
+);
+
+function reservedClient(namespaceId: string, tokenServiceInstanceId: string) {
+  return {
+    id: `ccr_${randomUUID()}`,
+    kind: "oauth2" as const,
+    namespaceId,
+    displayName: "External Client reference",
+    issuer,
+    clientId: randomUUID(),
+    tokenEndpointAuthMethod: "client_secret_basic" as const,
+    createdAt: new Date().toISOString(),
+    tokenServiceInstanceId,
+    registrationRef: { storeId: randomUUID() },
+  };
+}
+
+test(
+  "PostgreSQL publishes a private Client receipt atomically and retains it through retirement",
+  requiresPostgres,
+  async (t) => {
+    const { controller, inject, pool, state, principal } = await createPostgresAgentApp(t, options);
+    const { instanceId } = await installClientOwner(controller, state);
+    const namespace = await inject("POST", "/namespaces", {
+      name: `Client receipt ${randomUUID()}`,
+    });
+    assert.equal(namespace.statusCode, 201, namespace.body);
+    const namespaceId: string = namespace.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const templateId = await createManualDraft(inject);
+    const client = reservedClient(namespaceId, instanceId);
+    const backendRef = { objectId: randomUUID() };
+
+    // Exercise the external custody storage boundary without creating a remote secret.
+    await state.transact((unit) =>
+      unit.credentialClients.create(client, new Date(Date.now() + 300_000).toISOString()),
+    );
+    await state.transact((unit) => unit.credentialClients.publish(client.id, backendRef));
+    // A lost response can run this failure handler after publication committed.
+    await state.transact((unit) => unit.credentialClients.failRegistration(client.id, "unknown"));
+    assert.deepEqual(
+      (await state.read((view) => view.credentialClients.find(client.id)))?.backendRef,
+      backendRef,
+    );
+    for (const path of [
+      "/credential-clients",
+      `/namespaces/${namespaceId}/connections/oauth-clients?connectionTemplateId=${templateId}`,
+    ]) {
+      const response = await inject("GET", path);
+      assert.equal(response.statusCode, 200, response.body);
+      const listed = response.json().data.find((row: { id: string }) => row.id === client.id);
+      assert.ok(listed);
+      assert.equal("registrationRef" in listed, false);
+      assert.equal("backendRef" in listed, false);
+      assert.equal("tokenServiceInstanceId" in listed, false);
+    }
+    await assert.rejects(
+      pool.query("UPDATE occ.oauth_clients SET backend_ref=$2 WHERE id=$1", [
+        client.id,
+        { objectId: randomUUID() },
+      ]),
+      { code: "55000" },
+    );
+    assert.equal((await inject("DELETE", `/credential-clients/${client.id}`)).statusCode, 204);
+    // A hidden, previously published Client must never qualify for orphan takeover.
+    assert.equal((await inject("DELETE", `/namespaces/${namespaceId}`)).statusCode, 409);
+    await state.transact(async (unit) => {
+      const retired = await unit.credentialClients.lockForCleanup(client.id);
+      assert.equal(retired?.published, true);
+      assert.deepEqual(retired?.client.backendRef, backendRef);
+      assert.equal(await unit.credentialClients.delete(client.id), true);
+    });
+  },
+);
+
+test(
+  "Namespace teardown can claim a failed registration but cannot bypass ownership confirmation",
+  requiresPostgres,
+  async (t) => {
+    const { controller, inject, pool, state, principal } = await createPostgresAgentApp(t, options);
+    const { instanceId } = await installClientOwner(controller, state);
+    const namespace = await inject("POST", "/namespaces", {
+      name: `Client recovery ${randomUUID()}`,
+    });
+    assert.equal(namespace.statusCode, 201, namespace.body);
+    const namespaceId: string = namespace.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    const path = `/namespaces/${namespaceId}`;
+    const client = reservedClient(namespaceId, instanceId);
+    await state.transact((unit) => unit.credentialClients.create(client, new Date().toISOString()));
+
+    // The registration still owns its row even when its deadline has passed. A
+    // concurrent deletion must leave it alone. Abort publication after saving the receipt.
+    await assert.rejects(
+      state.transact(async ({ credentialClients }) => {
+        await credentialClients.publish(client.id, { objectId: randomUUID() });
+        assert.equal((await inject("DELETE", path)).statusCode, 409);
+        throw new Error("Abort publication");
+      }),
+      /Abort publication/,
+    );
+    assert.equal(await state.read((view) => view.credentialClients.find(client.id)), undefined);
+
+    // The selected stable-address Driver cannot recover this store. A failed cleanup
+    // keeps the hidden reservation and reports only safe operator identifiers.
+    const warnings = await controller.cleanupCredentialClients();
+    assert.deepEqual(
+      warnings.find((warning) => warning.credentialClientId === client.id),
+      {
+        credentialClientId: client.id,
+        namespaceId,
+        reasonCode: "store_unavailable",
+      },
+    );
+    // An observed orphan remains hidden. Its identity must survive a failed
+    // delete, another Worker and a later handoff to Namespace teardown.
+    const backendRef = { objectId: randomUUID() };
+    await state.transact((unit) => unit.credentialClients.recordOrphan(client.id, backendRef));
+    await state.transact((unit) => unit.credentialClients.failRegistration(client.id, "no_write"));
+    assert.equal(await state.read((view) => view.credentialClients.find(client.id)), undefined);
+    await assert.rejects(
+      pool.query("UPDATE occ.oauth_clients SET backend_ref=NULL WHERE id=$1", [client.id]),
+      { code: "55000" },
+    );
+    const deleting = await inject("DELETE", path);
+    assert.equal(deleting.statusCode, 202, deleting.body);
+    await pool.query("UPDATE occ.oauth_clients SET cleanup_after=now() WHERE id=$1", [client.id]);
+    assert.equal(
+      (await state.read((view) => view.credentialClients.listCleanups(100))).includes(client.id),
+      false,
+    );
+    await assert.rejects(
+      pool.query(
+        "UPDATE occ.oauth_clients SET registration_state='published',cleanup_after=NULL,backend_ref=$2 WHERE id=$1",
+        [client.id, { objectId: randomUUID() }],
+      ),
+      { code: "55000" },
+    );
+
+    // The original store is unavailable. A retry must retain the reservation.
+    await assert.rejects(
+      controller.handleNamespaceLifecycle(principal.id, namespaceId, "deleted"),
+      DependencyUnavailableError,
+    );
+    assert.equal((await inject("GET", path)).json().data.status, "deleting");
+    await state.transact(async ({ credentialClients }) => {
+      const handedOff = await credentialClients.lockNamespaceCleanups(namespaceId);
+      assert.deepEqual(handedOff, [{ ...client, backendRef }]);
+      // No external object exists in this storage-only case.
+      assert.equal(await credentialClients.delete(client.id), true);
+    });
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "deleted");
+    assert.equal((await inject("GET", path)).statusCode, 404);
+  },
+);
+
+test(
+  "losing the first reservation commit response permits retry without a private write",
+  requiresPostgres,
+  async (t) => {
+    assert.ok(databaseUrl);
+    const proxy = await commitAckProxy(databaseUrl);
+    t.after(() => proxy.close());
+    const { controller, inject, principal, state } = await createPostgresAgentApp(t, {
+      ...options,
+      transportDatabaseUrl: proxy.url,
+    });
+    const { core } = await installClientOwner(controller, state);
+    const input = clientInput();
+    // Arm inside the reservation transaction. PostgreSQL commits the row before
+    // the proxy drops the acknowledgement and closes the connection.
+    await assert.rejects(
+      controller.createCredentialClient(principal.id, input, undefined, async () => proxy.arm()),
+      PostgresCommitOutcomeUnknownError,
+    );
+    assert.equal(proxy.observedCommit, true);
+    assert.equal(core.calls.createNamespacedSecret, 0);
+    const retry = await inject("POST", "/credential-clients", input);
+    assert.equal(retry.statusCode, 201, retry.body);
+    assert.equal(core.calls.createNamespacedSecret, 1);
+  },
+);
+
+test(
+  "an interrupted registration releases its reservation if the private write never started",
+  requiresPostgres,
+  async (t) => {
+    const { controller, inject, pool, principal, state } = await createPostgresAgentApp(t, options);
+    const { core } = await installClientOwner(controller, state);
+    const input = clientInput();
+    // Reject the second session check, after reservation commit and before dispatch.
+    const checkSession = async () => {
+      const reserved = await pool.query("SELECT id FROM occ.oauth_clients WHERE client_id=$1", [
+        input.clientId,
+      ]);
+      if (reserved.rowCount === 1) {
+        throw new ResourceConflictError("The request session ended.");
+      }
+    };
+    await assert.rejects(
+      controller.createCredentialClient(principal.id, input, undefined, checkSession),
+      /The request session ended/,
+    );
+    assert.equal(core.calls.createNamespacedSecret, 0);
+    const retry = await inject("POST", "/credential-clients", input);
+    assert.equal(retry.statusCode, 201, retry.body);
+    assert.equal(core.calls.createNamespacedSecret, 1);
   },
 );
 
