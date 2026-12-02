@@ -233,6 +233,24 @@ COPY deploy/runtime/openclaw-http-chat-input.patch /tmp/openclaw-http-chat-input
 RUN echo '5a90575bfe5c44b76dab5c68d2ab21f219c2e66dc2b3d3d7660da2f70b1b2087  /tmp/openclaw-http-chat-input.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-http-chat-input.patch
 
+# Report worker-local model calls and provider HTTP attempts to Gateway observers.
+# TODO: Remove when the OpenClaw pin includes openclaw/openclaw#210419
+COPY deploy/runtime/openclaw-worker-model-observations.patch /tmp/openclaw-worker-model-observations.patch
+RUN echo '478c10a8145f8877fb00e64b549566463c832ee65dce0f709c3c0d6824763f4a  /tmp/openclaw-worker-model-observations.patch' | sha256sum --check --strict \
+    && git apply /tmp/openclaw-worker-model-observations.patch
+
+# Attribute authenticated approval reviewers and bind verified node invoke call IDs.
+# TODO: Remove when the OpenClaw pin includes openclaw/openclaw#210400
+COPY deploy/runtime/openclaw-approval-reviewer-attribution.patch /tmp/openclaw-approval-reviewer-attribution.patch
+RUN echo '3d171021444609867a280d44d53047e31e7a043e1db18ca65519d6146866485d  /tmp/openclaw-approval-reviewer-attribution.patch' | sha256sum --check --strict \
+    && git apply /tmp/openclaw-approval-reviewer-attribution.patch
+
+# Observe tool execution attempts and automatic exec reviews.
+# TODO: Remove when the OpenClaw pin includes openclaw/openclaw#210409
+COPY deploy/runtime/openclaw-tool-attempt-observations.patch /tmp/openclaw-tool-attempt-observations.patch
+RUN echo 'b135466e8a21996644ddcdedc6337628886f4cc3d34db4ec75d93ec00f077a27  /tmp/openclaw-tool-attempt-observations.patch' | sha256sum --check --strict \
+    && git apply /tmp/openclaw-tool-attempt-observations.patch
+
 # Broad source verification is an explicit target, separate from image assembly.
 # Native container CI requires this target before exporting and smoking the image.
 FROM openclaw-patched-source AS openclaw-bridge-tests
@@ -289,6 +307,19 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     src/node-host/codex-node-plugin.integration.test.ts \
     test/node-host-launcher.test.ts \
     src/daemon/program-args.test.ts \
+    packages/gateway-protocol/src/schema/worker-admission.test.ts \
+    src/worker/native-inference-stream.test.ts src/worker/worker-connection.test.ts \
+    src/gateway/worker-environments/worker-turn-rpc.test.ts \
+    src/gateway/server/ws-connection/message-handler.worker.test.ts \
+    src/infra/approval-decision-events.test.ts \
+    src/gateway/server-methods/exec-approval.agent-runtime.test.ts \
+    src/gateway/node-invoke-plugin-policy.test.ts src/gateway/agent-runtime-identity-token.test.ts \
+    src/agents/tools/gateway.hosted-routing.test.ts \
+    src/agents/agent-tools.before-tool-call.params.test.ts \
+    src/gateway/worker-environments/live-events.test.ts \
+    src/gateway/worker-environments/worker-exec-approval.test.ts \
+    src/plugins/contracts/agent-event-payload.contract.test.ts \
+    src/worker/worker-rpc-clients.test.ts src/worker/embedded-agent-live.runtime.test.ts \
     && OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_MAX_WORKERS=1 pnpm_config_verify_deps_before_run=false \
     node --import ./scripts/tsx.mjs scripts/test-projects.mts src/cli/gateway-cli/run-loop.test.ts \
     -t "keeps the fenced process alive until the supervisor sends SIGTERM" \
@@ -299,7 +330,7 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
 # Type-check production and the native/UI test graphs touched by the bridges.
 # The upstream runner generates database types and compiler cache under .artifacts.
 RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
-    node scripts/run-tsgo-core-test-shards.mjs --ci-graphs-json '["core","core-test-packages","core-test-config-cli","core-test-gateway-other","core-test-gateway-root","core-test-gateway-server","core-test-infra","core-test-services","core-test-commands-doctor","test-root-other","core-test-plugins-platform","core-test-ui-chat","core-test-ui-app"]' \
+    node scripts/run-tsgo-core-test-shards.mjs --ci-graphs-json '["core","core-test-packages","core-test-config-cli","core-test-gateway-other","core-test-gateway-root","core-test-gateway-server","core-test-infra","core-test-services","core-test-commands-doctor","test-root-other","core-test-plugins-platform","core-test-ui-chat","core-test-ui-app","core-test-agents-root","core-test-agents-tools","core-test-gateway-methods","core-test-other"]' \
     && rm -rf .artifacts
 # Check the changed Codex extension with upstream strict compiler settings.
 RUN --network=none rm -rf .artifacts && mkdir .artifacts && \

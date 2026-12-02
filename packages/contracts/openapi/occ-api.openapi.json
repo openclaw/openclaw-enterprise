@@ -1828,7 +1828,7 @@
             "minItems": 1,
             "type": "array"
           },
-          "mode": { "const": "static_bearer", "type": "string" },
+          "mode": { "const": "static", "type": "string" },
           "templateId": {
             "pattern": "^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
             "type": "string"
@@ -12630,7 +12630,7 @@
                         "type": "array"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "mode": { "const": "static_bearer", "type": "string" },
+                      "mode": { "const": "static", "type": "string" },
                       "namespaceId": {
                         "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                         "type": "string"
@@ -13468,7 +13468,7 @@
                         "type": "array"
                       },
                       "displayName": { "maxLength": 200, "minLength": 1, "type": "string" },
-                      "mode": { "const": "static_bearer", "type": "string" }
+                      "mode": { "const": "static", "type": "string" }
                     },
                     "required": ["mode", "destinations"],
                     "type": "object"

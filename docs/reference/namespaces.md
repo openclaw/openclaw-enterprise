@@ -196,6 +196,12 @@ Installation default Presets that still match their seeded template do not
 block deletion: the request deletes them (this needs `preset:delete`) and
 audits each one. A renamed or edited default counts as a Preset; delete it with
 `DELETE /namespaces/:namespaceId/presets/:presetId`.
+Remove Connection Templates and have an Installation administrator remove
+registered Credential Clients. Active registrations and retired Clients awaiting
+cleanup also block deletion. For a failed registration that never became visible,
+a Driver can support [cleanup during teardown](drivers/namespace-lifecycle.md).
+OCC keeps the reservation until the Driver confirms removal of the original store.
+
 Agent deletion is asynchronous; wait until each deleted Agent disappears from
 reads before retrying Namespace deletion.
 
