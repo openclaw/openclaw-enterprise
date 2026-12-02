@@ -123,6 +123,7 @@ export type StagedRepositoryCredentialAdmission = (input: {
   readonly bindings: readonly AdmittedRepositoryBinding[];
   readonly grants: readonly RepositoryNetworkGrant[];
   readonly ceiling: RepositoryNetworkPolicyCeiling;
+  readonly sandbox?: SandboxDriver | undefined;
 }) =>
   | {
       readonly credentialRequests: readonly DeploymentRequestMatch[];
@@ -774,7 +775,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     const configured = dependencies.repositoryNetworkPolicyCeiling;
     const projectCeiling = dependencies.stagedRepositoryCeiling;
     const admit = (grants: readonly RepositoryNetworkGrant[]) =>
-      approve({ ...selection, grants, ceiling: configured });
+      approve({ ...selection, grants, ceiling: configured, sandbox: dependencies.sandboxDriver() });
     const approvesAll = (grants: readonly RepositoryNetworkGrant[]) =>
       (admit(grants)?.credentialRequests.length ?? 0) > 0;
     return {

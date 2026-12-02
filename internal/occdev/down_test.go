@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,6 +37,33 @@ func TestDownImageVolumeRecovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			directory, log, sentinel := downVolumeFixture(t, tc.engine, tc.mode, tc.cluster, false)
 			t.Setenv("DOWN_VOLUME", tc.volume)
+			checkKubeconfigs := k3dDeleteKubeconfigFixture(t, filepath.Dir(directory), "occ-dev-recorded")
+			config := filepath.Join(directory, "kubeconfig")
+			if err := os.WriteFile(config, []byte(k3dFixtureKubeconfig), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// Keep the recorded endpoint and cluster behavior while modeling the
+			// kubeconfig effects of a successful delete.
+			bin := os.Getenv("PATH")
+			wrapper := t.TempDir()
+			script := "#!/bin/sh\n" + shellQuote(filepath.Join(bin, "k3d")) + ` "$@" || exit $?
+if [ "$1 $2" = 'cluster delete' ]; then
+` + k3dDeleteKubeconfigEffects + `
+fi
+`
+			if err := os.WriteFile(filepath.Join(wrapper, "k3d"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", wrapper+string(os.PathListSeparator)+bin)
+
+			// The child runs from the checkout, so a relative TMPDIR belongs to
+			// a different directory than the child's working directory.
+			scratch := filepath.Join(filepath.Dir(directory), "caller")
+			if err := os.MkdirAll(filepath.Join(scratch, "delete-temp"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(scratch)
+			t.Setenv("TMPDIR", "delete-temp")
 			run := func(want string) {
 				t.Helper()
 				var output bytes.Buffer
@@ -73,6 +101,9 @@ func TestDownImageVolumeRecovery(t *testing.T) {
 					if _, err := readState(directory); err != nil {
 						t.Errorf("lost recovery state: %v", err)
 					}
+					if data, err := os.ReadFile(config); err != nil || string(data) != k3dFixtureKubeconfig {
+						t.Errorf("recorded kubeconfig changed during incomplete cleanup (read error %v)", err)
+					}
 				} else {
 					if err != nil {
 						t.Fatalf("Down: %v", err)
@@ -83,6 +114,10 @@ func TestDownImageVolumeRecovery(t *testing.T) {
 					if _, err := os.Stat(directory); !os.IsNotExist(err) {
 						t.Errorf("state remains: %v", err)
 					}
+				}
+				checkKubeconfigs()
+				if files, err := os.ReadDir(filepath.Join(scratch, "delete-temp")); err != nil || len(files) != 0 {
+					t.Errorf("private deletion files remain: %v, %v", files, err)
 				}
 				if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
 					t.Fatalf("unrelated fixture changed: %q, %v", data, err)
@@ -115,7 +150,7 @@ func TestDownImageVolumeRecovery(t *testing.T) {
 				}
 			}
 			if tc.volume == "present" || tc.volume == "unconfirmed" {
-				// The fake cluster delete removes only its own marker. Subsequent lists
+				// The fake cluster delete removes its cluster marker. Subsequent lists
 				// are absent, but volume presence or uncertainty must still retain state.
 				run(tc.want)
 				t.Setenv("DOWN_VOLUME", "")
@@ -129,6 +164,86 @@ func TestDownImageVolumeRecovery(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDownRetriesOriginalDefaultStateAfterUnsafeDeleteTempDirectory(t *testing.T) {
+	directory, log, sentinel := downVolumeFixture(t, "docker", "k3d", "success", false)
+	root := filepath.Dir(directory)
+	unsafeDir := filepath.Join(root, "path with 'quotes'"+string(os.PathListSeparator)+"list")
+	if err := os.Mkdir(unsafeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readState(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Start with state at the default location and no current profile exports.
+	// The retained state can come from a different shell with OpenShell selected.
+	state.directory = filepath.Join(unsafeDir, "openclaw-development")
+	state.KeyPath = filepath.Join(state.directory, "initial-admin-service-key.json")
+	state.SandboxDriver = "openshell"
+	if err := os.Rename(directory, state.directory); err != nil {
+		t.Fatal(err)
+	}
+	if err := rewriteState(state); err != nil {
+		t.Fatal(err)
+	}
+
+	// The current checkout can be addressed through a relative symlink. The
+	// printed command must use the caller's path, even when the receipt differs.
+	checkout := "checkout's link"
+	if err := os.Symlink(root, filepath.Join(root, checkout)); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	t.Setenv("DOWN_VOLUME", "")
+	t.Setenv("TMPDIR", unsafeDir)
+	t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "")
+	t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", "")
+	t.Setenv("OCC_DEVELOPMENT_SANDBOX_DRIVER", "")
+	t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", "")
+	opts := Options{Repository: checkout}
+	err = Down(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "cleanup incomplete; preserving "+state.directory) ||
+		!strings.Contains(err.Error(), "kubeconfig path list separator") ||
+		strings.Count(err.Error(), "Set TMPDIR") != 1 ||
+		!strings.Contains(err.Error(), "Set TMPDIR to the absolute path of a writable directory with no "+fmt.Sprintf("%q", os.PathListSeparator)) {
+		t.Fatalf("expected retry advice for the unsafe temporary path, got %v", err)
+	}
+	wantCommand := "env OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell " +
+		"OCC_DEVELOPMENT_STATE_DIRECTORY=" + shellQuote(state.directory) + " " +
+		shellQuote(filepath.Join(root, checkout, "bin", "occ")) + " dev down"
+	if _, command, _ := strings.Cut(err.Error(), "\n  "); command != wantCommand {
+		t.Fatalf("retry command = %q, want %q", command, wantCommand)
+	}
+	if _, err := readState(state.directory); err != nil {
+		t.Fatalf("lost recovery state: %v", err)
+	}
+	if calls, err := os.ReadFile(log); err != nil || string(calls) != "cluster list -o json\n" {
+		t.Fatalf("unexpected calls before a safe retry: %q, %v", calls, err)
+	}
+
+	// Apply the printed assignments directly so the test never launches an occ
+	// executable. The existing fixture isolates PATH to the inert engine tools.
+	t.Setenv("TMPDIR", root)
+	t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "kubernetes")
+	t.Setenv("OCC_DEVELOPMENT_SANDBOX_DRIVER", "openshell")
+	t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", state.directory)
+	opts.Repository = filepath.Join(root, checkout)
+	if err := Down(context.Background(), opts); err != nil {
+		t.Fatalf("retry with safe TMPDIR failed: %v", err)
+	}
+	if _, err := os.Stat(state.directory); !os.IsNotExist(err) {
+		t.Errorf("state remains after retry: %v", err)
+	}
+	wantCalls := "cluster list -o json\ncluster list -o json\ncluster delete occ-dev-recorded\n" +
+		"volume ls --filter label=k3d.cluster=occ-dev-recorded --format {{.Name}}\n"
+	if calls, err := os.ReadFile(log); err != nil || string(calls) != wantCalls {
+		t.Errorf("retry selected unexpected commands: %q, %v", calls, err)
+	}
+	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
+		t.Errorf("unrelated fixture changed: %q, %v", data, err)
 	}
 }
 

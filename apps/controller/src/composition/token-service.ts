@@ -246,11 +246,97 @@ export async function installTokenServiceDriver(
       if (changed) {
         return changed;
       }
-      const check = await owner.verifyStaticProjection(source, projected, signal);
+      const check = await owner.verifySourceProjection(source, projected, signal);
       if (!("version" in check)) {
         return check;
       }
       return checkSelection() ?? { ...check, checkSelection };
+    });
+    delivery.bindRenewalAuthorizer(async (sourceRef, agentId, revisionId, signal) => {
+      signal.throwIfAborted();
+      if (
+        controller.selectedDriver("sandbox") !== sandbox ||
+        controller.selectedDriver("credential_proxy_delivery") !== delivery ||
+        controller.selectedDriver("token_service") !== owner ||
+        grant.agentId !== agentId ||
+        grant.namespace !== kubernetesNamespaceName(sourceRef.namespaceId)
+      ) {
+        return false;
+      }
+      const withdrawalKeys = [
+        repositoryRemovalWorkKey(revisionId),
+        repositoryRetirementWorkKey(revisionId),
+        repositoryCleanupWorkKey(revisionId, "expiry"),
+      ] as const;
+      const resolveBinding = (input: Parameters<typeof resolveOpenShellRepositoryBinding>[1]) =>
+        resolveOpenShellRepositoryBinding(drivers.repositoryRegistry, input);
+      const { namespace, agent, revision, withdrawals, source, repositoryWithdrawals } =
+        await state.read(async (view) => ({
+          namespace: await view.namespaces.findNamespace(sourceRef.namespaceId),
+          agent: await view.agents.findAgent(sourceRef.namespaceId, agentId),
+          revision: await view.revisions.findRevision(sourceRef.namespaceId, agentId, revisionId),
+          withdrawals: await view.credentialSources.listCredentialWithdrawals(
+            sourceRef.namespaceId,
+            revisionId,
+          ),
+          source: await view.credentialSources.findCredentialSource(
+            sourceRef.namespaceId,
+            sourceRef.id,
+          ),
+          repositoryWithdrawals: await view.operations.findWorkByKeys(withdrawalKeys),
+        }));
+      signal.throwIfAborted();
+      const deployment = revision?.credentialDeployment;
+      const sourceAllowedByGrant =
+        source?.type === "github-app-installation" && grant.allowRepositoryAccess === true;
+      if (
+        namespace?.status !== "ready" ||
+        agent?.status !== "active" ||
+        agent.desiredRuntimeState !== "running" ||
+        agent.activeRevisionId !== revisionId ||
+        revision?.servicePrincipalId !== agent.servicePrincipalId ||
+        revision.executionAdmission.version !== 8 ||
+        revision.executionAdmission.mode !== "standalone" ||
+        revision.sandboxDriverId !== delivery.id ||
+        deployment?.proxyDriverId !== delivery.id ||
+        !isDeepStrictEqual(deployment.driver, drivers.credentialDeliveryRegistration?.ref) ||
+        deployment.bindings.some(
+          ({ sourceRef: bound }) => bound.namespaceId !== sourceRef.namespaceId,
+        ) ||
+        !deployment.bindings.some(({ sourceRef: bound }) => bound.id === sourceRef.id) ||
+        source?.ownerCapability !== "token_service" ||
+        source.state !== "ready" ||
+        source.tokenServiceInstanceId !== instanceId ||
+        !sourceAllowedByGrant ||
+        !credentialSourceMatchesSnapshot(
+          source,
+          revisionCredentialSourceSnapshot(revision, sourceRef.id),
+        ) ||
+        !isNativeStagedRepositoryRevision(revision) ||
+        withdrawals.length > 0 ||
+        withdrawalKeys.some((key) => repositoryWithdrawals.get(key) !== undefined) ||
+        !repositoryAccessAuthorizesStagedRevision(
+          agent.repositoryAccess,
+          revision,
+          source,
+          resolveBinding,
+        )
+      ) {
+        return false;
+      }
+      const iam = controller.selectedDriver("iam");
+      for (const { sourceRef: bound } of deployment.bindings) {
+        const decision = await iam.authorize({
+          principalId: agent.servicePrincipalId,
+          action: "operate",
+          resource: bound,
+        });
+        if (decision.driverId !== iam.id || !decision.allowed) {
+          return false;
+        }
+      }
+      signal.throwIfAborted();
+      return true;
     });
   }
   if (delivery instanceof OpenShellCredentialProxyDriver) {

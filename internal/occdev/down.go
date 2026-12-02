@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -142,6 +143,15 @@ func Down(ctx context.Context, opts Options) error {
 			r.env["PODMAN_COMPOSE_PROVIDER"] = provider
 		}
 		if err := r.cleanup(cleanupCtx, state, true); err != nil {
+			var setupErr k3dDeleteSetupError
+			if errors.As(err, &setupErr) {
+				repository, pathErr := filepath.Abs(opts.Repository)
+				if pathErr != nil {
+					err = errors.Join(err, fmt.Errorf("resolve checkout for cleanup retry: %w", pathErr))
+				} else {
+					err = fmt.Errorf("%w\n  %s", err, kubernetesDownCommand(directory, state.SandboxDriver, repository))
+				}
+			}
 			return fmt.Errorf("cleanup incomplete; preserving %s for recovery: %w", directory, err)
 		}
 		// k3d can report successful cluster deletion after only warning that
@@ -207,7 +217,7 @@ func (r *runner) cleanup(ctx context.Context, s *developmentState, clusterAttemp
 				if s.SignIn == developmentSignInKeycloak {
 					r.removeDevelopmentKeycloak(ctx, s)
 				}
-				if err := r.run(ctx, "k3d", "cluster", "delete", s.Cluster); err != nil {
+				if err := r.deleteDevelopmentCluster(ctx, s.Cluster); err != nil {
 					failures = append(failures, err)
 				}
 			}
@@ -226,7 +236,7 @@ func (r *runner) cleanup(ctx context.Context, s *developmentState, clusterAttemp
 		if err != nil {
 			failures = append(failures, err)
 		} else if exists {
-			if err := r.run(ctx, "k3d", "cluster", "delete", s.Cluster); err != nil {
+			if err := r.deleteDevelopmentCluster(ctx, s.Cluster); err != nil {
 				failures = append(failures, err)
 			}
 		}
@@ -371,4 +381,45 @@ func podmanComposeArgs(args []string, files, separator string) ([]string, error)
 		result = append(result, "-f", "compose.podman.yaml")
 	}
 	return result, nil
+}
+
+// k3dDeleteSetupError marks failures before k3d starts that can require a
+// different TMPDIR. It keeps the underlying error available to callers.
+type k3dDeleteSetupError struct{ error }
+
+func (e k3dDeleteSetupError) Error() string {
+	return fmt.Sprintf("%v\nSet TMPDIR to the absolute path of a writable directory with no %q in the path. Then retry cleanup.", e.error, os.PathListSeparator)
+}
+
+func (e k3dDeleteSetupError) Unwrap() error { return e.error }
+
+// k3d delete rewrites the default kubeconfig and removes its per-cluster
+// kubeconfig. Give both writes private targets, even before startup has
+// created the development kubeconfig.
+func (r *runner) deleteDevelopmentCluster(ctx context.Context, cluster string) (result error) {
+	parent, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return k3dDeleteSetupError{fmt.Errorf("resolve temporary directory for k3d cluster deletion: %w", err)}
+	}
+	if strings.ContainsRune(parent, os.PathListSeparator) {
+		return k3dDeleteSetupError{fmt.Errorf("temporary directory for k3d cluster deletion contains the kubeconfig path list separator %q", os.PathListSeparator)}
+	}
+	dir, err := os.MkdirTemp(parent, "occ-dev-k3d-delete-")
+	if err != nil {
+		return k3dDeleteSetupError{fmt.Errorf("create private directory for k3d cluster deletion: %w", err)}
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			result = errors.Join(result, fmt.Errorf("remove private k3d deletion directory: %w", err))
+		}
+	}()
+	config := filepath.Join(dir, "kubeconfig")
+	if err := exclusiveWrite(config, []byte("apiVersion: v1\nkind: Config\n"), 0600); err != nil {
+		return k3dDeleteSetupError{fmt.Errorf("prepare private kubeconfig for k3d cluster deletion: %w", err)}
+	}
+
+	deleteRunner := runner{opts: r.opts, env: maps.Clone(r.env)}
+	deleteRunner.env["KUBECONFIG"] = config
+	deleteRunner.env["XDG_CONFIG_HOME"] = dir
+	return deleteRunner.run(ctx, "k3d", "cluster", "delete", cluster)
 }
