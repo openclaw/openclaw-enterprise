@@ -300,8 +300,13 @@ async function createDeployableDirectAgent(
   slug: string,
   options: { recordOperations?: boolean } = {},
 ) {
-  const { fixture, namespace, createStaticTemplate, enrollTemplateSource, enrollOpenAiModelSource } =
-    await createDirectSourceFixture(t, label, { withDeploymentDrivers: true, ...options });
+  const {
+    fixture,
+    namespace,
+    createStaticTemplate,
+    enrollTemplateSource,
+    enrollOpenAiModelSource,
+  } = await createDirectSourceFixture(t, label, { withDeploymentDrivers: true, ...options });
   const templateId = await createStaticTemplate(
     "Reports API",
     "reports.example.test",
@@ -1097,8 +1102,13 @@ test("a withdrawal status 404 after the Agent stops serving the revision shows N
 });
 
 test("direct API credential saves show the API's conflict and keep a saved list when only the grant fails", async (t) => {
-  const { fixture, namespace, createStaticTemplate, enrollTemplateSource, enrollOpenAiModelSource } =
-    await createDirectSourceFixture(t, "Direct save failures");
+  const {
+    fixture,
+    namespace,
+    createStaticTemplate,
+    enrollTemplateSource,
+    enrollOpenAiModelSource,
+  } = await createDirectSourceFixture(t, "Direct save failures");
   const reportsTemplateId = await createStaticTemplate("Reports API", "reports.example.test");
   const reportsSource = await enrollTemplateSource("Reports API key", reportsTemplateId);
   const modelSource = await enrollOpenAiModelSource("OpenAI model key");
@@ -1165,7 +1175,9 @@ test("direct API credential saves show the API's conflict and keep a saved list 
     await page
       .locator("section.direct-credentials-card")
       .getByText(
-        new RegExp(`^Direct API credentials saved, but this Agent’s access to ${reportsSource.id} is not confirmed\\.`),
+        new RegExp(
+          `^Direct API credentials saved, but this Agent’s access to ${reportsSource.id} is not confirmed\\.`,
+        ),
       )
       .waitFor();
     await page.unroute(bindingsUrl);
