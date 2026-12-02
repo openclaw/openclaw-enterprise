@@ -310,7 +310,11 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 
 - **Live rotation.** Box reads refreshed GitHub App and OAuth tokens from the
   Pod's credential service without restarting the Pod. On a conflicting Secret
-  write, the Driver reads the latest Secret and resolves the token again. Each
+  write, the Driver reads the latest Secret and resolves the token again. OAuth
+  tokens renew ten minutes before expiry, or halfway through a shorter lifetime.
+  Box sees a renewed token only after the kubelet syncs the `-refresh` volume,
+  often a minute or more later, so a token that lives only a few minutes can
+  expire in the Pod before its successor arrives. Each
   material or refresh file can hold up to 64 KiB of UTF-8 JSON. Each delivered
   secret value (model keys, direct API keys, and refreshed tokens) must be
   16–4096 printable non-whitespace ASCII characters (`0x21`–`0x7E`, no spaces,

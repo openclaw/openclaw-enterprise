@@ -125,8 +125,9 @@ function ready(
   if (!Number.isFinite(expires) || expires <= now) {
     throw new BrowserAuthorizationError("access_token_expired", "retry");
   }
-  // Begin renewal a minute before expiry, or halfway through a shorter token's lifetime.
-  const renewAt = expires - Math.min(60_000, Math.ceil((expires - now) / 2));
+  // Begin renewal ten minutes before expiry, or halfway through a shorter token's lifetime.
+  // A projected file (Strands Box) reaches the Pod only after the kubelet's volume sync.
+  const renewAt = expires - Math.min(600_000, Math.ceil((expires - now) / 2));
   return {
     grantedScopes: grant.grantedScopes,
     accessToken: grant.accessToken,

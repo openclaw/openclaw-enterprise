@@ -115,6 +115,27 @@ async function oauthCustody(grant: OAuthConnectionGrant, signal: AbortSignal) {
   return { driver, custody, schedule, service, worker };
 }
 
+test("OAuth renewal starts ten minutes before expiry, or halfway through a shorter lifetime", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
+  for (const [lifetimeMs, leadMs] of [
+    [3_600_000, 600_000],
+    [90_000, 45_000],
+  ] as const) {
+    const expiresAt = new Date(Date.now() + lifetimeMs).toISOString();
+    const { schedule } = await oauthCustody(
+      {
+        accessToken: randomUUID(),
+        refreshToken: randomUUID(),
+        expiresAt,
+        requestedScopes: ["read"],
+        grantedScopes: ["read"],
+      },
+      t.signal,
+    );
+    assert.equal(Date.parse(schedule.nextRefreshAt), Date.parse(expiresAt) - leadMs);
+  }
+});
+
 test("the Token Service keeps the first access token in custody and serializes rotation", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
   const requests: URLSearchParams[] = [];
