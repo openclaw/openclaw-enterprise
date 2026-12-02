@@ -9,6 +9,8 @@ import {
   element,
   button,
   setFieldError,
+  setHidden,
+  setText,
   statusBlock,
   validateFields,
   withRequestId,
@@ -374,6 +376,12 @@ export function renderWorkspaceFiles(
     // a deployment recovery, not each file's Save (finding 1968).
     const save = element("button", { type: "submit", disabled: true }, `Save ${name}`);
     const reload = button(`Reload ${name}`, () => void load(true));
+    // The closed phone picker can clip the state. Its option already names it for screen readers.
+    const editorBadge = element("span", {
+      className: "badge",
+      "aria-hidden": "true",
+      hidden: true,
+    });
     const changedFile = `${name} changed since you started editing. Save replaces the current file with your edits. Reload discards your edits.`;
     const missingCreate = `${name} is missing. Save to create it.`;
     const missingText = () => (operateDenied ? `${name} is missing.` : missingCreate);
@@ -383,7 +391,12 @@ export function renderWorkspaceFiles(
       element(
         "div",
         { className: "form-field" },
-        element("label", { for: editor.id }, name),
+        element(
+          "div",
+          { className: "workspace-file-caption" },
+          element("label", { for: editor.id }, name),
+          editorBadge,
+        ),
         editor,
         element(
           "p",
@@ -451,9 +464,11 @@ export function renderWorkspaceFiles(
       } else if (operateDenied) {
         state = "Read-only";
       }
-      badge.textContent = state;
-      badge.hidden = state === "";
-      badge.dataset.tone = tone;
+      for (const indicator of [badge, editorBadge]) {
+        setText(indicator, state);
+        setHidden(indicator, state === "");
+        indicator.dataset.tone = tone;
+      }
       option.textContent = `${label} · ${name}${state ? ` — ${state}` : ""}`;
     };
     const missingDenied = `${name} is missing.`;
