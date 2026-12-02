@@ -8,15 +8,22 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { Locator, Page, Response, Route } from "playwright";
+import type { Static } from "typebox";
+import { Check } from "typebox/value";
 import { responseTo } from "./console-action-helpers.ts";
 import type { PluginFieldCatalog } from "../../apps/controller/src/console/agents/plugin-fields.mjs";
 import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
-import type { PluginApprovers, PluginCatalogEntry } from "../../packages/contracts/src/index.ts";
+import {
+  ChannelDirectoryLookupResponse,
+  type PluginApprovers,
+  type PluginCatalogEntry,
+} from "../../packages/contracts/src/index.ts";
 
 import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
@@ -99,6 +106,25 @@ function lookupBody(value: unknown): LookupBody {
   const body = record(value);
   assert.ok(isLookupBody(body), "Expected directory lookup IDs and query");
   return body;
+}
+
+type DirectoryData = Static<typeof ChannelDirectoryLookupResponse>["data"];
+
+const directoryMeta = () => ({ requestId: `req_${crypto.randomUUID()}` });
+
+function completeDirectoryResponse(
+  candidates: DirectoryData["candidates"],
+  workspace: Pick<DirectoryData, "workspaceId" | "workspaceName"> = {
+    workspaceId: "TTEST123",
+    workspaceName: "Test workspace",
+  },
+) {
+  const json = {
+    data: { ...workspace, candidates, complete: true },
+    meta: directoryMeta(),
+  };
+  assert.ok(Check(ChannelDirectoryLookupResponse, json), "Invalid directory lookup response");
+  return { status: 200, json };
 }
 
 declare global {
@@ -3521,22 +3547,11 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
         await route.fulfill({ status: 403, contentType: "application/json", body: "{}" });
         return;
       }
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: {
-            workspaceId: "TTEST123",
-            workspaceName: "Test workspace",
-            candidates:
-              !body.query || "freeman".includes(body.query.toLowerCase())
-                ? [{ id: "UTEST123", name: "freeman", displayName: "Freeman Example" }]
-                : [],
-            complete: true,
-          },
-          meta: { requestId: "req_test_directory" },
-        }),
-      });
+      const candidates =
+        !body.query || "freeman".includes(body.query.toLowerCase())
+          ? [{ id: "UTEST123", name: "freeman", displayName: "Freeman Example" }]
+          : [];
+      await route.fulfill(completeDirectoryResponse(candidates));
     },
   );
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -3646,18 +3661,12 @@ test("Create Agent keeps the search Source out of plugin approver lookups", asyn
   const bot = (await enroll("Search bot")).source;
   const { page } = await newPage(t, fixture, { browser });
   const lookups: ReturnType<typeof lookupBody>[] = [];
+  const emptyDirectory = completeDirectoryResponse([], { workspaceId: "TTEST123" });
   await page.route(
     `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`,
     async (route) => {
       lookups.push(lookupBody(route.request().postDataJSON()));
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: { workspaceId: "TTEST123", candidates: [], complete: true },
-          meta: { requestId: "req_test_directory" },
-        }),
-      });
+      await route.fulfill(emptyDirectory);
     },
   );
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -3750,7 +3759,7 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
     { id: "UTEST106", displayName: "Jordan Bell", name: "jordan.bell" },
     { id: "UTEST107", displayName: "Taylor Reed", name: "taylor.reed" },
   ];
-  const meta = { requestId: "req_test_slack_directory" };
+  const meta = directoryMeta();
   await page.route(directoryUrl, (route) => {
     const body = lookupBody(route.request().postDataJSON());
     const data =
@@ -3935,17 +3944,8 @@ test("An IME can compose an approver name without selecting a Slack user", async
     const matches = body.ids
       ? body.ids.includes(person.id)
       : person.displayName.includes(body.query ?? "");
-    return route.fulfill({
-      json: {
-        data: {
-          workspaceId: "TTEST123",
-          workspaceName: "Test workspace",
-          candidates: body.kind === "users" && matches ? [person] : [],
-          complete: true,
-        },
-        meta: { requestId: "req_test_slack_directory" },
-      },
-    });
+    const candidates = body.kind === "users" && matches ? [person] : [];
+    return route.fulfill(completeDirectoryResponse(candidates));
   });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByLabel("Default plugin approvers mode", { exact: true }).selectOption("chosen");
@@ -4011,18 +4011,9 @@ test("A saved plugin keeps an unfinished approver search when its catalog loads"
   const directoryUrl = `${fixture.origin}/namespaces/${namespace.id}/channel-directory/lookup`;
   // Only the directory is simulated. Hold the real catalog after the controller has answered.
   await page.route(directoryUrl, (route) =>
-    route.fulfill({
-      status: 200,
-      json: {
-        data: {
-          workspaceId: "TTEST123",
-          workspaceName: "Test workspace",
-          candidates: [{ id: "UTEST123", name: "alex", displayName: "Alex" }],
-          complete: true,
-        },
-        meta: { requestId: "req_test_slack_directory" },
-      },
-    }),
+    route.fulfill(
+      completeDirectoryResponse([{ id: "UTEST123", name: "alex", displayName: "Alex" }]),
+    ),
   );
   const held = await holdRequests(t, page, catalogUrl, {
     method: "POST",
@@ -4101,31 +4092,17 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
       const body = lookupBody(route.request().postDataJSON());
       directoryBodies.push(body);
       if (directoryDenied) {
-        await route.fulfill({
-          status: 403,
-          contentType: "application/json",
-          body: JSON.stringify({
-            error: {
-              code: "FORBIDDEN",
-              message: callerDenied(
-                "Credential Source operate",
-                "a Credential Source this request uses",
-              ),
-            },
-            meta: { requestId: "req_test_slack_directory_denied" },
-          }),
-        });
+        await route.fulfill(
+          apiErrorResponse(
+            403,
+            "FORBIDDEN",
+            callerDenied("Credential Source operate", "a Credential Source this request uses"),
+          ),
+        );
         return;
       }
       if (!directoryAvailable) {
-        await route.fulfill({
-          status: 501,
-          contentType: "application/json",
-          body: JSON.stringify({
-            error: { code: "NOT_IMPLEMENTED", message: "Directory unavailable" },
-            meta: { requestId: "req_test_slack_directory_unavailable" },
-          }),
-        });
+        await route.fulfill(apiErrorResponse(501, "NOT_IMPLEMENTED", "Directory unavailable"));
         return;
       }
       const candidates =
@@ -4135,21 +4112,10 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
               { id: "CEXIST123", name: "existing-room" },
               { id: "CTEST456", name: "release-room" },
             ];
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: {
-            workspaceId: "TTEST123",
-            workspaceName: "Test workspace",
-            candidates: body.ids
-              ? candidates.filter((candidate) => body.ids?.includes(candidate.id))
-              : candidates,
-            complete: true,
-          },
-          meta: { requestId: "req_test_slack_directory" },
-        }),
-      });
+      const matches = body.ids
+        ? candidates.filter((candidate) => body.ids?.includes(candidate.id))
+        : candidates;
+      await route.fulfill(completeDirectoryResponse(matches));
     },
   );
 
