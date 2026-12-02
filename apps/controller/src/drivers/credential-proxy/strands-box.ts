@@ -384,6 +384,23 @@ function requireProjectionStatus(check: ProjectionStatus | ProjectionFailure | "
   throw new DependencyUnavailableError(check.unavailable);
 }
 
+type SeedDeadline = number | "mismatch";
+
+function seedReleaseError(deadline: SeedDeadline) {
+  if (deadline === "mismatch") {
+    return new ResourceStateConflictError(
+      "The projected Box credential expiry differs from its Source.",
+    );
+  }
+  if (deadline <= Date.now()) {
+    return new ActivationPendingError(
+      "CREDENTIAL_ACTIVATION_PENDING",
+      "The held Box credential has expired.",
+    );
+  }
+  return undefined;
+}
+
 export function stockCredentialProjection(
   binding: DeploymentCredentialBinding,
 ): CredentialProjection {
@@ -536,8 +553,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     const ownerChecks: (() => undefined)[] = [];
     let changed = false;
     let pending = false;
-    let expiryMatches = true;
-    let releaseBefore = Infinity;
+    let releaseBefore: SeedDeadline = Infinity;
     for (const delivery of projected.deliveries) {
       const sourceRef = sourceById.get(delivery.sourceId);
       if (!sourceRef) {
@@ -551,8 +567,9 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       );
       ownerChecks.push(status.requireOwner);
       if (status.current) {
-        expiryMatches &&= status.expiresAt === delivery.expiresAt;
-        if (status.expiresAt !== undefined) {
+        if (status.expiresAt !== delivery.expiresAt) {
+          releaseBefore = "mismatch";
+        } else if (releaseBefore !== "mismatch" && status.expiresAt !== undefined) {
           releaseBefore = Math.min(releaseBefore, Date.parse(status.expiresAt));
         }
         continue;
@@ -618,31 +635,25 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         }
       }
     }
-    if (pending && !changed) {
+    const requireOwners = () => {
       for (const check of ownerChecks) {
         check();
       }
+    };
+    if (pending && !changed) {
+      requireOwners();
     }
     return {
       uid: projected.uid,
       current: !changed && !pending,
       pending: !changed && pending,
       requireOwner: () => {
-        for (const check of ownerChecks) {
-          check();
-        }
+        requireOwners();
         // Only a new release invokes this callback. Recovery and maintenance
         // can still observe an existing release after the immutable seed expires.
-        if (!expiryMatches) {
-          throw new ResourceStateConflictError(
-            "The projected Box credential expiry differs from its Source.",
-          );
-        }
-        if (releaseBefore <= Date.now()) {
-          throw new ActivationPendingError(
-            "CREDENTIAL_ACTIVATION_PENDING",
-            "The held Box credential has expired.",
-          );
+        const error = seedReleaseError(releaseBefore);
+        if (error) {
+          throw error;
         }
         return undefined;
       },
