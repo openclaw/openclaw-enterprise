@@ -238,7 +238,7 @@ async function createDirectSourceFixture(
       body: {
         displayName,
         namespaceId: namespace.id,
-        mode: "static_bearer",
+        mode: "static",
         destinations: [{ method: "GET", host, port: 443, path }],
       },
     });
@@ -417,7 +417,7 @@ test("creating an Agent with a direct Template-associated credential source pers
   const optionLabels = await sourceSelect.locator("option").allTextContents();
   assert.ok(
     optionLabels.some(
-      (label) => label.includes("Reports API key") && label.includes("Static Bearer"),
+      (label) => label.includes("Reports API key") && label.includes("Static Template"),
     ),
     `Expected template-associated source label, got: ${JSON.stringify(optionLabels)}`,
   );

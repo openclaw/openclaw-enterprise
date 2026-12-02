@@ -88,7 +88,7 @@ export function formatDirectSourceLabel(source: CredentialSourceSummary): string
   const detail =
     source.type === "oauth2-refresh-token"
       ? `OAuth · ${source.oauthIssuer ?? source.connectionTemplateId}`
-      : `Static Bearer · ${source.connectionTemplateId}`;
+      : `Static Template · ${source.connectionTemplateId}`;
   return `${source.name} · ${detail}`;
 }
 
