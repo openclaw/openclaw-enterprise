@@ -2882,6 +2882,13 @@ export async function renderAgentDetail(
           // Another current version keeps the editors, so a reader typing keeps focus, caret
           // and edits; files without unsaved edits are reread from it (finding 1836).
           mountedTab.refresh?.();
+        } else if (
+          mountedTab.pending === 0 &&
+          content.querySelector(".direct-credentials-status") !== null
+        ) {
+          // Withdrawal status and its actions describe the serving revision: a stop or another
+          // revision rebuilds them, so a retired revision is never shown as active.
+          void renderTab();
         }
       }
       // Native admin access depends on the serving version, so a finished deployment rereads it.
@@ -7308,8 +7315,10 @@ export async function renderAgentDetail(
           activeDirectSlot.replaceChildren(
             createDirectCredentialWithdrawalPanel(context, {
               agentId: agent.id,
+              revisionId: revision.id,
               sources: activeDirectSources,
-              canWithdraw: currentAgent.activeRevisionId === revision.id,
+              // Hidden only on a known denial: the server checks `agent:operate` either way.
+              canWithdraw: callerPermissions?.operate !== false,
               isActiveRevision: currentAgent.activeRevisionId === revision.id,
               heading: "Active deployment direct API credentials",
               intro:
@@ -7497,8 +7506,9 @@ export async function renderAgentDetail(
           content.append(
             createDirectCredentialWithdrawalPanel(context, {
               agentId: agent.id,
+              revisionId: snapshot.id,
               sources: snapshotDirectSources,
-              canWithdraw: isActiveRevision,
+              canWithdraw: callerPermissions?.operate !== false,
               isActiveRevision,
               heading: "Direct API credentials",
               intro: isActiveRevision

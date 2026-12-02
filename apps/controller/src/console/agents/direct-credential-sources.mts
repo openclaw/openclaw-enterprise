@@ -559,6 +559,7 @@ type RowWithdrawalState =
   | { kind: "loading" }
   | { kind: "historical" }
   | { kind: "active" }
+  | { kind: "inactive" }
   | { kind: "recorded"; record: CredentialWithdrawalRecord }
   | { kind: "error"; message: string };
 
@@ -580,6 +581,13 @@ function withdrawalStatusPresentation(state: RowWithdrawalState): {
   }
   if (state.kind === "active") {
     return { label: "Active", tone: "info", detail: "Available to this deployed Agent revision." };
+  }
+  if (state.kind === "inactive") {
+    return {
+      label: "Not deployed",
+      tone: "neutral",
+      detail: "This revision is no longer the Agent’s active deployment.",
+    };
   }
   if (state.kind === "error") {
     return { label: "Unavailable", tone: "warning", detail: state.message };
@@ -619,15 +627,15 @@ export function createDirectCredentialWithdrawalPanel(
   context: Pick<AgentAccessContext, "request" | "isCurrent" | "onExpired" | "namespaceId">,
   options: {
     agentId: string;
+    revisionId: string;
     sources: readonly DirectCredentialSourceEntry[];
     canWithdraw: boolean;
-    isActiveRevision?: boolean;
+    isActiveRevision: boolean;
     heading?: string;
     intro?: string;
   },
 ) {
-  const { agentId, sources: attached, canWithdraw } = options;
-  const isActiveRevision = options.isActiveRevision ?? canWithdraw;
+  const { agentId, revisionId, sources: attached, canWithdraw, isActiveRevision } = options;
   const feedback = element("p", { className: "hint", role: "status", hidden: true });
   const body = element("tbody");
   const sourceLabels = new Map<string, HTMLElement>();
@@ -642,6 +650,31 @@ export function createDirectCredentialWithdrawalPanel(
 
   function withdrawalPath(sourceId: string, action: "withdrawal" | "withdraw") {
     return `${namespacePath(context.namespaceId)}/agents/${encodeURIComponent(agentId)}/credential-sources/${encodeURIComponent(sourceId)}/${action}`;
+  }
+
+  // The API answers 404 both when this Source is not withdrawn and when the Agent no longer
+  // serves this revision (stopped or redeployed). Only a fresh Agent read tells them apart.
+  async function stateAfterNotFound(): Promise<RowWithdrawalState | null> {
+    try {
+      const agent = responseFields(
+        await context.request(
+          `${namespacePath(context.namespaceId)}/agents/${encodeURIComponent(agentId)}`,
+        ),
+      );
+      return agent.activeRevisionId === revisionId ? { kind: "active" } : { kind: "inactive" };
+    } catch (cause) {
+      if (!context.isCurrent()) {
+        return null;
+      }
+      if (requestFailure(cause).status === 401) {
+        context.onExpired();
+        return null;
+      }
+      return {
+        kind: "error",
+        message: "Could not confirm that this revision is still the Agent’s active deployment.",
+      };
+    }
   }
 
   async function readStatus(sourceId: string) {
@@ -673,7 +706,11 @@ export function createDirectCredentialWithdrawalPanel(
         return;
       }
       if (failure.status === 404) {
-        rowStates.set(sourceId, { kind: "active" });
+        const next = await stateAfterNotFound();
+        if (!next || !context.isCurrent()) {
+          return;
+        }
+        rowStates.set(sourceId, next);
       } else {
         rowStates.set(sourceId, {
           kind: "error",
@@ -842,14 +879,19 @@ export function createDirectCredentialWithdrawalPanel(
         (isActiveRevision ? { kind: "loading" } : { kind: "historical" });
       const presented = withdrawalStatusPresentation(state);
       statusBadge.textContent = presented.label;
-      statusBadge.className = `badge badge--${presented.tone}`;
+      if (presented.tone === "neutral") {
+        statusBadge.removeAttribute("data-tone");
+      } else {
+        statusBadge.setAttribute("data-tone", presented.tone);
+      }
       statusDetail.textContent = presented.detail;
       statusDetail.hidden = !presented.detail;
 
       const isRevoked = state.kind === "recorded" && state.record.state === "revoked";
       const isPending = state.kind === "recorded" && state.record.state === "pending";
       withdrawBtn.textContent = isPending ? "Retry withdrawal" : "Withdraw";
-      withdrawBtn.hidden = !isActiveRevision || !canWithdraw || isRevoked;
+      withdrawBtn.hidden =
+        !isActiveRevision || !canWithdraw || isRevoked || state.kind === "inactive";
       withdrawBtn.disabled = state.kind === "loading";
       refreshBtn.hidden = !isActiveRevision || (!isPending && state.kind !== "error");
       refreshBtn.disabled = state.kind === "loading";
