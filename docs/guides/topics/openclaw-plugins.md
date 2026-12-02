@@ -26,12 +26,12 @@ For your own skills or hosted servers, [import a Namespace release](plugins-conf
 ## Set up a static Slack credential source
 
 For static Slack MCP access, ask an Installation administrator to create a
-**Static Bearer** Connection Template available in the Agent's Namespace. Allow
+**Static Template** available in the Agent's Namespace. Allow
 only `POST mcp.slack.com:443/mcp`. Obtain a valid Slack MCP OAuth user token
 for an eligible registered Slack app with the
 [scopes required by the selected tools](https://docs.slack.dev/ai/slack-mcp-server/#oauth-scopes-needed-on-user-token-for-different-tools).
 With Namespace `credential_source:create`, open **Credentials** → **Create Source**.
-Enter a Source name, select the approved Slack Static Bearer Template under
+Enter a Source name, select the approved Slack Static Template under
 **Credential purpose**, enter the token as **Credential value**, and select
 **Create Source**. For API or CLI enrollment, see [register a static Source](../../reference/credential-sources/managed-static.md#register-a-source).
 

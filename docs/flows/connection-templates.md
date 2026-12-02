@@ -8,11 +8,11 @@ last_updated_session: authoring-run/0672e1f6-c872-4c01-a124-da91a1614577
 
 ## Overview
 
-An Installation administrator saves allowed destinations in a static Bearer Connection Template or saves OAuth settings in an OAuth template. OCC keeps the template identity and immutable versions in its repository. For OAuth, a person can then select a template to connect an account in a Namespace. OCC runs browser authorization, and the Token Service stores and renews the grant. Static credential enrollment and delivery are outside this flow.
+An Installation administrator saves allowed destinations in a Static Template or saves OAuth settings in an OAuth template. OCC keeps the template identity and immutable versions in its repository. For OAuth, a person can then select a template to connect an account in a Namespace. OCC runs browser authorization, and the Token Service stores and renews the grant. Static credential enrollment and delivery are outside this flow.
 
 ## Entry Points
 
-- An Installation administrator opens **Credentials → Connection templates** or calls the Connection Template API to manage static Bearer and OAuth templates. An administrator opens **OAuth clients** to register a client against an OAuth template version. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
+- An Installation administrator opens **Credentials → Connection templates** or calls the Connection Template API to manage Static Templates and OAuth templates. An administrator opens **OAuth clients** to register a client against an OAuth template version. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
 - A signed-in person with permission to create a credential in the destination Namespace starts consent with an OAuth template available there. The OAuth provider returns the browser to OCC's shared callback. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
 
 ## Flow
@@ -21,7 +21,7 @@ An Installation administrator saves allowed destinations in a static Bearer Conn
 
 ```mermaid
 graph TD
-  Admin["Administrator"] -->|Static Bearer destinations| Version["OCC saves the template version"]
+  Admin["Administrator"] -->|Static Template destinations| Version["OCC saves the template version"]
   Admin -->|Manual OAuth settings| Version
   Admin -->|MCP server URL| Discovery["OCC reads provider metadata"]
   Discovery --> Version
@@ -49,9 +49,9 @@ graph TD
 
 `apps/controller/src/console/connection-templates.mts:openConnectionTemplateEditor`, `packages/occ/src/connection-administration.ts:createConnectionTemplate`, `packages/occ/src/connection-administration.ts:updateConnectionTemplate`, `packages/occ/src/state/postgres-connection-templates.ts:postgresConnectionTemplates`, and `apps/controller/src/connections/mcp-discovery.ts:discoverMcpAuthorization`
 
-The Console lists both static Bearer and OAuth templates. Its editor sends the selected authentication method and settings to the same Template API.
+The Console lists both Static Templates and OAuth templates. Its editor sends the selected authentication method and settings to the same Template API.
 
-OCC checks Installation administration and the selected Namespace before saving a template. For a static Bearer template, it validates and canonicalizes each complete method, host, port and path row. The path uses the same validator as credential request policy matching (`packages/contracts/src/request-path.ts:validRequestPath`); PostgreSQL enforces the same grammar when it stores a version. No discovery or OAuth client is required. The repository stores version 1 with the template identity. An edit that changes settings adds an immutable version and advances the current version; a rename alone keeps the version. OCC commits each mutation with its audit record.
+OCC checks Installation administration and the selected Namespace before saving a template. For a Static Template, it validates and canonicalizes each complete method, host, port and path row. The path uses the same validator as credential request policy matching (`packages/contracts/src/request-path.ts:validRequestPath`); PostgreSQL enforces the same grammar when it stores a version. No discovery or OAuth client is required. The repository stores version 1 with the template identity. An edit that changes settings adds an immutable version and advances the current version; a rename alone keeps the version. OCC commits each mutation with its audit record.
 
 For manual OAuth, OCC authorizes Installation administration and verifies the entered OAuth URLs against metadata from that exact HTTPS issuer, including an administrator-approved private issuer. For MCP, it reads protected resource metadata over HTTPS, pins each request to public addresses and contacts the selected advertised authorization server. Both modes save the verification and supported authentication methods with the immutable version. The version records what OCC discovered, the OAuth resource and the MCP transport destination. An administrator can also edit the installed Google OAuth template and its prefilled Google Workspace destinations.
 
@@ -120,6 +120,8 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 ## Changelog
 
 - 2026-12-02 10:49: Explain OAuth delivery retries and when an older renewal can bring the next check forward. (authoring-run/0672e1f6-c872-4c01-a124-da91a1614577 - 0e805602e35c34c48b092dd3b08e42e9667ca0ac)
+
+- 2026-12-02 09:27: Use Static Template and `mode: static` for credentials that an operator supplies. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
 
 - 2026-11-25 14:46: Point Credential Client administration to its own module. (authoring-run/2ae72e91-8611-461a-b01f-65bf8fc3e7a1 - 407247469c435c400c2bf7af763ec69cfebb6b53)
 
