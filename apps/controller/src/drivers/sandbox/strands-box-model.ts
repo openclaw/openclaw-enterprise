@@ -68,19 +68,14 @@ export function refuse(): never {
 
 export const STOCK_BOX_PROFILE = "oce-strands-box-v0.3.1";
 
-const REPOSITORY_HOSTS = new Set([OPENAI_RESPONSES.host, "github.com", "api.github.com"]);
 const STRICT_DNS_HOST =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 
 function validStockEndpoints(
   endpoints: StrandsBoxOptions["policy"]["network"]["endpoints"],
-  options: {
-    readonly allowRepositoryAccess: boolean;
-    readonly allowManagedApiSources: boolean;
-  },
+  hasAgentGrant: boolean,
 ): boolean {
-  const { allowRepositoryAccess, allowManagedApiSources } = options;
-  if (!allowRepositoryAccess && !allowManagedApiSources) {
+  if (!hasAgentGrant) {
     return isDeepStrictEqual(endpoints, [
       { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
     ]);
@@ -97,7 +92,6 @@ function validStockEndpoints(
       endpoint.host.length > 253 ||
       !STRICT_DNS_HOST.test(endpoint.host) ||
       seenHosts.has(endpoint.host) ||
-      (!allowManagedApiSources && !REPOSITORY_HOSTS.has(endpoint.host)) ||
       !isDeepStrictEqual(endpoint.ports, [443])
     ) {
       return false;
@@ -125,10 +119,7 @@ export function validStockConfiguration(options: StrandsBoxOptions): boolean {
   if (grants === undefined) {
     return (
       Object.keys(launcher).length === 1 &&
-      validStockEndpoints(options.policy.network.endpoints, {
-        allowRepositoryAccess: false,
-        allowManagedApiSources: false,
-      })
+      validStockEndpoints(options.policy.network.endpoints, false)
     );
   }
   if (
@@ -143,25 +134,13 @@ export function validStockConfiguration(options: StrandsBoxOptions): boolean {
     grant.sourceId.length === 0 ||
     (grant.allowRepositoryAccess !== undefined &&
       typeof grant.allowRepositoryAccess !== "boolean") ||
-    (grant.allowManagedApiSources !== undefined &&
-      typeof grant.allowManagedApiSources !== "boolean") ||
     Object.keys(grant).some(
-      (key) =>
-        ![
-          "profile",
-          "agentId",
-          "sourceId",
-          "allowRepositoryAccess",
-          "allowManagedApiSources",
-        ].includes(key),
+      (key) => !["profile", "agentId", "sourceId", "allowRepositoryAccess"].includes(key),
     )
   ) {
     return false;
   }
-  return validStockEndpoints(options.policy.network.endpoints, {
-    allowRepositoryAccess: grant.allowRepositoryAccess === true,
-    allowManagedApiSources: grant.allowManagedApiSources === true,
-  });
+  return validStockEndpoints(options.policy.network.endpoints, true);
 }
 
 export const STOCK_RESPONSES_MATCH = immutableCopy({
@@ -174,7 +153,6 @@ export const STOCK_RESPONSES_MATCH = immutableCopy({
 export interface StockPolicyCapabilities {
   readonly endpoints?: StrandsBoxOptions["policy"]["network"]["endpoints"];
   readonly allowRepositoryAccess?: boolean;
-  readonly allowManagedApiSources?: boolean;
 }
 
 function isAgentHttpMatch(
@@ -264,7 +242,6 @@ export function supportsStockPolicy(
   capabilities: StockPolicyCapabilities = {},
 ): boolean {
   const allowRepositoryAccess = capabilities.allowRepositoryAccess === true;
-  const allowManagedApiSources = capabilities.allowManagedApiSources === true;
   const endpoints = capabilities.endpoints ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
   ];
@@ -292,7 +269,6 @@ export function supportsStockPolicy(
     model.bindingRef !== "model" ||
     !["openai", "codex"].includes(model.consumer.providerId) ||
     repositories.length > (allowRepositoryAccess ? 1 : 0) ||
-    (!allowManagedApiSources && directBindings.length > 0) ||
     policy.bindings.length !== models.length + repositories.length + directBindings.length ||
     policy.injectionPolicies.length !== policy.bindings.length ||
     new Set(policy.bindings.map(({ sourceRef }) => sourceRef.id)).size !== policy.bindings.length
@@ -300,8 +276,8 @@ export function supportsStockPolicy(
     return false;
   }
   if (
-    !allowRepositoryAccess &&
-    !allowManagedApiSources &&
+    repositories.length === 0 &&
+    directBindings.length === 0 &&
     !isDeepStrictEqual(policy.networkAccessPolicy.allowed, [STOCK_RESPONSES_MATCH])
   ) {
     return false;
@@ -362,14 +338,6 @@ export function supportsStockPolicy(
       return false;
     }
     usedEnvironments.add(direct.projection.environment);
-  }
-  if (!allowManagedApiSources) {
-    const allowedHosts = allowRepositoryAccess
-      ? REPOSITORY_HOSTS
-      : new Set([OPENAI_RESPONSES.host]);
-    if (policy.networkAccessPolicy.allowed.some((m) => !allowedHosts.has(m.host))) {
-      return false;
-    }
   }
   const bindingPrefixes = policy.bindings.map((binding) => {
     const requests = injections.get(binding.bindingRef) ?? [];
@@ -538,15 +506,10 @@ export function validateStockRevision(
   const allowRepositoryAccess = fromDriver
     ? grant?.allowRepositoryAccess === true
     : options?.allowRepositoryAccess === true;
-  const allowManagedApiSources = fromDriver
-    ? grant?.allowManagedApiSources === true
-    : options?.allowManagedApiSources === true;
   const endpoints = (fromDriver ? options.policy.network.endpoints : options?.endpoints) ?? [
     { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
   ];
   const hasRepository = revision.repositoryCredentials !== undefined;
-  const hasManagedApi =
-    policy?.bindings.some(({ consumer }) => consumer.kind === "credential_source") === true;
   if (
     !isDeepStrictEqual(revision.executionAdmission, { version: 8, mode: "standalone" }) ||
     !revision.configurationId ||
@@ -554,7 +517,6 @@ export function validateStockRevision(
     revision.harness.mode !== "dedicated" ||
     (hasRepository && !allowRepositoryAccess) ||
     (hasRepository && !isNativeStagedRepositoryRevision(revision)) ||
-    (hasManagedApi && !allowManagedApiSources) ||
     revision.egressPlan !== undefined ||
     revision.networkProxy !== undefined ||
     Object.keys(revision.plugins?.plugins ?? {}).length !== 0 ||
@@ -583,7 +545,6 @@ export function validateStockRevision(
     !supportsStockPolicy(policy, {
       endpoints,
       allowRepositoryAccess,
-      allowManagedApiSources,
     })
   ) {
     refuse();

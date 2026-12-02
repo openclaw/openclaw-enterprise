@@ -3548,7 +3548,6 @@ test(
       agentId: string;
       sourceId: string;
       allowRepositoryAccess?: boolean;
-      allowManagedApiSources?: boolean;
     }) => {
       const installation = {
         ...baseInstallation,
@@ -4008,7 +4007,6 @@ test(
       agentId,
       sourceId: modelSourceId,
       allowRepositoryAccess: true,
-      allowManagedApiSources: true,
     });
     // Read has no PR route. Even when OCC deduplicates the identical GET, the
     // repository metadata request must stay public. Write also tests a subtree

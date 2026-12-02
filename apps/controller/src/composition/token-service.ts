@@ -211,10 +211,7 @@ export async function installTokenServiceDriver(
       throw new DependencyUnavailableError("The selected delivery pair has no Agent grant.");
     }
     owner.bindStaticUpdateGuard(async (sourceRef, agents, signal, revisions) => {
-      if (
-        kubernetesNamespaceName(sourceRef.namespaceId) === grant.namespace &&
-        (sourceRef.id === grant.sourceId || grant.allowManagedApiSources)
-      ) {
+      if (kubernetesNamespaceName(sourceRef.namespaceId) === grant.namespace) {
         const agent = await agents.findAgent(sourceRef.namespaceId, grant.agentId);
         if (agent?.desiredRuntimeState === "running" || agent?.activeRevisionId !== undefined) {
           let referenced =
@@ -324,7 +321,6 @@ export async function installTokenServiceDriver(
           managedSource.consent.kind === "connection_template" &&
           managedSource.consent.revocationRequestedBy === undefined &&
           managedSource.consent.revokedAt === undefined &&
-          grant.allowManagedApiSources === true &&
           revision !== undefined &&
           managedSource.connectionTemplateId ===
             revisionCredentialSourceSnapshot(revision, sourceRef.id)?.connectionTemplate?.id &&

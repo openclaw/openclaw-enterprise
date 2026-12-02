@@ -1591,7 +1591,7 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
       ...stagedOptions.kubernetes,
       stockLauncher: {
         ...stagedOptions.kubernetes.stockLauncher!,
-        agentGrants: [{ ...grant, allowManagedApiSources: true }],
+        agentGrants: [grant],
       },
     },
     policy: {
@@ -2330,7 +2330,6 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
             sourceId: modelSourceId,
             profile: "openai-responses" as const,
             allowRepositoryAccess: true,
-            allowManagedApiSources: true,
           },
         ],
       },

@@ -93,7 +93,6 @@ export interface StrandsBoxOptions {
         readonly agentId: string;
         readonly sourceId: string;
         readonly allowRepositoryAccess?: boolean;
-        readonly allowManagedApiSources?: boolean;
       }[];
     };
     readonly nodeSelector: Readonly<Record<string, string>>;
@@ -138,7 +137,6 @@ export const configurationSchema = Object.freeze({
                   agentId: { type: "string", minLength: 1 },
                   sourceId: { type: "string", minLength: 1 },
                   allowRepositoryAccess: { type: "boolean" },
-                  allowManagedApiSources: { type: "boolean" },
                 },
               },
             },
@@ -213,7 +211,7 @@ export function validateConfiguration(input: Readonly<StrandsBoxOptions>): reado
       path: "/kubernetes/stockLauncher",
       code: "INVALID_VALUE",
       message:
-        "Stock Box requires a tenant namespace, oce-strands-box-v0.3.1.json, and approved HTTPS endpoints (only api.openai.com:443 unless allowRepositoryAccess or allowManagedApiSources is enabled).",
+        "Stock Box requires a tenant namespace, oce-strands-box-v0.3.1.json, and approved HTTPS endpoints (only api.openai.com:443 unless agentGrants is configured).",
     });
   }
   const profile = input.kubernetes?.seccompProfile;
@@ -556,7 +554,6 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         agentId: grant.agentId,
         sourceId: grant.sourceId,
         allowRepositoryAccess: grant.allowRepositoryAccess === true,
-        allowManagedApiSources: grant.allowManagedApiSources === true,
       }
     );
   }
