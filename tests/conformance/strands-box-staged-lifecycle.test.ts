@@ -353,6 +353,24 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   );
   const materialKey = "Secret/" + name + "-material";
   const releaseKey = "ConfigMap/" + name + "-release";
+  // A value Box cannot carry is refused with its reason, naming the Source but not the value.
+  const shortValue = "twelve-chars";
+  await assert.rejects(
+    proxy.configureDeployment(context, {
+      ...push,
+      bindings: [
+        {
+          binding: deployment.bindings[0]!,
+          resolveCredential: async () => ({ credential: shortValue, version }),
+        },
+      ],
+    }),
+    (error: Error) =>
+      error.message ===
+        `Strands Box cannot deliver the value of Source ${deployment.bindings[0]!.sourceRef.id}: it must be 16 to 4096 printable ASCII characters without spaces and must not start with strands_box_.` &&
+      !error.message.includes(shortValue),
+  );
+  assert.equal(resources.has(materialKey), false);
   function substitute(secret: V1Secret, field: "credential" | "proofKey" = "credential") {
     const changed = structuredClone(secret);
     const payload: { proofKey: string; deliveries: [{ version: string; value: string }] } =
