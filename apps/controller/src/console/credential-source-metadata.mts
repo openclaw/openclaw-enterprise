@@ -12,6 +12,7 @@ export type CredentialSourceSummary = {
   connectionTemplateId?: string;
   modelPreset?: "openai" | "codex-pat";
   oauthConsentKind?: "builtin_codex" | "connection_template";
+  oauthIssuer?: string;
 };
 
 /** Keep only the public fields the Console needs, and require the exact Namespace identity. */
@@ -44,8 +45,12 @@ export function readCredentialSourceMetadata(
     return null;
   }
   const preset = data.type === "static" ? responseFields(data.config).provider_preset : undefined;
-  const consentKind =
-    data.type === "oauth2-refresh-token" ? responseFields(data.consent).kind : undefined;
+  const consent = data.type === "oauth2-refresh-token" ? responseFields(data.consent) : undefined;
+  const consentKind = consent?.kind;
+  const oauthIssuer =
+    typeof consent?.issuer === "string" && consent.issuer.trim()
+      ? consent.issuer.trim()
+      : undefined;
   return {
     id: data.id,
     namespaceId,
@@ -61,5 +66,6 @@ export function readCredentialSourceMetadata(
     ...(consentKind === "builtin_codex" || consentKind === "connection_template"
       ? { oauthConsentKind: consentKind }
       : {}),
+    ...(oauthIssuer ? { oauthIssuer } : {}),
   };
 }

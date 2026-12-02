@@ -11,6 +11,7 @@
     "tests/browser/console-policy-denials.test.ts",
     "tests/browser/console-agent-channels.test.ts",
     "tests/browser/console-slack-credential-sources.test.ts",
+    "tests/browser/console-direct-credential-sources.test.ts",
     "tests/browser/console-dialogs.test.ts",
     "tests/browser/console-form-fields.test.ts",
     "tests/browser/console-form-fields-2.test.ts",
@@ -68,6 +69,9 @@
     },
     {
       "path": "tests/browser/console-slack-credential-sources.test.ts"
+    },
+    {
+      "path": "tests/browser/console-direct-credential-sources.test.ts"
     },
     {
       "path": "tests/browser/console-dialogs.test.ts"
