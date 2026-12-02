@@ -49,7 +49,7 @@ import {
   withFirstPrepareRevisionFailureDiagnostic,
 } from "../helpers/openshell-sandbox-workflows.mjs";
 
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { redactedQaTail } from "../helpers/qa-secrets.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import {
@@ -612,6 +612,7 @@ test(
     context.after(() => app.close());
     let request = await createAuthenticatedControllerRequest(app, credentials, authBaseURL);
     const namespaceOutcomes: unknown[] = [];
+    const namespacesDeniedTenantAccess = new Set<string>();
     const startWorker = (selectedDrivers: typeof drivers) =>
       createControllerWorker({
         mode: "production",
@@ -625,6 +626,13 @@ test(
         maxAttempts: 40,
         emit: (event) => {
           if (event.event === "worker.completed") {
+            if (
+              event.operation === "namespace.ensure" &&
+              event.hintCode === "KUBERNETES_TENANT_ACCESS_DENIED" &&
+              typeof event.namespaceId === "string"
+            ) {
+              namespacesDeniedTenantAccess.add(event.namespaceId);
+            }
             namespaceOutcomes.push({
               operation: event.operation,
               code: event.code,
@@ -1278,6 +1286,35 @@ test(
       );
     };
     await remove(refused.data.id);
+
+    // The scoped worker can create and delete its Kubernetes namespace. Without a tenant
+    // RoleBinding it cannot prepare tenant resources or run OpenShell cleanup there.
+    const unprovisioned = await request("POST", "/namespaces", { name: "tenant-access-missing" });
+    assert.equal(unprovisioned.status, 201);
+    const unprovisionedId = unprovisioned.data.id;
+    placements.push(kubernetesNamespaceName(unprovisionedId));
+    await fixture.waitFor("the scoped worker to hit the Kubernetes tenant access denial", () =>
+      Promise.resolve(namespacesDeniedTenantAccess.has(unprovisionedId) || undefined),
+    );
+    assert.equal(
+      (await request("GET", `/namespaces/${unprovisionedId}`)).data.status,
+      "provisioning",
+    );
+    await remove(unprovisionedId);
+    const unprovisionedCleanup = await pool.query(
+      `SELECT n.deleted_at, a.details->>'participantCleanupSkipped' AS cleanup_skip
+       FROM occ.namespaces n JOIN occ.audit_events a ON a.namespace_id = n.id
+       WHERE n.id = $1 AND a.action = 'openclaw.namespaces.lifecycle.delete'
+         AND a.outcome = 'success' AND a.details->>'namespaceDeleted' = 'true'`,
+      [unprovisionedId],
+    );
+    assert.equal(unprovisionedCleanup.rowCount, 1);
+    assert.ok(unprovisionedCleanup.rows[0].deleted_at instanceof Date);
+    assert.equal(unprovisionedCleanup.rows[0].cleanup_skip, "never-ready");
+    testContext.diagnostic(
+      "OpenShell Namespace proof: no tenant grants, Kubernetes namespace removed, OCC tombstone committed",
+    );
+
     await worker.stop();
     configuration.drivers.compute.configuration.resources.namespace.quota = originalQuota;
     for (const object of templates) {

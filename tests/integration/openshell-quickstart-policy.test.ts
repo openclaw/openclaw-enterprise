@@ -6,6 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/index.ts";
+
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import type { OpenShellNetworkPolicyRule } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
@@ -97,11 +99,40 @@ test("quickstart configuration script explicitly selects the supplied artifact r
   const driver = new OpenShellSandboxDriver(output.drivers.sandbox.configuration, {
     id: output.drivers.sandbox.id,
     backend,
+    stagedRepositoryPolicy: true,
   });
   const admitted = driver.admitProtectedCodexArtifactPolicy(1);
   assert.deepEqual(admitted.declaredRuleNames, ["codex-plugin-artifacts"]);
   assert.deepEqual(Object.keys(admitted.snapshot.defaults), ["codex-plugin-artifacts"]);
   assert.deepEqual(admitted.snapshot.additions, []);
+
+  // PAT deployments clip Installation package access to the active plugin consumer.
+  const allDefaults = driver.admitNetworkPolicy([], 1).defaults;
+  const modelOnly = driver.admitNetworkPolicy([], 1, undefined, { pluginArtifactConsumer: null });
+  const artifactName = "codex-plugin-artifacts";
+  const { [artifactName]: artifactRule, ...otherDefaults } = allDefaults;
+  assert.deepEqual(modelOnly.defaults, otherDefaults);
+  const binary = example.networkPolicies[0]!.binaries[0]!.path;
+  const installed = driver.admitNetworkPolicy([], 1, undefined, { pluginArtifactConsumer: binary });
+  assert.ok(artifactRule && typeof artifactRule === "object" && !Array.isArray(artifactRule));
+  assert.deepEqual(installed.defaults, {
+    ...modelOnly.defaults,
+    [artifactName]: { ...artifactRule, binaries: [{ path: binary }] },
+  });
+  // Repository revalidation must compare against the same scoped package policy.
+  const repositories = admitRepositoryNetworkPolicy([], [])!;
+  assert.deepEqual(
+    driver.admitRepositoryNetworkPolicy(repositories, installed, {
+      pluginArtifactConsumer: binary,
+    }),
+    installed.defaults,
+  );
+
+  // Applying a saved policy to the running model-only revision must keep its frozen defaults.
+  assert.deepEqual(
+    driver.admitNetworkPolicy([], 2, modelOnly.defaults).defaults,
+    modelOnly.defaults,
+  );
 });
 
 test("quickstart configuration script refuses a missing or ambiguous supplied artifact rule without changing the Installation", async (t) => {

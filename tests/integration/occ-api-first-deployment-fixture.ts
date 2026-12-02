@@ -9,7 +9,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   bindHarnessKey,
   bootstrapInstallation,
@@ -47,7 +47,7 @@ export async function prepareFixture({
   const secretDriver = createTestSecretDriver();
   const fixture = await createInjectedControllerFixture({
     recordOperations: true,
-    channelDriver,
+    channelDrivers: [{ provider: "slack", driver: channelDriver }],
     secretDriver,
     gatewayStartupSourceDelivery: (compute, owner) =>
       compute.id === "compute-integration" && owner instanceof OCCTokenServiceDriver,
