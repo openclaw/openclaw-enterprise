@@ -32,11 +32,10 @@ OpenShell execution.
 - **Qualify the replacement path before removing the default.** The
   [managed implementation PR](https://github.com/openclaw/openclaw-enterprise/pull/6641#verification)
   records a live Codex pass but not a qualified dedicated OpenClaw lifecycle.
-  Prove both on the supported installation paths below. Resolve the RFC's
-  [cluster support decision](../rfcs/20261201-openshell-managed-only.md#kubernetes-permissions-and-cluster-support)
-  before qualifying the installed OpenShell Gateway permissions. Do not leave a
-  launcher that emits an invalid Installation or silently drop a workflow that
-  cannot meet the approved support boundary.
+  Prove both on the supported OCE installation paths below. If a path cannot
+  meet the RFC's requirements, return its support scope to reviewers. Do not
+  leave a launcher that emits an invalid Installation or silently drop a
+  workflow.
 
 ## Implementation
 
@@ -122,14 +121,12 @@ Separately, follow the [Kubernetes quickstart](../../docs/guides/deploy/kubernet
 on disposable Kubernetes using its rendered Helm values and Installation. Check
 the same outcomes without substituting launcher-generated configuration.
 
-In both checks, inspect the installed Roles, ClusterRoles, and bindings and
-verify the effective permissions of the identities the OpenShell Gateway and
-OCC worker use, whether from a ServiceAccount or kubeconfig. Check that the
-Gateway's cluster-wide grants, including conditional NetworkPolicy grants,
-match the approved boundary. Verify that the worker cannot read or manage
-workloads in the OpenShell-managed Harness namespace. Check supervisor connectivity to the OpenShell Gateway and
-Envoy and denial to unrelated peers. Check the Console's schema-driven view
-against rebuilt Storybook fixtures.
+In both checks, verify that the installed OCC worker cannot read or manage
+workloads in the OpenShell-managed Harness namespace. Check effective
+permissions using the worker's actual Kubernetes identity, whether from a
+ServiceAccount or kubeconfig. Check that supervisors can reach the OpenShell
+Gateway and Envoy and that unrelated peers cannot. Check the Console's
+schema-driven view against rebuilt Storybook fixtures.
 
 ### AC-3: Agent lifecycle and session recovery
 
@@ -158,6 +155,7 @@ Planning only. No code changes or runtime verification.
 
 ## Changelog
 
+- 2026-12-02 15:24 UTC: Kept installed checks focused on managed mode and OCC permissions. OpenShell deployment topology and Gateway RBAC policy are outside this proposal.
 - 2026-12-02 15:05 UTC: Clarified cutover eligibility, installation and permission checks, fixed Sandbox names, and dedicated OpenClaw session recovery after review.
 - 2026-12-01 18:20 UTC: Linked the managed-only RFC and mapped verification to its acceptance criteria.
 - 2026-12-01 18:17 UTC: Created the plan from source at `31fc7480fd7f`.

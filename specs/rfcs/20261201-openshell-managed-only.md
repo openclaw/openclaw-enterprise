@@ -54,7 +54,7 @@ supports the required lifecycle operations, and OpenShell-managed persistent
 storage. Launchers and quickstarts must supply the matching server settings and
 scoped network rules.
 
-### Kubernetes permissions and cluster support
+### Kubernetes permission boundary
 
 OCC must not acquire Kubernetes workload access in OpenShell-managed Harness
 namespaces. The OpenShell Gateway has a separate Kubernetes identity. With the
@@ -66,11 +66,8 @@ operator mode, a Workspace Role grants the Secret permissions in that namespace
 instead. Keeping OCC out of the Harness namespace does not limit the Gateway's
 cluster-wide authority.
 
-**Open decision:** Should stock-chart managed mode be limited to clusters
-dedicated to OCE, or may the existing-cluster quickstart also support clusters
-shared with other workloads? Maintainers must decide whether the installed
-Gateway grants are acceptable for each supported topology. A passing test on a
-disposable cluster does not establish shared-cluster support.
+This RFC uses OpenShell's supported managed mode. It does not change the
+Gateway's Kubernetes grants or define supported OpenShell deployment topologies.
 
 ### Agent lifecycle and cutover eligibility
 
@@ -181,12 +178,11 @@ new infrastructure to replace the removed paths.
   Agent deletion does not complete if even a historical revision has that owner.
 - **AC-2 — Installation:** The OpenShell launcher cases and a separate install
   from the rendered Kubernetes quickstart reach Namespace readiness with managed
-  storage and enforce the scoped network rules on disposable Kubernetes. Check
-  both installed Kubernetes identities: the OpenShell Gateway has only the
-  grants approved for the supported topology, and the OCC worker has no
-  Kubernetes workload access in OpenShell-managed Harness namespaces. Verify
-  the effective permissions and allowed and denied connectivity, not just the
-  rendered manifests.
+  storage and enforce the scoped network rules on disposable Kubernetes. Verify
+  that the OpenShell Gateway runs in managed mode and that the installed OCC
+  worker identity has no Kubernetes workload access in OpenShell-managed
+  Harness namespaces. Check the worker's effective permissions and allowed and
+  denied connectivity, not just the rendered manifests.
 - **AC-3 — Agent lifecycle:** An authorized operator deploys both dedicated
   Harnesses through the API and worker with approved images and model credentials.
   Each completes a real turn, preserves Sandbox and PVC identity and a workspace
@@ -204,11 +200,10 @@ Earlier managed [Codex evidence](https://github.com/openclaw/openclaw-enterprise
 does not qualify dedicated OpenClaw or prove selector-free installation. In the
 [earlier dedicated OpenClaw run](https://github.com/openclaw/openclaw-enterprise/pull/6649#issuecomment-7078440213),
 replacement preserved storage and node identity, but the next turn in the same
-session timed out. Resolve the cluster support decision and complete AC-1
-through AC-3 before removing the old default from supported installations. If an
-installation path cannot meet the requirements, return its support scope to
-reviewers rather than weakening isolation or leaving it with an invalid
-configuration.
+session timed out. Complete AC-1 through AC-3 before removing the old default
+from supported installations. If an OCE installation path cannot meet the
+requirements, return its support scope to reviewers rather than weakening
+isolation or leaving it with an invalid configuration.
 
 ## Rationale and alternatives
 
