@@ -253,9 +253,9 @@ Separate mode verifies Secrets, records writer UIDs and generations, then exits 
 Keep writers stopped and Secrets unchanged. Recheck generations before Helm.
 [Managed apply](../guides/deploy/separate-database-upgrade.md) requires irreversible
 SQL approval. Check writers and Worker receipt before intent and submission.
-Apply locks existing tables and verifies Installation ownership transactionally.
+With pending SQL, apply locks tables and rechecks Installation ownership transactionally.
 Unknown outcomes retain lock and kubeconfig. Clean up Jobs and Pods before
-retrying verification. Resume requires verification and cleanup.
+retrying verification. Resume requires both.
 
 Preserve evidence and [reconcile partial quiescence](../guides/deploy/production-upgrade-recovery.md#restore-incumbent-api-access-after-partial-quiescence).
 Destructive recovery requires human risk review.
