@@ -191,10 +191,10 @@ Exclude unconfigured versions from consent. Reuse the session's `redirectUri`.
 
 ### Driver contracts
 
-The only TokenService contract change is to supply `allowedTokenUrls` to
-`registerClientSecret` for a confidential OAuth Client. Keep the existing Client
-identity, scope checks and secret rotation behavior. OCC stores the list for both
-Client types. Public Clients skip secret registration.
+OCC stores `allowedTokenUrls` for both Client types. For a confidential Client,
+OCC includes the list in the registration passed to `prepareClientSecret` (when
+implemented) and `registerClientSecret`. Public Clients skip secret registration.
+Client identity, scope checks and secret rotation stay the same.
 
 The OpenShell Driver copies the list into `refresh_use.allowed_endpoints` when creating
 the Workspace Secret. Registration needs no Template or discovery metadata.

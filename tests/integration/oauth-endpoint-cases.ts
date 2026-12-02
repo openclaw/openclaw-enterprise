@@ -1,17 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
-import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
-import {
-  discoverMcpAuthorization,
-  type OAuthTransportOptions,
-} from "../../apps/controller/src/connections/mcp-discovery.ts";
-import { installDeviceTokenService } from "../helpers/device-token-service.ts";
+import type { OAuthTransportOptions } from "../../apps/controller/src/connections/mcp-discovery.ts";
+import { consentFixture, publicOrigin } from "../helpers/oauth-consent.ts";
 import { controlledOAuthIssuer, oauthIssuerWithTransport } from "../helpers/oauth-issuer.ts";
-import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
-
-const publicOrigin = "https://console.oce.localhost";
 
 function tokenResponse(refreshToken = randomUUID()) {
   return Response.json({
@@ -23,156 +15,13 @@ function tokenResponse(refreshToken = randomUUID()) {
   });
 }
 
-async function consentFixture(
-  t: TestContext,
-  oauthIssuer: ReturnType<typeof oauthIssuerWithTransport>,
-  transport?: OAuthTransportOptions,
-) {
-  const secrets = createTestSecretDriver({ id: "endpoint-pg-secret" });
-  const { controller, state, principal, inject, pool } = await createPostgresAgentApp(t, {
-    label: "endpoint",
-    authSecret: "scope-grant-test-auth-secret-minimum-32-bytes",
-    secretDriver: secrets,
-    appOptions: {
-      publicOrigin,
-      discoverMcpAuthorization: (url: string, choice?: string) =>
-        discoverMcpAuthorization(url, choice, undefined, transport),
-    },
-    controllerOptions: { oauthIssuer },
-  });
-  const { owner } = await installDeviceTokenService(
-    controller,
-    state,
-    secrets,
-    "endpoint-tokens",
-    async () => {},
-  );
-  async function post(path: string, body: object) {
-    const reply = await inject("POST", path, body);
-    assert.equal(reply.statusCode, 201, reply.body);
-    return reply.json().data;
-  }
-  const namespaceId: string = (await post("/namespaces", { name: "Endpoints " + randomUUID() })).id;
-  await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
-  const base = "/namespaces/" + namespaceId;
-  const sources = base + "/credential-sources";
-  const clients: string[] = [];
-  const templates: string[] = [];
-  const grants: string[] = [];
-  async function register(issuer: string, allowedTokenUrls: string[], clientSecret?: string) {
-    const result = await post("/credential-clients", {
-      kind: "oauth2",
-      namespaceId,
-      issuer,
-      allowedTokenUrls,
-      clientId: randomUUID(),
-      displayName: "Endpoint client",
-      tokenEndpointAuthMethod: clientSecret ? "client_secret_basic" : "none",
-      clientSecret,
-    });
-    clients.push(result.id);
-    return result;
-  }
-  async function save(input: object) {
-    const template = await post("/connection-templates", {
-      ...input,
-      namespaceId,
-      scopes: ["read"],
-    });
-    templates.push(template.id);
-    return template;
-  }
-  async function start(
-    template: { id: string; current: { redirectUri: string; mode: string } },
-    oauthClientId: string,
-  ) {
-    const result = await post(base + "/connections", {
-      connectionTemplateId: template.id,
-      oauthClientId,
-      ...(template.current.mode === "mcp_discovery" && { selectedScopes: ["read"] }),
-    });
-    const params = new URL(result.authorizationUrl).searchParams;
-    assert.equal(params.get("redirect_uri"), template.current.redirectUri);
-    assert.equal(params.get("code_challenge_method"), "S256");
-    const callback = new URL(template.current.redirectUri);
-    callback.searchParams.set("state", params.get("state")!);
-    callback.searchParams.set("code", randomUUID());
-    return callback;
-  }
-  async function complete(callback: URL, iss?: string) {
-    if (iss !== undefined) {
-      callback.searchParams.set("iss", iss);
-    }
-    const result = await inject("GET", callback.pathname + callback.search);
-    assert.equal(result.statusCode, 303, result.body);
-    return new URL(String(result.headers.location), publicOrigin).searchParams;
-  }
-  async function connect(callback: URL, iss?: string) {
-    const result = await complete(callback, iss);
-    assert.equal(result.get("connection"), "connected", result.toString());
-    const source = result.get("sourceId");
-    assert.ok(source);
-    grants.push(source);
-    return source;
-  }
-  const renew = (source: string) => inject("POST", sources + "/" + source + "/rotate");
-  async function refreshStatus(source: string) {
-    const reply = await inject("GET", sources + "/" + source);
-    assert.equal(reply.statusCode, 200, reply.body);
-    return reply.json().data.status.refresh;
-  }
-  async function nextRefresh(source: string): Promise<Date | null> {
-    const result = await pool.query(
-      "SELECT next_refresh_at FROM occ.connection_token_custody WHERE namespace_id=$1 AND credential_source_id=$2",
-      [namespaceId, source],
-    );
-    return result.rows[0].next_refresh_at;
-  }
-  async function runDue(source: string) {
-    await state.transact(({ oauthCredentials }) =>
-      oauthCredentials.recordTokenSchedule(namespaceId, source, "due"),
-    );
-    await owner.maintainOAuthSources(10);
-  }
-  async function renewOnReplica(source: string) {
-    // Share durable state and custody, but not the first API process's in-flight promises.
-    const replica = new OAuthAccountTokens(
-      state,
-      secrets.privateSecrets,
-      controller.resolveConnectionClient.bind(controller),
-    );
-    const custody = await state.read(({ oauthCredentials }) =>
-      oauthCredentials.findTokenCustody(namespaceId, source),
-    );
-    assert.ok(custody);
-    return replica.refresh({ ...custody, kind: "oauth_refresh_token" }, t.signal);
-  }
-  async function cleanup() {
-    for (const path of [
-      ...grants.map((id) => sources + "/" + id),
-      ...templates.map((id) => "/connection-templates/" + id),
-      ...clients.map((id) => "/credential-clients/" + id),
-    ]) {
-      const result = await inject("DELETE", path);
-      assert.equal(result.statusCode, 204, result.body);
-    }
-    await controller.cleanupCredentialClients();
-  }
+function manualSettings(issuer: Awaited<ReturnType<typeof controlledOAuthIssuer>>) {
   return {
-    inject,
-    secrets,
-    base,
-    register,
-    save,
-    start,
-    complete,
-    connect,
-    renew,
-    refreshStatus,
-    nextRefresh,
-    runDue,
-    renewOnReplica,
-    cleanup,
+    mode: "manual",
+    issuer: issuer.issuer,
+    authorizationUrl: issuer.authorizationUrl,
+    tokenUrl: issuer.tokenUrl,
+    destinations: [{ host: "api.example.org", path: "/api" }],
   };
 }
 
@@ -186,12 +35,7 @@ export async function manualTokenUrls(t: TestContext) {
   const secret = randomUUID();
   const confidential = await f.register(issuer.issuer, allowed, secret);
   const publicClient = await f.register(issuer.issuer, [second]);
-  const settings = {
-    mode: "manual",
-    issuer: issuer.issuer,
-    authorizationUrl: issuer.authorizationUrl,
-    destinations: [{ host: "api.example.org", path: "/api" }],
-  };
+  const settings = manualSettings(issuer);
   const a = await f.save({ ...settings, displayName: "Team A", tokenUrl: first });
   const b = await f.save({ ...settings, displayName: "Team B", tokenUrl: second });
   const pending = await f.start(a, confidential.id);
@@ -203,11 +47,25 @@ export async function manualTokenUrls(t: TestContext) {
   assert.equal(edited.statusCode, 200, edited.body);
   assert.equal(edited.json().data.current.redirectUri, b.current.redirectUri);
 
-  const grants = [
-    await f.connect(pending),
-    await f.connect(await f.start(b, confidential.id)),
-    await f.connect(await f.start(b, publicClient.id)),
-  ];
+  const teamA = await f.connect(pending);
+  const teamB = await f.connect(await f.start(b, confidential.id));
+  const publicGrant = await f.connect(await f.start(b, publicClient.id));
+  const basic = (value: string) =>
+    "Basic " + Buffer.from(confidential.clientId + ":" + value).toString("base64");
+  assert.deepEqual(
+    issuer.requests.map(({ url, authorization, parameters }) => [
+      url,
+      authorization,
+      parameters.get("redirect_uri"),
+    ]),
+    [
+      [first, basic(secret), a.current.redirectUri],
+      [second, basic(secret), b.current.redirectUri],
+      [second, undefined, b.current.redirectUri],
+    ],
+  );
+
+  issuer.requests.length = 0;
   const rotated = randomUUID();
   const rotation = await f.inject("POST", "/credential-clients/" + confidential.id + "/rotate", {
     kind: "oauth2",
@@ -215,40 +73,41 @@ export async function manualTokenUrls(t: TestContext) {
   });
   assert.equal(rotation.statusCode, 200, rotation.body);
   assert.deepEqual(rotation.json().data.allowedTokenUrls, allowed);
-  for (const source of grants) {
+  for (const source of [teamA, teamB, publicGrant]) {
     const result = await f.renew(source);
     assert.equal(result.statusCode, 200, result.body);
   }
-  const basic = (value: string) =>
-    "Basic " + Buffer.from(confidential.clientId + ":" + value).toString("base64");
   assert.deepEqual(issuer.discoveryRequests, []);
   assert.deepEqual(
-    issuer.requests.map((request) => request.url),
-    [first, second, second, first, second, second],
+    issuer.requests.map(({ url, authorization }) => [url, authorization]),
+    [
+      [first, basic(rotated)],
+      [second, basic(rotated)],
+      [second, undefined],
+    ],
   );
-  assert.deepEqual(
-    issuer.requests.map((request) => request.authorization),
-    [basic(secret), basic(secret), undefined, basic(rotated), basic(rotated), undefined],
-  );
-  assert.deepEqual(
-    issuer.requests.slice(0, 3).map((request) => request.parameters.get("redirect_uri")),
-    [a.current.redirectUri, b.current.redirectUri, b.current.redirectUri],
-  );
+
   // These are real HTTPS requests. Even a same-host redirect must not receive a grant.
+  issuer.requests.length = 0;
   issuer.setTokenHandler(() => Response.redirect(issuer.tokenUrl + "/redirect-target", 307));
-  assert.equal((await f.renew(grants[0]!)).statusCode, 503);
+  assert.equal((await f.renew(teamA)).statusCode, 503);
   assert.deepEqual(
-    issuer.requests.slice(6).map((request) => request.url),
+    issuer.requests.map((request) => request.url),
     [first],
   );
+
+  issuer.requests.length = 0;
   issuer.setTokenHandler(() => tokenResponse());
   issuer.trustCertificate(false);
-  assert.equal((await f.renew(grants[1]!)).statusCode, 503);
-  assert.equal(issuer.requests.length, 7);
-  assert.equal((await f.refreshStatus(grants[1]!)).recoveryAction, "retry");
+  assert.equal((await f.renew(teamB)).statusCode, 503);
+  assert.equal(issuer.requests.length, 0);
+  assert.equal((await f.refreshStatus(teamB)).recoveryAction, "retry");
   issuer.trustCertificate(true);
-  assert.equal((await f.renew(grants[1]!)).statusCode, 200);
-  assert.equal(issuer.requests.length, 8);
+  assert.equal((await f.renew(teamB)).statusCode, 200);
+  assert.deepEqual(
+    issuer.requests.map((request) => request.url),
+    [second],
+  );
   await f.cleanup();
 }
 
@@ -262,14 +121,7 @@ async function renewalFixture(t: TestContext, beforeLookup: (host: string) => Pr
   });
   const f = await consentFixture(t, operations);
   const client = await f.register(issuer.issuer, [issuer.tokenUrl], randomUUID());
-  const template = await f.save({
-    mode: "manual",
-    displayName: "Renewal recovery",
-    issuer: issuer.issuer,
-    authorizationUrl: issuer.authorizationUrl,
-    tokenUrl: issuer.tokenUrl,
-    destinations: [{ host: "api.example.org", path: "/api" }],
-  });
+  const template = await f.save({ ...manualSettings(issuer), displayName: "Renewal recovery" });
   const original = randomUUID();
   issuer.setTokenHandler(() => tokenResponse(original));
   const source = await f.connect(await f.start(template, client.id));
@@ -357,13 +209,7 @@ export async function manualCallbacks(t: TestContext) {
   issuer.setTokenHandler(() => tokenResponse());
   const f = await consentFixture(t, issuer.operations);
   const client = await f.register(issuer.issuer, [issuer.tokenUrl], randomUUID());
-  const settings = {
-    mode: "manual",
-    issuer: issuer.issuer,
-    authorizationUrl: issuer.authorizationUrl,
-    tokenUrl: issuer.tokenUrl,
-    destinations: [{ host: "api.example.org", path: "/api" }],
-  };
+  const settings = manualSettings(issuer);
   const shared = await f.save({
     ...settings,
     displayName: "Manual callbacks",
@@ -480,7 +326,7 @@ export async function mcpTokenUrls(t: TestContext) {
       return offline ? new Response(null, { status: 404 }) : Response.json(metadata);
     },
   };
-  const f = await consentFixture(t, oauthIssuerWithTransport(transport), transport);
+  const f = await consentFixture(t, oauthIssuerWithTransport(transport), { transport });
   const config = { mode: "mcp_discovery", displayName: "Discovered", issuer, serverUrl };
   const confidential = await f.register(issuer, [tokenUrl], randomUUID());
   const publicClient = await f.register(issuer, [tokenUrl]);
@@ -551,27 +397,26 @@ export async function mcpTokenUrls(t: TestContext) {
 
   metadata.token_endpoint = issuer + "/other";
   const changed = await f.save({ ...config, displayName: "Changed endpoint" });
-  const eligible = await f.inject(
-    "GET",
-    f.base + "/connections/oauth-clients?connectionTemplateId=" + changed.id,
-  );
-  assert.deepEqual(eligible.json().data, []);
+  assert.deepEqual(await f.eligibleClients(changed.id), []);
+  assert.deepEqual(tokens, [tokenUrl, tokenUrl]);
   const discoveries = discovery.length;
-  for (offline of [false, true]) {
-    for (const grant of [secretGrant, publicGrant]) {
-      const result = await f.renew(grant);
-      assert.equal(result.statusCode, 200, result.body);
-    }
+  async function expectRenewal(source: string, status: number, expectedRequests: string[]) {
+    tokens.length = 0;
+    const result = await f.renew(source);
+    assert.equal(result.statusCode, status, result.body);
+    assert.deepEqual(tokens, expectedRequests);
   }
-  assert.deepEqual(tokens, Array(6).fill(tokenUrl));
+  // Neither changed nor unavailable metadata moves a saved grant to the new endpoint.
+  for (offline of [false, true]) {
+    await expectRenewal(secretGrant, 200, [tokenUrl]);
+    await expectRenewal(publicGrant, 200, [tokenUrl]);
+  }
   privateAddress = true;
-  assert.equal((await f.renew(publicGrant)).statusCode, 503);
-  assert.equal(tokens.length, 6);
+  await expectRenewal(publicGrant, 503, []);
   privateAddress = false;
-  assert.equal((await f.renew(publicGrant)).statusCode, 200);
+  await expectRenewal(publicGrant, 200, [tokenUrl]);
   redirect = true;
-  assert.equal((await f.renew(secretGrant)).statusCode, 503);
-  assert.deepEqual(tokens, Array(8).fill(tokenUrl));
+  await expectRenewal(secretGrant, 503, [tokenUrl]);
   assert.equal(discovery.length, discoveries);
   await f.cleanup();
 }
