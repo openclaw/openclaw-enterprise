@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-11-30
-last_updated_session: authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460
+updated: 2026-12-02
+last_updated_session: authoring-run/312190b3-82c8-42d6-9e6b-9e7787bbc921
 ---
 
 # Production image upgrade flow
@@ -310,8 +310,15 @@ refusals. Replacements must name the current failed revision. Unknown outcomes
 or stale journals require
 [recovery](../guides/deploy/production-upgrade-recovery.md).
 
-Verify authorized deployment status, revisions and Pod readiness on the
-candidate digest. [Gateway and Harness storage](../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)
+`observe_revisions` polls deployments, then reads each Agent's active revision.
+Each OCC command has only the time left before the shared fleet deadline.
+On timeout the helper stops the sweep and kills the in-flight local read's
+process group. Remote deployments can continue. `status/` retains the last
+validated deployment responses. [Check the recorded deployments in OCC](../guides/deploy/production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade)
+before resuming from the original checkout and evidence directory.
+
+Verify Pod readiness on the candidate digest.
+[Gateway and Harness storage](../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)
 describes how state migration and retries gate runtime startup.
 
 Replacement gateways run read-only `openclaw doctor --lint --json --severity-min error`
@@ -368,6 +375,8 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-02 01:18: Trace fleet read timeouts and recovery. (authoring-run/312190b3-82c8-42d6-9e6b-9e7787bbc921 - a72d6803853e6dc7467d279a24b375de99486914)
+
 - 2026-11-30 09:00: Align OAuth refusals. (authoring-run/0e5daf41-ef87-473c-8d11-9eef3d472460 - 3f70e22c6895cab83c64ee5d3cb0e5f49bfb6e9d)
 
 - 2026-11-30 08:55: Explain Client cleanup. (authoring-run/e74978fb-a7a8-468c-914e-a7faee96a76f - 5900d3f4b791d987cefecf649dfd26fb99aacfa6)
@@ -421,23 +430,5 @@ requires no Agents or Secrets.
 - 2026-11-18 20:23: Apply and verify separate database Jobs. (authoring-run/859166ef-2ed3-42e1-b8fd-88441bb8746f - 084874338baf51ad05d0b1a2b438e8bcd0120c1b)
 
 - 2026-11-19 17:03: Reconcile the upgrade trace and bind admission to the selected credential method. (authoring-run/1b66f15a-ca57-49d3-97bd-6ce1593f55a2 - c833b919f687c17dcb5b2e1e5037b55ed4321ac0)
-
-- 2026-11-19 12:44: Compare status markers. (authoring-run/b54d6eb9-13cb-4072-96e2-2e285cde2402 - a02224a7e22516f958546a249ddcbfa9bfcd6012)
-- 2026-11-19 12:31: Trace standalone preflight status. (authoring-run/95ab0282-a9eb-46db-9c6b-bd4cce4ee6ea - a02224a7e22516f958546a249ddcbfa9bfcd6012)
-- 2026-11-19 11:30: Trace candidate rehearsal when retained Agents require the original worker. (authoring-run/099c1a03-0e25-4504-9cf7-2f62d1cfa035 - 6679017155741810c2ae1bcbacba05a3eb59f3ec)
-
-- 2026-11-19 10:56: Refuse active kuberc. (authoring-run/9c893cda-96dc-4a06-9e08-ad2aeca46de7 - 5f425af517e8ee120c7721e7559a846ce70120e9)
-
-- 2026-11-19 10:26: Trace kubeconfig decoding and snapshot authentication. (authoring-run/8620ea2f-2212-49a6-b45b-0c6b44bf7fa2 - b0171d98e4470aaad0ba5b7ddb4e16a27fb9de7a)
-
-- 2026-11-19 09:57: Trace the Helm release store guard. (authoring-run/d4ce1b5c-3a22-44f3-b1ad-40e8a771c331 - 2455e61e32e8f97a6dfb505608a665e2eca59f20)
-
-- 2026-11-19 09:47: Trace profile TLS checks. (authoring-run/2a1d437b-87cc-4839-a06a-12b3d255450f - 2455e61e32e8f97a6dfb505608a665e2eca59f20)
-
-- 2026-11-19 05:13: Trace upgrade approval, trust, and evidence. (authoring-run/def34421-d123-4fd1-bde1-e8d966d6bcad - 8bc5fe2fc916765024493c981308179a04a0e716)
-
-- 2026-11-18 19:45: Tighten the upgrade trace. (authoring-run/9b947cd8-0275-4e7f-ac7f-5dce4b0f8965 - aed2f7edd530ab336bbd6cb8c7389b24cb83e397)
-
-- 2026-11-18 19:27: Trace migration-only compatibility checks through the Helm hook and Job journal. (authoring-run/7ae70bae-f8ac-425d-abbf-7039b71997b7 - 71334bb9b104662870798a29814e7171e8905baf)
 
 [Production image upgrade flow documentation history](coordinated-production-upgrade/history.md) preserves the older dated entries.

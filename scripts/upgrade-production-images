@@ -3821,10 +3821,10 @@ fi
 # read without overriding a shorter OCC request timeout. Use one supervisor
 # for the status sweep, then one per Agent when checking its active revision.
 observe_revisions() {
-  python3 -I -S - "$read_deadline" "$evidence_dir" "$1" "$2" "${3-}" "${occ_json[@]}" <<'PYTHON'
+  python3 -I -S - "$read_deadline" "$evidence_dir" "$1" "$2" "${3-}" "${4-}" "${occ_json[@]}" <<'PYTHON'
 import json, os, re, signal, stat, subprocess, sys, tempfile, time
 
-deadline, evidence, mode, target, agent_id, *occ = sys.argv[1:]
+deadline, evidence, mode, target, agent_id, active_timeout, *occ = sys.argv[1:]
 deadline = int(deadline)
 status_dir = os.path.join(evidence, "status")
 interrupted = 0
@@ -4006,12 +4006,8 @@ else:
     try:
         sys.stdout.buffer.write(read_occ("--namespace", target, "agent", "get", agent_id))
     except DeadlineExpired:
-        die(f"Could not read the active revision for Agent {agent_id} in Namespace {target} before the upgrade timeout.")
+        die(active_timeout)
 PYTHON
-}
-
-active_revision_timeout() {
-  die "Could not read the active revision for Agent $agent_id in Namespace $namespace_id before the upgrade timeout."
 }
 
 if ((target_count > 0)); then
@@ -4040,8 +4036,9 @@ while IFS= read -r deployment; do
     dedicated) expected_runtime_count=2 ;;
     *) die "Agent $agent_id returned unsupported execution mode $execution_mode." ;;
   esac
+  active_timeout="Could not read the active revision for Agent $agent_id in Namespace $namespace_id before the upgrade timeout. The timeout did not cancel deployment $deployment_id. Check its status in OCC before running the original helper with --resume and the same evidence directory."
   selected=$(
-    observe_revisions active "$namespace_id" "$agent_id" |
+    observe_revisions active "$namespace_id" "$agent_id" "$active_timeout" |
       jq -er '.activeRevisionId' || {
         # A failed read can also leave jq with empty input. Keep the read's status.
         statuses=("${PIPESTATUS[@]}")
@@ -4049,7 +4046,7 @@ while IFS= read -r deployment; do
         exit "${statuses[1]}"
       }
   )
-  ((SECONDS < deadline)) || active_revision_timeout
+  ((SECONDS < deadline)) || die "$active_timeout"
   [[ "$selected" == "$deployment_id" ]] ||
     die "Agent $agent_id selected $selected instead of deployment $deployment_id."
   pods="$evidence_dir/status/$(json_file_name "$namespace_id--$agent_id--$deployment_id").pods.json"

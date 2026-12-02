@@ -1742,6 +1742,10 @@ exec "$0.original" "$@"
         "the active revision read must share the same deadline",
       );
       assert.match(failure.stderr, /active revision for Agent agt_test in Namespace ns_test/);
+      assert.match(
+        failure.stderr,
+        /The timeout did not cancel deployment rev_new\. Check its status in OCC before running the original helper with --resume and the same evidence directory\./,
+      );
       // Wait for the descendant to release its lock before checking the marker.
       // This distinguishes group cleanup from observing the marker too soon.
       await execute("python3", [
