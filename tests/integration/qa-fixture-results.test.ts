@@ -171,7 +171,7 @@ test("Agent audit links a deployment across pages without reading past the evide
   const attemptId = `aud_${uuid(2)}`;
   const page = (events: AgentAuditPage["events"], nextCursor: string | null): AgentAuditPage => ({
     projectionVersion: 1,
-    window: { start: "2026-01-01T00:00:00.000Z", end: "2026-01-01T00:00:01.000Z" },
+    window: { start: "2025-12-31T00:00:01.000Z", end: "2026-01-01T00:00:01.000Z" },
     events,
     nextCursor,
   });
@@ -218,7 +218,16 @@ test("Agent audit links a deployment across pages without reading past the evide
           return page([claim, queue], "oldest");
         }
         assert.equal(path, `${auditPath}&cursor=oldest`);
-        return page([], null);
+        return page(
+          [
+            event(0, {
+              event: "api_request",
+              operationId: "getAgent",
+              requestId: `req_${uuid(6)}`,
+            }),
+          ],
+          null,
+        );
       },
     });
   };
