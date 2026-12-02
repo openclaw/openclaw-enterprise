@@ -14,6 +14,7 @@ import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import {
   isName,
   normalizeInitialWorkspaceFiles,
+  normalizeOpenClawConfigEnvironmentKey,
   normalizeWorkspaceDefaultsId,
   type Agent,
   type AgentNetworkProxy,
@@ -261,11 +262,26 @@ function assertDistinctBindingEnvironments(
   sources: readonly AgentCredentialSourceBinding[],
   secretBindings: SecretBindings,
 ): void {
-  const names = new Set(Object.keys(secretBindings));
-  if (sources.some(({ environment }) => environment !== undefined && names.has(environment))) {
-    throw new ResourceStateConflictError(
-      "Credential bindings require distinct environment variables.",
-    );
+  const names = new Set<string>();
+  for (const key of Object.keys(secretBindings)) {
+    names.add(key);
+    for (const normalized of normalizeOpenClawConfigEnvironmentKey(key)) {
+      names.add(normalized);
+    }
+  }
+  for (const { environment } of sources) {
+    if (environment === undefined) {
+      continue;
+    }
+    const expanded = [environment, ...normalizeOpenClawConfigEnvironmentKey(environment)];
+    if (expanded.some((name) => names.has(name))) {
+      throw new ResourceStateConflictError(
+        "Credential bindings require distinct environment variables.",
+      );
+    }
+    for (const name of expanded) {
+      names.add(name);
+    }
   }
 }
 

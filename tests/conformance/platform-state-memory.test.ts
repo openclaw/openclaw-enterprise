@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { parseAgentCredentialSources } from "../../packages/occ/src/agent-credential-access.ts";
+import { AgentCredentialSourceBindingError } from "../../packages/occ/src/errors.ts";
 import {
   credentialSourcesMatch,
   InMemoryPlatformState,
@@ -50,6 +51,8 @@ test("parseAgentCredentialSources validates optional direct environment names an
     { sourceId: first },
   ]);
   for (const invalid of [
+    "not-an-array",
+    [null],
     [{ sourceId: first, environment: "PATH" }],
     [{ sourceId: first, environment: "LD_PRELOAD" }],
     [{ sourceId: first, environment: "OCE_DIRECT_API_0" }],
@@ -63,13 +66,23 @@ test("parseAgentCredentialSources validates optional direct environment names an
       { sourceId: second, environment: "REST_API_TOKEN" },
     ],
     [
+      { sourceId: first, environment: "Z_AI_API_KEY" },
+      { sourceId: second, environment: "ZAI_API_KEY" },
+    ],
+    [
+      { sourceId: first, environment: "ZAI_API_KEY" },
+      { sourceId: second, environment: "Z_AI_API_KEY" },
+    ],
+    [
       { sourceId: first, environment: "REST_API_TOKEN" },
       { sourceId: first, environment: "OTHER_TOKEN" },
     ],
   ]) {
     assert.throws(
       () => parseAgentCredentialSources(invalid),
-      /Agent credential sources are invalid/,
+      (error) =>
+        error instanceof AgentCredentialSourceBindingError &&
+        /Agent credential sources are invalid/.test(error.message),
       JSON.stringify(invalid),
     );
   }
@@ -163,11 +176,12 @@ test("validStandaloneCredentialDeployment accepts valid credential_source bindin
     "OPTIONS";
   assert.equal(validStandaloneCredentialDeployment(badMethod), false);
 
-  // Reject wildcard host
-  const wildcardHost = structuredClone(validRevision);
-  wildcardHost.credentialDeployment.injectionPolicies[1]!.allowedRequests[0]!.host =
-    "*.example.org";
-  assert.equal(validStandaloneCredentialDeployment(wildcardHost), false);
+  // Reject wildcard, IPv4 literal, and single-label hosts
+  for (const rejectedHost of ["*.example.org", "127.0.0.1", "169.254.169.254", "localhost"]) {
+    const candidate = structuredClone(validRevision);
+    candidate.credentialDeployment.injectionPolicies[1]!.allowedRequests[0]!.host = rejectedHost;
+    assert.equal(validStandaloneCredentialDeployment(candidate), false, rejectedHost);
+  }
 });
 
 test("credentialSourcesMatch requires exact bidirectional direct sourceId and environment parity", () => {

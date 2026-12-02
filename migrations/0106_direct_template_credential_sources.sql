@@ -89,7 +89,7 @@ BEGIN
         seen_methods := array_append(seen_methods, method_item #>> '{}');
       END LOOP;
       request_path := endpoint->>'path';
-      IF request_path NOT LIKE '/%' OR strpos(request_path, '//') > 0 THEN RETURN false; END IF;
+      IF strpos(request_path, '//') > 0 THEN RETURN false; END IF;
       base_path := CASE WHEN right(request_path, 3) = '/**' THEN left(request_path, -3) ELSE request_path END;
       IF base_path COLLATE "C" !~ '^([A-Za-z0-9._~!$&''()+,:=@/-]|%20|%[89A-F][0-9A-F])*$' THEN
         RETURN false;
@@ -286,7 +286,8 @@ BEGIN
       IF binding #>> '{consumer,kind}' = 'plugin'
         AND NOT (requested ? 'requestPolicy') THEN RETURN false; END IF;
       IF binding #>> '{consumer,kind}' = 'credential_source' AND (
-        left(requested->>'host', 2) = '*.'
+        length(requested->>'host') > 253
+        OR (requested->>'host') COLLATE "C" !~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'
         OR requested->'ports' IS DISTINCT FROM '[{"from":443,"to":443}]'::jsonb
         OR requested #>> '{requestPolicy,type}' IS DISTINCT FROM 'http'
         OR COALESCE(requested #>> '{requestPolicy,method}', '') NOT IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD')
