@@ -177,7 +177,7 @@ repeats a chat request to recover an audit record.
 
 ## Changelog
 
-- 2026-12-02 12:00: Move HTTP chat queue SQLite work to a worker thread with grouped commits. (audit review fixes - 6d68354bc9e)
+- 2026-12-02 09:05: Move HTTP chat queue SQLite work to a worker thread with grouped commits. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - 708975a16b6e2873977ccc89ab49c279a6810320)
 
 - 2026-11-24 19:07: Trace chat message count and confirmed turn links. (authoring-run/c14b7752-dc1d-449e-9cee-f248859972e8 - c2c2c657d183f6a7beec125d1e9b05aab877c161)
 
