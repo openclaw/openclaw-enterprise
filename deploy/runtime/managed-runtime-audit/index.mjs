@@ -15,6 +15,7 @@ import {
   createToolAudit,
   toolAdmissionBudgetMs,
   toolAdmissionRefused,
+  toolAuditStartedMessage,
   toolDiagnosticTypes,
 } from "./tools.mjs";
 
@@ -231,6 +232,7 @@ function resolveToolAdmissionBudget(config) {
 
 function createService(runtime, config) {
   let subscriptions;
+  const nativeWorker = Boolean(process.env.OPENCLAW_NATIVE_WORKER_PROFILE);
   return {
     id,
     start(context) {
@@ -245,7 +247,10 @@ function createService(runtime, config) {
         // The before_tool_call hook refuses every tool call with session, run and call IDs.
         process.emitWarning(
           `Runtime audit could not start: ${error instanceof Error ? error.message : "unknown error"} ` +
-            "The Gateway refuses tool calls until audit starts. Gateway audit records are missing.",
+            (nativeWorker
+              ? "The Gateway refuses its own tool calls until audit starts. Worker tools still run. "
+              : "The Gateway refuses tool calls until audit starts. ") +
+            "Gateway audit records are missing.",
         );
         return;
       }
@@ -257,6 +262,7 @@ function createService(runtime, config) {
       const turns = new Map();
       const mcpTools = sink.source === "openclaw" ? managedMcpToolNames(config) : new Set();
       const sessionFor = (runId) => resolveSession(turns, runId);
+      const workerRunsTools = sink.source === "openclaw" && nativeWorker;
       const tools = createToolAudit(
         sink,
         (sessionId, runId) => {
@@ -266,6 +272,7 @@ function createService(runtime, config) {
         (tool) => mcpTools.has(tool),
         resolveToolAdmissionBudget(config),
         sessionFor,
+        workerRunsTools,
       );
       const owner = { sink, turns, inputs, tools };
       setup.defer(registerManagedMcpAudit(sink, sessionFor, getPluginRuntimeGatewayRequestScope));
@@ -310,10 +317,8 @@ function createService(runtime, config) {
         }
       });
       subscriptions = setup.move();
-      // A positive signal that the plugin loaded and admits tools for this revision.
-      context?.logger?.info?.(
-        `Runtime audit started for ${sink.source}. Tool calls require audit admission.`,
-      );
+      // A positive signal that the plugin loaded, and which tool calls it admits.
+      context?.logger?.info?.(toolAuditStartedMessage(sink.source, workerRunsTools));
     },
     stop() {
       subscriptions?.dispose();

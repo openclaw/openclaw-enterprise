@@ -68,7 +68,9 @@ export async function checkToolAudit(
   },
 ) {
   const { createAuditDelivery } = await import(new URL("sink.mjs", runtime).href);
-  const { createToolAudit } = await import(new URL("tools.mjs", runtime).href);
+  const { createToolAudit, toolAuditStartedMessage } = await import(
+    new URL("tools.mjs", runtime).href
+  );
   const { registerCodexGuardianSubscription } = await import(new URL("guardian.mjs", runtime).href);
   const sessionId = randomUUID();
   const runId = randomUUID();
@@ -812,6 +814,89 @@ export async function checkToolAudit(
       details.contentKind === "arguments",
   );
   assert.ok(argument);
+
+  // A dedicated OpenClaw worker runs tools in its Sandbox without a Gateway hook,
+  // so the Gateway must not claim that it admits them.
+  assert.doesNotMatch(
+    toolAuditStartedMessage("openclaw", true),
+    /Tool calls require audit admission/,
+  );
+  // The worker relays Code Mode `exec` only as a tool start without a session.
+  // Each tool that `exec` calls has a start and an attempt report with a derived
+  // ID. This is the order seen on a real install. Each executed call needs one
+  // request with the ID of its attempt rows. The wrapper gets none.
+  const workerScope = { sessionId: randomUUID(), runId: randomUUID() };
+  const worker = await makeProducer("openclaw");
+  const workerTools = createToolAudit(
+    worker.sink,
+    undefined,
+    undefined,
+    undefined,
+    (id: string) => (id === workerScope.runId ? workerScope.sessionId : undefined),
+    true,
+  );
+  const outerCall = "call_outer|fc_outer";
+  const innerCalls = ["ls", "ls", "read"].map((name, i) => ({
+    name,
+    toolCallId: `tool_call:call_outer_fc_outer:0123456789abcdef01234567:${name}:${i + 1}`,
+    attemptId: randomUUID(),
+  }));
+  const toolStart = (name: string, toolCallId: string) =>
+    workerTools.observeAgentEvent({
+      runId: workerScope.runId,
+      ts: Date.now(),
+      stream: "tool",
+      data: { phase: "start", name, toolCallId },
+    });
+  toolStart("exec", outerCall);
+  for (const call of innerCalls) {
+    toolStart(call.name, call.toolCallId);
+    for (const data of [
+      { phase: "attempt_started" },
+      { phase: "attempt_completed", outcome: "succeeded" },
+    ]) {
+      workerTools.observeNativeTool({
+        ...workerScope,
+        ts: Date.now(),
+        stream: "exec_audit",
+        data: { ...call, ...data },
+      });
+    }
+  }
+  const readWorkerRows = async () =>
+    (
+      await input.pool.query<Stored>(
+        `SELECT id, action, details - '__occAuditMetadata' AS details FROM occ.audit_events
+         WHERE kind='runtime_activity' AND details->>'sessionId'=$1`,
+        [workerScope.sessionId],
+      )
+    ).rows;
+  let workerRows = await readWorkerRows();
+  const workerUntil = Date.now() + 8_000;
+  while (
+    workerRows.filter(({ action }) => action === completed).length < innerCalls.length &&
+    Date.now() < workerUntil
+  ) {
+    await delay(30);
+    workerRows = await readWorkerRows();
+  }
+  assert.deepEqual(
+    workerRows
+      .filter(({ action }) => action === prefix + "tool_call.requested")
+      .map(({ details }) => [details.toolCallId, details.toolName, details.observedBy])
+      .sort(),
+    innerCalls.map(({ name, toolCallId }) => [toolCallId, name, "runtime"]).sort(),
+    "one request per executed worker call, none for the Code Mode wrapper",
+  );
+  for (const call of innerCalls) {
+    assert.deepEqual(
+      workerRows
+        .filter(({ details }) => details.attemptId === call.attemptId)
+        .map(({ action, details }) => [action, details.toolCallId, details.toolName])
+        .sort(),
+      [started, completed].map((action) => [action, call.toolCallId, call.name]).sort(),
+    );
+  }
 
   // During a rolling restart two connections can open the same volume.
   // A pending reservation must exclude the second writer even before OCC

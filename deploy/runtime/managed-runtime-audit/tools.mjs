@@ -44,6 +44,15 @@ export const toolAdmissionRefused = Object.freeze({
   blockReason: "OpenClaw Control Plane could not record tool admission.",
 });
 
+// A dedicated OpenClaw worker runs shell and file tools in its Sandbox. The
+// pinned worker runs no Gateway hook first, so the Gateway only observes them.
+export function toolAuditStartedMessage(source, workerRunsTools) {
+  return workerRunsTools
+    ? `Runtime audit started for ${source}. Gateway tool calls require audit admission. ` +
+        "Worker tools run without it and are recorded after they start."
+    : `Runtime audit started for ${source}. Tool calls require audit admission.`;
+}
+
 export const toolDiagnosticTypes = [
   "tool.execution.started",
   "tool.execution.completed",
@@ -112,6 +121,7 @@ export function createToolAudit(
   isManagedMcpTool = () => false,
   admissionBudgetMs = toolAdmissionBudgetMs,
   sessionFor = () => undefined,
+  workerRunsTools = false,
 ) {
   const calls = new Map();
   const pendingApprovals = new Map();
@@ -521,7 +531,9 @@ export function createToolAudit(
       }
       const scope = scopeFor(sessionId, runId, data.toolCallId);
       const occurredAt = eventTime(ts);
-      if (stream === "tool" && data.phase === "start") {
+      // A worker reports each tool attempt with the ID its call uses. Its tool
+      // starts also include Code Mode `exec`, which wraps those calls.
+      if (stream === "tool" && data.phase === "start" && !workerRunsTools) {
         rememberCall(scope, data.name, occurredAt, "runtime");
       }
       if (stream !== "approval" || sink.source !== "openclaw" || data.kind !== "exec") {
