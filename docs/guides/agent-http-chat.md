@@ -88,8 +88,10 @@ titles, progress narration and utility-model observation, are also affected.
 Primary chat is unchanged.
 
 Use the empty string `""`. The Gateway reads other text such as `"disabled"` or
-`"none"` as a model name or alias and continues the requests. To restore
-automatic selection, remove `agents.defaults.utilityModel` and deploy again.
+`"none"` as a model name or alias and continues the requests. Configuration save
+refuses `null` and objects with keys other than `primary` and `fallbacks`. To
+restore automatic selection, remove `agents.defaults.utilityModel` and deploy
+again.
 
 ## Disable HTTP chat
 
