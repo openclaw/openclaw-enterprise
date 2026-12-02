@@ -1,8 +1,24 @@
 import { redactAuditText } from "./runtime-reference.ts";
 
+// A secret value can have no known prefix. Withhold a run of 20 or more key or
+// base64 characters that mixes upper case, lower case, and digits.
+function opaqueCredentialRun(text: string) {
+  for (const [run] of text.matchAll(/[A-Za-z0-9+/_-]{20,}/gu)) {
+    if (/[A-Z]/u.test(run) && /[a-z]/u.test(run) && /[0-9]/u.test(run)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function sensitiveToolText(text: string) {
   return (
     redactAuditText(text) !== text ||
+    opaqueCredentialRun(text) ||
+    // A reviewer can quote the value it refuses next to a plain credential word.
+    /\b(?:passwords?|passwd|secrets?|tokens?|api[-_ ]?keys?|access[-_ ]?keys?|private[-_ ]?keys?)\b/iu.test(
+      text,
+    ) ||
     // NFKC covers full-width delimiters. Also reject colon lookalikes,
     // structured values, and escaped or encoded delimiters.
     /[:=∶꞉ː{}]|\[\s*["']|\\(?:["']|u[0-9a-f]{4}|x[0-9a-f]{2})|%(?:22|27|3a|3d|5c|7b|7d)/iu.test(

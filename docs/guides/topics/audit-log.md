@@ -267,7 +267,10 @@ supported file path or simple file command. For a linked review result it
 returns `data.message.classifierReason`. The audit list contains no file text,
 request body, or classifier text. A deleted message, an inactive revision,
 a duplicate call ID or a missing review ID can prevent the read. The API
-omits unsupported arguments and can withhold sensitive values.
+omits unsupported arguments. It withholds a field that can contain a
+credential: for example a field that names a password, secret, token or key,
+or that contains 20 or more key characters mixing upper case, lower case and
+digits. A long mixed-case path can be withheld for the same reason.
 
 The Gateway can link a browser chat turn to its input in all three runtimes.
 For HTTP chat in embedded and dedicated OpenClaw, the link is available when

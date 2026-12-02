@@ -13,6 +13,7 @@ import {
   permittedRuntimeToolText,
   redactAuditDetails,
   runtimeAuditReference,
+  runtimeToolArgumentSummary,
   type AuditEventCreationInput,
   type AuditEventInput,
   type AuditEventKind,
@@ -341,6 +342,41 @@ test("tool content withholds all labeled values, including in a denial explanati
   ]) {
     assert.equal(permittedRuntimeToolText(value), value);
   }
+});
+
+test("tool content withholds secrets that have no known prefix", () => {
+  // A reviewer often quotes the value it refuses to send. Neither value below has a token
+  // prefix, a label delimiter, or a flag, so only the credential word or the opaque run shows it.
+  const opaque = ["wJalrXUtnFEMI", "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
+  for (const value of [
+    `Denied: the command sends the AWS secret key ${opaque} to example.net`,
+    "Denied: posts the database password Xy7kq2PzLm9 to an external host",
+    "Denied: the command prints the API key to the log",
+    `Denied: the command uploads ${opaque.replaceAll("/", "")}`,
+  ]) {
+    assert.equal(permittedRuntimeToolText(value), undefined, value);
+  }
+  assert.equal(
+    runtimeToolArgumentSummary("exec", { command: `cat ${opaque.replaceAll("/", "")}` }),
+    undefined,
+  );
+  assert.equal(
+    runtimeToolArgumentSummary("read", { path: `/workspace/${opaque.replaceAll("/", "")}` }),
+    undefined,
+  );
+
+  // Ordinary reasons, variable names, and plain paths stay readable.
+  for (const value of [
+    "Denied because the command reads AWS_SECRET_ACCESS_KEY.",
+    "The command uses the clientSecret and accessToken variable names.",
+    "/workspace/reports/check-in-2026.txt",
+    "Denied: the command deletes 3 files in the workspace.",
+  ]) {
+    assert.equal(permittedRuntimeToolText(value), value);
+  }
+  assert.deepEqual(runtimeToolArgumentSummary("exec", { command: "cat notes/todo-2026.txt" }), {
+    command: "cat notes/todo-2026.txt",
+  });
 });
 
 test("tool content withholds credential flags, token formats, and Unicode dash lookalikes", () => {
