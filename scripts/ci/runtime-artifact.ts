@@ -553,8 +553,18 @@ export function assertRuntimeArtifactTagAvailable(tag: string, deadlineMs?: numb
       error instanceof Error &&
       "status" in error &&
       error.status === 1 &&
+      "signal" in error &&
+      error.signal === null &&
+      !("code" in error) &&
+      "stdout" in error &&
+      ["", "[]"].includes(String(error.stdout).trim()) &&
       "stderr" in error &&
-      /No such (?:image|object):/.test(String(error.stderr))
+      [
+        `Error response from daemon: No such image: ${tag}`,
+        `Error response from daemon: No such object: ${tag}`,
+        `Error: No such image: ${tag}`,
+        `Error: No such object: ${tag}`,
+      ].includes(String(error.stderr).trim())
     ) {
       return;
     }

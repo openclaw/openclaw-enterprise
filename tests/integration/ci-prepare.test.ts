@@ -2729,6 +2729,7 @@ if (args[0] === "pull") {
     "fallback",
     "collision",
     "late-collision",
+    "late-wrong-tag",
     "partial",
     "corrupt",
     "changed-image",
@@ -2828,12 +2829,17 @@ if (action === "copy") {
               return "exit 0";
             }
             if (
-              scenario === "late-collision" &&
+              (scenario === "late-collision" || scenario === "late-wrong-tag") &&
               (await commands.readState()).resources.some(
                 (entry) =>
                   entry.kind === "image-tag" && entry.name === target && entry.status === "planned",
               )
             ) {
+              if (scenario === "late-wrong-tag") {
+                // Absence of a different tag cannot authorize loading into the planned tag.
+                const message = `Error response from daemon: No such image: ${target}-other`;
+                return `echo ${bashString(message)} >&2 && exit 1`;
+              }
               return "exit 0";
             }
             return;
@@ -2888,6 +2894,7 @@ if (action === "copy") {
       const errors = {
         collision: /Runtime artifact tag already exists/,
         "late-collision": /Runtime artifact tag already exists/,
+        "late-wrong-tag": /No such image: localhost\/.*\/runtime:local-other/,
         partial: /docker\.mjs failed with exit 73/,
         corrupt: /Runtime archive checksum mismatch/,
         "changed-image": /registered k3d runtime differs from the verified artifact image/,
@@ -2899,6 +2906,9 @@ if (action === "copy") {
       assert.equal(prepared.status, success ? 0 : 1, prepared.stderr);
       if (!success) {
         assertStderrMatch(prepared.stderr, errors[scenario]);
+        if (scenario === "late-wrong-tag") {
+          await assert.rejects(() => stat(commands.githubEnv), { code: "ENOENT" });
+        }
       }
       const registered =
         success ||
