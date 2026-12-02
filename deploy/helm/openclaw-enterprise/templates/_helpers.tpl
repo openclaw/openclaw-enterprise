@@ -498,6 +498,13 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- include "openclaw.requireString" (dict "label" "api.consoleTheme.checksum" "value" .Values.api.consoleTheme.checksum) -}}
 {{- end -}}
 {{- end -}}
+{{- if hasKey .Values.api "httpChatAuditStorageClassName" -}}
+{{- $chatAuditClass := .Values.api.httpChatAuditStorageClassName -}}
+{{- include "openclaw.requireString" (dict "label" "api.httpChatAuditStorageClassName" "value" $chatAuditClass) -}}
+{{- if ne $chatAuditClass "" -}}
+{{- include "openclaw.validateResourceName" (dict "label" "api.httpChatAuditStorageClassName" "value" $chatAuditClass) -}}
+{{- end -}}
+{{- end -}}
 {{- if or (hasKey .Values "slackProxy") (hasKey .Values.api "channelDirectoryProxyUrl") -}}
 {{- fail "Legacy Slack proxy settings are unsupported; configure channelEgress" -}}
 {{- end -}}

@@ -5,6 +5,8 @@ from the reviewed release checkout root after completing the
 [production upgrade prerequisites](production-upgrade.md#prepare-the-release).
 Use the [chart procedure](production-upgrade.md#apply-other-installation-changes)
 for protected Installation settings.
+Before upgrading to a release that adds the API's HTTP chat audit claim,
+[prepare its StorageClass](production-installation-changes.md#name-the-api-audit-queue-storageclass).
 
 The offline plan rejects [preprovisioned Namespace canaries](../../reference/drivers/kubernetes-compute/preprovisioned-namespace.md)
 because their chart omits the initialization Job. Manage their database upgrades separately.

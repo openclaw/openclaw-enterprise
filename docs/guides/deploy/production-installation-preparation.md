@@ -280,6 +280,11 @@ Edit `$OCC_PROFILE_INPUT` and rerender, or edit the manual YAML copies:
   In shared-cookie mode, Console and Agent hosts must share a non-public DNS
   suffix; OCC derives the cookie domain. OIDC host-only exchange requires
   same-site HTTPS without a shared Console cookie.
+  The API always mounts a 1 Gi ReadWriteOnce claim for its
+  [HTTP chat audit queue](../../reference/agent-http-chat.md#queue-storage),
+  with audit on or off. Its StorageClass must honour `fsGroup`. Set
+  `api.httpChatAuditStorageClassName` when the cluster has no default
+  StorageClass or the default does not fit; otherwise the API Pod stays `Pending`.
 - `installation.yaml`: set cluster name, log level, DNS selectors,
   service-principal token settings, Secret prefixes, runtime storage class,
   immutable runtime image digests, and PluginDriver catalog. Set

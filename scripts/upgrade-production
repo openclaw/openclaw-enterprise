@@ -354,6 +354,12 @@ def report_status(parser, directory, *, standalone=False):
             "Keep writes paused and preserve this evidence. On the original cluster, check the API and "
             "Worker replica counts and readiness, then check the Helm release status."
         )
+        if standalone:
+            print(
+                "If a startup check failed during resume, look for private logs such as preflight-api.log "
+                "in this run's upgrade-preflight-resume.* directories. "
+                "Use a log only if you can match it to that attempt."
+            )
     elif observed[startup] and not (observed[".upgrade-lock"] or observed["native-command-failures.tsv"]):
         if observed[blocker]:
             print("Candidate startup and migration checks passed and temporary resources were removed in this attempt.")

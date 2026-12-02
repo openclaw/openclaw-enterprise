@@ -71,3 +71,18 @@ afterward; deploy an Agent to apply them to it. To undo, restore the `.before`
 file, recompute its checksum, then rerun the Secret patch, values update and
 `helm upgrade` commands. The
 edited files are the baseline for the next upgrade.
+
+## Name the API audit queue StorageClass
+
+Releases with the [HTTP chat audit queue](../../reference/agent-http-chat.md#queue-storage)
+add the 1 Gi ReadWriteOnce claim `openclaw-enterprise-http-chat-audit` to the API Pod,
+with Control Plane audit on or off. The API Deployment uses `Recreate`: if the
+claim cannot bind, no API Pod runs after the upgrade. If the volume ignores `fsGroup`,
+every HTTP chat request returns `503`.
+
+Before the image upgrade, confirm that the cluster has a default StorageClass
+that honours `fsGroup`. Otherwise, add `api.httpChatAuditStorageClassName` to
+`/secure/occ/values.yaml` and run the `helm upgrade` command above with the
+installed chart; earlier charts ignore the key. The image upgrade helper then
+keeps it as part of the baseline. After the claim binds, Kubernetes refuses a
+different class: keep the value equal to the bound claim's class.
