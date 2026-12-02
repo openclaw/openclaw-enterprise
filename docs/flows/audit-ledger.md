@@ -340,8 +340,8 @@ upstream responses establish only what it observed.
 
 ## Changelog
 
-- 2026-12-02 10:05: Log lost OpenShell decisions; stop them at 75 %.
-- 2026-12-02 09:30: Add Gateway audit headroom; replace stale grants.
+- 2026-12-02 09:42: Log lost OpenShell decisions; stop them at 75 %. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - 47026e3212710eed50f37eee707ecd61b761767a)
+- 2026-12-02 09:18: Add Gateway audit headroom; replace stale grants. (authoring-run/18f9354c-9e6b-40d7-9a7d-435d9ca1fca0 - 087027baf58e1757c33be7c7711c00f11baa0183)
 - 2026-12-02 03:28: Require the session on private decisions. (authoring-run/214562d3-ff66-4116-aa22-2ed5970995a9 - c0046a68005d077c79611d02c2b66d2279af650c)
 - 2026-12-01 15:48: Trace revocation delivery across revisions. (authoring-run/e21079c6-71b3-45b9-9320-73f9fd14701a - 4e2d14d0eff947c1bc3d5035e56306b21e24a632)
 
