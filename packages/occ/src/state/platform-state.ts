@@ -398,7 +398,7 @@ export async function assertRevisionAuthAvailable(
       readonly connectionTemplateId?: string;
     }[]
   >,
-): Promise<void> {
+): Promise<CredentialSourceSnapshot["connectionTemplate"]> {
   const snapshots: CredentialSourceSnapshot[] = [...(revision.credentialSources ?? [])];
   if (revision.harnessAuth?.method === "credential_source") {
     snapshots.push(revision.harnessAuth);
@@ -459,6 +459,19 @@ export async function assertRevisionAuthAvailable(
       );
     }
   }
+  if (revision.harnessAuth?.method !== "credential_source") {
+    return;
+  }
+  const { sourceId } = revision.harnessAuth;
+  const modelTemplate = revision.credentialSources?.find(
+    (snapshot) => snapshot.sourceId === sourceId,
+  )?.connectionTemplate;
+  if (sources.get(sourceId)?.connectionTemplateId !== undefined && !modelTemplate) {
+    throw new ScopeViolationError(
+      "The AgentRevision is missing the model Connection Template snapshot.",
+    );
+  }
+  return modelTemplate;
 }
 
 /** In-memory mirror of `agents_harness_credential_source_listed`. */

@@ -97,7 +97,11 @@ import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { createAgentQueries, type ActiveAgentRevisionSelection } from "./agent-queries.ts";
 import { createDeploymentChannelChecks } from "./deployment-channels.ts";
 import { createAgentDeploymentOperations } from "./agent-deployment-requests.ts";
-import type { AgentModelGrant, ModelCredentialPreset } from "./agent-deployment-admission.ts";
+import type {
+  AgentModelGrant,
+  ModelCredentialPreset,
+  ModelCredentialPresetInput,
+} from "./agent-deployment-admission.ts";
 import type { DeployAgentInput } from "./deployment-authorization.ts";
 import { createAgentDraftOperations } from "./agent-drafts.ts";
 import { createAgentPluginValidation } from "./agent-plugin-validation.ts";
@@ -185,11 +189,9 @@ export interface ControllerOptions {
   ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   readonly agentModelGrant?: AgentModelGrant;
-  readonly modelCredentialPreset?: (input: {
-    readonly presetId: string;
-    readonly configuration: Readonly<Record<string, unknown>>;
-    readonly harness: RevisionHarnessDescriptor;
-  }) => ModelCredentialPreset | undefined;
+  readonly modelCredentialPreset?: (
+    input: ModelCredentialPresetInput,
+  ) => ModelCredentialPreset | undefined;
   /** Bundled composition verifies finite Git Source coverage against the current Repo registry. */
   readonly repositoryCredentialAdmission?: StagedRepositoryCredentialAdmission;
   /** Qualify the exact selected native recipient without extending a Driver contract. */

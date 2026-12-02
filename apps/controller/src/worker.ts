@@ -175,6 +175,7 @@ import {
   withYieldingComputeStop,
 } from "./drivers/compute/operation-context.ts";
 import type { OccMetrics, WorkKind, WorkOutcome } from "./metrics/index.ts";
+import { captureChannelDurations } from "./drivers/compute/channel-preparation-timing.ts";
 import { DeploymentTimings } from "./worker/deployment-timing.ts";
 import { HarnessExposureSweep } from "./worker/harness-exposure-sweep.ts";
 import {
@@ -2431,7 +2432,9 @@ export class ControllerWorker {
     this.validateNativeRepositorySandbox(revision);
     const timing = this.deployTimings.beginPreparation(claim.idempotencyKey);
     try {
-      const prepared = await this.prepareRevisionPass(claim, revision, context);
+      const prepared = await captureChannelDurations(revision.id, timing?.channel, () =>
+        this.prepareRevisionPass(claim, revision, context),
+      );
       timing?.observeReadiness(prepared.observation);
       return prepared;
     } catch (failure) {

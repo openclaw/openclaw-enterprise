@@ -3719,6 +3719,9 @@ for (const heldMetadata of [false, true]) {
     );
     if (held) {
       await held.requested;
+      const view = page.locator(settledView);
+      await view.getByRole("tab", { name: "Plugins", exact: true, selected: true }).waitFor();
+      await view.getByRole("tabpanel", { name: "Plugins", exact: true }).waitFor();
     } else {
       await page
         .getByText(`${AGENT_SOURCES_DENIED} Missing Secret operate on Admin plugin B.`, {

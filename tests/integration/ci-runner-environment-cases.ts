@@ -23,6 +23,7 @@ function writeEnvironmentTest(
   path: string,
   title: string,
   expected: Readonly<Record<string, string | undefined>>,
+  marker?: string,
 ) {
   const assertions = Object.entries(expected).map(([key, value]) => {
     const literal = value === undefined ? "undefined" : JSON.stringify(value);
@@ -32,9 +33,13 @@ function writeEnvironmentTest(
     path,
     [
       'import assert from "node:assert/strict";',
+      ...(marker ? ['import { writeFileSync } from "node:fs";'] : []),
       'import test from "node:test";',
       `test(${JSON.stringify(title)}, () => {`,
       ...assertions,
+      ...(marker
+        ? [`  writeFileSync(${JSON.stringify(marker)}, ${JSON.stringify(title)}, { flag: "wx" });`]
+        : []),
       "});",
       "",
     ].join("\n"),
@@ -172,7 +177,112 @@ test("opt-in case runs", { skip: process.env.OCC_TEST_SLACK_LIVE !== "1" }, () =
   await assert.rejects(readFile(statePath, "utf8"), { code: "ENOENT" });
 }
 
+function checkBrowserGrant(scope: string, entry: Record<string, unknown>, expected: boolean) {
+  const key = "OCC_TEST_BROWSER_EXECUTABLE";
+  assert.equal(
+    Object.hasOwn(runnerRecord(entry.env ?? {}, `${scope} env`), key),
+    false,
+    `${scope} env`,
+  );
+  assert.equal(
+    runnerArray(entry.requiredEnv ?? [], `${scope} requiredEnv`).includes(key),
+    false,
+    `${scope} requiredEnv`,
+  );
+  assert.equal(
+    runnerArray(entry.optionalEnv ?? [], `${scope} optionalEnv`).filter((name) => name === key)
+      .length,
+    expected ? 1 : 0,
+    `${scope} optionalEnv`,
+  );
+}
+
+async function checkBrowserExecutable(
+  t: TestContext,
+  laneName: string,
+  browser: string,
+  sibling: string,
+  executable: string,
+) {
+  const lane = parseRunnerRecord(
+    await readFile(
+      new URL(`../../scripts/ci/test-suites/${laneName}.json`, import.meta.url),
+      "utf8",
+    ),
+    laneName,
+  );
+  checkBrowserGrant(laneName, lane, false);
+  const entries = new Map<string, Record<string, unknown>>();
+  for (const file of runnerArray(lane.files, "lane files")) {
+    const entry = runnerRecord(file, "lane entry");
+    const path = runnerText(entry.path, "file path");
+    assert.ok(!entries.has(path), `duplicate entry for ${path}`);
+    checkBrowserGrant(path, entry, path.startsWith("tests/browser/"));
+    entries.set(path, entry);
+  }
+  assert.deepEqual(
+    [...runnerArray(lane.parallelFiles, "parallel files")].sort(),
+    [...entries.keys()].sort(),
+  );
+
+  for (const configured of [executable, undefined]) {
+    const root = await createRunnerFixture(t);
+    await mkdir(join(root, "tests/browser"), { recursive: true });
+    const paths = configured === undefined ? [browser] : [browser, sibling];
+    const files = [];
+    for (const path of paths) {
+      const entry = entries.get(path);
+      assert.ok(entry, `expected a registered entry for ${path}`);
+      const title = `${path} receives its configured browser environment`;
+      await writeEnvironmentTest(
+        join(root, path),
+        title,
+        {
+          OCC_TEST_BROWSER_EXECUTABLE: path === browser ? configured : undefined,
+        },
+        join(root, `${path}.passed`),
+      );
+      files.push({ ...entry, path, expectedTests: [title] });
+    }
+    await writeRunnerManifest(root, {
+      lanes: { [laneName]: { ...lane, parallelFiles: paths, files } },
+    });
+    const results = join(root, "results/browser.json");
+    const result = runRunnerSync(laneArgs(root, laneName, "state/browser.jsonl", results), {
+      OCC_TEST_BROWSER_EXECUTABLE: configured,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const summary = parseRunnerRecord(await readFile(results, "utf8"), "browser summary");
+    assert.deepEqual(summary.counts, {
+      passed: paths.length,
+      failed: 0,
+      skipped: 0,
+      todo: 0,
+      total: paths.length,
+    });
+    for (const { path, expectedTests } of files) {
+      assert.equal(await readFile(join(root, `${path}.passed`), "utf8"), expectedTests[0]);
+    }
+  }
+}
+
 export async function checkRunnerSelectorIsolation(t: TestContext) {
+  const executable = "/fixture/chromium with spaces";
+  for (const [lane, browser, sibling] of [
+    [
+      "checks-browser",
+      "tests/browser/docs-compute-matrix.test.ts",
+      "tests/integration/repository-credentials-github-prepared.test.ts",
+    ],
+    [
+      "checks-browser-2",
+      "tests/browser/console-slack-credential-sources.test.ts",
+      "tests/integration/ci-impact.test.ts",
+    ],
+  ] as const) {
+    await checkBrowserExecutable(t, lane, browser, sibling, executable);
+  }
+
   const root = await createRunnerFixture(t);
 
   await writeEnvironmentTest(
@@ -226,6 +336,7 @@ export async function checkRunnerSelectorIsolation(t: TestContext) {
     "file selectors do not leak into siblings",
     {
       OCC_TEST_FILE_SELECTOR: undefined,
+      OCC_TEST_BROWSER_EXECUTABLE: undefined,
       OCC_TEST_OPTIONAL_SELECTOR: "selected",
       OCC_MIGRATION_HISTORY_DATABASE_URL: undefined,
       OCC_MIGRATION_HISTORY_CONTAINER: undefined,
@@ -240,6 +351,7 @@ export async function checkRunnerSelectorIsolation(t: TestContext) {
       OCC_RUNTIME_KEEP: "1",
       OCC_TEST_SLACK_LIVE: "1",
       OCC_TEST_LEAKED_SELECTOR: "1",
+      OCC_TEST_BROWSER_EXECUTABLE: executable,
       OCC_TEST_REQUIRED_SELECTOR: "required",
       OCC_TEST_OPTIONAL_SELECTOR: "selected",
       OCC_TEST_FILE_SELECTOR: "file",

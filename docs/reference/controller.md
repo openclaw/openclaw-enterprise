@@ -163,6 +163,13 @@ The worker emits fixed operational event classes through the same logger:
   worker process ran. A restart resets them. Maintenance, cleanup, and stop
   work carry no deployment timing.
 
+  For Kubernetes channel egress, `channelPrepareMs` measures channel preparation
+  in this pass. It includes `channelWaitInstalledMs`, the time spent checking that
+  the expected Envoy configuration is installed across the egress fleet, including
+  validation and polling. Both durations use a monotonic clock and sum repeated
+  calls within the pass, including calls that fail. A step that did not run has no
+  field. Do not add these durations together or add them to `prepareMs`.
+
   On a replacement, `predecessorStoppingAtMs` gives the Unix time in milliseconds
   when the database first recorded the old revision entering the
   [stopping phase](agents/planned-replacement.md#common-stop-boundary). The Worker
