@@ -36,10 +36,7 @@ type Context = NamespacePageContext &
   };
 
 type UsableTemplate = ConnectionTemplate & {
-  current: Extract<
-    ConnectionTemplate["current"],
-    { mode: "static_bearer" | "manual" | "mcp_discovery" }
-  >;
+  current: Extract<ConnectionTemplate["current"], { mode: "static" | "manual" | "mcp_discovery" }>;
 };
 type InventorySource =
   | CredentialSourceSummary
@@ -138,7 +135,7 @@ function usableTemplates(value: unknown, namespaceId: string): UsableTemplate[] 
   return value.flatMap((entry) => {
     const template = responseFields(entry);
     const current = responseFields(template.current);
-    if (!["static_bearer", "manual", "mcp_discovery"].includes(String(current.mode))) {
+    if (!["static", "manual", "mcp_discovery"].includes(String(current.mode))) {
       return [];
     }
     if (
@@ -767,7 +764,7 @@ export function renderCredentialSources(context: Context) {
         renderCodexLogin();
         return;
       }
-      if (!template || template.current.mode === "static_bearer") {
+      if (!template || template.current.mode === "static") {
         details.append(staticFields);
         if (template) {
           details.append(
@@ -881,7 +878,7 @@ export function renderCredentialSources(context: Context) {
           : choice.value === "model:codex-pat"
             ? "codex-pat"
             : undefined;
-      const templateId = template?.current.mode === "static_bearer" ? template.id : undefined;
+      const templateId = template?.current.mode === "static" ? template.id : undefined;
       if ((!preset && !templateId && choice.value !== "plain") || !validateFields([name, value])) {
         return;
       }

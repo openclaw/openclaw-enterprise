@@ -1,4 +1,5 @@
 export { OpenClawController } from "./controller.ts";
+export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 export type {
   PrivateSecretReceipt,
   PrivateSecretReceiptRepository,
@@ -148,6 +149,7 @@ export {
   DedicatedOpenClawSandboxError,
   DeletionRetryOwnedError,
   DependencyUnavailableError,
+  ClientRegistrationRefusedError,
   CredentialDeliveryFailedError,
   RuntimeDiagnosticsTransportError,
   PersistedStateInvalidError,

@@ -183,10 +183,19 @@ write-capable token from the shared Source.
 Use an authorized test repository the Agent could write to before. If you
 kept read access, choose a repository you downgraded and verify that the
 replacement can fetch it. If you removed Git entirely, verify that fetch fails.
-From the replacement, try to push a new commit to a disposable branch in the
-same repository. Check that Box denies the write and the remote ref stays
-unchanged. A network error, a refusal from GitHub or discovery alone cannot
-confirm the Box restriction.
+
+In that repository, choose a disposable branch where a successful push and
+any automation it triggers are safe. Record the branch tip using an account
+outside the Agent. From the replacement Agent, try to push a new commit
+directly on top of that tip. Check the tip again with the outside account
+and verify that it stayed unchanged.
+
+With read access, GitHub can answer the initial push discovery request
+before Box blocks the write. Without Git access, Box can prevent Git from
+starting. Ask your installation administrator whether a Box policy decision
+matches the attempt. If the push failed and the branch stayed unchanged,
+but you cannot tell where the push stopped, record Box enforcement as
+unverified.
 
 ## Chat after model Source withdrawal
 

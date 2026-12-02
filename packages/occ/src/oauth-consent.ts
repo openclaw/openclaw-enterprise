@@ -26,6 +26,7 @@ import {
   ScopeViolationError,
 } from "./errors.ts";
 import type { StoredCredentialClient } from "./ports/credential-clients.ts";
+import { clientMetadata } from "./credential-client-administration.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
@@ -157,7 +158,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       ) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
-      if (template.current.mode === "static_bearer") {
+      if (template.current.mode === "static") {
         throw new ResourceStateConflictError("A static template cannot use an OAuth client.");
       }
       const version = template.current;
@@ -169,7 +170,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
             client.kind === "oauth2" &&
             eligibleClient(client, namespaceId, version, owner, instanceId),
         )
-        .map(({ tokenServiceInstanceId: _owner, ...metadata }) => metadata);
+        .map((client) => clientMetadata(client));
     });
   }
   async function startNamespaceConnection(
@@ -194,7 +195,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         throw new ScopeViolationError("The connection template does not exist.");
       }
       const version = template.current;
-      if (version.mode === "static_bearer") {
+      if (version.mode === "static") {
         throw new ResourceStateConflictError("A static template cannot start OAuth consent.");
       }
       const selectedScopes = connectionConsentScopes(version, input.selectedScopes);
@@ -478,8 +479,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
     ) {
       throw new BrowserAuthorizationError("client_unavailable", "fix_configuration");
     }
-    const { tokenServiceInstanceId: _owner, ...metadata } = client;
-    return metadata;
+    return clientMetadata(client);
   }
 
   async function connectionOwnerPolicy(

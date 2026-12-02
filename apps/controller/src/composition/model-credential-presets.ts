@@ -10,7 +10,7 @@ import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 import { OPEN_SHELL_CODEX_BINARIES } from "../drivers/sandbox/openshell-codex-artifacts.ts";
 
 const openAiStaticTemplate = {
-  mode: "static_bearer",
+  mode: "static",
   destinations: [{ method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" }],
 } as const satisfies StaticKeyTemplateValues;
 
@@ -22,7 +22,7 @@ const codexAccountDestinations = [
   { method: "GET", host: "chatgpt.com", port: 443, path: "/backend-api/wham/config/bundle" },
 ] as const satisfies StaticKeyTemplateValues["destinations"];
 
-/** The source preset or static Bearer Template chooses credential authority; the saved model selection chooses its consumer. */
+/** The source preset or Static Template chooses credential authority; the saved model selection chooses its consumer. */
 export const resolveModelCredentialPreset: NonNullable<
   ControllerOptions["modelCredentialPreset"]
 > = ({ presetId, template, configuration, harness }): ModelCredentialPreset | undefined => {
@@ -75,7 +75,7 @@ export const resolveModelCredentialPreset: NonNullable<
     return undefined;
   }
   const approvedTemplate = presetId === "openai" ? openAiStaticTemplate : template;
-  if (approvedTemplate?.mode !== "static_bearer") {
+  if (approvedTemplate?.mode !== "static") {
     return undefined;
   }
   if (

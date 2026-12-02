@@ -1825,7 +1825,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "prePrivateSecretReceipts"],
+      [105, "preCredentialClientReceipts"],
+      [106, "prePrivateSecretReceipts"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2629,7 +2630,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "prePrivateSecretReceipts"],
+      [105, "preCredentialClientReceipts"],
+      [106, "prePrivateSecretReceipts"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4904,7 +4906,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "prePrivateSecretReceipts"],
+      [105, "preCredentialClientReceipts"],
+      [106, "prePrivateSecretReceipts"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5055,7 +5058,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "prePrivateSecretReceipts"],
+      [105, "preCredentialClientReceipts"],
+      [106, "prePrivateSecretReceipts"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5244,7 +5248,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "prePrivateSecretReceipts"],
+      [105, "preCredentialClientReceipts"],
+      [106, "prePrivateSecretReceipts"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5273,7 +5278,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [105, "GRANT"],
+                [106, "GRANT"],
                 [104, "ALTER TABLE"],
                 [103, "GRANT"],
                 [102, "CREATE FUNCTION"],
