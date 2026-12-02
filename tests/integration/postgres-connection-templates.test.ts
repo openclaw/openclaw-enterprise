@@ -141,7 +141,7 @@ test(
       { method: "GET", host: "api.example.test", port: 443, path: "/v1/**" },
       { method: "POST", host: "api.example.test", port: 443, path: "/v1/**" },
     ];
-    const settings = { mode: "static_bearer", destinations };
+    const settings = { mode: "static", destinations };
     // The administrator configures whole request rows. Reordering, casing, and duplicate rows
     // cannot change the canonical policy or erase the distinction between HTTP methods.
     const installed = await inject("POST", "/connection-templates", {
@@ -156,7 +156,7 @@ test(
     });
     assert.equal(installed.statusCode, 201, installed.body);
     const shared = installed.json().data;
-    assert.equal(shared.current.mode, "static_bearer");
+    assert.equal(shared.current.mode, "static");
     assert.equal(shared.current.version, 1);
     assert.deepEqual(shared.current.destinations, destinations);
     const scoped = await inject("POST", "/connection-templates", {
@@ -228,6 +228,14 @@ test(
     }
 
     const path = `/connection-templates/${shared.id}`;
+    const oldMode = { mode: "static_bearer", destinations };
+    const oldCreate = await inject("POST", "/connection-templates", {
+      displayName: "Obsolete template mode",
+      ...oldMode,
+    });
+    assert.equal(oldCreate.statusCode, 400, oldCreate.body);
+    const oldUpdate = await inject("PATCH", path, oldMode);
+    assert.equal(oldUpdate.statusCode, 400, oldUpdate.body);
     const read = await inject("GET", path);
     assert.equal(read.statusCode, 200, read.body);
     assert.deepEqual(read.json().data.current.destinations, destinations);
@@ -254,6 +262,10 @@ test(
     assert.equal(changed.statusCode, 200, changed.body);
     assert.equal(changed.json().data.current.version, 2);
     assert.deepEqual(changed.json().data.current.destinations, next);
+    const saved = await inject("GET", path);
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.equal(saved.json().data.current.mode, "static");
+    assert.deepEqual(saved.json().data.current.destinations, next);
     // An older saved version remains unchanged after the current configuration advances.
     const history = await pool.query(
       "SELECT version, destinations FROM occ.static_key_template_versions WHERE template_id=$1 ORDER BY version",

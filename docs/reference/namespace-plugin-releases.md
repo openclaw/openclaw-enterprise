@@ -34,7 +34,7 @@ source may execute.
 Each server in a release has a fixed HTTPS URL. Register an approved
 [Connection Template](connection-templates.md) and select a compatible
 [Credential Source](credential-sources.md) in the Agent's Namespace.
-A static bearer Template must permit POST to the server path. An OAuth Template
+A Static Template must permit POST to the server path. An OAuth Template
 uses MCP discovery. Its server URL must match the published endpoint exactly.
 The protected resource must have the same HTTPS origin as the server. Its path
 can be the server path or any parent path, including `/`. For example, a

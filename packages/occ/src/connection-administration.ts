@@ -72,7 +72,7 @@ async function effectiveConnectionTemplate(
   input: TemplateInput,
   discover: DiscoverMcp,
 ): Promise<ConnectionTemplateSettings> {
-  if (input.mode === "static_bearer") {
+  if (input.mode === "static") {
     return { mode: input.mode, destinations: normalizeStaticKeyDestinations(input.destinations) };
   }
   const settings = {
@@ -244,10 +244,7 @@ export function createConnectionAdministration({
   ) {
     // Resolve the exact authorized target and immutable authentication method before discovery.
     const template = await getConnectionTemplate(principalId, id);
-    if (
-      "mode" in input &&
-      (template.current.mode === "static_bearer") !== (input.mode === "static_bearer")
-    ) {
+    if ("mode" in input && (template.current.mode === "static") !== (input.mode === "static")) {
       throw new ResourceStateConflictError(
         "Create a new connection template to change its authentication method.",
       );
@@ -303,7 +300,7 @@ export function createConnectionAdministration({
 
   async function approvedTemplate(input: TemplateInput, discover: DiscoverMcp, verify = true) {
     const values = await effectiveConnectionTemplate(input, discover);
-    if (values.mode === "static_bearer" || !verify) {
+    if (values.mode === "static" || !verify) {
       return values;
     }
     if (!oauthIssuer) {

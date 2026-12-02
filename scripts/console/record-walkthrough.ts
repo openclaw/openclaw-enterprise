@@ -11,6 +11,10 @@ const cueKeys = [
   "Space",
   "Tab",
   "Escape",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
   "ArrowUp",
   "ArrowDown",
   "ArrowLeft",
@@ -44,7 +48,7 @@ const keyActions = new WeakMap<Action, { page: Page; key: CueKey }>();
 /** Use this function directly as the action to add a key cue to the review video. */
 export function pressKey(page: Page, key: CueKey): () => Promise<void> {
   if (!cueKeys.some((allowed) => allowed === key)) {
-    throw new Error("Use Enter, Space, Tab, Escape, or an arrow key for a key cue.");
+    throw new Error(`Use one of ${cueKeys.join(", ")} for a key cue.`);
   }
   const action = () => page.keyboard.press(key);
   keyActions.set(action, { page, key });

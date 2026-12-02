@@ -91,6 +91,27 @@ export async function checkChannelPolicyDiagnostic() {
   for (const object of resources) {
     objects.set(`${object.kind}:${object.metadata.namespace}:${object.metadata.name}`, object);
   }
+  const gatewayKey = `Gateway:${egress.gatewayNamespace}:${egress.gatewayName}`;
+  const gateway = objects.get(gatewayKey)!;
+  const conflictKey = `NetworkPolicy:${namespace}:${conflicting.metadata.name}`;
+  // Give the reserved slot its API-server identity so Compute can activate it. Losing
+  // the Gateway at that point makes the real waitInstalled fail before any HTTP request.
+  const writeSlot = (slot: {
+    kind: string;
+    metadata: { name: string; namespace: string; resourceVersion?: string };
+  }) => {
+    assert.equal(slot.kind, "EnvoyPatchPolicy");
+    const stored = {
+      ...slot,
+      metadata: {
+        ...slot.metadata,
+        uid: "slot-uid",
+        resourceVersion: String(Number(slot.metadata.resourceVersion ?? 0) + 1),
+      },
+    };
+    objects.set(`${slot.kind}:${slot.metadata.namespace}:${slot.metadata.name}`, stored);
+    return stored;
+  };
   Object.assign(clients.objects, {
     async list(_version: string, kind: string, target: string) {
       return {
@@ -99,7 +120,16 @@ export async function checkChannelPolicyDiagnostic() {
         ),
       };
     },
-    create: clients.objects.patch,
+    async create(slot: Parameters<typeof writeSlot>[0], ...args: unknown[]) {
+      return slot.kind === "EnvoyPatchPolicy"
+        ? writeSlot(slot)
+        : Reflect.apply(clients.objects.patch, clients.objects, [slot, ...args]);
+    },
+    async replace(slot: Parameters<typeof writeSlot>[0]) {
+      const stored = writeSlot(slot);
+      objects.delete(gatewayKey);
+      return stored;
+    },
   });
 
   const now = new Date();
@@ -145,9 +175,26 @@ export async function checkChannelPolicyDiagnostic() {
     const { workspaceSetup: _setup, ...prepareContext } = context;
     const generic =
       "An additive NetworkPolicy permits direct public egress from a channel Gateway.";
-    await assert.rejects(worker["prepareRevision"](claim, revision, prepareContext), {
-      message: generic,
-    });
+    const unavailable = "The managed channel egress Gateway is unavailable.";
+    worker["workOrigins"].set(claim, performance.now());
+    const prepare = async (pass: number, message: string) => {
+      worker["deployTimings"].beginPass(claim.idempotencyKey);
+      await assert.rejects(worker["prepareRevision"](claim, revision, prepareContext), { message });
+      worker["emitRevisionCompletion"](
+        claim,
+        { outcome: "retry", code: "DEPENDENCY_UNAVAILABLE" },
+        undefined,
+      );
+      const completed = JSON.parse(output.at(-1)!);
+      assert.equal(completed.event, "worker.completed");
+      assert.equal(completed.deployPasses, pass);
+      assert.ok(
+        Number.isSafeInteger(completed.channelPrepareMs) && completed.channelPrepareMs >= 0,
+      );
+      return completed;
+    };
+    const first = await prepare(1, generic);
+    assert.equal(Object.hasOwn(first, "channelWaitInstalledMs"), false);
     assert.equal(
       records.some(({ kind }) => kind === "Deployment"),
       false,
@@ -160,6 +207,17 @@ export async function checkChannelPolicyDiagnostic() {
     assert.ok(!output.join("").includes(ignoredUid));
     assert.ok(!output.join("").includes(conflicting.metadata.name));
     assert.ok(!output.join("").includes(publicCidr));
+
+    // Pass two reaches waitInstalled. Pass three fails before it and must not retain that wait.
+    objects.delete(conflictKey);
+    const waiting = await prepare(2, unavailable);
+    assert.ok(Number.isSafeInteger(waiting.channelWaitInstalledMs));
+    assert.ok(waiting.channelWaitInstalledMs >= 0);
+    assert.ok(waiting.channelWaitInstalledMs <= waiting.channelPrepareMs);
+    objects.set(gatewayKey, gateway);
+    objects.set(conflictKey, conflicting);
+    const later = await prepare(3, generic);
+    assert.equal(Object.hasOwn(later, "channelWaitInstalledMs"), false);
   } finally {
     await pool.end();
   }

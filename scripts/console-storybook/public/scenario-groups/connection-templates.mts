@@ -30,30 +30,30 @@ export const connectionTemplateScenarios = {
     group: "Pages/Credentials",
     name: "Connection templates",
     steps: [
-      "Compare the authentication method, availability, issuer verification, and version for Google OAuth, Support MCP, and the static Bearer Reporting API template.",
+      "Compare the authentication method, availability, issuer verification, and version for Google OAuth, Support MCP, and the Reporting API Static Template.",
       "Open Edit on Reporting API to inspect its HTTP method, host, port, and exact path or subtree. Static templates do not have OAuth clients.",
       "Switch the Namespace in the header. Installation-wide templates remain available in every Namespace.",
     ],
     path: "/console/credentials/connection-templates",
     oauthCatalog: "ready",
     description:
-      "A mixed catalog shows static Bearer and OAuth templates through the same resource workflow.",
+      "A mixed catalog shows Static Templates and OAuth templates through the same resource workflow.",
   },
   credentialsStaticTemplateCreate: {
     group: "Pages/Credentials",
-    name: "Create static Bearer template",
+    name: "Create Static Template",
     path: "/console/credentials/connection-templates",
     oauthCatalog: "ready",
     actions: [
       click("Create connection template"),
-      { selector: "#connection-template-authentication", value: "static_bearer" },
+      { selector: "#connection-template-authentication", value: "static" },
     ],
     description:
       "Configure each HTTP method, host, port, and exact path or subtree without registering an OAuth client.",
   },
   credentialsStaticTemplateEdit: {
     group: "Pages/Credentials",
-    name: "Edit static Bearer template",
+    name: "Edit Static Template",
     path: "/console/credentials/connection-templates",
     oauthCatalog: "ready",
     actions: [{ selector: 'button[aria-label="Edit Reporting API"]', click: true }],
