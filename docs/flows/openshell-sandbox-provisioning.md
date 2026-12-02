@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-11-22
-last_updated_session: authoring-run/88a02f98-14c3-4a30-af11-58217411a763
+updated: 2026-12-02
+last_updated_session: authoring-run/8394b4c5-f543-4ab6-ae2f-a8d26abd0100
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -209,6 +209,8 @@ updates only `node_setup_json`. `sandboxCommand` adds workspace links, setup wai
 and account bootstrap. OpenShell caps arguments at 32 KiB each and 256 KiB total.
 Tests target 64 KiB serialized.
 `filesystemPolicy` defaults to read/execute access for `/opt/devtools`.
+`provisionStagedHarness` selects the forwarding supervisor only for OpenClaw
+revisions with a saved direct binding. Detaching a Provider preserves the command.
 `verifyExistingSandbox` compares the full spec; differences require
 [revision recovery](../guides/topics/agent-troubleshoot.md#an-openshell-agent-stops-answering).
 `internal/occdev/kubernetes.go:openShellInstallationConfiguration` omits the
@@ -415,6 +417,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 05:36: Explain how a revision selects its staged supervisor. (authoring-run/8394b4c5-f543-4ab6-ae2f-a8d26abd0100 - bfaa8b7b8ed6b4e5e476acaf098b5d472ede4f67)
 
 - 2026-11-22 10:40: Link the exposure sweep. (authoring-run/88a02f98-14c3-4a30-af11-58217411a763 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
 
