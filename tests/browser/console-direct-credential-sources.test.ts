@@ -14,6 +14,7 @@ import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.t
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { installDeviceTokenService } from "../helpers/device-token-service.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -290,6 +291,95 @@ async function createDirectSourceFixture(
   };
 }
 
+// A deployed-ready Agent with the model Source and one direct Reports Source, whose service
+// principal may operate both and whose Sandbox networking allows both hosts.
+async function createDeployableDirectAgent(
+  t: TestContext,
+  label: string,
+  name: string,
+  slug: string,
+  options: { recordOperations?: boolean } = {},
+) {
+  const { fixture, namespace, createStaticTemplate, enrollTemplateSource, enrollOpenAiModelSource } =
+    await createDirectSourceFixture(t, label, { withDeploymentDrivers: true, ...options });
+  const templateId = await createStaticTemplate(
+    "Reports API",
+    "reports.example.test",
+    "/reports/**",
+  );
+  const reportsSource = await enrollTemplateSource("Reports API key", templateId);
+  const modelSource = await enrollOpenAiModelSource("OpenAI model key", "openai");
+
+  const agent = await fixture.createAgent(
+    namespace.id,
+    name,
+    nativeValues(slug, { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [
+        { sourceId: modelSource.id },
+        { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
+      ],
+    },
+  );
+  if (!fixture.policy.identities.some((identity) => identity.id === agent.servicePrincipalId)) {
+    fixture.policy.identities.push({
+      id: agent.servicePrincipalId,
+      kind: "service_principal",
+      namespaceId: namespace.id,
+      agentId: agent.id,
+    });
+  }
+  const sourceRoleId = `${slug}-operate-${randomUUID()}`;
+  fixture.policy.roles.push({
+    id: sourceRoleId,
+    namespaceId: namespace.id,
+    permissions: [{ action: "operate", resourceKind: "credential_source" }],
+  });
+  for (const sourceId of [modelSource.id, reportsSource.id]) {
+    fixture.policy.bindings.push({
+      id: `${sourceRoleId}-${sourceId}`,
+      namespaceId: namespace.id,
+      subjectKind: "identity",
+      subjectId: agent.servicePrincipalId,
+      roleId: sourceRoleId,
+      resourceKind: "credential_source",
+      resourceId: sourceId,
+    });
+  }
+  const policyBase = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
+  assert.equal(
+    (await fixture.request("PATCH", `${policyBase}/editing`, { body: { enabled: true } })).status,
+    200,
+  );
+  assert.equal(
+    (
+      await fixture.request("PUT", policyBase, {
+        body: {
+          expectedVersion: 1,
+          additions: [
+            {
+              id: "openai-responses",
+              binary: "/usr/bin/codex",
+              host: "api.openai.com",
+              ports: [{ from: 443, to: 443 }],
+            },
+            {
+              id: "reports-api",
+              binary: "/usr/bin/codex",
+              host: "reports.example.test",
+              ports: [{ from: 443, to: 443 }],
+            },
+          ],
+        },
+      })
+    ).status,
+    200,
+  );
+  return { fixture, namespace, agent, reportsSource, modelSource };
+}
+
 test("creating an Agent with a direct Template-associated credential source persists and displays on Agent detail", async (t) => {
   const {
     fixture,
@@ -538,88 +628,11 @@ test("editing direct API credentials validates environment names and preserves H
 });
 
 test("withdrawing a direct credential source from Agent detail updates the withdrawal status", async (t) => {
-  const {
-    fixture,
-    namespace,
-    createStaticTemplate,
-    enrollTemplateSource,
-    enrollOpenAiModelSource,
-  } = await createDirectSourceFixture(t, "Direct withdraw", { withDeploymentDrivers: true });
-  const templateId = await createStaticTemplate(
-    "Reports API",
-    "reports.example.test",
-    "/reports/**",
-  );
-  const reportsSource = await enrollTemplateSource("Reports API key", templateId);
-  const modelSource = await enrollOpenAiModelSource("OpenAI model key", "openai");
-
-  const agent = await fixture.createAgent(
-    namespace.id,
+  const { fixture, namespace, agent, reportsSource } = await createDeployableDirectAgent(
+    t,
+    "Direct withdraw",
     "Deployed Direct Agent",
-    nativeValues("direct-withdraw", { harnessId: "codex" }),
-    {
-      executionMode: "dedicated",
-      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
-      credentialSources: [
-        { sourceId: modelSource.id },
-        { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
-      ],
-    },
-  );
-  // Grant the Agent service principal operate on both sources in the fixture's IAM policy.
-  if (!fixture.policy.identities.some((identity) => identity.id === agent.servicePrincipalId)) {
-    fixture.policy.identities.push({
-      id: agent.servicePrincipalId,
-      kind: "service_principal",
-      namespaceId: namespace.id,
-      agentId: agent.id,
-    });
-  }
-  const sourceRoleId = `direct-source-operate-${randomUUID()}`;
-  fixture.policy.roles.push({
-    id: sourceRoleId,
-    namespaceId: namespace.id,
-    permissions: [{ action: "operate", resourceKind: "credential_source" }],
-  });
-  for (const sourceId of [modelSource.id, reportsSource.id]) {
-    fixture.policy.bindings.push({
-      id: `${sourceRoleId}-${sourceId}`,
-      namespaceId: namespace.id,
-      subjectKind: "identity",
-      subjectId: agent.servicePrincipalId,
-      roleId: sourceRoleId,
-      resourceKind: "credential_source",
-      resourceId: sourceId,
-    });
-  }
-  const policyBase = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
-  assert.equal(
-    (await fixture.request("PATCH", `${policyBase}/editing`, { body: { enabled: true } })).status,
-    200,
-  );
-  assert.equal(
-    (
-      await fixture.request("PUT", policyBase, {
-        body: {
-          expectedVersion: 1,
-          additions: [
-            {
-              id: "openai-responses",
-              binary: "/usr/bin/codex",
-              host: "api.openai.com",
-              ports: [{ from: 443, to: 443 }],
-            },
-            {
-              id: "reports-api",
-              binary: "/usr/bin/codex",
-              host: "reports.example.test",
-              ports: [{ from: 443, to: 443 }],
-            },
-          ],
-        },
-      })
-    ).status,
-    200,
+    "direct-withdraw",
   );
 
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
@@ -644,7 +657,8 @@ test("withdrawing a direct credential source from Agent detail updates the withd
   await confirmDialog.getByRole("button", { name: "Withdraw credential", exact: true }).click();
   const withdrawRes = await withdrawPost;
   assert.equal(withdrawRes.status(), 202, await withdrawRes.text());
-  await statusCard.getByText("Pending", { exact: true }).waitFor();
+  // A worker may confirm the withdrawal before the status read: either state follows the POST.
+  await statusCard.locator(".badge", { hasText: /^(Pending|Revoked)$/ }).waitFor();
 
   // Verify Stop-required guidance renders clearly when the runtime reports CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT.
   const withdrawalUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/credential-sources/${reportsSource.id}/withdrawal`;
@@ -688,6 +702,7 @@ test("withdrawing a direct credential source from Agent detail updates the withd
     .click();
   await statusCard.getByText("Pending · Stop required", { exact: true }).waitFor();
   await statusCard.getByText(/Stop the Agent to complete credential withdrawal/i).waitFor();
+  assert.equal(await statusCard.locator(".badge").getAttribute("data-tone"), "warning");
 
   simulatedState = "revoked";
   await statusCard
@@ -775,90 +790,13 @@ test("launching a Preset with agent.credentialSources bypasses guided provisioni
 });
 
 test("deployed revision direct API credentials and withdrawal controls stay immutable after draft edits", async (t) => {
-  const {
-    fixture,
-    namespace,
-    createStaticTemplate,
-    enrollTemplateSource,
-    enrollOpenAiModelSource,
-  } = await createDirectSourceFixture(t, "Direct immutable revision", {
-    withDeploymentDrivers: true,
-  });
-  const templateId = await createStaticTemplate(
-    "Reports API",
-    "reports.example.test",
-    "/reports/**",
-  );
-  const reportsSource = await enrollTemplateSource("Reports API key", templateId);
-  const modelSource = await enrollOpenAiModelSource("OpenAI model key", "openai");
-
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Immutable Direct Agent",
-    nativeValues("direct-immutable", { harnessId: "codex" }),
-    {
-      executionMode: "dedicated",
-      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
-      credentialSources: [
-        { sourceId: modelSource.id },
-        { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
-      ],
-    },
-  );
-  if (!fixture.policy.identities.some((identity) => identity.id === agent.servicePrincipalId)) {
-    fixture.policy.identities.push({
-      id: agent.servicePrincipalId,
-      kind: "service_principal",
-      namespaceId: namespace.id,
-      agentId: agent.id,
-    });
-  }
-  const sourceRoleId = `direct-immutable-operate-${randomUUID()}`;
-  fixture.policy.roles.push({
-    id: sourceRoleId,
-    namespaceId: namespace.id,
-    permissions: [{ action: "operate", resourceKind: "credential_source" }],
-  });
-  for (const sourceId of [modelSource.id, reportsSource.id]) {
-    fixture.policy.bindings.push({
-      id: `${sourceRoleId}-${sourceId}`,
-      namespaceId: namespace.id,
-      subjectKind: "identity",
-      subjectId: agent.servicePrincipalId,
-      roleId: sourceRoleId,
-      resourceKind: "credential_source",
-      resourceId: sourceId,
-    });
-  }
-  const policyBase = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
-  assert.equal(
-    (await fixture.request("PATCH", `${policyBase}/editing`, { body: { enabled: true } })).status,
-    200,
-  );
-  assert.equal(
-    (
-      await fixture.request("PUT", policyBase, {
-        body: {
-          expectedVersion: 1,
-          additions: [
-            {
-              id: "openai-responses",
-              binary: "/usr/bin/codex",
-              host: "api.openai.com",
-              ports: [{ from: 443, to: 443 }],
-            },
-            {
-              id: "reports-api",
-              binary: "/usr/bin/codex",
-              host: "reports.example.test",
-              ports: [{ from: 443, to: 443 }],
-            },
-          ],
-        },
-      })
-    ).status,
-    200,
-  );
+  const { fixture, namespace, agent, reportsSource, modelSource } =
+    await createDeployableDirectAgent(
+      t,
+      "Direct immutable revision",
+      "Immutable Direct Agent",
+      "direct-immutable",
+    );
 
   // Deploy Revision 1 with REPORTS_TOKEN, then mutate the draft (first rename, then remove) without redeploying.
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
@@ -935,94 +873,16 @@ test("deployed revision direct API credentials and withdrawal controls stay immu
   );
   await confirmDialog.getByRole("button", { name: "Withdraw credential", exact: true }).click();
   assert.equal((await withdrawPost).status(), 202);
-  await activePanel.getByText("Pending", { exact: true }).waitFor();
+  await activePanel.locator(".badge", { hasText: /^(Pending|Revoked)$/ }).waitFor();
 });
 
 test("historical revision snapshots omit live withdrawal status and do not query withdrawal", async (t) => {
-  const {
-    fixture,
-    namespace,
-    createStaticTemplate,
-    enrollTemplateSource,
-    enrollOpenAiModelSource,
-  } = await createDirectSourceFixture(t, "Direct historical revision", {
-    withDeploymentDrivers: true,
-    recordOperations: false,
-  });
-  const templateId = await createStaticTemplate(
-    "Reports API",
-    "reports.example.test",
-    "/reports/**",
-  );
-  const reportsSource = await enrollTemplateSource("Reports API key", templateId);
-  const modelSource = await enrollOpenAiModelSource("OpenAI model key", "openai");
-
-  const agent = await fixture.createAgent(
-    namespace.id,
+  const { fixture, namespace, agent, reportsSource } = await createDeployableDirectAgent(
+    t,
+    "Direct historical revision",
     "Historical Direct Agent",
-    nativeValues("direct-historical", { harnessId: "codex" }),
-    {
-      executionMode: "dedicated",
-      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
-      credentialSources: [
-        { sourceId: modelSource.id },
-        { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
-      ],
-    },
-  );
-  if (!fixture.policy.identities.some((identity) => identity.id === agent.servicePrincipalId)) {
-    fixture.policy.identities.push({
-      id: agent.servicePrincipalId,
-      kind: "service_principal",
-      namespaceId: namespace.id,
-      agentId: agent.id,
-    });
-  }
-  const sourceRoleId = `direct-historical-operate-${randomUUID()}`;
-  fixture.policy.roles.push({
-    id: sourceRoleId,
-    namespaceId: namespace.id,
-    permissions: [{ action: "operate", resourceKind: "credential_source" }],
-  });
-  for (const sourceId of [modelSource.id, reportsSource.id]) {
-    fixture.policy.bindings.push({
-      id: `${sourceRoleId}-${sourceId}`,
-      namespaceId: namespace.id,
-      subjectKind: "identity",
-      subjectId: agent.servicePrincipalId,
-      roleId: sourceRoleId,
-      resourceKind: "credential_source",
-      resourceId: sourceId,
-    });
-  }
-  const policyBase = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
-  assert.equal(
-    (await fixture.request("PATCH", `${policyBase}/editing`, { body: { enabled: true } })).status,
-    200,
-  );
-  assert.equal(
-    (
-      await fixture.request("PUT", policyBase, {
-        body: {
-          expectedVersion: 1,
-          additions: [
-            {
-              id: "openai-responses",
-              binary: "/usr/bin/codex",
-              host: "api.openai.com",
-              ports: [{ from: 443, to: 443 }],
-            },
-            {
-              id: "reports-api",
-              binary: "/usr/bin/codex",
-              host: "reports.example.test",
-              ports: [{ from: 443, to: 443 }],
-            },
-          ],
-        },
-      })
-    ).status,
-    200,
+    "direct-historical",
+    { recordOperations: false },
   );
 
   // Deploy Revision 1 with REPORTS_TOKEN, then deploy and activate Revision 2 so Revision 1 is a historical, non-active revision.
@@ -1163,6 +1023,166 @@ test("saving Harness Authentication retains unsaved direct API credential edits"
     await page
       .locator("section.direct-credentials-card .direct-credential-row")
       .nth(0)
+      .getByLabel("Environment variable", { exact: true })
+      .inputValue(),
+    "REPORTS_TOKEN",
+  );
+});
+
+test("a withdrawal status 404 after the Agent stops serving the revision shows Not deployed, not Active", async (t) => {
+  const { fixture, namespace, agent, reportsSource } = await createDeployableDirectAgent(
+    t,
+    "Direct stopped",
+    "Stopped Direct Agent",
+    "direct-stopped",
+  );
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const withdrawalPath = `${agentPath}/credential-sources/${reportsSource.id}/withdrawal`;
+  // Before the stop the runtime asks for one; after it the API has no active version (404) and
+  // the Agent read no longer names this revision.
+  let stopped = false;
+  const { page } = await newPage(t, fixture);
+  await page.route(`${fixture.origin}${withdrawalPath}`, (route) =>
+    route.fulfill(
+      stopped
+        ? apiErrorResponse(404, "NOT_FOUND", "Credential withdrawal not found.")
+        : {
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              data: {
+                namespaceId: namespace.id,
+                agentId: agent.id,
+                revisionId: revision.id,
+                credentialSourceId: reportsSource.id,
+                state: "pending",
+                requestedBy: "admin",
+                requestedAt: new Date().toISOString(),
+                reason: "CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT",
+                withdrawalInProgress: false,
+              },
+              meta: { requestId: "req-withdrawal-stopped" },
+            }),
+          },
+    ),
+  );
+  await page.route(
+    (url) => url.pathname === agentPath,
+    async (route) => {
+      if (!stopped || route.request().method() !== "GET") {
+        await route.continue();
+        return;
+      }
+      const response = await route.fetch();
+      const json = (await response.json()) as { data: { activeRevisionId?: string } };
+      delete json.data.activeRevisionId;
+      await route.fulfill({ response, json });
+    },
+  );
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id).toString());
+
+  const statusCard = page.locator("section.direct-credentials-status");
+  await statusCard.getByText("Pending · Stop required", { exact: true }).waitFor();
+
+  stopped = true;
+  await statusCard
+    .getByRole("button", { name: "Refresh withdrawal status for REPORTS_TOKEN", exact: true })
+    .click();
+  await statusCard.locator(".badge", { hasText: /^Not deployed$/ }).waitFor();
+  await statusCard.getByText(/no longer the Agent’s active deployment/).waitFor();
+  assert.equal(await statusCard.getByText("Active", { exact: true }).count(), 0);
+  assert.equal(await statusCard.getByRole("button", { name: /Withdraw/ }).count(), 0);
+  assert.equal(await statusCard.locator(".badge").getAttribute("data-tone"), null);
+});
+
+test("direct API credential saves show the API's conflict and keep a saved list when only the grant fails", async (t) => {
+  const { fixture, namespace, createStaticTemplate, enrollTemplateSource, enrollOpenAiModelSource } =
+    await createDirectSourceFixture(t, "Direct save failures");
+  const reportsTemplateId = await createStaticTemplate("Reports API", "reports.example.test");
+  const reportsSource = await enrollTemplateSource("Reports API key", reportsTemplateId);
+  const modelSource = await enrollOpenAiModelSource("OpenAI model key");
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Direct Save Failures Agent",
+    nativeValues("direct-save-failures", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [{ sourceId: modelSource.id }],
+    },
+  );
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").toString(),
+  );
+  const directCard = page.locator("section.direct-credentials-card");
+  const save = directCard.getByRole("button", { name: "Save direct API credentials", exact: true });
+  await directCard.getByRole("button", { name: "Add API credential", exact: true }).click();
+  const sourceSelect = directCard.getByLabel("Credential Source", { exact: true });
+  await sourceSelect.locator(`option[value="${reportsSource.id}"]`).waitFor({ state: "attached" });
+  await sourceSelect.selectOption(reportsSource.id);
+  await directCard.getByLabel("Environment variable", { exact: true }).fill("REPORTS_TOKEN");
+
+  // A refused save shows the API's own sentence, not the generic conflict text.
+  const conflict = "Credential bindings require distinct environment variables.";
+  await page.route(`${fixture.origin}${agentPath}`, async (route) => {
+    if (route.request().method() !== "PATCH") {
+      await route.continue();
+      return;
+    }
+    await route.fulfill(apiErrorResponse(409, "RESOURCE_CONFLICT", conflict));
+  });
+  await save.click();
+  await directCard.getByText(conflict, { exact: true }).waitFor();
+  await page.unroute(`${fixture.origin}${agentPath}`);
+
+  // The PATCH succeeds and only this Agent's access grant fails: the list is saved, with a
+  // warning that names the Source, for a refusal and for an unanswered grant alike.
+  const bindingsUrl = `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings`;
+  for (const failure of [
+    apiErrorResponse(403, "FORBIDDEN", "Access denied."),
+    apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again later."),
+  ]) {
+    await page.route(bindingsUrl, async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      await route.fulfill(failure);
+    });
+    const grant = page.waitForResponse(
+      (response) => response.url() === bindingsUrl && response.request().method() === "POST",
+    );
+    await page
+      .locator("section.direct-credentials-card")
+      .getByRole("button", { name: "Save direct API credentials", exact: true })
+      .click();
+    assert.equal((await grant).status(), failure.status);
+    await page
+      .locator("section.direct-credentials-card")
+      .getByText(
+        new RegExp(`^Direct API credentials saved, but this Agent’s access to ${reportsSource.id} is not confirmed\\.`),
+      )
+      .waitFor();
+    await page.unroute(bindingsUrl);
+    const saved = fixture.fixtureResponse(
+      await fixture.request("GET", agentPath),
+      200,
+      AgentResponse,
+      "read Agent after a failed grant",
+    ).data;
+    assert.deepEqual(saved.credentialSources, [
+      { sourceId: modelSource.id },
+      { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
+    ]);
+  }
+  assert.equal(
+    await page
+      .locator("section.direct-credentials-card .direct-credential-row")
       .getByLabel("Environment variable", { exact: true })
       .inputValue(),
     "REPORTS_TOKEN",
