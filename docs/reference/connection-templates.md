@@ -111,7 +111,7 @@ public.
 
 ## Connect an account
 
-In the Console, open **Credentials → Create Credential Source**, select an approved OAuth Connection Template, choose a compatible Credential Client, and complete sign-in in the new tab. OCC lists Clients whose issuer matches exactly, whose allowed URLs include the Template's token URL, and whose availability and method are compatible with the Template and selected TokenService. The Source exists only after the verified callback succeeds; OCC generates its name.
+In the Console, open **Credentials → Create Credential Source**, select an approved OAuth Connection Template, choose a compatible Credential Client, and complete sign-in in the new tab. OCC lists Clients whose issuer matches exactly, whose allowed URLs include the Template's token URL, and whose availability and method are compatible with the Template and selected TokenService. OCC generates the Source name. If setup stops before the Source is ready, check the [Source list](credential-sources.md#read-and-list-sources) for an interrupted enrollment.
 
 OCC handles browser consent and the callback. After the code exchange, the selected TokenService creates an OAuth CredentialSource and takes custody of the grant. It renews the grant with the original client registration. Eligible Plugin selections can use the OAuth Source at Agent admission without a separate attachment. Live delivery has been verified for Slack OAuth MCP; see the [current support limits](credential-sources.md#implementation-status).
 
@@ -123,7 +123,8 @@ OCC handles browser consent and the callback. After the code exchange, the selec
 2. List compatible clients with `GET /namespaces/{namespaceId}/connections/oauth-clients`
    and the `connectionTemplateId` query parameter. Send the chosen template and
    `oauthClientId` to `POST /namespaces/{namespaceId}/connections`. For a template with no configured scope list, supply optional `selectedScopes` or omit them to use provider defaults. A manual template with configured scopes uses the full list. For MCP, include every scope required by the resource and stay within any configured list. Open the returned
-   `authorizationUrl` in the same browser and approve the request. The response does not contain a Source ID: no Source exists until the callback completes.
+   `authorizationUrl` in the same browser and approve the request. The initial
+   response has no Source ID. OCC begins enrollment during the callback.
 3. After the redirect, find the OAuth Source with
    `GET /namespaces/{namespaceId}/credential-sources`. The list requires Namespace read and includes only Sources the caller can read. Use its ID with `GET /namespaces/{namespaceId}/credential-sources/{credentialSourceId}` to inspect all nonsecret OAuth metadata with exact Source read. The Source records the original consent version, client, principal, and requested and granted scopes. TokenService keeps the tokens private and uses the original consent settings for renewal.
 
