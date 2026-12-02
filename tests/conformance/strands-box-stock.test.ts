@@ -1679,6 +1679,25 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
   assert.ok(staticPolicy.includes('@id("admitted_tools")'));
   assert.ok(staticPolicy.includes('context.input.program_path == "/usr/bin/curl"'));
   assert.equal(staticPolicy.includes('"/usr/bin/git"'), false);
+  // The request permit pins host, port, interception, method and path of every direct operation.
+  const requestRules = staticPolicy
+    .split("@id")
+    .filter((rule) => rule.includes('Box::Action::"http:request"'));
+  const stripeRules = requestRules.filter((rule) =>
+    rule.includes('context.input.host == "api.stripe.com"'),
+  );
+  assert.equal(stripeRules.length, 1);
+  assert.ok(
+    stripeRules[0]!.includes(
+      'when { context.input.host == "api.stripe.com" && context.input.port == 443 && context.input.intercepted && (' +
+        '(context.input.method == "GET" && (context.input.path == "/v1/charges" || context.input.path like "/v1/charges/*")) || ' +
+        '(context.input.method == "POST" && context.input.path == "/v1/charges")) };',
+    ),
+    stripeRules[0],
+  );
+  assert.ok(requestRules.length >= 2);
+  assert.ok(requestRules.every((rule) => rule.includes(" && context.input.intercepted && ")));
+  assert.equal(/context\.input\.method == "(?:OPTIONS|HEAD)"/u.test(staticPolicy), false);
   assert.equal(staticRendered.workload.environment.STRIPE_API_KEY, undefined);
   assert.equal(
     staticRendered.pod.volumes!.some((v) => v.name === "stock-refresh"),
