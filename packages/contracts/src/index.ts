@@ -202,6 +202,7 @@ export {
   ConnectionTemplateValidationError,
   STANDARD_HTTP_METHODS,
   connectionValuesChanged,
+  isDirectTemplateDnsHost,
   isFlowOwnedOAuthParameter,
   isOAuthScopeToken,
   isStandardHttpMethod,

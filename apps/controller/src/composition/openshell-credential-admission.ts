@@ -1,6 +1,7 @@
 import {
   pathCovered,
   type AdmittedRepositoryBinding,
+  type ConnectionTemplateVersion,
   type GitHubAppInstallationCredentialSource,
   type RepositoryNetworkGrant,
   type RepositoryNetworkPolicyCeiling,
@@ -29,6 +30,30 @@ import { compileOpenShellCredentialPolicy } from "../drivers/sandbox/openshell-c
 import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell-git-network-policy.ts";
 import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-app-source.ts";
 
+function templateAllowsRouteMethod(
+  template: ConnectionTemplateVersion,
+  route: { readonly host: string; readonly port: number; readonly path: string },
+  method: "HEAD",
+): boolean {
+  const routeHost = route.host.toLowerCase();
+  if (template.mode === "static_bearer") {
+    return template.destinations.some(
+      ({ host, port, path, method: allowed }) =>
+        host.toLowerCase() === routeHost &&
+        port === route.port &&
+        pathCovered(route.path, path) &&
+        allowed === method,
+    );
+  }
+  return template.destinations.some(
+    ({ host, port, path, methods }) =>
+      host.toLowerCase() === routeHost &&
+      port === route.port &&
+      pathCovered(route.path, path) &&
+      (methods === undefined || methods.includes(method)),
+  );
+}
+
 /** Qualify the installed native pair against the complete admitted deployment policy. */
 export const supportsOpenShellCredentialDeployment: NonNullable<
   ControllerOptions["supportsCredentialDeployment"]
@@ -56,24 +81,15 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
     // against this Source's Template before its method constraints are discarded.
     for (const route of credentialRoutes) {
       if (
-        route.binding.consumer.kind !== "plugin" ||
+        (route.binding.consumer.kind !== "plugin" &&
+          route.binding.consumer.kind !== "credential_source") ||
         route.protocol !== "rest" ||
         !route.rules.some(({ allow }) => allow.method === "GET")
       ) {
         continue;
       }
       const template = templates?.get(route.binding.sourceRef.id);
-      if (
-        !template ||
-        (template.mode === "manual" &&
-          !template.destinations.some(
-            ({ host, port, path, methods }) =>
-              host === route.host &&
-              port === route.port &&
-              pathCovered(route.path, path) &&
-              (methods === undefined || methods.includes("HEAD")),
-          ))
-      ) {
+      if (!template || !templateAllowsRouteMethod(template, route, "HEAD")) {
         return false;
       }
     }

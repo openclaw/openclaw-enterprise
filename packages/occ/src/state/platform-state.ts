@@ -56,6 +56,7 @@ import {
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   isCanonicalRepositoryGrantList,
+  isDirectTemplateDnsHost,
   isStandardHttpMethod,
   assertExecutionAdmission,
   validateConnectionTemplateDestinations,
@@ -782,7 +783,7 @@ export function validStandaloneCredentialDeployment(
         injection.allowedRequests.length === 0 ||
         injection.allowedRequests.some(
           ({ host, ports, requestPolicy }) =>
-            host.startsWith("*.") ||
+            !isDirectTemplateDnsHost(host) ||
             ports.length !== 1 ||
             ports[0]?.from !== 443 ||
             ports[0]?.to !== 443 ||

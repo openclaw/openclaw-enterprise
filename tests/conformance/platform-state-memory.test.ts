@@ -162,9 +162,10 @@ test("validStandaloneCredentialDeployment accepts valid credential_source bindin
     "OPTIONS";
   assert.equal(validStandaloneCredentialDeployment(badMethod), false);
 
-  // Reject wildcard host
-  const wildcardHost = structuredClone(validRevision);
-  wildcardHost.credentialDeployment.injectionPolicies[1]!.allowedRequests[0]!.host =
-    "*.example.org";
-  assert.equal(validStandaloneCredentialDeployment(wildcardHost), false);
+  // Reject wildcard, IPv4 literal, and single-label hosts
+  for (const rejectedHost of ["*.example.org", "127.0.0.1", "169.254.169.254", "localhost"]) {
+    const candidate = structuredClone(validRevision);
+    candidate.credentialDeployment.injectionPolicies[1]!.allowedRequests[0]!.host = rejectedHost;
+    assert.equal(validStandaloneCredentialDeployment(candidate), false, rejectedHost);
+  }
 });

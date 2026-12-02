@@ -955,7 +955,7 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
       allowedRequests: [pluginRequests[index]!],
     })),
   };
-  const sharedTemplates = new Map<string, ConnectionTemplateVersion>([
+  const sharedGetOnlyTemplates = new Map<string, ConnectionTemplateVersion>([
     [
       sharedPluginSource.id,
       {
@@ -972,7 +972,32 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
       },
     ],
   ]);
+  const sharedTemplates = new Map<string, ConnectionTemplateVersion>([
+    [
+      sharedPluginSource.id,
+      {
+        mode: "static_bearer",
+        templateId: "ctp_shared",
+        version: 1,
+        createdAt: "2026-01-01T00:00:00Z",
+        destinations: pluginRequests.flatMap(({ host }) => [
+          { host, port: 443, path: "/api", method: "GET" },
+          { host, port: 443, path: "/api", method: "HEAD" },
+        ]),
+      },
+    ],
+  ]);
   assert.equal(gateway.sandboxes.size, 0);
+  assert.equal(
+    supportsOpenShellCredentialDeployment({
+      sandbox: driver,
+      proxy,
+      policy: duplicateSource,
+      templates: sharedGetOnlyTemplates,
+    }),
+    false,
+    "static_bearer GET-only templates must not implicitly admit HEAD on OpenShell",
+  );
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: nativeDriver,
