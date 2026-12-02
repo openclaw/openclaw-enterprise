@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { TestContext } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 
 import pg from "pg";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
@@ -52,13 +53,13 @@ function networkEntries(policy: unknown) {
       ? rule.endpoints
           .map(asRecord)
           .filter((entry) => entry !== undefined)
-          .map((endpoint) => ({ binaries: rule.binaries, endpoint }))
+          .map((endpoint) => ({
+            binaries: rule.binaries,
+            endpoint,
+            provider: asRecord(endpoint.credential_binding)?.provider,
+          }))
       : [];
   });
-}
-
-function endpoints(policy: unknown) {
-  return networkEntries(policy).map(({ endpoint }) => endpoint);
 }
 
 export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): Promise<void> {
@@ -462,10 +463,15 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     view.revisions.findRevision(namespace.id, agent.id, revision.id),
   );
   assert.ok(admitted?.credentialDeployment);
-  assert.equal(admitted.credentialDeployment.bindings.length, 4);
-  const customBinding = admitted.credentialDeployment.bindings.find(
-    (binding) => binding.sourceRef.id === customSource.id,
+  const bindings = admitted.credentialDeployment.bindings;
+  assert.equal(bindings.length, 4);
+  const providersBySource = new Map(
+    bindings.map((binding) => [binding.sourceRef.id, openShellCredentialProviderName(binding)]),
   );
+  const slackProvider = providersBySource.get(slackSource.id);
+  assert.ok(slackProvider);
+  assert.ok(providersBySource.has(model.id) && providersBySource.has(googleSource.id));
+  const customBinding = bindings.find((binding) => binding.sourceRef.id === customSource.id);
   assert.ok(customBinding);
   const credentialEnvironment = customBinding.projection.environment;
   assert.ok(
@@ -589,15 +595,46 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       inject: submit,
     });
   });
-  const check = async (withdrawn: boolean) => {
-    const sandbox = await service.getSandbox(
-      { workspace: tenantNamespace, name: target.resourceName },
-      t.signal,
+  type Entries = ReturnType<typeof networkEntries>;
+  const admittedProviders = new Set(providersBySource.values());
+  const isIndependent = (endpoint: Record<string, unknown>) =>
+    endpoint.host === independent.host && !endpoint.credential_binding;
+  const hostname = (host: unknown) =>
+    typeof host === "string" ? host.toLowerCase().replace(/\.$/, "") : undefined;
+  const assertNoHost = (entries: Entries, host: string) => {
+    assert.ok(
+      !entries.some(({ endpoint }) => hostname(endpoint.host) === hostname(host)),
+      "A withdrawn endpoint remains in policy.",
     );
+  };
+  const grants = (entries: Entries) =>
+    new Set(
+      entries.filter(
+        ({ endpoint, provider }) =>
+          (typeof provider === "string" && admittedProviders.has(provider)) ||
+          isIndependent(endpoint),
+      ),
+    );
+  // Compare complete grants without depending on policy entry order or printing their contents.
+  const retainsGrants = (before: Entries, after: Entries, withdrawnProvider: string) => {
+    const expected = grants(before.filter(({ provider }) => provider !== withdrawnProvider));
+    return isDeepStrictEqual(grants(after), expected);
+  };
+  const readLoadedEntries = async () => {
     const loaded = await service.getPolicyStatus(
       { workspace: tenantNamespace, sandbox: target.resourceName },
       t.signal,
     );
+    assert.ok(loaded.state === "POLICY_STATUS_LOADED", "Policy was not loaded.");
+    assert.ok(loaded.activeVersion === loaded.version, "Loaded policy was not current.");
+    return networkEntries(loaded.policy);
+  };
+  const checkSlack = async (withdrawn: boolean) => {
+    const sandbox = await service.getSandbox(
+      { workspace: tenantNamespace, name: target.resourceName },
+      t.signal,
+    );
+    const loadedEntries = await readLoadedEntries();
     const configured = await service.getSandboxConfig(
       tenantNamespace,
       target.resourceName,
@@ -605,39 +642,27 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     );
     const providers = sandbox?.spec?.providers;
     assert.ok(Array.isArray(providers));
-    assert.equal(loaded.state, "POLICY_STATUS_LOADED");
-    assert.equal(loaded.activeVersion, loaded.version);
     assert.ok(configured.policy);
-    const policies: readonly unknown[] = [loaded.policy, configured.policy];
-    for (const binding of admitted.credentialDeployment!.bindings) {
-      const wanted = binding.sourceRef.id !== slackSource.id || !withdrawn;
-      const provider = openShellCredentialProviderName(binding);
+    const policies = [loadedEntries, networkEntries(configured.policy)] as const;
+    for (const [sourceId, provider] of providersBySource) {
+      const wanted = sourceId !== slackSource.id || !withdrawn;
       assert.equal(providers.includes(provider), wanted);
       assert.equal(Boolean(await service.getProvider(tenantNamespace, provider, t.signal)), wanted);
       assert.equal(
         Boolean(await service.getProviderProfile(tenantNamespace, provider, t.signal)),
         wanted,
       );
-      for (const policy of policies) {
+      for (const entries of policies) {
         assert.equal(
-          endpoints(policy).some(
-            (entry) => asRecord(entry.credential_binding)?.provider === provider,
-          ),
+          entries.some((entry) => entry.provider === provider),
           wanted,
         );
       }
     }
-    for (const policy of policies) {
-      assert.ok(
-        endpoints(policy).some(
-          (entry) => entry.host === independent.host && !entry.credential_binding,
-        ),
-      );
+    for (const entries of policies) {
+      assert.ok(entries.some(({ endpoint }) => isIndependent(endpoint)));
       if (withdrawn) {
-        assert.equal(
-          endpoints(policy).some((entry) => entry.host === slack.endpoint.host),
-          false,
-        );
+        assertNoHost(entries, slack.endpoint.host);
       }
     }
     assert.equal(
@@ -652,69 +677,42 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       t.signal,
     );
     assert.equal(retained.version, custody.version);
-    const retainedProviders = new Set(
-      admitted
-        .credentialDeployment!.bindings.filter((binding) => binding.sourceRef.id !== slackSource.id)
-        .map(openShellCredentialProviderName),
-    );
-    return policies.map((policy) =>
-      networkEntries(policy)
-        .filter(({ endpoint }) => {
-          const provider = asRecord(endpoint.credential_binding)?.provider;
-          return (
-            (typeof provider === "string" && retainedProviders.has(provider)) ||
-            (endpoint.host === independent.host && !endpoint.credential_binding)
-          );
-        })
-        .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
+    return policies;
+  };
+  const withdraw = async (sourceId: string, description: string) => {
+    const path = `${agentPath}/credential-sources/${sourceId}`;
+    await request("POST", `${path}/withdraw`, undefined, 202);
+    await waitFor(
+      description,
+      async () => {
+        const withdrawal = await request("GET", `${path}/withdrawal`);
+        return withdrawal.state === "revoked" ? true : undefined;
+      },
+      { timeoutMs: 120_000, intervalMs: 500 },
     );
   };
-  const retainedBefore = await check(false);
-  await request(
-    "POST",
-    `${agentPath}/credential-sources/${slackSource.id}/withdraw`,
-    undefined,
-    202,
+  const [loadedBefore, configuredBefore] = await checkSlack(false);
+  await withdraw(slackSource.id, "optional Slack withdrawal to be revoked");
+  const [loadedAfter, configuredAfter] = await checkSlack(true);
+  assert.ok(
+    retainsGrants(loadedBefore, loadedAfter, slackProvider),
+    "Loaded grants changed beyond Slack withdrawal.",
   );
-  await waitFor(
-    "optional Slack withdrawal to be revoked",
-    async () =>
-      (await request("GET", `${agentPath}/credential-sources/${slackSource.id}/withdrawal`))
-        .state === "revoked"
-        ? true
-        : undefined,
-    { timeoutMs: 120_000, intervalMs: 500 },
+  assert.ok(
+    retainsGrants(configuredBefore, configuredAfter, slackProvider),
+    "Configured grants changed beyond Slack withdrawal.",
   );
-  const retainedAfter = await check(true);
-  assert.deepEqual(retainedAfter, retainedBefore);
   // Withdrawing the imported slot must remove its provider and HTTP endpoint while
   // preserving custody and the current revision (including the unrelated model).
-  await request(
-    "POST",
-    `${agentPath}/credential-sources/${customSource.id}/withdraw`,
-    undefined,
-    202,
-  );
-  await waitFor(
-    "imported server withdrawal",
-    async () =>
-      (await request("GET", `${agentPath}/credential-sources/${customSource.id}/withdrawal`))
-        .state === "revoked"
-        ? true
-        : undefined,
-    { timeoutMs: 120_000, intervalMs: 500 },
-  );
-  const loaded = await service.getPolicyStatus(
-    { workspace: tenantNamespace, sandbox: target.resourceName },
-    t.signal,
-  );
-  assert.equal(loaded.state, "POLICY_STATUS_LOADED");
-  assert.equal(loaded.activeVersion, loaded.version);
-  assert.equal(
-    endpoints(loaded.policy).some((entry) => entry.host === peerUrl.hostname),
-    false,
-  );
+  await withdraw(customSource.id, "imported server withdrawal");
+  const finalEntries = await readLoadedEntries();
+  assertNoHost(finalEntries, peerUrl.hostname);
+  assertNoHost(finalEntries, slack.endpoint.host);
   const importedProvider = openShellCredentialProviderName(customBinding);
+  assert.ok(
+    retainsGrants(loadedAfter, finalEntries, importedProvider),
+    "Loaded grants changed beyond imported server withdrawal.",
+  );
   assert.equal(
     Boolean(await service.getProvider(tenantNamespace, importedProvider, t.signal)),
     false,
