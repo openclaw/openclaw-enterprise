@@ -739,6 +739,7 @@ test("repository API credential issuance is refused while ordinary collaboration
   const repositories = [
     { repositoryId: binding.repositoryId, repository: binding.repository },
     { repositoryId: "43", repository: "openclaw/openclaw-enterprise" },
+    { repositoryId: "44", repository: "Fixture/Repository.git" },
   ];
   let scope = "github-repository";
   const { client, keys } = await openShellOnlineGitWire(t, {
@@ -887,6 +888,49 @@ test("repository API credential issuance is refused while ordinary collaboration
       ).decision,
       1,
     );
+    // Preserve literal `.git` repository identities while rejecting extra suffixes relative to
+    // each admitted identity and refusing empty/reserved repository slugs before classification.
+    const suffixCases =
+      scope === "github-repository"
+        ? [
+            ["/example/project/info/refs", true],
+            ["/example/project.git/info/refs", true],
+            ["/example/project.GIT/info/refs", true],
+            ["/example/project.git.git/info/refs", false],
+            ["/example/project.GIT.git/info/refs", false],
+            ["/example/.git/info/refs", false],
+            ["/Fixture/Repository.git/info/refs", true],
+            ["/fixture/repository.git/info/refs", true],
+            ["/Fixture/Repository.git.git/info/refs", true],
+            ["/FIXTURE/REPOSITORY.GIT.git/info/refs", true],
+            ["/Fixture/Repository/info/refs", false],
+            ["/Fixture/Repository.git.git.git/info/refs", false],
+          ]
+        : [
+            ["/example/project/info/refs", true],
+            ["/example/project.git/info/refs", true],
+            ["/Fixture/Repository.git/info/refs", true],
+            ["/Fixture/Repository.git.git/info/refs", true],
+            ["/example/.github/info/refs", true],
+            ["/example/.github.git/info/refs", true],
+            ["/example/.git/info/refs", false],
+            ["/example/.git.git/info/refs", false],
+            ["/example/..git/info/refs", false],
+          ];
+    for (const [path, allowed] of suffixCases) {
+      const before = approvals;
+      const discovery = request(path, "GET", Buffer.alloc(0));
+      discovery.target.query = "service=git-upload-pack";
+      const result = await send(discovery);
+      assert.deepEqual(
+        [result.decision, approvals - before],
+        allowed ? [1, 1] : [2, 0],
+        `${scope}: ${path}`,
+      );
+      if (!allowed) {
+        assert.equal(result.reason_code, "request_not_allowed");
+      }
+    }
   }
 
   await t.test("bounded selected REST bodies retain transport and authority limits", async () => {

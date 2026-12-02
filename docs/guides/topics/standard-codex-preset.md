@@ -177,12 +177,14 @@ On your selected runtime, verify all of these through a fresh gateway session:
    listed build hosts. Confirm that approval is `on-request` and search is cached.
    Inspect the rendered runtime configuration as well as the saved draft. On
    Kubernetes, that is the gateway's `/etc/openclaw/openclaw.json`.
-2. Confirm a tool request succeeds for an approved host. Test each hostname
-   you added. Then check that the native proxy denies a request to a reachable,
-   operator-controlled hostname outside the allowlist. The Harness log
-   records `CONNECT allowed`, `CONNECT blocked … reason=not_allowed`, or
-   `MITM blocked by method policy`. Attempt direct-IP/proxy-bypass access from
-   the same sandbox. A timeout alone does not establish policy enforcement.
+2. From a sandboxed tool, confirm an HTTPS `GET` succeeds at a known working
+   URL on an approved host. Test each hostname you added with an HTTPS `GET`
+   and check its `CONNECT allowed` entry in the Harness log. Send an HTTPS
+   `GET` to a reachable, operator-controlled hostname outside the allowlist.
+   Require `CONNECT blocked … reason=not_allowed` for that hostname. A `403`
+   or `MITM blocked by method policy` alone does not prove hostname denial.
+   Attempt direct-IP/proxy-bypass access from the same sandbox. A timeout alone
+   does not establish policy enforcement.
 3. Confirm a normal model turn and cached hosted-search result succeed while
    direct web fetch and browser access remain unavailable.
 4. In an isolated test copy, allow one controlled hostname and verify that it

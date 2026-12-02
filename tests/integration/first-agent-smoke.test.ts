@@ -4,7 +4,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { setImmediate as drainTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { GATEWAY_STOP_TIMEOUT_MS } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
@@ -21,14 +22,22 @@ import {
   waitFor,
   watchCluster,
 } from "../../scripts/ci/first-agent-smoke.ts";
+import { diagnostics } from "../../scripts/ci/first-agent-smoke/reader.ts";
+import { readyGateway, waitForDeployment } from "../../scripts/ci/first-agent-smoke/agents.ts";
+import {
+  channelProxyDeploymentStep,
+  waitForChannelProxyReadiness,
+  type ChannelProxyDeployment,
+} from "../../scripts/ci/first-agent-smoke/process.ts";
 import { withEnvironment } from "../helpers/environment.ts";
-import { commandPath } from "../helpers/fake-commands.ts";
+import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
 import {
   registerGitExpiryCase,
   registerInstalledGitTransportCase,
 } from "./first-agent-smoke-git-cases.ts";
 import { registerImageCases } from "./first-agent-smoke-image-cases.ts";
+import { registerWorkspaceReadCases } from "./first-agent-smoke-workspace-cases.ts";
 
 const revision = "rev_00000000-0000-4000-8000-000000000001";
 const chatNonce = "OCE_SMOKE_00000000-0000-4000-8000-000000000001";
@@ -73,15 +82,27 @@ test("smoke timing records overlapping admissions on one elapsed timeline", asyn
 
   await recorder.writeTimingReport(directory);
   const report: unknown = JSON.parse(
-    await readFile(join(directory, "first-agent-smoke-timing.json"), "utf8"),
+    await readFile(join(directory, "first-agent-smoke-timing-v2.json"), "utf8"),
   );
   assert.deepEqual(report, {
-    version: 1,
+    version: 2,
     rows: [
-      { phase: "admit-reader-control", startMs: 5, endMs: 10, status: "ok" },
-      { phase: "admit-embedded", startMs: 0, endMs: 20, status: "ok" },
-      { phase: "admit-codex", startMs: 2, endMs: 30, status: "ok" },
-      { phase: "initial-admissions", startMs: 0, endMs: 30, status: "ok" },
+      {
+        phase: "admit-reader-control",
+        parent: "initial-admissions",
+        startMs: 5,
+        endMs: 10,
+        status: "ok",
+      },
+      {
+        phase: "admit-embedded",
+        parent: "initial-admissions",
+        startMs: 0,
+        endMs: 20,
+        status: "ok",
+      },
+      { phase: "admit-codex", parent: "initial-admissions", startMs: 2, endMs: 30, status: "ok" },
+      { phase: "initial-admissions", parent: null, startMs: 0, endMs: 30, status: "ok" },
     ],
   });
 });
@@ -106,16 +127,864 @@ test("smoke timing retains failure and omits pending branches and free-form data
 
   await recorder.writeTimingReport(directory);
   const report: unknown = JSON.parse(
-    await readFile(join(directory, "first-agent-smoke-timing.json"), "utf8"),
+    await readFile(join(directory, "first-agent-smoke-timing-v2.json"), "utf8"),
   );
   assert.deepEqual(report, {
-    version: 1,
+    version: 2,
     rows: [
-      { phase: "admit-codex", startMs: 0, endMs: 8, status: "failed" },
-      { phase: "initial-admissions", startMs: 0, endMs: 8, status: "failed" },
+      {
+        phase: "admit-codex",
+        parent: "initial-admissions",
+        startMs: 0,
+        endMs: 8,
+        status: "failed",
+      },
+      { phase: "initial-admissions", parent: null, startMs: 0, endMs: 8, status: "failed" },
     ],
   });
   pending.resolve();
+});
+
+test("smoke timing records overlapping proxy readiness on one elapsed timeline", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-timing-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, "first-agent-smoke-timing-v2.json");
+  let clock = 1000;
+  const { smokeStep, writeTimingReport } = createStepRecorder(() => clock);
+  const envoyReady = Promise.withResolvers<void>();
+  const hostReady = Promise.withResolvers<void>();
+  const hostStarted = Promise.withResolvers<void>();
+
+  const proxy = smokeStep("controlled-channel-proxy", async () => {
+    clock += 3;
+    await smokeStep("channel-proxy-helm-wait", () => {
+      clock += 2;
+    });
+    const envoyTrust = smokeStep("channel-proxy-envoy-trust-rollout", () => envoyReady.promise);
+    const apiReady = async () => {
+      await smokeStep("channel-proxy-api-rollout", () => {
+        clock += 4;
+      });
+      await smokeStep("channel-proxy-host-route-readiness", () => {
+        hostStarted.resolve();
+        return hostReady.promise;
+      });
+    };
+    await waitForChannelProxyReadiness(envoyTrust, apiReady());
+    clock += 8;
+    return "proxy proof result";
+  });
+  await hostStarted.promise;
+  clock += 6;
+  hostReady.resolve();
+  await drainTurn();
+  const completed = [
+    { phase: "channel-proxy-helm-wait", startMs: 3, endMs: 5 },
+    { phase: "channel-proxy-api-rollout", startMs: 5, endMs: 9 },
+    { phase: "channel-proxy-host-route-readiness", startMs: 9, endMs: 15 },
+  ].map((row) => ({ ...row, parent: "controlled-channel-proxy", status: "ok" }));
+  await writeTimingReport(directory);
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { version: 2, rows: completed });
+
+  clock += 37;
+  envoyReady.resolve();
+  assert.equal(await proxy, "proxy proof result");
+  await writeTimingReport(directory);
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), {
+    version: 2,
+    rows: [
+      ...completed,
+      {
+        phase: "channel-proxy-envoy-trust-rollout",
+        parent: "controlled-channel-proxy",
+        startMs: 5,
+        endMs: 52,
+        status: "ok",
+      },
+      { phase: "controlled-channel-proxy", parent: null, startMs: 0, endMs: 60, status: "ok" },
+    ],
+  });
+});
+
+test("channel proxy readiness waits for both branches before handoff or failure", async () => {
+  const envoyError = new Error("Envoy trust rollout failed");
+  const apiError = new Error("API readiness failed");
+  const cases: { first: "envoy" | "api"; envoyFailure?: Error; apiFailure?: Error }[] = [
+    { first: "envoy" },
+    { first: "api" },
+    { first: "envoy", envoyFailure: envoyError },
+    { first: "api", apiFailure: apiError },
+    { first: "api", apiFailure: apiError, envoyFailure: envoyError },
+  ];
+  for (const { first, envoyFailure, apiFailure } of cases) {
+    const envoy = Promise.withResolvers<void>();
+    const api = Promise.withResolvers<void>();
+    const completeEnvoy = () => (envoyFailure ? envoy.reject(envoyFailure) : envoy.resolve());
+    const completeApi = () => (apiFailure ? api.reject(apiFailure) : api.resolve());
+    const handoff = Symbol("readiness handoff");
+    let outcome: unknown;
+    const done = waitForChannelProxyReadiness(envoy.promise, api.promise).then(
+      () => {
+        outcome = handoff;
+      },
+      (error: unknown) => {
+        outcome = error;
+      },
+    );
+    const [completeFirst, completeSecond] =
+      first === "envoy" ? [completeEnvoy, completeApi] : [completeApi, completeEnvoy];
+    completeFirst();
+    await drainTurn();
+    assert.equal(outcome, undefined, `${first} settled while its sibling was pending`);
+    completeSecond();
+    await done;
+    assert.equal(outcome, envoyFailure ?? apiFailure ?? handoff);
+  }
+});
+
+test("smoke timing isolates channel proxy deployments from subsequent checks", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-timing-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let clock = 1000;
+  const { smokeStep, writeTimingReport } = createStepRecorder(() => clock);
+  const peer = Promise.withResolvers<string>();
+  const parent = "controlled-channel-proxy";
+  const proxy = smokeStep(parent, async () => {
+    clock += 3;
+    const revisions = await smokeStep("channel-proxy-initial-deploy", () =>
+      Promise.all([Promise.resolve("revision-a"), peer.promise]),
+    );
+    assert.deepEqual(revisions, ["revision-a", "revision-b"]);
+    // Advance time between waits to model follow-up checks owned by the parent.
+    clock += 5;
+    await smokeStep("channel-proxy-move-deploy", () => {
+      clock += 11;
+    });
+    clock += 7;
+    await smokeStep("channel-proxy-clear-deploy", () => {
+      clock += 13;
+    });
+    clock += 3;
+    await smokeStep("channel-proxy-tls-control-deploy", () => {
+      clock += 17;
+    });
+    clock += 2;
+  });
+  // Only the slower peer holds the initial deployment open during this delay.
+  clock += 47;
+  peer.resolve("revision-b");
+  await proxy;
+  await writeTimingReport(directory);
+  assert.deepEqual(
+    JSON.parse(await readFile(join(directory, "first-agent-smoke-timing-v2.json"), "utf8")),
+    {
+      version: 2,
+      rows: [
+        {
+          phase: "channel-proxy-initial-deploy",
+          parent,
+          startMs: 3,
+          endMs: 50,
+          status: "ok",
+        },
+        {
+          phase: "channel-proxy-move-deploy",
+          parent,
+          startMs: 55,
+          endMs: 66,
+          status: "ok",
+        },
+        {
+          phase: "channel-proxy-clear-deploy",
+          parent,
+          startMs: 73,
+          endMs: 86,
+          status: "ok",
+        },
+        {
+          phase: "channel-proxy-tls-control-deploy",
+          parent,
+          startMs: 89,
+          endMs: 106,
+          status: "ok",
+        },
+        { phase: parent, parent: null, startMs: 0, endMs: 108, status: "ok" },
+      ],
+    },
+  );
+});
+
+test("initial deployment timing distinguishes concurrent callers and omits a pending peer", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-timing-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let clock = 1000;
+  const { smokeStep, writeTimingReport } = createStepRecorder(() => clock);
+  const measureA = channelProxyDeploymentStep({
+    smokeStep,
+    context: "channel-proxy-initial-deploy-a",
+  });
+  const measureB = channelProxyDeploymentStep({
+    smokeStep,
+    context: "channel-proxy-initial-deploy-b",
+  });
+  const failingSubmit = Promise.withResolvers<never>();
+  const peerWait = Promise.withResolvers<void>();
+  const failure = new Error("private deployment diagnostic");
+  const parent = "channel-proxy-initial-deploy";
+  let peer: Promise<void> | undefined;
+  const deployment = smokeStep(parent, () =>
+    Promise.all([
+      measureA("submit", () => failingSubmit.promise),
+      measureB("submit", () => Promise.resolve("private peer revision")).then(() => {
+        peer = measureB("wait", () => peerWait.promise);
+        return peer;
+      }),
+    ]),
+  );
+  try {
+    // Let B enter its wait before A's rejection closes the parent timing row.
+    clock += 7;
+    await drainTurn();
+    assert.ok(peer);
+    clock += 12;
+    failingSubmit.reject(failure);
+    await assert.rejects(deployment, (rejection) => rejection === failure);
+    await writeTimingReport(directory);
+    assert.deepEqual(
+      JSON.parse(await readFile(join(directory, "first-agent-smoke-timing-v2.json"), "utf8")),
+      {
+        version: 2,
+        rows: [
+          { phase: `${parent}-b-submit`, parent, endMs: 7, status: "ok" },
+          { phase: `${parent}-a-submit`, parent, endMs: 19, status: "failed" },
+          { phase: parent, parent: "controlled-channel-proxy", endMs: 19, status: "failed" },
+        ].map((row) => ({ ...row, startMs: 0 })),
+      },
+    );
+  } finally {
+    failingSubmit.reject(failure);
+    peerWait.resolve();
+    await deployment.catch(() => {});
+    await peer;
+  }
+});
+
+test("smoke timing preserves a rejected proxy wait and omits unreached waits", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-timing-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const [phase, nextPhase] of [
+    ["channel-proxy-helm-wait", "channel-proxy-envoy-trust-rollout"],
+    ["channel-proxy-move-deploy", "channel-proxy-clear-deploy"],
+  ] as const) {
+    let clock = 200;
+    const { smokeStep, writeTimingReport } = createStepRecorder(() => clock);
+    const error = new Error("unpublished proxy wait failure");
+    const proxy = smokeStep("controlled-channel-proxy", async () => {
+      await smokeStep(phase, async () => {
+        clock += 12;
+        throw error;
+      });
+      await smokeStep(nextPhase, () => assert.fail("a subsequent wait ran"));
+    });
+    await assert.rejects(proxy, (rejection) => rejection === error);
+    await writeTimingReport(directory);
+    assert.deepEqual(
+      JSON.parse(await readFile(join(directory, "first-agent-smoke-timing-v2.json"), "utf8")),
+      {
+        version: 2,
+        rows: [
+          { phase, parent: "controlled-channel-proxy", startMs: 0, endMs: 12, status: "failed" },
+          {
+            phase: "controlled-channel-proxy",
+            parent: null,
+            startMs: 0,
+            endMs: 12,
+            status: "failed",
+          },
+        ],
+      },
+    );
+  }
+});
+
+test("channel proxy waits for both signals in one poll and reports each first observation once", async (t) => {
+  const base = "/namespaces/fixture/agents/agent";
+  const deployment = `${base}/deployments/${revision}`;
+  const context = "channel-proxy-move-deploy-a";
+  const previous = "rev_00000000-0000-4000-8000-000000000002";
+  const incomplete = {
+    lastAttempt: {
+      at: "2026-03-02T07:00:00.000Z",
+      code: "REVISION_INCOMPLETE",
+      message: "private diagnostic sentinel",
+    },
+    nextAttemptAt: null,
+  };
+  const unschedulable = {
+    lastAttempt: {
+      at: "2026-03-02T06:59:58.000Z",
+      code: "REVISION_UNSCHEDULABLE",
+      message: "Waiting for capacity",
+    },
+    nextAttemptAt: null,
+  };
+  const yielded = {
+    lastAttempt: {
+      at: "2026-03-02T07:00:00.000Z",
+      code: "PREDECESSOR_STOP_YIELDED",
+      message: "Waiting for the previous version's gateway",
+    },
+  };
+  const retryQueued = { ...yielded, nextAttemptAt: "2026-03-02T07:00:06.000Z" };
+  const cases = [
+    {
+      // The active pointer can advance while the work is still running.
+      samples: [
+        { status: "running", active: previous, progress: unschedulable },
+        { status: "running", active: previous, progress: incomplete },
+        { status: "running", active: revision, progress: incomplete },
+        { status: "succeeded", active: revision, progress: null },
+      ],
+      observations: [
+        "REVISION_INCOMPLETE elapsedMs=2000",
+        "active-revision elapsedMs=4000",
+        "deployment-succeeded elapsedMs=6000",
+      ],
+    },
+    {
+      // The first Agent snapshot predates activation, while the paired deployment read sees success.
+      samples: [
+        { status: "succeeded", active: previous, progress: null },
+        { status: "succeeded", active: revision, progress: null },
+      ],
+      observations: ["deployment-succeeded elapsedMs=0", "active-revision elapsedMs=2000"],
+    },
+    {
+      // Public status stays running across the retry claim. An omitted timestamp field
+      // gives no evidence about the work row, even with the same previous attempt.
+      samples: [
+        { status: "running", active: previous, progress: retryQueued },
+        { status: "running", active: previous, progress: yielded },
+        { status: "running", active: previous, progress: retryQueued },
+        { status: "running", active: previous, progress: { ...yielded, nextAttemptAt: null } },
+        { status: "succeeded", active: revision, progress: null },
+      ],
+      observations: [
+        "PREDECESSOR_STOP_YIELDED elapsedMs=0",
+        "predecessor-stop-retry-queued elapsedMs=0",
+        "predecessor-stop-retry-claimed elapsedMs=6000",
+        "active-revision elapsedMs=8000",
+        "deployment-succeeded elapsedMs=8000",
+      ],
+    },
+  ];
+  for (const { samples, observations } of cases) {
+    const reads: string[] = [];
+    // Let Node write its binary test results through the same stream.
+    const output = t.mock.method(process.stdout, "write");
+    let poll = 0;
+    await waitForDeployment(
+      {
+        namespaceId: "fixture",
+        api: async (method, path) => {
+          reads.push(`${method} ${path}`);
+          const sample = samples[poll];
+          assert.ok(sample, "unexpected extra poll");
+          if (path === deployment) {
+            if (sample.status === "succeeded" && sample.active === previous) {
+              await drainTurn();
+              assert.equal(poll, 1, "the first Agent snapshot must precede deployment success");
+            }
+            return { status: sample.status, progress: sample.progress };
+          }
+          assert.equal(path, base);
+          poll++;
+          return { activeRevisionId: sample.active };
+        },
+      },
+      "agent",
+      revision,
+      "private label",
+      { ...virtualClock(), context },
+    );
+    output.mock.restore();
+    const lines = output.mock.calls
+      .map((call) => call.arguments[0])
+      .filter((chunk) => typeof chunk === "string");
+    assert.deepEqual(
+      reads,
+      samples.flatMap(() => [`GET ${deployment}`, `GET ${base}`]),
+    );
+    assert.deepEqual(
+      lines,
+      observations.map(
+        (observation) => `[first-agent-smoke] ${context} wait observed ${observation}\n`,
+      ),
+    );
+  }
+});
+
+test("gateway timings report bounded intervals from the exact Ready Pod", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-smoke-gateway-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const calls = join(directory, "calls");
+  const podList = join(directory, "pods.json");
+  const snapshotProjection = join(directory, "snapshot-projection");
+  await writeFile(
+    join(directory, "kubectl"),
+    `#!/bin/sh
+printf "%s\\n" "$*" >> "$SMOKE_POD_CALLS"
+case "$6" in
+  pods) exec /bin/cat "$SMOKE_POD_LIST" ;;
+  configmap)
+    # A quiet parent can still collect stderr. Check the child's open descriptor.
+    if [ -d /proc/self/fd ] && ! [ /proc/self/fd/2 -ef /dev/null ]; then
+      exit 1
+    fi
+    /bin/cat "$SMOKE_SNAPSHOT_PROJECTION"
+    if [ -n "$SMOKE_SNAPSHOT_ERROR" ]; then
+      printf "%s\\n" "$SMOKE_SNAPSHOT_ERROR" >&2
+      exit 1
+    fi
+    ;;
+  *) exit 2 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const keyPath = join(directory, "key");
+  const stack = {
+    directory,
+    keyPath,
+    kubeconfig: join(directory, "kubeconfig"),
+    context: "fixture",
+    origin: "http://127.0.0.1",
+    state: { keyPath, cluster: "fixture", apiPort: 0, platformNamespace: "fixture" },
+    api: async () => assert.fail("gateway observation made an API call"),
+  };
+  const context = "channel-proxy-move-deploy-a" as const;
+  const agentId = "agt_00000000-0000-4000-8000-000000000004";
+  const initialRevision = "rev_00000000-0000-4000-8000-000000000002";
+  // Hashes of the fixture Agent ID and revisions in the Kubernetes ConfigMap names.
+  const initialConfigMap = "gateway-55ec0f2908b7-rev-79a910c37317";
+  const configMap = "gateway-55ec0f2908b7-rev-0564d7e3f77e";
+  const labels = {
+    "openclaw.dev/agent": agentId,
+    "openclaw.dev/workload-role": "gateway",
+    "openclaw.dev/revision": revision,
+  };
+  const running = (startedAt: string) => ({ running: { startedAt } });
+  const gateway = {
+    name: "gateway",
+    ready: true,
+    restartCount: 0,
+    state: running("2026-03-02T07:00:19Z"),
+  };
+  const sidecar = { ...gateway, name: "envoy", state: running("2026-03-02T07:00:08Z") };
+  const scheduled = {
+    type: "PodScheduled",
+    status: "True",
+    lastTransitionTime: "2026-03-02T07:00:07Z",
+  };
+  const ready = { type: "Ready", status: "True", lastTransitionTime: "2026-03-02T07:00:41Z" };
+  const pod = {
+    metadata: {
+      labels,
+      name: "unlogged-pod",
+      namespace: "unlogged-namespace",
+      creationTimestamp: "2026-03-02T07:00:00Z",
+    },
+    spec: { volumes: [{ configMap: { name: configMap } }] },
+    status: {
+      phase: "Running",
+      conditions: [scheduled, ready],
+      containerStatuses: [sidecar, gateway],
+    },
+  };
+  const oldPod = {
+    ...pod,
+    // The stale Pod is also Ready, but all of its intervals differ from the requested Pod's.
+    metadata: {
+      ...pod.metadata,
+      labels: { ...labels, "openclaw.dev/revision": initialRevision },
+      name: "unlogged-old-pod",
+      creationTimestamp: "2026-03-02T06:59:00Z",
+    },
+    status: {
+      ...pod.status,
+      conditions: [
+        { ...scheduled, lastTransitionTime: "2026-03-02T06:59:01Z" },
+        { ...ready, lastTransitionTime: "2026-03-02T06:59:06Z" },
+      ],
+      containerStatuses: [sidecar, { ...gateway, state: running("2026-03-02T06:59:03Z") }],
+    },
+    spec: { volumes: [{ configMap: { name: initialConfigMap } }] },
+  };
+  const otherAgent = {
+    ...pod,
+    metadata: { ...pod.metadata, labels: { ...labels, "openclaw.dev/agent": "another-agent" } },
+  };
+  const harness = (
+    revisionId: string,
+    creationTimestamp: string,
+    lastTransitionTime: string,
+    owner = agentId,
+  ) => ({
+    metadata: {
+      name: `unlogged-harness-${revisionId}`,
+      namespace: pod.metadata.namespace,
+      labels: {
+        "openclaw.dev/agent": owner,
+        "openclaw.dev/workload-role": "agent",
+        "openclaw.dev/revision": revisionId,
+      },
+      creationTimestamp,
+    },
+    status: { phase: "Running", conditions: [{ ...ready, lastTransitionTime }] },
+  });
+  const initialHarness = harness(initialRevision, "2026-03-02T06:58:57Z", "2026-03-02T06:58:59Z");
+  const movedHarness = harness(revision, "2026-03-02T07:00:02Z", "2026-03-02T07:00:12Z");
+  const movedHarnessCreated = "revisionToHarnessPodCreationMs=3875";
+  const withContainers = (...containerStatuses: unknown[]) => ({
+    ...pod,
+    status: { ...pod.status, containerStatuses },
+  });
+  const scheduledMs = "createdToScheduledMs=7000";
+  const startMs = "scheduledToGatewayStartMs=12000";
+  const readyMs = "gatewayStartToLatestPodReadyMs=22000";
+  const submitted = { id: revision, createdAt: "2026-03-02T06:59:58.125Z" };
+  const snapshotOutput = [
+    configMap,
+    pod.metadata.namespace,
+    agentId,
+    "true",
+    "2026-03-02T06:59:59Z",
+    "",
+  ].join("\t");
+  const invalidSnapshots: [label: string, stdout: string, stderr?: string][] = [
+    ["malformed snapshot timestamp", snapshotOutput.replace("2026-03-02", "2026-02-30")],
+    ["snapshot precedes revision creation", snapshotOutput.replace("06:59:59", "06:59:58")],
+    ["snapshot follows Pod creation", snapshotOutput.replace("06:59:59", "07:00:01")],
+    ["mutable ConfigMap", snapshotOutput.replace("\ttrue\t", "\tfalse\t")],
+    [
+      "snapshot belongs to a different Agent",
+      snapshotOutput.replace(agentId, "unlogged-other-agent"),
+    ],
+    ["snapshot belongs to another revision", snapshotOutput.replace(configMap, initialConfigMap)],
+    ["snapshot is being deleted", snapshotOutput + "2026-03-02T07:00:00Z"],
+    ["oversized projection with a valid prefix", snapshotOutput + "x".repeat(1_024)],
+    ["failed lookup with a valid-looking projection", snapshotOutput, "unlogged kubectl failure"],
+  ];
+  const movedGatewayTiming = {
+    context,
+    fields: [scheduledMs, startMs, readyMs],
+    submitted,
+    creationMs: 1875,
+    snapshot: { name: configMap },
+  };
+  const validSnapshot = {
+    name: configMap,
+    stdout: snapshotOutput,
+    fields: "revisionToGatewayConfigMapCreationMs=875 gatewayConfigMapToPodCreationMs=1000",
+  };
+  type GatewayTimingContext =
+    ChannelProxyDeployment | "reader-successor" | "codex-after-stop" | undefined;
+  const observations: {
+    label: string;
+    items: unknown[];
+    context: GatewayTimingContext;
+    fields: string[];
+    submitted?: { id: string; createdAt: unknown };
+    creationMs?: number;
+    harnessFields?: string[];
+    podName?: string;
+    snapshot?: { name: string; stdout?: string; stderr?: string; fields?: string };
+  }[] = [
+    {
+      label: "initial Harness is Ready before Gateway creation",
+      items: [pod, oldPod, initialHarness],
+      context: "channel-proxy-initial-deploy-a",
+      fields: [
+        "createdToScheduledMs=1000",
+        "scheduledToGatewayStartMs=2000",
+        "gatewayStartToLatestPodReadyMs=3000",
+      ],
+      submitted: {
+        id: initialRevision,
+        createdAt: "2026-03-02T06:58:55.210Z",
+      },
+      creationMs: 4790,
+      harnessFields: [
+        "revisionToHarnessPodCreationMs=1790",
+        "revisionToHarnessPodLatestReadyMs=3790",
+      ],
+      podName: "unlogged-old-pod",
+      snapshot: { name: initialConfigMap },
+    },
+    {
+      ...movedGatewayTiming,
+      label: "Gateway precedes replacement Harness creation alongside the Ready predecessor",
+      items: [oldPod, initialHarness, pod, movedHarness],
+      harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
+      snapshot: validSnapshot,
+    },
+    // Compare the same bounded fields before channel setup, even with a stale Ready Pod present.
+    ...(["reader-successor", "codex-after-stop"] as const).map((context) => ({
+      ...movedGatewayTiming,
+      label: context,
+      items: [oldPod, pod, movedHarness],
+      context,
+      harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
+      snapshot: validSnapshot,
+    })),
+    ...invalidSnapshots.map(([label, stdout, stderr]) => ({
+      ...movedGatewayTiming,
+      label,
+      items: [pod],
+      snapshot: { name: configMap, stdout, ...(stderr === undefined ? {} : { stderr }) },
+    })),
+    {
+      label: "mismatched Gateway revision label despite matching mount",
+      items: [{ ...pod, metadata: { ...pod.metadata, labels: oldPod.metadata.labels } }],
+      context,
+      fields: movedGatewayTiming.fields,
+      submitted,
+      creationMs: movedGatewayTiming.creationMs,
+    },
+    {
+      ...movedGatewayTiming,
+      label: "Harness belongs to a different revision or Agent",
+      items: [
+        pod,
+        // A replaced predecessor can also have timestamps after revision creation.
+        harness(initialRevision, "2026-03-02T07:00:03Z", "2026-03-02T07:00:13Z"),
+        harness(revision, "2026-03-02T07:00:02Z", "2026-03-02T07:00:12Z", "another-agent"),
+      ],
+    },
+    {
+      ...movedGatewayTiming,
+      label: "two live Harness Pods match the same revision",
+      items: [
+        pod,
+        movedHarness,
+        {
+          metadata: { ...movedHarness.metadata, name: "unlogged-pending-harness" },
+          status: { phase: "Pending" },
+        },
+      ],
+    },
+    ...[
+      { label: "Harness Ready is False", conditions: [{ ...ready, status: "False" }] },
+      { label: "Harness Ready is ambiguous", conditions: [ready, ready] },
+      {
+        label: "Harness Ready precedes creation",
+        conditions: [{ ...ready, lastTransitionTime: "2026-03-02T07:00:01Z" }],
+      },
+      { label: "Harness conditions are malformed", conditions: ready },
+      {
+        label: "Harness Ready offset exceeds bound",
+        conditions: [{ ...ready, lastTransitionTime: "2026-03-02T08:00:00Z" }],
+      },
+    ].map(({ label, conditions }) => ({
+      ...movedGatewayTiming,
+      label,
+      items: [pod, { ...movedHarness, status: { ...movedHarness.status, conditions } }],
+      harnessFields: [movedHarnessCreated],
+    })),
+    {
+      label: "unrelated call",
+      items: [pod, movedHarness],
+      context: undefined,
+      fields: [],
+      submitted,
+    },
+    {
+      label: "unrecognized label with a valid prefix",
+      items: [pod, movedHarness],
+      context: "reader-successor unlogged-timing-sentinel" as GatewayTimingContext,
+      fields: [],
+      submitted,
+    },
+    {
+      label: "mismatched Agent label",
+      items: [otherAgent],
+      context,
+      fields: [],
+      submitted,
+    },
+    {
+      label: "missing timing fields",
+      items: [
+        {
+          ...pod,
+          metadata: { ...pod.metadata, creationTimestamp: undefined },
+          status: { phase: "Running", conditions: [{ type: "Ready", status: "True" }] },
+        },
+      ],
+      context,
+      fields: [],
+      submitted,
+    },
+    {
+      label: "restarted gateway",
+      items: [withContainers(sidecar, { ...gateway, restartCount: 1 })],
+      context,
+      fields: [scheduledMs],
+    },
+    {
+      label: "sidecar only with no revision timestamp",
+      items: [withContainers(sidecar), movedHarness],
+      context,
+      fields: [scheduledMs],
+    },
+    {
+      label: "ambiguous gateway status",
+      items: [withContainers(gateway, gateway)],
+      context,
+      fields: [scheduledMs],
+    },
+    {
+      label: "malformed gateway start",
+      items: [withContainers(sidecar, { ...gateway, state: running("unlogged-invalid-time") })],
+      context,
+      fields: [scheduledMs],
+    },
+    {
+      label: "ambiguous Ready transition",
+      items: [{ ...pod, status: { ...pod.status, conditions: [scheduled, ready, ready] } }],
+      context,
+      fields: [scheduledMs, startMs],
+    },
+    {
+      label: "unusable calendar date and backwards Ready",
+      items: [
+        {
+          ...pod,
+          metadata: { ...pod.metadata, creationTimestamp: "2026-02-30T07:00:00Z" },
+          status: {
+            ...pod.status,
+            conditions: [scheduled, { ...ready, lastTransitionTime: "2026-03-02T07:00:15Z" }],
+          },
+        },
+      ],
+      context,
+      fields: [startMs],
+      submitted,
+    },
+    {
+      label: "creation interval above its bound",
+      items: [{ ...pod, metadata: { ...pod.metadata, creationTimestamp: "2026-03-02T05:00:00Z" } }],
+      context,
+      fields: [startMs, readyMs],
+      submitted,
+    },
+    ...[
+      { label: "missing revision time", createdAt: undefined },
+      { label: "invalid revision calendar date", createdAt: "2026-02-30T06:59:58.125Z" },
+      { label: "revision newer than whole-second Pod time", createdAt: "2026-03-02T07:00:00.001Z" },
+      { label: "revision to creation exceeds bound", createdAt: "2026-03-02T05:59:59.999Z" },
+    ].map(({ label, createdAt }) => ({
+      label,
+      items: [pod],
+      context,
+      fields: [scheduledMs, startMs, readyMs],
+      submitted: { id: revision, createdAt },
+    })),
+  ];
+
+  await withEnvironment(
+    {
+      PATH: commandPath(directory),
+      SMOKE_POD_CALLS: calls,
+      SMOKE_POD_LIST: podList,
+      SMOKE_SNAPSHOT_PROJECTION: snapshotProjection,
+      SMOKE_SNAPSHOT_ERROR: undefined,
+    },
+    async () => {
+      // Capture both streams so failed lookups cannot leak identifiers or diagnostics.
+      const lines: string[] = [];
+      const write = t.mock.method(process.stdout, "write", (chunk: string) => {
+        lines.push(chunk);
+        return true;
+      });
+      const warnings: string[] = [];
+      const writeWarning = t.mock.method(process.stderr, "write", (chunk: string) => {
+        warnings.push(chunk);
+        return true;
+      });
+      try {
+        for (const observation of observations) {
+          await writeFile(podList, JSON.stringify({ items: observation.items }));
+          await writeFile(snapshotProjection, observation.snapshot?.stdout ?? "");
+          const result = await withEnvironment(
+            { SMOKE_SNAPSHOT_ERROR: observation.snapshot?.stderr },
+            () =>
+              readyGateway(stack, agentId, observation.submitted ?? revision, observation.context),
+          );
+          assert.deepEqual(result, {
+            namespace: "unlogged-namespace",
+            pod: observation.podName ?? "unlogged-pod",
+          });
+          const prefix = `[first-agent-smoke] ${observation.context}:`;
+          const expected: string[] = [];
+          if (observation.fields.length > 0) {
+            expected.push(
+              `${prefix} sampled gateway Pod intervals ${observation.fields.join(" ")}\n`,
+            );
+          }
+          if (observation.creationMs !== undefined) {
+            expected.push(`${prefix} revisionToPodCreationMs=${observation.creationMs}\n`);
+          }
+          if (observation.harnessFields !== undefined) {
+            expected.push(
+              `${prefix} sampled harness Pod offsets ${observation.harnessFields.join(" ")}\n`,
+            );
+          }
+          if (observation.snapshot?.fields !== undefined) {
+            expected.push(
+              `${prefix} sampled gateway configuration snapshot offsets ${observation.snapshot.fields}\n`,
+            );
+          }
+          assert.deepEqual(lines.splice(0), expected, observation.label);
+          assert.deepEqual(warnings, [], observation.label);
+        }
+        // Timing must neither convert a selection failure to success nor log either candidate.
+        await writeFile(podList, JSON.stringify({ items: [pod, pod] }));
+        await assert.rejects(
+          readyGateway(stack, agentId, submitted, context),
+          /found 2 of 2 Agent Pods/u,
+        );
+        assert.deepEqual(lines, []);
+        assert.deepEqual(warnings, []);
+      } finally {
+        write.mock.restore();
+        writeWarning.mock.restore();
+      }
+    },
+  );
+  const command = `--kubeconfig ${stack.kubeconfig} --context fixture get`;
+  const listPods = `${command} pods --all-namespaces -l openclaw.dev/agent=${agentId} -o json`;
+  // Compare the complete command so any extra output argument or field fails.
+  const projection = [
+    "{.metadata.name}",
+    "{.metadata.namespace}",
+    "{.metadata.labels.openclaw\\.dev/agent}",
+    "{.immutable}",
+    "{.metadata.creationTimestamp}",
+    "{.metadata.deletionTimestamp}",
+  ].join('{"\\t"}');
+  const expectedCalls = observations.flatMap(({ snapshot }) =>
+    snapshot === undefined
+      ? [listPods]
+      : [
+          listPods,
+          `${command} configmap ${snapshot.name} -n ${pod.metadata.namespace} -o jsonpath=${projection}`,
+        ],
+  );
+  assert.deepEqual((await readFile(calls, "utf8")).trimEnd().split("\n"), [
+    ...expectedCalls,
+    listPods,
+  ]);
 });
 
 test("the Actions smoke command reports no retirement waits when image setup is missing", async (t) => {
@@ -129,9 +998,9 @@ test("the Actions smoke command reports no retirement waits when image setup is 
     OCC_FIRST_AGENT_SMOKE_DIRECTORY: directory,
   };
   // The empty work directory fails before retirement. An unwritable Actions output
-  // must preserve the original diagnostic and exit code as well as the v1 timing report.
+  // must preserve the original diagnostic and exit code as well as the v2 timing report.
   for (const sink of [output, directory]) {
-    await rm(join(directory, "first-agent-smoke-timing.json"), { force: true });
+    await rm(join(directory, "first-agent-smoke-timing-v2.json"), { force: true });
     const command = spawnSync(process.execPath, [script, "run"], {
       encoding: "utf8",
       env: { ...env, GITHUB_OUTPUT: sink },
@@ -145,8 +1014,8 @@ test("the Actions smoke command reports no retirement waits when image setup is 
       /::notice title=First Agent Smoke retirement wait::/,
     );
     assert.deepEqual(
-      JSON.parse(await readFile(join(directory, "first-agent-smoke-timing.json"), "utf8")),
-      { version: 1, rows: [] },
+      JSON.parse(await readFile(join(directory, "first-agent-smoke-timing-v2.json"), "utf8")),
+      { version: 2, rows: [] },
     );
   }
   assert.equal(
@@ -247,6 +1116,324 @@ function virtualClock() {
     },
   };
 }
+
+const agentPath = "/namespaces/smoke/agents/embedded";
+const deploymentPath = `${agentPath}/deployments/${revision}`;
+const pairedReads = [`GET ${deploymentPath}`, `GET ${agentPath}`];
+const failed = { status: "failed", error: { code: "REVISION_STOPPED" } };
+const terminalMessage = 'embedded: deployment failed {"code":"REVISION_STOPPED"}';
+const smokeKey = "synthetic-smoke-key";
+
+async function controller(t: TestContext, handler: RequestListener) {
+  return createApi(`http://127.0.0.1:${await listen(t, createServer(handler))}`, smokeKey);
+}
+
+function poll(api: ReturnType<typeof createApi>, clock?: ReturnType<typeof virtualClock>) {
+  const reads: string[] = [];
+  const stack = {
+    namespaceId: "smoke",
+    api(method: string, path: string) {
+      reads.push(`${method} ${path}`);
+      return api(method, path);
+    },
+  };
+  return { reads, outcome: waitForDeployment(stack, "embedded", revision, "embedded", clock) };
+}
+
+const active = { activeRevisionId: revision };
+const succeeded = { status: "succeeded" };
+
+// Each endpoint consumes its own response sequence, regardless of HTTP arrival order.
+async function scriptedController(
+  t: TestContext,
+  deployments: readonly unknown[],
+  agents: readonly unknown[],
+) {
+  const requests: string[] = [];
+  const replies = new Map([
+    [deploymentPath, [...deployments]],
+    [agentPath, [...agents]],
+  ]);
+  const send = await controller(t, async (req, res) => {
+    requests.push(`${req.method} ${req.url} ${req.headers["x-api-key"]}`);
+    const reply = await replies.get(req.url!)?.shift();
+    if (reply === "lost") {
+      req.socket.destroy();
+    } else if (reply === "truncated") {
+      res.writeHead(200, { "content-length": 100, connection: "close" }).end("{");
+    } else if (reply === "invalid") {
+      res.end("{");
+    } else if (typeof reply === "number") {
+      res.writeHead(reply).end('{"error":{"code":"UNAVAILABLE","message":"UND_ERR_SOCKET"}}');
+    } else {
+      res.end(JSON.stringify({ data: reply }));
+    }
+  });
+  const inFlight: Promise<unknown>[] = [];
+  const api = (method: string, path: string) => {
+    const read = send(method, path);
+    inFlight.push(read);
+    return read;
+  };
+  return { api, requests, inFlight };
+}
+
+for (const [name, deployments, agents, expected] of [
+  ["deployment retry", ["lost", succeeded], [active], null],
+  ["Agent retry", [succeeded], ["lost", active], null],
+  ["persistent socket loss", [succeeded], ["lost", "lost"], /UND_ERR_SOCKET/],
+  [
+    "loss in a later poll",
+    [succeeded, succeeded],
+    ["lost", { activeRevisionId: null }, "lost"],
+    /UND_ERR_SOCKET/,
+  ],
+  ["unauthorized", [succeeded], [401], /HTTP 401/],
+  ["unavailable", [succeeded], [503], /HTTP 503/],
+  ["non-JSON", [succeeded], ["invalid"], /HTTP 200 without JSON/],
+  ["truncated body", [succeeded], ["truncated"], /terminated/],
+] as const) {
+  test(`deployment poll over HTTP: ${name}`, async (t) => {
+    const { api, requests, inFlight } = await scriptedController(t, deployments, agents);
+    if (expected) {
+      await assert.rejects(poll(api, virtualClock()).outcome, expected);
+    } else {
+      await poll(api).outcome;
+    }
+    await Promise.allSettled(inFlight);
+    const sent = [...deployments.map(() => pairedReads[0]), ...agents.map(() => pairedReads[1])];
+    assert.deepEqual(requests.sort(), sent.map((read) => `${read} ${smokeKey}`).sort());
+  });
+}
+
+test("lost proxy updates and deployment submissions are never replayed", async (t) => {
+  const writes: string[] = [];
+  const api = await controller(t, (req) => {
+    writes.push(`${req.method} ${req.url}`);
+    req.socket.destroy();
+  });
+  await assert.rejects(api("PATCH", agentPath, { networkProxy: null }), /UND_ERR_SOCKET/);
+  await assert.rejects(api("POST", `${agentPath}/deploy`), /UND_ERR_SOCKET/);
+  assert.deepEqual(writes, [`PATCH ${agentPath}`, `POST ${agentPath}/deploy`]);
+});
+
+for (const [elapsed, logDelay] of [
+  [599_999, 1],
+  [599_999, 2],
+  [600_000, 1],
+  [600_001, 1],
+] as const) {
+  test(`deployment poll checks its deadline before retrying a socket lost at ${elapsed}ms (log takes ${logDelay}ms)`, async (t) => {
+    const clock = virtualClock();
+    const events: string[] = [];
+    let socket: unknown;
+    const { api } = await scriptedController(t, [succeeded], ["lost", active]);
+    const original = process.stdout.write.bind(process.stdout);
+    t.mock.method(process.stdout, "write", (chunk: string | Uint8Array) => {
+      if (typeof chunk === "string") {
+        events.push(chunk);
+        clock.advance(logDelay);
+        throw new Error("logger unavailable");
+      }
+      return original(chunk);
+    });
+    const { outcome, reads } = poll((method, path) => {
+      events.push(`send ${clock.now()}`);
+      return api(method, path).catch((error: unknown) => {
+        socket = error;
+        clock.advance(elapsed);
+        throw error;
+      });
+    }, clock);
+    if (elapsed < 600_000) {
+      if (logDelay === 2) {
+        await assert.rejects(outcome, /Timed out waiting for embedded revision/);
+      } else {
+        await outcome;
+      }
+      assert.deepEqual(reads, [...pairedReads, pairedReads[1]]);
+      assert.deepEqual(events, [
+        "send 0",
+        "send 0",
+        "send 599999",
+        "[first-agent-smoke] deployment wait retrying Agent GET after UND_ERR_SOCKET\n",
+      ]);
+    } else {
+      await assert.rejects(outcome, (error) => error === socket);
+      assert.deepEqual(reads, pairedReads);
+      assert.deepEqual(events, ["send 0", "send 0"]);
+    }
+    assert.ok(socket instanceof Error);
+    assert.match(socket.message, /UND_ERR_SOCKET/);
+  });
+}
+
+for (const failure of ["late 503", "late socket", "concurrent socket"]) {
+  test(`deployment poll reports the terminal revision with ${failure} on the Agent read`, async (t) => {
+    const release = Promise.withResolvers<void>();
+    const first =
+      failure === "concurrent socket"
+        ? "lost"
+        : release.promise.then(() => (failure === "late 503" ? 503 : "lost"));
+    const { api, inFlight } = await scriptedController(t, [failed], [first, active]);
+    const { reads, outcome } = poll(api);
+    const diagnostic = outcome.catch((error: Error) => error.message);
+    try {
+      assert.deepEqual(reads, pairedReads);
+      await inFlight[0];
+      // The poll must settle before we release the other HTTP response.
+      await drainTurn();
+      assert.equal(await Promise.race([diagnostic, Promise.resolve("pending")]), terminalMessage);
+    } finally {
+      release.resolve();
+      await Promise.allSettled(inFlight);
+    }
+    await drainTurn();
+    assert.equal(await diagnostic, terminalMessage);
+    const agentRead = inFlight[1];
+    assert.ok(agentRead);
+    if (failure === "late 503") {
+      await assert.rejects(agentRead, {
+        message: `GET ${agentPath}: HTTP 503 {"code":"UNAVAILABLE","message":"UND_ERR_SOCKET"}`,
+      });
+    } else {
+      await assert.rejects(agentRead, /UND_ERR_SOCKET/);
+    }
+    // Only a socket lost before terminal observation can already have started a retry.
+    if (failure === "concurrent socket" && reads.length === 3) {
+      assert.deepEqual(reads, [...pairedReads, pairedReads[1]]);
+    } else {
+      assert.deepEqual(reads, pairedReads);
+    }
+  });
+}
+
+test("deployment poll closes the retry window when either read fails", async (t) => {
+  const api = await controller(t, (req) => req.socket.destroy());
+  const socket = await api("GET", agentPath).catch((error: unknown) => error);
+  assert.ok(socket instanceof Error);
+  assert.match(socket.message, /UND_ERR_SOCKET/);
+  const hard = new Error("controller refused the read");
+  const reject = () => Promise.reject(hard);
+  const lateSocket = () =>
+    Promise.resolve().then(() => {
+      throw socket;
+    });
+  const agent = Promise.withResolvers<unknown>();
+  const terminal = () =>
+    Promise.resolve({
+      get status() {
+        // Reject the sibling before the outer wait has settled.
+        agent.reject(socket);
+        return "failed";
+      },
+      error: failed.error,
+    });
+  const throwHard = () => {
+    throw hard;
+  };
+  for (const [deploymentRead, agentRead, expected] of [
+    [reject, () => Promise.reject(socket), hard],
+    [reject, lateSocket, hard],
+    [lateSocket, reject, hard],
+    [() => Promise.reject(socket), throwHard, hard],
+    [lateSocket, throwHard, hard],
+    [terminal, () => agent.promise, terminalMessage],
+  ] as const) {
+    const { reads, outcome } = poll((_method, path) =>
+      path === agentPath ? agentRead() : deploymentRead(),
+    );
+    const result = outcome.catch((error: Error) => (expected === hard ? error : error.message));
+    await drainTurn();
+    assert.equal(await Promise.race([result, Promise.resolve("pending")]), expected);
+    assert.deepEqual(reads, pairedReads);
+  }
+});
+
+test("deployment poll reports the first of two reads that reject in the same turn", async () => {
+  for (const deploymentFirst of [true, false]) {
+    const deployment = Promise.withResolvers<unknown>();
+    const agent = Promise.withResolvers<unknown>();
+    const { outcome, reads } = poll((_method, path) =>
+      path === deploymentPath ? deployment.promise : agent.promise,
+    );
+    const [first, second] = deploymentFirst ? [deployment, agent] : [agent, deployment];
+    const hard = new Error("first read failed");
+    first.reject(hard);
+    second.reject(new Error("second read failed"));
+    await assert.rejects(outcome, (error) => error === hard);
+    assert.deepEqual(reads, pairedReads);
+  }
+});
+
+for (const first of ["rejected", "synchronous", "already rejected"]) {
+  test(`deployment poll preserves the earlier Agent error (${first})`, async () => {
+    const deployment = Promise.withResolvers<unknown>();
+    const agent = Promise.withResolvers<unknown>();
+    const hard = new Error("Agent read failed");
+    const { outcome, reads } = poll((_method, path) => {
+      if (path === deploymentPath) {
+        return first === "already rejected" ? Promise.resolve(failed) : deployment.promise;
+      }
+      if (first === "synchronous") {
+        throw hard;
+      }
+      return first === "already rejected" ? Promise.reject(hard) : agent.promise;
+    });
+    const result = outcome.catch((error: unknown) => error);
+    if (first === "rejected") {
+      agent.reject(hard);
+    }
+    try {
+      await drainTurn();
+      assert.equal(await Promise.race([result, Promise.resolve("pending")]), hard);
+    } finally {
+      if (first === "rejected") {
+        deployment.reject(new Error("later deployment read failed"));
+      } else {
+        deployment.resolve(failed);
+      }
+      // Give Node a turn to report an unhandled rejection from the losing read.
+      await drainTurn();
+    }
+    assert.deepEqual(reads, pairedReads);
+  });
+}
+
+test("deployment poll requires the active revision and enforces its original deadline", async () => {
+  const otherRevision = "rev_00000000-0000-4000-8000-000000000002";
+  for (const latency of [1_500, 3_000]) {
+    const clock = virtualClock();
+    const finalStarts: string[] = [];
+    const { outcome } = poll(async (method, path) => {
+      const start = clock.now();
+      const finalPoll = start >= 598_000;
+      if (finalPoll) {
+        finalStarts.push(`${method} ${path} at ${start}`);
+        await Promise.resolve();
+        clock.advance(Math.max(0, start + latency - clock.now()));
+      }
+      // Only the last poll sees the right active revision and success together.
+      if (path === agentPath) {
+        return { activeRevisionId: start === 0 || finalPoll ? revision : otherRevision };
+      }
+      assert.equal(path, deploymentPath);
+      return { status: start === 0 ? "queued" : "succeeded" };
+    }, clock);
+    if (latency === 1_500) {
+      await outcome;
+    } else {
+      await assert.rejects(outcome, {
+        message: `Timed out waiting for embedded revision ${revision}: ${JSON.stringify({ deployment: "succeeded", active: revision })}`,
+      });
+    }
+    assert.equal(clock.now(), 598_000 + latency);
+    assert.deepEqual(
+      [...finalStarts].sort(),
+      pairedReads.map((read) => `${read} at 598000`).sort(),
+    );
+  }
+});
 
 function stoppedAt(clock: Pick<ReturnType<typeof virtualClock>, "now">, time: number) {
   return async () => ({
@@ -422,6 +1609,107 @@ test("an observation that returns after its explicit deadline cannot report succ
     ),
     /Timed out waiting for late/,
   );
+});
+
+test("platform diagnostics identify a failed init stage even when bootstrap logs are unavailable", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-init-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeCommand(directory, "docker", "echo provider-ok");
+  // Reproduce kubectl returning partial stdout, then failing on the waiting bootstrap.
+  await writeCommand(
+    directory,
+    "kubectl",
+    `
+shift 4
+case "$*" in
+  "get pods -A -o wide") echo pods-ok ;;
+  "get events -A -o json") echo '{"items":[]}' ;;
+  "-n platform get pods -o jsonpath="*) echo "init-failed healthy" ;;
+  "-n platform get pods -o json")
+    if [ "$SMOKE_LIST" = fail ]; then echo private-sentinel >&2; exit 1; fi
+    printf '%s' "$SMOKE_LIST" ;;
+  "-n platform logs init-failed --all-containers --tail 200")
+    echo private-sentinel
+    echo "BadRequest: bootstrap is waiting to start: PodInitializing" >&2
+    exit 1 ;;
+  "-n platform logs healthy --all-containers --tail 200") echo app-ok ;;
+  *) exit 2 ;;
+esac
+`,
+  );
+  const stack = {
+    directory,
+    keyPath: "",
+    kubeconfig: "fixture",
+    context: "fixture",
+    origin: "http://127.0.0.1",
+    state: { keyPath: "", cluster: "fixture", apiPort: 0, platformNamespace: "platform" },
+    api: async () => assert.fail("unexpected API request"),
+  };
+  const collect = async (list: string) => {
+    const lines: string[] = [];
+    const capture = (chunk: string) => {
+      lines.push(chunk);
+      return true;
+    };
+    const stdout = t.mock.method(process.stdout, "write", capture);
+    const stderr = t.mock.method(process.stderr, "write", capture);
+    try {
+      await withEnvironment({ PATH: commandPath(directory), SMOKE_LIST: list }, () =>
+        diagnostics(stack),
+      );
+    } finally {
+      stdout.mock.restore();
+      stderr.mock.restore();
+    }
+    const output = lines.join("");
+    assert.doesNotMatch(output, /private-sentinel/);
+    return output;
+  };
+  const terminated = (exitCode: number | string, reason: string) => ({
+    terminated: { exitCode, reason, message: "private-sentinel" },
+  });
+  const initPod = (name: string, initContainerStatuses: unknown[]) => ({
+    metadata: { name, labels: { "app.kubernetes.io/component": "initialization" } },
+    spec: { containers: [{ args: ["private-sentinel"], env: [{ value: "private-sentinel" }] }] },
+    status: {
+      initContainerStatuses,
+      containerStatuses: [{ name: "bootstrap", state: { waiting: { reason: "PodInitializing" } } }],
+    },
+  });
+  for (const [stage, code, reason, shown] of [
+    ["migration", 17, "Error", "Error"],
+    ["installation-check", 137, "OOMKilled", "OOMKilled"],
+    ["migration", 2, "Error\n::error::private-sentinel", "unknown"],
+  ] as const) {
+    const output = await collect(
+      JSON.stringify({
+        items: [
+          initPod("init-failed", [{ name: stage, state: terminated(code, reason) }]),
+          initPod("pending", [
+            { name: "installation-check", state: terminated(0, "Completed") },
+            { name: "migration", state: { waiting: {} }, lastState: terminated(8, "Error") },
+          ]),
+          initPod("invalid", [
+            { name: "private-sentinel", state: terminated(9, "Error") },
+            { name: "migration", state: terminated("private-sentinel", "Error") },
+          ]),
+          { metadata: { name: "healthy" }, status: { phase: "Running" } },
+        ],
+      }),
+    );
+    assert.match(output, /bootstrap is waiting to start: PodInitializing/);
+    assert.match(output, /platform Pod healthy logs\napp-ok/);
+    assert.deepEqual(
+      output.split("\n").filter((line) => line.includes(" init stage=")),
+      [
+        `----- platform Pod init-failed init stage=${stage} state=terminated exitCode=${code} reason=${shown}`,
+      ],
+    );
+  }
+  for (const invalid of ["{private-sentinel", "fail"]) {
+    assert.match(await collect(invalid), /platform Pods unavailable/);
+  }
 });
 
 test("failed diagnostic reads return a fixed marker without exposing or throwing the error", async () => {
@@ -675,3 +1963,4 @@ test("cluster events print oldest to newest by observed instant, whatever field 
 
 registerImageCases();
 registerGitExpiryCase();
+registerWorkspaceReadCases();

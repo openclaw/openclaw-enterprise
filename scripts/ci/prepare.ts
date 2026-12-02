@@ -52,7 +52,10 @@ import {
 import { commandAvailable, execFile } from "./prepare-command.ts";
 import { prepareGatewayRouting } from "./routing.ts";
 import { prepareLogging, readDefaultCollectorImage } from "./logging.ts";
-import { startObservabilityPhase } from "./observability-phase-notice.ts";
+import {
+  startImageRuntimeStartupPhase,
+  startObservabilityPhase,
+} from "./observability-phase-notice.ts";
 import { recordLoggingSetupTiming } from "./logging-setup-timing.ts";
 import { ownedName, randomSuffix, slug } from "./resource-names.ts";
 import { registryImage } from "./fixture-support-images.ts";
@@ -196,8 +199,10 @@ async function timedPreparation<Result>(
   lane: string,
   phase: string,
   operation: () => Result | Promise<Result>,
+  noticePhase = phase,
 ) {
-  const finishTiming = startObservabilityPhase(lane, phase);
+  const finishTiming =
+    startObservabilityPhase(lane, phase) ?? startImageRuntimeStartupPhase(lane, noticePhase);
   const started = performance.now();
   let succeeded = false;
   try {
@@ -1558,13 +1563,17 @@ async function prepareLane({
       // Runtime image smoke tests run apart from packaging, in three lanes, to
       // shorten CI wall time. Only the lane whose tests run the Codex sandbox
       // sets codexSeccomp; the others skip the k3d cluster it needs. The
-      // cluster needs no image, so it is created while the image builds.
+      // cluster needs no image, so it is created while the image builds or loads.
       const codexSeccomp = lanePrepare(name).codexSeccomp;
       const [built, cluster] = await timedPreparation(name, "runtime-image-build-cluster", () =>
         prepareTogether([
           () =>
-            timedPreparation(name, "runtime-image-build", () =>
-              buildRuntimeImages(resolvedStatePath, state, { runtime: true, runtimeArtifact }),
+            timedPreparation(
+              name,
+              "runtime-image-build",
+              () =>
+                buildRuntimeImages(resolvedStatePath, state, { runtime: true, runtimeArtifact }),
+              runtimeArtifact ? "image-load" : undefined,
             ),
           ...(codexSeccomp
             ? [
@@ -2388,20 +2397,6 @@ async function prepareFileWithState({
     });
     resourceIds.push(database.resourceId);
     env.OCC_TEST_DATABASE_URL = database.appUrl;
-    if (
-      [
-        "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs",
-        "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts",
-        "tests/integration/openshell-plugin-install-real.test.ts",
-        "tests/integration/openshell-gateway-tool-policy-real.test.ts",
-        "tests/integration/openshell-refresh-real.test.ts",
-        "tests/integration/openshell-upstream-real.test.ts",
-        "tests/integration/openshell-credentials-real.test.ts",
-        "tests/integration/openshell-withdrawal-real.test.ts",
-      ].includes(relativeFile)
-    ) {
-      env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL = database.migrationUrl;
-    }
     if (name === "postgres-application" && relativeFile === nativeIAMBarrierFile) {
       env.OCC_TEST_NATIVE_IAM_BARRIER_CI = "1";
       env.OCC_TEST_NATIVE_IAM_BARRIER_DATABASE = database.name;

@@ -16,7 +16,7 @@ import { loadGitHubRepositoryRegistry } from "../../apps/controller/src/composit
 import { repositoryApprovalFingerprint } from "../../packages/occ/src/repository-approval.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { completeSandboxRevision } from "../integration/sandbox-driver-revision-fixture.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 interface NamespaceInput {
   namespaceId: string;
@@ -402,6 +402,9 @@ test("registry refuses ambiguous repositories, wildcard policy, unsupported prof
     },
     "unsafe installation ID": (value) => {
       value.githubInstallationId = "9007199254740992";
+    },
+    "missing repository ID outside TokenService delivery": (value) => {
+      Reflect.deleteProperty(value.repositories[0], "repositoryId");
     },
     "zero repository ID": (value) => {
       value.repositories[0].repositoryId = "0";
