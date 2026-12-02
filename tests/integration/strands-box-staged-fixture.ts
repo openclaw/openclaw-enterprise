@@ -16,7 +16,7 @@ import {
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
 import type { AgentRevision } from "../../packages/contracts/src/index.ts";
-import { sha256Hex } from "../../packages/utils/src/index.ts";
+import { asRecord, sha256Hex } from "../../packages/utils/src/index.ts";
 import {
   createDedicatedDeployEnrollmentFixture,
   createDedicatedDeployKubernetesFixture,
@@ -326,13 +326,25 @@ export async function attachStagedBoxKubernetesHarness(
       return deserializeStoredObject(created);
     },
     patch: transport.clients.objects.patch,
-    async list(_apiVersion: string, kind: string) {
-      if (kind === "Pod") {
-        return { items: structuredClone(pods) };
-      }
+    async list(...args: Parameters<KubernetesObjectApi["list"]>) {
+      const [, kind, namespace, , , , fieldSelector, labelSelector] = args;
+      assert.ok(!fieldSelector, "unsupported field selector");
+      const requirements = (labelSelector ? labelSelector.split(",") : []).map((term) => {
+        assert.match(term, /^[\w./-]+=[\w.-]*$/u, "expected a label equality");
+        const [key, value] = term.split("=");
+        return [key!, value!] as const;
+      });
+      const items = kind === "Pod" ? pods : [...transport.objects.values()];
       return {
-        items: [...transport.objects.values()]
-          .filter((item) => item.kind === kind)
+        items: items
+          .filter((item) => {
+            const labels = asRecord(item.metadata?.labels);
+            return (
+              item.kind === kind &&
+              (namespace === undefined || item.metadata?.namespace === namespace) &&
+              requirements.every(([key, value]) => labels?.[key] === value)
+            );
+          })
           .map((item) => structuredClone(item)),
       };
     },
