@@ -159,12 +159,22 @@ deletion steps.
 
 ## Stock launcher preview
 
+Build and verify the matching image with [Build the stock Strands Box companion](../../guides/integrations/build-strands-box-companion.md).
+
 Use a separate, operator-controlled installation for this preview. The stock
 launcher binds one Kubernetes namespace and refuses revisions in any other
 namespace (`SANDBOX_HARNESS_UNSUPPORTED`).
 
-1. Establish the exact Kubernetes namespace name before configuring the stock
-   launcher:
+The Worker must be running to create a managed tenant. During setup, restrict
+access to the operator, block deployments and leave the RuntimeClass exemption off.
+
+[Install](../../guides/deploy/production-installation.md) with the stock settings
+below. For `stockLauncher.namespace`, pick an unused name outside `oce-`, distinct
+from the control-plane namespace. Never create or adopt it. Omit `agentGrants`,
+the GitHub Backend, `repository` and its ceiling. Allow only `api.openai.com:443`.
+This selects dedicated-key mode. For managed Sources, select the `occ` TokenService now.
+
+1. Find the exact Kubernetes namespace name.
    - For an OCE-managed Namespace, [look up the generated Kubernetes namespace
      name](../../guides/deploy/production-agents.md#use-a-driver-managed-kubernetes-namespace)
      (`oce-<15-hex>`).
@@ -180,7 +190,7 @@ namespace (`SANDBOX_HARNESS_UNSUPPORTED`).
 2. Render and install the
    [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher)
    for that exact Kubernetes namespace name before adding the RuntimeClass
-   exemption.
+   exemption. Verify tenant RBAC and exclude alternate writers first.
 3. Configure `drivers.compute.configuration` and the `strands-box-sandbox`
    Driver in the Installation. Keep the required Compute settings, the
    `network.providerHarness` supervisor route above, the node selector
@@ -211,6 +221,15 @@ drivers:
             - host: api.openai.com
               ports: [443]
 ```
+
+Replace the temporary name with the tenant. Keep `agentGrants` absent for a
+dedicated key. For a managed Source, include the [saved pair](#use-a-managed-openai-source).
+
+[Apply the change](../../guides/deploy/production-installation-changes.md)
+with the same chart and images. For an immutable startup Secret, skip the patch.
+Stage a successor with the same Installation ID and data key, set
+`installation.secretName`, and retain the original. Update the checksum, roll out
+and verify the startup check and all API and Worker replicas before deploying.
 
 Disable workload identity projection as shown above. The stock launcher refuses
 a projected service account token. Omit `runtime.modelProvider` to use the
@@ -252,13 +271,14 @@ companion in place. Stop the Agent and verify that its Pod and credential copies
 are gone before upgrading. The new launcher requires a proof key in the
 material Secret, and the new Worker requires a proof from the launcher.
 
-For a new installation or after retirement, use an OCE-managed Namespace
-and the `occ` TokenService. Apply migration 0103 after approval if needed.
-Upgrade all API and Worker instances together. Rebuild the matching companion
-and pin its image digest in the installation and admission policy before
-enabling the grant.
-Save a dedicated Codex Agent with one static OpenAI Source. Keep it stopped.
-The deployer and Agent each need `credential_source:operate` on each attached Source.
+Use an OCE-managed Namespace and the `occ` TokenService. Apply migration 0103
+after approval if needed.
+Pin the matching companion in both the Installation and admission policy.
+[Register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source).
+Save a stopped, dedicated Codex Agent with a Codex Configuration. Set
+`harnessAuth.method` to `credential_source` and use the Source ID for both
+`harnessAuth.sourceId` and `credentialSources[0].sourceId`. Leave `repositoryAccess`
+unset for now. The deployer and Agent each need `credential_source:operate` on each attached Source.
 
 Add one grant under `kubernetes.stockLauncher`, using the saved IDs.
 
@@ -270,18 +290,20 @@ agentGrants:
     allowRepositoryAccess: true # optional: GitHub App Git + PR publication
 ```
 
-Configure the API and Worker identically, then deploy. Only the named Agent
-can use this Source and Responses endpoint under v8 `standalone` admission
+For Git, include the settings below when you roll out the grant. Only the named
+Agent can use this Source and Responses endpoint under v8 `standalone` admission
 and staged delivery. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins
 remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 
 #### Opt-in GitHub repository access
 
 - **Git.** Set `allowRepositoryAccess: true` and add `github.com:443` to
-  `policy.network.endpoints`. In the saved Agent's `repositoryAccess`, select
-  the GitHub App Client and each repository's `read` or `write` access within
-  `repositoryNetworkPolicyCeiling`. Deployment resolves the installation Source.
-  Do not attach it directly. See [Remove Git write access from one Agent](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent).
+  `policy.network.endpoints`. Roll out the GitHub Backend, registry, `repository`
+  and `repositoryNetworkPolicyCeiling` with the grant. Set `repository.id` to the
+  Backend's `drivers.repo`. Then set the stopped Agent's `repositoryAccess` to the
+  GitHub App Client and the permitted repositories and access levels. Deployment
+  resolves the installation Source. Do not attach it directly. See [Remove Git
+  write access](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent).
 - **GitHub API.** Adding `api.github.com:443` permits public metadata reads
   (`GET /repos/{owner}/{repo}`) for selected repositories without injecting a
   token. Pull request creation (`POST /repos/{owner}/{repo}/pulls`) also requires
