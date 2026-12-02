@@ -1,4 +1,4 @@
-import { connectionCallbackPath } from "../oauth-template.ts";
+import { CONNECTION_CALLBACK_PATH, connectionCallbackPath } from "../oauth-template.ts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import type {
   ConnectionTemplate,
@@ -50,7 +50,8 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
     templateId: text(row, "template_id"),
     version: integer(row, "version"),
     mode: row.mode === "manual" || row.mode === "mcp_discovery" ? row.mode : invalid(),
-    approved: row.callback_path !== null,
+    configured: row.callback_path !== null,
+    useSharedCallback: row.callback_path === CONNECTION_CALLBACK_PATH,
     ...(row.revocation_url === null ? {} : { revocationUrl: text(row, "revocation_url") }),
     ...(row.observed_metadata === null
       ? {}
@@ -71,7 +72,7 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
     destinations: row.destinations as OAuthConnectionTemplateVersion["destinations"],
     createdAt: timestamp(row, "version_created_at"),
   };
-  if (version.approved && row.callback_path !== connectionCallbackPath(version)) {
+  if (version.configured && row.callback_path !== connectionCallbackPath(version)) {
     invalid();
   }
   return version;
@@ -116,6 +117,9 @@ async function insertVersion(
     );
     return;
   }
+  if (!version.configured && version.useSharedCallback) {
+    invalid();
+  }
   await client.query(
     `INSERT INTO occ.oauth_connection_template_versions
      (template_id, version, issuer, mode, authorization_url, token_url, revocation_url, scopes,
@@ -133,7 +137,7 @@ async function insertVersion(
       JSON.stringify(version.authorizationParameters),
       JSON.stringify(version.destinations),
       version.observed ?? null,
-      version.approved ? connectionCallbackPath(version) : null,
+      version.configured ? connectionCallbackPath(version) : null,
       version.createdAt,
     ],
   );

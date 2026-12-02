@@ -335,10 +335,32 @@ export function renderConnectionTemplates(
 }
 
 function oauthSetupLabel(version: OAuthTemplate["current"]) {
-  if (!version.approved) {
-    return "Review required";
+  if (!version.configured) {
+    return "Setup required";
+  }
+  if (!version.redirectUri) {
+    return "Public origin required";
   }
   return version.mode === "manual" ? "Manual" : "MCP discovery";
+}
+
+function sharedCallbackField(checkbox: HTMLInputElement) {
+  const help = element(
+    "p",
+    { id: "shared-callback-help", className: "hint field-help" },
+    "By default, OCC creates a callback URL for these OAuth endpoints. Use ",
+    element("code", {}, "/oauth/callback"),
+    " only if every authorization response, including errors, contains ",
+    element("code", {}, "iss"),
+    " matching the Issuer URL exactly.",
+  );
+  checkbox.setAttribute("aria-describedby", help.id);
+  return element(
+    "div",
+    { className: "field" },
+    element("label", {}, checkbox, " Use shared callback URL"),
+    help,
+  );
 }
 
 export function openConnectionTemplateEditor(
@@ -401,6 +423,10 @@ export function openConnectionTemplateEditor(
     type: "url",
     value: oauthVersion?.revocationUrl ?? "",
   });
+  const sharedCallback = element("input", {
+    type: "checkbox",
+    checked: oauthVersion?.mode === "manual" && oauthVersion.useSharedCallback,
+  });
   const destinations = destinationEditor(oauthVersion?.destinations ?? [], markEdited);
   const staticDestinations = destinationEditor(
     version?.mode === "static" ? version.destinations : [],
@@ -416,6 +442,7 @@ export function openConnectionTemplateEditor(
     field({ label: "Authorization URL", control: authorizationUrl }),
     field({ label: "Token URL", control: tokenUrl }),
     field({ label: "Revocation URL (optional)", control: revocationUrl }),
+    sharedCallbackField(sharedCallback),
     destinations.element,
     oauthVersion?.mode === "manual"
       ? element(
@@ -448,20 +475,20 @@ export function openConnectionTemplateEditor(
     "select",
     { id: "connection-template-scope-limit" },
     option("unrestricted", "No template limit"),
-    option("restricted", "Limit to approved scopes"),
+    option("restricted", "Limit to allowed scopes"),
   );
   scopeLimit.value = oauthVersion?.scopes.length ? "restricted" : "unrestricted";
   const scopes = element("textarea", { rows: 2, "data-trim": "" });
   scopes.value = oauthVersion?.scopes.join("\n") ?? "";
-  const approvedScopes = field({
-    label: "Approved OAuth scopes",
+  const scopeField = field({
+    label: "Allowed OAuth scopes",
     control: scopes,
     help: "Enter at least one scope. Separate scopes with spaces or new lines.",
   });
   function showScopeLimit() {
     const limited = scopeLimit.value === "restricted";
     scopes.required = limited;
-    approvedScopes.hidden = scopes.disabled = !limited;
+    scopeField.hidden = scopes.disabled = !limited;
   }
   scopeLimit.addEventListener("change", showScopeLimit);
   showScopeLimit();
@@ -480,7 +507,7 @@ export function openConnectionTemplateEditor(
     "Save the template to get its callback URL.",
   );
   const savedOAuth =
-    template && isOAuthTemplate(template) && template.current.approved ? template : undefined;
+    template && isOAuthTemplate(template) && template.current.configured ? template : undefined;
   if (savedOAuth) {
     callback.append(oauthCallback(savedOAuth.current.redirectUri));
   } else if (oauthVersion) {
@@ -535,7 +562,7 @@ export function openConnectionTemplateEditor(
       control: scopeLimit,
       help: "Choose which scopes this template allows people to request when connecting an account. With no template limit, the provider and the consent request determine the scopes.",
     }),
-    approvedScopes,
+    scopeField,
     field({
       label: "Authorization parameters (optional)",
       control: parameters,
@@ -611,6 +638,12 @@ export function openConnectionTemplateEditor(
         ["Resource", observed.resource],
         ["Authorization URL", observed.authorizationUrl],
         ["Token URL", observed.tokenUrl],
+        [
+          "Callback",
+          observed.authorizationResponseIssParameterSupported
+            ? "Shared. Every authorization response must return the exact issuer in iss."
+            : "Specific to these OAuth endpoints. The provider does not advertise iss support.",
+        ],
         ["Revocation URL", observed.revocationUrl],
         ["Registration URL", observed.registrationUrl],
         ["Requested scopes", observed.requestedScopes.join(" ")],
@@ -716,7 +749,7 @@ export function openConnectionTemplateEditor(
       }
       authorizationParameters[line.slice(0, split)] = line.slice(split + 1);
     }
-    const approved =
+    const allowedScopes =
       scopeLimit.value === "restricted" ? [...new Set(scopes.value.trim().split(/\s+/))] : [];
     const staticValues: StaticKeyDestination[] = staticDestinations.values().map((row) => ({
       host: row.host,
@@ -730,6 +763,10 @@ export function openConnectionTemplateEditor(
       tokenUrl: tokenUrl.value.trim(),
     };
     const provider = mode.value === "manual" ? manualProvider : observed;
+    const useSharedCallback =
+      mode.value === "manual"
+        ? sharedCallback.checked
+        : observed?.authorizationResponseIssParameterSupported === true;
     const body = isStatic
       ? {
           displayName: name.value.trim(),
@@ -740,12 +777,13 @@ export function openConnectionTemplateEditor(
       : {
           displayName: name.value.trim(),
           ...(!template && { namespaceId: availabilityNamespace(scope) }),
-          scopes: approved,
+          scopes: allowedScopes,
           authorizationParameters,
           ...(mode.value === "manual"
             ? {
                 mode: "manual",
                 ...manualProvider,
+                useSharedCallback,
                 ...(revocationUrl.value.trim() && { revocationUrl: revocationUrl.value.trim() }),
                 destinations: destinations.values(),
               }
@@ -768,7 +806,8 @@ export function openConnectionTemplateEditor(
         ? saved.current.mode === "static" &&
           destinationKeys(saved.current.destinations) === destinationKeys(staticValues)
         : isOAuthTemplate(saved) &&
-          saved.current.approved &&
+          saved.current.configured &&
+          saved.current.useSharedCallback === useSharedCallback &&
           saved.current.mode === body.mode &&
           saved.current.issuer === provider?.issuer &&
           saved.current.authorizationUrl === provider?.authorizationUrl &&

@@ -83,7 +83,17 @@ const previewProxySource: ProxySource = {
 const previewInventory = [
   ...previewModelSources,
   previewTemplateSource,
-  previewOAuthSource,
+  {
+    ...previewOAuthSource,
+    status: {
+      state: "failed",
+      refresh: {
+        state: "failed",
+        failureCode: "consent_upgrade_required",
+        recoveryAction: "reauthorize",
+      },
+    },
+  } satisfies OAuthSource,
   previewProxySource,
 ];
 const previewCodexPatSource: StaticSource = {
@@ -131,7 +141,7 @@ export const credentialSourceScenarios = {
     oauthCatalog: "ready",
     initialCredentialSources: [registeringOAuthSource, ...previewInventory],
     description:
-      "Inspect static, OAuth, and protected Proxy Sources. An unfinished OAuth registration remains visible so an administrator can disconnect it. The preview contains no credential values.",
+      "Inspect static, OAuth, and protected Proxy Sources. One OAuth registration is unfinished. Another account needs reconnection after an upgrade. Both can be disconnected.",
   },
   credentialsSourceEmpty: {
     group: "Pages/Credentials",
@@ -173,7 +183,7 @@ export const credentialSourceScenarios = {
     initialCredentialSources: previewInventory,
     actions: [click("Create Credential Source")],
     description:
-      "Choose a built-in preset or approved Connection Template. Static choices reveal a write-only value; OAuth choices reveal the relevant sign-in or compatible Client controls.",
+      "Choose a built-in preset or a Connection Template. Static choices show a write-only field. OAuth choices show sign-in options or compatible Clients.",
   },
   credentialsSourceStatic: {
     group: "Pages/Credentials",

@@ -25,7 +25,7 @@ function issuerDetails(client: OAuthClient) {
       element(
         "p",
         { className: "hint" },
-        "No token URLs are approved. Retire dependent Sources, delete this client and register it again to connect or renew accounts.",
+        "This client has no allowed token URLs. Retire dependent Sources, delete this client and register it again to connect or renew accounts.",
       ),
     );
   }

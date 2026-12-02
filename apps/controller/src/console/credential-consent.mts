@@ -10,7 +10,7 @@ export function isOAuthTemplate(template: ConnectionTemplate): template is OAuth
 }
 
 export function consentSetupProblem(template: OAuthTemplate) {
-  if (!template.current.approved) {
+  if (!template.current.configured) {
     return "Ask an Installation administrator to review and save this template before signing in.";
   }
   if (!template.current.redirectUri) {
@@ -30,6 +30,12 @@ const failures: Record<string, string> = {
   session_required: "Sign in to OCE, then try connecting the account again.",
   invalid_session:
     "OCE could not verify this sign-in attempt. Try again from the same signed-in browser.",
+  callback_mismatch:
+    "The callback URL did not match this sign-in attempt. Ask an administrator to check the URL registered with the provider.",
+  issuer_required:
+    "The shared callback requires the provider to return its issuer in every response. Ask an administrator to check the template’s callback settings.",
+  issuer_mismatch:
+    "OCE could not match the provider’s issuer to this template. Ask an administrator to check the Issuer URL.",
   client_refused:
     "The provider rejected the OAuth client. Ask an administrator to check its registration.",
   exchange_refused:
@@ -232,7 +238,7 @@ export function scopeChoices(
       element(
         "p",
         { className: "hint" },
-        "The server requires a scope outside this Template's approved scopes. Ask an administrator to update it.",
+        "The server requires a scope this template does not allow. Ask an administrator to update the scope limit.",
       ),
     );
   }

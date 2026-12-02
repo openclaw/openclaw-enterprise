@@ -79,7 +79,7 @@ HTTP, HTTPS and all-proxy settings from its environment.
 - For [Template consent](../connection-templates.md#connect-an-account), use a
   manual Template and a Namespace Client with `client_secret_basic` or
   `client_secret_post`. OCC offers only Clients eligible for renewal. Each account
-  has its own Provider and grant. The Gateway uses the approved token URL and
+  has its own Provider and grant. The Gateway uses the original allowed token URL and
   reads the shared Client Secret when renewing.
 - Built-in Codex device login uses its own preset and needs no Template or
   registered Client. Limit testing to controlled accounts.

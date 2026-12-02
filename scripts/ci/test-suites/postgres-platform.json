@@ -241,7 +241,7 @@
         "OAuth client secret mutations refuse an enclosing controller transaction",
         "OAuth client rotation updates its stable private reference across an unknown commit",
         "the worker removes an unpublished OAuth client after interrupted creation",
-        "MCP discovery selects one advertised issuer and saves only the administrator's approved scopes",
+        "MCP discovery selects one advertised issuer and saves the scopes the administrator chose",
         "revoking a browser session while rotation waits prevents the secret from reaching its Driver"
       ]
     },
