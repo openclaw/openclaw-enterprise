@@ -32,6 +32,16 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 type InstalledRuntime = NonNullable<Awaited<ReturnType<typeof loadInstallationFile>>>;
 type SecretCore = ReturnType<typeof useInstallationSecretDriver>["core"];
 
+function matchLabels(labelSelector?: string) {
+  const requirements = (labelSelector ? labelSelector.split(",") : []).map((term) => {
+    assert.match(term, /^[\w./-]+=[\w.-]*$/u, "expected a label equality");
+    const [key, value] = term.split("=");
+    return [key!, value!] as const;
+  });
+  return (labels: unknown) =>
+    requirements.every(([key, value]) => asRecord(labels)?.[key] === value);
+}
+
 async function generateBoxPeerTls(
   t: TestContext,
   podUid: string,
@@ -161,6 +171,7 @@ export async function attachStagedBoxKubernetesHarness(
     placedNamespace: { id: string; name: string; status: "ready"; createdAt: string };
     agentId: string;
     revision: Readonly<AgentRevision>;
+    retainedObjects?: ReturnType<typeof createDedicatedDeployKubernetesFixture>["objects"];
     core: SecretCore;
   },
 ) {
@@ -205,6 +216,12 @@ export async function attachStagedBoxKubernetesHarness(
       clock: undefined,
     },
     (save) => {
+      if (options.retainedObjects) {
+        for (const object of options.retainedObjects.values()) {
+          save(object);
+        }
+        return;
+      }
       save({
         apiVersion: "v1",
         kind: "Namespace",
@@ -329,20 +346,15 @@ export async function attachStagedBoxKubernetesHarness(
     async list(...args: Parameters<KubernetesObjectApi["list"]>) {
       const [, kind, namespace, , , , fieldSelector, labelSelector] = args;
       assert.ok(!fieldSelector, "unsupported field selector");
-      const requirements = (labelSelector ? labelSelector.split(",") : []).map((term) => {
-        assert.match(term, /^[\w./-]+=[\w.-]*$/u, "expected a label equality");
-        const [key, value] = term.split("=");
-        return [key!, value!] as const;
-      });
+      const matches = matchLabels(labelSelector);
       const items = kind === "Pod" ? pods : [...transport.objects.values()];
       return {
         items: items
           .filter((item) => {
-            const labels = asRecord(item.metadata?.labels);
             return (
               item.kind === kind &&
               (namespace === undefined || item.metadata?.namespace === namespace) &&
-              requirements.every(([key, value]) => labels?.[key] === value)
+              matches(item.metadata?.labels)
             );
           })
           .map((item) => structuredClone(item)),
@@ -392,13 +404,32 @@ export async function attachStagedBoxKubernetesHarness(
             );
           },
           async listNamespacedPod(request: { labelSelector?: string; namespace: string }) {
-            if (request.labelSelector?.includes("openclaw.dev/workload-role=gateway")) {
-              return transport.clients.core.listNamespacedPod!({
-                ...request,
-                labelSelector: request.labelSelector,
-              });
+            const matches = matchLabels(request.labelSelector);
+            const selected = pods.filter(
+              (pod) =>
+                pod.metadata?.namespace === request.namespace && matches(pod.metadata?.labels),
+            );
+            const gateway = transport.objects.get(
+              transport.key("Deployment", gatewayName, request.namespace),
+            ) as V1Deployment | undefined;
+            const labels = gateway?.spec?.template?.metadata?.labels;
+            if (!gateway || !matches(labels)) {
+              return { items: structuredClone(selected) };
             }
-            return { items: structuredClone(pods) };
+            // The shared transport builds Gateway status but echoes the selector as labels.
+            const { items } = await transport.clients.core.listNamespacedPod!({
+              namespace: request.namespace,
+              labelSelector: "openclaw.dev/workload-role=gateway",
+            });
+            return {
+              items: [
+                ...structuredClone(selected),
+                ...items.map((pod) => ({
+                  ...pod,
+                  metadata: { ...pod.metadata, labels: structuredClone(labels) },
+                })),
+              ],
+            };
           },
         },
         apps: {
@@ -443,6 +474,7 @@ export async function attachStagedBoxKubernetesHarness(
   return {
     harnessName,
     podUid,
+    retainedObjects: transport.objects,
     getObject: <T extends KubernetesObject>(kind: string, name: string) =>
       transport.objects.get(transport.key(kind, name)) as T | undefined,
     hasObject: (kind: string, name: string) => transport.objects.has(transport.key(kind, name)),
