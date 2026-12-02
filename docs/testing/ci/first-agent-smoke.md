@@ -157,17 +157,24 @@ the dedicated predecessor sweep, retries, or earlier preparation. If
 `gatewayConfigMapToPodCreationMs` is long, investigate remaining preparation,
 channel policy reconciliation, workload creation, or retries. The timestamp
 does not prove a phase start or historical object identity; the snapshot can be
-reused or recreated. Neither interval measures stop or channel duration. The
-test makes one optional named lookup after deployment where applicable.
-`kubectl` can receive the whole object internally, but the command outputs
-selected fields and the test logs only timings.
+reused or recreated. Neither interval measures stop or channel duration.
+
+When the sampled Pod has a controlling ReplicaSet, the test also looks up
+that ReplicaSet by name in the Pod's namespace, in parallel with the ConfigMap.
+If its UID matches the owner reference and its creation falls between ConfigMap
+and Pod creation, `gatewayConfigMapToReplicaSetCreationMs` and
+`gatewayReplicaSetToPodCreationMs` split that gap. These are differences
+between creation timestamps. They do not measure controller execution or Pod
+scheduling, or establish what caused a delay. Both lookups are optional.
+`kubectl` can receive whole objects, but outputs selected fields and the test
+logs only timings.
 
 Two existing deployments show how long the same Codex Agent takes before channels
 are configured. `reader-successor` deploys after the test has withdrawn public
 reader access and removed the old Harness Pod. `codex-after-stop` starts the
 Agent alongside an embedded Agent after both were stopped. Each samples the
 same configuration and Pod timestamps as the channel deployments. The optional
-metadata read happens during the reader retirement or post-start chat check,
+metadata reads happen during the reader retirement or post-start chat check,
 outside the deployment wait. Neither sample adds an artifact phase. The starting
 states differ, so subtracting the timings cannot isolate the cost of channels.
 

@@ -530,20 +530,27 @@ test("gateway timings report bounded intervals from the exact Ready Pod", async 
   const calls = join(directory, "calls");
   const podList = join(directory, "pods.json");
   const snapshotProjection = join(directory, "snapshot-projection");
+  const replicaSetProjection = join(directory, "replicaset-projection");
   await writeFile(
     join(directory, "kubectl"),
     `#!/bin/sh
 printf "%s\\n" "$*" >> "$SMOKE_POD_CALLS"
 case "$6" in
   pods) exec /bin/cat "$SMOKE_POD_LIST" ;;
-  configmap)
+  configmap|replicasets.v1.apps)
     # A quiet parent can still collect stderr. Check the child's open descriptor.
     if [ -d /proc/self/fd ] && ! [ /proc/self/fd/2 -ef /dev/null ]; then
       exit 1
     fi
-    /bin/cat "$SMOKE_SNAPSHOT_PROJECTION"
-    if [ -n "$SMOKE_SNAPSHOT_ERROR" ]; then
-      printf "%s\\n" "$SMOKE_SNAPSHOT_ERROR" >&2
+    if [ "$6" = configmap ]; then
+      /bin/cat "$SMOKE_SNAPSHOT_PROJECTION"
+      error=$SMOKE_SNAPSHOT_ERROR
+    else
+      /bin/cat "$SMOKE_REPLICASET_PROJECTION"
+      error=$SMOKE_REPLICASET_ERROR
+    fi
+    if [ -n "$error" ]; then
+      printf "%s\\n" "$error" >&2
       exit 1
     fi
     ;;
@@ -687,6 +694,63 @@ esac
     stdout: snapshotOutput,
     fields: "revisionToGatewayConfigMapCreationMs=875 gatewayConfigMapToPodCreationMs=1000",
   };
+  // The selected Pod's controller splits a ten-second gap. A Ready predecessor
+  // and a non-controlling reference must not supply the midpoint.
+  const owner = {
+    apiVersion: "apps/v1",
+    kind: "ReplicaSet",
+    name: "unlogged-rs",
+    uid: "4eab3094-c325-4c24-b48a-18a9a5ea5764",
+    controller: true,
+  };
+  const withOwners = (...ownerReferences: unknown[]) => ({
+    ...pod,
+    metadata: { ...pod.metadata, ownerReferences },
+  });
+  const replicaSetOutput = [
+    owner.apiVersion,
+    owner.kind,
+    owner.name,
+    pod.metadata.namespace,
+    owner.uid,
+    "2026-03-02T06:59:56Z",
+    "",
+  ].join("\t");
+  const splitTiming = {
+    ...movedGatewayTiming,
+    submitted: { id: revision, createdAt: "2026-03-02T06:59:48.125Z" },
+    creationMs: 11875,
+    items: [
+      oldPod,
+      withOwners(
+        {
+          ...owner,
+          name: "unlogged-other-rs",
+          uid: "f377231c-8091-4a83-9e13-a716f36cd55b",
+          controller: false,
+        },
+        owner,
+      ),
+    ],
+    snapshot: {
+      name: configMap,
+      stdout: snapshotOutput.replace("06:59:59", "06:59:50"),
+      fields: "revisionToGatewayConfigMapCreationMs=1875 gatewayConfigMapToPodCreationMs=10000",
+    },
+  };
+  const invalidReplicaSets: [label: string, stdout: string, stderr?: string][] = [
+    ["same name, replacement UID", replicaSetOutput.replace(owner.uid, "unlogged-other-uid")],
+    ["wrong namespace", replicaSetOutput.replace(pod.metadata.namespace, "other-namespace")],
+    ["wrong name", replicaSetOutput.replace(owner.name, "other-rs")],
+    ["wrong live API version", replicaSetOutput.replace("apps/v1", "apps/v1beta1")],
+    ["wrong live kind", replicaSetOutput.replace("ReplicaSet", "Deployment")],
+    ["deleting ReplicaSet", replicaSetOutput + "2026-03-02T07:00:01Z"],
+    ["ReplicaSet predates snapshot", replicaSetOutput.replace("06:59:56", "06:59:49")],
+    ["ReplicaSet follows Pod", replicaSetOutput.replace("06:59:56", "07:00:01")],
+    ["invalid ReplicaSet date", replicaSetOutput.replace("2026-03-02", "2026-02-30")],
+    ["oversized ReplicaSet output", replicaSetOutput + "x".repeat(1_024)],
+    ["failed ReplicaSet lookup", replicaSetOutput, "unlogged ReplicaSet failure"],
+  ];
   type GatewayTimingContext =
     ChannelProxyDeployment | "reader-successor" | "codex-after-stop" | undefined;
   const observations: {
@@ -699,6 +763,7 @@ esac
     harnessFields?: string[];
     podName?: string;
     snapshot?: { name: string; stdout?: string; stderr?: string; fields?: string };
+    replicaSet?: { stdout: string; stderr?: string; fields?: string };
   }[] = [
     {
       label: "initial Harness is Ready before Gateway creation",
@@ -743,6 +808,44 @@ esac
       items: [pod],
       snapshot: { name: configMap, stdout, ...(stderr === undefined ? {} : { stderr }) },
     })),
+    {
+      ...splitTiming,
+      label: "exact controlling ReplicaSet splits the selected Pod's configuration gap",
+      replicaSet: {
+        stdout: replicaSetOutput,
+        fields: "gatewayConfigMapToReplicaSetCreationMs=6000 gatewayReplicaSetToPodCreationMs=4000",
+      },
+    },
+    {
+      ...splitTiming,
+      label: "ReplicaSet and Pod created in the same second",
+      replicaSet: {
+        stdout: replicaSetOutput.replace("06:59:56", "07:00:00"),
+        fields: "gatewayConfigMapToReplicaSetCreationMs=10000 gatewayReplicaSetToPodCreationMs=0",
+      },
+    },
+    {
+      ...splitTiming,
+      label: "valid ReplicaSet without a verified snapshot",
+      snapshot: { name: configMap, stdout: splitTiming.snapshot.stdout.replace("true", "false") },
+      replicaSet: { stdout: replicaSetOutput },
+    },
+    ...invalidReplicaSets.map(([label, stdout, stderr]) => ({
+      ...splitTiming,
+      label,
+      replicaSet: { stdout, ...(stderr === undefined ? {} : { stderr }) },
+    })),
+    ...[
+      { label: "non-controlling ReplicaSet", refs: [{ ...owner, controller: false }] },
+      { label: "ambiguous controller", refs: [owner, { ...owner, kind: "Deployment" }] },
+      { label: "malformed controller flag", refs: [owner, { ...owner, controller: "true" }] },
+      { label: "wrong owner kind", refs: [{ ...owner, kind: "Deployment" }] },
+      { label: "wrong owner API", refs: [{ ...owner, apiVersion: "apps/v1beta1" }] },
+      { label: "missing owner UID", refs: [{ ...owner, uid: undefined }] },
+      { label: "owner name is a flag", refs: [{ ...owner, name: "--all-namespaces" }] },
+      { label: "owner name is a path", refs: [{ ...owner, name: "other/name" }] },
+      { label: "owner name exceeds bound", refs: [{ ...owner, name: "x".repeat(254) }] },
+    ].map(({ label, refs }) => ({ ...splitTiming, label, items: [withOwners(...refs)] })),
     {
       label: "mismatched Gateway revision label despite matching mount",
       items: [{ ...pod, metadata: { ...pod.metadata, labels: oldPod.metadata.labels } }],
@@ -899,6 +1002,8 @@ esac
       SMOKE_POD_LIST: podList,
       SMOKE_SNAPSHOT_PROJECTION: snapshotProjection,
       SMOKE_SNAPSHOT_ERROR: undefined,
+      SMOKE_REPLICASET_PROJECTION: replicaSetProjection,
+      SMOKE_REPLICASET_ERROR: undefined,
     },
     async () => {
       // Capture both streams so failed lookups cannot leak identifiers or diagnostics.
@@ -916,8 +1021,12 @@ esac
         for (const observation of observations) {
           await writeFile(podList, JSON.stringify({ items: observation.items }));
           await writeFile(snapshotProjection, observation.snapshot?.stdout ?? "");
+          await writeFile(replicaSetProjection, observation.replicaSet?.stdout ?? "");
           const result = await withEnvironment(
-            { SMOKE_SNAPSHOT_ERROR: observation.snapshot?.stderr },
+            {
+              SMOKE_SNAPSHOT_ERROR: observation.snapshot?.stderr,
+              SMOKE_REPLICASET_ERROR: observation.replicaSet?.stderr,
+            },
             () =>
               readyGateway(stack, agentId, observation.submitted ?? revision, observation.context),
           );
@@ -943,6 +1052,11 @@ esac
           if (observation.snapshot?.fields !== undefined) {
             expected.push(
               `${prefix} sampled gateway configuration snapshot offsets ${observation.snapshot.fields}\n`,
+            );
+          }
+          if (observation.replicaSet?.fields !== undefined) {
+            expected.push(
+              `${prefix} sampled gateway ReplicaSet offsets ${observation.replicaSet.fields}\n`,
             );
           }
           assert.deepEqual(lines.splice(0), expected, observation.label);
@@ -973,18 +1087,33 @@ esac
     "{.metadata.creationTimestamp}",
     "{.metadata.deletionTimestamp}",
   ].join('{"\\t"}');
-  const expectedCalls = observations.flatMap(({ snapshot }) =>
-    snapshot === undefined
-      ? [listPods]
-      : [
-          listPods,
-          `${command} configmap ${snapshot.name} -n ${pod.metadata.namespace} -o jsonpath=${projection}`,
-        ],
-  );
-  assert.deepEqual((await readFile(calls, "utf8")).trimEnd().split("\n"), [
-    ...expectedCalls,
-    listPods,
-  ]);
+  const replicaSetFields = [
+    "{.apiVersion}",
+    "{.kind}",
+    "{.metadata.name}",
+    "{.metadata.namespace}",
+    "{.metadata.uid}",
+    "{.metadata.creationTimestamp}",
+    "{.metadata.deletionTimestamp}",
+  ].join('{"\\t"}');
+  const actual = (await readFile(calls, "utf8")).trimEnd().split("\n");
+  for (const { label, snapshot, replicaSet } of observations) {
+    assert.equal(actual.shift(), listPods, label);
+    // The two optional named reads can finish in either order.
+    const expected: string[] = [];
+    if (snapshot !== undefined) {
+      expected.push(
+        `${command} configmap ${snapshot.name} -n ${pod.metadata.namespace} -o jsonpath=${projection}`,
+      );
+    }
+    if (replicaSet !== undefined) {
+      expected.push(
+        `${command} replicasets.v1.apps ${owner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`,
+      );
+    }
+    assert.deepEqual(actual.splice(0, expected.length).sort(), expected.sort(), label);
+  }
+  assert.deepEqual(actual, [listPods]);
 });
 
 test("the Actions smoke command reports no retirement waits when image setup is missing", async (t) => {
