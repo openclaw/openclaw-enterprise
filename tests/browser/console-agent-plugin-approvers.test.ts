@@ -1179,6 +1179,34 @@ test("Saved tool enablement keeps keyboard focus when its name loads", async (t)
   assert.deepEqual(writes, [], "keyboard navigation and discovery must not write the Agent");
 });
 
+test("Saved tool reviewer button keeps keyboard focus when the tool name loads", async (t) => {
+  const { page, dialog, row, summary, tool, detailsUrl, held } = await heldSavedPluginTools(
+    t,
+    "insert",
+  );
+  const input = page.locator("#agent-plugins");
+  const draft = await input.inputValue();
+  const jump = row.getByRole("button", { name: "Set reviewer for all tools", exact: true });
+  const reviewer = dialog.getByRole("combobox", { name: "Alpha default reviewer", exact: true });
+
+  await summary.press("Enter");
+  await row
+    .getByRole("combobox", { name: `${tool.id} require approval for`, exact: true })
+    .press("Tab");
+  assert.ok(await jump.evaluate(hasVisibleFocus), "Tab reaches the saved tool's reviewer button");
+
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  await summary.getByText(tool.name, { exact: true }).waitFor();
+  assert.ok(await jump.evaluate(hasVisibleFocus), "Focus stays on the same tool's reviewer button");
+
+  await page.keyboard.press("Enter");
+  assert.ok(
+    await reviewer.evaluate(hasVisibleFocus),
+    "Enter reaches the plugin's default reviewer",
+  );
+  assert.equal(await input.inputValue(), draft);
+});
+
 test("The first click toggles a saved plugin when tools load during the press", async (t) => {
   const { page, path, dialog, summary, pluginId, tool, detailsUrl, held } =
     await heldSavedPluginTools(t, "same");
