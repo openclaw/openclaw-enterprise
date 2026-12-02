@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-02
-last_updated_session: authoring-run/2c5d93ea-2764-4922-9c0b-5624bbb5138b
+last_updated_session: authoring-run/bc6302b3-6f51-4ff0-9182-c43c3f77f50d
 ---
 
 # Credential source lifecycle flow
@@ -93,7 +93,7 @@ OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding or
 
 [Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a different Source, a Sandbox and a static Bearer or verified manual OAuth Template with explicit methods and DNS hosts on port 443. Each direct binding names its Source and environment variable. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and direct requests that match public Plugin or repository requests. OAuth also requires active matching consent.
 
-- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) requires one executable grant per direct destination. OCC replaces its port grant with HTTP rules, retaining approved model requests. A direct `GET` without `HEAD` gets an explicit `HEAD` deny. For REST Plugin reads, a `GET` rule permits `HEAD`. Manual OAuth Templates must cover `HEAD` on that host, port and full path.
+- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) requires one executable grant per direct destination. HTTP rules replace the port grant and retain approved model requests. The compiler denies `HEAD` on direct `GET`-only routes, including subtree bases. Admission rejects conflicting `HEAD` grants on new revisions. Saved policies still compile for withdrawal and Stop. The Proxy verifies the effective denials. A REST Plugin `GET` also permits `HEAD`. Its Template must cover `HEAD` on that host, port and full path.
 - [Strands Box](strands-box-companion.md#managed-source-startup) pairs a dedicated Codex Agent with its static OpenAI preset Source through `agentGrants`. The only model route is `POST api.openai.com:443/v1/responses`. The [Box qualifier](../../apps/controller/src/composition/strands-box-credential-admission.ts) admits direct routes on configured port-443 endpoints. It rejects prefixes that overlap another binding or public route. Network and injection policies both use `subject: "agent"`.
 
 OCC rechecks model, Plugin and direct Template versions together. A mismatch returns `409`. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) also locks the model Template version through commit or returns `409`. Other Templates can change after the recheck. The revision saves the versions and approved requests. Later Template edits require a new deployment to change those requests.
@@ -211,6 +211,8 @@ For retry failures, check the audit and `credential.resolution_failed` or `crede
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 06:10: Explain how OpenShell qualifies new HEAD grants and retains saved policies for withdrawal. (authoring-run/bc6302b3-6f51-4ff0-9182-c43c3f77f50d - 14b6616ff80d8b6b00fa84be14b4894014c6eb6d)
 
 - 2026-12-02 01:16: Trace model and direct admission, delivery and withdrawal on OpenShell and Box. (authoring-run/2c5d93ea-2764-4922-9c0b-5624bbb5138b - d84900f70471d1384d78c30970155c90cee92ad8)
 

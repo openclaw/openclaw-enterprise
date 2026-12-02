@@ -1887,7 +1887,7 @@ test("OpenShell Dedicated Codex forwards direct credential placeholders through 
       assert.equal(
         args.some((arg) => arg.includes("ignore_default_excludes")),
         false,
-        "ignore_default_excludes must remain false (unset)",
+        "the launch leaves ignore_default_excludes at the Codex default (true in 0.164.0)",
       );
       assert.equal(
         Object.hasOwn(env, CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT),

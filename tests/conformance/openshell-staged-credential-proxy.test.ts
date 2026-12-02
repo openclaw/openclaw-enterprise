@@ -4494,33 +4494,49 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     false,
   );
 
-  // When HEAD is explicitly admitted alongside GET, no HEAD deny_rules entry is emitted.
-  const withHead: DeploymentRequestMatch = {
-    binary: "/usr/bin/curl",
-    host: "api.stripe.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "HEAD", path: "/v1/charges/**" },
+  const head = (path: string): DeploymentRequestMatch => ({
+    ...directGetSubtree,
+    requestPolicy: { type: "http", method: "HEAD", path },
+  });
+  const stageDirect = (requests: DeploymentRequestMatch[], active?: ReadonlySet<string>) => {
+    const headRevision = {
+      ...revision,
+      credentialDeployment: {
+        ...revision.credentialDeployment,
+        networkAccessPolicy: { allowed: [modelRequest, ...requests] },
+        injectionPolicies: [
+          { bindingRef: modelBinding.bindingRef, allowedRequests: [modelRequest] },
+          { bindingRef: directBinding.bindingRef, allowedRequests: requests },
+        ],
+      },
+    };
+    const staged = stagedCredentialPolicies(
+      { version: 1, network_policies: {} },
+      headRevision,
+      headRevision.sandboxPolicy,
+      active,
+    ).admitted;
+    return Object.values(record(staged.network_policies)).flatMap(
+      (rule) => (record(rule).endpoints as Wire[] | undefined) ?? [],
+    );
   };
-  const headRevision = {
-    ...revision,
-    credentialDeployment: {
-      ...revision.credentialDeployment,
-      networkAccessPolicy: { allowed: [modelRequest, directGetSubtree, withHead] },
-      injectionPolicies: [
-        { bindingRef: modelBinding.bindingRef, allowedRequests: [modelRequest] },
-        { bindingRef: directBinding.bindingRef, allowedRequests: [directGetSubtree, withHead] },
-      ],
-    },
-  };
-  const headAdmitted = stagedCredentialPolicies(
-    { version: 1, network_policies: {} },
-    headRevision,
-    headRevision.sandboxPolicy,
-  ).admitted;
-  const headEndpoint = Object.values(record(headAdmitted.network_policies))
-    .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
-    .find((endpoint) => endpoint.host === "api.stripe.com")!;
-  assert.equal(headEndpoint.deny_rules, undefined);
+  const subtree = (requests: DeploymentRequestMatch[]) =>
+    stageDirect(requests).find((endpoint) => endpoint.path === "/v1/charges/**")!;
+
+  // A retained revision may predate the admission check. Its deny must survive a render,
+  // and removing the direct binding must still leave only the model route.
+  const daily = head("/v1/charges/daily");
+  const shadowed = [directGetSubtree, daily];
+  assert.deepEqual(subtree(shadowed).deny_rules, subtreeEndpoint.deny_rules);
+  assert.deepEqual(
+    stageDirect(shadowed, new Set([modelBinding.bindingRef])).map(({ host }) => host),
+    ["api.openai.com"],
+  );
+  // A same-path or inherited HEAD grant removes the deny from the GET subtree.
+  assert.equal(subtree([directGetSubtree, head("/v1/charges/**")]).deny_rules, undefined);
+  const inherited = subtree([daily, directGetSubtree, head("/v1/**")]);
+  assert.equal(inherited.deny_rules, undefined);
+  assert.ok((inherited.rules as Wire[]).some((rule) => record(rule.allow).method === "HEAD"));
 
   // Wildcard-host L4 addition overlapping direct route host on port 443 is refused.
   assert.throws(

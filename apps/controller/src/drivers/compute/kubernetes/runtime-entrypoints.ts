@@ -4712,9 +4712,10 @@ function shellNodeCaArguments() {
 }${
     directCredentialShellEnv
       ? String.raw`
-// Codex's default shell_environment_policy strips KEY, SECRET, and TOKEN names from shell tools.
-// Explicitly set only the admitted direct credential placeholders validated by the supervisor,
-// keeping ignore_default_excludes=false so model, proxy, and auth variables stay excluded.
+// Codex 0.164.0 strips KEY, SECRET, and TOKEN names from shell tools only when
+// shell_environment_policy.ignore_default_excludes=false is set, which this launch does not set.
+// Explicitly set the admitted direct credential placeholders validated by the supervisor so
+// shell tools receive them under either default.
 function shellDirectPlaceholderArguments() {
   const raw = process.env.${CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT};
   if (raw === undefined) return [];
