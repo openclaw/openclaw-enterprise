@@ -8,6 +8,8 @@ on:
         default: ""
         description: Approved Release OCE checkout.
     outputs:
+      upload-outcome:
+        value: ${{ jobs.build.outputs.upload-outcome }}
       artifact-id:
         value: ${{ jobs.build.outputs.artifact-id }}
       archive-sha256:
@@ -29,6 +31,7 @@ jobs:
     # The helper bounds the build to 40 minutes, leaving time for export and upload.
     timeout-minutes: 60
     outputs:
+      upload-outcome: ${{ steps.upload.outcome }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       archive-sha256: ${{ steps.build.outputs.archive-sha256 }}
       source-sha: ${{ steps.build.outputs.source-sha }}

@@ -367,10 +367,10 @@ export function createK3dImageAdmission(
   { k3dNodeImageCheck, assertK3dImageReference, importImageIntoK3dNodes }: NodeImages,
   fixtureLanes: ReadonlySet<string>,
 ) {
-  async function assertK3dNativeImage(
+  async function assertImportedConfig(
     cluster: ImageCluster,
     reference: string,
-    selection: NativeImageSelection,
+    configDigest: string,
     envName: string,
   ) {
     const digest = `sha256:${immutableDigest(reference)}`;
@@ -382,7 +382,7 @@ export function createK3dImageAdmission(
       );
       if (
         `sha256:${createHash("sha256").update(stdout).digest("hex")}` !== digest ||
-        manifestConfigDigest(stdout) !== selection.configDigest
+        manifestConfigDigest(stdout) !== configDigest
       ) {
         throw new Error(
           `${envName} imported manifest does not match the selected native config on ${node}.`,
@@ -392,7 +392,7 @@ export function createK3dImageAdmission(
       const criImage: unknown = JSON.parse(result.stdout);
       const status = asRecord(asRecord(criImage)?.status);
       if (
-        status?.id !== selection.configDigest ||
+        status?.id !== configDigest ||
         !Array.isArray(status.repoDigests) ||
         !status.repoDigests.includes(reference)
       ) {
@@ -434,7 +434,7 @@ export function createK3dImageAdmission(
       const { reference, hostImageId } = existing;
       await assertK3dImageReference(state.lane, cluster, reference, envName);
       if (nativeSelection) {
-        await assertK3dNativeImage(cluster, reference, nativeSelection, envName);
+        await assertImportedConfig(cluster, reference, nativeSelection.configDigest, envName);
       }
       return Object.assign(existing, { reference, hostImageId });
     }
@@ -539,12 +539,12 @@ export function createK3dImageAdmission(
     }
     await assertK3dImageReference(state.lane, cluster, runtimeReference, envName);
     if (nativeSelection) {
-      await assertK3dNativeImage(cluster, runtimeReference, nativeSelection, envName);
+      await assertImportedConfig(cluster, runtimeReference, nativeSelection.configDigest, envName);
     }
     const admitted = Object.assign(resource, { reference: runtimeReference });
     await markResourceReady(statePath, state, admitted);
     return admitted;
   }
 
-  return { registerImageInK3d };
+  return { registerImageInK3d, assertImportedConfig };
 }

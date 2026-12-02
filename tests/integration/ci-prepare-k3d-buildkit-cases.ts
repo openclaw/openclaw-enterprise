@@ -139,25 +139,14 @@ export function registerBuildKitCases() {
     assertReadOnlyBuildKitCache(t, "gateway-routing", {}));
 }
 
-export function registerVerifiedRuntimePublicationCase() {
-  test("preselected runtime preparation publishes the verified host image for Docker relays", async (t) => {
-    const preload = join(await fixture(t), "runtime-selection.mjs");
-    const commands = await fixtureImageCommands(t, "local-digest", "k3d-model", {
-      NODE_OPTIONS: `--import=${preload}`,
-      NODE_BASE_IMAGE: nodeBaseImage,
-      OCC_TEST_PRODUCTION_CONTROLLER_IMAGE: immutableImage,
-      OPENAI_API_KEY: "test-only-key",
-      OCC_TEST_OPENAI_MODEL: "test-model",
-      OCC_TEST_KUBERNETES_GATEWAY_IMAGE: immutableImage,
-      OCC_TEST_KUBERNETES_AGENT_IMAGE: immutableImage,
-      OCC_TEST_KUBERNETES_CODEX_VERSION: "0.164.0",
-    });
-    // Exercise the real preparation CLI, image verification and environment publication.
-    // Routing installation and seccomp generation are separate from image selection.
-    const prepareUrl = new URL("../../scripts/ci/prepare.ts", import.meta.url).href;
-    await writeFile(
-      preload,
-      `import { registerHooks } from "node:module";
+export async function runtimeSelectionPreload(t: TestContext) {
+  const preload = join(await fixture(t), "runtime-selection.mjs");
+  // Exercise the real preparation CLI, image verification and environment publication.
+  // Routing installation and seccomp generation are separate from image selection.
+  const prepareUrl = new URL("../../scripts/ci/prepare.ts", import.meta.url).href;
+  await writeFile(
+    preload,
+    `import { registerHooks } from "node:module";
 export async function prepareGatewayRouting() { return { env: {} }; }
 export async function prepareCodexSeccompProfile() { return { profileName: "fixture-profile", nodes: [] }; }
 registerHooks({
@@ -170,7 +159,23 @@ registerHooks({
   },
 });
 `,
-    );
+  );
+  return preload;
+}
+
+export function registerVerifiedRuntimePublicationCase() {
+  test("preselected runtime preparation publishes the verified host image for Docker relays", async (t) => {
+    const preload = await runtimeSelectionPreload(t);
+    const commands = await fixtureImageCommands(t, "local-digest", "k3d-model", {
+      NODE_OPTIONS: `--import=${preload}`,
+      NODE_BASE_IMAGE: nodeBaseImage,
+      OCC_TEST_PRODUCTION_CONTROLLER_IMAGE: immutableImage,
+      OPENAI_API_KEY: "test-only-key",
+      OCC_TEST_OPENAI_MODEL: "test-model",
+      OCC_TEST_KUBERNETES_GATEWAY_IMAGE: immutableImage,
+      OCC_TEST_KUBERNETES_AGENT_IMAGE: immutableImage,
+      OCC_TEST_KUBERNETES_CODEX_VERSION: "0.164.0",
+    });
     const result = await commands.prepare();
     assert.equal(result.status, 0, result.stderr);
     const state = await commands.readState();

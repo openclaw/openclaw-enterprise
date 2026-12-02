@@ -53,6 +53,74 @@ const bulkReadSize = 256 * 1024;
 const architecture = process.arch === "x64" ? "amd64" : process.arch;
 const docker = () => process.env.OCC_DOCKER_BIN ?? "docker";
 
+export function assertScheduledK3d(job: "k3d-model" | "k3d-model-overrides") {
+  const repository = "openclaw/openclaw-enterprise";
+  const env = process.env;
+  assert.ok(
+    env.GITHUB_ACTIONS === "true" &&
+      env.GITHUB_REPOSITORY === repository &&
+      env.GITHUB_REF === "refs/heads/main" &&
+      env.GITHUB_REF_TYPE === "branch" &&
+      env.GITHUB_EVENT_NAME === "schedule" &&
+      env.GITHUB_RUN_ATTEMPT === "1" &&
+      env.GITHUB_JOB === job &&
+      env.GITHUB_WORKFLOW_REF ===
+        `${repository}/.github/workflows/full-integration.yml@refs/heads/main`,
+    "k3d runtime selection requires the scheduled Full Integration job on main.",
+  );
+}
+
+// Validate the producer before the lane action can download anything or infer a local build.
+function verifyScheduledK3dSelection() {
+  const env = process.env;
+  const images = record(JSON.parse(env.IMAGE_SELECTION!));
+  const gateway = env.OCC_TEST_KUBERNETES_GATEWAY_IMAGE ?? "";
+  const agent = env.OCC_TEST_KUBERNETES_AGENT_IMAGE ?? "";
+  const useArtifact = !gateway && !agent;
+  assertScheduledK3d(useArtifact ? "k3d-model" : "k3d-model-overrides");
+  assert.ok(
+    (images["gateway-image"] ?? "") === gateway &&
+      (images["agent-image"] ?? "") === agent &&
+      images["use-runtime-artifact"] === String(useArtifact),
+    "k3d Gateway image configuration changed after selection.",
+  );
+  if (!useArtifact) {
+    return;
+  }
+  const producer = record(JSON.parse(env.RUNTIME_PRODUCER!));
+  const outputs = record(producer.outputs ?? {});
+  const upload = outputs["upload-outcome"];
+  const id = outputs["artifact-id"];
+  const digest = outputs["archive-sha256"];
+  const source = outputs["source-sha"];
+  const run = outputs["run-id"];
+  const attempt = outputs["producer-attempt"];
+  // A failed or interrupted upload might already have published an artifact.
+  if (
+    ((producer.result === "skipped" && (upload === undefined || upload === "")) ||
+      (producer.result === "failure" && upload === "skipped")) &&
+    [id, digest, source, run, attempt].every((value) => value === undefined || value === "")
+  ) {
+    return;
+  }
+  assert.ok(
+    producer.result === "success" &&
+      upload === "success" &&
+      typeof id === "string" &&
+      integerPattern.test(id) &&
+      typeof digest === "string" &&
+      /^[a-f0-9]{64}$/.test(digest) &&
+      typeof source === "string" &&
+      shaPattern.test(source) &&
+      source === env.GITHUB_SHA &&
+      typeof run === "string" &&
+      integerPattern.test(run) &&
+      run === env.GITHUB_RUN_ID &&
+      attempt === env.GITHUB_RUN_ATTEMPT,
+    "Shared runtime producer result or artifact outputs are invalid or incomplete.",
+  );
+}
+
 export function runtimeArtifactSelection(env: NodeJS.ProcessEnv) {
   const selection = {
     directory: env.OCC_CI_RUNTIME_ARTIFACT_DIRECTORY,
@@ -572,6 +640,7 @@ export async function prepareRuntimeArtifactLayout(
 export async function loadRuntimeArtifact(
   selection: RuntimeSelection & { tag: string },
   deadlineMs?: number,
+  beforeLoad?: () => Promise<() => Promise<void>>,
 ) {
   const { tag } = selection;
   verifyContext(selection, deadlineMs);
@@ -606,11 +675,19 @@ export async function loadRuntimeArtifact(
     );
     assert.equal(record(raw.config).digest, verified.configDigest);
     assertRuntimeArtifactTagAvailable(tag, deadlineMs);
-    await command(
-      docker(),
-      ["image", "load", "--input", dockerArchive],
-      importTimeout(deadlineMs, 20 * 60_000),
-    );
+    const disarm = await beforeLoad?.();
+    let timeout;
+    try {
+      // Journal I/O consumes the same deadline. Only undo custody before dispatch.
+      if (disarm) {
+        assertRuntimeArtifactTagAvailable(tag, deadlineMs);
+      }
+      timeout = importTimeout(deadlineMs, 20 * 60_000);
+    } catch (error) {
+      await disarm?.();
+      throw error;
+    }
+    await command(docker(), ["image", "load", "--input", dockerArchive], timeout);
     await rm(importDirectory, { recursive: true });
     const inspected: unknown = JSON.parse(
       execFileSync(docker(), ["image", "inspect", tag], {
@@ -724,9 +801,13 @@ async function build(directory: string) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [operation, flag, directory, ...extra] = process.argv.slice(2);
-  assert.ok(
-    operation === "build" && flag === "--output" && directory && extra.length === 0,
-    "Usage: runtime-artifact.ts build --output DIR",
-  );
-  await build(resolve(directory));
+  if (operation === "verify-k3d" && flag === undefined) {
+    verifyScheduledK3dSelection();
+  } else {
+    assert.ok(
+      operation === "build" && flag === "--output" && directory && extra.length === 0,
+      "Usage: runtime-artifact.ts build --output DIR | verify-k3d",
+    );
+    await build(resolve(directory));
+  }
 }

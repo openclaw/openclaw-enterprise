@@ -45,6 +45,7 @@ type CommandState = {
   tag?: string;
   controller?: string;
   runtime?: string;
+  runtimeConfig?: string;
   importedNodes?: NodeState<boolean>;
   routeLookups?: number;
   aliases?: NodeState<string>;
@@ -125,7 +126,11 @@ async function fakeCommand({
   const postgresContainerId = (project: string) =>
     createHash("sha256").update(project).digest("hex");
   const configId = "sha256:" + "b".repeat(64);
-  const manifestDigest = "sha256:" + "c".repeat(64);
+  const manifest =
+    state.runtimeConfig && JSON.stringify({ config: { digest: state.runtimeConfig } });
+  const runtimeDigest = manifest && "sha256:" + createHash("sha256").update(manifest).digest("hex");
+  const importedRuntime = state.runtime && state.tag === state.runtime;
+  const manifestDigest = (importedRuntime && runtimeDigest) || "sha256:" + "c".repeat(64);
   // The node of this fixture's cluster that a container name refers to, as one of the
   // fixed keys "server-0" and "agent-0" (undefined for any other name). Per-node state
   // is keyed by it, never by the command's own argument.
@@ -437,19 +442,28 @@ async function fakeCommand({
           "synthetic-build-output\n",
       );
     }
-    // The cache-only probe reports each image's config digest. In the engine-*
-    // scenarios the cache resolves to images the engine may hold: engine-holds-images
-    // holds both; the others fail one step of the probe.
+    if (scenario === "artifact-import" && equals(args.slice(0, 3), ["image", "load", "--input"])) {
+      const [tag, config] = readFileSync(argument(3), "utf8").split("\n");
+      assert.ok(tag && config);
+      state.runtimeConfig = config;
+      assert.match(tag, /^localhost\/openclaw-ci-image-.*\/runtime:local$/);
+      state.runtime = tag;
+      return finish();
+    }
     // Artifact validation can fail before a runtime tag is created. Model the
     // Docker absence boundary; the real importer checks source/run/digest identity.
     if (
       scenario === "artifact-import" &&
+      ![state.runtime, state.controller].includes(args.at(-1)) &&
       ((equals(args.slice(0, 2), ["image", "inspect"]) && args[2]?.startsWith("localhost/")) ||
         (equals(args.slice(0, 3), ["image", "rm", "-f"]) && args[3]?.startsWith("localhost/")))
     ) {
       stderr("Error response from daemon: No such image: " + args.at(-1) + "\n");
       return exit(1);
     }
+    // The cache-only probe reports each image's config digest. In the engine-*
+    // scenarios the cache resolves to images the engine may hold: engine-holds-images
+    // holds both; the others fail one step of the probe.
     const heldImages = {
       controller: "sha256:" + "d".repeat(64),
       runtime: "sha256:" + "e".repeat(64),
@@ -560,7 +574,11 @@ async function fakeCommand({
       }
       return finish();
     }
-    if (equals(args.slice(0, 2), ["buildx", "build"]) && args.includes("--target")) {
+    if (
+      (equals(args.slice(0, 2), ["buildx", "build"]) ||
+        (scenario === "artifact-import" && args[0] === "build")) &&
+      args.includes("--target")
+    ) {
       assert.equal(args[args.indexOf("--target") + 1], "runtime");
       if (scenario === "controller-build-failed") {
         // The tag is owned before the build; cleanup must still remove it.
@@ -613,9 +631,14 @@ async function fakeCommand({
       state.tag = tag;
       return finish();
     }
-    if (state.runtime && equals(args, ["image", "inspect", state.runtime])) {
-      // A source-built runtime can enter the same export path as the fixture image.
-      state.tag = state.runtime;
+    if (
+      (state.runtime && equals(args, ["image", "inspect", state.runtime])) ||
+      (scenario === "artifact-import" &&
+        state.controller &&
+        equals(args, ["image", "inspect", state.controller]))
+    ) {
+      // Owned local images enter the same export path as the fixture image.
+      state.tag = argument(2);
       return finish("[]\n");
     }
     if (equals(args, ["image", "inspect", state.tag])) {
@@ -817,6 +840,13 @@ async function fakeCommand({
         }
         return finish("Client:\n  Version:  v2.1.5-k3s1\n\nServer:\n  Version:  v2.1.5-k3s1\n");
       }
+      if (
+        importedRuntime &&
+        manifest &&
+        equals(args.slice(2), ["ctr", "-n", "k8s.io", "content", "get", manifestDigest])
+      ) {
+        return finish(manifest);
+      }
       const ctr = ["ctr", "-n", "k8s.io", "images"];
       if (equals(args.slice(2), [...ctr, "list"])) {
         if (scenario === "hung-ctr-list" && node === "agent-0") {
@@ -869,7 +899,13 @@ async function fakeCommand({
       if (
         equals(args.slice(2, 7), [...ctr, "rm"]) &&
         args.length === 8 &&
-        [state.tag, alias].includes(args[7])
+        ([state.tag, alias].includes(args[7]) ||
+          (scenario === "artifact-import" &&
+            state.runtime &&
+            [
+              state.runtime,
+              state.runtime.replace(/:local$/, `@${runtimeDigest || manifestDigest}`),
+            ].includes(argument(7))))
       ) {
         return finish();
       }
@@ -908,7 +944,7 @@ async function fakeCommand({
           repoDigests: (string | number)[] | string;
           pinned?: boolean | string;
         } = {
-          id: configId,
+          id: (importedRuntime && state.runtimeConfig) || configId,
           repoDigests: [alias],
           pinned:
             state.pinned?.[node] === true &&
