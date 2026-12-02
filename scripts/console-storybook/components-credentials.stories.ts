@@ -140,3 +140,4 @@ export const DirectApiCredentialsLoading = story("credentialsDirectLoading");
 export const DirectApiCredentialsDenied = story("credentialsDirectDenied");
 export const DirectApiCredentialsError = story("credentialsDirectError");
 export const DirectApiCredentialsStopRequired = story("credentialsDirectStopRequired");
+export const DirectApiCredentialsRefusedSave = story("credentialsDirectRefusedSave");

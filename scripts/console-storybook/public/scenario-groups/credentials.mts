@@ -868,6 +868,30 @@ export function credentialsScenarios({
       description:
         "Reserved environment variable names fail client-side validation before sending a PATCH, while an unavailable withdrawal status read shows Unavailable with a Refresh status retry button.",
     },
+    credentialsDirectRefusedSave: {
+      group: "Components/Credentials",
+      name: "Direct API credentials, refused save",
+      path: `${draft}&tab=credentials`,
+      initialCredentialSources: directTemplateSources,
+      credentialSources: [
+        {
+          sourceId: "cs_00000000-0000-4000-8000-000000000021",
+          environment: "REPORTS_TOKEN",
+        },
+      ],
+      rules: [
+        {
+          suffix: "/agents/agt_00000000-0000-4000-8000-000000000001",
+          method: "PATCH",
+          status: 409,
+          code: "RESOURCE_CONFLICT",
+          message: "Credential bindings require distinct environment variables.",
+        },
+      ],
+      actions: [click("Save direct API credentials")],
+      description:
+        "The API refuses the direct API credential save with a conflict. The card shows the API's own sentence, not a generic conflict message, and keeps the rows for correction.",
+    },
     credentialsDirectStopRequired: {
       group: "Components/Credentials",
       name: "Direct API credentials, Stop required and revoked states",

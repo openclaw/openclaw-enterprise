@@ -118,6 +118,7 @@ import {
   agentSaveDenial,
   agentSaveGap,
   describeFailure,
+  explainedConflict,
   message,
   rejectionMessage,
   assertReadableConfiguration,
@@ -2428,6 +2429,7 @@ export async function renderAgentDetail(
   // Shown once by the tab a draft refresh rebuilds after a save (finding 1445).
   let savedNotice = "";
   let directCredentialsSavedNotice = "";
+  let directCredentialsSavedTone: "warning" | null = null;
   let activityPanel = deploymentStatus;
   let invalidateActivity: ((cause: unknown) => void) | undefined;
   let acceptActivity: ((record: AgentDeploymentStatusWire) => void) | undefined;
@@ -5780,6 +5782,7 @@ export async function renderAgentDetail(
     } finally {
       savedNotice = "";
       directCredentialsSavedNotice = "";
+      directCredentialsSavedTone = null;
     }
     if (!context.isCurrent()) {
       return;
@@ -7095,6 +7098,7 @@ export async function renderAgentDetail(
         { role: "status", className: "hint" },
         directCredentialsSavedNotice,
       );
+      setStatusTone(directFeedback, directCredentialsSavedTone);
       const shownDirectSavedNotice = directCredentialsSavedNotice;
       const sayDirect = (text: string, tone: "danger" | "warning" | null = null) => {
         setStatusTone(directFeedback, tone);
@@ -7216,6 +7220,8 @@ export async function renderAgentDetail(
         directEditor.setDisabled(true);
         sayDirect("Saving direct API credentials…");
         let mutationStarted = false;
+        let saved: ReturnType<typeof agentForPage> | null = null;
+        let grantingSourceId: string | undefined;
         try {
           const current = await readAgent();
           if (!context.isCurrent()) {
@@ -7241,9 +7247,11 @@ export async function renderAgentDetail(
           ) {
             throw new Error("The response did not confirm this Agent’s direct API credentials.");
           }
+          saved = updated;
           if (directEntries.length > 0 && context.installationAdmin !== false) {
             sayDirect("Direct API credentials saved. Checking credential source access…");
             for (const entry of directEntries) {
+              grantingSourceId = entry.sourceId;
               await ensureCredentialOperateBinding(context, current, {
                 kind: "credential_source",
                 namespaceId,
@@ -7273,11 +7281,26 @@ export async function renderAgentDetail(
             context.onExpired();
             return;
           }
+          if (saved && grantingSourceId !== undefined) {
+            // The Agent already holds the new list: only this Agent's access grant failed. The
+            // form is saved, and the deploy checks the grant again.
+            const reason =
+              grantProblemFor(failure.status) === "refused"
+                ? "The request to grant it was refused; an Installation administrator can grant it."
+                : describeFailure(error);
+            context.drafts.forget("directCredentials");
+            data.setDirectCredentialsUnsaved(false);
+            directCredentialsSavedNotice = `Direct API credentials saved, but this Agent’s access to ${grantingSourceId} is not confirmed. ${reason} Deploy checks it again.`;
+            directCredentialsSavedTone = "warning";
+            await refreshDraftInPlace({ agent: saved, focus: "Save direct API credentials" });
+            return;
+          }
           const namedDirectSource = directEntries
             .map((entry) => credentialSourceOperateDenial(error, entry.sourceId))
             .find((reason) => reason !== undefined);
           sayDirect(
             namedDirectSource ??
+              explainedConflict(error) ??
               rejectionMessage(refusedSave(error, "agent", mutationStarted), mutationStarted),
             "danger",
           );
