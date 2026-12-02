@@ -159,6 +159,8 @@ deletion steps.
 
 ## Stock launcher preview
 
+Build and verify the matching image with [Build the stock Strands Box companion](../../guides/integrations/build-strands-box-companion.md).
+
 Use a separate, operator-controlled installation for this preview. The stock
 launcher binds one Kubernetes namespace and refuses revisions in any other
 namespace (`SANDBOX_HARNESS_UNSUPPORTED`).
