@@ -26,7 +26,7 @@ import {
 } from "../helpers/ci-keycloak-realm.ts";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { createBackendFixture } from "../helpers/postgres-backend-runtime.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, within } from "../helpers/wait-for.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
@@ -102,7 +102,9 @@ test(
         controllerOptions: { oauthIssuer: controlled.operations },
       });
     const deliveries: { version: string; due: boolean }[] = [];
-    await installDeviceTokenService(
+    let deliveriesToFail = 2;
+    let beforeDeliveryFailure: (() => void) | undefined;
+    const { owner, instanceId } = await installDeviceTokenService(
       controller,
       state,
       secrets,
@@ -113,7 +115,9 @@ test(
         );
         assert.ok(custody);
         deliveries.push({ version, due: custody.due });
-        if (deliveries.length < 3) {
+        if (deliveriesToFail > 0) {
+          deliveriesToFail--;
+          beforeDeliveryFailure?.();
           throw new CredentialDeliveryFailedError();
         }
       },
@@ -248,6 +252,7 @@ test(
     assert.ok(stateValue);
     let grantType: string | null = null;
     let refreshCalls = 0;
+    let issuedLifetime = 120;
     let refreshScopes = "read issuer.default";
     const exchangeReached = Promise.withResolvers<void>();
     const resumeExchange = Promise.withResolvers<void>();
@@ -274,7 +279,7 @@ test(
       return Response.json({
         access_token: randomUUID(),
         token_type: "Bearer",
-        expires_in: 120,
+        expires_in: issuedLifetime,
         refresh_token: randomUUID(),
         scope: grantType === "authorization_code" ? "read issuer.default" : refreshScopes,
       });
@@ -375,7 +380,213 @@ test(
     assert.equal(deliveries[2]?.version, deliveries[0]?.version);
     assert.equal((await schedule())?.due, false);
 
-    refreshScopes = "read issuer.default later.addition";
+    // Include xmin so a redundant write of the same schedule is visible.
+    const readScheduleRow = async () => {
+      const { rows } = await pool.query<{
+        scheduled_version: string | null;
+        due: boolean | null;
+        next_refresh_at: string | null;
+        write_id: string;
+        granted_scopes: string[];
+      }>(
+        `SELECT scheduled_version, next_refresh_at <= now() AS due,
+                next_refresh_at::text AS next_refresh_at, xmin::text AS write_id,
+                (SELECT oauth_granted_scopes FROM occ.credential_sources
+                 WHERE namespace_id=$1 AND id=$2) AS granted_scopes
+         FROM occ.connection_token_custody WHERE namespace_id=$1 AND credential_source_id=$2`,
+        [namespaceId, source.id],
+      );
+      assert.equal(rows.length, 1);
+      assert.ok(rows[0]);
+      return rows[0];
+    };
+
+    const deliveryFailed = (error: unknown) =>
+      error instanceof CredentialDeliveryFailedError && error.credentialUpdated;
+    // Hold one API owner's notification until a read on the other owner has
+    // renewed its expired grant. SQL still points to the original grant.
+    for (const outcome of [
+      "newer fails",
+      "both succeed",
+      "older fails",
+      "cleanup read fails with an earlier timer",
+      "cleanup read fails with a later timer",
+    ] as const) {
+      await t.test(`out-of-order OAuth notifications when ${outcome}`, async (st) => {
+        const olderFails = outcome === "older fails";
+        const earlierTimer = outcome === "cleanup read fails with an earlier timer";
+        const laterTimer = outcome === "cleanup read fails with a later timer";
+        const cleanupFails = earlierTimer || laterTimer;
+        const newerFails = outcome === "newer fails" || cleanupFails;
+        issuedLifetime = earlierTimer ? 120 : 3_600;
+        const seed = await rotate();
+        assert.equal(seed.statusCode, 200, seed.body);
+        const start = await schedule();
+        assert.ok(start?.scheduledVersion);
+        assert.equal(start.due, false);
+        const ref = {
+          kind: "oauth_refresh_token" as const,
+          namespaceId,
+          sourceId: source.id,
+          secret: start.secret,
+        };
+        const exchangesBefore: number = refreshCalls;
+        const offset = deliveries.length;
+        const accepted = Promise.withResolvers<string>();
+        const release = Promise.withResolvers<void>();
+        const replica = new OAuthAccountTokens(
+          state,
+          secrets.privateSecrets,
+          controller.resolveConnectionClient.bind(controller),
+          undefined,
+          async (_ref, version) => {
+            accepted.resolve(version);
+            await within(release.promise, "resume the older notification", 20_000);
+            if (olderFails) {
+              throw new CredentialDeliveryFailedError();
+            }
+          },
+        );
+        issuedLifetime = 10;
+        const refresh = replica.refresh(ref, st.signal);
+        const late = olderFails
+          ? assert.rejects(refresh, deliveryFailed)
+          : refresh.then((result) => result?.schedule?.version);
+        try {
+          const older = await Promise.race([
+            accepted.promise,
+            late.then(() => assert.fail("refresh returned before delivery")),
+          ]);
+          assert.notEqual(older, start.scheduledVersion);
+          const held = await replica.status(ref, st.signal);
+          assert.equal(held.schedule?.version, older);
+          assert.ok(held.expiresAt);
+          const originalRow = await readScheduleRow();
+          assert.equal(originalRow.scheduled_version, start.scheduledVersion);
+          assert.equal(refreshCalls, exchangesBefore + 1);
+
+          // Advance only the application clock. SQL's original timer is still far in the future.
+          const realNow = Date.now;
+          const advance = Date.parse(held.expiresAt) + 1 - realNow();
+          assert.ok(advance > 0);
+          st.mock.method(Date, "now", () => realNow() + advance);
+          issuedLifetime = cleanupFails ? 600 : 120;
+          // Only the last grant narrows the scopes. SQL must retain the original
+          // scopes until maintenance successfully redelivers that grant.
+          if (laterTimer) {
+            refreshScopes = "read";
+          }
+          const failedReads: string[] = [];
+          if (cleanupFails) {
+            // Fail exactly B's first private read after its notification fails.
+            // A remains paused until that read has failed and the store is healthy.
+            beforeDeliveryFailure = () => {
+              st.mock.method(
+                secrets.privateSecrets,
+                "withValue",
+                async (secret: PrivateSecretRef) => {
+                  failedReads.push(secret.id);
+                  throw new DependencyUnavailableError("Temporary custody read failure.");
+                },
+                { times: 1 },
+              );
+            };
+          }
+          deliveriesToFail = newerFails ? 1 : 0;
+          const read = owner.resolveCredential(
+            {
+              sourceRef: { kind: "credential_source", namespaceId, id: source.id },
+              tokenServiceInstanceId: instanceId,
+            },
+            st.signal,
+          );
+          if (newerFails) {
+            await assert.rejects(read, deliveryFailed);
+          } else {
+            assert.equal((await read).version, deliveries[offset]?.version);
+          }
+          beforeDeliveryFailure = undefined;
+          assert.deepEqual(failedReads, cleanupFails ? [start.secret.id] : []);
+          const newer = deliveries[offset]?.version;
+          assert.ok(newer);
+          assert.notEqual(newer, older);
+          assert.notEqual(newer, start.scheduledVersion);
+          assert.equal(refreshCalls, exchangesBefore + 2);
+          const pending = await readScheduleRow();
+          assert.equal(pending.scheduled_version, newerFails ? start.scheduledVersion : newer);
+          assert.equal(pending.due, newerFails && !cleanupFails);
+          if (cleanupFails) {
+            assert.deepEqual(
+              pending,
+              originalRow,
+              "the failed cleanup left the original timer intact",
+            );
+          }
+
+          release.resolve();
+          assert.equal(await late, olderFails ? undefined : older);
+          const observed = await readScheduleRow();
+          if (cleanupFails) {
+            const current = (await replica.status(ref, st.signal)).schedule;
+            assert.ok(current && pending.next_refresh_at && observed.next_refresh_at);
+            assert.equal(current.version, newer);
+            const deadline = Date.parse(current.nextRefreshAt);
+            const original = Date.parse(pending.next_refresh_at);
+            assert.ok(earlierTimer ? original < deadline : original > deadline);
+            assert.equal(Date.parse(observed.next_refresh_at), earlierTimer ? original : deadline);
+            assert.equal(observed.scheduled_version, start.scheduledVersion);
+            assert.deepEqual(observed.granted_scopes, ["read", "issuer.default"]);
+            assert.equal(observed.due, false);
+            if (earlierTimer) {
+              assert.deepEqual(observed, pending, "do not rewrite an earlier timer");
+            }
+            // A's return must not wake a sender immediately. Check a real scan,
+            // then make the SQL timer due explicitly without waiting for wall time.
+            const early = await owner.maintainOAuthSources(10);
+            assert.equal(early.failed, false);
+            assert.equal(early.deliveryFailed, false);
+            assert.deepEqual(deliveries.slice(offset), [{ version: newer, due: false }]);
+            assert.deepEqual(await readScheduleRow(), observed);
+            await state.transact(({ oauthCredentials }) =>
+              oauthCredentials.recordTokenSchedule(namespaceId, source.id, "due"),
+            );
+          } else {
+            assert.deepEqual(observed, pending, "late notification rewrote the schedule");
+          }
+
+          const result = await owner.maintainOAuthSources(10);
+          assert.equal(result.failed, false);
+          assert.equal(result.deliveryFailed, false);
+          const expected = [{ version: newer, due: false }];
+          if (newerFails) {
+            expected.push({ version: newer, due: true });
+          }
+          assert.deepEqual(deliveries.slice(offset), expected);
+          const final = await readScheduleRow();
+          assert.equal(final.scheduled_version, newer);
+          assert.equal(final.due, false);
+          if (laterTimer) {
+            assert.deepEqual(final.granted_scopes, ["read"]);
+          }
+          if (!newerFails) {
+            assert.deepEqual(final, pending, "maintenance changed a delivered schedule");
+          }
+          assert.equal(
+            refreshCalls,
+            exchangesBefore + 2,
+            "maintenance must not exchange another grant",
+          );
+        } finally {
+          beforeDeliveryFailure = undefined;
+          st.mock.restoreAll();
+          issuedLifetime = 120;
+          release.resolve();
+          await late;
+        }
+      });
+    }
+
+    refreshScopes = "read later.addition";
     const refreshed = await rotate();
     assert.equal(refreshed.statusCode, 503, refreshed.body);
     assert.equal(refreshed.json().error.code, "DEPENDENCY_UNAVAILABLE");
@@ -383,7 +594,8 @@ test(
     const afterRefresh = await inject("GET", `${sources}/${source.id}`);
     assert.equal(afterRefresh.statusCode, 200, afterRefresh.body);
     assert.equal(afterRefresh.json().data.status.refresh.failureCode, "grant_scope_mismatch");
-    assert.deepEqual(afterRefresh.json().data.consent.grantedScopes, ["read", "issuer.default"]);
+    assert.equal((await readScheduleRow()).next_refresh_at, null, "terminal failure stops renewal");
+    assert.deepEqual(afterRefresh.json().data.consent.grantedScopes, ["read"]);
     await assert.rejects(
       pool.query(
         "UPDATE occ.credential_sources SET oauth_granted_scopes=array_append(oauth_granted_scopes,$2) WHERE id=$1",

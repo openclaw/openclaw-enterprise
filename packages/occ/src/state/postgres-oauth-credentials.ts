@@ -44,6 +44,15 @@ export function postgresOAuthCredentials(client: PostgresQueryClient): OAuthCred
         [namespaceId, sourceId, JSON.stringify(secret)],
       );
     },
+    bringForwardTokenRefresh: async (namespaceId, sourceId, observedVersion, nextRefreshAt) => {
+      await client.query(
+        `UPDATE occ.connection_token_custody SET next_refresh_at=$4::timestamptz
+         WHERE namespace_id=$1 AND credential_source_id=$2
+           AND scheduled_version IS DISTINCT FROM $3
+           AND next_refresh_at > clock_timestamp() AND next_refresh_at > $4::timestamptz`,
+        [namespaceId, sourceId, observedVersion, nextRefreshAt],
+      );
+    },
     recordTokenSchedule: async (namespaceId, sourceId, schedule) => {
       const timing = typeof schedule === "object" ? schedule : undefined;
       const result = await client.query(
