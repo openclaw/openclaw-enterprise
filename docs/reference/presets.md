@@ -180,7 +180,7 @@ variables. Omit `agent.pluginApprovers` to inherit the form default; use `[]`
 for no Slack approvers. Agent creation validates rendered approvers with the
 Plugin Driver.
 
-`agent.credentialSources` accepts `{ sourceId }` and direct Template-associated `{ sourceId, environment }` entries, validated by [Agent credential rules](credential-sources.md#bind-a-source-to-an-agent) (ready same-Namespace Sources, unique IDs, valid unreserved variable names). Presets with `agent.credentialSources` bypass guided provisioning and save an ordinary draft (`POST /agents`) for separate deployment.
+`agent.credentialSources` accepts `{ sourceId }` and direct Template-associated `{ sourceId, environment }` entries, A Preset save checks only their shape: at most 64 entries, a non-empty `sourceId`, and a string `environment`. The [Agent credential rules](credential-sources.md#bind-a-source-to-an-agent) (ready same-Namespace Sources, unique IDs, valid unreserved variable names) apply when an Agent is created from the Preset. Presets with `agent.credentialSources` bypass guided provisioning and save an ordinary draft (`POST /agents`) for separate deployment.
 
 ### TypeScript consumers
 
@@ -336,8 +336,8 @@ and response envelopes.
 An included `template` replaces it entirely, including variables; omitted fields
 stay unchanged. Writes validate structure, variable syntax, defaults, credential
 bindings, cross-Namespace references, and native credential literals. Literal
-`agent.name`, `executionMode`, `backendId`, `credentialSources`, and
-`pluginApprovers` follow Agent-create rules. Unescaped variable tokens and plugin
+`agent.name`, `executionMode`, `backendId`, and `pluginApprovers` follow
+Agent-create rules. Unescaped variable tokens and plugin
 selections wait for launch; escaped tokens stay literal.
 `configuration.values.gateway.auth.password` accepts a whole-string `string`
 variable whose supplied value or default is a credential reference. Templates with

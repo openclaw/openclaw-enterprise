@@ -236,7 +236,7 @@ export function createDirectCredentialSourcesEditor(
     element(
       "p",
       { className: "hint" },
-      "Attach ready template-associated Credential Sources and choose the placeholder environment variable name injected into the Agent runtime.",
+      "Attach ready template-associated Credential Sources and choose an environment variable name for each. The Agent sees a placeholder in this variable; the real credential is added outside the Sandbox, on approved requests only.",
     ),
     emptyHint,
     list,
