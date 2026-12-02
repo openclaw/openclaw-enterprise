@@ -148,6 +148,7 @@ type CiState = Omit<PreparationState, "resources"> & {
   ciRun?: { id: string; attempt: string };
   cleanupOwner?: string;
   selectedFile?: string | undefined;
+  containerEndpoint?: string;
   env?: Record<string, string>;
   defaults?: Record<string, string>;
 };
@@ -295,6 +296,11 @@ function baseState(lane: string, statePath: string): CiState {
     createdAt: new Date().toISOString(),
     resources: [],
   };
+  // The local k3d launcher exports the selected container endpoint so state
+  // reuse and cleanup can refuse a journal created against another service.
+  if (process.env.OCC_K3D_CONTAINER_ENDPOINT) {
+    state.containerEndpoint = process.env.OCC_K3D_CONTAINER_ENDPOINT;
+  }
   if (
     lane === "images-packaging" &&
     (process.env.GITHUB_RUN_ID || process.env.GITHUB_RUN_ATTEMPT)
@@ -366,6 +372,9 @@ async function readState(path: string) {
     }
     if (state.selectedFile !== undefined && typeof state.selectedFile !== "string") {
       throw new Error("CI state selected file must be a string.");
+    }
+    if (state.containerEndpoint !== undefined && typeof state.containerEndpoint !== "string") {
+      throw new Error("CI state container endpoint must be a string.");
     }
     const env = stringMap(state.env, "env");
     const defaults = stringMap(state.defaults, "defaults");
