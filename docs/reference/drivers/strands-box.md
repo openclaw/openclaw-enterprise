@@ -289,21 +289,17 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   policy coverage across the Source.
 - **No repository access.** Without
   `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
-- **Direct API Sources:** No extra grant flag is needed. Attach direct
-  `static` or verified `manual` OAuth Sources in
-  `agent.credentialSources` with safe placeholder names, list each exact DNS
-  host on port `443` in `policy.network.endpoints` (IPv4 literals and wildcards
-  are rejected), and keep prefixes disjoint across bindings and public routes.
-  Direct Templates may target `github.com` or `api.github.com` on routes
-  disjoint from Repository Access; prefer Repository Access for GitHub
-  repository workflows (immutable repo-ID tracking, Namespace `apiLimits`,
-  short-lived GitHub App tokens). Box admits `/usr/bin/curl` only with direct
-  API or repository bindings, enables `secret-sources = true`, routes static
-  and rotating API Sources over `credsd://api_<N>` (zero direct keys in
-  launcher env), verifies static values in `materialProof`, omits `expires_at`
-  for static entries (`BoundSecret::Fixed`, no `-refresh` Secret), and
-  hot-reloads rotating OAuth via `-refresh`. A new endpoint (Driver
-  configuration change) stops refresh for running revisions: redeploy.
+- **Direct API Sources:** Attach direct `static` or verified `manual` OAuth
+  Sources in `agent.credentialSources` with safe placeholder names, list each
+  exact DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals
+  or wildcards), and keep prefixes disjoint across bindings and public routes. Direct routes on `github.com` or
+  `api.github.com` must be disjoint from Repository Access; use Repository
+  Access for repository workflows. Box admits `/usr/bin/curl` only with direct
+  API or repository bindings and serves each API Source over `credsd://api_<N>`
+  with `secret-sources = true`, never the launcher environment. Static values
+  are verified in `materialProof`, omit `expires_at` and get no `-refresh`
+  Secret. Rotating OAuth hot-reloads via `-refresh`. Adding an endpoint stops
+  refresh for running revisions: redeploy.
 - **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
   to regenerate the profile from the node's RuntimeDefault with `seccomp.py`.
   The stock launcher needs the private PID namespace as well as the `0x1026`
@@ -318,10 +314,9 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
   tokens renew ten minutes before expiry (half a shorter lifetime); the
   kubelet's volume sync delays them about a minute, so very short-lived tokens
   can lapse. Each material or refresh file can hold up to 64 KiB of UTF-8 JSON.
-  Each delivered secret value (model keys, direct API keys, and refreshed
-  tokens) must be 16–4096 printable ASCII characters (`0x21`–`0x7E`) and must
-  not start with `strands_box_`. An oversized renewal leaves the previous file
-  in place.
+  Each delivered secret value must be 16–4096 printable ASCII characters
+  (`0x21`–`0x7E`) and must not start with `strands_box_`. An oversized renewal
+  leaves the previous file in place.
   Updating a static model or API Source returns `409` while an active or
   retained revision references it. To rotate a static key, retire the revision,
   update the Source and deploy a new revision under the same registration.
