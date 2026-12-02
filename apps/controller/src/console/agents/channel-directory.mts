@@ -285,14 +285,22 @@ export function createChannelDirectoryField(
     search.focus();
     commitManual();
   });
-  const previous = button("Previous page", () => {
+  function changePage(index: number) {
+    const pane = field.closest(".slack-approver-field")?.closest(".plugin-detail");
+    if (pane) {
+      // Bring the input back at the top, leaving the gap below its label for the focus ring.
+      // Do this on the press so a slow reply cannot scroll the pane after the user moves.
+      const top = pane.getBoundingClientRect().top + pane.clientTop;
+      const offset = searchLabel.getBoundingClientRect().bottom - top;
+      if (offset < 0) {
+        pane.scrollTop += offset;
+      }
+    }
     search.focus();
-    void load(pageIndex - 1);
-  });
-  const next = button("Next page", () => {
-    search.focus();
-    void load(pageIndex + 1);
-  });
+    void load(index);
+  }
+  const previous = button("Previous page", () => changePage(pageIndex - 1));
+  const next = button("Next page", () => changePage(pageIndex + 1));
   const pagination = element(
     "div",
     { className: "channel-directory-pagination", hidden: true },

@@ -129,18 +129,17 @@ async function smoke() {
     const initialized = Object.assign(setup, { namespaceId });
     assert.ok(initialized.namespaceId, "Local Setup created no default Namespace");
     const stack = initialized as SmokeStack;
-    const [reader] = await Promise.all([
-      smokeStep("install-reader", () => enablePublicReader(stack)),
-      smokeStep("route-model", () =>
-        routeModelProvider(
-          stack,
-          modelDirectory,
-          process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
-            process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
-          { credentialDigests, channelStandIn: true },
-        ),
+    // Routing restarts CoreDNS. The reader's Helm upgrade needs DNS to reach PostgreSQL.
+    await smokeStep("route-model", () =>
+      routeModelProvider(
+        stack,
+        modelDirectory,
+        process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
+          process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
+        { credentialDigests, channelStandIn: true },
       ),
-    ]);
+    );
+    const reader = await smokeStep("install-reader", () => enablePublicReader(stack));
     const [embedded, codex, control] = await initialAdmissions({
       embedded: () => runFirstAgent(stack, modelCredentials.embedded),
       codex: () => createCodexAgent(stack, reader, "codex", modelCredentials.codex),
