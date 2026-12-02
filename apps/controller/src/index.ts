@@ -2925,6 +2925,10 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     ) {
       const admitted = admissions.get(request);
       if (admitted?.method !== "api_key") {
+        // A 403 here would make Settings treat a missing Console origin as revoked access.
+        if (publicOrigin === undefined) {
+          throw dependencyUnavailable();
+        }
         return {
           kind: "human" as const,
           actor: await humanAccountActor(request, operation, context),

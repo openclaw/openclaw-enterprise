@@ -81,9 +81,10 @@ new token, enable groups separately and run a full sync. Enrollment stays off
 until explicitly restored. Directory accounts remain restricted to their
 original sign-in method.
 
-For API changes, submit the current `expectedVersion`. Human sessions also
-require the trusted `Origin`. Missing grants return `403`. A stale version returns
-`409`. After an uncertain write, check the recorded
+For API changes, submit the current `expectedVersion`. Human sessions require a
+configured Console origin. Missing configuration returns `503`. An untrusted
+origin or missing grants return `403`. A stale version returns `409`.
+After an uncertain write, check the recorded
 version, token generation and audited operation before retrying. If a new token
 is active but its value was lost, rotate it.
 
