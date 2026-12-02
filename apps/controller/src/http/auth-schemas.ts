@@ -1,3 +1,4 @@
+import { STATUS_CODES } from "node:http";
 import {
   ErrorDetail as ErrorDetailSchema,
   ScimConfigurationMutationResultSchema,
@@ -186,11 +187,22 @@ export function createAuthRouteSchemas() {
     };
   }
 
-  const scimErrors = {
-    400: { description: "Bad Request", ...error },
-    403: { description: "Forbidden", ...error },
-    409: { description: "Conflict", ...error },
-  };
+  const scimSchemas = [
+    { $id: "ScimAdministrationError", ...error },
+    { $id: "ScimConfigurationStatus", ...ScimConfigurationStatusSchema },
+  ];
+  const scimStatus = { $ref: "ScimConfigurationStatus#" };
+  function scimResponses(data: Record<string, unknown>, ...extraErrors: number[]) {
+    return {
+      200: { description: "OK", ...envelope(data) },
+      ...Object.fromEntries(
+        [400, 401, 403, 409, 503, ...extraErrors].map((code) => [
+          code,
+          { description: STATUS_CODES[code], $ref: "ScimAdministrationError#" },
+        ]),
+      ),
+    };
+  }
   function readScim(operation: AuthOperation) {
     return {
       ...installationAdminMetadata(
@@ -198,14 +210,12 @@ export function createAuthRouteSchemas() {
         "Requires the native IAM administer permission on the Installation. A human session requires the configured Origin or a same-origin browser fetch to the configured Console host. Also accepts an Installation-scoped key for a non-Agent ServicePrincipal. Returns status and the nonsecret OIDC reference. Never returns a bearer or digest.",
         "session_or_service_key",
       ),
-      response: {
-        ...responses({ ...ScimConfigurationStatusSchema }),
-        ...scimErrors,
-      },
+      response: scimResponses(scimStatus),
     };
   }
 
   function changeScim(operation: AuthOperation, returnsToken: boolean) {
+    const result = returnsToken ? ScimTokenResultSchema : ScimConfigurationMutationResultSchema;
     return {
       ...installationAdminMetadata(
         operation,
@@ -213,13 +223,11 @@ export function createAuthRouteSchemas() {
         "session_or_service_key",
       ),
       body: ScimConfigurationMutationSchema,
-      response: {
-        ...responses({
-          ...(returnsToken ? ScimTokenResultSchema : ScimConfigurationMutationResultSchema),
-        }),
-        ...scimErrors,
-        ...bodyErrors,
-      },
+      response: scimResponses(
+        { ...result, properties: { ...result.properties, status: scimStatus } },
+        413,
+        415,
+      ),
     };
   }
 
@@ -377,6 +385,7 @@ export function createAuthRouteSchemas() {
   return {
     serviceKey,
     createAccount,
+    scimSchemas,
     readScim,
     changeScim,
     readAccount,

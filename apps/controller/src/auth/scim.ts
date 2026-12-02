@@ -8,8 +8,10 @@ import {
   type ScimUserRecord,
   type ScimUserGroupReference,
 } from "@openclaw-enterprise/occ";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyContextConfig, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { tooDeepJsonPath } from "../http/json-depth.ts";
+import { RequestRateLimiter } from "../http/request-rate-limiter.ts";
+import { message, schemaPrefix } from "./scim-parser.ts";
 import {
   coreUser,
   enterprise,
@@ -17,29 +19,16 @@ import {
   enterpriseFields,
   scalarFields,
   nameFields,
-  message,
-  schemaPrefix,
   scimInput,
   scimPatch,
   scimPage,
 } from "./scim-profile.ts";
-import { registerScimGroups, scimGroupDiscovery } from "./scim-groups.ts";
+import { attr, identifiers, listResponse } from "./scim-response.ts";
+import { scimGroupHandlers, scimGroupDiscovery } from "./scim-groups.ts";
 
 const media = "application/scim+json";
 const notFound = () => new ScimError(404, "Resource not found.");
-function attr(name: string, type = "string", more: Record<string, unknown> = {}) {
-  return {
-    name,
-    type,
-    multiValued: false,
-    required: false,
-    caseExact: false,
-    mutability: "readWrite",
-    returned: "default",
-    uniqueness: "none",
-    ...more,
-  };
-}
+
 function discovery(base: string, groupsEnabled: boolean) {
   const schema = {
     schemas: [schemaPrefix + "Schema"],
@@ -47,14 +36,7 @@ function discovery(base: string, groupsEnabled: boolean) {
     name: "User",
     description: "Human user",
     attributes: [
-      attr("id", "string", {
-        required: true,
-        caseExact: true,
-        mutability: "readOnly",
-        returned: "always",
-        uniqueness: "server",
-      }),
-      attr("externalId", "string", { caseExact: true }),
+      ...identifiers,
       attr("userName", "string", { required: true, uniqueness: "server" }),
       ...scalarFields.map((key) => attr(key)),
       attr("active", "boolean"),
@@ -137,16 +119,6 @@ function discovery(base: string, groupsEnabled: boolean) {
   return { schema, extensionSchema, resource, service };
 }
 
-function page(resources: unknown[], total = resources.length, startIndex = 1) {
-  return {
-    schemas: [message + "ListResponse"],
-    totalResults: total,
-    startIndex,
-    itemsPerPage: resources.length,
-    Resources: resources,
-  };
-}
-
 function bearer(req: FastifyRequest) {
   const match = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.headers.authorization ?? "");
   if (!match) {
@@ -224,9 +196,18 @@ export function registerScim(
         }
         return payload;
       });
+      const config: FastifyContextConfig & { rateLimit: RequestRateLimiter } = {
+        rateLimit: new RequestRateLimiter(1000, 500),
+      };
+      type Item = { Params: { id: string } };
       const groupRequests = new WeakSet<FastifyRequest>();
-      api.addHook("onRequest", async (req, reply) => {
+      async function onRequest(req: FastifyRequest, reply: FastifyReply) {
         reply.type(media).header("Cache-Control", "no-store");
+        const retryAfter = config.rateLimit.consume(req.ip);
+        if (retryAfter !== undefined) {
+          reply.header("Retry-After", retryAfter);
+          throw new ScimError(429, "Too many provisioning requests.");
+        }
         const enabled = await configuration.authorized(
           bearer(req),
           async (context) => context.groupsEnabled,
@@ -235,6 +216,12 @@ export function registerScim(
           groupRequests.add(req);
         } else if (/^\/scim\/v2\/groups(\/|$)/i.test(req.routeOptions.url ?? "")) {
           throw notFound();
+        }
+      }
+      const admission = { config, onRequest };
+      api.addHook("onRoute", (route) => {
+        if (route.onRequest !== onRequest) {
+          throw new Error("Every SCIM route must enforce directory admission.");
         }
       });
       api.setErrorHandler((error: Error & { statusCode?: number; code?: string }, _req, reply) => {
@@ -263,43 +250,32 @@ export function registerScim(
             ...(failure.scimType ? { scimType: failure.scimType } : {}),
           });
       });
-      api.get("/ServiceProviderConfig", async () => info.service);
-      api.get("/ResourceTypes", async (req) =>
-        page(groupRequests.has(req) ? [info.resource, groupInfo.resource] : [info.resource]),
+      api.get("/ServiceProviderConfig", admission, async () => info.service);
+      api.get("/ResourceTypes", admission, async (req) =>
+        listResponse(
+          groupRequests.has(req) ? [info.resource, groupInfo.resource] : [info.resource],
+        ),
       );
-      api.get("/ResourceTypes/User", async () => info.resource);
-      api.get("/ResourceTypes/Group", async (req) => {
+      api.get("/ResourceTypes/User", admission, async () => info.resource);
+      api.get("/ResourceTypes/Group", admission, async (req) => {
         if (!groupRequests.has(req)) {
           throw notFound();
         }
         return groupInfo.resource;
       });
-      api.get("/Schemas", async (req) =>
-        page(
-          groupRequests.has(req)
-            ? [info.schema, info.extensionSchema, groupInfo.schema, groupInfo.extensionSchema]
-            : [usersOnly.schema, info.extensionSchema],
-        ),
-      );
-      api.get<{ Params: { id: string } }>("/Schemas/:id", async (req) => {
-        if (req.params.id === enterprise) {
-          return info.extensionSchema;
-        }
-        if (req.params.id === coreUser) {
-          return groupRequests.has(req) ? info.schema : usersOnly.schema;
-        }
-        if (!groupRequests.has(req)) {
+      const schemas = (req: FastifyRequest) =>
+        groupRequests.has(req)
+          ? [info.schema, info.extensionSchema, groupInfo.schema, groupInfo.extensionSchema]
+          : [usersOnly.schema, info.extensionSchema];
+      api.get("/Schemas", admission, async (req) => listResponse(schemas(req)));
+      api.get<Item>("/Schemas/:id", admission, async (req) => {
+        const schema = schemas(req).find(({ id }) => id === req.params.id);
+        if (!schema) {
           throw notFound();
         }
-        if (req.params.id === groupInfo.schema.id) {
-          return groupInfo.schema;
-        }
-        if (req.params.id === groupInfo.extensionSchema.id) {
-          return groupInfo.extensionSchema;
-        }
-        throw notFound();
+        return schema;
       });
-      const listUsers = async (req: FastifyRequest) => {
+      const list = async (req: FastifyRequest) => {
         const { start, count, filter } = scimPage(req.query);
         const { resources, total } = await configuration.authorized(
           bearer(req),
@@ -308,9 +284,9 @@ export function registerScim(
             return { resources: await views(context, records), total };
           },
         );
-        return page(resources, total, start);
+        return listResponse(resources, total, start);
       };
-      const createUser = async (req: FastifyRequest, reply: FastifyReply) => {
+      const create = async (req: FastifyRequest, reply: FastifyReply) => {
         const profile = scimInput(req.body);
         const resource = await configuration.authorized(
           bearer(req),
@@ -318,13 +294,13 @@ export function registerScim(
         );
         return reply.code(201).header("Location", resource.meta.location).send(resource);
       };
-      type UserRequest = FastifyRequest<{ Params: { id: string } }>;
-      const getUser = async (req: UserRequest) =>
+      type UserRequest = FastifyRequest<Item>;
+      const read = async (req: UserRequest) =>
         configuration.authorized(
           bearer(req),
           async (context) => (await views(context, [await users.get(context, req.params.id)]))[0]!,
         );
-      const changeUser = async (req: UserRequest, reply: FastifyReply) => {
+      const change = async (req: UserRequest, reply: FastifyReply) => {
         const changed = await configuration.authorized(bearer(req), async (context) => {
           const record = await users.change(
             context,
@@ -345,18 +321,7 @@ export function registerScim(
         }
         return reply.header("Location", changed.meta.location).send(changed);
       };
-      // Provisioning clients use both resource-path spellings; they share handlers and admission.
-      for (const collection of ["/Users", "/users"]) {
-        api.get(collection, listUsers);
-        api.post(collection, createUser);
-        api.get<{ Params: { id: string } }>(collection + "/:id", getUser);
-        api.route<{ Params: { id: string } }>({
-          method: ["PUT", "PATCH", "DELETE"],
-          url: collection + "/:id",
-          handler: changeUser,
-        });
-      }
-      registerScimGroups(api, {
+      const groupHandlers = scimGroupHandlers({
         groups,
         baseUrl,
         memberBaseUrls: service.memberBaseUrls,
@@ -368,7 +333,24 @@ export function registerScim(
             return work(context);
           }),
       });
-      api.all("/*", async () => {
+      const collections = {
+        Users: { list, create, read, change, limits: {} },
+        Groups: groupHandlers,
+      };
+      // Both path spellings share the same handlers and admission budget.
+      for (const [path, handlers] of Object.entries(collections)) {
+        const writes = { config, onRequest, ...handlers.limits };
+        for (const url of ["/" + path, "/" + path.toLowerCase()]) {
+          api.get(url, admission, handlers.list);
+          api.post(url, writes, handlers.create);
+          const item = url + "/:id";
+          api.get<Item>(item, admission, handlers.read);
+          api.put<Item>(item, writes, handlers.change);
+          api.patch<Item>(item, writes, handlers.change);
+          api.delete<Item>(item, writes, handlers.change);
+        }
+      }
+      api.all("/*", admission, async () => {
         throw notFound();
       });
     },

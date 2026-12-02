@@ -3,7 +3,7 @@ import type {
   PostgresScimGroups,
   ScimGroupRecord,
 } from "@openclaw-enterprise/occ";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import {
   coreGroup,
   entraGroup,
@@ -15,7 +15,8 @@ import {
   scimGroupRead,
   type ScimGroupProjection,
 } from "./scim-group-profile.ts";
-import { message, schemaPrefix } from "./scim-profile.ts";
+import { schemaPrefix } from "./scim-parser.ts";
+import { attr, identifiers, listResponse } from "./scim-response.ts";
 
 interface ScimGroupRouteService {
   groups: PostgresScimGroups;
@@ -27,20 +28,6 @@ interface ScimGroupRouteService {
   ): Promise<T>;
 }
 
-function attribute(name: string, type = "string", more: Record<string, unknown> = {}) {
-  return {
-    name,
-    type,
-    multiValued: false,
-    required: false,
-    caseExact: false,
-    mutability: "readWrite",
-    returned: "default",
-    uniqueness: "none",
-    ...more,
-  };
-}
-
 export function scimGroupDiscovery(baseUrl: string) {
   const schema = {
     schemas: [schemaPrefix + "Schema"],
@@ -48,26 +35,19 @@ export function scimGroupDiscovery(baseUrl: string) {
     name: "Group",
     description: "Directory-owned Group of directly provisioned human users",
     attributes: [
-      attribute("id", "string", {
-        required: true,
-        caseExact: true,
-        mutability: "readOnly",
-        returned: "always",
-        uniqueness: "server",
-      }),
-      attribute("externalId", "string", { caseExact: true }),
-      attribute("displayName", "string", { required: true, uniqueness: "server" }),
-      attribute("members", "complex", {
+      ...identifiers,
+      attr("displayName", "string", { required: true, uniqueness: "server" }),
+      attr("members", "complex", {
         multiValued: true,
         subAttributes: [
-          attribute("value", "string", { caseExact: true, mutability: "immutable" }),
-          attribute("$ref", "reference", {
+          attr("value", "string", { caseExact: true, mutability: "immutable" }),
+          attr("$ref", "reference", {
             caseExact: true,
             mutability: "immutable",
             referenceTypes: ["User"],
           }),
-          attribute("type", "string", { mutability: "immutable", canonicalValues: ["User"] }),
-          attribute("display", "string", { mutability: "readOnly" }),
+          attr("type", "string", { mutability: "immutable", canonicalValues: ["User"] }),
+          attr("display", "string", { mutability: "readOnly" }),
         ],
       }),
     ],
@@ -82,9 +62,9 @@ export function scimGroupDiscovery(baseUrl: string) {
     name: "MicrosoftEntraGroup",
     description: "Descriptive Microsoft Entra Group metadata",
     attributes: [
-      attribute("mailEnabled", "boolean"),
-      attribute("mailNickname"),
-      attribute("securityEnabled", "boolean"),
+      attr("mailEnabled", "boolean"),
+      attr("mailNickname"),
+      attr("securityEnabled", "boolean"),
     ],
     meta: {
       resourceType: "Schema",
@@ -172,7 +152,7 @@ function view(
   return result;
 }
 
-export function registerScimGroups(api: FastifyInstance, service: ScimGroupRouteService): void {
+export function scimGroupHandlers(service: ScimGroupRouteService) {
   const { groups, baseUrl } = service;
   const list = async (request: FastifyRequest) => {
     const page = scimGroupPage(request.query);
@@ -186,13 +166,7 @@ export function registerScimGroups(api: FastifyInstance, service: ScimGroupRoute
       ),
     );
     const resources = result.records.map((record) => view(record, baseUrl, page.projection));
-    return {
-      schemas: [message + "ListResponse"],
-      totalResults: result.total,
-      startIndex: page.start,
-      itemsPerPage: resources.length,
-      Resources: resources,
-    };
+    return listResponse(resources, result.total, page.start);
   };
   const create = async (request: FastifyRequest, reply: FastifyReply) => {
     const input = scimGroupInput(request.body, service.memberBaseUrls);
@@ -232,15 +206,5 @@ export function registerScimGroups(api: FastifyInstance, service: ScimGroupRoute
       .header("Location", baseUrl + "/Groups/" + encodeURIComponent(record.id))
       .send(view(record, baseUrl));
   };
-  for (const path of ["/Groups", "/groups"]) {
-    api.get(path, list);
-    api.post(path, { bodyLimit: groupRequestBytes }, create);
-    api.get<{ Params: { id: string } }>(path + "/:id", read);
-    api.route<{ Params: { id: string } }>({
-      method: ["PUT", "PATCH", "DELETE"],
-      url: path + "/:id",
-      bodyLimit: groupRequestBytes,
-      handler: change,
-    });
-  }
+  return { list, create, read, change, limits: { bodyLimit: groupRequestBytes } };
 }

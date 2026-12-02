@@ -87,6 +87,10 @@ require the trusted `Origin`. Missing grants return `403`. A stale version retur
 version, token generation and audited operation before retrying. If a new token
 is active but its value was lost, rotate it.
 
+Each controller replica limits `/scim/v2` to 500 requests per second per
+direct peer, with a burst of 1,000. Clients behind one proxy share its limit.
+On `429`, wait the number of seconds in `Retry-After` before retrying.
+
 ## User provisioning and sign-in
 
 Require a nonblank `userName` unique without regard to case. Supply one email

@@ -7,11 +7,11 @@ last_verified: "2026-11-18"
 
 ## PostgreSQL connection authentication
 
-API, worker, bootstrap, migrations, and the SCIM operator utility share a PostgreSQL
-pool factory. SCIM API operations use the API's pool.
-`OCC_DATABASE_AUTH` selects `password`
-(default; preserves URL credentials) or `azure-workload-identity`. Unknown modes
-fail before pool creation.
+Both PostgreSQL API modes, the worker, shared Installation bootstrap, and
+migration commands use the same connection pool factory.
+`OCC_DATABASE_AUTH` defaults to `password`, preserving PostgreSQL URL
+credentials. Its other mode is `azure-workload-identity`; unknown
+modes fail before opening a pool.
 
 Explicit pool options override URL query parameters. Unspecified values retain
 URL, environment, and client defaults.
@@ -27,9 +27,10 @@ This mode requires a password-free database URL with certificate and hostname
 verification, such as
 `postgresql://occ_app@database.example/occ?sslmode=verify-full`.
 The factory rejects nested connection strings, URL passwords, missing TLS, and
-parsed TLS options that disable certificate or hostname checks. API, worker, and
-bootstrap use application-role `OCC_DATABASE_URL`; migrations and the SCIM operator
-utility use migrator-role `OCC_MIGRATION_DATABASE_URL`.
+parsed TLS options that disable certificate or hostname checks. Keep the
+application and migrator database roles separate: API, worker, and bootstrap
+use `OCC_DATABASE_URL`; migrations use `OCC_MIGRATION_DATABASE_URL` with the
+migrator identity.
 
 Each new pool connection requests an Azure SDK `WorkloadIdentityCredential` token
 for `https://ossrdbms-aad.database.windows.net/.default`. The SDK handles caching

@@ -31,13 +31,18 @@ const operations = {
 type Operation = keyof typeof operations;
 type Notice = { tone: "info" | "success" | "warning" | "danger"; text: string };
 
-const reasons = new Set([
-  "missing_source",
-  "missing_oidc",
-  "missing_recovery",
-  "provider_mismatch",
-  "mode_mismatch",
-]);
+const prerequisites = {
+  missing_source: "Configure a SCIM source in the control plane before enabling SCIM.",
+  missing_oidc: "Configure OIDC sign-in in the control plane before enabling SCIM.",
+  missing_recovery: "Configure a working recovery administrator before enabling SCIM.",
+  provider_mismatch:
+    "The configured identity provider differs from this directory. Ask an installation operator to resolve the provider configuration.",
+  mode_mismatch:
+    "The selected SCIM identity mode differs from this directory. Ask an installation operator to resolve the source configuration.",
+} satisfies Record<
+  Extract<ScimConfigurationStatus["availability"], { available: false }>["reason"],
+  string
+>;
 
 function boundedString(value: unknown, maximum = 2048): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= maximum;
@@ -73,7 +78,7 @@ function configurationStatus(value: unknown): ScimConfigurationStatus | null {
       availability.available === true ||
       (availability.available === false &&
         typeof availability.reason === "string" &&
-        reasons.has(availability.reason))
+        Object.hasOwn(prerequisites, availability.reason))
     ) ||
     !(
       oidc === null ||
@@ -169,22 +174,6 @@ function reconcile(
       ? "SCIM configuration changed. Review the latest status before trying again."
       : "Could not confirm the change. Review the latest status before issuing another request.",
   };
-}
-
-function unavailableReason(status: ScimConfigurationStatus): string | null {
-  if (status.availability.available) {
-    return null;
-  }
-  const messages = {
-    missing_source: "Configure a SCIM source in the control plane before enabling SCIM.",
-    missing_oidc: "Configure OIDC sign-in in the control plane before enabling SCIM.",
-    missing_recovery: "Configure a working recovery administrator before enabling SCIM.",
-    provider_mismatch:
-      "The configured identity provider differs from this directory. Ask an installation operator to resolve the provider configuration.",
-    mode_mismatch:
-      "The selected SCIM identity mode differs from this directory. Ask an installation operator to resolve the source configuration.",
-  };
-  return messages[status.availability.reason];
 }
 
 async function copyInput(input: HTMLInputElement, value: string, feedback: HTMLElement) {
@@ -303,7 +292,7 @@ export function renderScimSettings(context: Context) {
       return;
     }
     const status = current;
-    const reason = unavailableReason(status);
+    const reason = status.availability.available ? null : prerequisites[status.availability.reason];
     let label = "Not configured";
     if (status.configured) {
       label = status.enabled ? "Enabled" : "Disabled";
@@ -376,6 +365,12 @@ export function renderScimSettings(context: Context) {
         ),
       );
     }
+    const setAvailability = (control: HTMLButtonElement, requiresSetup = true) =>
+      setUnavailable(
+        control,
+        pending || (requiresSetup && reason !== null),
+        pending ? null : prerequisite,
+      );
     const enable = button(
       status.enabled ? "Disable SCIM" : "Enable SCIM",
       () => void mutate(status.enabled ? "disable" : "enable"),
@@ -384,11 +379,7 @@ export function renderScimSettings(context: Context) {
         "data-scim-toggle": "true",
       },
     );
-    setUnavailable(
-      enable,
-      pending || (!status.enabled && reason !== null),
-      pending ? null : prerequisite,
-    );
+    setAvailability(enable, !status.enabled);
     if (!status.enabled && reason === null) {
       const warning = statusBlock(
         "warning",
@@ -410,7 +401,7 @@ export function renderScimSettings(context: Context) {
           "data-scim-token-action": "true",
         },
       );
-      setUnavailable(tokenButton, pending || reason !== null, pending ? null : prerequisite);
+      setAvailability(tokenButton);
       actions.append(tokenButton);
       if (status.token.active) {
         const revoke = button("Revoke bearer token", () => void mutate("revoke"), {
@@ -434,11 +425,7 @@ export function renderScimSettings(context: Context) {
         () => void mutate(groups ? "groups.disable" : "groups.enable"),
         { "data-scim-groups-toggle": "true" },
       );
-      setUnavailable(
-        toggle,
-        pending || (!groups && reason !== null),
-        pending ? null : prerequisite,
-      );
+      setAvailability(toggle, !groups);
       section.append(
         element(
           "p",
@@ -466,7 +453,7 @@ export function renderScimSettings(context: Context) {
     }
     if (!status.enabled && status.enrollmentBlocked) {
       const restore = button("Restore sign-in enrollment", () => void mutate("enrollment.restore"));
-      setUnavailable(restore, pending || reason !== null, pending ? null : prerequisite);
+      setAvailability(restore);
       section.append(
         element("h3", {}, "Sign-in enrollment"),
         element(

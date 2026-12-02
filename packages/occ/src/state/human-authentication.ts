@@ -748,6 +748,16 @@ export class PostgresHumanAuthentication {
     }
   }
 
+  private async blocksEnrollment(unit: PlatformUnitOfWork, providerId: string, subject: string) {
+    const [blocked] = await this.query(
+      unit,
+      `SELECT 1 FROM occ.scim_source_status WHERE installation_id=$1 AND provider_id=$2 AND enrollment_blocked
+       UNION ALL SELECT 1 FROM occ.scim_users WHERE installation_id=$1 AND provider_id=$2 AND directory_anchor=$3 LIMIT 1`,
+      [this.installationId, providerId, subject],
+    );
+    return blocked !== undefined;
+  }
+
   /** Enrolls a verified identity and its operator-selected native IAM grants atomically. */
   async enrollExternal(input: {
     readonly providerId: string;
@@ -768,12 +778,7 @@ export class PostgresHumanAuthentication {
       await this.query(unit, "SELECT pg_advisory_xact_lock_shared(1868785005,hashtext($1))", [
         this.installationId,
       ]);
-      const [blocked] = await this.query(
-        unit,
-        `SELECT 1 FROM occ.scim_source_status WHERE installation_id=$1 AND provider_id=$2 AND enrollment_blocked
-         UNION ALL SELECT 1 FROM occ.scim_users WHERE installation_id=$1 AND provider_id=$2 AND directory_anchor=$3 LIMIT 1`,
-        [this.installationId, input.providerId, input.subject],
-      );
+      const blocked = await this.blocksEnrollment(unit, input.providerId, input.subject);
       // Serialize first enrollment of this exact identity, including concurrent callbacks.
       await this.query(unit, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
         JSON.stringify([
@@ -915,12 +920,7 @@ export class PostgresHumanAuthentication {
         [providerId, subject],
       );
       if (method === undefined) {
-        const [blocked] = await this.query(
-          unit,
-          `SELECT 1 FROM occ.scim_source_status WHERE installation_id=$1 AND provider_id=$2 AND enrollment_blocked
-           UNION ALL SELECT 1 FROM occ.scim_users WHERE installation_id=$1 AND provider_id=$2 AND directory_anchor=$3 LIMIT 1`,
-          [this.installationId, providerId, subject],
-        );
+        const blocked = await this.blocksEnrollment(unit, providerId, subject);
         return blocked ? undefined : { missing: true as const };
       }
       if (method.identity_only !== true) {

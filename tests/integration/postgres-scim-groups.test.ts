@@ -162,6 +162,32 @@ test(
     let token = issued.bearer;
     let version = issued.status.version;
 
+    await t.test("one peer shares SCIM admission across routes and bearers", async (t) => {
+      const remoteAddress = address();
+      const url = "/scim/v2/Schemas";
+      const now = performance.now();
+      t.mock.method(performance, "now", () => now);
+      for (let i = 0; i < 1000; i++) {
+        const response = await server.inject({ url, remoteAddress });
+        assert.equal(response.statusCode, 401);
+      }
+      const headers = { authorization: "Bearer " + token, "x-forwarded-for": address() };
+      for (const path of ["Users", "users", "Groups", "groups", "unknown"]) {
+        const response = await server.inject({
+          method: "POST",
+          url: "/scim/v2/" + path,
+          remoteAddress,
+          headers,
+        });
+        assert.equal(response.statusCode, 429);
+        assert.equal(String(response.headers["retry-after"]), "1");
+        assert.equal(response.headers["cache-control"], "no-store");
+        assert.deepEqual(response.json().schemas, ["urn:ietf:params:scim:api:messages:2.0:Error"]);
+      }
+      const other = await server.inject({ url, remoteAddress: address(), headers });
+      assert.equal(other.statusCode, 200);
+    });
+
     async function request(
       path: string,
       method = "GET",

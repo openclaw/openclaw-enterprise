@@ -279,26 +279,29 @@ unknown outcome. Never compensate or replay.
 
 ### 6. Enroll an OIDC identity
 
-`apps/controller/src/auth/oidc-enrollment.ts:resolveOidcEnrollmentPolicy`
-fingerprints the policy with default Groups and `requireVerifiedEmail`.
-Composition applies IAM before checking Role, Namespace and Group references.
+`auth/oidc-enrollment.ts:oidcEnrollmentPolicy` validates and canonicalizes policy.
+`resolveOidcEnrollmentPolicy` fills default Groups and
+fingerprints the policy once, including resolved `createAccount.requireVerifiedEmail`.
+Composition applies configured IAM before checking Role, Namespace and Group references.
+`auth/oidc.ts:oidcEnrollmentProfile` validates email and enforces the verification
+policy. It refuses non-boolean verification claims. With `requireVerifiedEmail: false`,
+absent or false verification yields `emailVerified: false`. The callback uses
+the profile only for creation. Existing identities keep their saved profile.
 
 `snapshotExternal` distinguishes missing identities from refused ones.
-Only creation requires a valid [enrollment profile](../reference/authentication/team-enrollment.md).
-`apps/controller/src/auth/oidc.ts:oidcEnrollmentProfile` rejects non-boolean verification
-claims. With verification optional, missing or false yields `emailVerified: false`.
-The callback hashes a random password and requests the configured initial grant.
+For a missing identity with a valid profile, the callback hashes a random
+password and requests the configured initial grant.
 
 `packages/occ/src/state/human-authentication.ts:PostgresHumanAuthentication.enrollExternal`
-locks SCIM configuration and serializes by provider and subject. SCIM blocks account
-creation and membership changes at sign-in until an administrator disables SCIM
-and restores enrollment. Directory accounts remain excluded.
+locks SCIM configuration and serializes by provider and subject.
+[SCIM](scim-provisioning.md) blocks enrollment and membership changes until
+explicit restoration. Directory accounts remain excluded.
 
-When enrollment is allowed, State holds the IAM lock and rechecks references and
-identity. Only the inserting transaction can accept its new methods for an older
-attempt. Account, `email_verified`, Principal, method, grants and audits commit together.
-Existing identities keep their profile and receive only missing memberships.
-Session issuance rechecks the proof.
+Otherwise, State rechecks references and identity under the shared IAM lock.
+Only the inserting transaction accepts new methods for an older attempt.
+Account, `email_verified`, Principal, method, grants and audits commit together.
+Existing accounts receive only missing memberships. Session issuance rechecks
+the proof.
 
 ## Debugging and Verification
 

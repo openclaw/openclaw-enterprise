@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { verifyOffboardingFences } from "./postgres-scim-offboarding-cases.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -62,13 +63,16 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
   assert.ok(installed);
   const installation = installed.id;
   const provider = oidcProviderId({ issuer: fixtureOidcIssuer.issuer, clientId });
+  const passwordHeaders = (account: { email: string; password: string }) =>
+    signedInHeaders(app, consoleOrigin, account, address());
+  const oidcLogin = (subject: string, claims: Record<string, unknown> = {}) =>
+    oidcSignIn(app, consoleOrigin, oidc, { subject, claims }, address());
+  const getConfiguration = (headers: Record<string, string>) =>
+    app.inject({ method: "GET", url: "/api/auth/scim", headers });
+
   app = await fixture.composeApp(defaultInstallSettings);
-  const passwordAdministrator = await signedInHeaders(app, consoleOrigin, admin, address());
-  const beforeOidc = await app.inject({
-    method: "GET",
-    url: "/api/auth/scim",
-    headers: passwordAdministrator,
-  });
+  const passwordAdministrator = await passwordHeaders(admin);
+  const beforeOidc = await getConfiguration(passwordAdministrator);
   assert.equal(beforeOidc.statusCode, 200);
   assert.deepEqual(beforeOidc.json().data.availability, {
     available: false,
@@ -76,12 +80,8 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
   });
   await app.close();
   app = await fixture.composeApp(oidcUpgradeSettings(admin.id));
-  const recovery = await signedInHeaders(app, consoleOrigin, admin, address());
-  const beforeRecoveryOnly = await app.inject({
-    method: "GET",
-    url: "/api/auth/scim",
-    headers: recovery,
-  });
+  const recovery = await passwordHeaders(admin);
+  const beforeRecoveryOnly = await getConfiguration(recovery);
   assert.equal(beforeRecoveryOnly.statusCode, 200);
   assert.deepEqual(beforeRecoveryOnly.json().data.availability, {
     available: false,
@@ -95,16 +95,10 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     (await attachProvider(app, recovery, admin.id, "oidc", "recovery-sub")).statusCode,
     200,
   );
-  Object.assign(recovery, await signedInHeaders(app, consoleOrigin, admin, address()));
-  const manualLogin = await oidcSignIn(
-    app,
-    consoleOrigin,
-    oidc,
-    { subject: "manual-sub" },
-    address(),
-  );
+  Object.assign(recovery, await passwordHeaders(admin));
+  const manualLogin = await oidcLogin("manual-sub");
   const manualCookie = await assertConsoleSignIn(app, manualLogin.callback, accounts.manual.id);
-  const manualPassword = await signedInHeaders(app, consoleOrigin, accounts.manual, address());
+  const manualPassword = await passwordHeaders(accounts.manual);
   const manualSessions = (
     await pool.query("SELECT id FROM occ.session WHERE user_id=$1", [accounts.manual.id])
   ).rows;
@@ -165,18 +159,18 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     "x-api-key": await issueServiceKey(limitedServiceId, "scim-limited"),
   };
   const administer = (
-    operation: string | undefined,
-    expectedVersion: number | undefined,
+    operation: string,
+    expectedVersion: number,
     headers: Record<string, string> = recovery,
   ) =>
     app.inject({
-      method: operation === undefined ? "GET" : "POST",
-      url: "/api/auth/scim" + (operation === undefined ? "" : "/" + operation),
+      method: "POST",
+      url: "/api/auth/scim/" + operation,
       headers,
-      ...(operation === undefined ? {} : { payload: { expectedVersion } }),
+      payload: { expectedVersion },
     });
   const readConfiguration = async (headers: Record<string, string> = recovery) => {
-    const response = await administer(undefined, undefined, headers);
+    const response = await getConfiguration(headers);
     assert.equal(response.statusCode, 200);
     assert.equal(response.headers["cache-control"], "no-store");
     return response.json().data;
@@ -227,13 +221,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     400,
   );
   assert.equal(
-    (
-      await app.inject({
-        method: "GET",
-        url: "/api/auth/scim",
-        headers: { ...recovery, origin: "https://untrusted.example.test" },
-      })
-    ).statusCode,
+    (await getConfiguration({ ...recovery, origin: "https://untrusted.example.test" })).statusCode,
     403,
   );
   const enabled = (await mutate("enable", 0, 200, serviceHeaders)).status;
@@ -318,13 +306,23 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       ...(anchor === "sub" ? [] : ["--" + anchor]),
       ...(output === undefined ? [] : [output]),
     ]);
-  const tokenFromFile = async (file: string) => {
-    assert.equal((await stat(file)).mode & 0o777, 0o600);
-    const value = (await readFile(file, "utf8")).trim();
-    assert.ok(/^[A-Za-z0-9_-]{43}$/.test(value), "invalid private provisioning token format");
-    provisioningTokens.push(value);
-    return value;
+  const tokenFromFile = async (path: string) => {
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await file.stat();
+      assert.ok(info.isFile());
+      assert.equal(info.uid, process.getuid?.());
+      assert.equal(info.mode & 0o7777, 0o600);
+      const value = (await file.readFile("utf8")).trim();
+      assert.ok(/^[A-Za-z0-9_-]{43}$/.test(value), "invalid private provisioning token format");
+      provisioningTokens.push(value);
+      return value;
+    } finally {
+      await file.close();
+    }
   };
+  // Only the in-process requests below may use credentials from the operator's files.
+  let injectedToken: string;
   const media = "application/scim+json";
   const injectScim = async (
     path: string,
@@ -336,7 +334,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       method,
       url: "/scim/v2" + path,
       headers: {
-        authorization: "Bearer " + token,
+        authorization: "Bearer " + injectedToken,
         ...(body === undefined ? {} : { "content-type": media }),
       },
       ...(body === undefined ? {} : { payload: body }),
@@ -346,7 +344,10 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       status,
       method + " " + path + " returned " + response.statusCode,
     );
-    return status === 204 ? undefined : response.json();
+    if (status !== 204) {
+      assert.match(String(response.headers["content-type"]), /^application\/scim\+json/);
+      return response.json();
+    }
   };
   const request = (path: string, method = "GET", body?: unknown) =>
     fetch(base + path, {
@@ -361,6 +362,21 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       assert.match(res.headers.get("content-type") ?? "", /^application\/scim\+json/);
       return res.json();
     }
+  }
+  async function waitForBlockedUserRequest(pid: number) {
+    let blocked = false;
+    for (let poll = 0; poll < 100 && !blocked; poll++) {
+      blocked = (
+        await pool.query(
+          "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS blocked",
+          [pid],
+        )
+      ).rows[0].blocked;
+      if (!blocked) {
+        await delay(20);
+      }
+    }
+    assert.ok(blocked);
   }
   async function waitForBlockers(pid: number, count: number) {
     let blocked = 0;
@@ -390,17 +406,12 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     emails: [{ value: email }],
   };
   const login = (sub: string, claims: Record<string, unknown> = {}) =>
-    oidcSignIn(
-      app,
-      consoleOrigin,
-      oidc,
-      { subject: sub, claims: { email, email_verified: true, groups: ["admitted"], ...claims } },
-      address(),
-    );
-  const patch = (active: boolean) => ({
+    oidcLogin(sub, { email, email_verified: true, groups: ["admitted"], ...claims });
+  const replace = (key: string, value: unknown) => ({
     schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-    Operations: [{ op: "replace", path: "active", value: active }],
+    Operations: [{ op: "replace", path: key, value }],
   });
+  const patch = (active: boolean) => replace("active", active);
   await check("/ResourceTypes", "GET", 200);
   const user = await check("/Users", "POST", 201, profile);
   const path = "/Users/" + user.id;
@@ -424,10 +435,6 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     { code: "42501" },
   );
   const metadataSubject = "renamed-directory-metadata";
-  const replace = (key: string, value: unknown) => ({
-    schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-    Operations: [{ op: "replace", path: key, value }],
-  });
   await t.test("profile selection, retry lookup and failed updates are atomic", async () => {
     const candidate = {
       userName: "  Profile-Fallback@Example.Test ",
@@ -466,6 +473,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       "second@example.test",
     );
     const before = await check(url, "GET", 200);
+    const deactivate = patch(false);
     for (const [status, change] of [
       [400, { userName: "   " }],
       [400, { emails: addresses.map(({ value }) => ({ value })) }],
@@ -476,8 +484,8 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     ] as const) {
       await check(url, "PUT", status, { ...before, ...change });
       await check(url, "PATCH", status, {
-        schemas: patch(false).schemas,
-        Operations: [...patch(false).Operations, { op: "replace", value: change }],
+        schemas: deactivate.schemas,
+        Operations: [...deactivate.Operations, { op: "replace", value: change }],
       });
       assert.deepEqual(await check(url, "GET", 200), before);
     }
@@ -529,15 +537,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
   // A bound subject remains authoritative when the provider stops returning email claims.
   await assertConsoleSignIn(
     app,
-    (
-      await oidcSignIn(
-        app,
-        consoleOrigin,
-        oidc,
-        { subject, claims: { groups: ["admitted"] } },
-        address(),
-      )
-    ).callback,
+    (await oidcLogin(subject, { groups: ["admitted"] })).callback,
     user.id,
   );
   await assertConsoleSignIn(
@@ -616,15 +616,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
   );
   await assertConsoleSignIn(
     app,
-    (
-      await oidcSignIn(
-        app,
-        consoleOrigin,
-        oidc,
-        { subject, claims: { groups: ["admitted"] } },
-        address(),
-      )
-    ).callback,
+    (await oidcLogin(subject, { groups: ["admitted"] })).callback,
     user.id,
   );
   assert.equal(oidc.authorizations.at(-1)?.scope, "openid email");
@@ -767,19 +759,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       pending.id,
     ]);
     const updating = request(pendingPath, "PATCH", replace("externalId", attemptedSubject));
-    let blocked = false;
-    for (let poll = 0; poll < 100 && !blocked; poll++) {
-      blocked = (
-        await pool.query(
-          "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS blocked",
-          [pid],
-        )
-      ).rows[0].blocked;
-      if (!blocked) {
-        await delay(20);
-      }
-    }
-    assert.ok(blocked);
+    await waitForBlockedUserRequest(pid);
     assert.match(
       (await login(attemptedSubject, { email: "unlinked@example.test" })).callback.headers.location,
       /authError=/,
@@ -915,7 +895,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       assert.ok(!(await currentSession(app, signed))?.user);
     },
   );
-  const administrator = await signedInHeaders(app, consoleOrigin, admin, address());
+  const administrator = await passwordHeaders(admin);
   assert.equal(
     (await attachProvider(app, administrator, user.id, "oidc", "other-method")).statusCode,
     409,
@@ -993,7 +973,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
         200,
         "ownership survives deletion",
       );
-      assert.equal((await app.inject({ url: "/api/auth/scim", headers })).statusCode, 403);
+      assert.equal((await getConfiguration(headers)).statusCode, 403);
       const account = await readAccount(app, recovery, userId);
       assert.equal(account.suspendedBindings.length, 1);
       const approval = "bindings/" + account.suspendedBindings[0].bindingId + "/approve";
@@ -1006,10 +986,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
         200,
       );
       assert.ok(!(await currentSession(app, headers.cookie))?.user);
-      assert.equal(
-        (await app.inject({ url: "/api/auth/scim", headers: await signIn() })).statusCode,
-        200,
-      );
+      assert.equal((await getConfiguration(await signIn())).statusCode, 200);
       await check("/Users/" + taken.id, "GET", 404);
     },
   );
@@ -1099,19 +1076,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       user.id,
     ]);
     const disabling = request(path, "PATCH", patch(false));
-    let blocked = false;
-    for (let poll = 0; poll < 100 && !blocked; poll++) {
-      blocked = (
-        await pool.query(
-          "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS blocked",
-          [pid],
-        )
-      ).rows[0].blocked;
-      if (!blocked) {
-        await delay(20);
-      }
-    }
-    assert.ok(blocked);
+    await waitForBlockedUserRequest(pid);
     await held.query(
       "SELECT user_id FROM occ.human_authentication_accounts WHERE user_id=$1 FOR UPDATE NOWAIT",
       [user.id],
@@ -1158,7 +1123,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     manage("rotate", source, fixtureOidcIssuer.issuer, 2, "sub", wrongModeFile),
     { message: "Source or generation mismatch." },
   );
-  assert.equal((await stat(wrongModeFile)).mode & 0o777, 0o600);
+  await tokenFromFile(wrongModeFile);
   const verifiedFile = join(tokenDirectory, "verified-rotated");
   assert.equal(await manage("rotate", source, fixtureOidcIssuer.issuer, 3, "sub", verifiedFile), 4);
   const utilityRotated = await readConfiguration();
@@ -1166,8 +1131,8 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
   assert.equal(utilityRotated.enabled, true);
   assert.deepEqual(utilityRotated.token, { active: true, generation: 4 });
   await check("/Users", "GET", 401);
-  token = await tokenFromFile(verifiedFile);
-  await check("/Users", "GET", 200);
+  injectedToken = await tokenFromFile(verifiedFile);
+  await injectScim("/Users", "GET", 200);
   await mutate("token/revoke", 5, 409);
   const revoked = (await mutate("token/revoke", 6, 200, limitedHeaders)).status;
   assert.equal(revoked.version, 7);
@@ -1179,7 +1144,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     "/Schemas",
     "/Schemas/" + core,
   ]) {
-    await check(discovery, "GET", 401);
+    await injectScim(discovery, "GET", 401);
   }
   for (const [method, url, body] of [
     ["GET", "/Users"],
@@ -1189,7 +1154,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     ["PATCH", path, patch(true)],
     ["DELETE", path],
   ] as const) {
-    await check(url, method, 401, body);
+    await injectScim(url, method, 401, body);
   }
   const reissued = await mutate("token/issue", 7);
   assert.equal(reissued.status.version, 8);
@@ -1224,11 +1189,9 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
           },
         });
       const other = accounts.successor;
-      const password = (account: { email: string; password: string }) =>
-        signedInHeaders(app, consoleOrigin, account, address());
       assert.equal((await transfer(recovery, admin, other)).statusCode, 200);
-      assert.equal((await transfer(await password(other), other, admin)).statusCode, 200);
-      const current = await password(admin);
+      assert.equal((await transfer(await passwordHeaders(other), other, admin)).statusCode, 200);
+      const current = await passwordHeaders(admin);
       // Queue both transactions on the recovery fence. Either serial order is valid.
       const gate = await pool.connect();
       let competing;
@@ -1254,7 +1217,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       assert.ok([200, 409].includes(moved.statusCode));
       const holder = moved.statusCode === 200 ? other : admin;
       const target = moved.statusCode === 200 ? admin : other;
-      const holderHeaders = await password(holder);
+      const holderHeaders = await passwordHeaders(holder);
       assert.equal((await transfer(holderHeaders, holder, target)).statusCode, 409);
       assert.equal((await changeAccount(app, holderHeaders, holder.id, "disable")).statusCode, 409);
       verifiedVersion = start.json().data.status.version;
@@ -1264,7 +1227,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       if (holder === other) {
         assert.equal((await transfer(holderHeaders, other, admin)).statusCode, 200);
       }
-      Object.assign(recovery, await password(admin));
+      Object.assign(recovery, await passwordHeaders(admin));
       const enroll = () =>
         login("new-enrollment", { email: "after-disable@example.test", name: "New User" });
       assert.match((await enroll()).callback.headers.location, /authError=/);
@@ -1291,9 +1254,10 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       await manage("provision", reservedSource, fixtureOidcIssuer.issuer, 0, "sub", initialFile),
       1,
     );
+    injectedToken = token;
     // A retained token for the same provider does not authorize a different selected source.
     await injectScim("/Users", "GET", 401);
-    token = await tokenFromFile(initialFile);
+    injectedToken = await tokenFromFile(initialFile);
     const initial = await readConfiguration();
     assert.equal(initial.sourceId, reservedSource);
     assert.equal(initial.providerId, provider);
@@ -1326,14 +1290,12 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
         },
       ],
     );
-    const enter = (selectedSubject: string, claims: Record<string, unknown> = {}) =>
-      oidcSignIn(app, consoleOrigin, oidc, { subject: selectedSubject, claims }, address());
-    await assertConsoleSignIn(app, (await enter(reservedSubject)).callback, reserved.id);
+    await assertConsoleSignIn(app, (await oidcLogin(reservedSubject)).callback, reserved.id);
     assert.equal(oidc.authorizations.at(-1)?.scope, "openid");
     await injectScim(reservedPath, "PATCH", 200, replace("externalId", "reserved-metadata"));
     assert.match(
-      (await enter("reserved-metadata", { email: reservedEmail, email_verified: true })).callback
-        .headers.location,
+      (await oidcLogin("reserved-metadata", { email: reservedEmail, email_verified: true }))
+        .callback.headers.location,
       /authError=/,
     );
     assert.deepEqual(
@@ -1363,14 +1325,14 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       [{ method_id: null, directory_anchor: null }],
     );
     assert.match(
-      (await enter(pendingSubject, { email: pendingEmail, email_verified: true })).callback.headers
-        .location,
+      (await oidcLogin(pendingSubject, { email: pendingEmail, email_verified: true })).callback
+        .headers.location,
       /authError=/,
     );
     await injectScim(pendingPath, "PATCH", 200, replace("externalId", pendingSubject));
     assert.match(
-      (await enter(pendingSubject, { email: pendingEmail, email_verified: true })).callback.headers
-        .location,
+      (await oidcLogin(pendingSubject, { email: pendingEmail, email_verified: true })).callback
+        .headers.location,
       /authError=/,
     );
     assert.deepEqual(
@@ -1406,14 +1368,14 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     assert.equal(rotated.version, 4);
     assert.equal(rotated.enabled, true);
     assert.deepEqual(rotated.token, { active: true, generation: 4 });
-    token = await tokenFromFile(rotatedFile);
+    injectedToken = await tokenFromFile(rotatedFile);
     await injectScim("/Users", "GET", 200);
     await injectScim(pendingPath, "DELETE", 204);
     await injectScim(reservedPath, "DELETE", 204);
-    assert.match((await enter(reservedSubject)).callback.headers.location, /authError=/);
+    assert.match((await oidcLogin(reservedSubject)).callback.headers.location, /authError=/);
     const returned = await injectScim("/Users", "POST", 201, reservedProfile);
     assert.notEqual(returned.id, reserved.id);
-    await assertConsoleSignIn(app, (await enter(reservedSubject)).callback, reserved.id);
+    await assertConsoleSignIn(app, (await oidcLogin(reservedSubject)).callback, reserved.id);
     await mutate("disable", rotated.version);
   });
   await app.close();
@@ -1442,7 +1404,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     });
     const objectFile = join(tokenDirectory, "reserved-objects");
     assert.equal(await manage("provision", objectSource, issuer.issuer, 0, "oid", objectFile), 1);
-    token = await tokenFromFile(objectFile);
+    injectedToken = await tokenFromFile(objectFile);
     const objectProfile = {
       schemas: [core],
       userName: "reserved-object-user",
@@ -1501,7 +1463,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       );
       const before = await readConfiguration();
       assert.equal(before.availability.available, true);
-      // Insert the descriptive, unlinked Group that an upgrade from 0083 would retain.
+      // An upgrade can retain a descriptive directory Group without a native membership link.
       await operator.query(`BEGIN;
       ALTER TABLE occ.scim_groups DISABLE TRIGGER link_scim_group;
       INSERT INTO occ.scim_groups (group_id,installation_id,source_id,provider_id,profile)
@@ -1545,13 +1507,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       assert.equal(unselected.configured, false);
       assert.equal(unselected.sourceId, null);
       assert.deepEqual(unselected.availability, { available: false, reason: "missing_source" });
-      const ordinary = await oidcSignIn(
-        app,
-        consoleOrigin,
-        oidc,
-        { subject: "manual-sub" },
-        address(),
-      );
+      const ordinary = await oidcLogin("manual-sub");
       await assertConsoleSignIn(app, ordinary.callback, accounts.manual.id);
       assert.equal(oidc.authorizations.at(-1)?.scope, "openid");
     },

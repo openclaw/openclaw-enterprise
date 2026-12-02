@@ -858,6 +858,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             case "UpdateTokenServiceSourceBody":
             case "PushAgentCredentialsBody":
             case "PushAgentCredentialsResponse":
+            case "ScimAdministrationError":
+            case "ScimConfigurationStatus":
               return schema.$id;
           }
         }
@@ -2417,6 +2419,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
 
   void app.register(async (routes) => {
     const authSchemas = createAuthRouteSchemas();
+    for (const schema of authSchemas.scimSchemas) {
+      routes.addSchema(schema);
+    }
     const { bodyErrors, envelope, error, responses } = authSchemas;
     // Refuse request text that cannot be stored unchanged, as on OCC API routes.
     const refuseUnstorableText = (request: FastifyRequest, body: unknown = request.body) => {

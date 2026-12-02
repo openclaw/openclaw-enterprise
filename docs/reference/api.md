@@ -1303,7 +1303,7 @@ Inspect SCIM configuration and prerequisites
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
+| `data` | `ScimConfigurationStatus` | Yes | — |
 | `data.availability` | `object or object` | Yes | — |
 | `data.baseUrl` | `string` | Yes | — |
 | `data.capabilities` | `object` | Yes | — |
@@ -1407,7 +1407,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.status` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
 | `data.status.availability` | `object or object` | Yes | — |
 | `data.status.baseUrl` | `string` | Yes | — |
 | `data.status.capabilities` | `object` | Yes | — |
@@ -1513,7 +1513,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.status` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
 | `data.status.availability` | `object or object` | Yes | — |
 | `data.status.baseUrl` | `string` | Yes | — |
 | `data.status.capabilities` | `object` | Yes | — |
@@ -1619,7 +1619,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.status` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
 | `data.status.availability` | `object or object` | Yes | — |
 | `data.status.baseUrl` | `string` | Yes | — |
 | `data.status.capabilities` | `object` | Yes | — |
@@ -1725,7 +1725,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.status` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
 | `data.status.availability` | `object or object` | Yes | — |
 | `data.status.baseUrl` | `string` | Yes | — |
 | `data.status.capabilities` | `object` | Yes | — |
@@ -1831,7 +1831,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.status` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
 | `data.status.availability` | `object or object` | Yes | — |
 | `data.status.baseUrl` | `string` | Yes | — |
 | `data.status.capabilities` | `object` | Yes | — |
@@ -1938,7 +1938,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.bearer` | `string` | Yes | pattern: `^[A-Za-z0-9_-]{43}$` |
-| `data.status` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
 | `data.status.availability` | `object or object` | Yes | — |
 | `data.status.baseUrl` | `string` | Yes | — |
 | `data.status.capabilities` | `object` | Yes | — |
@@ -2045,7 +2045,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.status` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
 | `data.status.availability` | `object or object` | Yes | — |
 | `data.status.baseUrl` | `string` | Yes | — |
 | `data.status.capabilities` | `object` | Yes | — |
@@ -2152,7 +2152,7 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.bearer` | `string` | Yes | pattern: `^[A-Za-z0-9_-]{43}$` |
-| `data.status` | `object` | Yes | — |
+| `data.status` | `ScimConfigurationStatus` | Yes | — |
 | `data.status.availability` | `object or object` | Yes | — |
 | `data.status.baseUrl` | `string` | Yes | — |
 | `data.status.capabilities` | `object` | Yes | — |
@@ -15441,6 +15441,8 @@ Reusable schema names are referenced by operation request and response tables.
 | `PushAgentCredentialsResponse` | `object` |
 | `RegisterGitHubAppTokenServiceSourceBody` | `object` |
 | `RegisterTokenServiceSourceBody` | `object` |
+| `ScimAdministrationError` | `object` |
+| `ScimConfigurationStatus` | `object` |
 | `UpdateTokenServiceSourceBody` | `object` |
 | `SafeJsonValue` | `string or boolean or number or null or array<SafeJsonValue> or object<string, SafeJsonValue>` |
 | `PluginDriverIdentity` | `object` |

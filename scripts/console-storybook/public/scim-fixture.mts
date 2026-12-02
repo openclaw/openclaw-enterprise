@@ -1,53 +1,41 @@
 import type { ScimConfigurationStatus } from "@openclaw-enterprise/contracts";
 import { fixtureError, fixtureResponse } from "./preview-rules.mts";
 
+const initialOperations = {
+  unconfigured: null,
+  enabled: "issue",
+  groups: "groups.enable",
+  disabled: "disable",
+  revoked: "revoke",
+  missing_source: null,
+  missing_oidc: null,
+  missing_recovery: null,
+  provider_mismatch: "issue",
+  mode_mismatch: "issue",
+} as const;
+
 export interface ScimFixtureScenario {
-  scimState?:
-    | "unconfigured"
-    | "enabled"
-    | "groups"
-    | "disabled"
-    | "revoked"
-    | "missing_source"
-    | "missing_oidc"
-    | "missing_recovery"
-    | "provider_mismatch"
-    | "mode_mismatch";
+  scimState?: keyof typeof initialOperations;
 }
 
 export function createScimFixture(scenario: ScimFixtureScenario) {
   const selected = scenario.scimState ?? "unconfigured";
-  const configured = [
-    "enabled",
-    "groups",
-    "disabled",
-    "revoked",
-    "provider_mismatch",
-    "mode_mismatch",
-  ].includes(selected);
-  const unavailable = [
-    "missing_source",
-    "missing_oidc",
-    "missing_recovery",
-    "provider_mismatch",
-    "mode_mismatch",
-  ].includes(selected);
+  const lastOperation = initialOperations[selected];
+  const configured = lastOperation !== null;
+  const unavailable =
+    selected === "missing_source" ||
+    selected === "missing_oidc" ||
+    selected === "missing_recovery" ||
+    selected === "provider_mismatch" ||
+    selected === "mode_mismatch";
   const enabled = configured && selected !== "disabled";
   const active = enabled && selected !== "revoked";
   const status: ScimConfigurationStatus = {
     configured,
     enabled,
     enrollmentBlocked: configured,
-    lastOperation: !configured
-      ? null
-      : active && selected !== "groups"
-        ? "issue"
-        : selected === "groups"
-          ? "groups.enable"
-          : selected === "revoked"
-            ? "revoke"
-            : "disable",
-    version: !configured ? 0 : active && selected !== "groups" ? 2 : 3,
+    lastOperation,
+    version: !configured ? 0 : lastOperation === "issue" ? 2 : 3,
     sourceId: configured ? "directory-example" : null,
     providerId: configured ? "oidc:" + "a".repeat(64) : null,
     baseUrl: "https://control.example.test/scim/v2",
@@ -61,17 +49,7 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
           },
     token: { active, generation: !configured ? 0 : active ? 1 : 2 },
     capabilities: { users: true, groups: selected === "groups" },
-    availability: unavailable
-      ? {
-          available: false,
-          reason: selected as
-            | "missing_source"
-            | "missing_oidc"
-            | "missing_recovery"
-            | "provider_mismatch"
-            | "mode_mismatch",
-        }
-      : { available: true },
+    availability: unavailable ? { available: false, reason: selected } : { available: true },
   };
 
   return (path: string, method: string, body: unknown): Response | null => {

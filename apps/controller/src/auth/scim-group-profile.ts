@@ -1,87 +1,27 @@
 import {
-  ScimError,
   scimGroupMemberLimit,
   type ScimGroupFilter,
   type ScimGroupInput,
   type ScimGroupProfile,
   type ScimGroupRecord,
 } from "@openclaw-enterprise/occ";
-import { message } from "./scim-profile.ts";
+import { findField, scimParser, type Fields } from "./scim-parser.ts";
 
-export const coreGroup = "urn:ietf:params:scim:schemas:core:2.0:Group";
 export const legacyEntraGroup =
   "http://schemas.microsoft.com/2006/11/ResourceManagement/ADSCIM/2.0/Group";
 export const entraGroup = "urn:ietf:params:scim:schemas:extension:Microsoft:Entra:2.0:Group";
 export const groupRequestBytes = 1024 * 1024;
 
+const parser = scimParser("Group", legacyEntraGroup, [entraGroup]);
+const { invalid, object, text, fields, canonical } = parser;
+export const coreGroup = parser.core;
 const groupFields = ["schemas", "id", "externalId", "displayName", "members", "meta", entraGroup];
 const extensionFields = ["mailEnabled", "mailNickname", "securityEnabled"];
 const memberFields = ["value", "$ref", "type", "display"];
-type Fields = Record<string, unknown>;
 
 export interface ScimGroupProjection {
   attributes?: string[];
   excludedAttributes: string[];
-}
-
-function invalid(type = "invalidValue"): never {
-  throw new ScimError(400, "Invalid SCIM Group representation.", type);
-}
-
-function object(value: unknown): Fields {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return invalid("invalidSyntax");
-  }
-  return value as Fields;
-}
-
-function text(value: unknown, max = 1024, empty = false): string {
-  if (
-    typeof value !== "string" ||
-    value.length > max ||
-    (!empty && !value.trim()) ||
-    [...value].some(
-      (character) => character < " " || character === "\u007f" || /\p{Cs}/u.test(character),
-    )
-  ) {
-    return invalid();
-  }
-  return value;
-}
-
-function fields(value: unknown, allowed: readonly string[]): Fields {
-  const entries = Object.entries(object(value));
-  if (entries.length > 64) {
-    return invalid();
-  }
-  const result: Fields = Object.create(null);
-  for (const [key, entry] of entries) {
-    const canonical = allowed.find((name) => name.toLowerCase() === key.toLowerCase());
-    if (canonical === undefined) {
-      return invalid("invalidPath");
-    }
-    if (Object.hasOwn(result, canonical)) {
-      return invalid("invalidSyntax");
-    }
-    result[canonical] = entry;
-  }
-  return result;
-}
-
-function schemaIds(value: unknown): string[] {
-  if (value === undefined) {
-    return [coreGroup];
-  }
-  if (
-    !Array.isArray(value) ||
-    value.length > 3 ||
-    !value.some((entry) => entry === coreGroup || entry === legacyEntraGroup) ||
-    value.some((entry) => ![coreGroup, legacyEntraGroup, entraGroup].includes(entry)) ||
-    new Set(value).size !== value.length
-  ) {
-    return invalid("invalidSyntax");
-  }
-  return [coreGroup, ...value.filter((entry): entry is string => entry !== coreGroup)];
 }
 
 function extension(value: unknown): Fields {
@@ -90,15 +30,7 @@ function extension(value: unknown): Fields {
     if (entry === null) {
       continue;
     }
-    if (key === "mailNickname") {
-      result[key] = text(entry, 1024, true);
-    } else if (typeof entry === "boolean") {
-      result[key] = entry;
-    } else if (typeof entry === "string" && /^(true|false)$/i.test(entry)) {
-      result[key] = entry.toLowerCase() === "true";
-    } else {
-      return invalid();
-    }
+    result[key] = key === "mailNickname" ? text(entry, 1024, true) : parser.booleanValue(entry);
   }
   return result;
 }
@@ -157,7 +89,7 @@ export function scimGroupInput(
       return invalid("mutability");
     }
   }
-  const schemas = schemaIds(body.schemas);
+  const schemas = [coreGroup, ...parser.schemas(body.schemas).filter((id) => id !== coreGroup)];
   const displayName = text(body.displayName).trim();
   if ([...displayName].length > 200) {
     return invalid();
@@ -183,18 +115,6 @@ export function scimGroupInput(
   };
 }
 
-function groupPath(value: string): { extension?: string; path: string } {
-  const schema = [coreGroup, legacyEntraGroup, entraGroup].find((candidate) =>
-    [":", "."].some((separator) =>
-      value.toLowerCase().startsWith(candidate.toLowerCase() + separator),
-    ),
-  );
-  return {
-    ...(schema === entraGroup ? { extension: entraGroup } : {}),
-    path: schema === undefined ? value : value.slice(schema.length + 1),
-  };
-}
-
 function edit(
   draft: Fields,
   operation: string,
@@ -205,12 +125,9 @@ function edit(
   pathless: boolean,
   addedMembers: Set<string>,
 ): void {
-  const parsed = groupPath(inputPath);
+  const parsed = parser.splitPath(inputPath);
   if (parsed.extension !== undefined) {
-    const key = extensionFields.find((field) => field.toLowerCase() === parsed.path.toLowerCase());
-    if (key === undefined) {
-      return invalid("invalidPath");
-    }
+    const key = canonical(parsed.path, extensionFields);
     const parent = draft[entraGroup] == null ? {} : object(draft[entraGroup]);
     if (operation === "remove") {
       delete parent[key];
@@ -225,22 +142,13 @@ function edit(
     if (operation !== "remove") {
       return invalid("invalidPath");
     }
-    let selected: unknown;
-    try {
-      selected = JSON.parse(filtered[1]!);
-    } catch {
-      return invalid("invalidPath");
-    }
-    const id = text(selected, 200);
+    const id = text(parser.json(filtered[1]!, "invalidPath"), 200);
     draft.members = memberValues(draft.members, baseUrls)
       .filter((member) => member !== id)
       .map((member) => ({ value: member }));
     return;
   }
-  const key = groupFields.find((field) => field.toLowerCase() === parsed.path.toLowerCase());
-  if (key === undefined) {
-    return invalid("invalidPath");
-  }
+  const key = canonical(parsed.path, groupFields);
   if (key === "id") {
     if (operation === "remove" || value !== current.id) {
       return invalid("mutability");
@@ -298,42 +206,14 @@ export function scimGroupPatch(
   current: ScimGroupRecord,
   baseUrls: readonly string[],
 ): ScimGroupInput {
-  const body = fields(input, ["schemas", "Operations"]);
-  if (
-    !Array.isArray(body.schemas) ||
-    body.schemas.length !== 1 ||
-    body.schemas[0] !== message + "PatchOp" ||
-    !Array.isArray(body.Operations) ||
-    body.Operations.length === 0 ||
-    body.Operations.length > 100
-  ) {
-    return invalid("invalidSyntax");
-  }
   const draft: Fields = {
     ...structuredClone(current.profile),
     externalId: current.externalId,
     members: structuredClone(current.members),
   };
   const addedMembers = new Set<string>();
-  for (const entry of body.Operations) {
-    const item = fields(entry, ["op", "path", "value"]);
-    const operation = text(item.op, 8).toLowerCase();
-    if (
-      !["add", "replace", "remove"].includes(operation) ||
-      (operation !== "remove" && item.value === undefined)
-    ) {
-      return invalid("invalidSyntax");
-    }
-    if (item.path === undefined) {
-      if (operation === "remove") {
-        return invalid("noTarget");
-      }
-      for (const [path, value] of Object.entries(fields(item.value, groupFields))) {
-        edit(draft, operation, path, value, current, baseUrls, true, addedMembers);
-      }
-    } else {
-      edit(draft, operation, text(item.path), item.value, current, baseUrls, false, addedMembers);
-    }
+  for (const { operation, path, value, pathless } of parser.patch(input, groupFields)) {
+    edit(draft, operation, path, value, current, baseUrls, pathless, addedMembers);
   }
   return { ...scimGroupInput(draft, baseUrls, current), addedMembers: [...addedMembers] };
 }
@@ -349,24 +229,17 @@ function projectionPaths(value: unknown): string[] | undefined {
   return [
     ...new Set(
       paths.map((input) => {
-        const direct = groupFields.find(
-          (field) => field.toLowerCase() === input.trim().toLowerCase(),
-        );
+        const direct = findField(input.trim(), groupFields);
         if (direct !== undefined) {
           return direct;
         }
-        const parsed = groupPath(input.trim());
+        const parsed = parser.splitPath(input.trim());
         if (parsed.extension !== undefined) {
-          const field = extensionFields.find(
-            (name) => name.toLowerCase() === parsed.path.toLowerCase(),
-          );
-          return field === undefined ? invalid("invalidPath") : entraGroup + ":" + field;
+          return entraGroup + ":" + canonical(parsed.path, extensionFields);
         }
         const [name, subAttribute, extra] = parsed.path.split(".");
-        const field = groupFields.find(
-          (candidate) => candidate.toLowerCase() === name?.toLowerCase(),
-        );
-        if (field === undefined || extra !== undefined) {
+        const field = canonical(name!, groupFields);
+        if (extra !== undefined) {
           return invalid("invalidPath");
         }
         if (subAttribute === undefined) {
@@ -378,10 +251,7 @@ function projectionPaths(value: unknown): string[] | undefined {
             : field === "meta"
               ? ["resourceType", "created", "lastModified", "location"]
               : [];
-        const sub = allowed.find(
-          (candidate) => candidate.toLowerCase() === subAttribute.toLowerCase(),
-        );
-        return sub === undefined ? invalid("invalidPath") : field + "." + sub;
+        return field + "." + canonical(subAttribute, allowed);
       }),
     ),
   ];
@@ -415,52 +285,11 @@ function equality(expression: string): ScimGroupFilter {
   if (match === null) {
     return invalid("invalidFilter");
   }
-  let value: unknown;
-  try {
-    value = JSON.parse(match[2]!);
-  } catch {
-    return invalid("invalidFilter");
-  }
-  const attribute = ["id", "externalId", "displayName"].find(
-    (candidate) => candidate.toLowerCase() === match[1]!.toLowerCase(),
-  );
+  const value = parser.json(match[2]!);
   return {
-    attribute: (attribute ?? "member") as ScimGroupFilter["attribute"],
+    attribute: findField(match[1]!, ["id", "externalId", "displayName"]) ?? "member",
     value: text(value, 1024, true),
   };
-}
-
-function filters(value: unknown): ScimGroupFilter[] | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  const expression = text(value, 2048);
-  const parts: string[] = [];
-  let quoted = false;
-  let escaped = false;
-  let start = 0;
-  for (let offset = 0; offset < expression.length; offset++) {
-    const character = expression[offset]!;
-    if (escaped) {
-      escaped = false;
-    } else if (quoted && character === "\\") {
-      escaped = true;
-    } else if (character === '"') {
-      quoted = !quoted;
-    } else if (!quoted && /\s/.test(character)) {
-      const separator = /^\s+and\s+/i.exec(expression.slice(offset));
-      if (separator !== null) {
-        parts.push(expression.slice(start, offset));
-        offset += separator[0].length - 1;
-        start = offset + 1;
-        if (parts.length >= 8) {
-          return invalid("invalidFilter");
-        }
-      }
-    }
-  }
-  parts.push(expression.slice(start));
-  return parts.map(equality);
 }
 
 export function scimGroupPage(query: unknown): {
@@ -476,20 +305,10 @@ export function scimGroupPage(query: unknown): {
     "attributes",
     "excludedAttributes",
   ]);
-  function pageNumber(value: unknown, fallback: number, minimum: number): number {
-    if (value === undefined) {
-      return fallback;
-    }
-    if (typeof value !== "string" || !/^-?\d{1,15}$/.test(value)) {
-      return invalid();
-    }
-    return Math.max(minimum, Number(value));
-  }
-  const filter = filters(parameters.filter);
+  const filter = parser.filter(parameters.filter, equality);
   return {
-    start: pageNumber(parameters.startIndex, 1, 1),
-    count: Math.min(200, pageNumber(parameters.count, 100, 0)),
-    ...(filter === undefined ? {} : { filter }),
+    ...parser.page(parameters),
+    ...filter,
     projection: projection(parameters),
   };
 }

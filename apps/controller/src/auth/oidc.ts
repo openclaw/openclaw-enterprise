@@ -336,22 +336,6 @@ function oidcEnrollmentProfile(
   claims: Record<string, unknown>,
   requireVerifiedEmail: boolean,
 ): { email: string; name: string; emailVerified: boolean } | undefined {
-  const email = oidcEmail(claims, requireVerifiedEmail);
-  if (email === undefined) {
-    return undefined;
-  }
-  const name =
-    typeof claims.name === "string" && claims.name.trim().length > 0 ? claims.name.trim() : email;
-  if (!name.isWellFormed() || name.includes("\uFFFD") || name.includes("\0") || name.length > 200) {
-    return undefined;
-  }
-  return { email, name, emailVerified: claims.email_verified === true };
-}
-
-function oidcEmail(
-  claims: Record<string, unknown>,
-  requireVerifiedEmail: boolean,
-): string | undefined {
   if (
     (Object.hasOwn(claims, "email_verified") && typeof claims.email_verified !== "boolean") ||
     (requireVerifiedEmail && claims.email_verified !== true) ||
@@ -360,14 +344,20 @@ function oidcEmail(
     return undefined;
   }
   const email = claims.email.trim().toLowerCase();
+  const name =
+    typeof claims.name === "string" && claims.name.trim().length > 0 ? claims.name.trim() : email;
   if (
     !email.isWellFormed() ||
     email.includes("\uFFFD") ||
     email.length > 320 ||
     email.includes("\0") ||
-    !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)
+    !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ||
+    !name.isWellFormed() ||
+    name.includes("\uFFFD") ||
+    name.includes("\0") ||
+    name.length > 200
   ) {
     return undefined;
   }
-  return email;
+  return { email, name, emailVerified: claims.email_verified === true };
 }
