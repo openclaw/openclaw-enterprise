@@ -166,7 +166,7 @@ import {
   mergeCredentialSourceBindings,
   nonDirectCredentialSourceBindings,
   renderDirectCredentialSourcesSummary,
-  type DirectCredentialSourceEntry,
+  type DirectCredentialSourceRowDraft,
 } from "./direct-credential-sources.mjs";
 import {
   createDeploymentStatusPanel,
@@ -272,6 +272,11 @@ interface AuthenticationDraft {
   grantProblem?: SecretGrantProblem;
 }
 
+interface DirectCredentialsDraft {
+  rows: DirectCredentialSourceRowDraft[];
+  originalRows: DirectCredentialSourceRowDraft[];
+}
+
 interface DraftDetails {
   draft: true;
   snapshot: Configuration;
@@ -288,8 +293,10 @@ interface DraftDetails {
   };
   setAuthenticationPending(pending: boolean): void;
   setAuthenticationUnsaved(unsaved: boolean): void;
+  setDirectCredentialsUnsaved(unsaved: boolean): void;
   setDraftEditorState(state: Partial<EditorState>): void;
   setAuthenticationSaveState(state: SaveState): void;
+  setDirectCredentialsSaveState(state: SaveState): void;
   setAuthenticationForm(form: HTMLElement): void;
   setPluginEditorState(state: Partial<EditorState>): void;
   // Whether this draft's IAM policy shows the harness authentication grant missing; the first
@@ -1161,7 +1168,10 @@ export async function renderAgentDetail(
   // pages wait for it (finding 2108); tabs do not, since the panel stays with the page.
   let sharingWrite = false;
   let authenticationSaveState: SaveState = "idle";
+  let directCredentialsSaveState: SaveState = "idle";
   let activeCredentials: Credentials | null = null;
+  // Immutable revisions cached by ID so active-deployment credentials never read mutable draft state.
+  const activeRevisionsById = new Map<string, AgentRevisionRead>();
   // Channel Secret choices that Reload draft carries into the rebuilt panel (finding 1512). The
   // draft store keeps them too, for the page a failed reread reloads (finding 1525).
   let carriedChannelSecrets: CarriedChannelSecrets | null = null;
@@ -1741,6 +1751,7 @@ export async function renderAgentDetail(
   let leaveNoteText: string | null = null;
   // The authentication form, whose save holds the page from the Credentials tab.
   let authenticationLeaveAnchor: HTMLElement | null = null;
+  let directCredentialsLeaveAnchor: HTMLElement | null = null;
   function showLeaveNote(
     anchor: Element | null,
     text: string | null,
@@ -1787,6 +1798,9 @@ export async function renderAgentDetail(
     if (authenticationSaveState === "saving") {
       return "This page stays open until the authentication save finishes.";
     }
+    if (directCredentialsSaveState === "saving") {
+      return "This page stays open until the direct API credentials save finishes.";
+    }
     if (activeCredentials?.isSaving()) {
       return "This page stays open until the channel credential bindings save finishes.";
     }
@@ -1814,6 +1828,8 @@ export async function renderAgentDetail(
       showLeaveNote(content, reason, "start");
     } else if (authenticationSaveState === "saving") {
       showLeaveNote(authenticationLeaveAnchor, reason, "end");
+    } else if (directCredentialsSaveState === "saving") {
+      showLeaveNote(directCredentialsLeaveAnchor, reason, "end");
     } else if (activeCredentials?.isSaving()) {
       showLeaveNote(activeCredentials.section, reason, "after");
     } else if (networkProxyNavigationBlock) {
@@ -1833,6 +1849,7 @@ export async function renderAgentDetail(
       (deployInFlight ||
         refreshingDraft ||
         authenticationSaveState === "saving" ||
+        directCredentialsSaveState === "saving" ||
         activeCredentials?.isSaving() ||
         (selectedTab === "configuration" && networkProxyNavigationBlock) ||
         (["configuration", "plugins", "repositories", "channels"].includes(selectedTab) &&
@@ -1848,6 +1865,7 @@ export async function renderAgentDetail(
       (deployInFlight ||
         (rereads && refreshingDraft) ||
         authenticationSaveState === "saving" ||
+        directCredentialsSaveState === "saving" ||
         activeCredentials?.isSaving() ||
         networkProxySaving ||
         (["configuration", "plugins", "repositories", "channels"].includes(selectedTab) &&
@@ -3403,6 +3421,7 @@ export async function renderAgentDetail(
         return;
       }
       latestRevisionDetail = detail;
+      activeRevisionsById.set(detail.id, detail);
       refreshDeployControls();
       renderLatestDeployment();
     } catch {
@@ -3789,6 +3808,9 @@ export async function renderAgentDetail(
     }
     detailLoadFinished = true;
     viewedSnapshot = found;
+    if (found && "revision" in found) {
+      activeRevisionsById.set(found.id, found);
+    }
     renderOverview(revisionResult, found);
     renderDetailHeading();
     if (selected === "draft" && agent.configurationReadError) {
@@ -4093,6 +4115,11 @@ export async function renderAgentDetail(
     );
     // Authentication edits staged in Credentials but not yet saved.
     let authenticationUnsaved = false;
+    const retainedDirect = context.drafts.get("directCredentials") as
+      DirectCredentialsDraft | undefined;
+    let directCredentialsUnsaved = Boolean(
+      retainedDirect && !sameValue(retainedDirect.rows, retainedDirect.originalRows),
+    );
     const retainedEditor = context.drafts.get("configuration") as ConfigurationDraft | undefined;
     const draftEditorState = {
       dirty: Boolean(
@@ -4359,11 +4386,13 @@ export async function renderAgentDetail(
         callerPermissions?.deploy === false ||
         Boolean(deployCredentialOperateReason(deploySecretsDenied)) ||
         authenticationSaveState !== "idle" ||
+        directCredentialsSaveState !== "idle" ||
         Boolean(deployReloadMessage) ||
         authenticationPending ||
         harnessGrantMissing ||
         harnessGrantChecking ||
         authenticationUnsaved ||
+        directCredentialsUnsaved ||
         retainedConfiguration.dirty ||
         retainedConfiguration.reloadRequired ||
         draftEditorState.dirty ||
@@ -4622,6 +4651,8 @@ export async function renderAgentDetail(
           deployMessage = "Checking Credential Source destination…";
         } else if (authenticationSaveState === "saving") {
           deployMessage = "Wait for the authentication save to finish before deploying.";
+        } else if (directCredentialsSaveState === "saving") {
+          deployMessage = "Wait for the direct API credentials save to finish before deploying.";
         } else if (authenticationSaveState === "uncertain") {
           deployMessage = "Authentication may have been saved. Reload this draft before deploying.";
         } else if (harnessGrantChecking) {
@@ -4639,6 +4670,8 @@ export async function renderAgentDetail(
         } else if (authenticationUnsaved) {
           deployMessage =
             "Save or reload the authentication source in Credentials before deploying.";
+        } else if (directCredentialsUnsaved) {
+          deployMessage = "Save or reload direct API credentials in Credentials before deploying.";
         } else if (retainedConfiguration.reloadRequired) {
           deployMessage = "Reload the Configuration draft before deploying.";
         } else if (retainedConfiguration.dirty) {
@@ -5394,6 +5427,12 @@ export async function renderAgentDetail(
           updateDeployControls();
         }
       },
+      setDirectCredentialsUnsaved(unsaved) {
+        if (directCredentialsUnsaved !== unsaved) {
+          directCredentialsUnsaved = unsaved;
+          updateDeployControls();
+        }
+      },
       setDraftEditorState(nextState) {
         Object.assign(draftEditorState, nextState);
         draftEditorSaving = Boolean(draftEditorState.saving);
@@ -5411,6 +5450,11 @@ export async function renderAgentDetail(
       },
       setAuthenticationSaveState(nextState) {
         authenticationSaveState = nextState;
+        updateNavigationControls();
+        updateDeployControls();
+      },
+      setDirectCredentialsSaveState(nextState) {
+        directCredentialsSaveState = nextState;
         updateNavigationControls();
         updateDeployControls();
       },
@@ -5455,6 +5499,7 @@ export async function renderAgentDetail(
       networkProxySaving = false;
       draftEditorSaving = false;
       authenticationSaveState = "idle";
+      directCredentialsSaveState = "idle";
       if (context.isCurrent()) {
         updateNavigationControls();
       }
@@ -5698,6 +5743,7 @@ export async function renderAgentDetail(
     networkProxySaving = false;
     draftEditorSaving = false;
     authenticationSaveState = "idle";
+    directCredentialsSaveState = "idle";
     // Tabs built from the previous draft state would drive its replaced controls.
     retainedTabs.clear();
     if (mountedTab) {
@@ -7022,11 +7068,27 @@ export async function renderAgentDetail(
       });
       content.append(form);
       const initialDirectSources = directCredentialSourceBindings(agent.credentialSources);
+      const retainedDirect = context.drafts.get("directCredentials") as
+        DirectCredentialsDraft | undefined;
+      const originalDirectRows: DirectCredentialSourceRowDraft[] =
+        retainedDirect?.originalRows ??
+        initialDirectSources.map((entry) => ({
+          sourceId: entry.sourceId,
+          environment: entry.environment,
+        }));
+      const serializeDirectRows = (rows: readonly DirectCredentialSourceRowDraft[]) =>
+        JSON.stringify(
+          rows.map((row) => ({
+            sourceId: row.sourceId.trim(),
+            environment: row.environment.trim(),
+          })),
+        );
       const directFeedback = element(
         "p",
         { role: "status", className: "hint" },
         directCredentialsSavedNotice,
       );
+      const shownDirectSavedNotice = directCredentialsSavedNotice;
       const sayDirect = (text: string, tone: "danger" | "warning" | null = null) => {
         setStatusTone(directFeedback, tone);
         directFeedback.textContent = text;
@@ -7034,8 +7096,10 @@ export async function renderAgentDetail(
           revealStatus(directFeedback, directForm);
         }
       };
+      let directPending = false;
+      let syncUnsavedDirectCredentials = () => {};
       const directEditor = createDirectCredentialSourcesEditor(context, {
-        initial: initialDirectSources,
+        initial: retainedDirect?.rows ?? initialDirectSources,
         reservedSourceIds: () =>
           new Set(
             nonDirectCredentialSourceBindings(agent.credentialSources).map(
@@ -7044,12 +7108,7 @@ export async function renderAgentDetail(
           ),
         cardClass: "direct-credentials-editor",
         onChange() {
-          if (
-            directCredentialsSavedNotice &&
-            directFeedback.textContent === directCredentialsSavedNotice
-          ) {
-            directFeedback.textContent = "";
-          }
+          syncUnsavedDirectCredentials();
         },
       });
       const directSave = element(
@@ -7058,6 +7117,8 @@ export async function renderAgentDetail(
         "Save direct API credentials",
       );
       const directReload = button("Reload direct API credentials", async () => {
+        context.drafts.forget("directCredentials");
+        data.setDirectCredentialsUnsaved(false);
         directReload.disabled = true;
         setDirectSaveUnavailable(true);
         let fresh;
@@ -7065,6 +7126,7 @@ export async function renderAgentDetail(
           fresh = await readAgent(context);
         } catch {
           if (context.isCurrent()) {
+            data.setDirectCredentialsSaveState("idle");
             context.navigate(target("draft", "credentials"), namespaceId, true);
           }
           return;
@@ -7088,7 +7150,29 @@ export async function renderAgentDetail(
         { className: "agent-card direct-credentials-card" },
         directForm,
       );
-      let directPending = false;
+      directCredentialsLeaveAnchor = directCard;
+      const captureDirectCredentials = (): DirectCredentialsDraft | undefined => {
+        const rows = directEditor.capture();
+        return directPending ||
+          serializeDirectRows(rows) !== serializeDirectRows(originalDirectRows)
+          ? { rows, originalRows: originalDirectRows }
+          : undefined;
+      };
+      context.drafts.track("directCredentials", captureDirectCredentials);
+      syncUnsavedDirectCredentials = () => {
+        const changed =
+          serializeDirectRows(directEditor.capture()) !== serializeDirectRows(originalDirectRows);
+        data.setDirectCredentialsUnsaved(!directPending && changed);
+        context.drafts.record("directCredentials", captureDirectCredentials);
+        if (
+          changed &&
+          shownDirectSavedNotice &&
+          directFeedback.textContent === shownDirectSavedNotice
+        ) {
+          directFeedback.textContent = "";
+        }
+      };
+      syncUnsavedDirectCredentials();
       let directUpdateDenied = false;
       let directSaveUnavailable = false;
       const setDirectSaveUnavailable = (value: boolean) => {
@@ -7119,6 +7203,7 @@ export async function renderAgentDetail(
         }
         const directEntries = directEditor.entries();
         directPending = true;
+        data.setDirectCredentialsSaveState("saving");
         setDirectSaveUnavailable(true);
         directReload.disabled = true;
         directEditor.setDisabled(true);
@@ -7160,6 +7245,9 @@ export async function renderAgentDetail(
             }
           }
           if (context.isCurrent()) {
+            context.drafts.forget("directCredentials");
+            data.setDirectCredentialsUnsaved(false);
+            data.setDirectCredentialsSaveState("idle");
             directCredentialsSavedNotice =
               directEntries.length > 0 && context.installationAdmin === false
                 ? `Direct API credentials saved. ${credentialCheckedAtDeploy("credential source")}`
@@ -7189,24 +7277,81 @@ export async function renderAgentDetail(
         } finally {
           directPending = false;
           if (context.isCurrent()) {
-            directReload.disabled = false;
-            setDirectSaveUnavailable(directUpdateDenied);
-            directEditor.setDisabled(directUpdateDenied, directUpdateDenied ? updateNote : null);
+            data.setDirectCredentialsSaveState("idle");
+            if (directForm.isConnected) {
+              directReload.disabled = false;
+              setDirectSaveUnavailable(directUpdateDenied);
+              directEditor.setDisabled(directUpdateDenied, directUpdateDenied ? updateNote : null);
+              syncUnsavedDirectCredentials();
+            }
           }
         }
       });
       content.append(directCard);
-      if (currentAgent.activeRevisionId && initialDirectSources.length > 0) {
-        content.append(
-          createDirectCredentialWithdrawalPanel(context, {
-            agentId: agent.id,
-            sources: initialDirectSources,
-            canWithdraw: true,
-            heading: "Active deployment direct API credentials",
-            intro:
-              "Withdraw a Credential Source to revoke access for the currently deployed Agent revision.",
-          }),
-        );
+      const activeRevisionId = currentAgent.activeRevisionId;
+      if (activeRevisionId) {
+        const activeDirectSlot = element("div", {
+          className: "direct-credentials-active-slot",
+          hidden: true,
+        });
+        const renderActiveDirectPanel = (revision: AgentRevisionRead) => {
+          const activeDirectSources =
+            "credentialSources" in revision
+              ? directCredentialSourceBindings(revision.credentialSources)
+              : [];
+          if (activeDirectSources.length === 0) {
+            activeDirectSlot.replaceChildren();
+            activeDirectSlot.hidden = true;
+            return;
+          }
+          activeDirectSlot.hidden = false;
+          activeDirectSlot.replaceChildren(
+            createDirectCredentialWithdrawalPanel(context, {
+              agentId: agent.id,
+              sources: activeDirectSources,
+              canWithdraw: currentAgent.activeRevisionId === revision.id,
+              heading: "Active deployment direct API credentials",
+              intro:
+                "Withdraw a Credential Source to revoke access for the currently deployed Agent revision.",
+            }),
+          );
+        };
+        const knownActiveRevision =
+          activeRevisionsById.get(activeRevisionId) ??
+          (latestRevisionDetail?.id === activeRevisionId ? latestRevisionDetail : null) ??
+          (viewedSnapshot && "revision" in viewedSnapshot && viewedSnapshot.id === activeRevisionId
+            ? viewedSnapshot
+            : null);
+        if (knownActiveRevision) {
+          activeRevisionsById.set(activeRevisionId, knownActiveRevision);
+          renderActiveDirectPanel(knownActiveRevision);
+        } else {
+          const revisionPath = `${path}/revisions/${encodeURIComponent(activeRevisionId)}`;
+          if (
+            (!visibleRevisionsLoaded ||
+              visibleRevisions.some((revision) => revision.id === activeRevisionId)) &&
+            !context.deniedReads?.has(revisionPath)
+          ) {
+            void (async () => {
+              try {
+                const detail = revisionForPage(await request(revisionPath), activeRevisionId);
+                if (!context.isCurrent() || deleting || !activeDirectSlot.isConnected) {
+                  return;
+                }
+                activeRevisionsById.set(activeRevisionId, detail);
+                renderActiveDirectPanel(detail);
+              } catch (cause) {
+                if (!context.isCurrent() || deleting || !activeDirectSlot.isConnected) {
+                  return;
+                }
+                if (requestFailure(cause).status === 401) {
+                  context.onExpired();
+                }
+              }
+            })();
+          }
+        }
+        content.append(activeDirectSlot);
       }
       if (credentials?.section) {
         content.append(credentials.section);
@@ -7224,21 +7369,9 @@ export async function renderAgentDetail(
       const repositoryBindings = draft
         ? repositorySelections(agent.repositoryAccess)
         : snapshot.repositoryCredentials?.bindings;
-      const draftDirectById = new Map(
-        directCredentialSourceBindings(agent.credentialSources).map((entry) => [
-          entry.sourceId,
-          entry,
-        ]),
-      );
-      const snapshotDirectSources: DirectCredentialSourceEntry[] = [];
-      if (!draft) {
-        for (const entry of snapshot.credentialSources ?? []) {
-          const matched = draftDirectById.get(entry.sourceId);
-          if (matched) {
-            snapshotDirectSources.push(matched);
-          }
-        }
-      }
+      const snapshotDirectSources = draft
+        ? []
+        : directCredentialSourceBindings(snapshot.credentialSources);
       const details: Parameters<typeof summary>[1] = [
         ["Execution mode", executionMode === "dedicated" ? "Dedicated" : "Embedded"],
         [

@@ -38,14 +38,19 @@ export interface CredentialWithdrawalRecord {
   readonly withdrawalInProgress: boolean;
 }
 
+type CredentialSourceLike = {
+  readonly sourceId: string;
+  readonly environment?: string;
+};
+
 export function isDirectCredentialSourceBinding(
-  entry: AgentCredentialSourceBinding,
+  entry: CredentialSourceLike,
 ): entry is DirectCredentialSourceEntry {
   return typeof entry.environment === "string";
 }
 
 export function directCredentialSourceBindings(
-  sources: readonly AgentCredentialSourceBinding[] | undefined,
+  sources: readonly CredentialSourceLike[] | undefined,
 ): DirectCredentialSourceEntry[] {
   return (sources ?? [])
     .filter(isDirectCredentialSourceBinding)
@@ -151,7 +156,7 @@ function describeSourceListFailure(cause: unknown): string {
 }
 
 export function renderDirectCredentialSourcesSummary(
-  sources: readonly AgentCredentialSourceBinding[] | undefined,
+  sources: readonly CredentialSourceLike[] | undefined,
 ): string | HTMLElement {
   const direct = directCredentialSourceBindings(sources);
   if (direct.length === 0) {

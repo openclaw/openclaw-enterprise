@@ -773,3 +773,274 @@ test("launching a Preset with agent.credentialSources bypasses guided provisioni
     `Expected PRESET_REPORTS_TOKEN on created agent, got: ${JSON.stringify(created.credentialSources)}`,
   );
 });
+
+test("deployed revision direct API credentials and withdrawal controls stay immutable after draft edits", async (t) => {
+  const {
+    fixture,
+    namespace,
+    createStaticTemplate,
+    enrollTemplateSource,
+    enrollOpenAiModelSource,
+  } = await createDirectSourceFixture(t, "Direct immutable revision", {
+    withDeploymentDrivers: true,
+  });
+  const templateId = await createStaticTemplate(
+    "Reports API",
+    "reports.example.test",
+    "/reports/**",
+  );
+  const reportsSource = await enrollTemplateSource("Reports API key", templateId);
+  const modelSource = await enrollOpenAiModelSource("OpenAI model key", "openai");
+
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Immutable Direct Agent",
+    nativeValues("direct-immutable", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [
+        { sourceId: modelSource.id },
+        { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
+      ],
+    },
+  );
+  if (!fixture.policy.identities.some((identity) => identity.id === agent.servicePrincipalId)) {
+    fixture.policy.identities.push({
+      id: agent.servicePrincipalId,
+      kind: "service_principal",
+      namespaceId: namespace.id,
+      agentId: agent.id,
+    });
+  }
+  const sourceRoleId = `direct-immutable-operate-${randomUUID()}`;
+  fixture.policy.roles.push({
+    id: sourceRoleId,
+    namespaceId: namespace.id,
+    permissions: [{ action: "operate", resourceKind: "credential_source" }],
+  });
+  for (const sourceId of [modelSource.id, reportsSource.id]) {
+    fixture.policy.bindings.push({
+      id: `${sourceRoleId}-${sourceId}`,
+      namespaceId: namespace.id,
+      subjectKind: "identity",
+      subjectId: agent.servicePrincipalId,
+      roleId: sourceRoleId,
+      resourceKind: "credential_source",
+      resourceId: sourceId,
+    });
+  }
+  const policyBase = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
+  assert.equal(
+    (await fixture.request("PATCH", `${policyBase}/editing`, { body: { enabled: true } })).status,
+    200,
+  );
+  assert.equal(
+    (
+      await fixture.request("PUT", policyBase, {
+        body: {
+          expectedVersion: 1,
+          additions: [
+            {
+              id: "openai-responses",
+              binary: "/usr/bin/codex",
+              host: "api.openai.com",
+              ports: [{ from: 443, to: 443 }],
+            },
+            {
+              id: "reports-api",
+              binary: "/usr/bin/codex",
+              host: "reports.example.test",
+              ports: [{ from: 443, to: 443 }],
+            },
+          ],
+        },
+      })
+    ).status,
+    200,
+  );
+
+  // Deploy Revision 1 with REPORTS_TOKEN, then mutate the draft (first rename, then remove) without redeploying.
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  assert.equal(
+    (
+      await fixture.request("PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`, {
+        body: {
+          configurationId: agent.configurationId,
+          credentialSources: [
+            { sourceId: modelSource.id },
+            { sourceId: reportsSource.id, environment: "RENAMED_DRAFT_TOKEN" },
+          ],
+        },
+      })
+    ).status,
+    200,
+  );
+
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revision.id).toString());
+
+  // Deployed Revision 1 must render its immutable REPORTS_TOKEN placeholder, not the renamed draft placeholder.
+  await page.getByRole("heading", { name: "Configuration snapshot", exact: true }).waitFor();
+  const snapshotSummary = page.locator("dl.configuration-summary");
+  await snapshotSummary.getByText("REPORTS_TOKEN", { exact: true }).waitFor();
+  assert.equal(
+    await snapshotSummary.getByText("RENAMED_DRAFT_TOKEN", { exact: true }).count(),
+    0,
+    "Deployed revision summary must not reflect renamed draft placeholder",
+  );
+
+  // Now remove the direct source entirely from the draft without redeploying.
+  assert.equal(
+    (
+      await fixture.request("PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`, {
+        body: {
+          configurationId: agent.configurationId,
+          credentialSources: [{ sourceId: modelSource.id }],
+        },
+      })
+    ).status,
+    200,
+  );
+
+  // Reloading Revision 1 must still show REPORTS_TOKEN and its withdrawal panel.
+  await page.reload();
+  await page.getByRole("heading", { name: "Configuration snapshot", exact: true }).waitFor();
+  await page
+    .locator("dl.configuration-summary")
+    .getByText("REPORTS_TOKEN", { exact: true })
+    .waitFor();
+  const revisionStatusCard = page.locator("section.direct-credentials-status");
+  await revisionStatusCard.getByText("REPORTS_TOKEN", { exact: true }).waitFor();
+
+  // Opening Draft -> Credentials must show the empty draft editor while keeping the deployed revision withdrawal panel active.
+  await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").toString());
+  const directCard = page.locator("section.direct-credentials-card");
+  await directCard.getByText("No direct API credentials attached.", { exact: true }).waitFor();
+
+  const activePanel = page.locator("section.direct-credentials-status");
+  await activePanel
+    .getByRole("heading", { name: "Active deployment direct API credentials", exact: true })
+    .waitFor();
+  await activePanel.getByText("REPORTS_TOKEN", { exact: true }).waitFor();
+  await activePanel.getByText("Active", { exact: true }).waitFor();
+
+  await activePanel.getByRole("button", { name: "Withdraw REPORTS_TOKEN", exact: true }).click();
+  const confirmDialog = page.getByRole("dialog", { name: "Withdraw direct API credential" });
+  const withdrawPost = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname ===
+        `/namespaces/${namespace.id}/agents/${agent.id}/credential-sources/${reportsSource.id}/withdraw`,
+  );
+  await confirmDialog.getByRole("button", { name: "Withdraw credential", exact: true }).click();
+  assert.equal((await withdrawPost).status(), 202);
+  await activePanel.getByText("Pending", { exact: true }).waitFor();
+});
+
+test("saving Harness Authentication retains unsaved direct API credential edits", async (t) => {
+  const {
+    fixture,
+    namespace,
+    createStaticTemplate,
+    enrollTemplateSource,
+    enrollOpenAiModelSource,
+  } = await createDirectSourceFixture(t, "Direct retain draft");
+  const reportsTemplateId = await createStaticTemplate("Reports API", "reports.example.test");
+  const billingTemplateId = await createStaticTemplate("Billing API", "billing.example.test");
+  const reportsSource = await enrollTemplateSource("Reports API key", reportsTemplateId);
+  const billingSource = await enrollTemplateSource("Billing API key", billingTemplateId);
+  const modelSource = await enrollOpenAiModelSource("OpenAI model key");
+
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Retained Direct Draft Agent",
+    nativeValues("direct-retain", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [
+        { sourceId: modelSource.id },
+        { sourceId: reportsSource.id, environment: "REPORTS_TOKEN" },
+      ],
+    },
+  );
+
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").toString(),
+  );
+
+  const directCard = page.locator("section.direct-credentials-card");
+  const firstEnv = directCard
+    .locator(".direct-credential-row")
+    .nth(0)
+    .getByLabel("Environment variable", { exact: true });
+  await firstEnv.waitFor({ state: "visible" });
+  assert.equal(await firstEnv.inputValue(), "REPORTS_TOKEN");
+
+  // Make unsaved edits to direct API credentials without saving them.
+  await firstEnv.fill("UNSAVED_REPORTS_TOKEN");
+  await directCard.getByRole("button", { name: "Add API credential", exact: true }).click();
+  const secondRow = directCard.locator(".direct-credential-row").nth(1);
+  await secondRow
+    .getByLabel("Credential Source", { exact: true })
+    .locator(`option[value="${billingSource.id}"]`)
+    .waitFor({ state: "attached" });
+  await secondRow.getByLabel("Credential Source", { exact: true }).selectOption(billingSource.id);
+  await secondRow.getByLabel("Environment variable", { exact: true }).fill("UNSAVED_BILLING_TOKEN");
+
+  // Save the unrelated Harness Authentication card, which rebuilds the tab via refreshDraftInPlace.
+  const authForm = page.locator("form:has(#harness-auth-method)");
+  const authPatch = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PATCH" &&
+      new URL(response.url()).pathname === `/namespaces/${namespace.id}/agents/${agent.id}`,
+  );
+  await authForm.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  assert.equal((await authPatch).status(), 200);
+  await authForm.getByText("Authentication source saved.", { exact: true }).waitFor();
+
+  // Both unsaved direct API credential edits must still be present after the in-place refresh.
+  const rowsAfterRefresh = page.locator("section.direct-credentials-card .direct-credential-row");
+  assert.equal(await rowsAfterRefresh.count(), 2);
+  assert.equal(
+    await rowsAfterRefresh.nth(0).getByLabel("Environment variable", { exact: true }).inputValue(),
+    "UNSAVED_REPORTS_TOKEN",
+  );
+  assert.equal(
+    await rowsAfterRefresh.nth(1).getByLabel("Credential Source", { exact: true }).inputValue(),
+    billingSource.id,
+  );
+  assert.equal(
+    await rowsAfterRefresh.nth(1).getByLabel("Environment variable", { exact: true }).inputValue(),
+    "UNSAVED_BILLING_TOKEN",
+  );
+
+  // Explicit reload discards the unsaved direct edits and restores the saved server state.
+  const reloadRead = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === `/namespaces/${namespace.id}/agents/${agent.id}`,
+  );
+  await page
+    .locator("section.direct-credentials-card")
+    .getByRole("button", { name: "Reload direct API credentials", exact: true })
+    .click();
+  assert.equal((await reloadRead).status(), 200);
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll("section.direct-credentials-card .direct-credential-row").length ===
+      1,
+  );
+  assert.equal(
+    await page
+      .locator("section.direct-credentials-card .direct-credential-row")
+      .nth(0)
+      .getByLabel("Environment variable", { exact: true })
+      .inputValue(),
+    "REPORTS_TOKEN",
+  );
+});
