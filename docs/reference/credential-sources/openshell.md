@@ -30,7 +30,8 @@ for Agent and Plugin limits.
    [OpenShell #5931](https://github.com/ai-openshell/openshell/issues/5931).
 
 Give OCC exclusive control of the Workspace. Leave its member list empty. Do
-not add OCC itself as a member. Before accessing a Client Secret or setting up renewal, TokenService checks
+not add OCC itself as a member. Before accessing a Client Secret or setting up
+renewal, TokenService checks
 [`ListWorkspaceMembers`](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/grpc/workspace.rs#L616-L657)
 and refuses the operation if it finds any explicit Workspace User or Workspace
 Admin. That check cannot prevent someone from adding a member later.
