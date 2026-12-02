@@ -19,6 +19,14 @@ CREATE INDEX audit_events_auto_review_idx ON occ.audit_events
       OR (action = 'openclaw.runtime.tool_content.linked'
         AND details->>'contentKind' = 'classifierReason'));
 --> statement-breakpoint
+-- OpenShell network decisions grow with Sandbox traffic, so they stop first, at
+-- 75 % of the shared audit storage limit (tier function from 0106). Repository
+-- and egress send receipts (source occ) keep the full limit.
+CREATE TRIGGER openshell_audit_headroom
+BEFORE INSERT ON occ.audit_events FOR EACH ROW
+WHEN (NEW.kind = 'runtime_activity' AND NEW.details->>'runtimeSource' = 'openshell')
+EXECUTE FUNCTION occ.guard_audit_append_headroom('75', 'openshell_audit_capacity');
+--> statement-breakpoint
 REVOKE ALL ON occ.sandbox_runtime_audit_bindings FROM PUBLIC, occ_app;
 --> statement-breakpoint
 GRANT SELECT, INSERT, UPDATE (sandbox_id), DELETE ON occ.sandbox_runtime_audit_bindings TO occ_app;

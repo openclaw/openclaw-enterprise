@@ -4,6 +4,7 @@ import test from "node:test";
 import pg from "pg";
 import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
 
+import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
@@ -50,6 +51,17 @@ test(
       transactionStatement: "SELECT occ.hold_agent_audit_policy($1)",
     });
     const auditGatewayKey = randomUUID();
+    // The API log is where OCC reports OpenShell decisions it could not record.
+    const logLines: string[] = [];
+    const logger = createOccLogger({
+      component: "occ-api",
+      destination: {
+        write(chunk: string) {
+          logLines.push(chunk);
+          return true;
+        },
+      },
+    });
     const fixture = await createPostgresAgentApp(t, {
       label: "agent-audit",
       authSecret,
@@ -62,6 +74,7 @@ test(
         agentAuditCursorSecret: authSecret,
         nativeAdmin: { enabled: false, domain: "agent.oce.localhost" },
         nativeAdminGatewayApiKey: async () => auditGatewayKey,
+        logger,
       },
     });
     const { pool, state, principal, app, adminAccount, computeDriver, inject, deployAgent } =
@@ -315,6 +328,17 @@ test(
         pool,
         state,
         migrationUrl,
+        startCappedApp: async (maxBytes) => {
+          const capped = await createPostgresAgentApp(child, {
+            label: "agent-audit-headroom",
+            authSecret,
+            requestAudit: true,
+            openShellAuditHeaders,
+            appOptions: { logger },
+            poolOptions: { options: `-c occ.control_plane_audit_max_bytes=${maxBytes}` },
+          });
+          return { app: capped.app, state: capped.state, pool: capped.pool };
+        },
         revision,
         other: other.revision,
         codex: peerDeployment.json().data,
@@ -328,6 +352,10 @@ test(
           assert.equal(response.statusCode, 200, response.body);
           return response.json().data;
         },
+        warnings: () =>
+          logLines
+            .map((line) => JSON.parse(line) as Record<string, unknown>)
+            .filter((entry) => entry.severity === "WARN"),
       });
     });
 

@@ -153,7 +153,10 @@ and runtime activity record to 8 KiB of JSON. At 1 GiB of
 allocated space for the `occ.audit_events` table and its indexes, PostgreSQL
 refuses new records of these types by default. Other event types can still grow
 the table.
-Concurrent writes and page allocations can take the table above the threshold.
+Gateway runtime events stop at 90 % of the limit and
+[OpenShell network decisions](openshell-audit.md) at 75 %, keeping space for others.
+The Gateway [retries](#recover-delayed-runtime-events) them.
+Concurrent writes can exceed the threshold.
 
 Check the storage threshold before enabling Control Plane audit and while it runs.
 Use an approved PostgreSQL connection and run this query.
@@ -267,7 +270,8 @@ supported file path or simple file command. For a linked review result it
 returns `data.message.classifierReason`. The audit list contains no file text,
 request body, or classifier text. A deleted message, an inactive revision,
 a duplicate call ID or a missing review ID can prevent the read. The API
-omits unsupported arguments and can withhold sensitive values.
+omits unsupported arguments. It withholds a field that names a password,
+secret, token or key, or has 20 or more mixed-case letters and digits in a row.
 
 The Gateway can link a browser chat turn to its input in all three runtimes.
 For HTTP chat in embedded and dedicated OpenClaw, the link is available when

@@ -3,10 +3,14 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { AgentAuditPage, AgentRevision } from "@openclaw-enterprise/contracts";
+import type pg from "pg";
 
 import { OPENSHELL_AUDIT_BYTES } from "../../apps/controller/src/http/openshell-network-audit.ts";
 import type { startGatewayRuntimeAuditListener } from "../../apps/controller/src/http/runtime-audit.ts";
-import type { PostgresPlatformState } from "../../packages/occ/src/index.ts";
+import {
+  appendReceiptAuthorization,
+  type PostgresPlatformState,
+} from "../../packages/occ/src/index.ts";
 
 type App = Parameters<typeof startGatewayRuntimeAuditListener>[0];
 
@@ -58,7 +62,13 @@ function fieldFixed64(fieldNumber: number, value: bigint): Buffer {
 
 // Hand-encoded OTLP v1 wire payload independent of otlp-audit-logs.proto, including unknown
 // OTLP fields (time_unix_nano=1, event_name=12, bool_value=2, schema_url=3) to prove skipping.
-function rawOtlpBatch(sandboxId: string, uid: string, actionId: number, classUid: 4001 | 4002) {
+function rawOtlpBatch(
+  sandboxId: string,
+  uid: string,
+  actionId: number,
+  classUid: 4001 | 4002,
+  dispositionId = actionId,
+) {
   const anyString = (value: string) => fieldString(1, value);
   const anyBool = (value: boolean) => fieldVarint(2, value ? 1 : 0);
   const anyInt = (value: number) => fieldVarint(3, value);
@@ -68,7 +78,7 @@ function rawOtlpBatch(sandboxId: string, uid: string, actionId: number, classUid
     metadata: { uid, version: "1.8.0", product: { name: "OpenShell Sandbox Supervisor" } },
     class_uid: classUid,
     action_id: actionId,
-    disposition_id: actionId,
+    disposition_id: dispositionId,
     device: { container: { uid: sandboxId } },
     time: Date.now(),
     http_request: { url: { hostname: "private.example.invalid" } },
@@ -138,6 +148,41 @@ function batch(
   });
 }
 
+// OpenShell's loss report: no OCSF body, only the dropped count and the first loss time.
+function lossReport(sandboxId: string, dropped: number) {
+  const str = (key: string, value: string) => ({ key, value: { string_value: value } });
+  return serialize({
+    resource_logs: [
+      {
+        resource: {
+          attributes: [
+            str("service.name", "openshell-supervisor"),
+            str("openshell.sandbox.id", sandboxId),
+          ],
+        },
+        scope_logs: [
+          {
+            scope: { name: "openshell.ocsf" },
+            log_records: [
+              {
+                event_name: "openshell.ocsf.gap",
+                body: { string_value: `OCSF log records dropped before export: ${dropped}` },
+                attributes: [
+                  { key: "openshell.ocsf.gap.dropped", value: { int_value: dropped } },
+                  {
+                    key: "openshell.ocsf.gap.since_unix_ms",
+                    value: { int_value: 1_764_633_600_000 },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+}
+
 function recordEntry(
   sandboxId: string,
   uid: string,
@@ -170,7 +215,17 @@ export async function checkSandboxAudit(
     path?: string,
   ) => Promise<number | undefined>,
   readPage: () => Promise<AgentAuditPage>,
+  warnings: () => readonly Readonly<Record<string, unknown>>[],
 ) {
+  // Lost decisions must leave an API log line: OpenShell retries a refused batch, then drops it.
+  const warned = (fields: Readonly<Record<string, unknown>>) => {
+    const found = warnings().filter((entry) =>
+      Object.entries(fields).every(([key, value]) => entry[key] === value),
+    );
+    assert.equal(found.length, 1, JSON.stringify(fields));
+    // Counts, IDs and reason codes only: no OCSF record contents.
+    assert.ok(!JSON.stringify(found).includes("private"));
+  };
   const sandboxId = randomUUID();
   const next = randomUUID();
   const third = randomUUID();
@@ -226,8 +281,12 @@ export async function checkSandboxAudit(
   // The exporter cannot pick an owner. Accepted, unrelated traffic produces no Agent row.
   assert.equal(await send(deny), 200);
   assert.deepEqual(await read(), []);
-  await state.bindSandboxRuntimeAudit(revision, sandboxId);
+  warned({ event: "openshell_audit.sandbox_unbound", sandboxId, records: 1 });
+  assert.equal(await state.bindSandboxRuntimeAudit(revision, sandboxId), true);
+  // Rebinding the same Sandbox changes no row but still reports the binding.
+  assert.equal(await state.bindSandboxRuntimeAudit(revision, sandboxId), true);
   assert.equal(await send(deny, credential.token), 401);
+  warned({ event: "openshell_audit.batch_rejected", status: 401, reason: "unauthenticated" });
   assert.equal(
     await post(
       { action, eventId: uid, occurredAt: new Date().toISOString(), ...details },
@@ -237,6 +296,9 @@ export async function checkSandboxAudit(
     400,
   );
   assert.equal(await send(batch(sandboxId, uid, 2, next)), 400);
+  warned({ status: 400, reason: "invalid_record", records: 1, sandboxId });
+  assert.equal(await send(Buffer.from([0xff])), 400);
+  warned({ status: 400, reason: "undecodable" });
 
   // Non-object JSON OCSF bodies ("null", "[]", "123") must fail with 400 instead of silent 200.
   const str = (key: string, value: string) => ({ key, value: { string_value: value } });
@@ -285,6 +347,7 @@ export async function checkSandboxAudit(
     ],
   });
   assert.equal(await send(tooManyRecords), 400);
+  warned({ status: 400, reason: "too_many_records", records: 102 });
 
   // Multi-supervisor batches mixing two Sandbox IDs must be rejected with 400.
   const makeResourceLogs = (id: string) => {
@@ -317,10 +380,22 @@ export async function checkSandboxAudit(
     await send(serialize({ resource_logs: [makeResourceLogs(sandboxId), makeResourceLogs(next)] })),
     400,
   );
+  warned({ status: 400, reason: "mixed_supervisors", records: 2, sandboxId });
 
   assert.equal(await send(deny), 200);
   assert.equal(await send(deny), 200);
   assert.equal(await send(batch(sandboxId, uid, 1)), 409);
+  warned({ status: 409, records: 1, sandboxId });
+
+  // OpenShell reports records it dropped (full queue, failed retries) in its next batch.
+  // OCC logs the count and stores no Agent row for it.
+  assert.equal(await send(lossReport(sandboxId, 7)), 200);
+  warned({
+    event: "openshell_audit.records_dropped",
+    sandboxId,
+    dropped: 7,
+    since: "2025-12-02T00:00:00.000Z",
+  });
   const [entry] = await read();
   assert.ok(entry?.event === "runtime_activity");
   assert.deepEqual(
@@ -343,6 +418,14 @@ export async function checkSandboxAudit(
     runtimeSource: "openshell",
   });
 
+  // The forward proxy refuses an unsupported scheme as Denied with disposition Rejected (25).
+  // That is still a deny and must be recorded; only Denied/Blocked used to be kept.
+  assert.equal(await send(rawOtlpBatch(sandboxId, randomUUID(), 2, 4002, 25)), 200);
+  const rejected = (await read()).filter(
+    (event) => event.outcome === "denied" && event.details.sandboxId === sandboxId,
+  );
+  assert.equal(rejected.length, 2);
+
   // A replaced Sandbox loses authority before the new supervisor reports.
   await state.bindSandboxRuntimeAudit(revision, next);
   assert.equal(await send(batch(sandboxId, randomUUID(), 2)), 200);
@@ -357,8 +440,11 @@ export async function checkSandboxAudit(
   await state.bindSandboxRuntimeAudit(revision, next);
   await state.removeGatewayRuntimeGrant(credential.grant);
   assert.equal(await send(batch(next, randomUUID(), 2)), 200);
+  warned({ event: "openshell_audit.sandbox_unbound", sandboxId: next, records: 1 });
+  // Without a Gateway grant nothing can be bound; the worker logs this result.
+  assert.equal(await state.bindSandboxRuntimeAudit(revision, next), false);
   const events = await read();
-  assert.equal(events.length, 4);
+  assert.equal(events.length, 5);
   const allowedNext = events.find(
     (event) => event.outcome === "success" && event.details.sandboxId === next,
   );
@@ -373,4 +459,86 @@ export async function checkSandboxAudit(
   const thirdEvents = events.filter((event) => event.details.sandboxId === third);
   assert.equal(thirdEvents.length, 1);
   assert.equal(thirdEvents[0]?.outcome, "denied");
+}
+
+type Post = (
+  event: unknown,
+  token: string,
+  source?: string,
+  path?: string,
+) => Promise<number | undefined>;
+
+// OpenShell network decisions follow Sandbox traffic, so they stop at 75 % of the shared audit
+// storage limit. Gateway rows stop at 90 %, and repository and egress send receipts, which
+// authorize a send, only at the full limit. One busy Sandbox must not block every Agent's sends.
+export async function checkOpenShellHeadroom(input: {
+  pool: pg.Pool;
+  state: PostgresPlatformState;
+  revision: AgentRevision;
+  // The API and receiver over a pool whose audit storage limit is `maxBytes`.
+  startCapped: (maxBytes: bigint) => Promise<{ post: Post; pool: pg.Pool }>;
+  post: Post;
+  gateway: { token: string; event: () => unknown };
+  warnings: () => readonly Readonly<Record<string, unknown>>[];
+}) {
+  const { pool, state, revision } = input;
+  const sandboxId = randomUUID();
+  assert.equal(await state.bindSandboxRuntimeAudit(revision, sandboxId), true);
+  const stored = async (id: string) =>
+    (
+      await pool.query(
+        `SELECT 1 FROM occ.audit_events
+         WHERE kind = 'runtime_activity' AND details->>'sandboxId' = $1`,
+        [id],
+      )
+    ).rowCount;
+  // Size the limit so the table is at 80 %: past the OpenShell tier, below the Gateway tier.
+  const used = await pool.query<{ size: string }>(
+    "SELECT pg_total_relation_size('occ.audit_events')::text AS size",
+  );
+  const capped = await input.startCapped((BigInt(used.rows[0]!.size) * 5n) / 4n);
+  const decision = batch(sandboxId, randomUUID(), 2);
+  // 503 makes OpenShell retry, then drop the batch and report the loss in a later batch.
+  assert.equal(await capped.post(decision, token, "openshell", route), 503);
+  assert.equal(await stored(sandboxId), 0);
+  const refused = input
+    .warnings()
+    .filter(
+      (entry) =>
+        entry.event === "openshell_audit.batch_rejected" &&
+        entry.sandboxId === sandboxId &&
+        entry.status === 503,
+    );
+  assert.deepEqual(
+    refused.map((entry) => [entry.reason, entry.records]),
+    [["AUDIT_HEADROOM_EXCEEDED", 1]],
+  );
+  // The same table still admits a Gateway row and a repository send receipt.
+  assert.equal(await capped.post(input.gateway.event(), input.gateway.token), 204);
+  const installation = await state.loadInstallation();
+  assert.ok(installation);
+  const receiptId = randomUUID();
+  await appendReceiptAuthorization(
+    capped.pool,
+    {
+      installationId: installation.id,
+      namespaceId: revision.namespaceId,
+      agentId: revision.agentId,
+      revisionId: revision.id,
+    },
+    { policy: "repository_send", receiptId },
+  );
+  assert.equal(
+    (
+      await pool.query(
+        "SELECT 1 FROM occ.audit_events WHERE kind = 'runtime_activity' AND details->>'receiptId' = $1",
+        [receiptId],
+      )
+    ).rowCount,
+    1,
+  );
+  // OpenShell's retry stores the decision once the table is below the tier again.
+  assert.equal(await input.post(decision, token, "openshell", route), 200);
+  assert.equal(await stored(sandboxId), 1);
+  await state.unbindSandboxRuntimeAudit(revision);
 }

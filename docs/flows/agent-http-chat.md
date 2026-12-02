@@ -131,8 +131,13 @@ The hook does not run when the relay sends the Gateway response directly.
 ### 5. Deliver queued records
 
 `packages/occ/src/state/http-chat-audit-queue.ts:startHttpChatAuditQueue`
-saves pending HTTP chat events on the API's persistent volume. Delivery
-runs in the background while the relay processes the request.
+saves pending HTTP chat events on the API's persistent volume. A worker
+thread in `packages/occ/src/state/http-chat-audit-queue-worker.ts` owns the
+SQLite file, so its writes and fsyncs never block the API's event loop.
+Writes that arrive together share one transaction. A chat write returns only
+after its transaction commits; a failed, full or stopped worker becomes
+`AuditAppendUnavailableError`, and the next write starts a new worker.
+Delivery runs in the background while the relay processes the request.
 
 The API checks the queue at startup and every 15 seconds. A new record
 also triggers delivery. In
@@ -171,6 +176,8 @@ repeats a chat request to recover an audit record.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-02 12:00: Move HTTP chat queue SQLite work to a worker thread with grouped commits. (audit review fixes - 6d68354bc9e)
 
 - 2026-11-24 19:07: Trace chat message count and confirmed turn links. (authoring-run/c14b7752-dc1d-449e-9cee-f248859972e8 - c2c2c657d183f6a7beec125d1e9b05aab877c161)
 

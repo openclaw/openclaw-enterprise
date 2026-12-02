@@ -5193,6 +5193,42 @@ registerPostgresMigrationCredentialLineageRefusalCase({
 });
 
 test(
+  "Migration 0106 locks IAM restrictions only after its audit index builds",
+  requiresHistoryPostgres,
+  async (context) => {
+    // Drizzle runs a release's migrations in one transaction while the old release serves.
+    // Each audit index build scans the whole audit table, so an exclusive IAM restriction
+    // lock taken before it would block policy reads for that long.
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "lock_order", { prefix: 105 });
+    const statements = (
+      await readFile(join(migrationsDirectory, "0106_runtime_audit.sql"), "utf8")
+    ).split("--> statement-breakpoint");
+    const exclusive = async () =>
+      (
+        await db.migrator.query(`SELECT 1 FROM pg_catalog.pg_locks
+          WHERE pid = pg_catalog.pg_backend_pid() AND mode = 'AccessExclusiveLock'
+            AND relation = 'occ.iam_restrictions'::regclass`)
+      ).rowCount;
+    let indexBuilds = 0;
+    await db.migrator.query("BEGIN");
+    try {
+      for (const statement of statements) {
+        if (/^\s*CREATE INDEX\b/m.test(statement)) {
+          indexBuilds += 1;
+          assert.equal(await exclusive(), 0, `IAM restrictions are locked before ${statement}`);
+        }
+        await db.migrator.query(statement);
+      }
+      assert.equal(await exclusive(), 1);
+    } finally {
+      await db.migrator.query("ROLLBACK");
+    }
+    assert.equal(indexBuilds, 3);
+  },
+);
+
+test(
   "Canonical migration rollback preserves receipts and retries through the other command",
   concurrentHistoryPostgres,
   async (context) => {
@@ -5298,7 +5334,7 @@ test(
             ? "CREATE TRIGGER"
             : [
                 [106, "GRANT"],
-                [105, "CREATE INDEX"],
+                [105, "ALTER TABLE"],
                 [104, "ALTER TABLE"],
                 [103, "GRANT"],
                 [102, "CREATE FUNCTION"],
@@ -5343,9 +5379,9 @@ test(
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 105) {
-          // Abort the final audit index after both audit tables and their grants exist.
+          // Abort the final IAM restriction change after the audit tables, grants and indexes exist.
           failAt =
-            "IF to_regclass('occ.gateway_runtime_audit_replay_verifiers') IS NULL THEN RETURN; END IF;";
+            "IF to_regclass('occ.audit_events_agent_http_chat_page_idx') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 104) {
           // Abort 0105 at its final ENABLE TRIGGER after DISABLE TRIGGER and the data updates ran.
           failAt = `IF EXISTS (

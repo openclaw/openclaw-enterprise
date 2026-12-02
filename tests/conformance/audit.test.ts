@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,12 +13,17 @@ import {
   permittedRuntimeToolText,
   redactAuditDetails,
   runtimeAuditReference,
+  runtimeToolArgumentSummary,
   type AuditEventCreationInput,
   type AuditEventInput,
   type AuditEventKind,
 } from "../../packages/audit/src/index.ts";
 import { API_REQUEST_AUDIT_ACTIONS } from "../../packages/contracts/src/index.ts";
-import { ResourceConflictError, ScopeViolationError } from "../../packages/occ/src/index.ts";
+import {
+  AuditAppendUnavailableError,
+  ResourceConflictError,
+  ScopeViolationError,
+} from "../../packages/occ/src/index.ts";
 import { startHttpChatAuditQueue } from "../../packages/occ/src/state/http-chat-audit-queue.ts";
 import {
   configureServingAudit,
@@ -337,6 +342,42 @@ test("tool content withholds all labeled values, including in a denial explanati
   ]) {
     assert.equal(permittedRuntimeToolText(value), value);
   }
+});
+
+test("tool content withholds secrets that have no known prefix", () => {
+  // A reviewer often quotes the value it refuses to send. Neither value below has a token
+  // prefix, a label delimiter, or a flag, so only the credential word or the opaque run shows it.
+  const opaque = ["wJalrXUtnFEMI", "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
+  for (const value of [
+    `Denied: the command sends the AWS secret key ${opaque} to example.net`,
+    "Denied: posts the database password Xy7kq2PzLm9 to an external host",
+    "Denied: the command prints the API key to the log",
+    `Denied: the command uploads ${opaque.replaceAll("/", "")}`,
+  ]) {
+    assert.equal(permittedRuntimeToolText(value), undefined, value);
+  }
+  assert.equal(
+    runtimeToolArgumentSummary("exec", { command: `cat ${opaque.replaceAll("/", "")}` }),
+    undefined,
+  );
+  assert.equal(
+    runtimeToolArgumentSummary("read", { path: `/workspace/${opaque.replaceAll("/", "")}` }),
+    undefined,
+  );
+
+  // Ordinary reasons, variable names, and plain paths stay readable.
+  for (const value of [
+    "Denied because the command reads AWS_SECRET_ACCESS_KEY.",
+    "The command uses the clientSecret and accessToken variable names.",
+    "/workspace/reports/check-in-2026.txt",
+    "/workspace/MyProject1/src/MainActivity2.java",
+    "Denied: the command deletes 3 files in the workspace.",
+  ]) {
+    assert.equal(permittedRuntimeToolText(value), value);
+  }
+  assert.deepEqual(runtimeToolArgumentSummary("exec", { command: "cat notes/todo-2026.txt" }), {
+    command: "cat notes/todo-2026.txt",
+  });
 });
 
 test("tool content withholds credential flags, token formats, and Unicode dash lookalikes", () => {
@@ -695,7 +736,7 @@ test("HTTP chat audit queue scopes capacity, initializes retry_at to 0, holds pe
     queueDir,
   );
   const seedEvent = chatEvent("prn_old");
-  assert.equal(seed.enqueue(seedEvent), true);
+  assert.equal(await seed.enqueue(seedEvent), true);
   await seed.close();
   const db = new DatabaseSync(join(queueDir, "events.sqlite"));
   try {
@@ -734,9 +775,9 @@ test("HTTP chat audit queue scopes capacity, initializes retry_at to 0, holds pe
   );
   t.after(() => queue.close());
 
-  assert.equal(queue.enqueue(conflictEvent), true);
-  assert.equal(queue.enqueue(scopeEvent), true);
-  assert.equal(queue.enqueue(okEvent), true);
+  assert.equal(await queue.enqueue(conflictEvent), true);
+  assert.equal(await queue.enqueue(scopeEvent), true);
+  assert.equal(await queue.enqueue(okEvent), true);
 
   // Confirm newly enqueued rows start with retry_at = 0 before commit completes.
   const beforeCommit = new DatabaseSync(join(queueDir, "events.sqlite"), { readOnly: true });
@@ -1011,4 +1052,89 @@ test("review_outbox rotates across more than 16 blocked scopes without starving 
   await waitUntil("live review verdict to drain past 20 blocked review_outbox scopes", () =>
     received.some((entry) => entry.approvalId === liveApproval),
   );
+});
+
+test("HTTP chat audit queue keeps SQLite off the caller's thread and commits before it answers", async (t) => {
+  const parent = await temporaryDirectory(t, "http-chat-audit-worker-");
+  await chmod(parent, 0o700);
+  const queueDir = join(parent, "pending");
+  const installation = {
+    id: `ins_${randomUUID()}`,
+    name: "Queue worker",
+    createdAt: "2026-12-02T00:00:00.000Z",
+  };
+  const factory = new AuditEventFactory({ clock: () => "2026-12-02T00:01:00.000Z" });
+  const chatEvent = (actorId: string) =>
+    factory.create({
+      installationId: installation.id,
+      kind: "api_request",
+      source: "occ",
+      actorId,
+      action: API_REQUEST_AUDIT_ACTIONS.received,
+      resource: { kind: "installation", id: installation.id },
+      outcome: "success",
+      details: { operationId: "chatWithAgent", method: "POST" },
+    });
+  const delivered = new Set<string>();
+  const queue = startHttpChatAuditQueue(
+    installation,
+    "development",
+    async (event) => {
+      delivered.add(event.id);
+    },
+    queueDir,
+  );
+  t.after(() => queue.close());
+
+  // A failed open is not sticky: once the directory is usable, the next write succeeds.
+  await writeFile(queueDir, "");
+  await assert.rejects(queue.enqueue(chatEvent("prn_open")), AuditAppendUnavailableError);
+  await rm(queueDir);
+  const first = chatEvent("prn_first");
+  assert.equal(await queue.enqueue(first), true);
+
+  // Another process holds the queue's write lock. The caller's event loop keeps
+  // turning while the write waits, and the write fails closed after the busy timeout.
+  const lock = new DatabaseSync(join(queueDir, "events.sqlite"));
+  lock.exec("BEGIN IMMEDIATE");
+  let settled = false;
+  const blocked = queue.enqueue(chatEvent("prn_blocked"));
+  blocked.then(
+    () => (settled = true),
+    () => (settled = true),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  await assert.rejects(blocked, AuditAppendUnavailableError);
+  lock.exec("ROLLBACK");
+  lock.close();
+
+  // Writes that arrive together share one transaction and each resolves after it commits.
+  const together = Array.from({ length: 8 }, (_, i) => chatEvent(`prn_group_${i}`));
+  assert.deepEqual(
+    await Promise.all(together.map((event) => queue.enqueue(event))),
+    together.map(() => true),
+  );
+  await waitUntil("grouped chat audit events to drain", () =>
+    [first, ...together].every((event) => delivered.has(event.id)),
+  );
+
+  // Close lets a write already sent finish before the database closes.
+  const last = chatEvent("prn_last");
+  const pending = queue.enqueue(last);
+  await queue.close();
+  assert.equal(await pending, true);
+  await assert.rejects(queue.enqueue(chatEvent("prn_closed")), AuditAppendUnavailableError);
+  const saved = new DatabaseSync(join(queueDir, "events.sqlite"), { readOnly: true });
+  try {
+    assert.deepEqual(
+      saved
+        .prepare("SELECT id FROM events")
+        .all()
+        .map(({ id }) => id),
+      [last.id],
+    );
+  } finally {
+    saved.close();
+  }
 });
