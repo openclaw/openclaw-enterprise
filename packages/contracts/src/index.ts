@@ -90,6 +90,7 @@ export type {
   OAuthConnectionAccessToken,
   OAuthConnectionGrant,
   OAuthConnectionClient,
+  OAuthRefreshAttempt,
   OAuthConnectionRegistration,
   OAuthConnectionStatus,
   OAuthAccountRef,
