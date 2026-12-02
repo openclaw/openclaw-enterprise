@@ -14,18 +14,20 @@ OCE Namespace may select for the repository. An Agent's
 `repositoryAccess.repositories[].profile` selects one allowed mode. OCE rejects a binding
 whose profile is not allowed by the Namespace policy.
 
-| Profile             | Permission selection                                                          |
-| ------------------- | ----------------------------------------------------------------------------- |
-| `github-repository` | Uses the registry's explicit `permissions` map for the selected repositories. |
-| `git-read`          | Requests the predefined read-access profile.                                  |
-| `git-write`         | Requests the predefined contribution profile.                                 |
-| `git-full`          | Requests the predefined contribution profile with issue management.           |
+| Profile             | Permission selection                                                                      |
+| ------------------- | ----------------------------------------------------------------------------------------- |
+| `github-repository` | Requests at most the registry's explicit `permissions` map for the selected repositories. |
+| `git-read`          | Requests the predefined read-access profile.                                              |
+| `git-write`         | Requests the predefined contribution profile.                                             |
+| `git-full`          | Requests the predefined contribution profile with issue management.                       |
 
 For `github-repository`, `profiles` must contain only that value and the Namespace
 policy must include the GitHub App token `permissions`, such as `contents: write`
-and `metadata: read`. These permissions set the scope of the App's installation
-token. OCE admits Agent requests within that scope. GitHub enforces repository
-and branch rules.
+and `metadata: read`. The map is the installation token's ceiling. Native Git
+(`nativeGit: "v1"`) tokens and TokenService Git Sources request only `metadata`,
+`contents`, `workflows: write` with Git write, and the issue and pull request
+levels an admitted route can use. OCE admits Agent requests within that scope.
+GitHub enforces repository and branch rules.
 
 For a legacy session with one `github-repository` binding, the Installation and Namespace can opt into
 [standing approval](../../guides/repository-credentials.md#keep-git-access-on-the-same-running-agent).

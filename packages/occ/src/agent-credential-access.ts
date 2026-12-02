@@ -230,6 +230,29 @@ function agentOperateSources(
   return referenced.values();
 }
 
+export type StaticBearerTemplateVersion = Extract<
+  ConnectionTemplateVersion,
+  { mode: "static_bearer" }
+>;
+
+export async function qualifyStaticBearerModelTemplate(
+  state: PlatformReadView,
+  namespaceId: string,
+  templateId: string,
+): Promise<StaticBearerTemplateVersion> {
+  const template = await state.connectionTemplates.findConnectionTemplate(templateId);
+  if (
+    !template ||
+    (template.namespaceId !== undefined && template.namespaceId !== namespaceId) ||
+    template.current.mode !== "static_bearer"
+  ) {
+    throw new ResourceStateConflictError(
+      "The Harness credential source requires an approved static Bearer Connection Template in this Namespace.",
+    );
+  }
+  return template.current;
+}
+
 export function createAgentCredentialAccess({
   authority,
   iamPolicy,
@@ -315,13 +338,17 @@ export function createAgentCredentialAccess({
             );
           }
           if (
-            source.connectionTemplateId !== undefined ||
-            (source.type !== "static" &&
-              (source.type !== "oauth2-refresh-token" || source.consent.kind !== "builtin_codex"))
+            source.type !== "static" &&
+            (source.type !== "oauth2-refresh-token" ||
+              source.consent.kind !== "builtin_codex" ||
+              source.connectionTemplateId !== undefined)
           ) {
             throw new ResourceStateConflictError(
-              "Template-associated Source admission is not implemented.",
+              "The Harness requires a static or built-in Codex credential source.",
             );
+          }
+          if (source.type === "static" && source.connectionTemplateId !== undefined) {
+            await qualifyStaticBearerModelTemplate(state, namespaceId, source.connectionTemplateId);
           }
         } else if (source.connectionTemplateId !== undefined) {
           if (environment === undefined) {
@@ -549,6 +576,10 @@ export function createAgentCredentialAccess({
     compute: ComputeDriver,
     selected: readonly SelectedPluginBinding[],
     releases?: Readonly<Record<string, InspectedPluginPackage>>,
+    modelTemplate?: {
+      readonly sourceId: string;
+      readonly version: StaticBearerTemplateVersion;
+    },
   ) {
     const explicit = agent.credentialSources ?? [];
     if (sandbox === undefined && (explicit.length > 0 || selected.length > 0)) {
@@ -604,7 +635,10 @@ export function createAgentCredentialAccess({
       });
       compute.validateHarnessCredentialSources?.(harness, [source]);
       if (isManagedTokenServiceSource(source)) {
-        const current = plugin.templates.get(sourceId) ?? directTemplates.get(sourceId);
+        const current =
+          plugin.templates.get(sourceId) ??
+          directTemplates.get(sourceId) ??
+          (modelTemplate?.sourceId === sourceId ? modelTemplate.version : undefined);
         snapshots.push({
           sourceId,
           tokenServiceInstanceId: source.tokenServiceInstanceId,
@@ -621,12 +655,13 @@ export function createAgentCredentialAccess({
         snapshots.push({ sourceId, credentialProxyId: proxy.id, sourceType: source.type });
       }
     }
-    // Recheck only after collecting every direct and Plugin version. Versions only advance,
+    // Recheck only after collecting every model, direct and Plugin version. Versions only advance,
     // and each locked Source keeps its Template alive through the foreign key. A match means
     // all versions were current between the two passes. Locking Templates here would invert
     // the order used by DELETE, which locks the Template before checking its Sources.
     const checked = new Map<string, number>();
     for (const { templateId, version } of [
+      ...(modelTemplate ? [modelTemplate.version] : []),
       ...directTemplates.values(),
       ...plugin.templates.values(),
     ]) {

@@ -41,6 +41,7 @@ import {
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell-codex-artifacts.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellProjectedCredentialProviderName,
@@ -3841,6 +3842,11 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     issues: "read",
     pull_requests: "write",
   } as const;
+  const sourcePermissions = {
+    metadata: "read",
+    contents: "write",
+    pull_requests: "write",
+  } as const;
   const registry: GitHubRepositoryRegistry = {
     version: 1,
     backendId: "github-backend",
@@ -3905,7 +3911,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
       appId: registry.appId,
       installationId: registry.githubInstallationId,
       repositories,
-      permissions,
+      permissions: sourcePermissions,
     },
     state: "ready",
     createdAt: "2026-01-01T00:00:00.000Z",
@@ -4326,10 +4332,13 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     consumer: { kind: "model" as const, providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY", presentation: "bearer" as const },
   };
-  const modelRequest: DeploymentRequestMatch = {
-    binary: "/usr/local/bin/node",
+  const modelGrant = {
+    binary: OPEN_SHELL_CODEX_BINARIES[0],
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
+  };
+  const modelRequest: DeploymentRequestMatch = {
+    ...modelGrant,
     requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
   };
   const directSourceId = "cs_direct_api";
@@ -4539,7 +4548,7 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     /staged native credential policy is unsupported/i,
   );
 
-  // Cross-binding path overlap (direct vs direct, and direct vs model) is refused.
+  // Two direct Sources cannot cover the same path, even with different methods.
   const overlapBinding = {
     bindingRef: "credential_source:cs_other",
     sourceRef: { kind: "credential_source" as const, id: "cs_other", namespaceId: namespace.id },
@@ -4566,6 +4575,63 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     /staged native credential policy is unsupported/i,
   );
 
+  // One binary can use both Sources on the same host only when their paths are disjoint.
+  const sharedSnapshot = {
+    ...revision.sandboxPolicy,
+    additions: [{ id: "shared-api", ...modelGrant }],
+  };
+  const stageSharedHost = (path: string) => {
+    const direct = {
+      ...modelGrant,
+      requestPolicy: { type: "http" as const, method: "GET", path },
+    };
+    return stagedCredentialPolicies(
+      { version: 1, network_policies: {} },
+      {
+        ...revision,
+        sandboxPolicy: sharedSnapshot,
+        credentialDeployment: {
+          ...revision.credentialDeployment,
+          networkAccessPolicy: { allowed: [modelRequest, direct] },
+          injectionPolicies: [
+            { bindingRef: modelBinding.bindingRef, allowedRequests: [modelRequest] },
+            { bindingRef: directBinding.bindingRef, allowedRequests: [direct] },
+          ],
+        },
+      },
+      sharedSnapshot,
+      undefined,
+      true,
+    );
+  };
+  const shared = stageSharedHost("/v1/models");
+  assert.deepEqual(shared.idle.network_policies, {});
+  const rules = Object.values(record(shared.admitted.network_policies)).map(record);
+  assert.equal(rules.length, 2);
+  for (const [path, method, sourceId] of [
+    ["/v1/responses", "POST", modelBinding.sourceRef.id],
+    ["/v1/models", "GET", directBinding.sourceRef.id],
+  ] as const) {
+    const rule = rules.find(({ endpoints }) => (endpoints as Wire[])[0]?.path === path);
+    assert.ok(rule);
+    assert.deepEqual(rule.binaries, [{ path: modelRequest.binary }]);
+    assert.deepEqual(rule.endpoints, [
+      {
+        host: modelRequest.host,
+        ports: [443],
+        path,
+        protocol: "rest",
+        enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+        rules: [{ allow: { method, path } }],
+        ...(method === "GET" ? { deny_rules: [{ method: "HEAD", path }] } : {}),
+        credential_binding: { provider: openShellProviderName(sourceId) },
+      },
+    ]);
+  }
+  for (const path of ["/v1/responses", "/v1/**"]) {
+    assert.throws(() => stageSharedHost(path), /staged native credential policy is unsupported/i);
+  }
+
   // Native OpenShell TokenService refuses binding the same Source twice (e.g. model + direct).
   assert.throws(
     () =>
@@ -4587,6 +4653,39 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
     /cannot be bound twice/i,
   );
 });
+
+function observeConfiguredPolicy(f: Awaited<ReturnType<typeof fixture>>, baseline: Wire) {
+  // observeServing installs a model-only policy. Save the configured revision first, then
+  // keep the creation baseline, loaded revision and credentialed serving copy separate.
+  const status = f.state.policyStatus!;
+  const loadedPolicy = structuredClone(record(status.revision).policy as Wire);
+  const loadedVersion = status.active_version;
+  f.observeServing();
+  const effectivePolicy = structuredClone(loadedPolicy);
+  for (const rule of Object.values(record(effectivePolicy.network_policies))) {
+    for (const endpoint of (record(rule).endpoints as Wire[] | undefined) ?? []) {
+      if (endpoint.credential_binding) {
+        endpoint.provider_credentialed = true;
+      }
+    }
+  }
+  f.sandbox.spec.policy = structuredClone(baseline);
+  f.state.policyStatus = {
+    revision: {
+      version: loadedVersion,
+      status: "POLICY_STATUS_LOADED",
+      policy: structuredClone(loadedPolicy),
+    },
+    active_version: loadedVersion,
+  };
+  f.state.config = {
+    version: loadedVersion,
+    policy_hash: "b".repeat(64),
+    configuration_admitted: true,
+    workspace: namespace.name,
+    policy: effectivePolicy,
+  };
+}
 
 test("OpenShell supports direct credential_source coexistence with repository, live withdrawal in both orders, and OAuth renewal recipient checks", async (t) => {
   const f = await fixture(t);
@@ -4781,35 +4880,7 @@ test("OpenShell supports direct credential_source coexistence with repository, l
     [directProviderName, modelProviderName, repoProviderName].sort(),
   );
 
-  // Populate serving effective policy readback (with provider_credentialed) while preserving
-  // the combined policy that configureDeployment installed.
-  const loadedPolicy = structuredClone(record(f.state.policyStatus.revision).policy as Wire);
-  const loadedVersion = f.state.policyStatus.active_version;
-  f.observeServing();
-  const effectivePolicy = structuredClone(loadedPolicy);
-  for (const rule of Object.values(record(effectivePolicy.network_policies))) {
-    for (const endpoint of (record(rule).endpoints as Wire[] | undefined) ?? []) {
-      if (endpoint.credential_binding) {
-        endpoint.provider_credentialed = true;
-      }
-    }
-  }
-  f.sandbox.spec.policy = structuredClone(baseline);
-  f.state.policyStatus = {
-    revision: {
-      version: loadedVersion,
-      status: "POLICY_STATUS_LOADED",
-      policy: structuredClone(loadedPolicy),
-    },
-    active_version: loadedVersion,
-  };
-  f.state.config = {
-    version: loadedVersion,
-    policy_hash: "b".repeat(64),
-    configuration_admitted: true,
-    workspace: namespace.name,
-    policy: effectivePolicy,
-  };
+  observeConfiguredPolicy(f, baseline);
 
   // Model the live grant and withdrawal state independently of the persisted Provider.
   let directRenewalAuthorized = true;
@@ -4939,33 +5010,7 @@ test("OpenShell supports direct credential_source coexistence with repository, l
     ],
     injectionPolicies: context2.revision.credentialDeployment!.injectionPolicies,
   });
-  const loaded2 = structuredClone(record(f2.state.policyStatus.revision).policy as Wire);
-  const loaded2Version = f2.state.policyStatus.active_version;
-  f2.observeServing();
-  const effective2 = structuredClone(loaded2);
-  for (const rule of Object.values(record(effective2.network_policies))) {
-    for (const endpoint of (record(rule).endpoints as Wire[] | undefined) ?? []) {
-      if (endpoint.credential_binding) {
-        endpoint.provider_credentialed = true;
-      }
-    }
-  }
-  f2.sandbox.spec.policy = structuredClone(baseline);
-  f2.state.policyStatus = {
-    revision: {
-      version: loaded2Version,
-      status: "POLICY_STATUS_LOADED",
-      policy: structuredClone(loaded2),
-    },
-    active_version: loaded2Version,
-  };
-  f2.state.config = {
-    version: loaded2Version,
-    policy_hash: "b".repeat(64),
-    configuration_admitted: true,
-    workspace: namespace.name,
-    policy: effective2,
-  };
+  observeConfiguredPolicy(f2, baseline);
   await f2.proxy.removeDeployment(context2, {
     targetRef: configuration.targetRef,
     bindingRefs: [repository.bindingRef],

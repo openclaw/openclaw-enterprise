@@ -52,6 +52,7 @@ import {
   OpenClawController,
   PostgresWorkQueue,
   ResourceStateConflictError,
+  ScopeViolationError,
 } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
@@ -63,6 +64,7 @@ import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { selection as boxSelection } from "../fixtures/strands-box.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import { listen } from "../helpers/listen.ts";
@@ -554,6 +556,7 @@ test(
 
     const enrollmentMaterial = randomUUID();
     const material = [enrollmentMaterial];
+    const scannedNamespaces = [namespaceId];
     const publicResponses: string[] = [];
     const remember = <T extends { body: string }>(response: T): T => {
       publicResponses.push(response.body);
@@ -662,14 +665,17 @@ test(
     assert.equal(versionSelection.statusCode, 400, versionSelection.body);
     const catalog = await inject("GET", "/connection-templates");
     assert.equal(catalog.statusCode, 200, catalog.body);
-    const oauthTemplate = catalog
+    const installationOAuthTemplate = catalog
       .json()
-      .data.find((entry: { current: { mode: string } }) => entry.current.mode !== "static_bearer");
-    assert.ok(oauthTemplate);
+      .data.find(
+        (entry: { namespaceId?: string; current: { mode: string } }) =>
+          entry.namespaceId === undefined && entry.current.mode !== "static_bearer",
+      );
+    assert.ok(installationOAuthTemplate);
     const wrongMode = remember(
       await inject("POST", `${base}/credential-sources`, {
         ...selectedBody,
-        connectionTemplateId: oauthTemplate.id,
+        connectionTemplateId: installationOAuthTemplate.id,
       }),
     );
     assert.equal(wrongMode.statusCode, 409, wrongMode.body);
@@ -1496,6 +1502,24 @@ test(
       host: slack.endpoint.host,
       ports: grant.ports,
     };
+    const customCodexGrant = {
+      id: "codex-custom-model-egress",
+      binary: OPEN_SHELL_CODEX_BINARIES[0],
+      host: "llm.example.test",
+      ports: [{ from: 8443, to: 8443 }],
+    };
+    const customCodexV2Grant = {
+      id: "codex-custom-v2-model-egress",
+      binary: OPEN_SHELL_CODEX_BINARIES[0],
+      host: "llm-v2.example.test",
+      ports: [{ from: 8443, to: 8443 }],
+    };
+    const customOpenClawGrant = {
+      id: "openclaw-custom-model-egress",
+      binary: "/usr/local/bin/node",
+      host: "llm.example.test",
+      ports: [{ from: 443, to: 443 }],
+    };
     const installation = {
       ...buildSandboxInstallation(),
       sandboxNetworkPolicyCeiling: [
@@ -1505,6 +1529,9 @@ test(
         codexGrant,
         wildcardGrant,
         slackGrant,
+        customCodexGrant,
+        customCodexV2Grant,
+        customOpenClawGrant,
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
@@ -4038,6 +4065,7 @@ test(
         });
         assert.equal(createdDirectNamespace.statusCode, 201, createdDirectNamespace.body);
         const directNamespaceId: string = createdDirectNamespace.json().data.id;
+        scannedNamespaces.push(directNamespaceId);
         await controller.handleNamespaceLifecycle(principal.id, directNamespaceId, "ready");
         const directBase = `/namespaces/${directNamespaceId}`;
         const directKubeNs = core.addNamespace(directNamespaceId);
@@ -4100,6 +4128,7 @@ test(
               host: "api.openai.com",
               ports: [{ from: 443, to: 443 }],
             },
+            customCodexGrant,
             crmGrant,
             crmAlternateGrant,
             crmWildcardGrant,
@@ -4196,7 +4225,7 @@ test(
           expectedStatus: number,
           targetApp = admissionApp,
         ) => {
-          const res = await inject(method, path, body, targetApp);
+          const res = remember(await inject(method, path, body, targetApp));
           assert.equal(res.statusCode, expectedStatus, `${method} ${path}: ${res.body}`);
           return expectedStatus === 204 ? undefined : res.json();
         };
@@ -5040,80 +5069,94 @@ test(
         );
         assert.match(pluginEnvCollision.error.message, /distinct environment variables/);
 
-        // Hold the second Source until admission has read the first Template. Narrow CRM
-        // before widening Billing, so no committed state ever authorizes both old CRM and new Billing.
+        // Pause after the model and CRM reads. Billing is last, and its Source lock
+        // lets an independent session edit either earlier Template before the recheck.
         const deploySession = await signInToControllerApp(admissionApp, adminAccount);
-        const effects = () =>
-          Promise.all(
-            [modelSource.id, crmSource.id, billingSource.id].map((id) =>
-              deploymentEffects(id, openclawAgent, directNamespaceId),
-            ),
-          );
-        const before = await effects();
-        const blocker = await pool.connect();
-        let deploying: Promise<Awaited<ReturnType<typeof inject>>> | undefined;
-        let editing: Promise<void> | undefined;
-        try {
-          await blocker.query("BEGIN");
-          // Allow the earlier IAM grant's FOR KEY SHARE, but block the admission Source lock.
-          const held = await blocker.query(
-            "SELECT pg_backend_pid() AS pid FROM occ.credential_sources WHERE id=$1 FOR NO KEY UPDATE",
-            [billingSource.id],
-          );
-          deploying = Promise.resolve(
-            admissionApp.inject({
-              method: "POST",
-              url: `${directBase}/agents/${openclawAgent.id}/deploy`,
-              headers: {
-                host: "127.0.0.1",
-                ...authenticatedHeaders(deploySession),
-                "content-type": "application/json",
-              },
-              payload: "{}",
-            }),
-          );
-          await waitUntil("deployment waiting for the Billing Source", async () => {
-            const blocked = await pool.query(
-              "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%occ.credential_sources AS cs%FOR UPDATE OF cs%'",
-              [held.rows[0].pid],
+        const expectTemplateRace = async (
+          target: { id: string; servicePrincipalId: string },
+          modelId: string,
+          deployBody: object,
+          edit: () => Promise<void>,
+        ) => {
+          const effects = () =>
+            Promise.all(
+              [modelId, crmSource.id, billingSource.id].map((id) =>
+                deploymentEffects(id, target, directNamespaceId),
+              ),
             );
-            return blocked.rowCount === 1;
-          });
-          editing = (async () => {
-            const crmTemplateV2 = (
-              await directRequest(
-                "PATCH",
-                `/connection-templates/${crmTemplateV1.id}`,
-                {
-                  mode: "static_bearer",
-                  destinations: [
-                    { method: "GET", host: "api.crm.example", port: 443, path: "/v1/contacts/**" },
-                    { method: "POST", host: "api.crm.example", port: 443, path: "/v1/contacts" },
-                  ],
+          const before = await effects();
+          const blocker = await pool.connect();
+          let deploying: Promise<Awaited<ReturnType<typeof inject>>> | undefined;
+          let editing: Promise<void> | undefined;
+          try {
+            await blocker.query("BEGIN");
+            // Allow the earlier IAM grant's FOR KEY SHARE, but block the admission Source lock.
+            const held = await blocker.query(
+              "SELECT pg_backend_pid() AS pid FROM occ.credential_sources WHERE id=$1 FOR NO KEY UPDATE",
+              [billingSource.id],
+            );
+            deploying = Promise.resolve(
+              admissionApp.inject({
+                method: "POST",
+                url: `${directBase}/agents/${target.id}/deploy`,
+                headers: {
+                  host: "127.0.0.1",
+                  ...authenticatedHeaders(deploySession),
+                  "content-type": "application/json",
                 },
-                200,
-              )
-            ).data;
-            assert.equal(crmTemplateV2.current.version, 2);
-
-            const updated = await directRequest(
-              "PATCH",
-              `/connection-templates/${billingTemplate.id}`,
-              billingSettings(["GET", "POST"]),
-              200,
+                payload: JSON.stringify(deployBody),
+              }),
             );
-            assert.equal(updated.data.current.version, 2);
-          })();
-          await within(editing, "Template edits while admission waits for the Billing Source");
-        } finally {
-          await blocker.query("ROLLBACK");
-          blocker.release();
-          await Promise.allSettled([deploying, editing]);
-        }
-        const conflict = await deploying;
-        assert.equal(conflict.statusCode, 409, conflict.body);
-        assert.match(conflict.json().error.message, /Connection Template changed/);
-        assert.deepEqual(await effects(), before);
+            await waitUntil("deployment waiting for the Billing Source", async () => {
+              const blocked = await pool.query(
+                "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%occ.credential_sources AS cs%FOR UPDATE OF cs%'",
+                [held.rows[0].pid],
+              );
+              return blocked.rowCount === 1;
+            });
+            editing = edit();
+            await within(editing, "Template edits while admission waits for the Billing Source");
+          } finally {
+            await blocker.query("ROLLBACK");
+            blocker.release();
+            await Promise.allSettled([deploying, editing]);
+          }
+          const conflict = await deploying;
+          assert.equal(conflict.statusCode, 409, conflict.body);
+          assert.equal(
+            conflict.json().error.message,
+            "A Connection Template changed during deployment. Review the Agent before deploying.",
+          );
+          assert.deepEqual(await effects(), before);
+        };
+
+        // Narrow CRM before widening Billing. No committed state authorizes
+        // both the old CRM routes and the new Billing methods.
+        await expectTemplateRace(openclawAgent, modelSource.id, {}, async () => {
+          const crmTemplateV2 = (
+            await directRequest(
+              "PATCH",
+              `/connection-templates/${crmTemplateV1.id}`,
+              {
+                mode: "static_bearer",
+                destinations: [
+                  { method: "GET", host: "api.crm.example", port: 443, path: "/v1/contacts/**" },
+                  { method: "POST", host: "api.crm.example", port: 443, path: "/v1/contacts" },
+                ],
+              },
+              200,
+            )
+          ).data;
+          assert.equal(crmTemplateV2.current.version, 2);
+
+          const updated = await directRequest(
+            "PATCH",
+            `/connection-templates/${billingTemplate.id}`,
+            billingSettings(["GET", "POST"]),
+            200,
+          );
+          assert.equal(updated.data.current.version, 2);
+        });
 
         // A fresh deployment freezes both current versions and their request policies together.
         const admittedOpenClaw = (
@@ -5526,19 +5569,561 @@ test(
           stillActiveStatic.activeBindingRefs.has(`credential_source:${crmSource.id}`),
           true,
         );
+
+        await sub.test(
+          "model and direct Templates fence independent edits on one Agent",
+          async () => {
+            const modelDestination = {
+              method: "POST",
+              host: "llm.example.test",
+              port: 8443,
+              path: "/v1/responses",
+            };
+            const modelTemplate = (
+              await directRequest(
+                "POST",
+                "/connection-templates",
+                {
+                  namespaceId: directNamespaceId,
+                  displayName: "Mixed Codex model",
+                  mode: "static_bearer",
+                  destinations: [{ ...modelDestination, path: "/v1/**" }],
+                },
+                201,
+              )
+            ).data;
+            const mixedModel = await createDirectStaticSource("Mixed Codex model key", {
+              connectionTemplateId: modelTemplate.id,
+            });
+            // The model is intentionally not first in the saved list. Its role comes
+            // from harnessAuth, and the 443-only restriction applies solely to direct APIs.
+            const agentPath = `${directBase}/agents/${codexAgent.id}`;
+            await directRequest(
+              "PATCH",
+              agentPath,
+              {
+                configurationId: codexConfigurationId,
+                harnessAuth: { method: "credential_source", sourceId: mixedModel.id },
+                credentialSources: [
+                  { sourceId: crmSource.id, environment: "CRM_API_TOKEN" },
+                  { sourceId: mixedModel.id },
+                  { sourceId: billingSource.id, environment: "BILLING_API_TOKEN" },
+                ],
+              },
+              200,
+            );
+            const body = {
+              harnessOverrides: {
+                modelProvider: {
+                  protocol: "openai-responses",
+                  baseUrl: "https://llm.example.test:8443/v1",
+                },
+              },
+            };
+
+            // Both edits retain a usable route. A 409 must result from version drift,
+            // not an invalid endpoint or a missing network grant.
+            const crmDestination = {
+              method: "GET",
+              host: "api.crm.example",
+              port: 443,
+              path: "/v1/contacts/current",
+            };
+            for (const [template, destination, version] of [
+              [modelTemplate, modelDestination, 2],
+              [crmTemplateV1, crmDestination, 3],
+            ] as const) {
+              await expectTemplateRace(codexAgent, mixedModel.id, body, async () => {
+                const updated = await directRequest(
+                  "PATCH",
+                  `/connection-templates/${template.id}`,
+                  { mode: "static_bearer", destinations: [destination] },
+                  200,
+                );
+                assert.equal(updated.data.current.version, version);
+              });
+            }
+
+            // Qualify the final mixed policy with the selected OpenShell Sandbox and Proxy.
+            const admitted = await directRequest(
+              "POST",
+              `${agentPath}/deploy`,
+              body,
+              202,
+              defaultOpenShellApp,
+            );
+            const saved = await state.read((view) =>
+              view.revisions.findRevision(directNamespaceId, codexAgent.id, admitted.data.id),
+            );
+            assert.ok(saved?.credentialDeployment);
+            assert.deepEqual(
+              saved.credentialSources?.map(({ sourceId, connectionTemplate }) => ({
+                sourceId,
+                connectionTemplate,
+              })),
+              [
+                {
+                  sourceId: crmSource.id,
+                  connectionTemplate: { id: crmTemplateV1.id, version: 3 },
+                },
+                {
+                  sourceId: mixedModel.id,
+                  connectionTemplate: { id: modelTemplate.id, version: 2 },
+                },
+                {
+                  sourceId: billingSource.id,
+                  connectionTemplate: { id: billingTemplate.id, version: 2 },
+                },
+              ],
+            );
+            const directRef = `credential_source:${crmSource.id}`;
+            const billingRef = `credential_source:${billingSource.id}`;
+            assert.deepEqual(
+              saved.credentialDeployment.bindings.filter(
+                ({ bindingRef }) => bindingRef !== billingRef,
+              ),
+              [
+                {
+                  bindingRef: "model",
+                  sourceRef: {
+                    kind: "credential_source",
+                    namespaceId: directNamespaceId,
+                    id: mixedModel.id,
+                  },
+                  consumer: { kind: "model", providerId: "codex" },
+                  projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+                },
+                {
+                  bindingRef: directRef,
+                  sourceRef: {
+                    kind: "credential_source",
+                    namespaceId: directNamespaceId,
+                    id: crmSource.id,
+                  },
+                  consumer: { kind: "credential_source", sourceId: crmSource.id },
+                  projection: { environment: "CRM_API_TOKEN", presentation: "bearer" },
+                },
+              ],
+            );
+            const modelRoute = {
+              binary: OPEN_SHELL_CODEX_BINARIES[0],
+              host: "llm.example.test",
+              ports: [{ from: 8443, to: 8443 }],
+              requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+            };
+            const crmRoute = {
+              binary: "/usr/bin/curl",
+              host: "api.crm.example",
+              ports: [{ from: 443, to: 443 }],
+              requestPolicy: { type: "http", method: "GET", path: "/v1/contacts/current" },
+            };
+            assert.deepEqual(
+              saved.credentialDeployment.injectionPolicies.filter(
+                ({ bindingRef }) => bindingRef !== billingRef,
+              ),
+              [
+                { bindingRef: "model", allowedRequests: [modelRoute] },
+                { bindingRef: directRef, allowedRequests: [crmRoute] },
+              ],
+            );
+            // The broad CRM grant may retain other ports, never raw access on 443.
+            assert.deepEqual(
+              saved.credentialDeployment.networkAccessPolicy.allowed.filter(
+                ({ host, ports }) =>
+                  host === modelRoute.host ||
+                  (host === crmRoute.host &&
+                    ports.some(({ from, to }) => from <= 443 && to >= 443)),
+              ),
+              [modelRoute, crmRoute],
+            );
+          },
+        );
       },
     );
 
+    await t.test("static_bearer model Connection Templates", async (t) => {
+      const retirementClients = Reflect.get(compute, "apiClients");
+      assert.ok(Reflect.set(compute, "apiClients", admissionClients));
+      t.after(() => {
+        assert.ok(Reflect.set(compute, "apiClients", retirementClients));
+      });
+
+      const post = (host: string, port: number, path: string) => ({
+        method: "POST",
+        host,
+        port,
+        path,
+      });
+      const createTemplate = (
+        displayName: string,
+        namespaceId: string | undefined,
+        destinations: ReturnType<typeof post>[],
+      ) =>
+        request(
+          "POST",
+          "/connection-templates",
+          { displayName, namespaceId, mode: "static_bearer", destinations },
+          201,
+        );
+      const responses = (
+        baseUrl: string,
+        options: { supportsStandaloneWebSearch?: boolean } = {},
+      ) => ({
+        harnessOverrides: { modelProvider: { protocol: "openai-responses", baseUrl, ...options } },
+      });
+      const deploy = async (agentId: string, body: object = {}) => {
+        const deployed = await request("POST", `${base}/agents/${agentId}/deploy`, body, 202);
+        const revision = await state.read((view) =>
+          view.revisions.findRevision(namespaceId, agentId, deployed.id),
+        );
+        assert.ok(revision?.credentialDeployment);
+        return revision;
+      };
+      const routeRefusal =
+        "The selected model route is not approved by the Harness credential source's Connection Template.";
+      const assertRefused = async (agentId: string, body: object, message = routeRefusal) => {
+        const refused = remember(
+          await inject("POST", `${base}/agents/${agentId}/deploy`, body, nativeApp),
+        );
+        assert.equal(refused.statusCode, 409, refused.body);
+        assert.equal(refused.json().error.message, message);
+      };
+      const sourceSnapshot = (sourceId: string, templateId: string, version: number) => ({
+        sourceId,
+        tokenServiceInstanceId: instanceId,
+        sourceType: "static",
+        connectionTemplate: { id: templateId, version },
+      });
+      const modelBinding = (sourceId: string, providerId: string) => ({
+        bindingRef: "model",
+        sourceRef: { kind: "credential_source", namespaceId, id: sourceId },
+        consumer: { kind: "model", providerId },
+        projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+      });
+      const modelRequest = (binary: string, host: string, port: number, path: string) => ({
+        binary,
+        host,
+        ports: [{ from: port, to: port }],
+        requestPolicy: { type: "http", method: "POST", path },
+      });
+
+      const codexRoute = responses("https://llm.example.test:8443/v1");
+      const createTemplateCodex = async (name: string) => {
+        const template = await createTemplate(name, namespaceId, [
+          post("llm.example.test", 8443, "/v1/**"),
+          // The Template approves this host, but the Installation ceiling excludes it.
+          post("unceilinged.example.test", 8443, "/v1/responses"),
+        ]);
+        const source = await createStaticSource(`${name} key`, {
+          connectionTemplateId: template.id,
+        });
+        const config = await request(
+          "POST",
+          `${base}/configurations`,
+          { kind: "agent", values: createHarnessConfiguration("codex", "custom-model") },
+          201,
+        );
+        const agent = await createDedicatedAgent(`${name} ${randomUUID()}`, {
+          configurationId: config.id,
+          sourceId: source.id,
+        });
+        return { template, source, config, agent };
+      };
+
+      await t.test(
+        "Codex narrows a wildcard to the inference route and enforces both the Template and ceiling",
+        async () => {
+          const { template, source, agent } = await createTemplateCodex("Custom Codex");
+          assert.equal(source.connectionTemplateId, template.id);
+          assert.deepEqual(source.config, {});
+
+          const revision = await deploy(agent.id, codexRoute);
+          assert.deepEqual(revision.harness.configuration, {
+            modelProvider: {
+              protocol: "openai-responses",
+              baseUrl: "https://llm.example.test:8443/v1",
+              supportsStandaloneWebSearch: false,
+            },
+          });
+          assert.deepEqual(revision.credentialSources, [sourceSnapshot(source.id, template.id, 1)]);
+          assert.deepEqual(revision.credentialDeployment?.bindings, [
+            modelBinding(source.id, "codex"),
+          ]);
+          const route = modelRequest(
+            OPEN_SHELL_CODEX_BINARIES[0],
+            "llm.example.test",
+            8443,
+            "/v1/responses",
+          );
+          assert.deepEqual(revision.credentialDeployment?.injectionPolicies, [
+            { bindingRef: "model", allowedRequests: [route] },
+          ]);
+          assert.deepEqual(revision.credentialDeployment?.networkAccessPolicy.allowed, [route]);
+
+          await assertRefused(agent.id, responses("https://other.example.test:8443/v1"));
+          await assertRefused(agent.id, responses("https://llm.example.test:9443/v1"));
+          await assertRefused(
+            agent.id,
+            responses("https://llm.example.test:8443/v1", { supportsStandaloneWebSearch: true }),
+          );
+          await assertRefused(
+            agent.id,
+            responses("https://unceilinged.example.test:8443/v1"),
+            "The staged model credential needs one exact, unambiguous network grant for its approved inference route.",
+          );
+        },
+      );
+
+      await t.test(
+        "a Template edit fences concurrent deploys and stale revision writes, then admits the new route",
+        async () => {
+          const { template, source, config, agent } = await createTemplateCodex("Edited Codex");
+          const revision = await deploy(agent.id, codexRoute);
+          const racingAgent = await createDedicatedAgent(`Concurrent Codex ${randomUUID()}`, {
+            configurationId: config.id,
+            sourceId: source.id,
+          });
+          const beforeRace = await deploymentEffects(source.id, racingAgent);
+          assert.equal(beforeRace.bindings, 0);
+          const templateConflict =
+            "The model Connection Template changed or is being edited. Review the current Template before deploying.";
+
+          // Hold the editor's session row so the real PATCH pauses after updating the
+          // Template but before commit. Deploy from the original, unblocked session.
+          assert.equal(principal.kind, "principal");
+          const sessions = await pool.query<{ id: string }>(
+            "SELECT id FROM occ.session WHERE user_id=$1",
+            [principal.subject],
+          );
+          const editor = await signInToControllerApp(nativeApp, adminAccount);
+          const blocker = await pool.connect();
+          let edit;
+          let deployment;
+          try {
+            await blocker.query("BEGIN");
+            const held = await blocker.query(
+              "SELECT pg_backend_pid() AS pid FROM occ.session WHERE user_id=$2 AND NOT (id = ANY($1::text[])) FOR UPDATE",
+              [sessions.rows.map(({ id }) => id), principal.subject],
+            );
+            assert.equal(held.rowCount, 1);
+            edit = nativeApp.inject({
+              method: "PATCH",
+              url: `/connection-templates/${template.id}`,
+              headers: { host: new URL(editor.origin).host, ...authenticatedHeaders(editor) },
+              payload: {
+                mode: "static_bearer",
+                destinations: [post("llm-v2.example.test", 8443, "/v1/responses")],
+              },
+            });
+            await waitForLockWaiter(pool, held.rows[0].pid, "Template PATCH at its session check", {
+              queryLike: "%UPDATE occ.session%",
+            });
+            deployment = assertRefused(racingAgent.id, codexRoute, templateConflict);
+            await within(deployment, "deployment must not wait on the editing transaction");
+          } finally {
+            await blocker.query("ROLLBACK");
+            blocker.release();
+            await Promise.allSettled([edit, deployment]);
+          }
+          const updated = remember(await edit);
+          assert.equal(updated.statusCode, 200, updated.body);
+          assert.equal(updated.json().data.current.version, 2);
+          assert.deepEqual(await deploymentEffects(source.id, racingAgent), beforeRace);
+
+          // After commit no conflicting lock remains. Persistence must still reject
+          // the old version, including a writer that omits the Template snapshot.
+          const persist = (overrides: Pick<AgentRevision, "credentialSources"> = {}) =>
+            state.transact((unit) =>
+              unit.revisions.createRevision({
+                ...revision,
+                id: `rev_${randomUUID()}`,
+                revision: revision.revision + 1,
+                ...overrides,
+              }),
+            );
+          await assert.rejects(persist(), {
+            name: ResourceStateConflictError.name,
+            message: templateConflict,
+          });
+          await assert.rejects(
+            persist({
+              credentialSources: [
+                { sourceId: source.id, tokenServiceInstanceId: instanceId, sourceType: "static" },
+              ],
+            }),
+            {
+              name: ScopeViolationError.name,
+              message: "The AgentRevision is missing the model Connection Template snapshot.",
+            },
+          );
+          await assertRefused(agent.id, codexRoute);
+          const next = await deploy(agent.id, responses("https://llm-v2.example.test:8443/v1"));
+          assert.deepEqual(next.credentialSources, [sourceSnapshot(source.id, template.id, 2)]);
+          assert.deepEqual(next.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [
+                modelRequest(
+                  OPEN_SHELL_CODEX_BINARIES[0],
+                  "llm-v2.example.test",
+                  8443,
+                  "/v1/responses",
+                ),
+              ],
+            },
+          ]);
+        },
+      );
+
+      await t.test(
+        "OpenClaw uses Installation-wide approval for configured Completions and overridden Responses",
+        async () => {
+          const template = await createTemplate(
+            "Shared custom OpenAI-compatible inference",
+            undefined,
+            [
+              post("llm.example.test", 443, "/v1/responses"),
+              post("llm.example.test", 443, "/v1/chat/completions"),
+            ],
+          );
+          const source = await createStaticSource("Shared custom LLM key", {
+            connectionTemplateId: template.id,
+          });
+          const completionsConfig = await request(
+            "POST",
+            `${base}/configurations`,
+            {
+              kind: "agent",
+              values: {
+                agents: {
+                  defaults: {
+                    model: { primary: "openai/custom-chat" },
+                    models: {
+                      "openai/custom-chat": { agentRuntime: { id: "openclaw" } },
+                    },
+                  },
+                },
+                models: {
+                  providers: {
+                    openai: {
+                      api: "openai-completions",
+                      baseUrl: "https://llm.example.test/v1",
+                      models: [
+                        {
+                          id: "custom-chat",
+                          contextWindow: 128000,
+                          maxTokens: 8192,
+                          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+            201,
+          );
+
+          const agent = await createDedicatedAgent(`Custom OpenClaw ${randomUUID()}`, {
+            configurationId: completionsConfig.id,
+            sourceId: source.id,
+          });
+          const completions = await deploy(agent.id);
+          assert.deepEqual(completions.credentialSources, [
+            sourceSnapshot(source.id, template.id, 1),
+          ]);
+          assert.deepEqual(completions.credentialDeployment?.bindings, [
+            modelBinding(source.id, "openai"),
+          ]);
+          assert.deepEqual(completions.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [
+                modelRequest(
+                  "/usr/local/bin/node",
+                  "llm.example.test",
+                  443,
+                  "/v1/chat/completions",
+                ),
+              ],
+            },
+          ]);
+
+          const agentPath = `${base}/agents/${agent.id}`;
+          await request("PATCH", agentPath, { configurationId }, 200);
+          const override = responses("https://llm.example.test/v1");
+          const overridden = await deploy(agent.id, override);
+          assert.deepEqual(overridden.credentialDeployment?.injectionPolicies, [
+            {
+              bindingRef: "model",
+              allowedRequests: [
+                modelRequest("/usr/local/bin/node", "llm.example.test", 443, "/v1/responses"),
+              ],
+            },
+          ]);
+
+          const completionsOnly = await createTemplate("Completions only", namespaceId, [
+            post("llm.example.test", 443, "/v1/chat/completions"),
+          ]);
+          const restricted = await createStaticSource("Completions only key", {
+            connectionTemplateId: completionsOnly.id,
+          });
+          await request(
+            "PATCH",
+            agentPath,
+            {
+              configurationId,
+              harnessAuth: { method: "credential_source", sourceId: restricted.id },
+              credentialSources: [{ sourceId: restricted.id }],
+            },
+            200,
+          );
+          await assertRefused(agent.id, override);
+        },
+      );
+
+      await t.test(
+        "static Source enrollment rejects OAuth and cross-Namespace Templates",
+        async () => {
+          const foreignTemplate = await createTemplate("Foreign Namespace LLM", otherNamespaceId, [
+            post("llm.example.test", 8443, "/v1/responses"),
+          ]);
+          for (const [name, connectionTemplateId, status] of [
+            ["Invalid OAuth template static key", installationOAuthTemplate.id, 409],
+            ["Cross-namespace template key", foreignTemplate.id, 404],
+          ] as const) {
+            const secret = randomUUID();
+            material.push(secret);
+            await request(
+              "POST",
+              `${base}/credential-sources`,
+              { name, type: "static", connectionTemplateId, secret },
+              status,
+            );
+          }
+        },
+      );
+    });
+
+    const currentMetadata = await pool.query<{ metadata: string }>(
+      "SELECT to_jsonb(s)::text AS metadata FROM occ.credential_sources AS s WHERE s.namespace_id = ANY($1::text[])",
+      [scannedNamespaces],
+    );
+    assert.ok(currentMetadata.rows.length > 0);
     for (const value of material) {
       assert.equal(
         publicResponses.some((body) => body.includes(value)),
         false,
       );
       assert.equal(metadata.rows[0].metadata.includes(value), false);
+      assert.equal(
+        currentMetadata.rows.some((row) => row.metadata.includes(value)),
+        false,
+      );
       assert.equal(JSON.stringify(logs).includes(value), false);
       const leaked = await pool.query(
-        "SELECT count(*)::int AS count FROM occ.audit_events AS a WHERE namespace_id=$1 AND to_jsonb(a)::text LIKE $2",
-        [namespaceId, `%${value}%`],
+        "SELECT count(*)::int AS count FROM occ.audit_events AS a WHERE namespace_id = ANY($1::text[]) AND to_jsonb(a)::text LIKE $2",
+        [scannedNamespaces, `%${value}%`],
       );
       assert.equal(leaked.rows[0].count, 0);
     }

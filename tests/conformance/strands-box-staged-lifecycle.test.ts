@@ -37,6 +37,38 @@ import { listen } from "../helpers/listen.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
+function createListenerTls(directory: string, podUid: string, name: string, namespace: string) {
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:P-256",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=" + podUid,
+      "-addext",
+      "basicConstraints=critical,CA:FALSE",
+      "-addext",
+      `subjectAltName=DNS:localhost,DNS:${name}.${namespace}.svc,DNS:${name}-status.${namespace}.svc`,
+      "-keyout",
+      directory + "/key.pem",
+      "-out",
+      directory + "/peer.pem",
+    ],
+    { stdio: "ignore" },
+  );
+  return {
+    key: readFileSync(directory + "/key.pem"),
+    cert: readFileSync(directory + "/peer.pem", "utf8"),
+  };
+}
+
 test("Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears", async (t) => {
   const modelKey = randomUUID();
   const installationId = "ins_" + randomUUID();
@@ -116,35 +148,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   }
   const podUid = randomUUID();
   const directory = await temporaryDirectory(t, "oce-box-activation-");
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:P-256",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      "/CN=" + podUid,
-      "-addext",
-      "basicConstraints=critical,CA:FALSE",
-      "-addext",
-      `subjectAltName=DNS:localhost,DNS:${name}.${namespace}.svc,DNS:${name}-status.${namespace}.svc`,
-      "-keyout",
-      directory + "/key.pem",
-      "-out",
-      directory + "/peer.pem",
-    ],
-    { stdio: "ignore" },
-  );
-  const tls = {
-    key: readFileSync(directory + "/key.pem"),
-    cert: readFileSync(directory + "/peer.pem", "utf8"),
-  };
+  const tls = createListenerTls(directory, podUid, name, namespace);
   let receipt: unknown;
   let state = "starting";
   const port = await listen(
@@ -985,35 +989,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const transportToken = "synthetic-transport";
   const podUid = randomUUID();
   const directory = await temporaryDirectory(t, "oce-box-multi-");
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:P-256",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      "/CN=" + podUid,
-      "-addext",
-      "basicConstraints=critical,CA:FALSE",
-      "-addext",
-      `subjectAltName=DNS:localhost,DNS:${name}.${namespace}.svc,DNS:${name}-status.${namespace}.svc`,
-      "-keyout",
-      directory + "/key.pem",
-      "-out",
-      directory + "/peer.pem",
-    ],
-    { stdio: "ignore" },
-  );
-  const tls = {
-    key: readFileSync(directory + "/key.pem"),
-    cert: readFileSync(directory + "/peer.pem", "utf8"),
-  };
+  const tls = createListenerTls(directory, podUid, name, namespace);
   let receipt: unknown;
   const port = await listen(
     t,
@@ -1702,8 +1678,6 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
 
   const podUid = randomUUID();
   const dir = await temporaryDirectory(t, "strands-direct-lifecycle-");
-  const keyPath = `${dir}/key.pem`;
-  const certPath = `${dir}/cert.pem`;
   const context = {
     ...staged,
     revision: {
@@ -1728,33 +1702,7 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
     signal: t.signal,
   };
   const { resourceName: name, namespaceName: namespace } = driver.harnessResource(context);
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:P-256",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      `/CN=${podUid}`,
-      "-addext",
-      "basicConstraints=critical,CA:FALSE",
-      "-addext",
-      `subjectAltName=DNS:localhost,DNS:${name}.${namespace}.svc,DNS:${name}-status.${namespace}.svc`,
-      "-keyout",
-      keyPath,
-      "-out",
-      certPath,
-    ],
-    { stdio: "ignore" },
-  );
-  const cert = readFileSync(certPath, "utf8");
-  const key = readFileSync(keyPath);
+  const { key, cert } = createListenerTls(dir, podUid, name, namespace);
 
   const resources = new Map<string, KubernetesObject>();
   const pods: KubernetesObject[] = [];
