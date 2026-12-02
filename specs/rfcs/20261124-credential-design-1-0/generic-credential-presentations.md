@@ -2,74 +2,135 @@
 rfc: index.md
 ---
 
-# Specify how each approved request sends a credential
+# Specify how each request sends a credential
 
-Git and the GitHub CLI (`gh`) can share one installation token. For a fetch,
-Git sends the token as an HTTP Basic password. When `gh` opens a pull request,
-it sends the same token in the `Authorization` header with the prefix `"token "`.
+An Agent's model client sends `Authorization: Bearer <placeholder>`. Another
+client expects a key in an `x-api-key` header. The Credential Proxy needs to
+know exactly where it may replace a placeholder with a real credential.
 
-We propose keeping one Repository binding and specifying the **presentation**
-on each approved request. The presentation says where the credential goes and
-how to format it. This extends [Credential Design 1.0](installation-credential-ownership.md#prepare-an-agent-revision)
-for Repository, model and Plugin requests.
+We propose that **each integration declare where and how its client sends a
+credential**. This declaration is the `CredentialPresentation`. OpenClaw Control
+Plane (OCC) copies it into each approved request rule. The Proxy and Sandbox
+Drivers translate those rules into runtime configuration.
 
-## One Repository binding, two approved requests
+Today a [binding](installation-credential-ownership.md#prepare-an-agent-revision)
+connects a Credential Source to a consumer and names one format or profile.
+Putting the format on each request lets the same binding serve operations that
+send the credential differently.
 
-Suppose an Agent may fetch `acme/widgets` and open a pull request there. Both
-clients use a placeholder from `GITHUB_TOKEN`. The Harness configures the Git
-credential helper and makes the placeholder available to `gh`. Each client
-builds its own header.
+## Who sets the presentation?
 
-The Credential Proxy must check what the client sends before it replaces the
-placeholder with the token. Both rules require the approved executable and HTTPS
-on port 443.
+The integration author sets the format in code or a reviewed release. An operator
+selects the integration, binds a Source and grants access. This proposal adds
+no administrator setting for a header, prefix or other placement.
 
-| Request                                            | What the Proxy must check                                                         |
-| -------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `POST github.com/acme/widgets.git/git-upload-pack` | HTTP Basic username `x-access-token`, with the placeholder as the entire password |
-| `POST api.github.com/repos/acme/widgets/pulls`     | `Authorization` value exactly `"token "` followed by the placeholder              |
+| Integration | Where the format comes from                                                                                                                                                                                                 |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model       | The [model preset](../../../apps/controller/src/composition/model-credential-presets.ts) declares a presentation alongside each destination.                                                                                |
+| Plugin      | The [Plugin Driver](../../../packages/contracts/src/drivers/plugin/deployment.ts) takes the format from the reviewed release or built-in adapter. It declares the format for each request that uses a connected credential. |
+| Repository  | The code that builds each supported Repository operation declares its format. Grants determine which operations an Agent may use.                                                                                           |
 
-The Proxy must reject Basic on the pull request route, even with the right
-placeholder. If the Agent loses permission to open pull requests, remove that
-rule and keep fetch access. A fetch grant does not allow a push.
+OCC derives the allowed requests from these declarations and the Agent's access.
+It checks the Source, applicable Connection Template, grants and Installation
+limits. For example, a
+[Static Bearer Template](../../../docs/reference/connection-templates.md#create-a-template)
+allows only Bearer authentication. OCC must reject an integration that asks
+to put that credential in `x-api-key`. It must also reject a missing format
+on a request that needs a credential. Network access alone never authorizes
+substitution.
 
-Git also sends `GET /acme/widgets.git/info/refs?service=git-upload-pack` to discover
-refs. The existing Repository adapter checks the `service` query. The shared HTTP
-request match cannot express that check. Keep discovery in the adapter until the
-shared rules can express and enforce the same restriction.
+## How a model request reaches the Proxy
 
-### Current Repository delivery
+Suppose an operator selects OpenAI Responses and binds an API key. The preset
+declares a header named `authorization` with the literal prefix `"Bearer "`.
 
-Today one binding uses the `github_repository` profile. When OpenClaw Control
-Plane (OCC) owns the credential, the OpenShell Proxy pushes one Provider copy
-for that binding. [Strands Box](https://github.com/openclaw/openclaw-enterprise/pull/7744)
-can produce a Basic Git route and an optional REST route with the `"token "`
-prefix from the same binding. To qualify either runtime, show that it rejects
-requests with the wrong format even when the destination is correct.
+### What OCC saves
 
-## How OCC and the Proxy apply a rule
+OCC saves the binding and its injection policy in the Agent revision. The
+`model` binding identifies the Source and the placeholder environment variable
+`OPENAI_API_KEY`. The following example shows the proposed saved policy for
+one approved executable. OCC copies `presentation` from the preset.
 
-The binding identifies the Credential Source, the consumer and the environment
-variable that holds the placeholder. Its `bindingRef` links it to the rules for
-that binding.
+```yaml
+bindingRef: model
+allowedRequests:
+  - binary: /usr/local/bin/node
+    host: api.openai.com
+    ports: [{ from: 443, to: 443 }]
+    requestPolicy: { type: http, method: POST, path: /v1/responses }
+    presentation:
+      kind: header
+      name: authorization
+      value: { kind: prefix, prefix: "Bearer " }
+```
 
-1. **Approve requests.** OCC derives Repository operations from grants and policy.
-   Each operation has a reviewed format. OCC includes the pull request rule
-   only when the Agent may publish there.
-   For a Plugin or model, the reviewed slot or profile supplies the format.
-   OCC saves the rules in the Agent revision. The caller binding a Source cannot
-   change the format.
-2. **Prepare the deployment.** The Worker passes `input.bindings[].binding` and
-   `input.injectionPolicies` to `CredentialProxyDriver.configureDeployment()`.
-   The Proxy and Sandbox Drivers must refuse a binding if the runtime cannot
-   enforce every rule or if overlapping rules would permit the wrong format.
-3. **Check each request.** Network policy determines which requests can leave the
-   Sandbox. Within that access, the Proxy can replace the placeholder only when
-   the request and its presentation match the same rule.
+### What the Drivers install
+
+The [Worker](../../../apps/controller/src/worker.ts) calls
+`CredentialProxyDriver.configureDeployment()` with the saved bindings and
+`input.injectionPolicies`. The Proxy Driver matches `bindingRef` to
+`input.bindings[].binding` to find the authorized Source and environment
+variable. The Proxy or runtime supplies a placeholder for that binding.
+
+The Driver translates the rule into settings the actual proxy understands.
+For example, in OpenShell the Sandbox endpoint selects a Provider. Its
+[credential profile](../../../apps/controller/src/backends/openshell.ts) can
+specify `authStyle: "bearer"` and `headerName: "authorization"`. OpenShell
+never needs to parse the OCC type.
+
+The Proxy and Sandbox Drivers must verify that the runtime can enforce the
+whole rule, including HTTPS and the exact prefix. Refuse the binding if any
+check is unavailable or if overlapping rules weaken it.
+The [stock OpenShell versions below](#openshell-support) lack the exact prefix
+check, so they cannot enforce this example in full.
+
+### What happens on a request
+
+On a runtime that supports the rule, the client receives a placeholder in
+`OPENAI_API_KEY` and builds its usual header. The runtime checks the caller,
+HTTPS destination, method and path. The Proxy requires the entire header
+value to equal `Bearer <placeholder>`. It replaces just the placeholder with
+the bound key and forwards the request.
+
+If the client sends the placeholder in `x-api-key`, omits the Bearer prefix
+or uses a different path, the Proxy must refuse substitution. No key goes
+upstream. The Proxy needs no knowledge of the model or its configuration.
+
+## Example with two formats on one binding
+
+Git and the GitHub CLI (`gh`) illustrate why the presentation belongs on each
+request. Suppose an Agent may fetch `acme/widgets` and open a pull request there.
+Both operations use one installation token. The Git helper supplies a username
+and placeholder password. Git and `gh` each build their own header.
+
+OCC saves both rules under `bindingRef: repository`. Both require the approved
+caller and HTTPS on port 443.
+
+| Request                                            | Required presentation                                                                |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `POST github.com/acme/widgets.git/git-upload-pack` | HTTP Basic with username `x-access-token` and the placeholder as the entire password |
+| `POST api.github.com/repos/acme/widgets/pulls`     | `Authorization` with exactly `"token "` followed by the placeholder                  |
+
+Reject Basic on the pull request route. Withdrawing publication removes only
+the second rule. A fetch grant does not allow a push.
+
+Git also discovers refs with `GET /acme/widgets.git/info/refs?service=git-upload-pack`.
+Keep the Repository adapter's `service` check until the shared request match
+can express and enforce that query restriction.
+
+Today the binding uses the `github_repository` profile. With OCC custody,
+the OpenShell Proxy pushes one Provider copy for the binding.
+[Strands Box](../../../apps/controller/src/drivers/sandbox/strands-box-config.ts)
+already renders separate Git and REST routes. With the proposed rules its
+Driver can take the Basic placement and REST prefix directly from each rule.
+It still has to enforce them.
 
 ## Rule format
 
 Each entry in `CredentialInjectionPolicy.allowedRequests` specifies one presentation.
+For example, an integration that sends an API key unchanged can declare
+`{ kind: "header", name: "x-api-key", value: { kind: "raw" } }`. A Driver that
+already enforces raw headers can support that format without provider-specific code.
 
 ```ts
 type CredentialValueFormat =
@@ -92,16 +153,6 @@ the placeholder must be the entire value. For `prefix`, require the exact nonemp
 prefix followed by the placeholder. Check every occurrence of a named query
 parameter after decoding it.
 
-Current managed model presets and Plugin slots use Bearer. Other clients use
-[API key headers](https://learn.microsoft.com/en-us/azure/foundry/openai/latest)
-or [HTTP Basic](https://www.twilio.com/docs/usage/requests-to-twilio).
-
-| Header name                                | Required value format     |
-| ------------------------------------------ | ------------------------- |
-| `authorization` for Bearer                 | `prefix` with `"Bearer "` |
-| `authorization` for the pull request above | `prefix` with `"token "`  |
-| `x-api-key`                                | `raw`                     |
-
 **Basic authentication.** Parse a valid base64-encoded Basic Authorization value.
 The Git rule uses `{ kind: "basic", username: "x-access-token" }`. When a rule
 fixes the username, require that exact username and the placeholder as the entire
@@ -123,7 +174,7 @@ Check the placeholder request and the outgoing request against the approved
 destination, method and path. Reject invalid encoding, changes to segment
 boundaries and any result outside the approved operation.
 
-## Native OpenShell custody
+## OpenShell support
 
 For an OpenShell-owned Source, attach the existing Provider without exporting
 or copying its credential. Bindings can require different presentations. Adding
@@ -154,10 +205,8 @@ keeps its original scope.
 
 ### API
 
-Keep Source enrollment and client administration unchanged. Each reviewed consumer
-must declare its presentation before OCC approves the binding. Any public Template
-or model API that accepts these declarations must use the same type. The specific
-API changes still need review.
+No public API changes. Adding support for administrator-defined formats would
+require separate review, including which Sources and Templates could use them.
 
 ### IAM
 
@@ -170,18 +219,21 @@ OCC retains no additional usable Source value.
 
 ### Driver contracts
 
-Use a read-only list of `CredentialInjectionRule` in `CredentialInjectionPolicy.allowedRequests`.
-Keep `DeploymentRequestMatch` for network access. Remove
-`DeploymentCredentialBinding.projection.presentation` and keep the environment
-variable. PluginDriver supplies the reviewed presentation. The Proxy and Sandbox
-derive their runtime rules from the saved rules. TokenServiceDriver keeps custody
-and manages Source updates as before.
+- Model presets and Repository policy supply a presentation with each operation
+  that needs a credential.
+- In `PluginDriver.describeDeployment()`, pair each connected credential's
+  network requirement ID with its presentation. Network-only requirements
+  have none. For `PluginDriver.hostedAccountRequests()`, OCC applies the approved
+  model account format to those additional requests on the existing binding.
+- Use a read-only list of `CredentialInjectionRule` in
+  `CredentialInjectionPolicy.allowedRequests`. Keep `DeploymentRequestMatch`
+  for network access. Remove `DeploymentCredentialBinding.projection.presentation`
+  and keep the environment variable. TokenService custody and updates stay unchanged.
 
 ## Simplifications
 
 One type replaces the Repository format profile and the separate Plugin and model
-formats. Remove the `x-api-key` special case when its reviewed profile declares the
-equivalent raw header.
+formats. Remove the `x-api-key` special case once its profile declares a raw header.
 
 Fixing a format at Source enrollment would tie the Source to its first consumer.
 A Provider per format would duplicate credentials without improving enforcement.
@@ -189,15 +241,20 @@ Keep one lifecycle for updates, pushes, retries and cleanup.
 
 ## Acceptance criteria
 
+- **Model and Plugin.** Trace a preset and a Plugin declaration through the saved
+  revision, Driver configuration and a real request. Verify the exact outgoing
+  header. Reject a caller override, a missing declaration and a format incompatible
+  with the Template. A network-only request must receive no credential.
 - **Repository.** Fetch with stock Git and open an approved pull request with `gh`.
   Verify both outgoing formats share one Source and binding. Reject swapped
   schemes, incorrect Basic usernames, misplaced passwords, incorrect prefixes
   and unauthorized methods, paths or repositories.
   Send no credential on failure. Withdraw publication and verify fetch still works.
-- **Static Source.** Exercise each supported presentation with a real reviewed consumer
-  without a provider-type allowlist. Verify success at the approved location. At the
-  same destination, reject a different header, scheme, query parameter, value format,
-  path or subtree boundary before substitution.
+- **Static Source.** Exercise each supported presentation with a compatible Source
+  and a reviewed consumer. The Proxy must work without a provider-type allowlist.
+  Verify success at the approved location. At the same destination, reject a
+  different header, scheme, query parameter, value format, path or subtree
+  boundary before substitution.
 - **Paths.** Verify substitution inside an approved subtree. Reject literal operations
   with slots, encoded delimiters, normalization that changes a segment and requests
   outside the subtree.
