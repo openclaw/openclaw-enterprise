@@ -5193,16 +5193,16 @@ registerPostgresMigrationCredentialLineageRefusalCase({
 });
 
 test(
-  "Migration 0106 locks IAM restrictions only after its audit index builds",
+  "Migration 0107 locks IAM restrictions only after its audit index builds",
   requiresHistoryPostgres,
   async (context) => {
     // Drizzle runs a release's migrations in one transaction while the old release serves.
     // Each audit index build scans the whole audit table, so an exclusive IAM restriction
     // lock taken before it would block policy reads for that long.
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "lock_order", { prefix: 105 });
+    const db = await historyDatabase(context, fixture, "lock_order", { prefix: 106 });
     const statements = (
-      await readFile(join(migrationsDirectory, "0106_runtime_audit.sql"), "utf8")
+      await readFile(join(migrationsDirectory, "0107_runtime_audit.sql"), "utf8")
     ).split("--> statement-breakpoint");
     const exclusive = async () =>
       (
@@ -5333,7 +5333,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [105, "ALTER TABLE"],
+                [106, "ALTER TABLE"],
                 [104, "ALTER TABLE"],
                 [103, "GRANT"],
                 [102, "CREATE FUNCTION"],
@@ -5377,7 +5377,7 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
-        } else if (prefix === 105) {
+        } else if (prefix === 106) {
           // Abort the final IAM restriction change after the audit tables, grants and indexes exist.
           failAt =
             "IF to_regclass('occ.audit_events_agent_http_chat_page_idx') IS NULL THEN RETURN; END IF;";
