@@ -50,6 +50,7 @@ const CONSOLE_ASSETS = new Map([
       "oauth-deletion.mts",
       "oauth-client-registration.mts",
       "driver-configurations.mts",
+      "scim-settings.mts",
       "view-lifetime.mts",
       "request-turns.mts",
       "navigation.mts",

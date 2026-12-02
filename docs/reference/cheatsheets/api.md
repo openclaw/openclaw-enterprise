@@ -33,6 +33,7 @@
 
 - [`getAuthAccount`](../api.md#get-apiauthaccountsuserid): Inspect current human account state.
 - [`createAuthAccount`](../api.md#post-apiauthaccounts): Create a local auth account as an Installation administrator.
+- [`approveSuspendedAuthBinding`](../api.md#post-apiauthaccountsuseridbindingsbindingidapprove): Reapprove one suspended direct role after account reprovisioning.
 - [`attachGoogleIdentity`](../api.md#post-apiauthaccountsuseridprovidersgoogle): Attach an exact Google identity to an existing account.
 - [`attachOidcIdentity`](../api.md#post-apiauthaccountsuseridprovidersoidc): Attach an exact OIDC identity to an existing account.
 - [`detachAuthMethod`](../api.md#post-apiauthaccountsuseridmethodsmethodiddetach): Detach an external sign-in identity from an account.
@@ -58,9 +59,18 @@
 - [`completeOidcSignIn`](../api.md#get-apiauthprovidersoidccallback): Complete an enrolled OIDC sign-in.
 - [`getAuthProviders`](../api.md#get-apiauthproviders): List configured browser sign-in methods.
 - [`getAuthRecovery`](../api.md#get-apiauthrecovery): Inspect the recovery account designation.
+- [`getScimConfiguration`](../api.md#get-apiauthscim): Inspect SCIM configuration and prerequisites.
 - [`confirmGoogleSignIn`](../api.md#post-apiauthprovidersgoogleresult): Confirm which session a Google sign-in created.
 - [`confirmOidcSignIn`](../api.md#post-apiauthprovidersoidcresult): Confirm which session an OIDC sign-in created.
+- [`disableScim`](../api.md#post-apiauthscimdisable): Disable SCIM provisioning.
+- [`disableScimGroups`](../api.md#post-apiauthscimgroupsdisable): Pause group synchronization and retain memberships.
+- [`enableScim`](../api.md#post-apiauthscimenable): Enable SCIM provisioning.
+- [`enableScimGroups`](../api.md#post-apiauthscimgroupsenable): Enable directory group synchronization.
+- [`issueScimToken`](../api.md#post-apiauthscimtokenissue): Issue the first SCIM bearer token.
 - [`replaceAuthRecovery`](../api.md#post-apiauthrecovery): Move the recovery designation to another Installation administrator.
+- [`restoreScimEnrollment`](../api.md#post-apiauthscimenrollmentrestore): Restore configured sign-in enrollment rules after disabling SCIM.
+- [`revokeScimToken`](../api.md#post-apiauthscimtokenrevoke): Revoke the SCIM bearer token.
+- [`rotateScimToken`](../api.md#post-apiauthscimtokenrotate): Rotate the SCIM bearer token.
 - [`startGoogleSignIn`](../api.md#post-apiauthprovidersgooglestart): Start Google sign-in for an enrolled account.
 - [`startOidcSignIn`](../api.md#post-apiauthprovidersoidcstart): Start OIDC sign-in for an enrolled account.
 

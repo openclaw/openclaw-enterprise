@@ -1,0 +1,193 @@
+# Provision users and groups with SCIM
+
+Use the System for Cross-domain Identity Management (SCIM) 2.0 protocol
+to provision accounts from one directory in an OpenClaw Enterprise Installation.
+OpenID Connect (OIDC) authenticates users. Native IAM decides what they can do.
+User provisioning and group provisioning are off by default.
+
+## Select the source and identity mode
+
+Choose a permanent source name of 1–63 lowercase letters, digits or hyphens.
+Start with a letter. Set `OCC_SCIM_SOURCE` to this name. In Helm, select
+`auth.scim.enabled: true`, `auth.scim.source`, and `auth.scim.anchor`.
+These settings select the source. An administrator enables provisioning separately.
+Once created, the source cannot switch issuer, client ID or identity claim.
+
+Map the following signed claim to each User's **initial** SCIM `externalId`.
+Set `OCC_SCIM_ANCHOR` or `auth.scim.anchor` to the claim name.
+
+| Claim           | Required mapping                                                                                                                                                       |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sub` (default) | Exact OIDC subject for the configured issuer **and client**. A subject issued to another client can differ.                                                            |
+| `oid`           | Microsoft Entra object ID as a lowercase, nonzero GUID. Use the tenant-specific issuer `https://login.microsoftonline.com/<tenant-guid>/v2.0` and the `profile` scope. |
+
+OCE verifies the signature, issuer, audience and nonce. For `oid`, it also checks
+the signed tenant and object ID. See [OIDC settings](../../reference/settings/oidc.md).
+**Email never proves identity.** If the directory omits the initial `externalId`,
+the account cannot sign in. Profile edits and manual grants cannot attach a method.
+
+## Check administrator permissions
+
+Use a human session in the Console or the [administrator API](../../reference/api.md#get-apiauthscim).
+The API also accepts Installation-scoped keys for non-Agent ServicePrincipals.
+Both callers need the same grants.
+
+- Installation `administer` lets you read status, revoke the token and disable
+  group provisioning or SCIM.
+- To enable SCIM or group provisioning, generate or rotate a token, or restore
+  sign-in enrollment, you need every [bootstrap administrator permission](../../reference/authorization.md#supported-policy-surface)
+  without a Namespace or resource filter. Grants can combine across Roles.
+  No particular Role name is required. A binding limited to the Installation ID
+  alone is insufficient.
+
+## Enable directory provisioning
+
+1. Configure PostgreSQL, native IAM, [OIDC](oidc-sign-in.md) and
+   `auth.passwordSignIn: recovery-only`. Verify the designated administrator
+   can sign in locally without the provider. This account must remain outside SCIM.
+2. Apply the source settings. Route verified HTTPS to `/scim/v2`. To advertise
+   a separate endpoint, set `OCC_SCIM_BASE_URL` to a canonical HTTPS origin and
+   that path, such as `https://directory.example.com/scim/v2`. Omit credentials,
+   a trailing slash, query and fragment. This setting changes the advertised links.
+   It does not configure routing or move Console sign-in.
+3. As an Installation administrator, open **Settings → Directory provisioning
+   (SCIM)**. Check the provider, endpoint and prerequisites. Select **Enable SCIM**.
+   Unprovisioned identities on this provider and non-recovery password sessions
+   lose access. Sign-in stops creating accounts and adding memberships. The
+   configured admission claim still applies. Recovery transfers are blocked.
+4. Select **Generate bearer token**. Copy the endpoint and token into the
+   provisioning application's protected settings. The token controls the entire
+   source. OCE stores only its digest and shows the token once.
+5. Provision a disposable user. Verify sign-in, updates, deactivation during an
+   active session, reactivation and deletion. Compare directory receipts with
+   OCE's account, session and audit records.
+6. Review existing group names, members and grants before selecting **Enable group
+   provisioning**. If OCE holds unlinked directory Groups, enabling provisioning
+   immediately replaces the matched groups' local membership with the saved
+   directory membership. Run a full sync and verify permissions.
+
+## Manage the bearer token and enablement
+
+| Console action                 | Effect                                                                                                                                 |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| **Rotate bearer token**        | Invalidates the old token immediately on commit. Provisioning pauses until the directory uses the replacement.                         |
+| **Revoke bearer token**        | Closes all provisioning routes, including discovery. Retains accounts, memberships and existing access.                                |
+| **Disable group provisioning** | Hides group routes and discovery. Retains group links, memberships and access.                                                         |
+| **Disable SCIM**               | Revokes the token and turns off group provisioning. Retains directory data and existing sign-in bindings.                              |
+| **Restore sign-in enrollment** | After disabling SCIM, explicitly restores the provider's configured rules. They can create accounts and grant group access at sign-in. |
+
+Tokens do not expire. To resume after disabling SCIM, enable it, generate a
+new token, enable groups separately and run a full sync. Enrollment stays off
+until explicitly restored. Directory accounts remain restricted to their
+original sign-in method.
+
+For API changes, submit the current `expectedVersion`. Human sessions also
+require the trusted `Origin`. Missing grants return `403`. A stale version returns
+`409`. After an uncertain write, check the recorded
+version, token generation and audited operation before retrying. If a new token
+is active but its value was lost, rotate it.
+
+## User provisioning and sign-in
+
+Require a nonblank `userName` unique without regard to case. Supply one email
+or mark exactly one of several addresses as primary. With no addresses, OCE
+uses `userName` if it is a valid email. It trims and lowercases the selected
+address. The displayed name is the first nonblank value among `displayName`,
+`name.formatted` and that address. Invalid or ambiguous profiles return `400`.
+Username or email conflicts return `409`. Passwords are discarded.
+
+An exact provider and stable identity match takes over an existing account,
+including an administrator, while preserving its Principal and permissions.
+Recovery, ambiguous and email-only matches are refused. A newly provisioned
+user joins locally managed default groups. Later edits to `externalId` cannot
+transfer sign-in. SCIM profile roles confer no grants.
+
+`/Users` supports create, read, list, PUT, PATCH and DELETE. Use one-based
+pagination with up to 200 results. Join up to eight equality predicates on
+`id`, `externalId`, `userName`, `active` and email values with `and`. After
+a lost create response, look up the username before retrying. A duplicate
+create returns `409`. Updates are atomic. PUT preserves activation if omitted.
+
+Only the directory changes activation. Deactivation withdraws sessions and
+retains memberships. Administrators can revoke sessions. Reactivation requires a
+fresh sign-in. DELETE also removes the methods and memberships, retires the SCIM
+ID, and preserves the account, Principal, owned resources and Owner bindings.
+Running Agents, service keys and downstream credentials have separate lifecycles.
+
+Reprovisioning the same identity in the same source issues a new SCIM ID.
+Current memberships and ownership grant access. Other direct roles remain
+suspended until a different administrator [approves each binding](../../reference/authentication/external-sign-in.md#session-and-recovery-controls).
+
+## Groups and memberships
+
+`/Groups` supports the same operations and pagination. On first sync, OCE
+compares Installation group names ignoring case and surrounding whitespace.
+OCE takes over the matching group or creates one if none match. Multiple
+matches return `409`. Renaming keeps both IDs and the group's role bindings.
+
+First sync or legacy Group enablement returns `409` if it would remove the
+recovery administrator's last Installation admin grant. Give that account
+independent admin access before retrying.
+
+Members inherit the group's permissions. A full replacement removes omitted
+members, including local additions. An empty list removes everyone. Incremental
+updates affect only the named users. Invalid additions or replacements fail
+atomically. Removing an absent member succeeds, even after User deletion.
+OCE ignores nested groups. Users' `groups` lists are read-only.
+
+Group names allow 200 characters. Each group supports 5,000 direct users from
+the same directory. Requests allow 100 PATCH operations and 1 MiB of JSON.
+Filter by `id`, `externalId`, `displayName` or `members.value`. Select
+`attributes` or `excludedAttributes` to limit responses.
+
+**Deleting a directory Group preserves its native group, members and access.**
+To withdraw that access, remove members before deleting the Group.
+
+After resuming Groups, compare OCE's membership with the directory, including
+anyone removed during the pause. A provider can lose its link to a Group on
+`404` and reconnect to the same ID without removing stale members. Request
+another full sync if needed and verify the removals before relying on access
+changes.
+
+## Test a disposable staging Installation
+
+Use the [SCIM staging scenario](../../testing/ci/qa-advisory.md#scim-staging) on a disposable Installation.
+
+For interoperability, connect a dedicated IdP to the intended ingress.
+Confirm signed sign-in, profile updates, group permissions, token rotation,
+retry after failure, full sync after re-enablement and offboarding during an
+active session. Match provider receipts to the stored OCE membership,
+session and audit results. Controller QA alone leaves these checks open.
+
+## Upgrade and restore
+
+Back up the database and verify a restore before upgrading. Verify local
+recovery after an upgrade, a provider change or restoration. A restored backup can revive
+older sessions and tokens. Before serving traffic, [purge restored sessions](auth-maintenance.md)
+and revoke restored provisioning credentials.
+
+Before promoting a PostgreSQL standby, confirm it has replayed all committed
+revocations. A standby can receive those writes while still holding valid
+sessions and tokens. If replay is uncertain, keep traffic closed and follow
+the restore precautions above.
+
+## Provision, rotate and revoke the directory bearer
+
+For stopped maintenance, use the matching checkout and privately set
+`OCC_MIGRATION_DATABASE_URL` to the [migration owner's URL](../../reference/settings/operations.md#postgresql-connection-authentication).
+Check all enablement prerequisites first. The utility writes versioned changes
+and an audit event. Use the current token generation, starting at 0 for a new
+source. Add `--oid` after the generation for Entra object IDs.
+
+```sh
+set -eu
+umask 077
+private_dir=$(mktemp -d)
+node scripts/scim-source.mjs provision "$installation" "$source" "$issuer" "$client_id" 0 "$private_dir/first"
+node scripts/scim-source.mjs rotate "$installation" "$source" "$issuer" "$client_id" 1 "$private_dir/second"
+node scripts/scim-source.mjs revoke "$installation" "$source" "$issuer" "$client_id" 2
+```
+
+The utility creates a private file before submitting the digest. After a lost
+acknowledgment, check the generation and audit before using the file.
+See the [SCIM flow](../../flows/scim-provisioning.md) for transaction boundaries.

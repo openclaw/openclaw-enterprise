@@ -80,7 +80,10 @@ export function registerSignInCases(): void {
       // Password sign-in stays open to every account unless recovery-only is chosen.
       assert.doesNotMatch(googleDefault.values, /passwordSignIn/);
       assert.doesNotMatch(manifests, /OCC_AUTH_PASSWORD_SIGN_IN/);
-      assert.doesNotMatch(googleDefault.preflight.prerequisites.join("\n"), /identity attached/);
+      assert.doesNotMatch(
+        googleDefault.preflight.prerequisites.join("\n"),
+        /Attach a Google or OIDC identity/,
+      );
       const recoveryOnly = await render(
         "openclaw",
         externalSignInInput({ trustedProxy, passwordSignIn: "recovery-only" }),
@@ -89,7 +92,7 @@ export function registerSignInCases(): void {
       assert.match(recoveryOnly.values, /passwordSignIn: recovery-only/);
       assert.match(
         recoveryOnly.preflight.prerequisites.join("\n"),
-        /Google or OIDC identity attached to every ordinary account/,
+        /Attach a Google or OIDC identity to each manually managed ordinary account/,
       );
       assert.match(
         helmTemplate(recoveryOnly),

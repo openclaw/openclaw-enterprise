@@ -1266,12 +1266,23 @@ async function assertCompletedHistory(db, previous = [], selectedRepositories = 
     WHERE n.nspname='occ' AND p.prosecdef ORDER BY identity`)
     ).rows,
     [
+      ["occ.admit_scim_source(text,text,text,bytea)", true, "search_path=pg_catalog, pg_temp"],
+      ["occ.apply_scim_group_membership_delta()", false, "search_path=pg_catalog, pg_temp"],
+      ["occ.approve_scim_binding(text,text)", true, "search_path=pg_catalog, pg_temp"],
+      [
+        "occ.change_scim_source(text,text,text,integer,text)",
+        true,
+        "search_path=pg_catalog, pg_temp",
+      ],
       // The app records a standing execution; only the Agent lifecycle trigger can close it.
       ["occ.close_repository_standing_execution()", false],
       ["occ.create_agent_sandbox_policy()", false, "search_path=pg_catalog, occ"],
+      ["occ.enable_scim_group_links()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
+      ["occ.guard_scim_user_binding()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
+      ["occ.link_scim_group()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.narrow_prepared_github_family(text,jsonb,jsonb)", true],
       ["occ.purge_namespace_plugin_releases(text)", true],
       ["occ.record_repository_standing_execution(text,text,text,text,text)", true],
@@ -1283,6 +1294,8 @@ async function assertCompletedHistory(db, previous = [], selectedRepositories = 
       ["occ.validate_access_binding_scope()", false],
       ["occ.validate_group_membership()", false],
       ["occ.validate_restriction_scope()", false],
+      ["occ.verify_scim_source(text,text,text,bytea)", true, "search_path=pg_catalog, pg_temp"],
+      ["occ.withdraw_scim_user_memberships()", false, "search_path=pg_catalog, pg_temp"],
     ].map(([identity, app_execute, searchPath = "search_path=pg_catalog, occ, pg_temp"]) => ({
       identity,
       owner: "occ_migrator",
@@ -1826,6 +1839,11 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "preScimUsers"],
+      [107, "preScimDirectoryAnchor"],
+      [108, "preScimGroups"],
+      [109, "preScimAccountLifecycle"],
+      [110, "preScimGroupLinks"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2630,6 +2648,11 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "preScimUsers"],
+      [107, "preScimDirectoryAnchor"],
+      [108, "preScimGroups"],
+      [109, "preScimAccountLifecycle"],
+      [110, "preScimGroupLinks"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4905,6 +4928,11 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "preScimUsers"],
+      [107, "preScimDirectoryAnchor"],
+      [108, "preScimGroups"],
+      [109, "preScimAccountLifecycle"],
+      [110, "preScimGroupLinks"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5056,6 +5084,11 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "preScimUsers"],
+      [107, "preScimDirectoryAnchor"],
+      [108, "preScimGroups"],
+      [109, "preScimAccountLifecycle"],
+      [110, "preScimGroupLinks"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5245,6 +5278,11 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "preScimUsers"],
+      [107, "preScimDirectoryAnchor"],
+      [108, "preScimGroups"],
+      [109, "preScimAccountLifecycle"],
+      [110, "preScimGroupLinks"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5273,6 +5311,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [106, "CREATE TRIGGER"],
                 [104, "ALTER TABLE"],
                 [103, "GRANT"],
                 [102, "CREATE FUNCTION"],
@@ -5316,6 +5355,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (prefix >= 106) {
+          // Fail on 0111's last trigger so every pending SCIM receipt and grant rolls back.
+          failAt =
+            "IF to_regprocedure('occ.withdraw_scim_user_memberships()') IS NULL THEN RETURN; END IF;";
         } else if (prefix === 104) {
           // Abort 0105 at its final ENABLE TRIGGER after DISABLE TRIGGER and the data updates ran.
           failAt = `IF EXISTS (

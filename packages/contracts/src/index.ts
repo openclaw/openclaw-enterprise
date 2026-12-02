@@ -1929,6 +1929,19 @@ export {
 } from "./api/agent-automations.ts";
 export * from "./api/resources.ts";
 export * from "./api/routes.ts";
+export {
+  ScimConfigurationStatusSchema,
+  ScimConfigurationMutationSchema,
+  ScimConfigurationMutationResultSchema,
+  ScimTokenResultSchema,
+} from "./api/scim.ts";
+export type {
+  ScimConfigurationStatus,
+  ScimConfigurationAvailability,
+  ScimConfigurationMutation,
+  ScimConfigurationMutationResult,
+  ScimTokenResult,
+} from "./api/scim.ts";
 
 export {
   normalizeHarnessAuthBinding,

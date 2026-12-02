@@ -1,0 +1,170 @@
+---
+created: "2026-11-20"
+updated: "2026-12-02 19:32"
+last_updated_session: "authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb"
+---
+
+# SCIM provisioning flow
+
+## Overview
+
+An administrator enables directory provisioning. The directory changes
+accounts and group memberships. Native IAM evaluates the resulting policy.
+This flow stops at the SCIM response or the proof handed to the
+[human session transaction](local-password-authentication.md).
+
+## Entry Points
+
+- Trigger: Console directory settings, administrator requests to
+  `/api/auth/scim`, bearer requests under `/scim/v2`, or an OIDC callback.
+- Source: `apps/controller/src/index.ts:createFastifyApp`,
+  `apps/controller/src/auth/scim.ts:registerScim` and
+  `packages/occ/src/state/human-authentication.ts:PostgresHumanAuthentication.snapshotExternal`.
+- Assumptions: PostgreSQL State, native IAM, one configured OIDC provider,
+  recovery-only password sign-in and a designated local administrator outside SCIM.
+
+## Flow
+
+```mermaid
+graph TD
+  A["Administrator selects action"] --> B["Check authority and version"]
+  B --> C["Commit settings and audit"]
+  C --> D["Return status and any new token"]
+  P["Directory write"] --> T{"Current token?"}
+  T -->|No| R["Refuse with 401"]
+  T -->|Yes| K{"Requested resource"}
+  K -->|User| U["Check profile and identity"]
+  K -->|Group sync off| X["Return 404"]
+  K -->|Group sync on| G["Match native group and check members"]
+  U --> M["Commit account or memberships with audit"]
+  G --> M
+  M --> N["Return SCIM response"]
+  O["OIDC callback"] --> I{"Signed identity bound to active account?"}
+  I -->|No| J["Refuse sign-in"]
+  I -->|Yes| L["Recheck method at session issuance"]
+```
+
+## Execution Trace
+
+### 1. Read and change configuration
+
+`apps/controller/src/auth/index.ts:createPostgresControllerAuth` selects the
+source, provider and advertised HTTPS endpoint. Resource links use that
+endpoint independently of forwarded headers. `apps/controller/src/index.ts:createFastifyApp`
+registers no-store administrator routes. Human mutations require a trusted
+Origin. A service key must be Installation-scoped and belong to a non-Agent
+ServicePrincipal. Both callers need Installation `administer`.
+
+`packages/occ/src/state/scim-configuration.ts:PostgresScimConfiguration.change`
+holds the recovery and source locks, checks native authority and compares
+`expectedVersion`. To enable SCIM or Groups, issue or rotate a token, or
+restore enrollment, the caller's combined grants must cover every
+[unscoped bootstrap administrator permission](../guides/deploy/scim-users.md#check-administrator-permissions).
+Reads, revocation and disabling Groups or SCIM need no additional grants.
+
+The first enable creates the source at version 1. OIDC
+enrollment stops creating accounts or changing memberships. Groups remain
+off. The recovery administrator cannot transfer the designation until SCIM
+is disabled. Enrollment requires a separate restore action.
+
+### 2. Issue or retire a token
+
+`migrations/0110_scim_account_lifecycle.sql:change_scim_source` generates the
+bearer in PostgreSQL. The application can read status but cannot select or
+write the digest. Issue, rotation, revocation and disablement change admission
+in the same transaction as the administrator audit. Rotation replaces the
+token immediately. Disablement clears the digest and turns off group sync.
+
+`apps/controller/src/console/scim-settings.mts:renderScimSettings` shows a new
+token only in the issuance dialog. After an uncertain write, it checks
+persisted status and the audited operation for that version before offering
+another action. A committed token lost in transit requires rotation.
+`scripts/scim-source.mjs:manageScimSource` provides the
+[operator utility](../guides/deploy/scim-users.md#provision-rotate-and-revoke-the-directory-bearer)
+for migration-owner access.
+
+### 3. Admit a provisioning request
+
+`apps/controller/src/auth/scim.ts:registerScim` checks the credential before
+body parsing, including on discovery. `PostgresScimConfiguration.authorized`
+rechecks it inside the resource transaction. A shared source lock serializes
+admitted work with configuration changes. The source supplies the Installation,
+provider and Group capability. Disabled Group schemas, resource type and
+routes return `404`. A revoked token returns `401` on all routes.
+
+### 4. Persist or withdraw a User
+
+`packages/occ/src/state/scim-users.ts:PostgresScimUsers.create` checks the
+profile, then matches the initial `externalId` under a provider and subject
+lock. An eligible match retains the account and Principal. New or restored
+accounts receive locally managed default groups. The public SCIM ID is new
+each time. Later profile edits preserve the original sign-in anchor.
+
+`PostgresScimUsers.change` locks the target account. Only a recovery match
+blocks withdrawal. Deactivation invalidates sessions. Deletion also removes
+methods and memberships. State retains the Principal, identity reservation and
+Owner bindings. Other direct grants are suspended. Changes and audit commit
+together. `packages/occ/src/state/human-authentication.ts:PostgresHumanAuthentication.approveBinding`
+rechecks the administrator's coverage of a restored grant before committing
+approval and withdrawing sessions.
+
+### 5. Associate a directory identity
+
+`apps/controller/src/auth/oidc.ts:exchangeOidcSubject` verifies the signed
+subject or tenant-specific Entra object ID. A configured admission claim
+still applies. `PostgresHumanAuthentication.snapshotExternal` looks up
+the provider and subject. Unknown identities cannot enroll through this
+provider while enrollment is blocked. An email match cannot create a binding.
+
+`packages/occ/src/state/human-authentication.ts:directoryMethodAllowed`
+excludes alternate methods for directory accounts. Session issuance and
+subsequent requests recheck the method and active account. The directory
+does not issue a human session.
+
+### 6. Synchronize native Groups
+
+`apps/controller/src/auth/scim-group-profile.ts:scimGroupPatch` builds the
+final member set and records intermediate additions for validation.
+`packages/occ/src/state/scim-groups.ts:PostgresScimGroups` serializes writes
+with User deletion and requires current SCIM IDs from the same source.
+
+`migrations/0111_scim_group_links.sql:link_scim_group` matches the normalized
+name on first sync. It creates a native group if none matches and rejects
+ambiguity. Later renames use the saved ID. Statement triggers mirror direct
+memberships to native IAM and update resource timestamps. First enablement
+also links legacy groups. The group keeps its role bindings.
+
+Deleting a directory Group detaches the native group before clearing SCIM
+edges. This preserves membership and access. Deleting a User removes even
+memberships retained by earlier Group deletions. The directory owns retries
+and reconciliation after re-enablement.
+
+## Debugging and Verification
+
+- Check the configuration version, token generation and `lastOperation`.
+  Status omits the bearer and digest. Check prerequisites before enabling.
+- An invalid profile or member returns `400`. A conflicting identity,
+  group name or recovery target returns `409`. After an uncertain response,
+  inspect the resource and audit before retrying. Keep tokens, filters and
+  profiles out of diagnostics.
+- In the prepared `postgres-auth` lane, the
+  [User](../../tests/integration/postgres-scim-users.test.ts),
+  [Group](../../tests/integration/postgres-scim-groups.test.ts) and
+  [Console](../../tests/integration/postgres-scim-console.test.ts) scenarios
+  exercise provisioning, access changes and deletion races. To verify delivery
+  from an external provider, compare its receipts with the account and audit records.
+
+## Related docs
+
+- [Provision users and groups with SCIM](../guides/deploy/scim-users.md)
+- [Bootstrap and human authentication flow](local-password-authentication.md)
+- [External sign-in and account controls](../reference/authentication/external-sign-in.md)
+- [PostgreSQL testing](../testing/postgresql.md)
+
+## Manual Notes
+
+[keep this for the user to add notes. do not change between edits]
+
+## Changelog
+
+- 2026-12-02 19:32: Document the accompanying changes to SCIM provisioning, sign-in and group access. (authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb - b6852f3f3e8a72f6346031a4592e5afa91404f6b)

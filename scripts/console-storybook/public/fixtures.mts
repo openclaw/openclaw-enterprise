@@ -1,4 +1,5 @@
 import { createConnectionTemplateFixture } from "./connection-template-fixture.mts";
+import { createScimFixture } from "./scim-fixture.mts";
 import { createNetworkPolicyFixture } from "./network-policy-fixture.mts";
 import { createPresetFixtures } from "./preset-fixture.mts";
 import type {
@@ -33,6 +34,7 @@ import {
 type RepositoryOption = RepositoryOptionListResponse["data"][number];
 
 type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
+  Parameters<typeof createScimFixture>[0] &
   Parameters<typeof createAgentLifecycle>[0] &
   Parameters<typeof configurationValues>[0] &
   Parameters<typeof createPresetFixtures>[0] &
@@ -201,6 +203,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   // Only Agent-scoped advice counts denied bindings the caller cannot read.
   const deniedSecrets = scenario.secretOperateDenied ?? [];
   const operateDenied = deniedSecrets.filter((id) => id !== scenario.unreadableSecretId);
+  const scim = createScimFixture(scenario);
   const namespaceRechecks = [...(scenario.namespaceRechecks ?? [])];
   let podRolloverStatusReads = 0;
   let harnessStatusReads = 0;
@@ -487,6 +490,10 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     if (path === "/api/auth/sign-out" && method === "POST") {
       signedIn = false;
       return response({});
+    }
+    const scimResponse = scim(path, method, body);
+    if (scimResponse) {
+      return scimResponse;
     }
     const templateResponse = templates(path, method, body, url.searchParams);
     if (templateResponse) {

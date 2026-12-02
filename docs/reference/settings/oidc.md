@@ -7,16 +7,26 @@ for setup.
 
 | Variable                                                     | Helm value                                          | Behavior                                                                                                               |
 | ------------------------------------------------------------ | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `OCC_AUTH_OIDC_ISSUER`                                       | `auth.oidc.issuer`                                  | The exact `iss`; with the client ID it determines the provider instance.                                               |
+| `OCC_AUTH_OIDC_ISSUER`                                       | `auth.oidc.issuer`                                  | The exact `iss`. The issuer, client ID and identity claim determine the provider instance.                             |
 | `OCC_AUTH_OIDC_AUTHORIZATION_URL`, `_TOKEN_URL`, `_JWKS_URL` | `auth.oidc.authorizationUrl`, `tokenUrl`, `jwksUrl` | Each URL uses `https:` on 443 and a DNS host, with no userinfo, query or fragment. Hosts can differ. Never discovered. |
 | `OCC_AUTH_OIDC_CLIENT_ID`, `OCC_AUTH_OIDC_CLIENT_SECRET`     | `auth.oidc` Secret keys                             | Read from the dedicated `auth.oidc.secretName` Secret. All required values or none.                                    |
 | `OCC_AUTH_OIDC_TOKEN_AUTH`                                   | `auth.oidc.tokenAuth`                               | `client_secret_post` (default, not rendered) or `client_secret_basic`.                                                 |
 | `OCC_AUTH_OIDC_DISPLAY_NAME`                                 | `auth.oidc.displayName`                             | Optional Console label, 1–40 printable characters.                                                                     |
+| `OCC_AUTH_OIDC_SCOPES`                                       | `auth.oidc.scopes`                                  | Optional space-delimited OAuth scopes. Include `openid`.                                                               |
+
+With enrollment configured, the default scopes are `openid email profile`
+plus `additionalScopes`. Otherwise the default is `openid`, or `openid profile`
+for the [Entra object ID](../../guides/deploy/scim-users.md#select-the-source-and-identity-mode).
+An override replaces the full list. Include `profile` for Entra `oid`.
+To use the defaults, omit the environment variable or leave the Helm value empty.
+The API rejects an empty environment value. Changing the scopes invalidates
+pending OIDC attempts when the API restarts.
 
 `OCC_AUTH_OIDC_ENROLLMENT` (Helm `auth.oidc.enrollment`) accepts the JSON
 [OIDC enrollment policy](../authentication/team-enrollment.md). The installation
-profile uses `controlPlane.oidc.enrollment`. Absence requires explicit identity
-attachment and disables automatic account creation.
+profile uses `controlPlane.oidc.enrollment`. Without it, each identity needs
+an existing attachment or SCIM binding. Enabling SCIM blocks account creation
+and group enrollment at sign-in. Any configured admission claim still applies.
 
 The operator selects each endpoint independently. The API sends the client secret only to the
 configured token URL, fetches keys only from the configured JWKS URL, and refuses HTTP redirects.

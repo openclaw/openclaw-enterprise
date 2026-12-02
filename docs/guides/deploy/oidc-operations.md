@@ -108,7 +108,10 @@ delete an account.
 
 ## Offboard a person
 
-OCE does not learn when the IdP disables someone. Disabling the user in the IdP stops
+For a [SCIM account](scim-users.md#user-provisioning-and-sign-in), deactivate the
+user in the directory and confirm the change reached OCE. Revoke service keys separately.
+
+For a locally managed account, disabling the user in the IdP stops
 new sign-ins at the IdP, before OCE sees them, so OCE writes no audit row. The person's
 OCE sessions continue until they expire (at most 8 hours, and a person may hold
 several), and their service keys work until revoked.

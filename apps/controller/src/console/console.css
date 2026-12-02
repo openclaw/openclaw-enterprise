@@ -1513,6 +1513,62 @@ p {
   gap: var(--space-6);
   max-width: 720px;
 }
+
+.scim-administration {
+  margin-top: var(--space-6);
+}
+.scim-administration > h2 {
+  margin-top: 0;
+}
+.scim-status {
+  font-weight: var(--weight-semibold);
+}
+.scim-details {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+}
+.scim-details dt {
+  color: var(--color-text-muted);
+}
+.scim-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.scim-actions,
+.scim-endpoint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.scim-actions {
+  margin-top: var(--space-4);
+}
+.scim-endpoint {
+  flex: 1 1 420px;
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+.scim-provider-details {
+  margin-top: var(--space-4);
+}
+.dialog.scim-token-dialog {
+  width: min(640px, calc(100% - var(--space-8)));
+}
+.scim-token-input {
+  width: 100%;
+  font-family: var(--font-mono);
+}
+@media (max-width: 520px) {
+  .scim-details {
+    grid-template-columns: 1fr;
+    gap: var(--space-1);
+  }
+  .scim-details dd {
+    margin-bottom: var(--space-2);
+  }
+}
 .settings-page h2 {
   margin: 0 0 var(--space-5);
   font-size: var(--text-xl);
@@ -2782,6 +2838,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .field input,
 .field select,
 .field textarea,
+.scim-endpoint,
+.scim-token-input,
 .form-field input,
 .form-field select,
 .form-field textarea,

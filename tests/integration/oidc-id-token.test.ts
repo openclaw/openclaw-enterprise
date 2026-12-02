@@ -73,6 +73,32 @@ test("OIDC configuration is all or none and pins each configured HTTPS endpoint"
     tokenAuth: "client_secret_post",
     displayName: "single sign-on",
   });
+  const signedSubject = oidcLoginConfiguration({
+    ...environment,
+    OCC_SCIM_SOURCE: "directory",
+    OCC_SCIM_ANCHOR: "sub",
+    OCC_AUTH_OIDC_SCOPES: "  openid  email openid  ",
+  });
+  assert.equal(signedSubject?.directoryAnchor, "sub");
+  assert.deepEqual(signedSubject?.scopes, ["openid", "email"]);
+  assert.throws(
+    () => oidcLoginConfiguration({ ...environment, OCC_AUTH_OIDC_SCOPES: "email" }),
+    /OCC_AUTH_OIDC_SCOPES must be space-delimited OAuth scope tokens including openid/,
+  );
+  assert.throws(
+    () => oidcLoginConfiguration({ ...environment, OCC_AUTH_OIDC_SCOPES: "openid email\tprofile" }),
+    /OCC_AUTH_OIDC_SCOPES must be space-delimited OAuth scope tokens including openid/,
+  );
+  assert.throws(
+    () =>
+      oidcLoginConfiguration({
+        ...environment,
+        OCC_SCIM_SOURCE: "directory",
+        OCC_SCIM_ANCHOR: "verified-email",
+        OCC_AUTH_OIDC_SCOPES: "openid",
+      }),
+    /must be sub or oid/,
+  );
   const keycloak = oidcLoginConfiguration({
     ...environment,
     OCC_AUTH_OIDC_ISSUER: "https://sso.example.test/realms/acme",

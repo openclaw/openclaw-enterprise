@@ -29,6 +29,9 @@
     "tests/integration/postgres-service-api-keys.test.ts",
     "tests/integration/postgres-auth-binding.test.ts",
     "tests/integration/postgres-oidc-enrollment.test.ts",
+    "tests/integration/postgres-scim-users.test.ts",
+    "tests/integration/postgres-scim-groups.test.ts",
+    "tests/integration/postgres-scim-console.test.ts",
     "tests/integration/postgres-native-host-only-browser.test.ts"
   ],
   "files": [
@@ -182,6 +185,18 @@
       "expectedTests": [
         "OIDC enrollment creates scoped accounts and preserves explicit identity links"
       ]
+    },
+    {
+      "path": "tests/integration/postgres-scim-users.test.ts",
+      "expectedTests": ["SCIM Users own the guarded OIDC lifecycle"]
+    },
+    {
+      "path": "tests/integration/postgres-scim-groups.test.ts",
+      "expectedTests": ["SCIM Groups own source memberships and preserve native IAM"]
+    },
+    {
+      "path": "tests/integration/postgres-scim-console.test.ts",
+      "expectedTests": ["Console administers persisted SCIM enablement and bearer lifecycle"]
     },
     {
       "path": "tests/integration/postgres-native-host-only-browser.test.ts",

@@ -1,4 +1,10 @@
-import { ErrorDetail as ErrorDetailSchema } from "@openclaw-enterprise/contracts";
+import {
+  ErrorDetail as ErrorDetailSchema,
+  ScimConfigurationMutationResultSchema,
+  ScimConfigurationMutationSchema,
+  ScimConfigurationStatusSchema,
+  ScimTokenResultSchema,
+} from "@openclaw-enterprise/contracts";
 import { SERVICE_KEY_NAME_MAX_LENGTH } from "../auth/index.ts";
 import type { RequestOperation } from "./types.ts";
 
@@ -108,10 +114,16 @@ export function createAuthRouteSchemas() {
   };
 
   const accountParams = closedObject(["userId"], { userId: boundedIdentifier() });
-  const methodParams = closedObject(["userId", "methodId"], {
-    userId: boundedIdentifier(),
-    methodId: boundedIdentifier(),
-  });
+  const accountOperationParams = {
+    detach: closedObject(["userId", "methodId"], {
+      userId: boundedIdentifier(),
+      methodId: boundedIdentifier(),
+    }),
+    approve: closedObject(["userId", "bindingId"], {
+      userId: boundedIdentifier(),
+      bindingId: boundedIdentifier(),
+    }),
+  };
   const recoveryResponse = closedObject(["userId", "principalId", "methodId"], {
     userId: { type: "string" },
     principalId: { type: "string" },
@@ -174,6 +186,43 @@ export function createAuthRouteSchemas() {
     };
   }
 
+  const scimErrors = {
+    400: { description: "Bad Request", ...error },
+    403: { description: "Forbidden", ...error },
+    409: { description: "Conflict", ...error },
+  };
+  function readScim(operation: AuthOperation) {
+    return {
+      ...installationAdminMetadata(
+        operation,
+        "Requires a current human Native IAM Installation administrator and either the configured Origin or a same-origin browser fetch to the configured Console host. Also accepts a service key scoped to the Installation with Native IAM administer permission. Returns status and the configured nonsecret OIDC reference. Never returns a bearer or digest.",
+        "session_or_service_key",
+      ),
+      response: {
+        ...responses({ ...ScimConfigurationStatusSchema }),
+        ...scimErrors,
+      },
+    };
+  }
+
+  function changeScim(operation: AuthOperation, returnsToken: boolean) {
+    return {
+      ...installationAdminMetadata(
+        operation,
+        "Requires a current human Native IAM Installation administrator with trusted Origin, or a service key scoped to the Installation with Native IAM administer permission, plus the current expectedVersion. Enable, issue and rotate require available prerequisites. Disable and revoke remain available for the selected source. Configuration and audit commit together. Issue and rotate return a new bearer once after commit. Inspect status before issuing or rotating again if the response is lost.",
+        "session_or_service_key",
+      ),
+      body: ScimConfigurationMutationSchema,
+      response: {
+        ...responses({
+          ...(returnsToken ? ScimTokenResultSchema : ScimConfigurationMutationResultSchema),
+        }),
+        ...scimErrors,
+        ...bodyErrors,
+      },
+    };
+  }
+
   function readAccount(operation: AuthOperation) {
     return {
       ...installationAdminMetadata(
@@ -188,6 +237,19 @@ export function createAuthRouteSchemas() {
             principalId: { type: "string" },
             version: accountVersion(),
             disabled: { type: "boolean" },
+            suspendedBindings: {
+              type: "array",
+              items: closedObject(
+                ["bindingId", "roleId", "namespaceId", "resourceKind", "resourceId"],
+                {
+                  bindingId: { type: "string" },
+                  roleId: { type: "string" },
+                  namespaceId: { type: ["string", "null"] },
+                  resourceKind: { type: ["string", "null"] },
+                  resourceId: { type: ["string", "null"] },
+                },
+              ),
+            },
             methods: {
               type: "array",
               items: closedObject(["methodId", "providerId", "subject"], {
@@ -205,7 +267,7 @@ export function createAuthRouteSchemas() {
 
   function changeAccount(
     operation: AuthOperation,
-    operationName: "google" | "oidc" | "disable" | "enable" | "revoke" | "detach",
+    operationName: "google" | "oidc" | "disable" | "enable" | "revoke" | "detach" | "approve",
   ) {
     const attachesIdentity = operationName === "google" || operationName === "oidc";
     return {
@@ -213,7 +275,10 @@ export function createAuthRouteSchemas() {
         operation,
         "Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.",
       ),
-      params: operationName === "detach" ? methodParams : accountParams,
+      params:
+        operationName === "approve" || operationName === "detach"
+          ? accountOperationParams[operationName]
+          : accountParams,
       body: closedObject(attachesIdentity ? ["subject", "expectedVersion"] : ["expectedVersion"], {
         expectedVersion: expectedVersion(),
         ...(attachesIdentity
@@ -311,6 +376,8 @@ export function createAuthRouteSchemas() {
   return {
     serviceKey,
     createAccount,
+    readScim,
+    changeScim,
     readAccount,
     changeAccount,
     readRecovery,

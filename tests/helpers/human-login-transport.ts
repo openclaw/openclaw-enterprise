@@ -211,7 +211,10 @@ export function createLoginFixture({
     createAttempt: async (attempt) => {
       attempts.push(attempt);
       const createdAt = new Date("2030-01-01T00:00:00Z");
-      return { createdAt, expiresAt: new Date(createdAt.getTime() + 300_000) };
+      return {
+        createdAt,
+        expiresAt: new Date(createdAt.getTime() + 300_000),
+      };
     },
     consumeAttempt: async (attempt) => {
       attempts.push(attempt);

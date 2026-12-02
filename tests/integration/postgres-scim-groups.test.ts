@@ -1,0 +1,835 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import pg from "pg";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
+import {
+  preparePostgresSignInInstallation,
+  type SignInApp,
+} from "../helpers/postgres-sign-in-installation.ts";
+import {
+  accountPrincipalId,
+  assertConsoleSignIn,
+  clientAddresses,
+  consoleOrigin,
+  currentSession,
+  oidcSignIn,
+  oidcUpgradeSettings,
+  signedInHeaders,
+} from "../helpers/production-sign-in.mjs";
+
+const userSchema = "urn:ietf:params:scim:schemas:core:2.0:User";
+const groupSchema = "urn:ietf:params:scim:schemas:core:2.0:Group";
+const patchSchema = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
+const legacyGroupSchema =
+  "http://schemas.microsoft.com/2006/11/ResourceManagement/ADSCIM/2.0/Group";
+const groupExtension = "urn:ietf:params:scim:schemas:extension:Microsoft:Entra:2.0:Group";
+
+interface Result {
+  status: number;
+  body: unknown;
+}
+
+interface Group {
+  id: string;
+  schemas: string[];
+  displayName: string;
+  externalId?: string;
+  members: { value: string; $ref: string; type: string }[];
+  meta: { resourceType: string; lastModified: string; location: string };
+}
+
+interface ConfigurationResult {
+  status: {
+    baseUrl: string;
+    enabled: boolean;
+    capabilities: { groups: boolean };
+    version: number;
+    sourceId: string | null;
+    providerId: string | null;
+  };
+  bearer?: string;
+}
+
+function object(value: unknown): Record<string, unknown> {
+  assert.ok(value !== null && typeof value === "object" && !Array.isArray(value));
+  return value as Record<string, unknown>;
+}
+
+function group(result: Result, status = 200): Group {
+  assert.equal(result.status, status);
+  const body = object(result.body);
+  assert.equal(typeof body.id, "string");
+  assert.equal(typeof body.displayName, "string");
+  assert.ok(Array.isArray(body.schemas) && body.schemas.includes(groupSchema));
+  assert.ok(Array.isArray(body.members));
+  for (const member of body.members) {
+    assert.equal(typeof object(member).value, "string");
+  }
+  assert.equal(object(body.meta).resourceType, "Group");
+  return body as unknown as Group;
+}
+
+function memberIds(value: Group): string[] {
+  return value.members.map((member) => member.value).sort();
+}
+
+function groupInput(displayName: string, members: readonly string[] = [], externalId?: string) {
+  return {
+    schemas: [groupSchema],
+    displayName,
+    ...(externalId === undefined ? {} : { externalId }),
+    members: members.map((value) => ({ value })),
+  };
+}
+
+function patch(operations: Record<string, unknown>[]) {
+  return { schemas: [patchSchema], Operations: operations };
+}
+
+async function settled<const Values extends readonly unknown[]>(operations: {
+  [Index in keyof Values]: Promise<Values[Index]>;
+}): Promise<Values> {
+  const results = await Promise.allSettled(operations);
+  const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+  if (errors.length > 0) {
+    throw new AggregateError(errors, "Concurrent directory test operations failed.");
+  }
+  return results.flatMap((result) =>
+    result.status === "fulfilled" ? [result.value] : [],
+  ) as unknown as Values;
+}
+
+test(
+  "SCIM Groups own source memberships and preserve native IAM",
+  { ...requiresPostgres, timeout: 600_000 },
+  async (t) => {
+    let app: SignInApp | undefined;
+    const fixture = await preparePostgresSignInInstallation(t, () => [app], {
+      oidc: true,
+      email: "recovery@example.test",
+      password: "test-recovery-password",
+      secrets: {
+        "occ-auth/secret": "synthetic-directory-auth-secret-at-least-32-bytes",
+        "occ-oidc-login/client-id": "directory-client",
+        "occ-oidc-login/client-secret": "synthetic-client-secret",
+      },
+    });
+    const address = clientAddresses();
+    const { admin, accounts, roles } = await fixture.onboard({
+      remoteAddress: address(),
+      accounts: { native: { email: "native-user@example.test" } },
+    });
+    const advertised = "https://directory.example.test/scim/v2";
+    const server = (app = await fixture.composeApp(
+      {
+        ...oidcUpgradeSettings(admin.id),
+        OCC_SCIM_BASE_URL: advertised,
+        OCC_SCIM_SOURCE: "group-directory",
+        OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only",
+      },
+      { iamConfiguration: { defaultUserGroups: ["members"], roles: [], roleBindings: [] } },
+    ));
+    const administrator = await signedInHeaders(server, consoleOrigin, admin, address());
+    const endpoint = await server.listen({ host: "127.0.0.1", port: 0 });
+    const base = endpoint + "/scim/v2";
+    const installation = await fixture.state.loadInstallation();
+    assert.ok(installation);
+
+    async function administer(
+      operation: string,
+      expectedVersion: number,
+    ): Promise<ConfigurationResult> {
+      const response = await server.inject({
+        method: "POST",
+        url: "/api/auth/scim/" + operation,
+        headers: administrator,
+        payload: { expectedVersion },
+      });
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers["cache-control"], "no-store");
+      return response.json<{ data: ConfigurationResult }>().data;
+    }
+
+    const enabled = await administer("enable", 0);
+    assert.equal(enabled.status.baseUrl, advertised);
+    assert.ok(typeof enabled.status.sourceId === "string");
+    assert.ok(typeof enabled.status.providerId === "string");
+    const sourceId = enabled.status.sourceId;
+    const providerId = enabled.status.providerId;
+    const issued = await administer("token/issue", enabled.status.version);
+    assert.ok(typeof issued.bearer === "string");
+    let token = issued.bearer;
+    let version = issued.status.version;
+
+    async function request(
+      path: string,
+      method = "GET",
+      body?: Record<string, unknown>,
+    ): Promise<Result> {
+      const payload = body === undefined ? undefined : JSON.stringify(body);
+      const response = await fetch(base + path, {
+        method,
+        headers: {
+          authorization: "Bearer " + token,
+          "x-forwarded-host": "untrusted.example.test",
+          ...(method === "DELETE" ? { "content-type": "application/json" } : {}),
+          ...(payload === undefined ? {} : { "content-type": "application/scim+json" }),
+        },
+        ...(payload === undefined ? {} : { body: payload }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      if (response.status === 204) {
+        return { status: response.status, body: undefined };
+      }
+      assert.match(response.headers.get("content-type") ?? "", /^application\/scim\+json/);
+      const resource: unknown = await response.json();
+      if (response.status === 201) {
+        const location = advertised + path + "/" + object(resource).id;
+        assert.equal(response.headers.get("location"), location);
+        assert.equal(object(object(resource).meta).location, location);
+      }
+      return { status: response.status, body: resource };
+    }
+
+    async function createUser(name: string): Promise<string> {
+      const response = await request("/Users", "POST", {
+        schemas: [userSchema],
+        userName: name,
+        externalId: name + "-external",
+        displayName: "Directory " + name,
+        emails: [{ value: name + "@example.test", type: "work", primary: true }],
+        active: true,
+      });
+      assert.equal(response.status, 201);
+      const id = object(response.body).id;
+      assert.ok(typeof id === "string");
+      return id;
+    }
+
+    async function readGroup(id: string): Promise<Group> {
+      return group(await request("/Groups/" + id));
+    }
+
+    async function nativeIAM() {
+      const [groups, memberships, bindings] = await settled([
+        fixture.pool.query("SELECT * FROM occ.iam_groups ORDER BY id"),
+        fixture.pool.query(
+          "SELECT * FROM occ.iam_group_memberships ORDER BY group_id,principal_id",
+        ),
+        fixture.pool.query("SELECT * FROM occ.iam_access_bindings ORDER BY id"),
+      ]);
+      return { groups: groups.rows, memberships: memberships.rows, bindings: bindings.rows };
+    }
+
+    async function persistedGroup(id: string): Promise<{ member_count: number; deleted: boolean }> {
+      const result = await fixture.pool.query(
+        "SELECT member_count,deleted FROM occ.scim_groups WHERE group_id=$1",
+        [id],
+      );
+      assert.equal(result.rows.length, 1);
+      return result.rows[0] as { member_count: number; deleted: boolean };
+    }
+
+    const discovery = await request("/ServiceProviderConfig");
+    assert.equal(
+      object(object(discovery.body).meta).location,
+      advertised + "/ServiceProviderConfig",
+    );
+    const first = await createUser("group-small-first");
+    const second = await createUser("group-small-second");
+    const inactive = await createUser("group-small-inactive");
+    const groupPaths = [
+      "/Groups",
+      "/groups/id",
+      "/ResourceTypes/Group",
+      "/Schemas/" + groupSchema,
+      "/Schemas/" + groupExtension,
+    ];
+    assert.equal(issued.status.capabilities.groups, false);
+    for (const path of groupPaths) {
+      assert.equal((await request(path)).status, 404);
+    }
+    assert.equal((await request("/groups", "POST", {})).status, 404);
+    assert.equal(object((await request("/ResourceTypes")).body).totalResults, 1);
+    assert.equal(object((await request("/Users/" + first)).body).groups, undefined);
+    version = (await administer("groups/enable", version)).status.version;
+    assert.equal((await request("/ResourceTypes/Group")).status, 200);
+
+    await t.test(
+      "matching and membership govern permissions in the same OIDC session",
+      async (subtest) => {
+        const native = "group_config_members";
+        await fixture.pool.query(
+          `INSERT INTO occ.iam_access_bindings(id,group_subject_id,role_id,resource_kind,resource_id)
+         VALUES ('binding_group_fixture',$1,$2,'installation',$3)`,
+          [native, roles.reader.id, installation.id],
+        );
+        const login = await oidcSignIn(
+          server,
+          consoleOrigin,
+          fixture.oidc,
+          { subject: "group-small-first-external" },
+          address(),
+        );
+        const cookie = await assertConsoleSignIn(server, login.callback, first);
+        const session = await currentSession(server, cookie);
+        const headers = { cookie, origin: consoleOrigin, "x-occ-session-key": session.sessionKey };
+        const permission = async () =>
+          (await server.inject({ url: "/installation", headers })).statusCode;
+        // The default group initially grants access without a directory membership.
+        assert.equal(await permission(), 200);
+        const principalId = await accountPrincipalId(fixture.pool, first);
+        const baseline = await nativeIAM();
+        // An account created during takeover must not keep an omitted default.
+        const [result, late] = await settled([
+          request("/Groups", "POST", groupInput("  MeMbErS ", [second])),
+          createUser("group-after-sync"),
+        ]);
+        const created = group(result, 201);
+        const path = "/Groups/" + created.id;
+        assert.equal(await permission(), 403);
+        assert.deepEqual((await nativeIAM()).groups, baseline.groups);
+        const latePrincipal = await accountPrincipalId(fixture.pool, late);
+        assert.deepEqual(
+          (
+            await fixture.pool.query(
+              "SELECT FROM occ.iam_group_memberships WHERE principal_id=$1",
+              [latePrincipal],
+            )
+          ).rows,
+          [],
+        );
+        await assert.rejects(
+          fixture.pool.query(
+            "INSERT INTO occ.iam_group_memberships(group_id,principal_id) VALUES ($1,$2)",
+            [native, principalId],
+          ),
+          { code: "55000" },
+        );
+
+        const change = patch([
+          { op: "replace", path: "displayName", value: "New Name" },
+          {
+            op: "add",
+            path: "members",
+            value: [{ value: first }, { value: created.id, type: "Group" }],
+          },
+        ]);
+        // Force a real audit constraint violation after both membership and rename have run.
+        const query = pg.Client.prototype.query;
+        const injected = subtest.mock.method(
+          pg.Client.prototype,
+          "query",
+          function (this: pg.Client, sql: unknown, ...args: unknown[]) {
+            if (
+              typeof sql === "string" &&
+              sql.includes("INSERT INTO occ.audit_events") &&
+              Array.isArray(args[0]) &&
+              args[0][4] === "authentication.scim.group.update"
+            ) {
+              args[0] = ["invalid-audit-id", ...args[0].slice(1)];
+            }
+            return Reflect.apply(query, this, [sql, ...args]);
+          },
+        );
+        try {
+          assert.equal((await request(path, "PATCH", change)).status, 503);
+        } finally {
+          injected.mock.restore();
+        }
+        assert.deepEqual(await readGroup(created.id), created);
+        assert.equal(await permission(), 403);
+        assert.deepEqual(
+          memberIds(group(await request(path, "PATCH", change))),
+          [first, second].sort(),
+        );
+        assert.equal(await permission(), 200);
+        assert.deepEqual(
+          (await fixture.pool.query("SELECT name FROM occ.iam_groups WHERE id=$1", [native])).rows,
+          [{ name: "New Name" }],
+        );
+        group(await request(path, "PUT", groupInput("New Name", [])));
+        assert.equal(await permission(), 403);
+
+        group(await request(path, "PUT", groupInput("New Name", [late])));
+        assert.equal((await request("/Users/" + late, "DELETE")).status, 204);
+        const reprovisioned = await createUser("group-after-sync");
+        assert.notEqual(reprovisioned, late);
+        const reconcile = patch([
+          { op: "remove", path: 'members[value eq "' + late + '"]' },
+          { op: "add", path: "members", value: [{ value: first }, { value: reprovisioned }] },
+        ]);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          assert.deepEqual(
+            memberIds(group(await request(path, "PATCH", reconcile))),
+            [first, reprovisioned].sort(),
+          );
+        }
+        assert.equal(await permission(), 200);
+        assert.equal((await request(path, "PUT", groupInput("New Name", [late]))).status, 400);
+        const current = await nativeIAM();
+        assert.deepEqual(current.bindings, baseline.bindings);
+        assert.equal((await request(path, "DELETE")).status, 204);
+        assert.deepEqual(await nativeIAM(), current);
+        assert.equal(await permission(), 200);
+        // User deletion must also clear native memberships retained by Group deletion.
+        assert.equal((await request("/Users/" + reprovisioned, "DELETE")).status, 204);
+        assert.deepEqual(
+          (
+            await fixture.pool.query(
+              "SELECT FROM occ.iam_group_memberships WHERE principal_id=$1",
+              [latePrincipal],
+            )
+          ).rows,
+          [],
+        );
+        group(await request("/Groups", "POST", groupInput("NEW NAME", [])), 201);
+        assert.equal(await permission(), 403);
+        await fixture.pool.query(
+          "INSERT INTO occ.iam_groups(id,name) VALUES ('team1','Ambiguous'),('team2','AMBIGUOUS')",
+        );
+        const beforeAmbiguous = await nativeIAM();
+        assert.equal(
+          (await request("/Groups", "POST", groupInput(" ambiguous ", [first]))).status,
+          409,
+        );
+        assert.deepEqual(await nativeIAM(), beforeAmbiguous);
+      },
+    );
+    const nativeBefore = await nativeIAM();
+
+    await t.test("directory identifiers, projections, and source isolation", async () => {
+      const created = group(
+        await request("/Groups", "POST", {
+          ...groupInput("Directory Team", [], "directory-team-external"),
+          // An existing client can submit the Console URL. Responses use the advertised URL.
+          members: [{ value: first, $ref: consoleOrigin + "/scim/v2/Users/" + first }],
+          schemas: [groupSchema, legacyGroupSchema, groupExtension],
+          [groupExtension]: {
+            mailEnabled: false,
+            mailNickname: "directory-team",
+            securityEnabled: true,
+          },
+        }),
+        201,
+      );
+      assert.ok(created.schemas.includes(legacyGroupSchema));
+      assert.deepEqual(object(object(created)[groupExtension]), {
+        mailEnabled: false,
+        mailNickname: "directory-team",
+        securityEnabled: true,
+      });
+      assert.deepEqual(memberIds(created), [first]);
+      assert.equal(created.members[0]!.$ref, advertised + "/Users/" + first);
+
+      for (const filter of [
+        'displayName eq "directory team"',
+        'externalId eq "directory-team-external"',
+        'members.value eq "' + first + '"',
+      ]) {
+        const response = await request("/Groups?" + new URLSearchParams({ filter }));
+        assert.equal(response.status, 200);
+        const resources = object(response.body).Resources;
+        assert.ok(Array.isArray(resources));
+        assert.deepEqual(
+          resources.map((resource) => object(resource).id),
+          [created.id],
+        );
+      }
+      const projected = await request(
+        "/Groups/" +
+          created.id +
+          "?" +
+          new URLSearchParams({
+            attributes: "displayName,externalId",
+            excludedAttributes: "members",
+          }),
+      );
+      assert.equal(projected.status, 200);
+      assert.equal(object(projected.body).displayName, created.displayName);
+      assert.equal(object(projected.body).externalId, created.externalId);
+      assert.equal(Object.hasOwn(object(projected.body), "members"), false);
+      const listed = await request(
+        "/Groups?" +
+          new URLSearchParams({
+            filter: 'displayName eq "Directory Team"',
+            excludedAttributes: "members",
+          }),
+      );
+      const listedResources = object(listed.body).Resources;
+      assert.ok(Array.isArray(listedResources));
+      assert.equal(Object.hasOwn(object(listedResources[0]), "members"), false);
+
+      // The server owns both source scope and the membership counter at the storage boundary.
+      await assert.rejects(
+        fixture.pool.query(
+          "INSERT INTO occ.scim_group_memberships(installation_id,source_id,provider_id,group_id,user_id) VALUES ($1,$2,$3,$4,$5)",
+          [installation.id, randomUUID(), providerId, created.id, second],
+        ),
+        (error: unknown) => (error as { code?: string }).code === "23503",
+      );
+      await assert.rejects(
+        fixture.pool.query("UPDATE occ.scim_groups SET member_count=0 WHERE group_id=$1", [
+          created.id,
+        ]),
+        (error: unknown) => (error as { code?: string }).code === "42501",
+      );
+      await assert.rejects(
+        fixture.pool.query(
+          "INSERT INTO occ.scim_groups(installation_id,source_id,provider_id,group_id,profile,member_count) VALUES ($1,$2,$3,$4,$5::jsonb,1)",
+          [
+            installation.id,
+            sourceId,
+            providerId,
+            randomUUID(),
+            JSON.stringify({ schemas: [groupSchema], displayName: "Counter Override" }),
+          ],
+        ),
+        (error: unknown) => (error as { code?: string }).code === "42501",
+      );
+      assert.deepEqual(await persistedGroup(created.id), { member_count: 1, deleted: false });
+
+      const duplicate = await request("/Groups", "POST", groupInput("DIRECTORY TEAM"));
+      assert.equal(duplicate.status, 409);
+      assert.equal(object(duplicate.body).scimType, "uniqueness");
+      const duplicateExternalId = await request(
+        "/Groups",
+        "POST",
+        groupInput("Different Name", [], "directory-team-external"),
+      );
+      assert.equal(duplicateExternalId.status, 409);
+      assert.equal(object(duplicateExternalId.body).scimType, "uniqueness");
+      const other = group(await request("/Groups", "POST", groupInput("Other Team")), 201);
+      const rename = await request(
+        "/Groups/" + other.id,
+        "PATCH",
+        patch([{ op: "replace", path: "displayName", value: "directory team" }]),
+      );
+      assert.equal(rename.status, 409);
+      assert.equal(object(rename.body).scimType, "uniqueness");
+      assert.equal((await readGroup(other.id)).displayName, "Other Team");
+
+      // Native users and Groups cannot be adopted as directory membership targets.
+      for (const value of [accounts.native.id, other.id]) {
+        const rejected = await request(
+          "/Groups/" + created.id,
+          "PATCH",
+          patch([{ op: "add", path: "members", value: [{ value }] }]),
+        );
+        assert.equal(rejected.status, 400);
+        assert.equal(object(rejected.body).scimType, "invalidValue");
+      }
+      const beforeInvalid = await readGroup(created.id);
+      // A forwarded hostname cannot authorize a reference. The ID must match on either origin.
+      for (const $ref of [
+        "https://untrusted.example.test/scim/v2/Users/" + second,
+        consoleOrigin + "/scim/v2/Users/" + first,
+      ]) {
+        const rejected = await request(
+          "/Groups/" + created.id,
+          "PATCH",
+          patch([{ op: "add", path: "members", value: [{ value: second, $ref }] }]),
+        );
+        assert.equal(rejected.status, 400);
+      }
+      const invalidBatch = await request(
+        "/Groups/" + created.id,
+        "PATCH",
+        patch([
+          { op: "replace", path: "displayName", value: "Must Roll Back" },
+          { op: "add", path: "members", value: [{ value: second }, { value: randomUUID() }] },
+        ]),
+      );
+      assert.equal(invalidBatch.status, 400);
+      const nonexistent = randomUUID();
+      assert.equal(
+        (
+          await request(
+            "/Groups/" + created.id,
+            "PATCH",
+            patch([
+              { op: "add", path: "members", value: [{ value: nonexistent }] },
+              { op: "remove", path: 'members[value eq "' + nonexistent + '"]' },
+            ]),
+          )
+        ).status,
+        400,
+      );
+      assert.deepEqual(await readGroup(created.id), beforeInvalid);
+
+      const added = group(
+        await request(
+          "/groups/" + created.id,
+          "PATCH",
+          patch([
+            {
+              op: "Add",
+              path: "members",
+              value: [{ value: first }, { value: second, display: "Ignored alias" }],
+            },
+          ]),
+        ),
+      );
+      assert.deepEqual(memberIds(added), [first, second].sort());
+      const echoed = group(
+        await request("/Groups/" + created.id, "PUT", {
+          ...added,
+          displayName: "Renamed Team",
+        }),
+      );
+      assert.equal(echoed.id, created.id);
+      assert.equal(echoed.displayName, "Renamed Team");
+      const renamed = group(
+        await request(
+          "/Groups/" + created.id,
+          "PATCH",
+          patch([{ op: "replace", value: { id: created.id, displayName: "Final Team" } }]),
+        ),
+      );
+      assert.equal(renamed.displayName, "Final Team");
+
+      const removed = group(
+        await request(
+          "/Groups/" + created.id,
+          "PATCH",
+          patch([{ op: "remove", path: 'members[value eq "' + first + '"]' }]),
+        ),
+      );
+      const absent = group(
+        await request(
+          "/Groups/" + created.id,
+          "PATCH",
+          patch([{ op: "Remove", path: "members", value: [{ value: first }] }]),
+        ),
+      );
+      assert.deepEqual(absent, removed);
+
+      assert.equal(
+        (
+          await request(
+            "/Users/" + inactive,
+            "PATCH",
+            patch([{ op: "replace", path: "active", value: false }]),
+          )
+        ).status,
+        200,
+      );
+      group(
+        await request(
+          "/Groups/" + created.id,
+          "PATCH",
+          patch([{ op: "add", path: "members", value: [{ value: inactive }] }]),
+        ),
+      );
+      const user = await request("/Users/" + inactive);
+      assert.equal(user.status, 200);
+      const userBody = object(user.body);
+      assert.equal(userBody.active, false);
+      assert.equal((userBody.groups as { $ref: string }[])[0]!.$ref, created.meta.location);
+      assert.deepEqual(
+        (userBody.groups as { value: string }[]).map((item) => item.value),
+        [created.id],
+      );
+      const replacedUser = await request("/Users/" + inactive, "PUT", {
+        ...userBody,
+        groups: [],
+        title: "Directory Engineer",
+      });
+      assert.equal(replacedUser.status, 200);
+      assert.deepEqual(
+        (object(replacedUser.body).groups as { value: string }[]).map((item) => item.value),
+        [created.id],
+      );
+
+      assert.equal((await request("/Users/" + second, "DELETE")).status, 204);
+      assert.deepEqual(memberIds(await readGroup(created.id)), [inactive]);
+      assert.deepEqual(await persistedGroup(created.id), { member_count: 1, deleted: false });
+      assert.equal((await request("/Groups/" + created.id, "DELETE")).status, 204);
+      assert.equal((await request("/Groups/" + created.id)).status, 404);
+      assert.deepEqual(await persistedGroup(created.id), { member_count: 0, deleted: true });
+      await assert.rejects(
+        fixture.pool.query("UPDATE occ.scim_groups SET deleted=false WHERE group_id=$1", [
+          created.id,
+        ]),
+        (error: unknown) => (error as { code?: string }).code === "23514",
+      );
+      const replacement = group(
+        await request("/Groups", "POST", {
+          ...groupInput("Final Team", [], "directory-team-external"),
+          id: created.id,
+        }),
+        201,
+      );
+      assert.notEqual(replacement.id, created.id);
+      assert.deepEqual(replacement.members, []);
+      assert.equal((await request("/Groups/" + replacement.id, "DELETE")).status, 204);
+      assert.equal((await request("/Groups/" + other.id, "DELETE")).status, 204);
+    });
+
+    await t.test(
+      "full membership replacement accepts the boundary and rejects overflow atomically",
+      async () => {
+        const largeUsers: string[] = [];
+        for (let offset = 0; offset < 5001; offset += 16) {
+          const size = Math.min(16, 5001 - offset);
+          largeUsers.push(
+            ...(await settled(
+              Array.from({ length: size }, (_, index) =>
+                createUser("group-bulk-" + (offset + index)),
+              ),
+            )),
+          );
+        }
+        const created = group(await request("/Groups", "POST", groupInput("Large Team")), 201);
+        const payload = {
+          ...groupInput("Large Team", largeUsers.slice(0, 5000)),
+          members: largeUsers
+            .slice(0, 5000)
+            .map((value, index) => ({ value, display: "Member " + index })),
+        };
+        const payloadBytes = Buffer.byteLength(JSON.stringify(payload));
+        assert.ok(payloadBytes > 65536 && payloadBytes <= 1024 * 1024);
+        const replaced = group(await request("/Groups/" + created.id, "PUT", payload));
+        assert.deepEqual(memberIds(replaced), largeUsers.slice(0, 5000).sort());
+        assert.deepEqual(memberIds(await readGroup(created.id)), largeUsers.slice(0, 5000).sort());
+        assert.deepEqual(await persistedGroup(created.id), { member_count: 5000, deleted: false });
+        const overflow = await request(
+          "/Groups/" + created.id,
+          "PUT",
+          groupInput("Overflow Team", largeUsers),
+        );
+        assert.equal(overflow.status, 400);
+        assert.equal(object(overflow.body).scimType, "invalidValue");
+        assert.deepEqual(await readGroup(created.id), replaced);
+        assert.deepEqual(await persistedGroup(created.id), { member_count: 5000, deleted: false });
+
+        const removed = group(
+          await request(
+            "/Groups/" + created.id,
+            "PATCH",
+            patch(
+              largeUsers
+                .slice(0, 100)
+                .map((value) => ({ op: "remove", path: 'members[value eq "' + value + '"]' })),
+            ),
+          ),
+        );
+        assert.equal(removed.members.length, 4900);
+        const tooManyOperations = await request(
+          "/Groups/" + created.id,
+          "PATCH",
+          patch(
+            largeUsers
+              .slice(0, 101)
+              .map((value) => ({ op: "remove", path: 'members[value eq "' + value + '"]' })),
+          ),
+        );
+        assert.equal(tooManyOperations.status, 400);
+        assert.equal(object(tooManyOperations.body).scimType, "invalidSyntax");
+        assert.deepEqual(await readGroup(created.id), removed);
+        assert.equal((await request("/Groups/" + created.id, "DELETE")).status, 204);
+      },
+    );
+
+    await t.test(
+      "concurrent replacement and deletion leave complete membership states",
+      async () => {
+        const users = await settled(
+          Array.from({ length: 7 }, (_, index) => createUser("group-race-" + index)),
+        );
+        const left = users.slice(1, 4);
+        const right = users.slice(4, 7);
+        const replaced = group(
+          await request("/Groups", "POST", groupInput("Concurrent Replacement")),
+          201,
+        );
+        const [leftResult, rightResult] = await settled([
+          request("/Groups/" + replaced.id, "PUT", groupInput("Concurrent Replacement", left)),
+          request("/Groups/" + replaced.id, "PUT", groupInput("Concurrent Replacement", right)),
+        ]);
+        assert.deepEqual(memberIds(group(leftResult)), [...left].sort());
+        assert.deepEqual(memberIds(group(rightResult)), [...right].sort());
+        const finalMembers = memberIds(await readGroup(replaced.id));
+        assert.ok(
+          JSON.stringify(finalMembers) === JSON.stringify([...left].sort()) ||
+            JSON.stringify(finalMembers) === JSON.stringify([...right].sort()),
+        );
+        assert.deepEqual(await persistedGroup(replaced.id), { member_count: 3, deleted: false });
+
+        const deletingUser = users[0]!;
+        const userRace = group(
+          await request("/Groups", "POST", groupInput("User Deletion Race")),
+          201,
+        );
+        const [userDeletion, addition] = await settled([
+          request("/Users/" + deletingUser, "DELETE"),
+          request(
+            "/Groups/" + userRace.id,
+            "PATCH",
+            patch([{ op: "add", path: "members", value: [{ value: deletingUser }] }]),
+          ),
+        ]);
+        assert.equal(userDeletion.status, 204);
+        assert.ok(addition.status === 200 || addition.status === 400);
+        assert.deepEqual((await readGroup(userRace.id)).members, []);
+        assert.deepEqual(await persistedGroup(userRace.id), { member_count: 0, deleted: false });
+
+        const groupRace = group(
+          await request("/Groups", "POST", groupInput("Group Deletion Race")),
+          201,
+        );
+        const [groupDeletion, groupAddition] = await settled([
+          request("/Groups/" + groupRace.id, "DELETE"),
+          request(
+            "/Groups/" + groupRace.id,
+            "PATCH",
+            patch([{ op: "add", path: "members", value: [{ value: users[1] }] }]),
+          ),
+        ]);
+        assert.equal(groupDeletion.status, 204);
+        assert.ok(groupAddition.status === 200 || groupAddition.status === 404);
+        assert.equal((await request("/Groups/" + groupRace.id)).status, 404);
+        assert.deepEqual(await persistedGroup(groupRace.id), { member_count: 0, deleted: true });
+
+        const duplicateCreates = await settled([
+          request("/Groups", "POST", groupInput("Concurrent Unique Name")),
+          request("/Groups", "POST", groupInput("CONCURRENT UNIQUE NAME")),
+        ]);
+        assert.deepEqual(duplicateCreates.map((result) => result.status).sort(), [201, 409]);
+        const winner = group(
+          duplicateCreates.find((result) => result.status === 201)!,
+          201,
+        );
+        assert.equal((await request("/Groups/" + winner.id, "DELETE")).status, 204);
+
+        // Disabling the shared source retains Group identity and edges for later reconciliation.
+        const retained = await readGroup(replaced.id);
+        version = (await administer("groups/disable", version)).status.version;
+        assert.equal((await request("/Groups/" + replaced.id)).status, 404);
+        version = (await administer("groups/enable", version)).status.version;
+        assert.deepEqual(await readGroup(replaced.id), retained);
+        const disabled = await administer("disable", version);
+        version = disabled.status.version;
+        assert.equal((await request("/Groups/" + replaced.id)).status, 401);
+        const reenabled = await administer("enable", version);
+        version = reenabled.status.version;
+        assert.equal(reenabled.status.sourceId, sourceId);
+        assert.equal(reenabled.status.capabilities.groups, false);
+        for (const path of groupPaths) {
+          assert.equal((await request(path)).status, 401);
+        }
+        version = (await administer("groups/enable", version)).status.version;
+        const renewed = await administer("token/issue", version);
+        assert.ok(renewed.bearer);
+        token = renewed.bearer;
+        assert.deepEqual(await readGroup(replaced.id), retained);
+        assert.equal((await request("/Groups/" + replaced.id, "DELETE")).status, 204);
+        assert.equal((await request("/Groups/" + userRace.id, "DELETE")).status, 204);
+      },
+    );
+
+    assert.deepEqual((await nativeIAM()).bindings, nativeBefore.bindings);
+  },
+);

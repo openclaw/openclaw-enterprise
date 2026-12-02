@@ -392,6 +392,12 @@ spec:
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_SECRET" "secretName" $.Values.auth.secretName "key" $.Values.auth.secretKey) | nindent 12 }}
             - name: OCC_AUTH_BASE_URL
               value: {{ $.Values.auth.baseUrl | quote }}
+            {{- if $.Values.auth.scim.enabled }}
+            - name: OCC_SCIM_SOURCE
+              value: {{ $.Values.auth.scim.source | quote }}
+            - name: OCC_SCIM_ANCHOR
+              value: {{ $.Values.auth.scim.anchor | quote }}
+            {{- end }}
             {{- if and $.Values.auth.google $.Values.auth.google.enabled }}
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_GOOGLE_CLIENT_ID" "secretName" $.Values.auth.google.secretName "key" $.Values.auth.google.clientIdKey) | nindent 12 }}
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_GOOGLE_CLIENT_SECRET" "secretName" $.Values.auth.google.secretName "key" $.Values.auth.google.clientSecretKey) | nindent 12 }}
@@ -404,6 +410,10 @@ spec:
             {{- if hasKey $.Values.auth.oidc "enrollment" }}
             - name: OCC_AUTH_OIDC_ENROLLMENT
               value: {{ toJson $.Values.auth.oidc.enrollment | quote }}
+            {{- end }}
+            {{- if ne $.Values.auth.oidc.scopes "" }}
+            - name: OCC_AUTH_OIDC_SCOPES
+              value: {{ $.Values.auth.oidc.scopes | quote }}
             {{- end }}
             - name: OCC_AUTH_OIDC_ISSUER
               value: {{ $.Values.auth.oidc.issuer | quote }}

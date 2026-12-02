@@ -13,7 +13,8 @@ and owns [authorization](authorization.md).
 See [administrator sign-in](authentication/service-api-keys.md#sign-in-as-a-human-administrator),
 [service keys](authentication/service-api-keys.md) and [OIDC sign-in](../guides/deploy/oidc-sign-in.md).
 The [Console](console.md) at `/console/` uses the session endpoints under `/api/auth/`.
-OCC offers no unrestricted public signup or Controller API bearer authentication.
+OCC offers no public signup or Controller API bearer authentication.
+[SCIM](../guides/deploy/scim-users.md) accepts a directory bearer only under `/scim/v2`.
 
 ## Installation and account ownership
 
@@ -266,8 +267,9 @@ activity does not renew the console session.
 `POST /api/auth/accounts` requires a human session and the selected IAM Driver's
 `administer` grant on the server-owned singleton Installation. Emails are
 lowercase and unique. Passwords require 12–128 characters. OCE skips email
-verification. Attach external identities explicitly or use
-[OIDC enrollment](authentication/team-enrollment.md) for unknown identities.
+verification. Attach external identities explicitly, use
+[OIDC enrollment](authentication/team-enrollment.md) for unknown identities, or
+provision directory users through [SCIM](../guides/deploy/scim-users.md).
 
 Before hashing, each controller allows 10 attempts per authorized administrator
 Principal across sessions and target emails, refilling one every six seconds.

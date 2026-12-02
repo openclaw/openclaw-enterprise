@@ -91,6 +91,7 @@ import Fastify, {
   type RouteGenericInterface,
 } from "fastify";
 import { randomUUID } from "node:crypto";
+import { registerScim } from "./auth/scim.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AdmittedCaller } from "./admission/admission-verifier.ts";
 import {
@@ -1390,6 +1391,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     }
   });
 
+  if (options.auth?.scim) {
+    registerScim(app, options.auth.scim);
+  }
   app.addHook("onResponse", async (request, reply) => {
     clearTimeout(chatBodyDeadlines.get(request));
     const startedAt = requestStartedAt.get(request);
@@ -2913,6 +2917,159 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         },
       };
     }
+    async function scimAdministrationActor(
+      request: FastifyRequest,
+      operation: RequestOperation,
+      context: RequestContext,
+    ) {
+      const admitted = admissions.get(request);
+      if (admitted?.method !== "api_key") {
+        return {
+          kind: "human" as const,
+          actor: await humanAccountActor(request, operation, context),
+        };
+      }
+      if (admitted.admittedScope.namespaceId !== undefined) {
+        throw failure(403, "FORBIDDEN", "A service key scoped to the Installation is required.");
+      }
+      const { selected } = await requireInstallationAdmin(request, operation, context);
+      if (!(selected instanceof NativeIAMDriver)) {
+        throw dependencyUnavailable();
+      }
+      return { kind: "service" as const, principalId: context.actorId };
+    }
+
+    function scimAdmission(operation: RequestOperation) {
+      const admission = accountAdmission(operation);
+      return {
+        ...admission,
+        onRequest: async (request: FastifyRequest, reply: FastifyReply) => {
+          reply.header("cache-control", "no-store");
+          await admission.onRequest(request);
+        },
+      };
+    }
+
+    const scimReadOperation = installationAuthOperation({
+      operationId: "getScimConfiguration",
+      method: "GET",
+      path: "/api/auth/scim",
+      action: "openclaw.auth.scim.read",
+      summary: "Inspect SCIM configuration and prerequisites",
+    });
+    routes.get(
+      scimReadOperation.path,
+      {
+        schema: authSchemas.readScim(scimReadOperation),
+        ...scimAdmission(scimReadOperation),
+      },
+      async (request, reply) => {
+        const context = contexts.get(request);
+        if (!context) {
+          throw dependencyUnavailable();
+        }
+        const actor = await scimAdministrationActor(request, scimReadOperation, context);
+        if (!options.auth.scim) {
+          throw failure(
+            409,
+            "RESOURCE_CONFLICT",
+            "SCIM configuration requires PostgreSQL State and native IAM.",
+          );
+        }
+        const status = await options.auth.scim.configuration.read(actor);
+        reply.send({ data: status, meta: { requestId: request.id } });
+      },
+    );
+    const scimOperations = [
+      {
+        name: "groups.enable",
+        path: "/api/auth/scim/groups/enable",
+        operationId: "enableScimGroups",
+        summary: "Enable directory group synchronization",
+      },
+      {
+        name: "groups.disable",
+        path: "/api/auth/scim/groups/disable",
+        operationId: "disableScimGroups",
+        summary: "Pause group synchronization and retain memberships",
+      },
+      {
+        name: "enrollment.restore",
+        path: "/api/auth/scim/enrollment/restore",
+        operationId: "restoreScimEnrollment",
+        summary: "Restore configured sign-in enrollment rules after disabling SCIM",
+      },
+      {
+        name: "enable",
+        path: "/api/auth/scim/enable",
+        operationId: "enableScim",
+        summary: "Enable SCIM provisioning",
+      },
+      {
+        name: "disable",
+        path: "/api/auth/scim/disable",
+        operationId: "disableScim",
+        summary: "Disable SCIM provisioning",
+      },
+      {
+        name: "issue",
+        path: "/api/auth/scim/token/issue",
+        operationId: "issueScimToken",
+        summary: "Issue the first SCIM bearer token",
+      },
+      {
+        name: "rotate",
+        path: "/api/auth/scim/token/rotate",
+        operationId: "rotateScimToken",
+        summary: "Rotate the SCIM bearer token",
+      },
+      {
+        name: "revoke",
+        path: "/api/auth/scim/token/revoke",
+        operationId: "revokeScimToken",
+        summary: "Revoke the SCIM bearer token",
+      },
+    ] as const;
+    for (const selected of scimOperations) {
+      const operation = installationAuthOperation({
+        operationId: selected.operationId,
+        method: "POST",
+        path: selected.path,
+        action: `openclaw.auth.scim.${selected.name}`,
+        summary: selected.summary,
+      });
+      routes.post(
+        operation.path,
+        {
+          schema: authSchemas.changeScim(
+            operation,
+            selected.name === "issue" || selected.name === "rotate",
+          ),
+          ...scimAdmission(operation),
+        },
+        async (request, reply) => {
+          const context = contexts.get(request);
+          if (!context) {
+            throw dependencyUnavailable();
+          }
+          const actor = await scimAdministrationActor(request, operation, context);
+          if (!options.auth.scim) {
+            throw failure(
+              409,
+              "RESOURCE_CONFLICT",
+              "SCIM configuration requires PostgreSQL State and native IAM.",
+            );
+          }
+          const { expectedVersion } = request.body as { expectedVersion: number };
+          const result = await options.auth.scim.configuration.change(
+            selected.name,
+            expectedVersion,
+            actor,
+          );
+          reply.send({ data: result, meta: { requestId: request.id } });
+        },
+      );
+    }
     routes.get(
       accountReadOperation.path,
       {
@@ -2937,6 +3094,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     );
 
     const accountOperations = [
+      {
+        operationName: "approve",
+        path: "/api/auth/accounts/:userId/bindings/:bindingId/approve",
+        operationId: "approveSuspendedAuthBinding",
+        summary: "Reapprove one suspended direct role after account reprovisioning",
+      },
       {
         operationName: "google",
         path: "/api/auth/accounts/:userId/providers/google",
@@ -3011,6 +3174,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             }
             const { subject } = request.body as { subject: string };
             await options.auth.attachOidc(userId, subject, actor, expectedVersion);
+          } else if (operationName === "approve") {
+            if (!options.auth.approveBinding) {
+              throw accountControlsUnsupported();
+            }
+            const { bindingId } = request.params as { bindingId: string };
+            await options.auth.approveBinding(userId, bindingId, actor, expectedVersion);
           } else if (operationName === "detach") {
             if (!options.auth.detachMethod) {
               throw dependencyUnavailable();

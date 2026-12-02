@@ -2,7 +2,9 @@
 
 Follow this procedure before installing a release that replaces direct GitHub
 sign-in with [OIDC enrollment](../../reference/authentication/team-enrollment.md).
-Qualify the selected broker before reopening access.
+Qualify the selected broker before reopening access. If you plan to enable
+[SCIM](scim-users.md#enable-directory-provisioning), verify the recovery administrator
+and the mapping between directory users and signed identities first.
 
 The outcome is one OCE account per existing person, with the same user ID,
 Principal, resource ownership, and grants. OIDC sign-in must work before removing

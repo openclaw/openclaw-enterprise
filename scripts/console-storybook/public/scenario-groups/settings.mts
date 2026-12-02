@@ -1,16 +1,10 @@
 import type { StoryAction } from "../../story-action.mts";
-import type { DriverConfigurationDescriptor } from "@openclaw-enterprise/contracts";
-import type { ErrorCode } from "../../../../packages/contracts/src/api/common.ts";
+import type { createFixtureFetch } from "../preview-rules.mts";
+import type { ScimFixtureScenario } from "../scim-fixture.mts";
 
-type SettingsRule =
-  | ({ path: "/installation/driver-configurations" } & (
-      | { data: { configurations: readonly DriverConfigurationDescriptor[] } }
-      | { hold: true }
-      | { status: number; code?: ErrorCode }
-    ))
-  | { path: "/api/auth/sign-out"; method: "POST"; status: number };
+type SettingsRule = Parameters<typeof createFixtureFetch>[0][number];
 
-type SettingsScenario = {
+type SettingsScenario = ScimFixtureScenario & {
   actions?: StoryAction[];
   group: "Pages/Settings";
   name: string;
@@ -33,15 +27,158 @@ export const settingsScenarios = {
     name: "Account",
     path: "/console/settings",
     description:
-      "An account card with initials, name and email, and a Session card with Sign out. Administrators can inspect accepted startup fields or the same values as JSON, including redacted sections and an empty object. Browser preferences includes Debug mode, which saves locally.",
+      "An account card with initials, name and email, and a Session card with Sign out. Administrators can manage simulated SCIM enablement and token issuance, and inspect accepted startup fields or the same values as JSON. Browser preferences includes Debug mode, which saves locally.",
     steps: [
       "Check that the page has no Namespace selector and that the account card shows initials, name and email.",
       "Turn Debug mode on and off. The sidebar diagnostics follow the switch without adding a URL parameter.",
+      "In Directory provisioning, enable SCIM, generate a bearer token, show and copy the simulated token, then close the dialog. Reloading status never reveals it again.",
       "Before expanding any Installation Driver, check that each collapsed summary shows the Driver ID, contribution key and a separate Implementation label. Switch from Fields to JSON and back and confirm the same labels remain visible while the groups stay collapsed.",
       "Expand each Installation Driver below the cards. Read the human labels and raw keys; Credential Gateway shows binary paths, Sandbox shows nested fields and hidden resources, and IAM has no visible fields. Switch Fields / JSON and confirm the expanded groups stay open.",
       "Choose Sign out in the Session card: “Signing out…” appears, then the sign-in page.",
       "Scroll the long page from top to bottom. The account control must stay at the viewport bottom; open it and select Settings without scrolling back. Repeat with Debug mode enabled. At phone width, values fit and the navigation drawer still opens.",
     ],
+  },
+  scimEnabled: {
+    group: "Pages/Settings",
+    name: "SCIM enabled",
+    path: "/console/settings",
+    scimState: "enabled",
+    description:
+      "An enabled directory has an active token and provisions users. Group provisioning starts off. API responses are simulated.",
+    steps: [
+      "Copy the endpoint and inspect the identity provider details.",
+      "Rotate the bearer token, show and copy the simulated value, then close the dialog.",
+      "Enable group provisioning. Reload the status and check that group provisioning is on.",
+      "Disable SCIM and enable it again. The token is inactive and group provisioning is off.",
+    ],
+  },
+  scimGroupsEnabled: {
+    group: "Pages/Settings",
+    name: "SCIM groups enabled",
+    path: "/console/settings",
+    scimState: "groups",
+    description: "The directory provisions users and groups. API responses are simulated.",
+    steps: [
+      "Disable group provisioning. Check that members keep access and the token stays active.",
+      "Enable group provisioning. Check the full sync reminder.",
+    ],
+  },
+  scimDisabled: {
+    group: "Pages/Settings",
+    name: "SCIM disabled",
+    path: "/console/settings",
+    scimState: "disabled",
+    description:
+      "A disabled directory retains its source. Sign-in enrollment stays off until the administrator restores the rules. API responses are simulated.",
+    steps: [
+      "Read the warning about account creation and group access at sign-in. Restore sign-in enrollment and reload. The restore action disappears.",
+      "Review the warning about existing sessions and recovery before enabling SCIM. Provisioning requires a new token. Group provisioning and sign-in enrollment are off.",
+    ],
+  },
+  scimMissingSource: {
+    group: "Pages/Settings",
+    name: "SCIM requires a source",
+    path: "/console/settings",
+    scimState: "missing_source",
+    description:
+      "SCIM enablement is unavailable until an operator selects a source. The disabled action has a visible accessible reason. API responses are simulated.",
+  },
+  scimMissingOidc: {
+    group: "Pages/Settings",
+    name: "SCIM requires OIDC",
+    path: "/console/settings",
+    scimState: "missing_oidc",
+    description:
+      "SCIM enablement is unavailable until an operator configures OIDC. The disabled action has a visible accessible reason. API responses are simulated.",
+  },
+  scimMissingRecovery: {
+    group: "Pages/Settings",
+    name: "SCIM requires recovery",
+    path: "/console/settings",
+    scimState: "missing_recovery",
+    description:
+      "SCIM enablement is unavailable until a working recovery administrator exists. API responses are simulated.",
+  },
+  scimProviderMismatch: {
+    group: "Pages/Settings",
+    name: "SCIM provider changed",
+    path: "/console/settings",
+    scimState: "provider_mismatch",
+    description:
+      "The provider changed. Administrators can still disable SCIM or revoke the token. Rotation and group enablement require the original provider. API responses are simulated.",
+  },
+  scimModeMismatch: {
+    group: "Pages/Settings",
+    name: "SCIM identity mode changed",
+    path: "/console/settings",
+    scimState: "mode_mismatch",
+    description:
+      "The identity mode changed. Administrators can still disable SCIM or revoke the token. Rotation and group enablement require the original mode. API responses are simulated.",
+  },
+  scimTokenDisplay: {
+    group: "Pages/Settings",
+    name: "SCIM token display",
+    path: "/console/settings",
+    scimState: "revoked",
+    actions: [
+      { selector: "[data-scim-token-action]", click: true },
+      { selector: ".scim-token-dialog button[aria-pressed]", click: true },
+    ],
+    description:
+      "The administrator has generated and revealed a synthetic bearer token. Closing the dialog clears the value. This is simulated UI evidence, not credential provisioning proof.",
+  },
+  scimTokenUnconfirmed: {
+    group: "Pages/Settings",
+    name: "SCIM token response lost",
+    path: "/console/settings",
+    scimState: "revoked",
+    rules: [{ path: "/api/auth/scim/token/issue", method: "POST", lostAnswer: true, once: true }],
+    actions: [{ selector: "[data-scim-token-action]", click: true }],
+    description:
+      "The simulated API activates a token but loses the response. The page reloads status, never invents or reveals the lost token, and offers rotation for a new value.",
+  },
+  scimPermissionDenied: {
+    group: "Pages/Settings",
+    name: "SCIM permission denied",
+    path: "/console/settings",
+    rules: [{ path: "/api/auth/scim/enable", method: "POST", status: 403, code: "FORBIDDEN" }],
+    actions: [{ selector: "[data-scim-toggle]", click: true }],
+    description:
+      "The simulated administrator can read SCIM settings but cannot enable provisioning. The Console checks the unchanged status and explains the refusal.",
+  },
+  scimConfigurationConflict: {
+    group: "Pages/Settings",
+    name: "SCIM configuration changed",
+    path: "/console/settings",
+    scimState: "enabled",
+    rules: [
+      {
+        path: "/api/auth/scim/disable",
+        method: "POST",
+        status: 409,
+        code: "RESOURCE_CONFLICT",
+        once: true,
+      },
+    ],
+    actions: [{ selector: "[data-scim-toggle]", click: true }],
+    description:
+      "A simulated stale-version refusal causes a status reload and asks the administrator to review the latest configuration before another write.",
+  },
+  scimConfigurationLoading: {
+    group: "Pages/Settings",
+    name: "SCIM configuration loading",
+    path: "/console/settings",
+    rules: [{ path: "/api/auth/scim", hold: true }],
+    description:
+      "The SCIM status read is pending. No enablement or token controls appear before the response. API responses are simulated.",
+  },
+  scimConfigurationFailure: {
+    group: "Pages/Settings",
+    name: "SCIM configuration unavailable",
+    path: "/console/settings",
+    rules: [{ path: "/api/auth/scim", status: 403, code: "FORBIDDEN" }],
+    description:
+      "The SCIM status read returns 403 while a permissions recheck confirms Installation administration. The section stays visible and offers a reload. API responses are simulated.",
   },
   settingsDebugEnabled: {
     group: "Pages/Settings",

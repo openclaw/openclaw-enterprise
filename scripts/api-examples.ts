@@ -205,6 +205,24 @@ const authAccount = {
   disabled: false,
   methods: [{ methodId: "method-password", providerId: "credential", subject: userId }],
 };
+const scimStatus = {
+  enrollmentBlocked: true,
+  lastOperation: "issue",
+  configured: true,
+  enabled: true,
+  version: 2,
+  sourceId: "directory",
+  providerId: "oidc:" + "a".repeat(64),
+  baseUrl: "https://control.example.com/scim/v2",
+  oidc: {
+    displayName: "Example identity provider",
+    issuer: "https://identity.example.com",
+    clientId: "example-client",
+  },
+  token: { active: true, generation: 1 },
+  capabilities: { users: true, groups: false },
+  availability: { available: true },
+};
 const sessionKey = "example-session-binding-not-a-credential";
 
 const connectionTemplateId = id("ctp");
@@ -506,6 +524,15 @@ export const requestExamples = {
   applyAgentSandboxPolicy: { expectedVersion: 1, revisionId },
   TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing: { enabled: true },
   removeAgentStandingApproval: { expectedGeneration: 1 },
+  enableScim: { expectedVersion: 0 },
+  enableScimGroups: { expectedVersion: 2 },
+  disableScimGroups: { expectedVersion: 3 },
+  restoreScimEnrollment: { expectedVersion: 4 },
+  approveSuspendedAuthBinding: { expectedVersion: 3 },
+  issueScimToken: { expectedVersion: 1 },
+  rotateScimToken: { expectedVersion: 2 },
+  disableScim: { expectedVersion: 3 },
+  revokeScimToken: { expectedVersion: 4 },
   createAuthAccount: {
     email: "admin@example.com",
     name: "Documentation administrator",
@@ -869,6 +896,63 @@ export const responseExamples = {
   updatePreset: preset,
   listBackends: [],
   getObservability: { url: null },
+  getScimConfiguration: scimStatus,
+  enableScimGroups: {
+    status: {
+      ...scimStatus,
+      version: 3,
+      lastOperation: "groups.enable",
+      capabilities: { users: true, groups: true },
+    },
+  },
+  disableScimGroups: { status: { ...scimStatus, version: 4, lastOperation: "groups.disable" } },
+  restoreScimEnrollment: {
+    status: {
+      ...scimStatus,
+      enabled: false,
+      version: 5,
+      enrollmentBlocked: false,
+      lastOperation: "enrollment.restore",
+      token: { active: false, generation: 3 },
+    },
+  },
+  approveSuspendedAuthBinding: { userId },
+  enableScim: {
+    status: {
+      ...scimStatus,
+      lastOperation: "enable",
+      version: 1,
+      token: { active: false, generation: 0 },
+    },
+  },
+  issueScimToken: { status: scimStatus, bearer: "x".repeat(43) },
+  rotateScimToken: {
+    status: {
+      ...scimStatus,
+      lastOperation: "rotate",
+      version: 3,
+      token: { active: true, generation: 2 },
+    },
+    bearer: "y".repeat(43),
+  },
+  disableScim: {
+    status: {
+      ...scimStatus,
+      lastOperation: "disable",
+      enabled: false,
+      version: 4,
+      token: { active: false, generation: 3 },
+    },
+  },
+  revokeScimToken: {
+    status: {
+      ...scimStatus,
+      lastOperation: "revoke",
+      enabled: false,
+      version: 5,
+      token: { active: false, generation: 3 },
+    },
+  },
   createAuthAccount: {
     id: userId,
     email: "admin@example.com",

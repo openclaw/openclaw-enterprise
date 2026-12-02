@@ -4,7 +4,7 @@ Look up the SQL table and column names stored by OpenClaw Control Plane (OCC).
 The tables below are in the `occ` PostgreSQL schema; use `occ."user"` when
 querying the `user` table.
 
-The [database schema](../../../packages/occ/src/state/postgres-schema.ts) defines
+The [database schema](../../../packages/occ/src/state/postgres-schema.ts) and SQL migrations define
 columns and constraints. The
 [repository-credentials migration](../../../migrations/0025_repository_credentials.sql)
 adds the repository binding and session-attempt storage below. The
@@ -650,6 +650,77 @@ provider token. Consumed attempts are deleted before exchange.
 - `code_verifier`
 - `created_at`
 - `expires_at`
+
+### `scim_sources`
+
+Stores [SCIM configuration](../../guides/deploy/scim-users.md#select-the-source-and-identity-mode).
+Only one source per Installation can be enabled. The application reads the
+`scim_source_status` view, which omits the digest.
+
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `identity_mode` (`reserved`)
+- `enabled`
+- `groups_enabled`
+- `enrollment_blocked`
+- `version`
+- `generation`
+- `token_digest`
+
+### `scim_users`
+
+Associates a SCIM resource ID with a human account. The directory anchor
+persists through profile edits, deletion and reprovisioning.
+
+- `user_id`
+- `resource_id`
+- `method_id`
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `external_id`
+- `directory_anchor`
+- `profile`
+- `deleted`
+- `created_at`
+- `updated_at`
+
+### `scim_resource_ids`
+
+Records every issued User `id` to prevent reuse.
+
+### `scim_suspended_bindings`
+
+Excludes each recorded `binding_id` from native IAM until an administrator
+approves it again.
+
+### `scim_groups`
+
+Stores directory Group profiles, lifecycle state, and the database-maintained member count.
+
+- `group_id`
+- `iam_group_id`
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `external_id`
+- `profile`
+- `member_count`
+- `deleted`
+- `created_at`
+- `updated_at`
+
+### `scim_group_memberships`
+
+Stores direct memberships within one directory. `user_id` references
+`scim_users.resource_id`. PostgreSQL mirrors linked memberships to native IAM.
+
+- `installation_id`
+- `source_id`
+- `provider_id`
+- `group_id`
+- `user_id`
 
 ### `native_browser_intents`
 

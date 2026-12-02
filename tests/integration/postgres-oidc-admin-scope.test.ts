@@ -103,9 +103,12 @@ test(
         "sec-fetch-dest": "empty",
       };
       const accountPath = `/api/auth/accounts/${admin.id}`;
+      const scim = await app.inject({ url: "/api/auth/scim", headers: adminHeaders });
+      assert.equal(scim.statusCode, 200);
       for (const [url, expected] of [
         [accountPath, target],
         ["/api/auth/recovery", recordData(recovery.json<unknown>())],
+        ["/api/auth/scim", recordData(scim.json<unknown>())],
       ] as const) {
         for (const [label, headers] of [
           ["missing fetch metadata", { host, cookie }],

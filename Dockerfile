@@ -90,6 +90,7 @@ COPY --chown=node:node scripts/lib/bootstrap-configuration.ts scripts/lib/bootst
 COPY --chown=node:node scripts/lib/bootstrap-credentials.ts scripts/lib/bootstrap-credentials.ts
 COPY --chown=node:node scripts/auth-maintain.ts scripts/auth-maintain.ts
 COPY --chown=node:node scripts/lib/auth-maintain-arguments.ts scripts/lib/auth-maintain-arguments.ts
+COPY --chown=node:node scripts/scim-source.mjs scripts/scim-source.mjs
 COPY --chown=node:node deploy/presets deploy/presets
 COPY --chown=node:node scripts/production-healthcheck.ts scripts/production-healthcheck.ts
 # As in the development stage: precompiled route validators and serializers for this image.

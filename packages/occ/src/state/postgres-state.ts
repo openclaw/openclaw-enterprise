@@ -1705,7 +1705,8 @@ export class PostgresPlatformState implements PlatformStateStore {
           '[]'::jsonb) AS memberships,
         COALESCE((SELECT jsonb_agg(v ORDER BY id) FROM
           (SELECT id, namespace_id, identity_subject_id, group_subject_id, role_id,
-            resource_kind, resource_id FROM occ.iam_access_bindings) v),
+            resource_kind, resource_id FROM occ.iam_access_bindings b
+            WHERE NOT EXISTS (SELECT FROM occ.scim_suspended_bindings s WHERE s.binding_id=b.id)) v),
           '[]'::jsonb) AS bindings,
         COALESCE((SELECT jsonb_agg(v ORDER BY id) FROM
           (SELECT id, namespace_id, action, resource_kind, resource_id, effect
@@ -1912,23 +1913,40 @@ export class PostgresPlatformState implements PlatformStateStore {
         ],
       );
     }
-    if ((seed.groupIds ?? []).length > 0) {
-      // A configuration change that deletes one of these Groups commits before or after this.
-      await context.client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [
-        IAM_CONFIGURATION_LOCK_KEY,
-      ]);
-    }
-    for (const groupId of seed.groupIds ?? []) {
-      const inserted = await context.client.query(
-        `INSERT INTO occ.iam_group_memberships (namespace_id, group_id, principal_id)
-         SELECT NULL, id, $2 FROM occ.iam_groups WHERE id = $1 AND namespace_id IS NULL`,
-        [groupId, seed.principal.id],
-      );
-      if (inserted.rowCount !== 1) {
-        throw new ScopeViolationError(`The configured IAM Group ${groupId} does not exist.`);
-      }
-    }
+    await this.addLocalGroupMemberships(unit, seed.principal.id, seed.groupIds ?? []);
     return installation.id;
+  }
+
+  /** Enrollment and defaults may grant only locally managed Installation Groups. */
+  async addLocalGroupMemberships(
+    unit: PlatformUnitOfWork,
+    principalId: string,
+    groupIds: readonly string[],
+  ): Promise<readonly string[]> {
+    if (groupIds.length === 0) {
+      return [];
+    }
+    await unit.installations.holdIAMConfiguration("shared");
+    const result = await this.queryInTransaction(
+      unit,
+      `WITH requested AS (SELECT DISTINCT unnest($1::text[]) AS id),
+       targets AS (
+         SELECT g.id FROM requested r JOIN occ.iam_groups g USING (id) WHERE g.namespace_id IS NULL
+       ), added AS (
+         INSERT INTO occ.iam_group_memberships(namespace_id,group_id,principal_id)
+         SELECT NULL,t.id,$2 FROM targets t
+         WHERE NOT EXISTS (SELECT FROM occ.scim_groups g WHERE g.iam_group_id=t.id)
+         ORDER BY t.id ON CONFLICT (group_id,principal_id) DO NOTHING RETURNING group_id
+       )
+       SELECT (SELECT id FROM requested EXCEPT SELECT id FROM targets LIMIT 1) AS missing,
+              ARRAY(SELECT group_id FROM added ORDER BY group_id) AS added`,
+      [groupIds, principalId],
+    );
+    const { missing, added } = result.rows[0] as { missing: string | null; added: string[] };
+    if (missing !== null) {
+      throw new ScopeViolationError(`The configured IAM Group ${missing} does not exist.`);
+    }
+    return added;
   }
 
   async close(): Promise<void> {
@@ -2070,6 +2088,10 @@ export class PostgresPlatformState implements PlatformStateStore {
     );
   }
 
+  async holdNativeIAMPolicyForRead(unit: PlatformUnitOfWork, installationId: string) {
+    await this.queryInTransaction(unit, "SELECT occ.hold_agent_audit_policy($1)", [installationId]);
+  }
+
   async holdAgentAuditResource(
     unit: PlatformUnitOfWork,
     installationId: string,
@@ -2094,7 +2116,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     if (agent.rowCount !== 1) {
       return false;
     }
-    await this.queryInTransaction(unit, "SELECT occ.hold_agent_audit_policy($1)", [installationId]);
+    await this.holdNativeIAMPolicyForRead(unit, installationId);
     return true;
   }
 

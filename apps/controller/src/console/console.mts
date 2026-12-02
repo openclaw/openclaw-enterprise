@@ -9,6 +9,7 @@ import { renderCredentialClients } from "./credential-clients.mjs";
 import { renderConnectionTemplates } from "./connection-templates.mjs";
 import { finishConsentTab } from "./credential-consent.mjs";
 import { renderInstallationConfigurations } from "./driver-configurations.mjs";
+import { renderScimSettings } from "./scim-settings.mjs";
 import {
   element,
   button,
@@ -3090,11 +3091,16 @@ async function loadPage({
       return;
     }
     if (current.feature === "settings") {
+      viewState.reusable = false;
       shell.view.append(settingsView(session.user));
       if (installationAdmin) {
         shell.view.append(
+          renderScimSettings({
+            request: viewRequest,
+            isCurrent: viewIsCurrent,
+          }),
           renderInstallationConfigurations({
-            request,
+            request: viewRequest,
             isCurrent: viewIsCurrent,
           }),
         );

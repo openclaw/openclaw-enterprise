@@ -195,6 +195,21 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 105 && completedCount > 105) {
     return "preCredentialClientReceipts";
   }
+  if (count === 106 && completedCount > 106) {
+    return "preScimUsers";
+  }
+  if (count === 107 && completedCount > 107) {
+    return "preScimDirectoryAnchor";
+  }
+  if (count === 108 && completedCount > 108) {
+    return "preScimGroups";
+  }
+  if (count === 109 && completedCount > 109) {
+    return "preScimAccountLifecycle";
+  }
+  if (count === 110 && completedCount > 110) {
+    return "preScimGroupLinks";
+  }
   if (count === completedCount) {
     return "completed";
   }

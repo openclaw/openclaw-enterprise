@@ -3,7 +3,8 @@
 Configure `auth.oidc.enrollment` to admit selected identities and optionally create
 OCE accounts at first sign-in. The same object is available as installation
 profile `controlPlane.oidc.enrollment` or JSON in `OCC_AUTH_OIDC_ENROLLMENT`.
-Without it, OIDC sign-in requires an explicitly attached account.
+Without it, OIDC sign-in requires an explicitly attached account or an eligible
+[SCIM directory User](../../guides/deploy/scim-users.md#user-provisioning-and-sign-in).
 See [OIDC setup](../../guides/deploy/oidc-sign-in.md) and the
 [upgrade from direct GitHub sign-in](../../guides/deploy/oidc-upgrade.md).
 
@@ -40,9 +41,10 @@ claims refuse sign-in for both new and attached identities. This is an admission
 rule, not a mapping from IdP groups to Roles. Configure the IdP to emit the claim
 in its signed ID token.
 
-With enrollment configured, OCE requests `openid email profile` and any explicit
-`additionalScopes`. It does not call UserInfo. Without enrollment it requests only
-`openid`. Scope names must be OAuth scope tokens, without spaces.
+Without a dedicated scope override, enrollment requests `openid email profile` and
+any explicit `additionalScopes`. `OCC_AUTH_OIDC_SCOPES` overrides that request list
+without changing this policy. See [OIDC controller settings](../settings/oidc.md).
+OCE does not call UserInfo. Scope names must be OAuth scope tokens, without spaces.
 
 `createAccount.enabled` defaults to `false`. When `true`, `role` is required:
 
@@ -73,11 +75,16 @@ and Group grants.
 
 ## Identity, profile and transactions
 
-OCE resolves the exact provider instance and `sub`. An existing identity keeps its
-OCE user ID, Principal, name, email, resource ownership and grants. It needs no
+OCE resolves the provider instance and signed `sub` or configured Entra `oid`.
+An existing identity keeps its OCE user ID, Principal, name, email, ownership
+and grants. It needs no
 profile claims to sign in. To use a manually created account, an administrator must
 [attach its OIDC identity explicitly](../../guides/deploy/oidc-sign-in.md#attach-and-detach).
-Email matching never attaches or transfers an identity.
+Email cannot attach or transfer an identity. Enabling SCIM blocks account
+creation and membership changes at sign-in for this provider. The configured
+admission claim still applies. After disabling SCIM, an administrator can
+[restore enrollment](../../guides/deploy/scim-users.md#manage-the-bearer-token-and-enablement)
+for accounts outside the directory.
 
 An unknown identity can create an account only when creation is enabled. Its
 standard `email` must be valid, and the trimmed, lowercased email must be unused

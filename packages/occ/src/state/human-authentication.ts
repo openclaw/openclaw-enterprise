@@ -30,6 +30,13 @@ export interface HumanAuthenticationAccount {
   readonly principalId: string;
   readonly version: number;
   readonly disabled: boolean;
+  readonly suspendedBindings?: readonly {
+    bindingId: string;
+    roleId: string;
+    namespaceId: string | null;
+    resourceKind: string | null;
+    resourceId: string | null;
+  }[];
   readonly methods: readonly { methodId: string; providerId: string; subject: string }[];
 }
 
@@ -210,6 +217,19 @@ const pendingAttemptCapacity = 1000;
 const userColumns = `u.id AS user_id, u.email, u.name, u.email_verified, u.image,
   u.created_at AS user_created_at, u.updated_at AS user_updated_at`;
 
+function directoryMethodAllowed(provider: string, source: string): string {
+  return `NOT EXISTS (SELECT FROM occ.scim_users d WHERE d.user_id=m.user_id AND
+           (d.method_id IS DISTINCT FROM m.id OR d.deleted OR d.profile->>'active'='false'))
+    AND NOT EXISTS (SELECT FROM occ.scim_source_status src
+      WHERE src.installation_id=h.installation_id AND src.enabled AND
+       ((m.provider_id='credential' AND NOT EXISTS (SELECT FROM occ.human_authentication_recovery r
+           WHERE r.installation_id=h.installation_id AND r.user_id=h.user_id AND r.method_id=m.id))
+        OR (m.provider_id=src.provider_id AND NOT EXISTS (SELECT FROM occ.scim_users d
+           WHERE d.installation_id=h.installation_id AND d.source_id=src.source_id
+             AND d.provider_id=src.provider_id AND d.method_id=m.id AND NOT d.deleted
+             AND (${provider}::text IS NULL OR (${provider}=d.provider_id AND ${source}=d.source_id))))))`;
+}
+
 export interface PostgresHumanAuthenticationOptions {
   /**
    * Provider instance IDs of the external sign-in providers configured now (for example
@@ -220,6 +240,11 @@ export interface PostgresHumanAuthenticationOptions {
   readonly externalProviderIds?: readonly string[];
   /** Restricts new password sessions to the durable recovery designation. */
   readonly passwordSignIn?: "all" | "recovery-only";
+  /** Exact operator-selected directory; other providers keep ordinary authentication behavior. */
+  readonly scimDirectory?: {
+    readonly source: string;
+    readonly provider: string;
+  };
 }
 
 /** Authentication persistence shares the original State transaction and audit writer. */
@@ -230,6 +255,7 @@ export class PostgresHumanAuthentication {
   private readonly issuer: string;
   private readonly externalProviderIds: readonly string[];
   private readonly recoveryOnly: boolean;
+  private readonly scimDirectory: PostgresHumanAuthenticationOptions["scimDirectory"];
 
   constructor(
     state: PostgresPlatformState,
@@ -283,6 +309,13 @@ export class PostgresHumanAuthentication {
       throw new ScopeViolationError("The password sign-in policy is invalid.");
     }
     this.recoveryOnly = passwordSignIn === "recovery-only";
+    this.scimDirectory = options.scimDirectory;
+    if (
+      this.scimDirectory !== undefined &&
+      !this.externalProviderIds.includes(this.scimDirectory.provider)
+    ) {
+      throw new ScopeViolationError("The directory provider is not configured.");
+    }
   }
 
   private async query(
@@ -731,7 +764,16 @@ export class PostgresHumanAuthentication {
     if (!this.externalProviderIds.includes(input.providerId)) {
       throw new ScopeViolationError("The external provider is not configured.");
     }
-    return this.state.transact(async (unit) => {
+    return this.state.transactReadCommitted(async (unit) => {
+      await this.query(unit, "SELECT pg_advisory_xact_lock_shared(1868785005,hashtext($1))", [
+        this.installationId,
+      ]);
+      const [blocked] = await this.query(
+        unit,
+        `SELECT 1 FROM occ.scim_source_status WHERE installation_id=$1 AND provider_id=$2 AND enrollment_blocked
+         UNION ALL SELECT 1 FROM occ.scim_users WHERE installation_id=$1 AND provider_id=$2 AND directory_anchor=$3 LIMIT 1`,
+        [this.installationId, input.providerId, input.subject],
+      );
       // Serialize first enrollment of this exact identity, including concurrent callbacks.
       await this.query(unit, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
         JSON.stringify([
@@ -741,7 +783,9 @@ export class PostgresHumanAuthentication {
           input.subject,
         ]),
       ]);
-      await this.holdEnrollmentPolicy(unit, input);
+      if (!blocked) {
+        await this.holdEnrollmentPolicy(unit, input);
+      }
       const [method] = await this.query(
         unit,
         "SELECT user_id, identity_only FROM occ.account WHERE provider_id = $1 AND account_id = $2",
@@ -760,7 +804,7 @@ export class PostgresHumanAuthentication {
           input.attemptCreatedAt,
         );
       } else {
-        if (input.account === undefined) {
+        if (input.account === undefined || blocked) {
           return undefined;
         }
         const { prepared, seed } = input.account;
@@ -804,25 +848,30 @@ export class PostgresHumanAuthentication {
           });
         }
       }
-      if (snapshot === undefined || "disabled" in snapshot) {
+      if (snapshot === undefined || "disabled" in snapshot || blocked) {
         return snapshot;
       }
-      for (const groupId of input.groupIds) {
-        const [membership] = await this.query(
-          unit,
-          `INSERT INTO occ.iam_group_memberships (namespace_id, group_id, principal_id)
-         VALUES (NULL, $1, $2) ON CONFLICT (group_id, principal_id) DO NOTHING RETURNING group_id`,
-          [groupId, snapshot.proof.principalId],
-        );
-        if (membership !== undefined) {
-          await this.audit(unit, "authentication.group.enrol", snapshot.proof.principalId, {
-            userId: snapshot.user.id,
-            groupId,
-            providerId: input.providerId,
-            subject: input.subject,
-            policyId: input.policyId,
-          });
-        }
+      const [directory] = await this.query(
+        unit,
+        "SELECT 1 FROM occ.scim_users WHERE user_id = $1",
+        [snapshot.user.id],
+      );
+      if (directory !== undefined) {
+        return snapshot;
+      }
+      const added = await this.state.addLocalGroupMemberships(
+        unit,
+        snapshot.proof.principalId,
+        input.groupIds,
+      );
+      for (const groupId of added) {
+        await this.audit(unit, "authentication.group.enrol", snapshot.proof.principalId, {
+          userId: snapshot.user.id,
+          groupId,
+          providerId: input.providerId,
+          subject: input.subject,
+          policyId: input.policyId,
+        });
       }
       return snapshot;
     });
@@ -866,7 +915,13 @@ export class PostgresHumanAuthentication {
         [providerId, subject],
       );
       if (method === undefined) {
-        return { missing: true };
+        const [blocked] = await this.query(
+          unit,
+          `SELECT 1 FROM occ.scim_source_status WHERE installation_id=$1 AND provider_id=$2 AND enrollment_blocked
+           UNION ALL SELECT 1 FROM occ.scim_users WHERE installation_id=$1 AND provider_id=$2 AND directory_anchor=$3 LIMIT 1`,
+          [this.installationId, providerId, subject],
+        );
+        return blocked ? undefined : { missing: true as const };
       }
       if (method.identity_only !== true) {
         return undefined;
@@ -923,8 +978,17 @@ export class PostgresHumanAuthentication {
       `SELECT m.* FROM occ.account m
        JOIN occ.human_authentication_accounts h ON h.user_id = m.user_id
        WHERE m.user_id = $1 AND m.provider_id = $2 AND ($3::text IS NULL OR m.account_id = $3)
-       AND ($4::timestamptz IS NULL OR (h.changed_at <= $4 AND m.updated_at <= $4)) FOR SHARE OF m`,
-      [user.user_id, providerId, subject ?? null, attemptCreatedAt ?? null],
+       AND ($4::timestamptz IS NULL OR (h.changed_at <= $4 AND m.updated_at <= $4))
+       AND ${directoryMethodAllowed("$5", "$6")}
+       FOR SHARE OF m`,
+      [
+        user.user_id,
+        providerId,
+        subject ?? null,
+        attemptCreatedAt ?? null,
+        this.scimDirectory?.provider ?? null,
+        this.scimDirectory?.source ?? null,
+      ],
     );
     const method = methods[0];
     if (
@@ -1111,7 +1175,8 @@ export class PostgresHumanAuthentication {
       unit,
       `SELECT s.*, ${userColumns}, h.principal_id AS session_principal_id,
            m.id AS session_method_id, m.provider_id AS session_provider_id,
-           (NOT m.identity_only OR m.provider_id = ANY($4::text[])) AS provider_configured
+           (NOT m.identity_only OR m.provider_id = ANY($4::text[])) AS provider_configured,
+           (${directoryMethodAllowed("$5", "$6")}) AS directory_allowed
          FROM occ.session s
          JOIN occ.human_authentication_sessions b ON b.session_id = s.id AND b.user_id = s.user_id
          JOIN occ.human_authentication_accounts h ON h.user_id = s.user_id AND h.version = b.version
@@ -1120,12 +1185,19 @@ export class PostgresHumanAuthentication {
          JOIN occ.iam_identities p ON p.id = h.principal_id AND p.kind = 'principal' AND p.issuer = $2 AND p.subject = s.user_id
          WHERE s.${key} = $1 AND s.expires_at > clock_timestamp() AND NOT h.disabled AND h.installation_id = $3
          AND ((m.provider_id = 'credential' AND m.password IS NOT NULL AND m.password <> '') OR m.identity_only)`,
-      [value, this.issuer, this.installationId, this.externalProviderIds],
+      [
+        value,
+        this.issuer,
+        this.installationId,
+        this.externalProviderIds,
+        this.scimDirectory?.provider ?? null,
+        this.scimDirectory?.source ?? null,
+      ],
     );
     if (row === undefined) {
       return undefined;
     }
-    if (row.provider_configured !== true) {
+    if (row.provider_configured !== true || row.directory_allowed !== true) {
       await this.endUnconfiguredSession(unit, row);
       return undefined;
     }
@@ -1197,7 +1269,10 @@ export class PostgresHumanAuthentication {
       userId,
       methodId: row.session_method_id,
       providerId: row.session_provider_id,
-      reason: "PROVIDER_NOT_CONFIGURED",
+      reason:
+        row.directory_allowed === false
+          ? "DIRECTORY_METHOD_NOT_ADMITTED"
+          : "PROVIDER_NOT_CONFIGURED",
     });
   }
 
@@ -1279,7 +1354,8 @@ export class PostgresHumanAuthentication {
        WHERE s.id = $1 AND s.user_id = $2 AND h.principal_id = $3 AND h.installation_id = $5
        AND s.expires_at > clock_timestamp() AND NOT h.disabled
        AND ((m.provider_id = 'credential' AND m.password IS NOT NULL AND m.password <> '')
-         OR (m.identity_only AND m.provider_id = ANY($6::text[])))`,
+         OR (m.identity_only AND m.provider_id = ANY($6::text[])))
+       AND ${directoryMethodAllowed("$7", "$8")}`,
       [
         actor.sessionId,
         actor.userId,
@@ -1287,6 +1363,8 @@ export class PostgresHumanAuthentication {
         this.issuer,
         this.installationId,
         this.externalProviderIds,
+        this.scimDirectory?.provider ?? null,
+        this.scimDirectory?.source ?? null,
       ],
     );
     if (current === undefined) {
@@ -1330,6 +1408,39 @@ export class PostgresHumanAuthentication {
     );
   }
 
+  /** Rechecks a human Installation administrator on the caller's original State transaction. */
+  async authorizeAdministration(
+    unit: PlatformUnitOfWork,
+    actor: HumanAuthenticationActor,
+  ): Promise<void> {
+    const [recovery] = await this.query(
+      unit,
+      "SELECT 1 FROM occ.human_authentication_recovery WHERE installation_id=$1",
+      [this.installationId],
+    );
+    if (recovery) {
+      await this.guardActor(unit, actor, []);
+      await this.guardAuthority(unit, actor);
+      return;
+    }
+    await this.query(unit, "SET LOCAL lock_timeout = '5s'");
+    await this.query(unit, "SET LOCAL statement_timeout = '10s'");
+    await this.lockUser(unit, actor.userId);
+    if (!(await unit.installations.holdAuthenticationSession(actor.sessionId, actor.userId))) {
+      throw new CallerStateDeniedError("The human administrator session is no longer current.");
+    }
+    await this.query(unit, "SELECT occ.hold_account_administration_policy($1)", [
+      this.installationId,
+    ]);
+    if (typeof actor.authorize !== "function") {
+      throw new CallerStateDeniedError("The administration operation has no authorization guard.");
+    }
+    await actor.authorize({});
+    if (!(await unit.installations.holdAuthenticationSession(actor.sessionId, actor.userId))) {
+      throw new CallerStateDeniedError("The human administrator session is no longer current.");
+    }
+  }
+
   /** Present state under the same guards; this is not an operation-result receipt. */
   async readAccount(
     userId: string,
@@ -1343,11 +1454,26 @@ export class PostgresHumanAuthentication {
         [userId],
       );
       await this.guardAuthority(unit, actor, account.principal_id as string);
+      const suspended = await this.query(
+        unit,
+        `SELECT b.id AS "bindingId",b.role_id AS "roleId",b.namespace_id AS "namespaceId",
+          b.resource_kind AS "resourceKind",b.resource_id AS "resourceId"
+          FROM occ.iam_access_bindings b JOIN occ.scim_suspended_bindings s ON s.binding_id=b.id
+          WHERE b.identity_subject_id=$1 ORDER BY b.id`,
+        [account.principal_id],
+      );
       return {
         userId,
         principalId: account.principal_id as string,
         version: account.version as number,
         disabled: account.disabled as boolean,
+        ...(suspended.length
+          ? {
+              suspendedBindings: suspended as unknown as NonNullable<
+                HumanAuthenticationAccount["suspendedBindings"]
+              >,
+            }
+          : {}),
         methods: methods.map((method) => ({
           methodId: method.id as string,
           providerId: method.provider_id as string,
@@ -1355,6 +1481,56 @@ export class PostgresHumanAuthentication {
         })),
       };
     });
+  }
+
+  async approveBinding(
+    userId: string,
+    bindingId: string,
+    actor: HumanAuthenticationActor,
+    expectedVersion: number,
+  ) {
+    if (actor.userId === userId || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+      throw new ResourceStateConflictError(
+        "A different administrator and current account version are required.",
+      );
+    }
+    await this.state.transactReadCommitted(async (unit) => {
+      const account = await this.guardAccounts(unit, userId, actor, expectedVersion);
+      const principalId = account.principal_id as string;
+      await this.guardAuthority(unit, actor, principalId);
+      const [result] = await this.query(
+        unit,
+        "SELECT occ.approve_scim_binding($1,$2) AS approved",
+        [userId, bindingId],
+      );
+      if (result?.approved !== true) {
+        throw new ResourceStateConflictError("The active account has no such suspended binding.");
+      }
+      // Native IAM reads its new policy on this unit. Insufficient coverage
+      // rolls back the approval before it can confer access.
+      await this.guardAuthority(unit, actor, principalId);
+      await this.query(
+        unit,
+        `UPDATE occ.human_authentication_accounts SET version=version+1,
+        changed_at=clock_timestamp() WHERE user_id=$1`,
+        [userId],
+      );
+      await this.query(unit, "DELETE FROM occ.session WHERE user_id=$1", [userId]);
+      await this.audit(unit, "authentication.account.binding.approve", actor.principalId, {
+        userId,
+        bindingId,
+        principalId,
+      });
+    });
+  }
+
+  private async requireLocalMethodOwnership(unit: PlatformUnitOfWork, userId: string) {
+    const [managed] = await this.query(unit, "SELECT 1 FROM occ.scim_users WHERE user_id=$1", [
+      userId,
+    ]);
+    if (managed) {
+      throw new ResourceStateConflictError("The directory owns this account's sign-in method.");
+    }
   }
 
   async attachExternal(
@@ -1390,6 +1566,7 @@ export class PostgresHumanAuthentication {
         }
         return { methodId: existing.id as string, created: false };
       }
+      await this.requireLocalMethodOwnership(unit, userId);
       const methodId = randomUUID();
       try {
         await this.query(
@@ -1446,6 +1623,7 @@ export class PostgresHumanAuthentication {
       }
       await this.guardAuthority(unit, actor, account.principal_id as string);
       // Bindings cascade with the method; the recovery credential is never identity-only.
+      await this.requireLocalMethodOwnership(unit, userId);
       await this.query(unit, `DELETE FROM occ.account WHERE id = $1`, [methodId]);
       await this.query(
         unit,
@@ -1475,6 +1653,14 @@ export class PostgresHumanAuthentication {
     }
     await this.state.transactReadCommitted(async (unit) => {
       const account = await this.guardAccounts(unit, userId, actor, expectedVersion);
+      if (operation !== "revoke") {
+        const [managed] = await this.query(unit, "SELECT 1 FROM occ.scim_users WHERE user_id=$1", [
+          userId,
+        ]);
+        if (managed) {
+          throw new ResourceStateConflictError("The directory owns this account's activation.");
+        }
+      }
       if (operation === "disable") {
         const [recovery] = await this.query(
           unit,
@@ -1585,6 +1771,15 @@ export class PostgresHumanAuthentication {
         }
         return { userId, principalId, methodId: method.id as string, changed: false, email };
       }
+      const [scim] = await this.query(
+        unit,
+        "SELECT 1 FROM occ.scim_source_status WHERE installation_id=$1 AND enabled",
+        [this.installationId],
+      );
+      if (scim) {
+        throw new ResourceStateConflictError("Disable SCIM before transferring recovery.");
+      }
+      await this.requireLocalMethodOwnership(unit, userId);
       const [updated] = await this.query(
         unit,
         `UPDATE occ.human_authentication_recovery SET user_id = $2, principal_id = $3, method_id = $4

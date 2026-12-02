@@ -240,15 +240,7 @@ test(
   async (context) => {
     const selection = selectQaMatrix();
     validateQaInputs(selection);
-    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent } =
-      await import("../helpers/qa-installation.mjs");
-    const { protectedText } = await import("../helpers/qa-secrets.ts");
     const { createQaReport } = await import("../helpers/qa-report.mjs");
-    const { createQaBrowser } = await import("../helpers/qa-browser.mjs");
-    const { prepareQaRepository, verifyQaRepository, stopQaAgent } =
-      await import("../helpers/qa-repository.ts");
-    const { verifyQaSlack } = await import("../helpers/qa-slack.mjs");
-    const { assertGatewayModelTurn } = await import("../helpers/kubernetes-real.ts");
     const artifacts = process.env.OCC_TEST_QA_ARTIFACTS
       ? resolve(process.env.OCC_TEST_QA_ARTIFACTS)
       : await mkdtemp(join(tmpdir(), "oce-qa-matrix-evidence-"));
@@ -266,20 +258,41 @@ test(
       selection: selection.cells,
       executionFilters,
       concurrency,
-      exclusions: [
-        ...selection.exclusions,
-        ...(selection.linearRead
-          ? []
-          : ["OpenShell Linear READ requires the explicit openshell-linear-read scenario"]),
-        "Embedded OpenClaw Slack: unsupported",
-        "OpenClaw Codex-native approvals: not applicable",
-      ],
+      exclusions: selection.scimStaging
+        ? selection.exclusions
+        : [
+            ...selection.exclusions,
+            ...(selection.linearRead
+              ? []
+              : ["OpenShell Linear READ requires the explicit openshell-linear-read scenario"]),
+            "Embedded OpenClaw Slack: unsupported",
+            "OpenClaw Codex-native approvals: not applicable",
+          ],
     });
     await save();
     context.diagnostic(`QA evidence: ${artifacts}`);
     for (const exclusion of selection.exclusions) {
       context.diagnostic(`Excluded: ${exclusion}`);
     }
+    if (selection.scimStaging) {
+      const { verifyQaScimStaging } = await import("../helpers/qa-scim-staging.ts");
+      await stage(
+        context,
+        "staging/controller",
+        "SCIM User, Group and token lifecycle over verified HTTPS",
+        verifyQaScimStaging,
+        "scim-staging",
+      );
+      return;
+    }
+    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent } =
+      await import("../helpers/qa-installation.mjs");
+    const { protectedText } = await import("../helpers/qa-secrets.ts");
+    const { createQaBrowser } = await import("../helpers/qa-browser.mjs");
+    const { prepareQaRepository, verifyQaRepository, stopQaAgent } =
+      await import("../helpers/qa-repository.ts");
+    const { verifyQaSlack } = await import("../helpers/qa-slack.mjs");
+    const { assertGatewayModelTurn } = await import("../helpers/kubernetes-real.ts");
     if (selection.channelUpgrade) {
       await stage(
         context,

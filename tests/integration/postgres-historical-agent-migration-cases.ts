@@ -760,6 +760,23 @@ export async function assertDrizzleJournalPreserved(
   assert.equal(await commandOutput("docker", dumpArgs), beforeSchema);
 }
 
+// These historical grant migrations predate SCIM. Use the real, initially
+// empty suspension table so today's IAM driver can evaluate the old policies
+// on both sides of the migration without applying later policy upgrades.
+async function historicalGrantDriver(pool: Pool, migrationsDirectory: string) {
+  const sql = await readFile(join(migrationsDirectory, "0110_scim_account_lifecycle.sql"), "utf8");
+  const create = sql
+    .split("--> statement-breakpoint")
+    .find((ddl) => ddl.trimStart().startsWith("CREATE TABLE occ.scim_suspended_bindings ("));
+  assert.ok(create, "Expected the canonical grant suspension table");
+  await pool.query(create);
+  const [{ NativeIAMDriver }, { PostgresPlatformState }] = await Promise.all([
+    import("../../packages/iam/src/index.ts"),
+    import("../../packages/occ/src/state/postgres-state.ts"),
+  ]);
+  return new NativeIAMDriver(new PostgresPlatformState(pool));
+}
+
 export async function assertPresetPolicyUpgrade(
   pool: Pool,
   migrationsDirectory: string,
@@ -784,11 +801,7 @@ export async function assertPresetPolicyUpgrade(
   ];
   const principals = await seedHistoricalRoles(pool, roles, [stock, reduced]);
   assert.ok(principals[0] && principals[1]);
-  const [{ NativeIAMDriver }, { PostgresPlatformState }] = await Promise.all([
-    import("../../packages/iam/src/index.ts"),
-    import("../../packages/occ/src/state/postgres-state.ts"),
-  ]);
-  const iam = new NativeIAMDriver(new PostgresPlatformState(pool));
+  const iam = await historicalGrantDriver(pool, migrationsDirectory);
   const presetId = `pre_${randomUUID()}`;
   const authorize = (
     principalId: string,
@@ -1380,11 +1393,7 @@ export async function assertAdministratorGrantUpgrade(
   ]);
   assert.ok(pool instanceof pg.Pool);
   assert.ok(principals[0] && principals[1] && principals[2]);
-  const [{ NativeIAMDriver }, { PostgresPlatformState }] = await Promise.all([
-    import("../../packages/iam/src/index.ts"),
-    import("../../packages/occ/src/state/postgres-state.ts"),
-  ]);
-  const iam = new NativeIAMDriver(new PostgresPlatformState(pool));
+  const iam = await historicalGrantDriver(pool, migrationsDirectory);
   const sourceId = `cs_${randomUUID()}`;
   const authorize = async (principalId: string, action: CredentialSourceAction) =>
     (

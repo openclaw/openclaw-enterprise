@@ -211,7 +211,7 @@ export function bootstrapEnv(objects: readonly ChartResource[]) {
 export function signInSettings(env: readonly EnvironmentEntry[]): SignInSettings {
   const settings: Record<string, string | SecretKeyReference> = {};
   for (const entry of env) {
-    if (!/^OCC_(AUTH_|AGENT_NATIVE_ADMIN_|GATEWAY_API_KEY_PATH$)/.test(entry.name)) {
+    if (!/^OCC_(AUTH_|SCIM_|AGENT_NATIVE_ADMIN_|GATEWAY_API_KEY_PATH$)/.test(entry.name)) {
       continue;
     }
     if (entry.valueFrom === undefined) {

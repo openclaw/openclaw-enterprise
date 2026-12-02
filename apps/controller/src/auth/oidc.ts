@@ -1,4 +1,5 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { directoryObjectId, directoryProviderId, entraTenant } from "./directory-anchor.ts";
 import { isIP } from "node:net";
 import { authorizationCodeRequest, createAuthorizationURL } from "better-auth/oauth2";
 import {
@@ -22,6 +23,8 @@ import {
 export type OidcTokenAuth = "client_secret_post" | "client_secret_basic";
 
 export interface OidcLoginConfiguration {
+  readonly directoryAnchor?: "sub" | "oid";
+  readonly scopes?: readonly string[];
   readonly enrollment?: OidcEnrollmentPolicy | undefined;
   // The exact `iss` value, compared byte for byte.
   readonly issuer: string;
@@ -56,6 +59,8 @@ const requiredVariables = [
   "OCC_AUTH_OIDC_CLIENT_SECRET",
 ] as const;
 const optionalVariables = [
+  "OCC_SCIM_ANCHOR",
+  "OCC_AUTH_OIDC_SCOPES",
   "OCC_AUTH_OIDC_TOKEN_AUTH",
   "OCC_AUTH_OIDC_DISPLAY_NAME",
   "OCC_AUTH_OIDC_ENROLLMENT",
@@ -65,6 +70,22 @@ const dnsName =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 // Printable text: no control, format, separator-other or unassigned characters.
 const displayNamePattern = /^[^\p{C}\p{Zl}\p{Zp}]{1,40}$/u;
+
+function oidcScopes(value: string | undefined): readonly string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const scopes = [...new Set(value.trim().split(/ +/))];
+  if (
+    !scopes.includes("openid") ||
+    scopes.some((scope) => !/^[\x21\x23-\x5B\x5D-\x7E]+$/.test(scope))
+  ) {
+    throw new Error(
+      "OCC_AUTH_OIDC_SCOPES must be space-delimited OAuth scope tokens including openid.",
+    );
+  }
+  return Object.freeze(scopes);
+}
 
 // An `https:` URL on the default port with a DNS host and no userinfo, query or fragment.
 // Returns the parsed URL, or undefined.
@@ -146,6 +167,20 @@ export function oidcLoginConfiguration(
     throw new Error("OCC_AUTH_OIDC_TOKEN_AUTH must be client_secret_post or client_secret_basic.");
   }
   const displayName = environment.OCC_AUTH_OIDC_DISPLAY_NAME?.trim() || OIDC_DEFAULT_DISPLAY_NAME;
+  const scopes = oidcScopes(environment.OCC_AUTH_OIDC_SCOPES);
+  const anchor = environment.OCC_SCIM_ANCHOR;
+  if (
+    anchor !== undefined &&
+    (!environment.OCC_SCIM_SOURCE || (anchor !== "sub" && anchor !== "oid"))
+  ) {
+    throw new Error("OCC_SCIM_ANCHOR requires a SCIM source and must be sub or oid.");
+  }
+  if (anchor === "oid") {
+    entraTenant(values.OCC_AUTH_OIDC_ISSUER);
+  }
+  if (anchor === "oid" && scopes !== undefined && !scopes.includes("profile")) {
+    throw new Error("OCC_SCIM_ANCHOR=oid requires the profile scope.");
+  }
   if (!displayNamePattern.test(displayName)) {
     throw new Error("OCC_AUTH_OIDC_DISPLAY_NAME must be 1 to 40 printable characters.");
   }
@@ -157,6 +192,8 @@ export function oidcLoginConfiguration(
         }),
     // The configured string itself: `iss` must match it exactly, trailing slash included.
     issuer: values.OCC_AUTH_OIDC_ISSUER,
+    ...(anchor === undefined ? {} : { directoryAnchor: anchor }),
+    ...(scopes === undefined ? {} : { scopes }),
     authorizationUrl: endpoints.authorization,
     // Checked above: each selected endpoint is HTTPS on 443 with a DNS host. This is the only place a
     // PinnedEndpoint is constructed.
@@ -174,9 +211,9 @@ export function oidcLoginConfiguration(
  * `(iss, sub)` pair for that client. Changing either makes a new instance.
  */
 export function oidcProviderId(
-  config: Pick<OidcLoginConfiguration, "issuer" | "clientId">,
+  config: Pick<OidcLoginConfiguration, "issuer" | "clientId" | "directoryAnchor">,
 ): string {
-  return `oidc:${createHash("sha256").update(`${config.issuer}\0${config.clientId}`).digest("hex")}`;
+  return directoryProviderId(config.issuer, config.clientId, config.directoryAnchor);
 }
 
 export async function oidcAuthorizationURL(
@@ -186,15 +223,21 @@ export async function oidcAuthorizationURL(
   redirectURI: string,
   nonce: string,
 ): Promise<URL> {
+  let scopes: readonly string[];
+  if (config.scopes !== undefined) {
+    scopes = config.scopes;
+  } else if (config.enrollment !== undefined) {
+    scopes = [...new Set(["openid", "email", "profile", ...config.enrollment.additionalScopes])];
+  } else if (config.directoryAnchor === "oid") {
+    scopes = ["openid", "profile"];
+  } else {
+    scopes = ["openid"];
+  }
   return createAuthorizationURL({
     id: "oidc",
     options: { clientId: config.clientId, clientSecret: config.clientSecret },
     authorizationEndpoint: config.authorizationUrl,
-    // Profile claims are requested only for the opt-in enrollment policy.
-    scopes:
-      config.enrollment === undefined
-        ? ["openid"]
-        : [...new Set(["openid", "email", "profile", ...config.enrollment.additionalScopes])],
+    scopes: [...scopes],
     state,
     codeVerifier,
     redirectURI,
@@ -250,6 +293,14 @@ export async function exchangeOidcSubject(
     if (claims === undefined) {
       return { denial: "EXTERNAL_IDENTITY_REJECTED" };
     }
+    let subject = claims.sub as string;
+    if (config.directoryAnchor === "oid") {
+      if (!directoryObjectId(claims.oid) || claims.tid !== entraTenant(config.issuer)) {
+        return { denial: "EXTERNAL_IDENTITY_REJECTED" };
+      }
+      subject = claims.oid;
+    }
+    const identity = { subject };
     const policy = config.enrollment;
     if (policy !== undefined) {
       const claim = claims[policy.admission.groupsClaim];
@@ -262,7 +313,7 @@ export async function exchangeOidcSubject(
         return { denial: "EXTERNAL_IDENTITY_REJECTED" };
       }
       return {
-        subject: claims.sub as string,
+        ...identity,
         enrollment: {
           groupIds: policy.groupIds,
           createAccount: policy.createAccount,
@@ -271,7 +322,7 @@ export async function exchangeOidcSubject(
         },
       };
     }
-    return { subject: claims.sub as string };
+    return identity;
   } catch (error) {
     // Never expose provider response bodies, token values or request credentials.
     return providerExchangeFailure(error, controller.signal);
@@ -285,6 +336,22 @@ function oidcEnrollmentProfile(
   claims: Record<string, unknown>,
   requireVerifiedEmail: boolean,
 ): { email: string; name: string; emailVerified: boolean } | undefined {
+  const email = oidcEmail(claims, requireVerifiedEmail);
+  if (email === undefined) {
+    return undefined;
+  }
+  const name =
+    typeof claims.name === "string" && claims.name.trim().length > 0 ? claims.name.trim() : email;
+  if (!name.isWellFormed() || name.includes("\uFFFD") || name.includes("\0") || name.length > 200) {
+    return undefined;
+  }
+  return { email, name, emailVerified: claims.email_verified === true };
+}
+
+function oidcEmail(
+  claims: Record<string, unknown>,
+  requireVerifiedEmail: boolean,
+): string | undefined {
   if (
     (Object.hasOwn(claims, "email_verified") && typeof claims.email_verified !== "boolean") ||
     (requireVerifiedEmail && claims.email_verified !== true) ||
@@ -293,20 +360,14 @@ function oidcEnrollmentProfile(
     return undefined;
   }
   const email = claims.email.trim().toLowerCase();
-  const name =
-    typeof claims.name === "string" && claims.name.trim().length > 0 ? claims.name.trim() : email;
   if (
     !email.isWellFormed() ||
     email.includes("\uFFFD") ||
     email.length > 320 ||
     email.includes("\0") ||
-    !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ||
-    !name.isWellFormed() ||
-    name.includes("\uFFFD") ||
-    name.includes("\0") ||
-    name.length > 200
+    !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)
   ) {
     return undefined;
   }
-  return { email, name, emailVerified: claims.email_verified === true };
+  return email;
 }

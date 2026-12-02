@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: "2026-11-30"
-last_updated_session: "authoring-run/dc4bd35e-5a35-48dc-9eef-37b8e241ed04"
+updated: "2026-12-02 19:09"
+last_updated_session: "authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb"
 ---
 
 # Production Startup Flow
@@ -77,6 +77,9 @@ options. TLS-file reads and IP-host certificate checks remain.
 Failover, maintenance restart, `idle_session_timeout` or proxy reset discards the
 idle client and logs only its error code to stderr as `database.idle-client-error`.
 Queries reconnect.
+
+The [SCIM API](scim-provisioning.md) shares the API pool.
+`scripts/scim-source.mjs:manageScimSource` uses the migration role during stopped maintenance.
 
 ### 1. Prepare native production inputs
 
@@ -364,6 +367,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 19:09: Identify the SCIM database roles in the accompanying changes. (authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb - b7a55a9acefbcd515f2ea3ede84f06bb24b3218b)
 
 - 2026-11-30 22:48: Explain which local connection failures retry and when a read may have reached the API. (authoring-run/dc4bd35e-5a35-48dc-9eef-37b8e241ed04 - 4b69877a1d49efc9518d1b556954b270eac8c3d6)
 
