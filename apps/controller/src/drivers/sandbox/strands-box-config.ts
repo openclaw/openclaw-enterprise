@@ -187,6 +187,13 @@ export function pathPrefixCovers(prefix: string, candidate: string): boolean {
   );
 }
 
+/** Whether Box could match a request for `candidate` against the destination `prefix` if it
+ * compares destinations as plain strings: `/v1/charges` then also reaches `/v1/charges-export`.
+ * Admission uses this so that the choice of secret never depends on Box's matching rule. */
+export function pathStringPrefixes(prefix: string, candidate: string): boolean {
+  return normalizeDestinationPath(candidate).startsWith(normalizeDestinationPath(prefix));
+}
+
 export function httpDestinations(matches: readonly DeploymentRequestMatch[]): string[] {
   const entries: {
     authority: string;

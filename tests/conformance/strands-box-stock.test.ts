@@ -1824,6 +1824,36 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     ),
     false,
   );
+  // Bindings on one host whose paths are plain string prefixes of each other are refused, because
+  // Box might match the destination /v1/charges for /v1/charges-export; disjoint siblings are admitted.
+  for (const [path, expected] of [
+    ["/v1/charges-export", false],
+    ["/v1/charges-export/**", false],
+    ["/v1/refunds/**", true],
+  ] as const) {
+    const sibling = {
+      ...stripeDelete,
+      requestPolicy: { type: "http" as const, method: "GET" as const, path },
+    };
+    assert.equal(
+      supportsStockPolicy(
+        {
+          ...staticOnlyDeployment,
+          bindings: [...staticOnlyDeployment.bindings, conflictingMethodBinding],
+          injectionPolicies: [
+            ...staticOnlyDeployment.injectionPolicies,
+            { bindingRef: conflictingMethodBinding.bindingRef, allowedRequests: [sibling] },
+          ],
+          networkAccessPolicy: {
+            allowed: [...staticOnlyDeployment.networkAccessPolicy.allowed, sibling],
+          },
+        },
+        { endpoints: apiOptions.policy.network.endpoints },
+      ),
+      expected,
+      path,
+    );
+  }
   // Direct binding overlapping model prefix on api.openai.com is refused.
   const openaiOverlap = {
     subject: "agent" as const,
@@ -1873,6 +1903,8 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     for (const [path, expected] of [
       ["/user", true],
       ["/repos/acme/app-tools", true],
+      // A credential destination that is a string prefix of the public metadata route is refused.
+      ["/repos/acme/ap", false],
       ["/repos/acme/**", false],
       ["/repos/acme/app", false],
       ["/repos/acme/app/pulls/1", !publish],
