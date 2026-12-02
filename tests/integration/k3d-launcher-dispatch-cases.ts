@@ -35,4 +35,14 @@ export function registerLauncherDispatchCases() {
   test("Linux Podman uses its native API socket", async (context) => {
     await runLauncher(context, "podman", ["test"], { platform: "Linux" });
   });
+
+  test("Linux Podman clears an inherited named connection", async (context) => {
+    // A named Podman connection overrides CONTAINER_HOST, so an inherited
+    // selector would route the CLI and the preflight probe to another service
+    // while k3d uses the pinned socket.
+    await runLauncher(context, "podman", ["test"], {
+      platform: "Linux",
+      inheritedConnection: "remote-machine",
+    });
+  });
 }
