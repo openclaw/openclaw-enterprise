@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-11-19 23:19"
-last_updated_session: "authoring-run/b428bcb4-c4a3-4e68-b09d-cb10d3b8fc60"
+updated: "2026-12-02 16:10"
+last_updated_session: "authoring-run/f41ca9d0-f2be-41a1-bb41-499507f6bdd9"
 ---
 
 # CI resource preparation
@@ -21,7 +21,16 @@ CI prepares lane and file resources before the runner starts selected tests.
 graph TD
   A["Action or runner"] --> G{"Inputs valid?"}
   G -->|no| F["Refuse before state"]
-  G -->|yes| P["Prepare owned resources"]
+  G -->|yes| K{"Scheduled k3d Model Runtime without overrides?"}
+  K -->|no| P["Prepare owned resources"]
+  K -->|yes| R{"Producer result"}
+  R -->|valid upload metadata| V["Provision, verify and load"]
+  R -->|confirmed absence| B["Build locally"]
+  R -->|ambiguous| X["Fail lane"]
+  V -->|failure| C["Run cleanup"]
+  V -->|success| T
+  B -->|success| T
+  B -->|failure| C
   P --> T["Hand outputs to runner"]
 ```
 
@@ -81,49 +90,60 @@ OpenShell admission for the same source SHA. Queued writers can run out of
 commit order. `imageCacheObservation` counts distinct steps and cache imports;
 import lines alone cannot establish cache hits. Loads may reuse probes.
 
-Images, First Agent Smoke, Docker Model Runtime, Gateway Routing and
-Production TUI fetch artifacts by repository/run/artifact ID with `actions: read`.
+Images, First Agent Smoke, Docker Model Runtime, scheduled k3d Model Runtime,
+Gateway Routing and Production TUI fetch artifacts by repository/run/ID
+with `actions: read`. `loadRuntimeArtifact` verifies archive, source/run/attempt,
+platform, OCI digests and loaded image. Docker IDs can equal config digests.
 
-Docker Model Runtime requires an artifact ID on producer success. Failure or
-skip selects standalone builds. Local import cancels three minutes before the
-lane deadline. Gateway Routing and default
-Production TUI share that deadline. Full and focused runs wait for the producer
-before controller preparation and runtime import. `integration-main` snapshots
-the Gateway/Agent pair; consumers reject incomplete mode, pair or artifact ID
-before setup. Focused explicit pairs skip the producer. Artifacts cannot accompany
-Gateway inputs or TUI upgrade candidates; conflicts fail before allocation.
+In `.github/workflows/full-integration-execution.yml`, k3d Model Runtime
+can reuse the producer on attempt one of scheduled full runs on official main.
+Either image override selects an independent job. Manual and release runs
+also stay independent. The aggregate expects exactly the selected route
+and treats competing routes as missing evidence.
 
-`loadRuntimeArtifact` verifies archive, source/run/attempt, platform, OCI
-index/manifest/config digests and loaded image. Docker image IDs can equal config digests. `buildRuntimeImages` records ownership before import, rejects
-alternate sources and import fallback, and sets aliases. Startup skips Buildx;
-packaging/source builds retain it. Envoy and seccomp stay separate.
+`scripts/ci/runtime-artifact.ts:verifyScheduledK3dSelection` checks the image
+snapshot. Without overrides the scheduled job waits for the producer. Local
+fallback requires empty ID, digest, SHA, run and attempt plus either a skipped
+producer without upload status or a failed producer with upload skipped.
+Ambiguous uploads fail.
 
-First Agent Smoke's `prepareRuntimeArtifactLayout` verifies compressed and
-uncompressed layer digests; Buildx builds its trust layer from the verified
-platform manifest digest.
+After metadata checks, preparation starts k3d and PostgreSQL.
+`scripts/ci/prepare.ts:buildRuntimeImages` builds the controller, verifies and
+converts the archive, then journals the tag before Docker load. A failed final
+tag or deadline check withdraws that claim. Cleanup covers partial loads after
+dispatch. Import errors fail the lane. Both roles must match the host image
+and share one imported reference. Every node must match the verified config.
 
-`scripts/ci/prepare-command.ts:execFile` drains both output streams. Cluster
-creation uses the cleanup supervisor to hold the process group for signal forwarding.
+Docker Model Runtime requires an ID on producer success and builds locally
+on failure or skip. Local import cancellation starts three minutes before the lane deadline.
+Gateway Routing and default TUI share that deadline. Full and focused consumers
+wait before controller preparation and import. Consumers reject incomplete
+`integration-main` pair snapshots, mode or ID before setup. Explicit focused pairs skip the producer.
+Gateway inputs or upgrade candidates with artifacts fail before allocation.
 
-The CLI journals image ownership in private `RUNNER_TEMP` state before tagging
-or import. Database tests use the limited application role and freshly migrated
-databases. Agent revision tests copy migrated templates (`prepareFile({ template })`).
-Failure and Kubernetes database names satisfy admission guards.
+Preparation rejects alternate artifact sources and import fallback, sets aliases
+and journals ownership privately under `RUNNER_TEMP` before tagging or import.
+Startup skips Buildx. Packaging and source builds retain it. Envoy and seccomp
+stay separate. Smoke verifies compressed and uncompressed layer digests in
+`prepareRuntimeArtifactLayout`. Buildx builds its trust layer from the verified platform manifest digest.
 
-Ordinary k3d lanes require loopback and digest-pinned K3s 1.35. OpenShell has a
-separate pin. `scripts/ci/k3d-image-admission.ts:registerImageInK3d` checks external
-digests and platform. Imported images get run-owned, manifest-digest references
-pinned against garbage collection. Every node must report the containerd digest
-and matching CRI digest-list entry with boolean `pinned: true`. Manual imports are excluded.
+`scripts/ci/prepare-command.ts:execFile` drains both streams. Cluster creation
+uses supervised process groups for signals. Database tests use the limited
+application role on migrated databases. Agent revisions copy migrated templates
+(`prepareFile({ template })`). Failure and Kubernetes names satisfy admission guards.
 
-TUI upgrades require both candidate and baseline controller/runtime digests
-before allocation. Preparation imports all four, rejects candidates resolving to
-their baselines, and records source and imported identities. File preparation
-checks that selection and passes imported references to tests. Otherwise,
-preparation builds the controller and imports the selected runtime artifact or
-builds source. Failures enter cleanup, which checks k3d inventory before and after
-deletion, then matching Docker containers, networks and volumes. Invalid inventory
-or possible survivors retain state.
+Ordinary k3d requires loopback and digest-pinned K3s 1.35. OpenShell pins separately.
+`scripts/ci/k3d-image-admission.ts:registerImageInK3d` checks external digests
+and platform. Each node must report the owned containerd manifest digest
+and matching CRI digest entry with `pinned: true` against garbage collection.
+Manual imports are excluded.
+
+TUI upgrades require four controller/runtime digests before allocation.
+Preparation imports them, rejects candidates matching baselines and records
+both identities. Files verify selection and use imported references. Otherwise
+preparation builds the controller and imports or builds the runtime.
+Cleanup checks k3d inventory around deletion, then Docker containers, networks
+and volumes. Invalid inventory or possible survivors retain state.
 
 The retired CLI-only installed repository lane is absent from the manifest:
 `assertLane` rejects it before allocation; its preparation below is unreachable.
@@ -165,20 +185,14 @@ Agents. It checks run ownership before closing a pull request or deleting a bran
 with an exact-SHA lease. Invalid file input or an isolated target mismatch fails
 before the runner receives credential paths.
 
-For hosted `qa-matrix` jobs, `scripts/ci/lane-images.ts:imageInventory`
-records tagged or digest-pinned image references and their IDs in private
-`lane-images` state before tests. If the inventory fails, preparation warns and
-records no baseline. Workstation runs record none. During cleanup,
-`restoreLaneImages` attempts to restore changed or missing baseline tags matching
-the QA launcher patterns and remove newly observed matching tags. Cleanup does
-not target other references. A successful final inventory reports added, changed,
-and missing references. If the first cleanup inventory fails, cleanup warns and
-skips both restoration and removal. If the final inventory fails, cleanup warns
-and reports `added`, `changed`, and `missing` as `null`: the final store
-state is unknown. Tag and inventory failures warn rather than fail the job.
-A returned resource is removed from state; invalid state or ownership still
-fails cleanup. These results do not prove
-the runner accepted a shared-store commit.
+Hosted `qa-matrix` records tagged or digest-pinned references and IDs privately
+before tests (`scripts/ci/lane-images.ts:imageInventory`). Workstations and
+failed snapshots lack a baseline. `restoreLaneImages` targets only launcher
+patterns. It tries to restore changed or missing baseline tags and remove new matches.
+Failed initial cleanup inventory skips both. Failed final inventory reports
+`added`, `changed` and `missing` as null. Inventory and tag failures warn.
+Returned resources leave state. Invalid ownership or state fails cleanup.
+These observations cannot confirm runner acceptance of a shared-store commit.
 
 Each Kubernetes fixture lane uses a server and worker with a shared local-path
 mount. Preparation validates the server's route source to the worker Pod CIDR and
@@ -187,25 +201,19 @@ the imported digest alias on both nodes. A DaemonSet keeps the image active on b
 nodes until cluster cleanup and exposes no Service. The status suite schedules the
 runtime on the worker to test proxy ingress across nodes.
 
-`scripts/ci/k3d-fixture-storage.ts:buildFixtureImage` reports separate engine-version and
-fixture-build stages. The engine probe uses the existing image-command
-limit (30 seconds by default); the fixture build has a 30-minute cap to allow slow builds. These are execution limits, not
-expected durations. Both commands respect the remaining lane deadline less
-the test reserve, recalculated before each command. Without a valid lane deadline,
-the finite command limits still apply. Unsupported timer values are rejected.
-An exhausted budget reports the stage that could not start. On POSIX, timeouts
-terminate the command's owned process group, including local descendants. The
-shared `scripts/ci/cleanup-command.ts` supervisor anchors the group ID through
-its last signal, including when preparation receives SIGINT cancellation; after
-it exits, preparation sends no further group signals. Windows retains direct-child
-termination. A failed build reports up to eight numbered FROM, RUN or COPY steps
-and their reported completion states from the last 32,768 characters of each captured stream.
-The step summary omits arguments, container output and arbitrary error text. This partial
-summary identifies steps in the fixture Dockerfile; it does not establish the
-current build phase or cause of a stall. The timeout keeps its concise stage error
-and original cause. The owned image tag is recorded before
-building and becomes ready only after success, so failed preparation remains
-available to cleanup.
+`scripts/ci/k3d-fixture-storage.ts:buildFixtureImage` separates engine probing
+(default 30s) from building (30 minutes). Each keeps its cap and reserves test
+time against any valid remaining deadline. Invalid timers fail. Exhaustion
+names the blocked stage. POSIX timeouts target the owned group including
+descendants. `scripts/ci/cleanup-command.ts` anchors its ID through the final
+signal even on SIGINT. Group signaling ends with supervisor exit. Windows
+targets the child.
+
+Build failures summarize up to eight numbered FROM, RUN or COPY steps and
+completion states across both streams, using the last 32,768 characters of
+each. The summary omits arguments, container output and arbitrary errors.
+It cannot locate a stall. Timeouts preserve stage and cause. Cleanup owns
+the journaled tag before building. Only success marks it ready.
 
 Preparation checks the storage controller before fixture setup, then restarts it
 after image registration and requires the replacement to become ready before
@@ -284,6 +292,8 @@ See [lane verification](../../testing/ci/run-lanes.md).
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-02 16:10: Trace scheduled k3d runtime reuse and condense image preparation. (authoring-run/f41ca9d0-f2be-41a1-bb41-499507f6bdd9 - f0b69e637270673c2eea78dd65801d567f6c1620)
 
 - 2026-11-19 23:19: Stop queued logging pulls after failure. (authoring-run/b428bcb4-c4a3-4e68-b09d-cb10d3b8fc60 - d271eef41c4169a072750dca326fd4a00d19da00)
 
