@@ -192,7 +192,8 @@ and `apps/controller/src/http/runtime-audit.ts`
 
 With audit and managed routing, Helm creates a private HTTPS listener. Compute
 mounts the revision token and CA, permits the connection, and registers the token
-hash and public replay verifier. Stop revokes the grant; retirement deletes the Secret.
+hash and public replay verifier, replacing a stale grant. Stop revokes the revision's
+grant; retirement deletes the Secret.
 
 `PostgresWorkQueue.scheduleGatewayAuditMaintenance` queues up to eight
 updates per check when grants differ from the setting. Maintenance checks
@@ -233,7 +234,7 @@ events in `/home/node/.openclaw/state/pending-runtime-audit/observations.sqlite`
 across Pod replacements. The original Gateway signs each event so a later
 Gateway can relay it to the same endpoint. OCC verifies both Agent scopes and
 the original verifier before committing under the original revision and event ID
-(HTTP 204). [Retries](../guides/topics/audit-log.md#recover-delayed-runtime-events)
+(HTTP 204). Past 90 % of the audit limit it answers 503. [Retries](../guides/topics/audit-log.md#recover-delayed-runtime-events)
 preserve records; retirement revokes the old credential without letting its
 verifier authorize new events. OCC rejects modified or conflicting records.
 
@@ -298,7 +299,8 @@ The Sandbox Driver enrolls the owned Sandbox ID with the revision's audit grant
 and withdraws the binding at cleanup. The supervisor exports supported network
 decisions after enforcement. OCC authenticates the exporter and verifies Sandbox
 identity and enrollment. It saves the Sandbox ID, decision, and source time
-before acknowledging. An outage can leave observations missing.
+before acknowledging. Past 75 % of the audit limit it answers 503. It logs
+refused batches, unenrolled Sandboxes and loss reports.
 See [OpenShell audit setup](../guides/topics/openshell-audit.md).
 
 ### 11. A receipt owner authorizes a covered send
@@ -338,6 +340,8 @@ upstream responses establish only what it observed.
 
 ## Changelog
 
+- 2026-12-02 10:05: Log lost OpenShell decisions; stop them at 75 %.
+- 2026-12-02 09:30: Add Gateway audit headroom; replace stale grants.
 - 2026-12-02 03:28: Require the session on private decisions. (authoring-run/214562d3-ff66-4116-aa22-2ed5970995a9 - c0046a68005d077c79611d02c2b66d2279af650c)
 - 2026-12-01 15:48: Trace revocation delivery across revisions. (authoring-run/e21079c6-71b3-45b9-9320-73f9fd14701a - 4e2d14d0eff947c1bc3d5035e56306b21e24a632)
 

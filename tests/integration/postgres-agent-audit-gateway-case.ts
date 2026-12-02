@@ -27,7 +27,7 @@ import { selfSigned } from "../helpers/certificates.ts";
 import { withPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { checkManagedMcpAudit } from "./postgres-agent-audit-mcp-case.ts";
-import { checkSandboxAudit } from "./postgres-agent-audit-sandbox-case.ts";
+import { checkOpenShellHeadroom, checkSandboxAudit } from "./postgres-agent-audit-sandbox-case.ts";
 import { checkToolAudit } from "./postgres-agent-audit-tools-case.ts";
 
 type App = Parameters<typeof startGatewayRuntimeAuditListener>[0];
@@ -115,12 +115,17 @@ export async function checkGatewayAudit(
     pool: pg.Pool;
     state: PostgresPlatformState;
     migrationUrl: string;
+    /** The same API and receiver over a pool whose shared audit storage limit is `maxBytes`. */
+    startCappedApp: (
+      maxBytes: bigint,
+    ) => Promise<{ app: App; state: PostgresPlatformState; pool: pg.Pool }>;
     revision: AgentRevision;
     other: AgentRevision;
     codex: AgentRevision;
     replacementId: string;
     actorId: string;
     readPage: (agentId: string) => Promise<AgentAuditPage>;
+    warnings: () => readonly Readonly<Record<string, unknown>>[];
   },
 ) {
   const { app, state, pool, migrationUrl, revision, replacementId } = input;
@@ -818,9 +823,77 @@ export async function checkGatewayAudit(
     retired: { revisionId: revision.id, token },
     codex: { agentId: input.codex.agentId, revisionId: input.codex.id, token: codex.token },
   });
-  await checkSandboxAudit(app, state, { ...revision, id: replacementId }, replacement, post, () =>
-    input.readPage(revision.agentId),
+  await checkSandboxAudit(
+    app,
+    state,
+    { ...revision, id: replacementId },
+    replacement,
+    post,
+    () => input.readPage(revision.agentId),
+    input.warnings,
   );
+  // The Sandbox case ends by removing this grant. Restore it for the headroom cases below.
+  await state.registerGatewayRuntimeGrant(replacement.grant, registration(replacement.token));
+  await checkOpenShellHeadroom({
+    pool,
+    state,
+    revision: { ...revision, id: replacementId },
+    startCapped: async (maxBytes) => {
+      const capped = await input.startCappedApp(maxBytes);
+      return { post: (await startListener(t, capped.app)).post, pool: capped.pool };
+    },
+    post,
+    gateway: {
+      token: replacement.token,
+      event: () => ({ ...envelope(), ...session, action: "openclaw.runtime.session.started" }),
+    },
+    warnings: input.warnings,
+  });
+
+  // Gateway rows stop at 90 % of the shared audit storage limit. Size the limit so the
+  // table is already past 90 % but below the limit: the Gateway row is refused with a
+  // status it retries, and a Control Plane covered row still fits.
+  const used = await pool.query<{ size: string }>(
+    "SELECT pg_total_relation_size('occ.audit_events')::text AS size",
+  );
+  const capped = await input.startCappedApp((BigInt(used.rows[0]!.size) * 10n) / 9n);
+  const cappedReceiver = await startListener(t, capped.app);
+  const refused = { ...envelope(), ...session, action: "openclaw.runtime.session.started" };
+  assert.equal(await cappedReceiver.post(refused, replacement.token), 503);
+  const headroomChat = { ...terminal, id: `aud_${randomUUID()}`, requestId: `req_${randomUUID()}` };
+  await capped.state.auditSink.append(headroomChat);
+  assert.equal(
+    (await pool.query("SELECT 1 FROM occ.audit_events WHERE id = $1", [headroomChat.id])).rowCount,
+    1,
+  );
+  // The refused event is intact and stores normally under the default limit.
+  assert.equal(await post(refused, replacement.token), 204);
+
+  // A lost Secret makes Compute issue a new token for the same revision. Registering it
+  // replaces the stale grant, but never takes over another revision's credential.
+  const reissued = credential({ ...revision, id: replacementId });
+  await assert.rejects(
+    state.registerGatewayRuntimeGrant(
+      { ...reissued.grant, tokenDigest: other.grant.tokenDigest },
+      registration(other.token),
+    ),
+    ResourceConflictError,
+  );
+  const sessionEvent = () => ({
+    ...envelope(),
+    ...session,
+    action: "openclaw.runtime.session.started",
+  });
+  assert.equal(await post(sessionEvent(), other.token), 204);
+  assert.equal(await post(sessionEvent(), replacement.token), 204);
+  await state.registerGatewayRuntimeGrant(reissued.grant, registration(reissued.token));
+  assert.equal(await post(sessionEvent(), replacement.token), 401);
+  assert.equal(await post(sessionEvent(), reissued.token), 204);
+  // Revocation removes the revision's grant whatever token the caller last saw.
+  await state.removeGatewayRuntimeGrant(replacement.grant);
+  assert.equal(await post(sessionEvent(), reissued.token), 401);
+  assert.equal(await post(sessionEvent(), other.token), 204);
+
   return {
     end: historicalEnd,
     sessionEventId: replayRows.rows[0].id as string,

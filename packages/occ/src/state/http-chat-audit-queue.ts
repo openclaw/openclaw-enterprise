@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import {
   API_REQUEST_AUDIT_ACTIONS,
   type AuditEvent,
@@ -12,8 +12,14 @@ import {
   ResourceConflictError,
   ScopeViolationError,
 } from "../errors.ts";
+import {
+  openQueue,
+  productionDirectory,
+  type QueueReply,
+  type QueueRequest,
+  type QueueWorkerData,
+} from "./http-chat-audit-queue-worker.ts";
 
-const productionDirectory = "/var/lib/occ/http-chat-audit/pending";
 const retryMs = 15_000;
 const capacity = 4096;
 // An unauthenticated client must not use the last slots needed by authorized chats.
@@ -58,51 +64,6 @@ function checkScope(event: AuditEvent, installationId: string) {
   }
 }
 
-function openQueue(directory: string, command?: "status" | "retry") {
-  if (command === undefined && !lstatSync(directory, { throwIfNoEntry: false })) {
-    // In production the parent must already exist on the API volume.
-    mkdirSync(directory, { recursive: directory !== productionDirectory, mode: 0o700 });
-  }
-  const dir = lstatSync(directory);
-  if (!dir.isDirectory() || dir.uid !== process.getuid?.() || (dir.mode & 0o077) !== 0) {
-    throw new AuditAppendUnavailableError();
-  }
-  const path = join(directory, "events.sqlite");
-  const file = lstatSync(path, { throwIfNoEntry: false });
-  if (
-    (!file && command) ||
-    (file && (!file.isFile() || file.nlink !== 1 || file.uid !== dir.uid))
-  ) {
-    throw new AuditAppendUnavailableError();
-  }
-  const db = new DatabaseSync(path, {
-    readOnly: command === "status",
-    timeout: command ? 1000 : 250,
-  });
-  if (command) {
-    return db;
-  }
-  try {
-    db.exec(`
-      PRAGMA journal_mode=WAL;
-      PRAGMA synchronous=FULL;
-      PRAGMA max_page_count=32768;
-      CREATE TABLE IF NOT EXISTS events (
-        id TEXT PRIMARY KEY NOT NULL,
-        installation_id TEXT NOT NULL,
-        installation_created_at TEXT NOT NULL,
-        payload TEXT NOT NULL CHECK (length(CAST(payload AS BLOB)) <= 8192),
-        retry_at INTEGER NOT NULL DEFAULT 0
-      ) STRICT;
-      CREATE INDEX IF NOT EXISTS due ON events(installation_id, installation_created_at, retry_at);
-    `);
-    return db;
-  } catch (error) {
-    db.close();
-    throw error;
-  }
-}
-
 /** Only the API's HTTP chat evidence uses this queue. State mutations stay transactional. */
 export function startHttpChatAuditQueue(
   installation: Installation,
@@ -119,7 +80,9 @@ export function startHttpChatAuditQueue(
           ".development/http-chat-audit",
           createHash("sha256").update(JSON.stringify(scope)).digest("hex"),
         ));
-  let db: DatabaseSync | undefined;
+  let worker: Worker | undefined;
+  let nextRequest = 0;
+  const waiting = new Map<number, (reply: QueueReply) => void>();
   let delivery: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
   let closed = false;
@@ -134,49 +97,106 @@ export function startHttpChatAuditQueue(
     }
   }
 
+  function startWorker() {
+    const data: QueueWorkerData = { httpChatAuditQueue: { directory, scope } };
+    const current = new Worker(new URL("./http-chat-audit-queue-worker.ts", import.meta.url), {
+      workerData: data,
+    });
+    // An idle worker never keeps the process alive; a pending request does.
+    current.unref();
+    current.on("message", (reply: QueueReply) => {
+      const resolve = waiting.get(reply.id);
+      waiting.delete(reply.id);
+      if (waiting.size === 0) {
+        current.unref();
+      }
+      resolve?.(reply);
+    });
+    current.on("error", () => {
+      process.emitWarning(
+        "The HTTP chat audit queue worker stopped. It restarts on the next write.",
+      );
+    });
+    current.on("exit", () => {
+      // A crashed worker fails every outstanding request instead of leaving it to hang.
+      if (worker === current) {
+        worker = undefined;
+      }
+      for (const [id, resolve] of waiting) {
+        resolve({ id, ok: false });
+      }
+      waiting.clear();
+    });
+    return current;
+  }
+
+  async function request(message: DistributiveOmit<QueueRequest, "id">, current = worker) {
+    current ??= worker = startWorker();
+    const id = ++nextRequest;
+    const reply = new Promise<QueueReply>((resolve) => waiting.set(id, resolve));
+    current.ref();
+    current.postMessage({ ...message, id });
+    const result = await reply;
+    if (!result.ok) {
+      throw new AuditAppendUnavailableError(
+        result.capacity ? "AUDIT_CAPACITY_EXCEEDED" : undefined,
+      );
+    }
+    return result.rows ?? [];
+  }
+
   async function drain() {
-    if (!db && !lstatSync(join(directory, "events.sqlite"), { throwIfNoEntry: false })) {
+    // Start no worker until there is a queue to drain or a first write.
+    if (
+      worker === undefined &&
+      !(await lstat(join(directory, "events.sqlite")).catch(() => null))
+    ) {
       return;
     }
-    const queue = (db ??= openQueue(directory));
     let failures = 0;
     while (!closed) {
-      const row = queue
-        .prepare(
-          `SELECT id, payload FROM events
-           WHERE installation_id=? AND installation_created_at=? AND retry_at<=?
-           ORDER BY retry_at, rowid LIMIT 1`,
-        )
-        .get(...scope, Date.now());
-      if (!row) {
+      const rows = await request({ op: "due", now: Date.now(), limit: 64 });
+      if (rows.length === 0) {
         return;
       }
-      const id = String(row.id);
-      const payload = String(row.payload);
+      const delivered: [string, string][] = [];
       try {
-        const event: AuditEvent = JSON.parse(payload);
-        if (!isValidScope(event, installation.id) || event.id !== id) {
-          throw new ScopeViolationError("The queued audit event does not match its scope.");
+        for (const { id, payload } of rows) {
+          if (closed) {
+            return;
+          }
+          try {
+            const event: AuditEvent = JSON.parse(payload);
+            if (!isValidScope(event, installation.id) || event.id !== id) {
+              throw new ScopeViolationError("The queued audit event does not match its scope.");
+            }
+            // Never hold a local write lock during a PostgreSQL outage. If we crash after
+            // commit, the ledger checks the original ID and fields when we retry.
+            await commit(event);
+            delivered.push([id, payload]);
+            failures = 0;
+            warned = false;
+          } catch (error) {
+            warn();
+            // Hold permanently rejected rows for operator inspection without blocking retries.
+            const permanent =
+              error instanceof ResourceConflictError ||
+              error instanceof ScopeViolationError ||
+              error instanceof SyntaxError;
+            await request({
+              op: "defer",
+              eventId: id,
+              retryAt: permanent ? Number.MAX_SAFE_INTEGER : Date.now() + retryMs,
+            });
+            if (!permanent && ++failures >= 3) {
+              resumeAt = Date.now() + retryMs;
+              return;
+            }
+          }
         }
-        // Never hold a local write lock during a PostgreSQL outage. If we crash after
-        // commit, the ledger checks the original ID and fields when we retry.
-        await commit(event);
-        queue.prepare("DELETE FROM events WHERE id=? AND payload=?").run(id, payload);
-        failures = 0;
-        warned = false;
-      } catch (error) {
-        warn();
-        // Hold permanently rejected rows for operator inspection without blocking retries.
-        const permanent =
-          error instanceof ResourceConflictError ||
-          error instanceof ScopeViolationError ||
-          error instanceof SyntaxError;
-        queue
-          .prepare("UPDATE events SET retry_at=? WHERE id=?")
-          .run(permanent ? Number.MAX_SAFE_INTEGER : Date.now() + retryMs, id);
-        if (!permanent && ++failures >= 3) {
-          resumeAt = Date.now() + retryMs;
-          return;
+      } finally {
+        if (delivered.length > 0) {
+          await request({ op: "delete", rows: delivered });
         }
       }
     }
@@ -205,7 +225,8 @@ export function startHttpChatAuditQueue(
   poll.unref();
   wake();
   return {
-    enqueue(event: AuditEvent): boolean {
+    /** Resolves after the event is committed to the local queue. */
+    async enqueue(event: AuditEvent): Promise<boolean> {
       if (!isChatEvidence(event)) {
         return false;
       }
@@ -214,24 +235,12 @@ export function startHttpChatAuditQueue(
         throw new AuditAppendUnavailableError();
       }
       try {
-        db ??= openQueue(directory);
-        const result = db
-          .prepare(
-            `INSERT INTO events (id, installation_id, installation_created_at, payload, retry_at)
-             SELECT ?, ?, ?, ?, ?
-             WHERE (SELECT count(*) FROM events WHERE installation_id=? AND installation_created_at=?) < ?`,
-          )
-          .run(
-            event.id,
-            ...scope,
-            JSON.stringify(event),
-            0,
-            ...scope,
-            event.actorId === "unresolved" ? unresolvedLimit : capacity,
-          );
-        if (result.changes !== 1) {
-          throw new AuditAppendUnavailableError("AUDIT_CAPACITY_EXCEEDED");
-        }
+        await request({
+          op: "insert",
+          eventId: event.id,
+          payload: JSON.stringify(event),
+          limit: event.actorId === "unresolved" ? unresolvedLimit : capacity,
+        });
       } catch (error) {
         throw error instanceof AuditAppendUnavailableError
           ? error
@@ -248,14 +257,19 @@ export function startHttpChatAuditQueue(
       clearInterval(poll);
       closing = (async () => {
         await delivery;
-        const current = db;
-        db = undefined;
-        current?.close();
+        const current = worker;
+        if (current !== undefined) {
+          // Queued writes ahead of this request commit before the database closes.
+          await request({ op: "close" }, current).catch(() => undefined);
+          await current.terminate();
+        }
       })();
       return closing;
     },
   };
 }
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 // Operators can inspect delivery metadata or retry a saved event. No payload edits or chat replay.
 if (import.meta.main) {

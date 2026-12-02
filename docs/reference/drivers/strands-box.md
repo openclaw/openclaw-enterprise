@@ -277,14 +277,17 @@ remain unavailable. Executable-specific rules cannot authorize a whole Agent.
 
 #### Opt-in GitHub repository access
 
-- **Repository access (`allowRepositoryAccess: true`):** Attach a ready GitHub
-  App Source and canonical repository grants within `repositoryNetworkPolicyCeiling`.
-  Add `github.com:443` to `policy.network.endpoints`. Pull request creation
-  (`POST /repos/{owner}/{repo}/pulls`) and repository metadata reads
-  (`GET /repos/{owner}/{repo}`) are derived automatically when the Agent has
-  repository `Write` access, verified GitHub App Source pull-request
-  permissions, Namespace repository policy coverage across the Source, and
-  `api.github.com:443` in `policy.network.endpoints`. Without
+- **Git.** Set `allowRepositoryAccess: true` and add `github.com:443` to
+  `policy.network.endpoints`. In the saved Agent's `repositoryAccess`, select
+  the GitHub App Client and each repository's `read` or `write` access within
+  `repositoryNetworkPolicyCeiling`. Deployment resolves the installation Source.
+  Do not attach it directly. See [Remove Git write access from one Agent](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent).
+- **GitHub API.** Adding `api.github.com:443` permits public metadata reads
+  (`GET /repos/{owner}/{repo}`) for selected repositories without injecting a
+  token. Pull request creation (`POST /repos/{owner}/{repo}/pulls`) also requires
+  `write` access, pull request permission on the Source and Namespace repository
+  policy coverage across the Source.
+- **No repository access.** Without
   `allowRepositoryAccess: true`, leave `repositoryNetworkPolicyCeiling` empty.
 - **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
   to regenerate the profile from the node's RuntimeDefault with `seccomp.py`.

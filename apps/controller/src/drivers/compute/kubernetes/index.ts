@@ -708,7 +708,8 @@ interface GatewayRuntimeAuditEnrollment {
     grant: GatewayRuntimeAuditCredential,
     replay: { readonly endpoint: string; readonly replayVerifier: string },
   ): Promise<void>;
-  remove(grant: GatewayRuntimeAuditCredential): Promise<void>;
+  /** Revoke the revision's grant, whatever token it holds. */
+  remove(grant: GatewayRuntimeAuditGrant): Promise<void>;
   exists(grant: GatewayRuntimeAuditGrant): Promise<boolean>;
 }
 
@@ -11558,25 +11559,23 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const name = this.gatewayRuntimeAuditSecretName(revision.agentId, revision.id);
     const ownership = this.gatewayRuntimeAuditOwnership(revision);
     const secret = await this.getOwned("Secret", name, namespace, ownership);
-    if (secret === undefined) {
-      // Without the owning Secret, removal cannot compare its digest against the stored grant.
-      if (await enrollment.exists(this.gatewayRuntimeAuditScope(revision))) {
-        throw new ResourceConflictError(
-          "The Gateway runtime audit grant remains but its owning Secret is missing.",
-        );
-      }
+    const uid =
+      secret === undefined
+        ? undefined
+        : this.readGatewayRuntimeAuditCredential(revision, namespace, secret).uid;
+    this.operationSignal().throwIfAborted();
+    // The controller owns the Secret, so a grant whose Secret was lost or replaced is stale.
+    // The Gateway has stopped, so revoke this revision's grant whatever token it holds.
+    const scope = this.gatewayRuntimeAuditScope(revision);
+    await enrollment.remove(scope);
+    if (await enrollment.exists(scope)) {
+      throw new ResourceConflictError("The Gateway runtime audit grant was registered again.");
+    }
+    if (uid === undefined) {
       if (lifecycle !== "disable") {
         await this.removeGatewayRuntimeAuditTransport(revision, namespace);
       }
       return;
-    }
-    const { grant, uid } = this.readGatewayRuntimeAuditCredential(revision, namespace, secret);
-    this.operationSignal().throwIfAborted();
-    await enrollment.remove(grant);
-    if (await enrollment.exists(this.gatewayRuntimeAuditScope(revision))) {
-      throw new ResourceConflictError(
-        "The Gateway runtime audit grant remains but its token does not match the owning Secret.",
-      );
     }
     await this.removeGatewayRuntimeAuditTransport(revision, namespace);
     // Stop keeps the credential for restart. Re-enabling audit issues a fresh one.

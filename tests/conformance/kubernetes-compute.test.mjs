@@ -1479,10 +1479,17 @@ test("dedicated Gateway suspends the audit grant on stop and retires the owned S
         registered.push(grant);
         activeGrant = grant;
       },
-      async remove(grant) {
+      async remove(scope) {
         assert.ok(observedDrained, "The Gateway must finish before its grant is withdrawn");
-        if (grant.tokenDigest === activeGrant?.tokenDigest) {
-          removed.push(grant);
+        // Revocation names the revision, not a token: a stale grant goes too.
+        assert.deepEqual(scope, {
+          namespaceId: fixture.revision.namespaceId,
+          agentId: fixture.revision.agentId,
+          agentRevisionId: fixture.revision.id,
+          runtimeSource: "codex",
+        });
+        if (activeGrant !== undefined) {
+          removed.push(activeGrant);
           activeGrant = undefined;
         }
       },
@@ -1552,29 +1559,21 @@ test("dedicated Gateway suspends the audit grant on stop and retires the owned S
   assert.deepEqual(registered, [grant, grant]);
   assert.equal(read("Secret", name).metadata.uid, uid);
   assert.ok(objects.has(key("NetworkPolicy", `allow-${name}`)));
-  const owningSecret = read("Secret", name);
-  // Losing the Secret out of band cannot make Stop report success with a live grant.
+  // The controller owns the Secret. When it is lost out of band, Stop still revokes the
+  // revision's grant, and the next start issues a fresh credential in a new Secret.
   objects.delete(key("Secret", name));
-  await assert.rejects(
-    driver.stopRevision(revision),
-    /grant remains but its owning Secret is missing/,
-  );
-  assert.deepEqual(removed, [grant]);
-  // A replacement Secret with valid ownership cannot revoke a different credential.
-  const replacement = structuredClone(owningSecret);
-  replacement.metadata.uid = "replacement-audit-secret";
-  replacement.data.token = Buffer.from(Buffer.alloc(32, 124).toString("base64url")).toString(
-    "base64",
-  );
-  save(replacement);
-  await assert.rejects(
-    driver.stopRevision(revision),
-    /grant remains but its token does not match the owning Secret/,
-  );
-  assert.deepEqual(removed, [grant]);
-  save(owningSecret);
-  await driver.retireRevision(revision);
+  await driver.stopRevision(revision);
   assert.deepEqual(removed, [grant, grant]);
+  assert.equal(activeGrant, undefined);
+  observedDrained = false;
+  await fixture.prepare();
+  const reissued = registered.at(-1);
+  assert.equal(registered.length, 3);
+  assert.notEqual(reissued.tokenDigest, grant.tokenDigest);
+  // A grant whose token no longer matches the Secret is revoked on retirement too.
+  activeGrant = grant;
+  await driver.retireRevision(revision);
+  assert.deepEqual(removed, [grant, grant, grant]);
   assert.ok(!objects.has(key("Secret", name)));
   assert.ok(!objects.has(key("NetworkPolicy", `allow-${name}`)));
   assert.ok(!objects.has(key("ConfigMap", `${name}-ca`)));
