@@ -599,6 +599,9 @@ export function renderAgentLogs(
     () => {
       if (pane.isConnected) {
         paneScrollTop = pane.scrollTop;
+        if (paneScrollTop !== deferredTailTop) {
+          deferredTailTop = undefined;
+        }
         paneAtBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
         if (paneAtBottom) {
           showFollowPause(false);
@@ -612,6 +615,7 @@ export function renderAgentLogs(
   let cursor: string | null = null;
   let following = false;
   let followTimer: number | undefined;
+  let deferredTailTop: number | undefined;
   let statusTimer: number | undefined;
   let reading = false;
   // Counts status reads. A newer read supersedes one in flight: its answer, success or
@@ -701,6 +705,7 @@ export function renderAgentLogs(
 
   function clearShownLines() {
     cursor = null;
+    deferredTailTop = undefined;
     pane.replaceChildren();
     rows = 0;
     shownSelection = null;
@@ -1061,11 +1066,8 @@ export function renderAgentLogs(
           // A restart normally clears the old view. Do that now if it must wait for an
           // in-flight read (whose denial still wins), or there is no readable replacement.
           if (reading || !readableSelection()) {
-            cursor = null;
-            pane.replaceChildren();
-            rows = 0;
+            clearShownLines();
             logStatus.textContent = "";
-            applyFilters();
           }
           showLogError(null);
           void readLogs({ restart: true });
@@ -1190,15 +1192,16 @@ export function renderAgentLogs(
   // The status is a live region: unchanged text is not written again, so a Follow poll that
   // appends lines with no filter active does not re-announce it.
   function updateFilterStatus() {
-    let text = "Filters search only the lines loaded in this view, not the whole container log.";
+    const scope = "Filters search only the lines loaded in this view, not the whole container log.";
+    let count = "";
     if (hasActiveFilters()) {
       // Gap and withheld notices have no level and are not counted.
       const lines = pane.querySelectorAll(":scope > [data-level]").length;
       const shown = pane.querySelectorAll(":scope > [data-level]:not([hidden])").length;
-      text = `Showing ${shown} of ${lines} loaded lines. ${text}`;
+      count = `Showing ${shown} of ${lines} loaded lines. `;
     }
-    if (filterStatus.textContent !== text) {
-      filterStatus.textContent = text;
+    if (filterStatus.textContent !== count + scope) {
+      filterStatus.replaceChildren(count, element("span", {}, scope));
     }
   }
 
@@ -1209,6 +1212,7 @@ export function renderAgentLogs(
       return;
     }
     const atBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
+    const keepTextStill = atBottom && following && rows > 0 && pane.matches(":active");
     // Following can grow a filtered pane until later lines evict visible rows.
     if (rows + records.length > MAX_ROWS && hasActiveFilters()) {
       retainPaneHeight();
@@ -1224,7 +1228,10 @@ export function renderAgentLogs(
     }
     // New rows were filtered as they were added; the rows already shown keep their state.
     updateFilterStatus();
-    if (atBottom) {
+    if (keepTextStill) {
+      // Catch up after release unless the reader scrolls away.
+      deferredTailTop = pane.scrollTop;
+    } else if (atBottom) {
       pane.scrollTop = pane.scrollHeight;
     }
   }
@@ -1313,6 +1320,7 @@ export function renderAgentLogs(
   }
 
   function setFollow(next: boolean) {
+    deferredTailTop = undefined;
     following = next && !logsDenied && !previous.checked;
     showFollowPause(false);
     followButton.setAttribute("aria-pressed", String(following));
@@ -1328,6 +1336,18 @@ export function renderAgentLogs(
     followTimer = setTimeout(() => {
       if (!current() || !following) {
         return;
+      }
+      if (
+        deferredTailTop !== undefined &&
+        !reading &&
+        !document.hidden &&
+        !pane.matches(":active")
+      ) {
+        // A reader who scrolled away during the drag keeps their place.
+        if (pane.scrollTop === deferredTailTop) {
+          pane.scrollTop = pane.scrollHeight;
+        }
+        deferredTailTop = undefined;
       }
       // Pause while hidden or while the reader scrolled up; resume on the next tick.
       const scrolledUp = pane.scrollTop + pane.clientHeight < pane.scrollHeight - 24;
@@ -1373,7 +1393,8 @@ export function renderAgentLogs(
     // Refreshing the lines shown keeps them until the new page arrives, so a failed or
     // rate-limited refresh leaves them in place (finding 1715). A refusal still clears them in
     // showLogReadError, and another selection clears them here: they belong to the old one. So
-    // do lines without a cursor (rejected, say): nothing could read on from them.
+    // do lines without a cursor (rejected, say): nothing could read on from them. A pending
+    // tail scroll belongs to the retained rows until those rows are cleared or replaced.
     const keepShown = restart && cursor !== null && selection === shownSelection;
     // A refresh that ends without a page puts back the status line of the lines still shown.
     const restoreShownStatus = () => {

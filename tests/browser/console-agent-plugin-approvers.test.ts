@@ -1179,6 +1179,34 @@ test("Saved tool enablement keeps keyboard focus when its name loads", async (t)
   assert.deepEqual(writes, [], "keyboard navigation and discovery must not write the Agent");
 });
 
+test("Saved tool reviewer button keeps keyboard focus when the tool name loads", async (t) => {
+  const { page, dialog, row, summary, tool, detailsUrl, held } = await heldSavedPluginTools(
+    t,
+    "insert",
+  );
+  const input = page.locator("#agent-plugins");
+  const draft = await input.inputValue();
+  const jump = row.getByRole("button", { name: "Set reviewer for all tools", exact: true });
+  const reviewer = dialog.getByRole("combobox", { name: "Alpha default reviewer", exact: true });
+
+  await summary.press("Enter");
+  await row
+    .getByRole("combobox", { name: `${tool.id} require approval for`, exact: true })
+    .press("Tab");
+  assert.ok(await jump.evaluate(hasVisibleFocus), "Tab reaches the saved tool's reviewer button");
+
+  await discoveryResponse(page, detailsUrl, async () => held.release());
+  await summary.getByText(tool.name, { exact: true }).waitFor();
+  assert.ok(await jump.evaluate(hasVisibleFocus), "Focus stays on the same tool's reviewer button");
+
+  await page.keyboard.press("Enter");
+  assert.ok(
+    await reviewer.evaluate(hasVisibleFocus),
+    "Enter reaches the plugin's default reviewer",
+  );
+  assert.equal(await input.inputValue(), draft);
+});
+
 test("The first click toggles a saved plugin when tools load during the press", async (t) => {
   const { page, path, dialog, summary, pluginId, tool, detailsUrl, held } =
     await heldSavedPluginTools(t, "same");
@@ -3748,14 +3776,20 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
   await pluginRow(dialog, pluginId).click();
   const tool = dialog.locator(`details.plugin-tool-row[data-tool="${toolId}"]`);
   await tool.locator("summary").click();
-  await tool.getByRole("combobox", { name: / tool approvers mode$/u }).selectOption("chosen");
+  const mode = tool.getByRole("combobox", { name: / tool approvers mode$/u });
+  for (let i = 0; i < 10 && !(await mode.evaluate(hasVisibleFocus)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  assert.ok(await mode.evaluate(hasVisibleFocus));
+  await page.keyboard.press("End");
+  assert.equal(await mode.inputValue(), "chosen");
   const people = tool.getByRole("combobox", { name: / tool approvers people$/u });
   const next = tool.getByRole("button", { name: "Next page" });
   const previous = tool.getByRole("button", { name: "Previous page" });
   const pane = dialog.locator(".plugin-detail");
   const draft = page.locator("#agent-plugins");
   const before = await draft.inputValue();
-  const first = await discoveryResponse(page, directoryUrl, () => people.click());
+  const first = await discoveryResponse(page, directoryUrl, () => page.keyboard.press("Tab"));
   assert.deepEqual(lookupBody(first.request().postDataJSON()), browse);
   await tool.getByRole("option", { name: /Morgan Kim.*@morgan\.kim/u }).waitFor();
 
@@ -3783,10 +3817,11 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
         const box = node.closest(".slack-directory-input")!;
         const clip = node.closest(".plugin-detail")!;
         const style = getComputedStyle(box);
-        const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+        const width = parseFloat(style.outlineWidth);
+        const ring = width + parseFloat(style.outlineOffset);
         const top = clip.getBoundingClientRect().top + clip.clientTop;
         const rect = box.getBoundingClientRect();
-        return rect.top - ring >= top && rect.bottom + ring <= top + clip.clientHeight;
+        return width > 0 && rect.top - ring >= top && rect.bottom + ring <= top + clip.clientHeight;
       }),
       "the search and its focus ring fit inside the pane",
     );
@@ -3795,6 +3830,8 @@ test("Paging a saved tool's approvers keeps the focused search and new people in
     assert.equal(await draft.inputValue(), before);
   }
 
+  // Check the focus ring on first entry, before scrolling to the pager or any result.
+  await expectPage([]);
   assert.equal(pathRequests(requests, "POST", lookupPath).length, 1);
   await next.evaluate((node) => node.scrollIntoView({ block: "end" }));
   assert.ok(

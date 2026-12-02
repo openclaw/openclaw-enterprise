@@ -4145,6 +4145,8 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 }
 .slack-directory-input input {
   flex: 1 1 15rem;
+  /* Tab scrolls the input into view, but the focus ring surrounds its padded wrapper. */
+  scroll-margin-block: var(--space-4);
   width: auto;
   min-width: 0;
   padding: var(--space-1) 0;
@@ -5430,6 +5432,10 @@ html:has(#create-agent-form) {
   padding: var(--space-3) var(--space-5);
   border-top: 1px solid var(--line);
   background: var(--bg);
+}
+/* Keep the explanation on its own line so a growing count cannot rewrap it during selection. */
+.log-filter-status > span {
+  display: block;
 }
 .log-retention:empty,
 .log-output-status:empty {
