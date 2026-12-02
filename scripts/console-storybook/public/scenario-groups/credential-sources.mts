@@ -398,7 +398,7 @@ export const credentialSourceScenarios = {
     steps: [
       "Choose Research assistant, enter an Agent name, and select Use Preset.",
       "Check that Preset authentication displays the Credential Source ID without asking for a value.",
-      "Select Create Agent. The simulated draft retains that Source ID without enrolling a new Source.",
+      "Select Create Agent. The simulated provisioning request uses the same model Source ID.",
     ],
   },
   createExistingSourceUnsupportedDestination: {

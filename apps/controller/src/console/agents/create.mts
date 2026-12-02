@@ -3102,12 +3102,13 @@ function renderAgentForm(
       ((passwordAuth && staticSourceRequired()) ||
         (!passwordAuth && canUseManagedStatic() && modelSourcePicker.creating)));
   const usesExistingModelSource = () => usesModelSourcePicker() && !modelSourcePicker.creating;
-  // TokenService enrollment and per-repository GitHub access use the draft path.
+  // A fixed Preset Source is ready to submit. Interactive enrollment and scoped repositories
+  // still use the draft path.
   const shouldProvision = () =>
     !repositories.scoped() &&
     !usesManagedStatic() &&
     !usesExistingModelSource() &&
-    (binding?.method ?? authMethod.value) !== "credential_source" &&
+    (binding !== undefined || authMethod.value !== "credential_source") &&
     mode.value === "dedicated" &&
     provisionableExecutionModes.has(mode.value);
   // Every step of a provisioning plan needs a ready Namespace, so the API would refuse it; a
