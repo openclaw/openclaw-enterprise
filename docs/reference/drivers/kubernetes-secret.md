@@ -214,9 +214,7 @@ Preserve work that must survive a routine stop or redeployment. If related write
 could expose mixed values, stop the affected running Agents and wait for shutdown.
 If issuing a replacement invalidates the old credential, arrange recovery and
 complete any required shutdown before that step. If you stopped Agents for
-maintenance, leave them offline until every required update succeeds. Review each
-draft and deploy only the recorded Agents. Leave intentionally offline and
-never-deployed Agents offline.
+maintenance, leave them offline until every required update succeeds.
 
 Patch only the value with
 `PATCH /namespaces/:namespaceId/secrets/:secretId`. Adapt the protected-file
@@ -227,10 +225,14 @@ response returns the same metadata and `ref` in `data`. Success means the Driver
 stored the replacement. It does not restart a Gateway, edit an Agent revision
 or confirm that a running process uses the value.
 
-For a direct Harness API key, deploy a new revision for each intended running
-consumer even if the Configuration and `harnessAuth` reference are unchanged.
-Revision preparation delivers the current fields to the runtime Secret. Wait for
-the revision to be ready, make a model request, and verify which key was used.
+After all required updates succeed, review each draft and deploy only the
+Agents you recorded. Leave intentionally offline and never-deployed Agents
+offline.
+
+A direct Harness API key needs a new revision even if the Configuration and
+`harnessAuth` reference are unchanged. Revision preparation delivers the
+current fields to the runtime Secret. Wait for the revision to be ready, make a
+model request, and verify which key was used.
 A successful request alone cannot identify the key. If the provider permits
 overlap, verify the replacement before routine revocation.
 
