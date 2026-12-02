@@ -153,7 +153,13 @@ export function registerDeviceAuthorizationAgentCases(): void {
     assert.equal(deployed.credentialDeployment.bindings.length, 1);
     assert.deepEqual(deployed.sandboxPolicy?.additions ?? [], []);
     const requests = deployed.credentialDeployment.injectionPolicies[0]?.allowedRequests;
-    assert.deepEqual(deployed.credentialDeployment.networkAccessPolicy.allowed, requests);
+    assert.deepEqual(
+      requests,
+      deployed.credentialDeployment.networkAccessPolicy.allowed.map((request) => ({
+        ...request,
+        presentation: { header: "authorization" },
+      })),
+    );
     assert.deepEqual(
       requests?.map(({ binary, host, requestPolicy }) => [binary, host, requestPolicy]),
       [
