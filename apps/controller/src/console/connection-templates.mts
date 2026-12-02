@@ -246,7 +246,7 @@ export function renderConnectionTemplates(
             name: template.displayName,
             details: [
               scope,
-              oauth ? "OAuth" : "Static Bearer",
+              oauth ? "OAuth" : "Static Template",
               oauth
                 ? `${template.current.issuer} · ${template.current.issuerVerification ? "Verified" : "Unverified"}`
                 : `${template.current.destinations.length} ${template.current.destinations.length === 1 ? "destination" : "destinations"}`,
@@ -365,7 +365,7 @@ export function openConnectionTemplateEditor(
 ) {
   const { parent, namespaces, currentNamespace, template } = options;
   const version = template?.current;
-  const oauthVersion = version?.mode === "static_bearer" ? undefined : version;
+  const oauthVersion = version?.mode === "static" ? undefined : version;
   const dialog = element("dialog", {
     className: "dialog dialog--framed connection-template-dialog",
     "aria-label": template ? "Edit connection template" : "Create connection template",
@@ -380,9 +380,9 @@ export function openConnectionTemplateEditor(
     "select",
     { id: "connection-template-authentication", disabled: !!template },
     option("oauth", "OAuth"),
-    ...(!options.oauthOnly ? [option("static_bearer", "Static Bearer")] : []),
+    ...(!options.oauthOnly ? [option("static", "Static Template")] : []),
   );
-  authentication.value = version?.mode === "static_bearer" ? "static_bearer" : "oauth";
+  authentication.value = version?.mode === "static" ? "static" : "oauth";
   const mode = element(
     "select",
     { id: "connection-template-mode" },
@@ -411,7 +411,7 @@ export function openConnectionTemplateEditor(
   });
   const destinations = destinationEditor(oauthVersion?.destinations ?? [], markEdited);
   const staticDestinations = destinationEditor(
-    version?.mode === "static_bearer" ? version.destinations : [],
+    version?.mode === "static" ? version.destinations : [],
     markEdited,
     true,
   );
@@ -498,7 +498,7 @@ export function openConnectionTemplateEditor(
     : undefined;
   const save = button(
     template
-      ? version?.mode === "static_bearer"
+      ? version?.mode === "static"
         ? "Save changes"
         : "Save new version"
       : "Create template",
@@ -535,7 +535,7 @@ export function openConnectionTemplateEditor(
   const staticFields = element(
     "fieldset",
     { className: "connection-template-fields" },
-    element("legend", {}, "Static Bearer destinations"),
+    element("legend", {}, "Static Template destinations"),
     element(
       "p",
       { className: "hint" },
@@ -613,7 +613,7 @@ export function openConnectionTemplateEditor(
     }
   }
   function showMode() {
-    const isStatic = authentication.value === "static_bearer";
+    const isStatic = authentication.value === "static";
     staticFields.hidden = staticFields.disabled = !isStatic;
     oauthFields.hidden = oauthFields.disabled = isStatic;
     manual.hidden = manual.disabled = mode.value !== "manual";
@@ -667,7 +667,7 @@ export function openConnectionTemplateEditor(
     }
   });
   async function submit(continueRegistration = false) {
-    const isStatic = authentication.value === "static_bearer";
+    const isStatic = authentication.value === "static";
     if (
       busy ||
       uncertain ||
@@ -711,7 +711,7 @@ export function openConnectionTemplateEditor(
       ? {
           displayName: name.value.trim(),
           ...(!template && { namespaceId: availabilityNamespace(scope) }),
-          mode: "static_bearer",
+          mode: "static",
           destinations: staticValues,
         }
       : {
@@ -750,7 +750,7 @@ export function openConnectionTemplateEditor(
           (saved.id !== template.id || saved.current.version < template.current.version)) ||
         saved.displayName !== body.displayName ||
         (isStatic
-          ? saved.current.mode !== "static_bearer" ||
+          ? saved.current.mode !== "static" ||
             destinationKeys(saved.current.destinations) !== destinationKeys(staticValues)
           : !isOAuthTemplate(saved) ||
             saved.current.issuer !== ("issuer" in body ? body.issuer : undefined) ||

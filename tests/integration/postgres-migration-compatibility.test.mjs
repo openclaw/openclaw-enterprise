@@ -1825,7 +1825,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "preDirectTemplateCredentialSources"],
+      [105, "preCredentialClientReceipts"],
+      [106, "preDirectTemplateCredentialSources"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2567,7 +2568,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
   const directStaticSourceId = `cs_${randomUUID()}`;
   const secondDirectSourceId = `cs_${randomUUID()}`;
 
-  // A GitHub Source with the narrowed 0105 grant must keep its exact scope across 0106.
+  // A GitHub Source with the narrowed 0105 grant must keep its exact scope across 0107.
   const { repoSourceId, scope } = await seedGitHubRepoSource(db, namespaceId, instanceId);
 
   // The current-version foreign keys are deferred until each template and its first version exist.
@@ -3056,7 +3057,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "preDirectTemplateCredentialSources"],
+      [105, "preCredentialClientReceipts"],
+      [106, "preDirectTemplateCredentialSources"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5345,7 +5347,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "preDirectTemplateCredentialSources"],
+      [105, "preCredentialClientReceipts"],
+      [106, "preDirectTemplateCredentialSources"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5496,7 +5499,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "preDirectTemplateCredentialSources"],
+      [105, "preCredentialClientReceipts"],
+      [106, "preDirectTemplateCredentialSources"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5685,7 +5689,8 @@ test(
       [102, "preStrandsBoxAgentGitHubPr"],
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
-      [105, "preDirectTemplateCredentialSources"],
+      [105, "preCredentialClientReceipts"],
+      [106, "preDirectTemplateCredentialSources"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5714,7 +5719,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [105, "CREATE FUNCTION"],
+                [106, "CREATE FUNCTION"],
                 [104, "ALTER TABLE"],
                 [103, "GRANT"],
                 [102, "CREATE FUNCTION"],
@@ -5758,8 +5763,8 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
-        } else if (prefix === 105) {
-          // Abort 0106 at its last function replacement after retiring the old validator.
+        } else if (prefix === 106) {
+          // Abort 0107 at its last function replacement after retiring the old validator.
           failAt =
             "IF to_regprocedure('occ.valid_connection_destinations(jsonb)') IS NOT NULL THEN RETURN; END IF;";
         } else if (prefix === 104) {
@@ -6091,9 +6096,10 @@ test(
         await readFile(join(migrationsDirectory, "meta/_journal.json"), "utf8"),
       );
       const github = journal.entries[104];
-      const direct = journal.entries[105];
+      const next = journal.entries[105];
+      const direct = journal.entries[106];
       assert.equal(github.tag, "0105_narrow_github_token_scopes");
-      assert.equal(direct.tag, "0106_direct_template_credential_sources");
+      assert.equal(direct.tag, "0107_direct_template_credential_sources");
       // The preview applied these exact bytes at 0105. Its ledger must never be relabeled as
       // proof that GitHub grants were narrowed, even if both migrations later ran in reverse.
       const previewHash = "187edaa25dccd9f3f48a8532fcc95d19854a4ab3ffd0f42feb0f759b1ab254de";
@@ -6107,12 +6113,12 @@ test(
       await assertHistoryRefused(db, /applied receipts differ from canonical history/);
 
       await installCanonicalPrefix(db, 106, {
-        entries: [{ ...github, idx: direct.idx, when: direct.when }],
+        entries: [{ ...github, idx: next.idx, when: next.when }],
       });
       const reversed = await historyReceipts(db.migrator);
       assert.equal(reversed.length, 106);
       assert.equal(reversed.at(-1).hash, manifest.entries[104].sha256);
-      assert.equal(Number(reversed.at(-1).created_at), direct.when);
+      assert.equal(Number(reversed.at(-1).created_at), next.when);
       await assertHistoryRefused(db, /applied receipts differ from canonical history/);
     });
     for (const slot of [85, 86]) {

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-02
-last_updated_session: authoring-run/7a73c64c-33e4-4a1c-9a7f-66e264012154
+last_updated_session: authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653
 ---
 
 # Credential source lifecycle flow
@@ -25,7 +25,7 @@ graph TD
   Select["<b>OCC</b><br/>Authorize create and validate optional Template"] --> Register["<b>TokenService</b><br/>Store credential and Source"]
   Register --> Associate["<b>OCC</b><br/>Grant creator access and audit"]
   Associate --> Kind{"Template-associated Source?"}
-  Kind -->|Yes| Discover["<b>OCC</b><br/>Resolve current Template for a Plugin or static Bearer model Source"]
+  Kind -->|Yes| Discover["<b>OCC</b><br/>Resolve current Template for a Plugin or static model Source"]
   Kind -->|No, model preset| Admit["<b>OCC</b><br/>Authorize Sources and save policies"]
   Discover --> Admit
   Admit --> Target["<b>Compute</b><br/>Create idle Sandbox"]
@@ -57,9 +57,9 @@ graph TD
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
 
-OCC checks `credential_source:create` and validates any static Template. TokenService creates the Source and stores the credential privately. OCC grants creator access, audits completion and returns nonsecret metadata. See [failures between commits](token-service-static-custody.md).
+OCC checks `credential_source:create` and validates the Static Template, if any. TokenService [stores the credential](token-service-static-custody.md). OCC grants access, audits creation and returns nonsecret Source metadata.
 
-OpenShell TokenService checks the [static credential size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing a profile or changing a Provider.
+OpenShell TokenService enforces the [size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing profiles or changing Providers.
 
 Credential 1.0 retires the legacy Proxy’s [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md). Ordinary metadata reads use only a Sandbox network rule.
 
@@ -79,11 +79,11 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 `packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-OCC checks Source readiness, ownership, Namespace and caller and Agent permissions. A preset or the current static Bearer Template must approve the model destination. Saved grants or derived [model requests](../reference/credential-sources/managed-static.md#native-model-requests) must fit the Installation ceiling.
+OCC checks Source readiness, ownership, Namespace and caller and Agent permissions. A preset or the current Static Template must approve the model destination. Saved grants or derived [model requests](../reference/credential-sources/managed-static.md#native-model-requests) must fit the Installation ceiling.
 
 OCC checks Plugin requests against the current Template. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) compiles the policy against Sandbox defaults. Its GET rules also allow HEAD. For each Plugin GET, a manual OAuth Template must allow HEAD on the same host, port and full path. OCC rejects unsupported or ambiguous policies before saving the revision and queuing deployment.
 
-[PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks the model’s static Bearer Template version through commit or returns `409`. The revision freezes the version and exact POST.
+[PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks the model’s Static Template version through commit or returns `409`. The revision freezes the version and exact POST.
 
 [Strands Box](strands-box-companion.md#managed-source-startup) `agentGrants` pairs the dedicated Codex Agent with its preset OpenAI Source. Both policies grant [Responses](../../apps/controller/src/drivers/sandbox/strands-box-model.ts) to `subject: "agent"`. Worker authenticates the launcher before delivery and rechecks access before release.
 
@@ -198,6 +198,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 09:27: Rename Static Templates. (authoring-run/ebdb9166-ab24-4ed8-985c-14955ce8f653 - 0817674ef5fb62ca19731f4908a84bf5d394abef)
 
 - 2026-12-02 01:03: Distinguish model Template approval from the OpenShell HEAD check for Plugin reads. (authoring-run/7a73c64c-33e4-4a1c-9a7f-66e264012154 - 838ec3f027c91a84615b33f7f358c2add3d2fec9)
 

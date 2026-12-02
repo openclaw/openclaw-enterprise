@@ -837,7 +837,7 @@ test(
     const slackBearerTemplate = await inject("POST", "/connection-templates", {
       namespaceId,
       displayName: "Slack static bearer",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ ...slack.endpoint, method: "POST" }],
     });
     assert.equal(slackBearerTemplate.statusCode, 201, slackBearerTemplate.body);
@@ -1240,7 +1240,7 @@ test(
       "POST",
       "/connection-templates",
       {
-        mode: "static_bearer",
+        mode: "static",
         namespaceId,
         displayName: "Custom hosted server",
         destinations: [{ method: "POST", host: importedHost, port: 443, path: "/mcp" }],

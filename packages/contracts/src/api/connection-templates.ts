@@ -92,8 +92,8 @@ const fields = {
   scopes: Scopes,
   authorizationParameters: Type.Optional(Parameters),
 };
-const staticBearer = {
-  mode: Type.Literal("static_bearer"),
+const staticTemplate = {
+  mode: Type.Literal("static"),
   destinations: StaticKeyDestinationsSchema,
 };
 const manual = {
@@ -112,7 +112,7 @@ export const CreateConnectionTemplateBody = Type.Union([
   Type.Object(
     {
       ...create,
-      ...staticBearer,
+      ...staticTemplate,
     },
     strict,
   ),
@@ -124,7 +124,7 @@ export const UpdateConnectionTemplateBody = Type.Union([
   Type.Object(
     {
       ...rename,
-      ...staticBearer,
+      ...staticTemplate,
     },
     strict,
   ),
@@ -243,7 +243,7 @@ export const OAuthConnectionTemplateVersionSchema = Type.Object(
 );
 export const StaticKeyConnectionTemplateVersionSchema = Type.Object(
   {
-    ...staticBearer,
+    ...staticTemplate,
     templateId: ConnectionTemplateId,
     version: Type.Integer({ minimum: 1 }),
     createdAt: Type.String(),

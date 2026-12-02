@@ -799,15 +799,23 @@ export function createSlackDirectoryField({
     }, 300);
   });
   search.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) {
+      // Leave navigation to the IME without submitting a form or dismissing its dialog.
+      if (
+        (event.key === "Enter" && search.form) ||
+        (event.key === "Escape" && search.closest("dialog"))
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
     if (
       panel.hidden &&
       event.key === "ArrowDown" &&
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey &&
-      !event.shiftKey &&
-      !event.isComposing &&
-      event.keyCode !== 229
+      !event.shiftKey
     ) {
       event.preventDefault();
       void startSearch(true);

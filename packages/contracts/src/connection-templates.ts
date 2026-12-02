@@ -21,7 +21,7 @@ export interface ConnectionEndpoint {
   readonly methods?: readonly StandardHttpMethod[];
 }
 
-/** An allowed HTTP request that can receive a static bearer credential. */
+/** An allowed HTTP request that can receive a static credential. */
 export interface StaticKeyDestination extends Omit<ConnectionEndpoint, "methods"> {
   readonly method: string;
 }
@@ -89,7 +89,7 @@ export interface ConnectionTemplateValues {
 }
 
 export interface StaticKeyTemplateValues {
-  readonly mode: "static_bearer";
+  readonly mode: "static";
   readonly destinations: readonly StaticKeyDestination[];
 }
 export type ConnectionTemplateSettings = ConnectionTemplateValues | StaticKeyTemplateValues;
@@ -346,7 +346,7 @@ export function normalizeStaticKeyDestinations(
 
 /** The in-memory repository mirrors the persisted version's nonempty, canonical destination set. */
 export function validateConnectionTemplateDestinations(values: ConnectionTemplateSettings): void {
-  if (values.mode === "static_bearer") {
+  if (values.mode === "static") {
     const canonical = normalizeStaticKeyDestinations(values.destinations);
     if (
       values.destinations.length !== canonical.length ||
@@ -404,10 +404,10 @@ export function connectionValuesChanged(
   current: Readonly<ConnectionTemplateSettings>,
   next: Readonly<ConnectionTemplateSettings>,
 ): boolean {
-  if (current.mode === "static_bearer" || next.mode === "static_bearer") {
+  if (current.mode === "static" || next.mode === "static") {
     return (
-      current.mode !== "static_bearer" ||
-      next.mode !== "static_bearer" ||
+      current.mode !== "static" ||
+      next.mode !== "static" ||
       !sameStaticDestinations(current.destinations, next.destinations)
     );
   }
