@@ -129,7 +129,7 @@ compares Installation group names ignoring case and surrounding whitespace.
 OCE takes over the matching group or creates one if none match. Multiple
 matches return `409`. Renaming keeps both IDs and the group's role bindings.
 
-First sync or legacy Group enablement returns `409` if it would remove the
+First sync returns `409` if it would remove the
 recovery administrator's last Installation admin grant. Give that account
 independent admin access before retrying.
 

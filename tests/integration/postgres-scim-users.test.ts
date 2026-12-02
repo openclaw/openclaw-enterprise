@@ -1463,19 +1463,6 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
       );
       const before = await readConfiguration();
       assert.equal(before.availability.available, true);
-      // An upgrade can retain a descriptive directory Group without a native membership link.
-      await operator.query(`BEGIN;
-      ALTER TABLE occ.scim_groups DISABLE TRIGGER link_scim_group;
-      INSERT INTO occ.scim_groups (group_id,installation_id,source_id,provider_id,profile)
-        SELECT 'legacy_recovery',installation_id,source_id,provider_id,
-          '{"displayName":"Recovery Team","schemas":[]}'::jsonb FROM occ.scim_sources WHERE enabled;
-      ALTER TABLE occ.scim_groups ENABLE TRIGGER link_scim_group;
-      COMMIT`);
-      await mutate("groups/enable", before.version, 409);
-      assert.deepEqual(await readConfiguration(), before);
-      await operator.query(
-        "DELETE FROM occ.scim_groups WHERE group_id='legacy_recovery' AND iam_group_id IS NULL",
-      );
       const { status } = await mutate("groups/enable", before.version);
       await injectScim("/Groups", "POST", 409, group);
       assert.equal((await injectScim("/Groups", "GET", 200)).totalResults, 0);

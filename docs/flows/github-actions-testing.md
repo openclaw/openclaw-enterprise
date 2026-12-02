@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-01 03:07"
-last_updated_session: "authoring-run/20abe145-f1d9-4120-9588-db121db780e1"
+updated: "2026-12-02 16:44"
+last_updated_session: "authoring-run/22ce5378-a852-4757-bea6-e3c388eeb021"
 ---
 
 # GitHub Actions testing flow
@@ -98,17 +98,19 @@ selecting tests or gating CI. Base-loaded policy cannot prevent PR workflow chan
 Focused jobs verify SHA and ordered PR parents. QA materializes only the
 [selected credential](../testing/ci/qa-advisory.md#trigger).
 
-[Scheduled admission](../testing/ci/full-integration.md#trigger) checks `github.sha`,
-cadence and receipts under lock. Cooldown skips coverage lookup.
-`readUnmarkedClock` skips explicitly targeted live work.
-Scheduled GETs share one 502/503/504 retry. `Retry-After` or zero quota suppresses it.
-Admission and coverage share one recheck for short artifact lists (limit 100).
-Starting work or claiming coverage requires a complete list preserving or increasing
-the total and retaining eligible artifact IDs, run IDs, SHAs and creation times.
-If short admission lists agree on totals and eligible markers, preflight rechecks
-the newest marker’s scheduled first attempt. Confirmed admission and a running lane step
-allow an active skip. A completed lane step allows a cooldown skip after finish,
-without an eligibility time. Otherwise preflight stops.
+[Scheduled admission](../testing/ci/full-integration.md#trigger) rechecks
+`github.sha`, cadence and receipts under lock. Cooldown skips coverage lookup.
+`readUnmarkedClock` excludes explicit live targets.
+`scripts/ci/full-integration-schedule-history.ts` requires a valid workflow ID
+before excluding another workflow. Missing, invalid or repeated job IDs within
+an attempt page stop admission even when the count matches.
+
+Scheduled GETs share one 502/503/504 retry. `Retry-After` or zero quota suppresses it. Admission and coverage share one short-list recheck (limit 100).
+Starting or claiming coverage requires complete lists, nondecreasing totals
+and preserved eligible artifact IDs, runs, SHAs and timestamps.
+Matching short admission pages permit only a skip after rechecking the newest
+scheduled candidate. Confirmed admission plus a running lane step proves activity.
+A completed step can prove cooldown without an eligibility time. Otherwise stop.
 “Scheduled preflight diagnostic” shows stage and allowlisted HTTP codes.
 Reruns require [fresh approved dispatch](../testing/ci/configuration.md#environments)
 (dispatcher, team, environment). Slack Live permits one concurrent job across the repository; Local Kubernetes
@@ -299,6 +301,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 16:44: Explain scheduler identity checks. (authoring-run/22ce5378-a852-4757-bea6-e3c388eeb021 - efb8b0a6b9448ab14707c3294e60e21735dbba53)
 
 - 2026-12-01 03:07: Explain completed-run cooldown skips. (authoring-run/20abe145-f1d9-4120-9588-db121db780e1 - 0927203c08f8d4e20395f894099e47c1f418e24b)
 

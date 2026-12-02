@@ -1,30 +1,11 @@
-import type {
-  CredentialClientSecretInstance,
-  TokenServiceDriver,
-} from "@openclaw-enterprise/contracts";
+import type { TokenServiceDriver } from "@openclaw-enterprise/contracts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
+import { clientInstance } from "./credential-client-instance.ts";
 import { ResourceStateConflictError, ScopeViolationError } from "./errors.ts";
 import type {
   CredentialClientRepository,
   StoredCredentialClient,
 } from "./ports/credential-clients.ts";
-
-export function clientInstance(client: StoredCredentialClient): CredentialClientSecretInstance {
-  const tokenServiceInstanceId = client.tokenServiceInstanceId;
-  if (!tokenServiceInstanceId) {
-    throw new ResourceStateConflictError("This client has no private material.");
-  }
-  const owner = {
-    id: client.id,
-    tokenServiceInstanceId,
-    ...(client.namespaceId !== undefined && { namespaceId: client.namespaceId }),
-    ...(client.registrationRef !== undefined && { registrationRef: client.registrationRef }),
-    ...(client.backendRef !== undefined && { backendRef: client.backendRef }),
-  };
-  return client.kind === "github-app"
-    ? { ...owner, kind: client.kind, appId: client.appId }
-    : { ...owner, kind: client.kind, issuer: client.issuer };
-}
 
 export interface ClientCleanupWarning {
   readonly credentialClientId: string;

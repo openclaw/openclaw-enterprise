@@ -247,9 +247,6 @@ export class PostgresScimConfiguration {
       );
       await this.holdConfiguration(unit, true);
       const previous = await this.source(unit);
-      if (operation === "groups.enable") {
-        await unit.installations.holdIAMConfiguration("exclusive");
-      }
       const principalId = await this.authorize(unit, actor);
       if (
         !Number.isSafeInteger(expectedVersion) ||
@@ -323,12 +320,6 @@ export class PostgresScimConfiguration {
         },
       });
       const status = await this.status(unit, source);
-      // Enabling saved directory Groups can replace several native memberships at once.
-      if (operation === "groups.enable" && !status.availability.available) {
-        throw new ResourceStateConflictError(
-          "Group provisioning would remove recovery administrator access.",
-        );
-      }
       return bearer === null ? { status } : { status, bearer };
     });
   }

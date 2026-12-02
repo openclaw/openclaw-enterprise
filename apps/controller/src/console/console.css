@@ -2304,7 +2304,8 @@ select:not([multiple])[size="1"] {
    Open Agent UI, finding 2714; dom.mts setUnavailable, finding 2878). It looks like
    button:disabled, but its label, fill and edge fade instead of the button, so its focus ring
    keeps full contrast (finding 2863). */
-button.control-unavailable {
+button.control-unavailable,
+.workspace-files button[aria-disabled="true"] {
   cursor: not-allowed;
   color: color-mix(in srgb, currentColor 60%, var(--color-surface));
   border-color: color-mix(in srgb, var(--color-border-strong) 60%, var(--color-surface));
@@ -2863,20 +2864,24 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 /* A fixed value (the inline Create Secret dialog's Binding key) reads as text, not as a field
    the reader could edit (finding 2370). */
 .form-field input[readonly],
-.credential-client-redirect input[readonly] {
+.oauth-fixed-url[readonly] {
   border-color: transparent;
   background: transparent;
   padding-inline: 0;
   font-family: var(--font-mono);
 }
-.credential-client-redirect {
+.oauth-callback {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   column-gap: var(--space-3);
 }
-.credential-client-redirect > label,
-.credential-client-redirect > .hint {
+.oauth-fixed-url[readonly] {
+  field-sizing: content;
+  resize: none;
+}
+.oauth-callback > label,
+.oauth-callback > .hint {
   grid-column: 1 / -1;
 }
 .field input[type="checkbox"],
@@ -3671,6 +3676,10 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .connection-template-catalog .oauth-catalog-table thead th:nth-last-child(2) {
   width: 6rem;
 }
+/* Leave room for Rotate and Delete together, including their focus outlines. */
+.credential-client-catalog .oauth-catalog-table thead th:last-child {
+  width: 11rem;
+}
 .connection-template-catalog .oauth-catalog-table thead th:last-child {
   width: 9rem;
 }
@@ -4043,12 +4052,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 
 .workspace-files .configuration-editor {
   min-height: 200px;
-}
-/* Save stays focusable when the caller lacks Agent operate (aria-disabled, not disabled), so it
-   takes the disabled look here. */
-.workspace-files button[aria-disabled="true"] {
-  cursor: not-allowed;
-  opacity: 0.6;
 }
 
 .credential-status-list {

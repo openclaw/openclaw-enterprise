@@ -1,6 +1,6 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-02 19:32"
+updated: "2026-12-02 22:19"
 last_updated_session: "authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb"
 ---
 
@@ -69,7 +69,7 @@ is disabled. Enrollment requires a separate restore action.
 
 ### 2. Issue or retire a token
 
-`migrations/0110_scim_account_lifecycle.sql:change_scim_source` generates the
+`migrations/0108_scim_directory.sql:change_scim_source` generates the
 bearer in PostgreSQL. The application can read status but cannot select or
 write the digest. Issue, rotation, revocation and disablement change admission
 in the same transaction as the administrator audit. Rotation replaces the
@@ -85,12 +85,14 @@ for migration-owner access.
 
 ### 3. Admit a provisioning request
 
-`apps/controller/src/auth/scim.ts:registerScim` checks the credential before
-body parsing, including on discovery. `PostgresScimConfiguration.authorized`
+`apps/controller/src/auth/scim.ts:registerScim` enforces a shared request limit
+on all provisioning and discovery routes. Excess requests return `429` with
+`Retry-After`. Otherwise, the controller checks the credential before body
+parsing and returns `401` for a revoked token. `PostgresScimConfiguration.authorized`
 rechecks it inside the resource transaction. A shared source lock serializes
 admitted work with configuration changes. The source supplies the Installation,
 provider and Group capability. Disabled Group schemas, resource type and
-routes return `404`. A revoked token returns `401` on all routes.
+routes return `404`.
 
 ### 4. Persist or withdraw a User
 
@@ -128,11 +130,11 @@ final member set and records intermediate additions for validation.
 `packages/occ/src/state/scim-groups.ts:PostgresScimGroups` serializes writes
 with User deletion and requires current SCIM IDs from the same source.
 
-`migrations/0111_scim_group_links.sql:link_scim_group` matches the normalized
+`migrations/0108_scim_directory.sql:link_scim_group` matches the normalized
 name on first sync. It creates a native group if none matches and rejects
 ambiguity. Later renames use the saved ID. Statement triggers mirror direct
-memberships to native IAM and update resource timestamps. First enablement
-also links legacy groups. The group keeps its role bindings.
+memberships to native IAM and update resource timestamps. The group keeps
+its role bindings.
 
 Deleting a directory Group detaches the native group before clearing SCIM
 edges. This preserves membership and access. Deleting a User removes even
@@ -167,4 +169,4 @@ and reconciliation after re-enablement.
 
 ## Changelog
 
-- 2026-12-02 19:32: Document the accompanying changes to SCIM provisioning, sign-in and group access. (authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb - b6852f3f3e8a72f6346031a4592e5afa91404f6b)
+- 2026-12-02 22:19: Document SCIM request limits, account provisioning and group access. (authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb - 8282a54584409d47bd59a1fd49d595c624e923dc)
