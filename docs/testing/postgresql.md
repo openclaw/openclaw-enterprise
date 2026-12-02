@@ -248,11 +248,14 @@ See [migration recovery](../reference/settings/operations.md#migration-history).
 
 ### Released controller compatibility
 
-Select two already-loaded, digest-pinned controller images to test their real
-API and worker in two independent disposable databases. Use the PostgreSQL fixture
-selectors above, then set these four image inputs:
+Test the API and worker in two independent disposable databases with two
+already-loaded, digest-pinned controller images. Set the fixture and image
+inputs in the same command.
 
 ```sh
+OCC_MIGRATION_HISTORY_DATABASE_URL="postgresql://occ_migrator:occ-migrator-local@127.0.0.1:$TEST_POSTGRES_PORT/postgres" \
+OCC_MIGRATION_HISTORY_CONTAINER="$TEST_POSTGRES_CONTAINER" \
+OCC_MIGRATION_HISTORY_DATABASE_PREFIX=openclaw_migration_test_local \
 OCC_TEST_RELEASED_CONTROLLER_IMAGE="$RELEASED_IMAGE" \
 OCC_TEST_RELEASED_CONTROLLER_REVISION="$RELEASED_COMMIT" \
 OCC_TEST_CANDIDATE_CONTROLLER_IMAGE="$CANDIDATE_IMAGE" \
