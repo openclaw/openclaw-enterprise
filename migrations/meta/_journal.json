@@ -734,14 +734,21 @@
       "idx": 105,
       "version": "7",
       "when": 1787000000105,
-      "tag": "0105_installation_network_policy_ceiling",
+      "tag": "0105_narrow_github_token_scopes",
       "breakpoints": true
     },
     {
       "idx": 106,
       "version": "7",
       "when": 1787000000106,
-      "tag": "0106_dynamic_installation_network_policy_ceiling",
+      "tag": "0106_installation_network_policy_ceiling",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1787000000107,
+      "tag": "0107_dynamic_installation_network_policy_ceiling",
       "breakpoints": true
     }
   ]
