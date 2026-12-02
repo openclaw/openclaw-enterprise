@@ -1133,8 +1133,9 @@ export async function runPlatformKerberos(t: TestContext) {
     secretId: string(secondKeytab.id),
   });
   await projectApproval(true);
+  // The first and unrelated Agents already have runtime credentials. The first has historical revisions.
+  await api("POST", `${secondPath}/runtime-credentials`, {});
   for (const target of [path, secondPath, otherPath]) {
-    await api("POST", `${target}/runtime-credentials`, {});
     const deployment = await api("POST", `${target}/deploy`, undefined, 202);
     await waitFor(
       "serving workload before uninstall",
@@ -1146,6 +1147,44 @@ export async function runPlatformKerberos(t: TestContext) {
       180000,
     );
   }
+  const harnessPods = async (targetTenant: string, targetAgent: string) =>
+    array(
+      object(
+        JSON.parse(
+          await kubectl(
+            "-n",
+            targetTenant,
+            "get",
+            "pods",
+            "-l",
+            `openclaw.dev/agent=${targetAgent},openclaw.dev/workload-role=agent`,
+            "-o",
+            "json",
+          ),
+        ),
+      ).items,
+    );
+  const runningHarness = async (targetTenant: string, targetAgent: string) => {
+    const live = (await harnessPods(targetTenant, targetAgent)).filter(
+      (pod) => !object(pod.metadata).deletionTimestamp && object(pod.status).phase === "Running",
+    );
+    assert.equal(live.length, 1, "expected one running Harness before uninstall");
+    return live[0]!;
+  };
+  const selected = [
+    { targetTenant: tenant, targetAgent: agentId },
+    { targetTenant: secondTenant, targetAgent: string(secondAgent.id) },
+  ];
+  // Prove the selectors find both live companions before relying on an empty result.
+  for (const { targetTenant, targetAgent } of selected) {
+    const pod = await runningHarness(targetTenant, targetAgent);
+    assert.ok(
+      array(object(pod.spec).containers).some((container) => container.name === "platform-tickets"),
+    );
+  }
+  const unrelatedUid = string(
+    object((await runningHarness(tenant, string(other.id))).metadata).uid,
+  );
   const unrelatedRevision = (await api("GET", otherPath)).activeRevisionId;
   assert.ok(unrelatedRevision);
   // Remove only this run's worker binding. A real Kubernetes authorization
@@ -1156,7 +1195,12 @@ export async function runPlatformKerberos(t: TestContext) {
     request("POST", `${path}/deploy`),
   ]);
   assert.equal(race[0]!.status, 202);
-  assert.ok(race[1]!.status === 202 || race[1]!.status === 400 || race[1]!.status === 409);
+  // Admission can win before the uninstall record commits. A later admission
+  // fails with the same hidden-resource response as other scope violations.
+  if (race[1]!.status !== 202) {
+    assert.equal(race[1]!.status, 404);
+    assert.equal(asRecord(race[1]!.body.error)?.code, "NOT_FOUND");
+  }
   await waitFor(
     "partial uninstall failure",
     async () => {
@@ -1191,22 +1235,20 @@ export async function runPlatformKerberos(t: TestContext) {
   assert.deepEqual(completed.remainingRevisions, []);
   assert.deepEqual(completed.remainingNamespaces, []);
   const assertRuntimeRemoved = async () => {
-    for (const targetTenant of [tenant, secondTenant]) {
-      for (const kind of ["pods", "secrets", "networkpolicies"]) {
+    const survivingPod = await runningHarness(tenant, string(other.id));
+    assert.equal(object(survivingPod.metadata).uid, unrelatedUid, "unrelated Harness was replaced");
+    for (const { targetTenant, targetAgent } of selected) {
+      assert.equal(
+        (await harnessPods(targetTenant, targetAgent)).length,
+        0,
+        "selected Harness still exists",
+      );
+      for (const kind of ["secrets", "networkpolicies"]) {
         const items = array(
           object(JSON.parse(await kubectl("-n", targetTenant, "get", kind, "-o", "json"))).items,
         );
         assert.ok(
-          !items.some((item) => {
-            const metadata = object(item.metadata);
-            const labels = asRecord(metadata.labels);
-            return (
-              String(metadata.name).startsWith("platform-") ||
-              (kind === "pods" &&
-                [agentId, secondAgent.id].includes(labels?.["openclaw.dev/agent"]) &&
-                labels?.["openclaw.dev/role"] === "agent")
-            );
-          }),
+          !items.some((item) => String(object(item.metadata).name).startsWith("platform-")),
           "uninstall must remove companion Pods, projected keytabs, and lease Secrets",
         );
       }
@@ -1245,7 +1287,9 @@ export async function runPlatformKerberos(t: TestContext) {
   const repeated = await api("POST", "/platform-drivers/tickets/uninstall");
   assert.equal(repeated.requestedAt, completed.requestedAt);
   const refused = await request("POST", `${path}/deploy`);
-  assert.ok(refused.status === 400 || refused.status === 409);
+  assert.equal(refused.status, 404);
+  assert.equal(asRecord(refused.body.error)?.code, "NOT_FOUND");
+  assert.equal((await api("GET", path)).id, agentId);
   t.diagnostic(
     "Two-Namespace uninstall, racing admission, RBAC cleanup retry, restart, repeated completion, source preservation, and unrelated workload checks passed.",
   );
