@@ -49,9 +49,9 @@ export function createApi(origin: string, key: string) {
     try {
       const signal = options?.signal ?? AbortSignal.timeout(30_000);
       const json = body === undefined ? undefined : JSON.stringify(body);
-      // Fetch can resend buffered bodies on HTTP 421. Give PUT a one-shot stream.
-      const putBody =
-        json !== undefined && method.toUpperCase() === "PUT" ? new Blob([json]) : undefined;
+      // Fetch can resend buffered bodies on HTTP 421. Send PUT and chat requests only once.
+      const oneShot = method.toUpperCase() === "PUT" || options?.response !== undefined;
+      const payload = json !== undefined && oneShot ? new Blob([json]) : undefined;
       response = await fetch(url, {
         method,
         redirect: "error",
@@ -62,10 +62,10 @@ export function createApi(origin: string, key: string) {
           connection: "close",
           "x-api-key": key,
           ...(body === undefined ? {} : { "content-type": "application/json" }),
-          ...(putBody ? { "content-length": String(putBody.size) } : {}),
+          ...(payload ? { "content-length": String(payload.size) } : {}),
         },
-        body: putBody?.stream() ?? json ?? null,
-        ...(putBody ? { duplex: "half" as const } : {}),
+        body: payload?.stream() ?? json ?? null,
+        ...(payload ? { duplex: "half" as const } : {}),
       });
     } catch (error) {
       const failure = error as Error & { cause?: NodeJS.ErrnoException };

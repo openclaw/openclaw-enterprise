@@ -1662,6 +1662,41 @@ test("smoke API refuses a redirect instead of resending its key", async (t) => {
   assert.deepEqual(requests, []);
 });
 
+for (const responseType of ["chat", "chat_stream"] as const) {
+  test(`smoke API sends ${responseType} only once on HTTP 421`, async (t) => {
+    let requests = 0;
+    const received: string[] = [];
+    const port = await listen(
+      t,
+      createServer((request, response) => {
+        requests += 1;
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.on("end", () => {
+          received.push(Buffer.concat(chunks).toString("utf8"));
+          response.writeHead(421).end("{}");
+        });
+      }),
+    );
+    const body = {
+      user: "smoke",
+      messages: [{ role: "user", content: "café" }],
+      ...(responseType === "chat_stream" ? { stream: true } : {}),
+    };
+    const api = createApi(`http://127.0.0.1:${port}`, "synthetic-smoke-key");
+    await assert.rejects(
+      api("POST", "/agents/agt_fixture/chat", body, {
+        response: responseType,
+        expectedStatus: 200,
+        signal: AbortSignal.timeout(5_000),
+      }),
+      { actual: 421, expected: 200 },
+    );
+    assert.equal(requests, 1);
+    assert.deepEqual(received, [JSON.stringify(body)]);
+  });
+}
+
 test("smoke API preserves an HTTP chat stream and its request ID", async (t) => {
   const stream = 'data: {"id":"chatcmpl_fixture"}\n\ndata: [DONE]\n\n';
   const port = await listen(
