@@ -101,12 +101,19 @@ configured public origin.
 | Verified MCP issuer metadata has `authorization_response_iss_parameter_supported: true` | `/oauth/callback`      | Require `iss` to match the saved issuer exactly.                                                    |
 | Verified MCP metadata omits the flag or sets it to `false`, or the Template is manual   | `/oauth/callback/<id>` | Require the exact saved callback path. If `iss` is present, it must match the saved issuer exactly. |
 
-For `<id>`, encode the full SHA-256 digest of the UTF-8 bytes of
-`JSON.stringify([issuer, authorizationUrl, tokenUrl])` as unpadded base64url. Use the
-exact saved strings. Scopes and API destinations do not affect the URL.
+For `<id>`, hash the UTF-8 bytes of `JSON.stringify([issuer, authorizationUrl, tokenUrl])`
+with SHA-256, using the exact saved strings. Encode the first 16 bytes of the digest
+as unpadded base64url. This gives a 22-character ID. Templates with the same three
+values share the path, regardless of scopes or API destinations. Reject the Template
+save if the Installation already uses that ID for a different combination of URLs.
 
-In the example above, register both callbacks with the one authorization server that
-serves teams A and B. Use separate registrations if it permits only one redirect URI.
+If both teams above use `https://login.example.org/authorize`, register these paths
+under OCC's public origin with their authorization server.
+
+- Team A uses `/oauth/callback/Xhul5EOFX0P5wrIuAh8-IA`.
+- Team B uses `/oauth/callback/9d3NAqq5rXwEuASGauSxYA`.
+
+Use separate registrations if the server permits only one redirect URI.
 The [distinct redirect URI defense](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.4.2.2)
 depends on each server accepting only its own exact callbacks. It fails if a server also
 accepts another server's callback, even under a different Client registration.
@@ -206,9 +213,11 @@ and lets OCC remove `hasOtherConnectionIssuer` and the per-session `issuerRequir
   consent without `iss` on the exact derived path with multiple issuers configured.
   Reject a mismatched `iss`, a swapped path or the wrong callback mode before secret
   access or token traffic. Verify the exact `redirect_uri` at authorization and exchange.
-- Show that editing scopes preserves the derived URL and changing any of the three URL
-  fields changes it. An edit during consent leaves the pending session on its saved path.
-  Verify that a session from before the switch must restart.
+- Reproduce both example paths. Vary each URL separately and verify that the path changes.
+  Editing scopes preserves the path. Force an ID collision between different combinations
+  and verify that OCC rejects the new version and preserves the original callback.
+- An edit during consent leaves the pending session on its saved path. Verify that a
+  session from before the switch must restart.
 - Keep the unapproved starter unusable. Exercise MCP discovery, including missing or
   changed metadata, an advertised but unlisted token URL, and a private MCP address.
   None can bypass approval by falling back to manual mode.
