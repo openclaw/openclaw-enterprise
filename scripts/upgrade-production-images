@@ -57,8 +57,16 @@ evidence directory; use --verbose to show native command output as well.
 EOF
 }
 
+reporting_failure=0
 warn() {
-  printf 'upgrade-production-images: %s\n' "$1" >&2
+  local diagnostic="upgrade-production-images: $1"
+  if ((reporting_failure)); then
+    # A failed diagnostic must preserve the chosen status and let EXIT cleanup
+    # report any further failures. Limit signal handling to this write.
+    (trap '' PIPE XFSZ; printf '%s\n' "$diagnostic" >&2 2>/dev/null) || true
+  else
+    printf '%s\n' "$diagnostic" >&2
+  fi
 }
 
 # A closed diagnostic pipe must not stop the upgrade or replace a native status.
@@ -71,9 +79,18 @@ progress() (
   printf 'Upgrade: %s%s\n' "$1" "${timestamp:+ [$timestamp]}" >&2 2>/dev/null || true
 )
 
+exit_with_errors() {
+  local status=$1 message
+  shift
+  reporting_failure=1
+  for message in "$@"; do
+    warn "$message"
+  done
+  exit "$status"
+}
+
 die() {
-  warn "$1"
-  exit "${2:-1}"
+  exit_with_errors "${2:-1}" "$1"
 }
 
 # Record only fixed operation/component labels and the native exit status.
@@ -1743,10 +1760,7 @@ No ${writer_qualifier}OCC writer was stopped; the old release keeps serving. Cor
     [[ -z "$message" ]] || failures+=("$message")
   done
   if [[ -n "${failures[*]+set}" ]]; then
-    for message in "${failures[@]:0:${#failures[@]}-1}"; do
-      warn "$message"
-    done
-    die "${failures[${#failures[@]}-1]}"
+    exit_with_errors 1 "${failures[@]}"
   fi
 }
 

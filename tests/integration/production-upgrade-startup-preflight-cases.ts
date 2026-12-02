@@ -839,6 +839,25 @@ exec "$0.fixture" "$@"
     }
   });
 
+  test("a disconnected diagnostic reader preserves the stopped migration handoff", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    assert.ok(realHelm);
+    const { f } = await separateMigrationFixture(t, fixture, realHelm, repository);
+
+    // Exit 3 tells the caller to keep both writers stopped for the separate migration.
+    await assert.rejects(f.runWithBrokenPipe(), { code: 3 });
+    const state = await f.state();
+    assert.deepEqual(await f.events(), ["scale-api", "scale-worker"]);
+    assert.deepEqual([state.api, state.worker], [0, 0]);
+    const handoff = await readEvidenceObject(f, "database-migration-handoff.json");
+    const worker = await readEvidenceObject(f, "worker-stop-confirmed.json");
+    assert.deepEqual(handoff.worker, { uid: worker.uid, generation: worker.generation });
+    assert.equal(state.helmSubmissions ?? 0, 0);
+    assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+  });
+
   test("Secret drift after handoff refuses the first migration apply", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -2368,6 +2387,33 @@ exec "$0.fixture" "$@"
     assert.equal(existsSync(join(f.evidence, "startup-preflight-passed")), false);
     assert.equal(existsSync(join(f.evidence, "preflight-blocked-original-worker")), false);
     await assertStoppedBeforeWriters(f, ["revision-read rev_old"]);
+  });
+
+  test("a disconnected diagnostic reader preserves all refusals through cleanup", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightPolicy: true,
+      preflightResults: {
+        api: { phase: "Failed", log: "API refused startup\n" },
+        worker: { phase: "Failed", log: "Worker refused startup\n" },
+      },
+      preflightFault: { target: "job.batch", mode: "delete-refused" },
+    });
+
+    // Both the first startup error and the warnings from EXIT cleanup use stderr.
+    await assert.rejects(f.runWithBrokenPipe(), { code: 1 });
+    assert.deepEqual(await f.events(), []);
+    assert.equal(await f.readEvidence("preflight-api.log"), "API refused startup\n");
+    assert.equal(await f.readEvidence("preflight-worker.log"), "Worker refused startup\n");
+    const errors = await f.readEvidence("preflight-cleanup.err");
+    for (const component of ["api", "worker", "migration"]) {
+      const job = await readEvidenceObject(f, `preflight-${component}-identity.json`);
+      assert.ok(typeof job.name === "string");
+      assert.ok(errors.includes(`job.batch/${job.name}:\nError from server (Forbidden)`));
+    }
+    const retained = requireRecoveryPreflight(await f.state());
+    assert.deepEqual(retained.deleted, []);
+    assert.equal(existsSync(join(f.evidence, ".upgrade-lock")), false);
   });
 
   test("kubectl log warnings do not reject a valid migration check", async (t) => {
