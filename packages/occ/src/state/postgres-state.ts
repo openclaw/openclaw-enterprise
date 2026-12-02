@@ -1582,6 +1582,39 @@ function prefixPattern(prefix: string): string {
   return `${prefix.replaceAll("_", "\\_")}%`;
 }
 
+/**
+ * Cap transaction-local millisecond GUC timeouts using `current_setting(name)` instead of
+ * scanning `pg_catalog.pg_settings` (which materializes every server GUC on every call).
+ * Preserves `0` as unlimited, unit-suffixed values (`ms`/`s`/`min`/`h`/`d`), tighter caller
+ * `SET LOCAL` values, and transaction-local scope (failing closed on unknown parameters).
+ */
+async function capLocalTimeoutsMs(
+  query: (
+    statement: string,
+    parameters?: readonly unknown[],
+  ) => Promise<{ rows: unknown[]; rowCount: number | null }>,
+  limits: readonly (readonly [name: string, maxMs: number])[],
+): Promise<void> {
+  const names = limits.map(([name]) => name);
+  const maximums = limits.map(([, maxMs]) => maxMs);
+  await query(
+    `SELECT pg_catalog.set_config(
+       limits.name,
+       CASE WHEN limits.current_ms = 0 THEN limits.maximum::text
+            ELSE LEAST(limits.current_ms, limits.maximum)::text END,
+       true
+     )
+     FROM (
+       SELECT
+         v.name,
+         v.maximum,
+         round(EXTRACT(EPOCH FROM pg_catalog.current_setting(v.name)::interval) * 1000)::bigint AS current_ms
+       FROM unnest($1::text[], $2::bigint[]) AS v(name, maximum)
+     ) AS limits`,
+    [names, maximums],
+  );
+}
+
 export class PostgresPlatformState implements PlatformStateStore {
   readonly auditSink: PlatformAuditSink;
   private readonly pool: PostgresPool;
@@ -1607,12 +1640,12 @@ export class PostgresPlatformState implements PlatformStateStore {
           work: async (state, context) => {
             if (auditWriteTimeoutMs !== undefined) {
               // A local setting leaves other transactions on the pooled connection unaffected.
-              await context.client.query(
-                `SELECT pg_catalog.set_config(name,
-                 CASE WHEN setting::integer = 0 THEN $1::text
-                      ELSE LEAST(setting::integer, $1::integer)::text END, true)
-               FROM pg_catalog.pg_settings WHERE name IN ('statement_timeout', 'lock_timeout')`,
-                [String(auditWriteTimeoutMs)],
+              await capLocalTimeoutsMs(
+                (statement, parameters) => context.client.query(statement, parameters),
+                [
+                  ["statement_timeout", auditWriteTimeoutMs],
+                  ["lock_timeout", auditWriteTimeoutMs],
+                ],
               );
             }
             await state.audit.append(event);
@@ -2024,17 +2057,26 @@ export class PostgresPlatformState implements PlatformStateStore {
           intent === "read"
             ? "SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended($1, 0))"
             : "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))";
-        // Respect a stricter caller limit and bound authority acquisition.
+        // Respect a stricter caller limit and bound authority acquisition without scanning
+        // pg_catalog.pg_settings. Materialize the prior value before calling set_config.
         const timeout = await context.client.query(
-          "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'lock_timeout'",
+          `WITH prev AS MATERIALIZED (
+             SELECT
+               raw,
+               round(EXTRACT(EPOCH FROM raw::interval) * 1000)::bigint AS current_ms
+             FROM (SELECT pg_catalog.current_setting('lock_timeout') AS raw) AS s
+           )
+           SELECT prev.raw AS setting,
+                  pg_catalog.set_config(
+                    'lock_timeout',
+                    CASE WHEN prev.current_ms = 0 THEN $1::text
+                         ELSE LEAST(prev.current_ms, $1::bigint)::text END,
+                    true
+                  )
+           FROM prev`,
+          [5000],
         );
         const previousLockTimeout = text(decodeQueryRows(timeout)[0] ?? {}, "setting");
-        await context.client.query(
-          `SELECT pg_catalog.set_config('lock_timeout',
-             CASE WHEN $1::integer = 0 THEN '5000'
-                  ELSE LEAST($1::integer, 5000)::text END, true)`,
-          [previousLockTimeout],
-        );
         await context.client.query(statement, [`native-account-security-v1:${installationId}`]);
         await context.client.query("SELECT pg_catalog.set_config('lock_timeout', $1, true)", [
           previousLockTimeout,
@@ -2059,14 +2101,13 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   async boundAgentAuditTransaction(unit: PlatformUnitOfWork): Promise<void> {
     // A caller can configure a lower timeout. Keep it for this transaction too.
-    await this.queryInTransaction(
-      unit,
-      `SELECT pg_catalog.set_config(name,
-          CASE WHEN setting::integer = 0 THEN maximum::text
-               ELSE LEAST(setting::integer, maximum)::text END, true)
-        FROM pg_catalog.pg_settings JOIN (VALUES
-          ('lock_timeout', 1000), ('statement_timeout', 3000), ('transaction_timeout', 5000)
-        ) AS limits(name, maximum) USING (name)`,
+    await capLocalTimeoutsMs(
+      (statement, parameters) => this.queryInTransaction(unit, statement, parameters),
+      [
+        ["lock_timeout", 1000],
+        ["statement_timeout", 3000],
+        ["transaction_timeout", 5000],
+      ],
     );
   }
 

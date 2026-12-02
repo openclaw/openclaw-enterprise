@@ -85,7 +85,8 @@
     "tests/integration/postgres-metrics-listener-capacity.test.ts",
     "tests/integration/postgres-private-secret-create.test.ts",
     "tests/integration/postgres-iam-durable-authority.test.ts",
-    "tests/integration/postgres-egress-replacement.test.ts"
+    "tests/integration/postgres-egress-replacement.test.ts",
+    "tests/integration/postgres-timeout-caps.test.ts"
   ],
   "files": [
     {
@@ -762,6 +763,12 @@
     },
     {
       "path": "tests/integration/postgres-egress-replacement.test.ts"
+    },
+    {
+      "path": "tests/integration/postgres-timeout-caps.test.ts",
+      "expectedTests": [
+        "PostgreSQL timeout caps avoid pg_catalog.pg_settings and preserve units, tighter SET LOCAL limits, and restoration"
+      ]
     }
   ]
 }
