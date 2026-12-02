@@ -144,9 +144,10 @@ refusal, set `eventId`, and release the event
 kubectl exec -n "$namespace" "$pod" -c gateway -- node /app/oce-plugins/oce-runtime-audit/sink.mjs retry "$eventId"
 ```
 
-Retry moves the event back to pending even if the queue is full. To confirm
-delivery, find the turn in the audit API by revision, session, and turn ID.
-The API assigns its own event ID.
+Retry moves the event back to pending even if the queue is full. The audit API
+assigns its own event ID. Match the action, revision, source, time, and any
+session, turn, or model IDs to the record you expected. If you cannot identify
+the specific event, delivery is unconfirmed.
 
 ### Agent runtime logs
 
