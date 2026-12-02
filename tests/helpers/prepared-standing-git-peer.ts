@@ -33,9 +33,11 @@ export function clockBehind(behindMs: number): Clock {
 
 export interface SelectedRepositories {
   allowStandingApproval?: true;
+  nativeGit?: "v1";
   selectedRepositoryIds: readonly string[];
   entries: readonly { repositoryRef: string; repositoryId: string; repository: string }[];
   permissions: Readonly<Record<string, "read" | "write">>;
+  additionalPermissions?: readonly Readonly<Record<string, "read" | "write">>[];
 }
 
 export async function standingGitOrigin(
@@ -61,7 +63,7 @@ export async function standingGitOrigin(
     ...(selection && {
       expectedRepositoryIds: selection.selectedRepositoryIds.map(Number),
       additionalRepositories: selection.entries.slice(1),
-      additionalPermissions: [selection.permissions],
+      additionalPermissions: [selection.permissions, ...(selection.additionalPermissions ?? [])],
     }),
   });
   const tls = gh.tls;
@@ -89,6 +91,7 @@ export async function standingGitOrigin(
               namespaceId,
               profiles: ["github-repository"],
               permissions: selection.permissions,
+              ...(selection.nativeGit && { nativeGit: selection.nativeGit }),
               ...(selection.allowStandingApproval && { allowStandingApproval: true }),
             },
           ],

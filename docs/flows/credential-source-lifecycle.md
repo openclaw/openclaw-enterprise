@@ -25,7 +25,7 @@ graph TD
   Select["<b>OCC</b><br/>Authorize create and validate optional Template"] --> Register["<b>TokenService</b><br/>Store credential and Source"]
   Register --> Associate["<b>OCC</b><br/>Grant creator access and audit"]
   Associate --> Kind{"Template-associated Source?"}
-  Kind -->|Yes| Discover["<b>OCC</b><br/>Resolve current Template for a selected Plugin Source"]
+  Kind -->|Yes| Discover["<b>OCC</b><br/>Resolve current Template for a Plugin or static Bearer model Source"]
   Kind -->|No, model preset| Admit["<b>OCC</b><br/>Authorize Sources and save policies"]
   Discover --> Admit
   Admit --> Target["<b>Compute</b><br/>Create idle Sandbox"]
@@ -83,11 +83,13 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 ### 2. Bind and admit an Agent revision
 
-`packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
+`packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-The caller selects a ready Source in the same Namespace for Harness authentication. OCC verifies ownership, the provider destination, and both caller and Agent permissions. Admission uses a valid saved network grant or derives [preset model requests](../reference/credential-sources/managed-static.md#native-model-requests) within the Installation ceiling. The revision stores the Source reference, network policy, and per-binding injection policies. OCC checks Plugin Driver requests against the current Source Template. The [native qualifier](../../apps/controller/src/composition/openshell-credential-admission.ts) compiles that policy against Sandbox defaults. OCC rejects ambiguous or unsupported policy before saving or queuing the revision.
+OCC checks the ready Source’s owner, Namespace and caller and Agent permissions. Saved grants or derived [model requests](../reference/credential-sources/managed-static.md#native-model-requests) must fit the Installation ceiling. Models require preset or Template approval. Plugins require current Template approval. [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) rejects ambiguous or unsupported policies.
 
-In the [Strands Box preview](strands-box-companion.md#managed-source-startup), the operator names a saved dedicated Codex Agent and a static OpenAI Source in `agentGrants`. On deployment, OCC saves the [same Responses rule](../../apps/controller/src/drivers/sandbox/strands-box-model.ts) with `subject: "agent"` in both policies. Worker authenticates the idle launcher before delivery and rechecks Source access before Compute releases that launch.
+[PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks the model’s static Bearer Template version through commit or returns `409`. The revision freezes the version and exact POST.
+
+[Strands Box](strands-box-companion.md#managed-source-startup) `agentGrants` pairs the dedicated Codex Agent with its preset OpenAI Source. Both policies grant [Responses](../../apps/controller/src/drivers/sandbox/strands-box-model.ts) to `subject: "agent"`. Worker authenticates the launcher before delivery and rechecks access before release.
 
 <a id="4-resolve-the-source-at-dispatch"></a>
 <a id="pending-native-integration"></a>
@@ -198,6 +200,12 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 ## Changelog
 
 - 2026-12-01 19:44: Describe recipient checks and rotation during repair. (authoring-run/bbd52bc2-e9a6-42d1-a313-7aff087631bb - 31fc7480fd7f7a6d378938f41959ef417135a58e)
+
+- 2026-12-01 19:31: Check model Template versions. (authoring-run/c448e5dd-0e62-4da9-a453-19e3e8bf47b9 - b0c2443501edaa95cab35a2506ba73bd905c6b49)
+
+- 2026-12-01 19:12: Distinguish Template admission from whole-Agent grants. (authoring-run/3bc4e7cf-4800-4f1d-8562-da2aa8c04d2b - 31fc7480fd7f7a6d378938f41959ef417135a58e)
+
+- 2026-11-30 23:35: Admit `static_bearer` Connection Template Sources for Dedicated Codex and Dedicated OpenClaw model authentication, pinning the approved Template version and narrowing to the exact inference request within the Installation ceiling. (authoring-run/2ae7ef4c-6245-41d1-846c-78ff86110d42 - bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db)
 
 - 2026-11-30 16:10: Link selected hosted plugin requests to their deployment flow. (authoring-run/9d8cdfc0-94ba-4b4e-b545-ae275cba9008 - a65a873c4208b6a452b9f58d51b219e920dc4bd7)
 
