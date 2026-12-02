@@ -124,6 +124,8 @@ A signature does not prove when the record was signed.
 A changed endpoint prevents delivery.
 
 Correct the cause of the refusal. Set `eventId` to the held ID.
+If the Agent queue or the event’s original scope is full, the event stays
+held. Retry after a pending event leaves the queue.
 
 ```sh
 kubectl exec -n "$namespace" "$pod" -c gateway -- node /app/oce-plugins/oce-runtime-audit/sink.mjs retry "$eventId"

@@ -33,6 +33,12 @@ const toolStorePruneMs = 3_600_000;
 const nativeAttemptEvictionRows = 8192;
 const sqliteFull = 13;
 
+// The scope expression is always SQL owned here (a bound parameter or the row being retried).
+function hasQueueSpace(scope) {
+  return `(SELECT count(*) FROM observations WHERE held_status IS NULL) < ${totalCapacity}
+    AND (SELECT count(*) FROM observations WHERE scope = ${scope} AND held_status IS NULL) < ${scopeCapacity}`;
+}
+
 function unixNow() {
   return Math.floor(Date.now() / 1000);
 }
@@ -109,6 +115,18 @@ function checkedPath(directory, filename, existingOnly = false) {
   return path;
 }
 
+// A retained queue may be opened by the retry CLI before its first new Gateway.
+function protectRetries(db) {
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS retry_needs_pending_slot
+    BEFORE UPDATE OF held_status ON observations
+    WHEN OLD.held_status IS NOT NULL AND NEW.held_status IS NULL AND NOT (${hasQueueSpace("NEW.scope")})
+    BEGIN
+      SELECT RAISE(ABORT, 'The queue is full. The event is still held. Retry when a slot is free.');
+    END;
+  `);
+}
+
 function openQueue(command, directory = defaultPaths.queueDirectory) {
   const path = checkedPath(directory, "observations.sqlite", !!command);
   const db = new DatabaseSync(path, {
@@ -125,6 +143,9 @@ function openQueue(command, directory = defaultPaths.queueDirectory) {
       throw new Error("Unsupported runtime audit queue format. Signed observations are required.");
     }
     if (command) {
+      if (command === "retry") {
+        protectRetries(db);
+      }
       return db;
     }
     db.exec(`
@@ -150,6 +171,7 @@ function openQueue(command, directory = defaultPaths.queueDirectory) {
       ) STRICT;
       PRAGMA user_version = 1;
     `);
+    protectRetries(db);
     return db;
   } catch (error) {
     db.close();
@@ -713,8 +735,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
   const db = openQueue(undefined, directory);
   const enqueue = db.prepare(`
     INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature)
-    SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM observations WHERE held_status IS NULL) < ?
-      AND (SELECT count(*) FROM observations WHERE scope = ? AND held_status IS NULL) < ?
+    SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${hasQueueSpace("?")}
   `);
   const alreadyQueued = db.prepare(`
     SELECT 1 FROM observations
@@ -932,9 +953,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
         row.body,
         row.verifier,
         row.signature,
-        totalCapacity,
         row.scope,
-        scopeCapacity,
       ).changes === 1
     );
   }
