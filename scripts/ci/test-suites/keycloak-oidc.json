@@ -33,6 +33,8 @@
       "path": "tests/integration/postgres-saved-oauth-connections.test.ts",
       "expectedTests": [
         "OAuth consent creates an owner-bound Source and refreshes it through the TokenService",
+        "manual consent and rotation keep each approved HTTPS endpoint without discovery",
+        "MCP verifies issuer metadata at consent and renews only at the original allowed endpoint",
         "OAuth callback persists issuer-granted initial scopes and refuses refresh escalation"
       ]
     }

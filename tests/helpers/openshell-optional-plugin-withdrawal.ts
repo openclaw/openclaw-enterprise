@@ -374,6 +374,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       issuer: googleSlot.issuer,
       displayName: "Google fixture client",
       clientId: randomUUID(),
+      allowedTokenUrls: [googleSlot.tokenEndpoint],
       tokenEndpointAuthMethod: "none",
     },
     201,

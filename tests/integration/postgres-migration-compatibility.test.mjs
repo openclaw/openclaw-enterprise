@@ -1826,6 +1826,7 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "preOAuthClientTokenUrls"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2630,6 +2631,7 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "preOAuthClientTokenUrls"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3389,10 +3391,10 @@ test(
     });
     const starter = (
       await db.app.query(
-        "SELECT t.id,v.issuer_verification FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
+        "SELECT t.id,v.callback_path FROM occ.connection_templates t JOIN occ.oauth_connection_template_versions v ON v.template_id=t.id AND v.version=t.current_oauth_version WHERE t.display_name='Google OAuth'",
       )
     ).rows[0];
-    assert.equal(starter.issuer_verification, null);
+    assert.equal(starter.callback_path, null);
     const matches = async (version) =>
       (
         await db.app.query("SELECT occ.oauth_client_matches_template($1,$2,$3,$4) AS matches", [
@@ -3404,12 +3406,16 @@ test(
       ).rows[0].matches;
     assert.equal(await matches(1), false, "the seeded version remains unverified");
     await db.app.query(
-      `INSERT INTO occ.oauth_connection_template_versions(template_id,version,issuer,mode,authorization_url,token_url,revocation_url,scopes,authorization_parameters,destinations,observed_metadata,issuer_verification,created_at)
-       SELECT template_id,2,issuer,mode,authorization_url,token_url,revocation_url,scopes,authorization_parameters,destinations,observed_metadata,'{"tokenEndpointAuthMethods":["none"]}'::jsonb,now()
+      `INSERT INTO occ.oauth_connection_template_versions(template_id,version,issuer,mode,authorization_url,token_url,revocation_url,scopes,authorization_parameters,destinations,observed_metadata,callback_path,created_at)
+       SELECT template_id,2,issuer,mode,authorization_url,token_url,revocation_url,scopes,authorization_parameters,destinations,observed_metadata,'/oauth/callback/Xhul5EOFX0P5wrIuAh8-IA',now()
        FROM occ.oauth_connection_template_versions WHERE template_id=$1 AND version=1`,
       [starter.id],
     );
-    assert.equal(await matches(2), true, "verified methods admit the same-issuer client");
+    assert.equal(
+      await matches(2),
+      false,
+      "a new version cannot authorize a URL on a legacy client",
+    );
     assert.deepEqual(
       (
         await db.migrator.query(
@@ -3418,6 +3424,83 @@ test(
       ).rows,
       [],
     );
+  },
+);
+
+test(
+  "OAuth token URL approval expires pending consent without inferring authority for old Clients",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "oauth_client_urls", { prefix: 106 });
+    const namespace = "ns_" + randomUUID();
+    const actor = "usr_" + randomUUID();
+    const client = "ccr_" + randomUUID();
+    await db.app.query(
+      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'OAuth fixture',now())",
+      ["ins_" + randomUUID()],
+    );
+    await db.app.query(
+      "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'OAuth fixture','ready',now())",
+      [namespace],
+    );
+    await db.app.query(
+      "INSERT INTO occ.iam_identities(id,kind,issuer,subject) VALUES($1,'principal','migration-fixture',$1)",
+      [actor],
+    );
+    const { template_id, issuer } = (
+      await db.app.query(
+        `INSERT INTO occ.oauth_connection_template_versions
+         (template_id,version,issuer,mode,authorization_url,token_url,scopes,authorization_parameters,destinations,issuer_verification,created_at)
+       SELECT template_id,2,issuer,mode,authorization_url,token_url,scopes,authorization_parameters,destinations,
+         '{"tokenEndpointAuthMethods":["none"]}'::jsonb,now()
+       FROM occ.oauth_connection_template_versions WHERE issuer='https://accounts.google.com' AND version=1
+       RETURNING template_id,issuer`,
+      )
+    ).rows[0];
+    await db.app.query(
+      `INSERT INTO occ.oauth_clients(id,kind,display_name,issuer,client_id,token_endpoint_auth_method,created_at)
+       VALUES($1,'oauth2','Public',$2,'public','none',now())`,
+      [client, issuer],
+    );
+    const state = createHash("sha256").update(randomUUID()).digest("hex");
+    await db.app.query(
+      `INSERT INTO occ.authentication_states(id,kind,namespace_id,actor_id,expires_at,created_at,
+           connection_template_id,connection_template_version,oauth_client_id,binding)
+       VALUES($1,'oauth_connection',$2,$3,now()+interval '10 minutes',now(),$4,2,$5,$6::jsonb)`,
+      [
+        state,
+        namespace,
+        actor,
+        template_id,
+        client,
+        JSON.stringify({
+          pkceVerifier: randomUUID(),
+          selectedScopes: [],
+          issuerRequired: false,
+          sessionId: randomUUID(),
+          redirectUri: "https://occ.test/oauth/callback",
+        }),
+      ],
+    );
+    assert.deepEqual(await runHistoryMigration(db, "production"), {
+      ok: true,
+      history: "preOAuthClientTokenUrls",
+    });
+    assert.equal(
+      (await db.app.query("SELECT id FROM occ.authentication_states WHERE id=$1", [state]))
+        .rowCount,
+      0,
+    );
+    const saved = await db.app.query(
+      `SELECT c.allowed_token_urls,v.callback_path,occ.oauth_client_matches_template($1,v.template_id,v.version,c.id) AS eligible
+       FROM occ.oauth_clients c CROSS JOIN occ.oauth_connection_template_versions v
+       WHERE c.id=$2 AND v.template_id=$3 AND v.version=2`,
+      [namespace, client, template_id],
+    );
+    assert.deepEqual(saved.rows, [
+      { allowed_token_urls: [], callback_path: null, eligible: false },
+    ]);
   },
 );
 
@@ -4905,6 +4988,7 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "preOAuthClientTokenUrls"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5056,6 +5140,7 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "preOAuthClientTokenUrls"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -5245,6 +5330,7 @@ test(
       [103, "preNamespaceParticipantsRan"],
       [104, "preNarrowGitHubTokenScopes"],
       [105, "preCredentialClientReceipts"],
+      [106, "preOAuthClientTokenUrls"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -5273,6 +5359,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [106, "CREATE TRIGGER"],
+                [105, "CREATE TRIGGER"],
                 [104, "ALTER TABLE"],
                 [103, "GRANT"],
                 [102, "CREATE FUNCTION"],
@@ -5316,6 +5404,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (prefix === 106) {
+          // Abort after the callback columns and index have been installed.
+          failAt = "";
         } else if (prefix === 104) {
           // Abort 0105 at its final ENABLE TRIGGER after DISABLE TRIGGER and the data updates ran.
           failAt = `IF EXISTS (

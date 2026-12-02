@@ -240,13 +240,81 @@ export async function withOAuthTransport<T>(
   }
 }
 
+/** Use the same issuer metadata checks when saving a Template and exchanging a code. */
+export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: OAuthTransport) {
+  if (!isTemplateOAuthUrl(issuer)) {
+    throw new ConnectionTemplateValidationError("issuer", "Use a valid HTTPS issuer.");
+  }
+  await pinEndpoint(issuer);
+  const metadata = await discoverAuthorizationServerMetadata(issuer, {
+    async fetchFn(url, init) {
+      const response = await fetch(url, init);
+      if (
+        response.ok &&
+        response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
+          "application/json"
+      ) {
+        throw new ConnectionTemplateValidationError(
+          "issuer",
+          "The issuer must return JSON metadata.",
+        );
+      }
+      return response;
+    },
+  });
+  if (
+    !metadata?.authorization_endpoint ||
+    !metadata.token_endpoint ||
+    metadata.issuer !== issuer ||
+    !isTemplateOAuthUrl(metadata.authorization_endpoint, true) ||
+    !isTemplateOAuthUrl(metadata.token_endpoint, true) ||
+    !metadata.response_types_supported.includes("code") ||
+    (metadata.grant_types_supported &&
+      !metadata.grant_types_supported.includes("authorization_code")) ||
+    (metadata.code_challenge_methods_supported &&
+      !metadata.code_challenge_methods_supported.includes("S256"))
+  ) {
+    throw new ConnectionTemplateValidationError(
+      "issuer",
+      "The selected issuer returned invalid OAuth metadata.",
+    );
+  }
+  const { authorization_endpoint: authorizationUrl, token_endpoint: tokenUrl } = metadata;
+  await pinEndpoint(authorizationUrl);
+  await pinEndpoint(tokenUrl);
+  const registrationUrl = metadata.registration_endpoint;
+  const revocationUrl =
+    "revocation_endpoint" in metadata ? metadata.revocation_endpoint : undefined;
+  if (registrationUrl) {
+    await pinEndpoint(registrationUrl);
+  }
+  if (revocationUrl) {
+    await pinEndpoint(revocationUrl);
+  }
+  return {
+    ...(registrationUrl ? { registrationUrl } : {}),
+    ...(revocationUrl ? { revocationUrl } : {}),
+    issuer: metadata.issuer,
+    ...(metadata.authorization_response_iss_parameter_supported === true && {
+      authorizationResponseIssParameterSupported: true,
+    }),
+    authorizationUrl,
+    tokenUrl,
+    ...(metadata.scopes_supported && { supportedScopes: metadata.scopes_supported }),
+    ...(metadata.token_endpoint_auth_methods_supported && {
+      tokenEndpointAuthMethods: metadata.token_endpoint_auth_methods_supported,
+    }),
+  };
+}
+
 export async function discoverMcpAuthorization(
   serverUrl: string,
   selectedIssuer?: string,
   signal?: AbortSignal,
   options?: OAuthTransportOptions,
 ): Promise<McpAuthorizationMetadata> {
-  async function discover({ fetch: readMetadata, pinEndpoint }: OAuthTransport) {
+  async function discover(transport: OAuthTransport) {
+    const readMetadata = transport.fetch;
     const server = new URL(serverUrl);
     mcpCredentialEndpoint(server);
     const initial = await readMetadata(
@@ -296,50 +364,7 @@ export async function discoverMcpAuthorization(
         "Choose an issuer advertised by this protected resource.",
       );
     }
-    await pinEndpoint(issuer);
-    const metadata = await discoverAuthorizationServerMetadata(issuer, { fetchFn: readMetadata });
-    if (
-      !metadata?.authorization_endpoint ||
-      !metadata.token_endpoint ||
-      metadata.issuer !== issuer ||
-      !isTemplateOAuthUrl(metadata.authorization_endpoint, true) ||
-      metadata.token_endpoint.length > 2048 ||
-      !isTemplateOAuthUrl(metadata.token_endpoint, true) ||
-      !metadata.response_types_supported.includes("code") ||
-      (metadata.grant_types_supported &&
-        !metadata.grant_types_supported.includes("authorization_code")) ||
-      (metadata.code_challenge_methods_supported &&
-        !metadata.code_challenge_methods_supported.includes("S256"))
-    ) {
-      throw new ConnectionTemplateValidationError(
-        "issuer",
-        "The selected issuer returned invalid OAuth metadata.",
-      );
-    }
-    const { authorization_endpoint: authorizationUrl, token_endpoint: tokenUrl } = metadata;
-    await pinEndpoint(authorizationUrl);
-    await pinEndpoint(tokenUrl);
-    const registrationUrl = metadata.registration_endpoint;
-    const revocationUrl =
-      "revocation_endpoint" in metadata ? metadata.revocation_endpoint : undefined;
-    if (registrationUrl) {
-      await pinEndpoint(registrationUrl);
-    }
-    if (revocationUrl) {
-      await pinEndpoint(revocationUrl);
-    }
-    return {
-      ...(registrationUrl ? { registrationUrl } : {}),
-      ...(revocationUrl ? { revocationUrl } : {}),
-      ...observed,
-      issuer: metadata.issuer,
-      authorizationUrl,
-      tokenUrl,
-      ...(metadata.scopes_supported && { supportedScopes: metadata.scopes_supported }),
-      ...(metadata.token_endpoint_auth_methods_supported && {
-        tokenEndpointAuthMethods: metadata.token_endpoint_auth_methods_supported,
-      }),
-    };
+    return { ...observed, ...(await discoverMcpIssuer(issuer, transport)) };
   }
   return withOAuthTransport(
     "mcp",

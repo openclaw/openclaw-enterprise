@@ -668,6 +668,7 @@ test(
       displayName: "Public OAuth client",
       issuer: oauthEndpoints.issuer,
       clientId: randomUUID(),
+      allowedTokenUrls: [oauthEndpoints.tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(client.statusCode, 201, client.body);

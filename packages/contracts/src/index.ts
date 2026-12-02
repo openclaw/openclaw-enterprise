@@ -205,6 +205,7 @@ export {
   normalizeConnectionDestinations,
   normalizeStaticKeyDestinations,
   validateConnectionTemplateAuthorization,
+  validateOAuthUrl,
   validateConnectionTemplateDestinations,
 } from "./connection-templates.ts";
 export type { ComputePreparationFailureEvidence } from "./compute-preparation.ts";
@@ -2016,6 +2017,7 @@ export type {
   OAuthClientSecretInstance,
   GitHubAppClientSecretInstance,
   CredentialClientSecretInstance,
+  CredentialClientSecretRegistration,
   TokenServiceSourceInstance,
   SourceLifecycleConfig,
   SourceRegistrationInput,

@@ -32,6 +32,7 @@ interface CredentialClientRegistration {
 
 /** An independent client registration for one OAuth issuer. */
 export interface OAuthClient extends CredentialClientRegistration {
+  readonly allowedTokenUrls: readonly string[];
   readonly kind: "oauth2";
   readonly issuer: string;
   readonly clientId: string;
@@ -58,6 +59,7 @@ export interface McpAuthorizationMetadata {
   readonly tokenUrl?: string;
   readonly revocationUrl?: string;
   readonly registrationUrl?: string;
+  readonly authorizationResponseIssParameterSupported?: boolean;
   readonly supportedScopes?: readonly string[];
   readonly tokenEndpointAuthMethods?: readonly string[];
 }
@@ -74,10 +76,8 @@ export interface ConnectionTemplateValues {
   readonly destinations: readonly ConnectionEndpoint[];
   readonly mcp?: { readonly serverUrl: string; readonly resource: string };
   readonly observed?: McpAuthorizationMetadata;
-  /** Present only after the issuer metadata verifies this immutable version's endpoints. */
-  readonly issuerVerification?: {
-    readonly tokenEndpointAuthMethods: readonly OAuthClientAuthMethod[];
-  };
+  /** False until an administrator saves the settings, including for seeded starters. */
+  readonly approved: boolean;
 }
 
 export interface StaticKeyTemplateValues {
@@ -93,6 +93,8 @@ export type ConnectionTemplateVersion =
       readonly createdAt: string;
     });
 export interface OAuthConnectionTemplateVersion extends ConnectionTemplateValues {
+  /** Read-only API value when OCC has a configured public origin. */
+  readonly redirectUri?: string;
   readonly templateId: string;
   readonly version: number;
   readonly createdAt: string;
@@ -132,7 +134,36 @@ export class ConnectionTemplateValidationError extends Error {
   }
 }
 
-/** Validate immutable OAuth settings before OCC registers a client. */
+/** Compare the issuer exactly. An approved token URL must survive transport parsing unchanged. */
+export function validateOAuthUrl(
+  field: "issuer" | "authorizationUrl" | "tokenUrl" | "revocationUrl",
+  value: string,
+): void {
+  if (
+    typeof value !== "string" ||
+    value.length > 2048 ||
+    !/^https:\/\/[^/?#@\s\\]+(?:[/?][^#\s\\]*)?$/.test(value) ||
+    !URL.canParse(value) ||
+    (field === "issuer" && value.includes("?"))
+  ) {
+    throw new ConnectionTemplateValidationError(
+      field,
+      `${field} must be a valid HTTPS URL without userinfo or a fragment${field === "issuer" ? " or query." : "."}`,
+    );
+  }
+  const url = new URL(value);
+  if (
+    url.hostname.includes("*") ||
+    url.port === "0" ||
+    (field === "tokenUrl" && url.href !== value)
+  ) {
+    throw new ConnectionTemplateValidationError(
+      field,
+      "Use an exact HTTPS endpoint in its serialized URL form.",
+    );
+  }
+}
+
 export function validateConnectionTemplateAuthorization(
   values: Pick<
     ConnectionTemplateValues,
@@ -144,27 +175,23 @@ export function validateConnectionTemplateAuthorization(
     if (value === undefined) {
       continue;
     }
-    if (
-      !/^https:\/\/[^/?#@\s\\]+(?:[/?][^#\s\\]*)?$/.test(value) ||
-      !URL.canParse(value) ||
-      (field === "issuer" && value.includes("?"))
-    ) {
-      throw new ConnectionTemplateValidationError(
-        field,
-        `${field} must be a valid HTTPS URL without userinfo or a fragment${field === "issuer" ? " or query." : "."}`,
-      );
-    }
+    validateOAuthUrl(field, value);
   }
-  if ([...new URL(values.authorizationUrl).searchParams.keys()].some(isFlowOwnedOAuthParameter)) {
+  const endpointParameters = new URL(values.authorizationUrl).searchParams;
+  if ([...endpointParameters.keys()].some(isFlowOwnedOAuthParameter)) {
     throw new ConnectionTemplateValidationError(
       "authorizationUrl",
       "The authorization URL contains a parameter that the OAuth flow supplies.",
     );
   }
-  if (Object.keys(values.authorizationParameters).some(isFlowOwnedOAuthParameter)) {
+  if (
+    Object.keys(values.authorizationParameters).some(
+      (name) => isFlowOwnedOAuthParameter(name) || endpointParameters.has(name),
+    )
+  ) {
     throw new ConnectionTemplateValidationError(
       "authorizationParameters",
-      "The template cannot override a parameter that the OAuth flow supplies.",
+      "The template cannot override a parameter from the authorization URL or OAuth flow.",
     );
   }
 }
@@ -341,8 +368,11 @@ export function connectionValuesChanged(
     current.authorizationUrl !== next.authorizationUrl ||
     current.tokenUrl !== next.tokenUrl ||
     current.revocationUrl !== next.revocationUrl ||
-    current.issuerVerification?.tokenEndpointAuthMethods.join(",") !==
-      next.issuerVerification?.tokenEndpointAuthMethods.join(",") ||
+    current.approved !== next.approved ||
+    current.observed?.authorizationResponseIssParameterSupported !==
+      next.observed?.authorizationResponseIssParameterSupported ||
+    current.observed?.tokenEndpointAuthMethods?.join(",") !==
+      next.observed?.tokenEndpointAuthMethods?.join(",") ||
     !sameDestinations(current.destinations, next.destinations) ||
     current.scopes.length !== next.scopes.length ||
     current.scopes.some((scope, index) => scope !== next.scopes[index]) ||
@@ -381,7 +411,6 @@ export interface ConnectionSession {
   /** Server-private PKCE state, erased when the callback consumes the attempt. */
   readonly pkceVerifier: string;
   readonly selectedScopes: readonly string[];
-  readonly issuerRequired: boolean;
   readonly sessionId: string;
   readonly redirectUri: string;
   readonly actorId: string;

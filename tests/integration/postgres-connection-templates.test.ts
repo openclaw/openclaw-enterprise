@@ -28,39 +28,7 @@ const tokenUrl = issuer + "/token";
 const options = {
   label: "connection-templates",
   authSecret: "connection-templates-test-session-secret",
-  controllerOptions: {
-    oauthIssuer: oauthIssuerWithTransport({
-      resolveHost: async () => [{ address: "1.1.1.1", family: 4 }],
-      async fetchMetadata(value) {
-        const url = new URL(String(value));
-        if (url.origin === issuer) {
-          return Response.json({
-            issuer,
-            authorization_endpoint: issuer + "/authorize",
-            token_endpoint: tokenUrl,
-            revocation_endpoint: issuer + "/revoke",
-            response_types_supported: ["code"],
-            token_endpoint_auth_methods_supported: [
-              "none",
-              "client_secret_basic",
-              "client_secret_post",
-            ],
-          });
-        }
-        if (url.origin === "https://accounts.google.com") {
-          return Response.json({
-            issuer: url.origin,
-            authorization_endpoint: url.origin + "/o/oauth2/v2/auth",
-            token_endpoint: "https://oauth2.googleapis.com/token",
-            revocation_endpoint: "https://oauth2.googleapis.com/revoke",
-            response_types_supported: ["code"],
-            token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post"],
-          });
-        }
-        return new Response(null, { status: 404 });
-      },
-    }),
-  },
+  appOptions: { publicOrigin: "https://console.oce.localhost" },
 };
 const clientStoreIdentity = randomUUID();
 const clientInput = (namespaceId?: string) => ({
@@ -69,6 +37,7 @@ const clientInput = (namespaceId?: string) => ({
   issuer,
   displayName: "Example OAuth application",
   clientId: randomUUID(),
+  allowedTokenUrls: [tokenUrl],
   tokenEndpointAuthMethod: "client_secret_basic" as const,
   clientSecret: randomUUID(),
 });
@@ -333,7 +302,7 @@ test(
   "the Installation starts with an editable Google OAuth template and preserves saved destination versions",
   requiresPostgres,
   async (t) => {
-    const { inject, state, pool } = await createPostgresAgentApp(t, options);
+    const { inject, controller, principal, state, pool } = await createPostgresAgentApp(t, options);
     const list = await inject("GET", "/connection-templates");
     assert.equal(list.statusCode, 200, list.body);
     const templates: ConnectionTemplate[] = list.json().data;
@@ -345,6 +314,8 @@ test(
     assert.ok(seed);
     const version = seed.current;
     assert.equal(version.mode, "manual");
+    assert.equal(version.approved, false);
+    assert.equal(version.redirectUri, undefined);
     assert.equal(version.issuer, "https://accounts.google.com");
     assert.equal("oauthClientId" in version, false);
     assert.deepEqual(version.scopes, []);
@@ -366,6 +337,33 @@ test(
     // Run the destructive version checks on a Namespace copy so this database stays reusable.
     const ns = await inject("POST", "/namespaces", { name: "Google API test " + randomUUID() });
     assert.equal(ns.statusCode, 201, ns.body);
+    const namespaceId = ns.json().data.id;
+    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+    await installClientOwner(controller, state);
+    const matching = await inject("POST", "/credential-clients", {
+      kind: "oauth2",
+      issuer: version.issuer,
+      clientId: randomUUID(),
+      displayName: "Starter client",
+      allowedTokenUrls: [version.tokenUrl],
+      tokenEndpointAuthMethod: "none",
+    });
+    assert.equal(matching.statusCode, 201, matching.body);
+    const connections = "/namespaces/" + namespaceId + "/connections";
+    const choices = await inject(
+      "GET",
+      connections + "/oauth-clients?connectionTemplateId=" + seed.id,
+    );
+    assert.deepEqual(choices.json().data, []);
+    const denied = await inject("POST", connections, {
+      connectionTemplateId: seed.id,
+      oauthClientId: matching.json().data.id,
+    });
+    assert.notEqual(denied.statusCode, 201);
+    assert.equal(
+      (await inject("DELETE", "/credential-clients/" + matching.json().data.id)).statusCode,
+      204,
+    );
     const google = {
       displayName: "Google Workspace account",
       mode: version.mode,
@@ -429,11 +427,59 @@ test(
 );
 
 test(
+  "manual callbacks identify the exact issuer and endpoints across immutable versions",
+  requiresPostgres,
+  async (t) => {
+    const { inject, pool } = await createPostgresAgentApp(t, options);
+    const team = {
+      ...manual,
+      issuer: "https://login.example.org",
+      authorizationUrl: "https://login.example.org/authorize",
+      tokenUrl: "https://tokens.example.org/team-a/token",
+    };
+    const created = await inject("POST", "/connection-templates", team);
+    assert.equal(created.statusCode, 201, created.body);
+    const { id, current } = created.json().data;
+    const prefix = options.appOptions.publicOrigin + "/oauth/callback/";
+    assert.equal(current.redirectUri, prefix + "Xhul5EOFX0P5wrIuAh8-IA");
+    assert.equal(current.approved, true);
+    const update = async (changes: Partial<typeof team>) => {
+      const result = await inject("PATCH", "/connection-templates/" + id, { ...team, ...changes });
+      assert.equal(result.statusCode, 200, result.body);
+      return result.json().data.current.redirectUri;
+    };
+    assert.equal(await update({ scopes: ["different"] }), current.redirectUri);
+    assert.notEqual(await update({ issuer: team.issuer + "/tenant" }), current.redirectUri);
+    assert.notEqual(
+      await update({ authorizationUrl: team.authorizationUrl + "?tenant=B" }),
+      current.redirectUri,
+    );
+    assert.equal(
+      await update({ tokenUrl: "https://tokens.example.org/team-b/token" }),
+      prefix + "9d3NAqq5rXwEuASGauSxYA",
+    );
+
+    // Force an otherwise impractical digest collision at the persistence boundary.
+    await assert.rejects(
+      pool.query(
+        `INSERT INTO occ.oauth_connection_template_versions
+       (template_id,version,issuer,mode,authorization_url,token_url,scopes,authorization_parameters,destinations,created_at,callback_path)
+       SELECT template_id,6,issuer,mode,authorization_url,token_url||'/other',scopes,authorization_parameters,destinations,now(),callback_path
+       FROM occ.oauth_connection_template_versions WHERE template_id=$1 AND version=1`,
+        [id],
+      ),
+      { code: "23505", constraint: "oauth_template_callback_collision" },
+    );
+    assert.equal(await update({}), current.redirectUri);
+  },
+);
+
+test(
   "an administrator registers independent OAuth clients and Namespace consent discovers compatible choices",
   requiresPostgres,
   async (t) => {
     const { app, controller, inject, pool, state } = await createPostgresAgentApp(t, options);
-    const { core, driver } = await installClientOwner(controller, state);
+    const { core, driver, owner } = await installClientOwner(controller, state);
     const namespace = await inject("POST", "/namespaces", { name: `Client scope ${randomUUID()}` });
     const peer = await inject("POST", "/namespaces", { name: `Client peer ${randomUUID()}` });
     assert.equal(namespace.statusCode, 201, namespace.body);
@@ -468,6 +514,21 @@ test(
       payload: input,
     });
     assert.equal(denied.statusCode, 403, denied.body);
+    for (const allowedTokenUrls of [
+      undefined,
+      [],
+      [tokenUrl, tokenUrl],
+      [issuer],
+      ["http://tokens.test/token"],
+      [tokenUrl + "#"],
+      ["https://user:pass@tokens.test/token"],
+      ["https://*.test/token"],
+      [issuer + "/other/../token"],
+    ]) {
+      const result = await inject("POST", "/credential-clients", { ...input, allowedTokenUrls });
+      assert.equal(result.statusCode, 400, result.body);
+    }
+    const register = t.mock.method(owner, "registerClientSecret");
     const invalid = await inject("POST", "/credential-clients", {
       ...input,
       tokenEndpointAuthMethod: "private_key_jwt",
@@ -478,6 +539,26 @@ test(
     assert.equal(created.statusCode, 201, created.body);
     const global = created.json().data;
     assert.equal(global.issuer, issuer);
+    const edited = await inject("POST", "/credential-clients/" + global.id + "/rotate", {
+      kind: "oauth2",
+      clientSecret: randomUUID(),
+      allowedTokenUrls: [issuer + "/other"],
+    });
+    assert.equal(edited.statusCode, 400, edited.body);
+    await assert.rejects(
+      pool.query("UPDATE occ.oauth_clients SET allowed_token_urls=$1 WHERE id=$2", [
+        [issuer + "/other"],
+        global.id,
+      ]),
+      { code: "42501" },
+    );
+    assert.deepEqual(global.allowedTokenUrls, [tokenUrl]);
+    assert.partialDeepStrictEqual(register.mock.calls[0]?.arguments[0], {
+      id: global.id,
+      kind: "oauth2",
+      issuer,
+      allowedTokenUrls: [tokenUrl],
+    });
     assert.equal("tokenUrl" in global, false);
     assert.equal("revocationUrl" in global, false);
     assert.equal(created.body.includes(input.clientSecret), false);
@@ -515,14 +596,17 @@ test(
     assert.deepEqual(await eligible(namespaceId), [global.id, scoped.json().data.id].sort());
     assert.deepEqual(await eligible(peer.json().data.id), [global.id]);
     assert.equal((await inject("GET", `/namespaces/${namespaceId}/secrets`)).json().data.length, 0);
+    const beforePublic = register.mock.calls.length;
     const pub = await inject("POST", "/credential-clients", {
       kind: "oauth2",
       issuer,
       displayName: "Public client",
       clientId: randomUUID(),
+      allowedTokenUrls: [tokenUrl],
       tokenEndpointAuthMethod: "none",
     });
     assert.equal(pub.statusCode, 201, pub.body);
+    assert.equal(register.mock.calls.length, beforePublic);
     assert.equal(
       await controller.withOAuthClientSecret(pub.json().data, async (value) => value),
       undefined,
@@ -569,6 +653,7 @@ function reservedClient(namespaceId: string, tokenServiceInstanceId: string) {
     kind: "oauth2" as const,
     namespaceId,
     displayName: "External Client reference",
+    allowedTokenUrls: [tokenUrl],
     issuer,
     clientId: randomUUID(),
     tokenEndpointAuthMethod: "client_secret_basic" as const,

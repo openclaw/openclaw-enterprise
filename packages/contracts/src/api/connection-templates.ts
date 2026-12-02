@@ -45,10 +45,7 @@ export const ConnectionDestinationsSchema = Type.Array(
   { minItems: 1 },
 );
 
-const Meta = Type.Object(
-  { requestId: RequestId, redirectUri: Type.Optional(Type.String()) },
-  { additionalProperties: false },
-);
+const Meta = Type.Object({ requestId: RequestId }, { additionalProperties: false });
 const DisplayName = Type.String({ minLength: 1, maxLength: 200 });
 const ClientSecret = Type.String({ minLength: 1, maxLength: 4096, writeOnly: true });
 const AuthMethod = Type.Union([
@@ -131,6 +128,12 @@ const createCredentialClient = Type.Object(
     kind: Type.Literal("oauth2"),
     ...oauthRegistration,
     issuer: HttpsUrl,
+    allowedTokenUrls: Type.Array(HttpsUrl, {
+      minItems: 1,
+      uniqueItems: true,
+      description:
+        "Exact HTTPS token URLs approved for this Client, including path and query. The list stays fixed through secret rotation.",
+    }),
     clientSecret: Type.Optional(ClientSecret),
   },
   strict,
@@ -167,6 +170,7 @@ const Observed = Type.Object(
     registrationUrl: Type.Optional(HttpsUrl),
     supportedScopes: Type.Optional(Type.Array(OAuthScope)),
     tokenEndpointAuthMethods: Type.Optional(Type.Array(Type.String())),
+    authorizationResponseIssParameterSupported: Type.Optional(Type.Boolean()),
   },
   strict,
 );
@@ -175,6 +179,11 @@ export const OAuthClientSchema = Type.Object(
     kind: Type.Literal("oauth2"),
     ...oauthRegistration,
     issuer: HttpsUrl,
+    allowedTokenUrls: Type.Array(HttpsUrl, {
+      uniqueItems: true,
+      readOnly: true,
+      description: "An empty list prevents code exchange and renewal.",
+    }),
     id: CredentialClientId,
     createdAt: Type.String(),
   },
@@ -206,15 +215,15 @@ export const OAuthConnectionTemplateVersionSchema = Type.Object(
     authorizationParameters: Parameters,
     mcp: Type.Optional(Type.Object({ serverUrl: HttpsUrl, resource: HttpsUrl }, strict)),
     observed: Type.Optional(Observed),
-    issuerVerification: Type.Optional(
-      Type.Object(
-        { tokenEndpointAuthMethods: Type.Array(AuthMethod) },
-        {
-          ...strict,
-          description:
-            "Present only after issuer metadata verifies this version's OAuth endpoints.",
-        },
-      ),
+    approved: Type.Boolean({
+      readOnly: true,
+      description: "An administrator saved these settings for consent.",
+    }),
+    redirectUri: Type.Optional(
+      Type.String({
+        readOnly: true,
+        description: "Register this exact callback URI with the authorization server.",
+      }),
     ),
   },
   { $id: "OAuthConnectionTemplateVersion", title: "OAuth connection template version", ...strict },

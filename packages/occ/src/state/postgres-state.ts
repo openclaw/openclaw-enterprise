@@ -1191,6 +1191,7 @@ function referencedBindingIds(
  * name is taken, so naming the kind discloses nothing new.
  */
 const NAME_CONFLICTS: Readonly<Record<string, string>> = Object.freeze({
+  oauth_template_callback_collision: "This callback belongs to different OAuth endpoints.",
   agents_namespace_id_name_unique: AGENT_NAME_CONFLICT,
   secrets_namespace_id_name_unique: SECRET_NAME_CONFLICT,
   presets_namespace_id_name_unique: PRESET_NAME_CONFLICT,

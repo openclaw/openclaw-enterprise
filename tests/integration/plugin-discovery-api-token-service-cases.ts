@@ -136,6 +136,7 @@ export async function discoversTokenServiceAccountApps(t: TestContext) {
         issuer,
         displayName: "External application",
         clientId: "public-fixture-client",
+        allowedTokenUrls: [issuer + "/token"],
         tokenEndpointAuthMethod: "none",
       },
     }),

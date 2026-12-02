@@ -1,4 +1,9 @@
-import type { AuditEvent, OccApiOperationId } from "@openclaw-enterprise/contracts";
+import { connectionCallbackPath } from "@openclaw-enterprise/occ";
+import type {
+  AuditEvent,
+  OccApiOperationId,
+  ConnectionTemplate,
+} from "@openclaw-enterprise/contracts";
 import type {
   CreateConnectionTemplateInput,
   CreateCredentialClientInput,
@@ -11,9 +16,24 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 
 import type { discoverMcpAuthorization } from "../connections/mcp-discovery.ts";
 
+export function withConnectionCallback(
+  template: ConnectionTemplate,
+  publicOrigin: string | undefined,
+): ConnectionTemplate {
+  const version = template.current;
+  if (!publicOrigin || version.mode === "static" || !version.approved) {
+    return template;
+  }
+  return {
+    ...template,
+    current: { ...version, redirectUri: publicOrigin + connectionCallbackPath(version) },
+  };
+}
+
 type TemplateHandler = (input: {
   controller: OpenClawController;
-  meta: { requestId: string; redirectUri?: string };
+  meta: { requestId: string };
+  publicOrigin: string | undefined;
   holdSession?: (state: PlatformUnitOfWork) => Promise<void>;
   discover: typeof discoverMcpAuthorization;
   actorId: string;
@@ -25,12 +45,15 @@ type TemplateHandler = (input: {
 }) => Promise<void>;
 
 export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, TemplateHandler>> = {
-  async listConnectionTemplates({ meta, controller, actorId, reply }) {
-    const data = await controller.listConnectionTemplates(actorId);
+  async listConnectionTemplates({ publicOrigin, meta, controller, actorId, reply }) {
+    const data = (await controller.listConnectionTemplates(actorId)).map((template) =>
+      withConnectionCallback(template, publicOrigin),
+    );
     reply.send({ data, meta });
   },
   async createConnectionTemplate({
     holdSession,
+    publicOrigin,
     meta,
     discover,
     controller,
@@ -46,15 +69,16 @@ export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, Templ
       (connectionTemplateId) => mutationEvent({ connectionTemplateId }),
       holdSession,
     );
-    reply.status(201).send({ data: created, meta });
+    reply.status(201).send({ data: withConnectionCallback(created, publicOrigin), meta });
   },
-  async getConnectionTemplate({ meta, controller, actorId, request, reply }) {
+  async getConnectionTemplate({ publicOrigin, meta, controller, actorId, request, reply }) {
     const { connectionTemplateId } = request.params as { connectionTemplateId: string };
     const template = await controller.getConnectionTemplate(actorId, connectionTemplateId);
-    reply.send({ data: template, meta });
+    reply.send({ data: withConnectionCallback(template, publicOrigin), meta });
   },
   async updateConnectionTemplate({
     holdSession,
+    publicOrigin,
     meta,
     discover,
     controller,
@@ -72,7 +96,7 @@ export const connectionTemplateHandlers: Partial<Record<OccApiOperationId, Templ
       mutationEvent({ connectionTemplateId }),
       holdSession,
     );
-    reply.send({ data: updated, meta });
+    reply.send({ data: withConnectionCallback(updated, publicOrigin), meta });
   },
   async deleteConnectionTemplate({
     holdSession,

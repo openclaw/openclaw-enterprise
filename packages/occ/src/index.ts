@@ -1,3 +1,4 @@
+export { CONNECTION_CALLBACK_PATH, connectionCallbackPath } from "./oauth-template.ts";
 export { OpenClawController } from "./controller.ts";
 export type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 export type { LegacyCredentialSourceMetadata } from "./credential-source-metadata.ts";

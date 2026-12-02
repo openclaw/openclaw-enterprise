@@ -32,6 +32,11 @@ import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
 import type { OAuthIssuerOperations } from "./connection-administration.ts";
+import {
+  connectionCallbackPath,
+  matchesOAuthTemplate,
+  requiresCallbackIssuer,
+} from "./oauth-template.ts";
 import { exactNamespace, lockNamespace } from "./resource-scope.ts";
 
 export interface StartNamespaceConnectionInput {
@@ -40,9 +45,10 @@ export interface StartNamespaceConnectionInput {
   readonly namespaceId: string;
   readonly connectionTemplateId: string;
   readonly oauthClientId: string;
-  readonly redirectUri: string;
+  readonly publicOrigin: string;
 }
 export interface CompleteNamespaceConnectionInput {
+  readonly redirectUri: string;
   readonly sessionId: string;
   readonly iss?: string;
   readonly state: string;
@@ -206,8 +212,9 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         input.oauthClientId,
       );
       await connectionOwnerPolicy(state, input.namespaceId);
+      const redirectUri = input.publicOrigin + connectionCallbackPath(version);
       const started = startBrowserAuthorization(
-        browserAuthorizationRequest(version, client, input.redirectUri, selectedScopes),
+        browserAuthorizationRequest(version, client, redirectUri, selectedScopes),
       );
       const createdAt = deps.timestamp();
       const expiresAt = new Date(Date.parse(createdAt) + CONNECTION_SESSION_TTL_MS).toISOString();
@@ -216,10 +223,9 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         id: createHash("sha256").update(started.state).digest("hex"),
         namespaceId: input.namespaceId,
         sessionId: input.sessionId,
-        redirectUri: input.redirectUri,
+        redirectUri,
         selectedScopes,
         pkceVerifier: started.pkceVerifier,
-        issuerRequired: await state.connectionTemplates.hasOtherConnectionIssuer(version.issuer),
         actorId: principalId,
         connectionTemplateId: template.id,
         connectionTemplateVersion: version.version,
@@ -279,21 +285,20 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
           session.connectionTemplateId,
           session.connectionTemplateVersion,
         );
+        if (input.redirectUri !== session.redirectUri) {
+          throw new BrowserAuthorizationError("callback_mismatch", "fix_configuration");
+        }
         if (!version || (input.iss !== undefined && input.iss !== version.issuer)) {
           throw new BrowserAuthorizationError("issuer_mismatch", "fix_configuration");
+        }
+        if (requiresCallbackIssuer(version) && input.iss === undefined) {
+          throw new BrowserAuthorizationError("issuer_required", "fix_configuration");
         }
         if (input.error !== undefined || !isNonEmptyString(input.code)) {
           throw new BrowserAuthorizationError(
             input.error === "access_denied" ? "consent_denied" : "provider_error",
             "retry",
           );
-        }
-        if (
-          input.iss === undefined &&
-          (session.issuerRequired ||
-            (await state.connectionTemplates.hasOtherConnectionIssuer(version.issuer)))
-        ) {
-          throw new BrowserAuthorizationError("issuer_required", "fix_configuration");
         }
         await connectionOwnerPolicy(state, session.namespaceId);
         return {
@@ -310,10 +315,12 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       const tokenServiceInstanceId = deps.currentTokenServiceInstanceId();
       const signal = AbortSignal.timeout(CONNECTION_OPERATION_TIMEOUT_MS);
       const issuer = requireIssuer();
-      await issuer.revalidate(
-        { ...version, tokenEndpointAuthMethod: client.tokenEndpointAuthMethod },
-        signal,
-      );
+      if (version.mode === "mcp_discovery") {
+        await issuer.revalidate(
+          { ...version, tokenEndpointAuthMethod: client.tokenEndpointAuthMethod },
+          signal,
+        );
+      }
       const grant = await deps.withOAuthClientSecret(client, (secret) =>
         exchangeAuthorizationCode(
           browserAuthorizationRequest(version, client, session.redirectUri, session.selectedScopes),
@@ -404,14 +411,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       return { version, client };
     });
     const issuer = requireIssuer();
-    // Registration stores the grant already obtained by the verified callback. Revalidate
-    // only when resolving a saved Source for a new issuer request, before opening its secret.
-    if (registrationSource === undefined) {
-      await issuer.revalidate(
-        { ...version, tokenEndpointAuthMethod: client.tokenEndpointAuthMethod },
-        AbortSignal.timeout(CONNECTION_OPERATION_TIMEOUT_MS),
-      );
-    }
+    // Refresh stays on the approved version even if the issuer later changes its metadata.
     return {
       registration: {
         issuer: client.issuer,
@@ -452,10 +452,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
       (client.namespaceId === undefined || client.namespaceId === namespaceId) &&
       owner.clientScopes.oauth2?.includes(scope) === true &&
       (client.tokenEndpointAuthMethod === "none" || client.tokenServiceInstanceId === instanceId) &&
-      client.issuer === version.issuer &&
-      version.issuerVerification?.tokenEndpointAuthMethods.includes(
-        client.tokenEndpointAuthMethod,
-      ) === true
+      matchesOAuthTemplate(client, version)
     );
   }
 

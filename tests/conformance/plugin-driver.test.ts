@@ -227,6 +227,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     config: {},
   };
   const common = {
+    approved: true,
     version: 1,
     createdAt,
     scopes: [],
