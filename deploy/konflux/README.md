@@ -30,6 +30,9 @@ HTTP methods there; Hummingbird has no apt, so the Konflux runtime records
 - `deploy/konflux/<image>/smoke-test.sh`: image checks, using `common.sh`.
 - `deploy/konflux/oce_pins.py`: derives the runtime pins and detects recipe
   drift (see below). `test_oce_pins.py` holds its unit tests.
+- `deploy/konflux/patches/`: fork-only patches to upstream-owned files, such
+  as dependency fixes, that the controller build applies to its context. See
+  its [README](patches/README.md).
 - `deploy/konflux/oce-bridge-tests.mjs`: reads the bridge test selection from
   `deploy/runtime/Dockerfile` during the runtime build.
 - `.github/renovate.json`: extends the org MintMaker default, which only

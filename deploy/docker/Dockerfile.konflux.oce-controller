@@ -36,6 +36,18 @@ EOF
 FROM builder AS oce-source
 WORKDIR /oce
 COPY . .
+# Fork carries from deploy/konflux/patches (dependency fixes upstream has not
+# merged yet), applied before any stage reads the manifests. They stay out of
+# the upstream-owned files, so upstream syncs never conflict with them.
+RUN /bin/bash -euo pipefail <<'EOF'
+shopt -s nullglob
+for patch in deploy/konflux/patches/*.patch; do
+    if ! git apply --verbose "$patch"; then
+        echo "${patch} no longer applies. Drop it if upstream main ships the fix; otherwise regenerate it (deploy/konflux/patches/README.md)." >&2
+        exit 1
+    fi
+done
+EOF
 
 # Upstream dependencies stage: production dependencies of the workspace
 # packages the controller loads, resolved from their manifests alone.
@@ -151,15 +163,6 @@ install -d -o node -g node -m 755 /home/node
 EOF
 
 COPY --from=controller-tree --chown=1000:1000 /app/ /app/
-
-# Upstream bakes the inspected Workspace release pins from optional build
-# arguments. Konflux builds leave all three unset, so the pins stay disabled
-# and the script rewrites nothing.
-ARG OCC_INSPECTED_WORKSPACE_GATEWAY_DIGEST
-ARG OCC_INSPECTED_WORKSPACE_AGENT_DIGEST
-ARG OCC_INSPECTED_OPENCLAW_GATEWAY_DIGEST
-RUN --mount=type=bind,source=scripts/write-inspected-workspace-image-pin.ts,target=/tmp/write-inspected-workspace-image-pin.ts \
-    node /tmp/write-inspected-workspace-image-pin.ts "$OCC_INSPECTED_WORKSPACE_GATEWAY_DIGEST" "$OCC_INSPECTED_WORKSPACE_AGENT_DIGEST" "$OCC_INSPECTED_OPENCLAW_GATEWAY_DIGEST"
 
 # Every entry point loads the production composition and its dependencies.
 RUN node --input-type=module -e 'await import("/app/apps/controller/src/composition/production.ts");'
