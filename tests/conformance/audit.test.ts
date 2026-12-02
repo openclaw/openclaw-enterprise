@@ -799,19 +799,22 @@ test("HTTP chat audit queue scopes capacity, initializes retry_at to 0, holds pe
   }
 
   gate.resolve();
-  await waitUntil("valid chat audit event to drain past permanently rejected rows", () =>
-    delivered.includes(okEvent.id),
-  );
   const afterCommit = new DatabaseSync(join(queueDir, "events.sqlite"), { readOnly: true });
   try {
-    const rows = (
-      afterCommit
-        .prepare(
-          "SELECT id, retry_at FROM events WHERE installation_id=? AND installation_created_at=? ORDER BY rowid",
-        )
-        .all(installation.id, installation.createdAt) as { id: string; retry_at: number }[]
-    ).map((row) => ({ id: row.id, retry_at: row.retry_at }));
-    assert.deepEqual(rows, [
+    const rows = () =>
+      (
+        afterCommit
+          .prepare(
+            "SELECT id, retry_at FROM events WHERE installation_id=? AND installation_created_at=? ORDER BY rowid",
+          )
+          .all(installation.id, installation.createdAt) as { id: string; retry_at: number }[]
+      ).map((row) => ({ id: row.id, retry_at: row.retry_at }));
+    // The queue's worker thread deletes a delivered row after the delivery callback returns.
+    await waitUntil(
+      "valid chat audit event to drain past permanently rejected rows",
+      () => delivered.includes(okEvent.id) && rows().length === 2,
+    );
+    assert.deepEqual(rows(), [
       { id: conflictEvent.id, retry_at: Number.MAX_SAFE_INTEGER },
       { id: scopeEvent.id, retry_at: Number.MAX_SAFE_INTEGER },
     ]);
@@ -1115,9 +1118,19 @@ test("HTTP chat audit queue keeps SQLite off the caller's thread and commits bef
     await Promise.all(together.map((event) => queue.enqueue(event))),
     together.map(() => true),
   );
-  await waitUntil("grouped chat audit events to drain", () =>
-    [first, ...together].every((event) => delivered.has(event.id)),
-  );
+  // The queue's worker thread deletes a delivered row after the delivery callback returns.
+  const drained = new DatabaseSync(join(queueDir, "events.sqlite"), { readOnly: true });
+  try {
+    const stored = drained.prepare("SELECT count(*) AS n FROM events");
+    await waitUntil(
+      "grouped chat audit events to drain",
+      () =>
+        [first, ...together].every((event) => delivered.has(event.id)) &&
+        (stored.get() as { n: number }).n === 0,
+    );
+  } finally {
+    drained.close();
+  }
 
   // Close lets a write already sent finish before the database closes.
   const last = chatEvent("prn_last");
