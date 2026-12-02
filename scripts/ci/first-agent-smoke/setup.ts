@@ -210,6 +210,13 @@ export interface Pod {
     name: string;
     creationTimestamp: string;
     deletionTimestamp?: string | null;
+    ownerReferences?: {
+      apiVersion: string;
+      kind: string;
+      name: string;
+      uid: string;
+      controller?: boolean;
+    }[];
     labels?: Record<string, string>;
   };
   spec?: {

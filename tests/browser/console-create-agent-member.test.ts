@@ -213,6 +213,70 @@ test("a member with Agent create completes the default Preset path without Insta
   assert.equal(await page.getByRole("button", { name: "Retry credential access" }).count(), 0);
 });
 
+test("composing an Agent name does not create a draft until the member presses Enter again", async (t) => {
+  const { fixture, namespace, secret } = await setup(t);
+  const member = await fixture.createNamespaceMember(
+    "member-write",
+    namespace.id,
+    memberWriteWithout(["deploy", "agent"]),
+  );
+  const { page } = await newPage(t, fixture);
+  const answers = apiResponses(page, fixture.origin);
+  const writes = () =>
+    answers.filter((answer) => !answer.startsWith("GET ") && !answer.includes("/auth/"));
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
+  await fillDefaultPreset(page, secret, "Agent");
+  const name = page.getByLabel("Agent name", { exact: true });
+  await name.press("End");
+
+  // Observe the implicit submit synchronously, before any network response can arrive.
+  const events = await page.locator("#create-agent-form").evaluateHandle((form) => {
+    const seen = { composingEnter: false, submits: 0 };
+    form.addEventListener("keydown", (event) => {
+      if (event instanceof KeyboardEvent && event.key === "Enter") {
+        seen.composingEnter = event.isTrusted && event.isComposing;
+      }
+    });
+    form.addEventListener("submit", () => {
+      seen.submits++;
+    });
+    return seen;
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "김", selectionStart: 1, selectionEnd: 1 });
+  const submit = page.getByRole("button", { name: "Create Agent", exact: true });
+  assert.equal(await submit.isEnabled(), true);
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await events.jsonValue(), { composingEnter: true, submits: 0 });
+  assert.equal(await name.inputValue(), "Agent김");
+  assert.equal(await hasFocus(name), true);
+  assert.deepEqual(writes(), []);
+
+  // Commit the full name, then submit it deliberately with ordinary Enter.
+  await page.keyboard.insertText("김민서");
+  const createdResponse = responseTo(
+    page,
+    "POST",
+    `${fixture.origin}/namespaces/${namespace.id}/agents`,
+  );
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await events.jsonValue(), { composingEnter: false, submits: 1 });
+  const response = await createdResponse;
+  assert.equal(response.status(), 201);
+  const { data: created }: AgentResponse = await response.json();
+  assert.equal(created.name, "Agent김민서");
+  await page.waitForURL(
+    (url) =>
+      url.pathname.endsWith(`/agents/${created.id}`) &&
+      url.searchParams.get("revision") === "draft",
+  );
+  assert.deepEqual(writes(), [
+    `POST /namespaces/${namespace.id}/agents/validate 204`,
+    `POST /namespaces/${namespace.id}/configurations 201`,
+    `POST /namespaces/${namespace.id}/agents 201`,
+  ]);
+});
+
 test("a member without Agent create never sees the form, and Create Agent names why", async (t) => {
   const { fixture, namespace } = await setup(t);
   const limited = await fixture.createNamespaceMember(
