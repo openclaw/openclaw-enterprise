@@ -182,6 +182,17 @@ If either follow-up read fails or the timestamps are out of order, the test omit
 both values. Timings already logged remain available. All optional ConfigMap,
 ReplicaSet and Deployment reads share a two-second deadline.
 
+For `channel-proxy-move-deploy-a`, two log samples share the remaining time.
+The test reports `channelPrepareMs` for the longest channel preparation in the Worker sample.
+That time includes `channelWaitInstalledMs` when the Worker waits for the proxy configuration.
+The Harness log shows when the workspace node reported a connection.
+
+- `revisionToEarliestSampledHelloMs` runs from revision creation to the earliest connection in the sample.
+- `lastSampled503ToHelloMs` measures the wait after the last WebSocket upgrade that returned 503 before that connection. Without a preceding 503 in the sample, the test omits this field.
+
+The sample can miss earlier attempts. Check the workspace reads below to see when
+the saved file matched.
+
 Two existing deployments show how long the same Codex Agent takes before channels
 are configured. `reader-successor` deploys after the test has withdrawn public
 reader access and removed the old Harness Pod. `codex-after-stop` starts the
