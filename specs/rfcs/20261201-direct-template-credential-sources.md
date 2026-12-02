@@ -17,9 +17,20 @@ author: freeqaz
 <a id="motivation"></a>
 <a id="problem-and-decision"></a>
 
-An Agent needs to read the daily report from `GET https://reports.example.test/v1/daily`. An administrator has approved the request in a [Connection Template](../../docs/reference/connection-templates.md), and a user has enrolled a Credential Source for it. Today the [control plane](../../packages/occ/src/agent-credential-access.ts) rejects that Source if the operator attaches it directly to the Agent. The team needs a Plugin Driver just to send the token.
+## Summary and motivation
 
-Let the operator select that Source on the Agent and name a placeholder. The Template controls which requests can carry the credential. The Sandbox proxy substitutes the real token for the placeholder when a request matches.
+OpenClaw Enterprise already supports [Connection Templates](../../docs/reference/connection-templates.md) for administrator-approved REST APIs (`static_bearer` API keys and `manual` OAuth refresh tokens) backed by TokenService Credential Sources, but [agent credential admission](../../packages/occ/src/agent-credential-access.ts) rejects attaching Template-associated Sources directly on `agent.credentialSources` (`409`). Today, the only path goes through a Harness-specific Plugin Driver (`agent.plugins`), which supplies the placeholder name and HTTP methods.
+
+That coupling creates two problems:
+
+- **Harness lock-in:** OCE's credential lifecycle is Harness-agnostic, yet requiring a Plugin Driver limits REST API access to Harnesses with credential-declaring plugin catalogs (excluding Dedicated Codex and future Harnesses).
+- **Plugin boilerplate:** Teams must build and maintain a Plugin Driver just to inject a scoped Bearer token.
+
+This RFC enables **direct, harness-agnostic attachment of Template-associated Credential Sources** on `agent.credentialSources` across OpenShell and Strands Box:
+
+1. **Direct binding:** Operators pair a ready `static_bearer` or `manual` OAuth `sourceId` with a placeholder name (`environment`) on the Agent draft.
+2. **Template-owned HTTP policy:** `manual` OAuth Templates gain per-destination `methods` (matching `static_bearer`), keeping the Connection Template—never the Agent draft—as the sole authority for host, port `443`, paths, methods, and Bearer presentation.
+3. **Unified contract:** OCC freezes the Template version and admitted HTTP rules onto the revision under `consumer.kind: "credential_source"` with no new IAM permissions; the Sandbox proxy substitutes the real Bearer token only on matching requests.
 
 <a id="goals"></a>
 <a id="non-goals"></a>
@@ -28,11 +39,13 @@ Let the operator select that Source on the Agent and name a placeholder. The Tem
 <a id="binding-environment-safety-and-template-qualification"></a>
 <a id="design"></a>
 
-## Who sets what
+## Example and who sets what
 
-1. The Installation administrator sets the DNS host, port `443`, path, methods and Bearer authentication on the Template. For the daily report, allow only `GET /v1/daily` on `reports.example.test`.
-2. A user in the Namespace enrolls a static key or [connects their account through OAuth](0027-agent-oauth-connections/index.md). TokenService keeps the credential. The user gets a Source ID.
-3. The Agent operator adds the following entry to `credentialSources` on the draft, substituting the real Source ID.
+To grant read-only access to `GET https://reports.example.test/v1/daily`:
+
+1. The Installation administrator configures host `reports.example.test`, port `443`, path `/v1/daily`, method `GET`, and Bearer auth on the Template.
+2. A Namespace user enrolls a static key or [connects OAuth](0027-agent-oauth-connections/index.md); TokenService keeps the credential and returns a Source ID.
+3. The Agent operator adds the entry below to `credentialSources` on the draft:
 
 ```json
 { "sourceId": "cs_4f418ef3-192c-4a21-accb-8b65eca4be27", "environment": "REPORTS_TOKEN" }
