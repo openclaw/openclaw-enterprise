@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
-import { connectionCallbackPath } from "../../packages/occ/src/oauth-template.ts";
 import { postgresConnectionTemplates } from "../../packages/occ/src/state/postgres-connection-templates.ts";
 import { assertRetiredOAuthGrantRequiresConsent } from "./retired-oauth-grant.ts";
 
@@ -125,15 +124,16 @@ async function seedRefreshSchedules(
 
 async function assertCallbackPolicy(app: Client, templateId: string) {
   const templates = postgresConnectionTemplates(app, async () => undefined);
-  const old = await templates.findOAuthConnectionTemplateVersion(templateId, 2);
-  assert.ok(old);
-  assert.equal(old.observed?.authorizationResponseIssParameterSupported, true);
-  assert.equal(old.configured, false);
-  assert.equal(old.useSharedCallback, false);
+  const originalVersion = await templates.findOAuthConnectionTemplateVersion(templateId, 2);
+  assert.ok(originalVersion);
+  assert.equal(originalVersion.observed?.authorizationResponseIssParameterSupported, true);
+  assert.equal(originalVersion.configured, false);
+  assert.equal(originalVersion.useSharedCallback, false);
 
   const shared = "/oauth/callback";
-  const distinct = connectionCallbackPath({ ...old, configured: true });
-  let version = old.version;
+  // Pin the registered callback for the seeded Google endpoints independently of the reader.
+  const distinct = "/oauth/callback/V5B5jq5QUgRY9DD07OlLKw";
+  let version = originalVersion.version;
   const save = (path: string, metadata: Record<string, unknown>) =>
     app.query(
       `INSERT INTO occ.oauth_connection_template_versions
@@ -156,6 +156,9 @@ async function assertCallbackPolicy(app: Client, templateId: string) {
   assert.equal(replacement?.configured, true);
   assert.equal(replacement?.useSharedCallback, true);
   await save(distinct, {});
+  const dedicated = await templates.findOAuthConnectionTemplateVersion(templateId, version);
+  assert.equal(dedicated?.configured, true);
+  assert.equal(dedicated?.useSharedCallback, false);
   await save(distinct, unsupported);
   const invalid = { code: "23514", constraint: "oauth_template_callback_shape" };
   await assert.rejects(save(shared, {}), invalid);

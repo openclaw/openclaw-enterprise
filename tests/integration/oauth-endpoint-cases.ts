@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
+import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import {
   discoverMcpAuthorization,
   type OAuthTransportOptions,
@@ -12,12 +13,12 @@ import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 
 const publicOrigin = "https://console.oce.localhost";
 
-function tokenResponse() {
+function tokenResponse(refreshToken = randomUUID()) {
   return Response.json({
     access_token: randomUUID(),
     token_type: "Bearer",
     expires_in: 120,
-    refresh_token: randomUUID(),
+    refresh_token: refreshToken,
     scope: "read",
   });
 }
@@ -28,7 +29,7 @@ async function consentFixture(
   transport?: OAuthTransportOptions,
 ) {
   const secrets = createTestSecretDriver({ id: "endpoint-pg-secret" });
-  const { controller, state, principal, inject } = await createPostgresAgentApp(t, {
+  const { controller, state, principal, inject, pool } = await createPostgresAgentApp(t, {
     label: "endpoint",
     authSecret: "scope-grant-test-auth-secret-minimum-32-bytes",
     secretDriver: secrets,
@@ -39,7 +40,13 @@ async function consentFixture(
     },
     controllerOptions: { oauthIssuer },
   });
-  await installDeviceTokenService(controller, state, secrets, "endpoint-tokens", async () => {});
+  const { owner } = await installDeviceTokenService(
+    controller,
+    state,
+    secrets,
+    "endpoint-tokens",
+    async () => {},
+  );
   async function post(path: string, body: object) {
     const reply = await inject("POST", path, body);
     assert.equal(reply.statusCode, 201, reply.body);
@@ -109,6 +116,37 @@ async function consentFixture(
     return source;
   }
   const renew = (source: string) => inject("POST", sources + "/" + source + "/rotate");
+  async function refreshStatus(source: string) {
+    const reply = await inject("GET", sources + "/" + source);
+    assert.equal(reply.statusCode, 200, reply.body);
+    return reply.json().data.status.refresh;
+  }
+  async function nextRefresh(source: string): Promise<Date | null> {
+    const result = await pool.query(
+      "SELECT next_refresh_at FROM occ.connection_token_custody WHERE namespace_id=$1 AND credential_source_id=$2",
+      [namespaceId, source],
+    );
+    return result.rows[0].next_refresh_at;
+  }
+  async function runDue(source: string) {
+    await state.transact(({ oauthCredentials }) =>
+      oauthCredentials.recordTokenSchedule(namespaceId, source, "due"),
+    );
+    await owner.maintainOAuthSources(10);
+  }
+  async function renewOnReplica(source: string) {
+    // Share durable state and custody, but not the first API process's in-flight promises.
+    const replica = new OAuthAccountTokens(
+      state,
+      secrets.privateSecrets,
+      controller.resolveConnectionClient.bind(controller),
+    );
+    const custody = await state.read(({ oauthCredentials }) =>
+      oauthCredentials.findTokenCustody(namespaceId, source),
+    );
+    assert.ok(custody);
+    return replica.refresh({ ...custody, kind: "oauth_refresh_token" }, t.signal);
+  }
   async function cleanup() {
     for (const path of [
       ...grants.map((id) => sources + "/" + id),
@@ -120,13 +158,28 @@ async function consentFixture(
     }
     await controller.cleanupCredentialClients();
   }
-  return { inject, secrets, base, register, save, start, complete, connect, renew, cleanup };
+  return {
+    inject,
+    secrets,
+    base,
+    register,
+    save,
+    start,
+    complete,
+    connect,
+    renew,
+    refreshStatus,
+    nextRefresh,
+    runDue,
+    renewOnReplica,
+    cleanup,
+  };
 }
 
 export async function manualTokenUrls(t: TestContext) {
   const issuer = await controlledOAuthIssuer(t);
   const f = await consentFixture(t, issuer.operations);
-  issuer.setTokenHandler(tokenResponse);
+  issuer.setTokenHandler(() => tokenResponse());
   const first = issuer.tokenUrl + "?team=a";
   const second = issuer.tokenUrl + "?team=b";
   const allowed = [first, second];
@@ -188,15 +241,120 @@ export async function manualTokenUrls(t: TestContext) {
     issuer.requests.slice(6).map((request) => request.url),
     [first],
   );
-  issuer.distrustCertificate();
+  issuer.setTokenHandler(() => tokenResponse());
+  issuer.trustCertificate(false);
   assert.equal((await f.renew(grants[1]!)).statusCode, 503);
   assert.equal(issuer.requests.length, 7);
+  assert.equal((await f.refreshStatus(grants[1]!)).recoveryAction, "retry");
+  issuer.trustCertificate(true);
+  assert.equal((await f.renew(grants[1]!)).statusCode, 200);
+  assert.equal(issuer.requests.length, 8);
+  await f.cleanup();
+}
+
+async function renewalFixture(t: TestContext, beforeLookup: (host: string) => Promise<void>) {
+  const issuer = await controlledOAuthIssuer(t);
+  const operations = oauthIssuerWithTransport({
+    async resolveHost(host) {
+      await beforeLookup(host);
+      return [{ address: "127.0.0.1", family: 4 }];
+    },
+  });
+  const f = await consentFixture(t, operations);
+  const client = await f.register(issuer.issuer, [issuer.tokenUrl], randomUUID());
+  const template = await f.save({
+    mode: "manual",
+    displayName: "Renewal recovery",
+    issuer: issuer.issuer,
+    authorizationUrl: issuer.authorizationUrl,
+    tokenUrl: issuer.tokenUrl,
+    destinations: [{ host: "api.example.org", path: "/api" }],
+  });
+  const original = randomUUID();
+  issuer.setTokenHandler(() => tokenResponse(original));
+  const source = await f.connect(await f.start(template, client.id));
+
+  return { f, issuer, source, original };
+}
+
+export async function renewalRetry(t: TestContext) {
+  const lookups: string[] = [];
+  let offline = false;
+  const { f, issuer, source, original } = await renewalFixture(t, async (host) => {
+    lookups.push(host);
+    if (offline) {
+      throw new Error("DNS temporarily unavailable");
+    }
+  });
+
+  // No POST could reach the issuer. Keep this grant and defer the next attempt.
+  offline = true;
+  assert.equal((await f.renew(source)).statusCode, 503);
+  assert.equal(issuer.requests.length, 1);
+  const retry = await f.refreshStatus(source);
+  assert.equal(retry.recoveryAction, "retry");
+  assert.equal(retry.failureCode, "client_unavailable");
+  const next = await f.nextRefresh(source);
+  assert.ok(next && next.getTime() > Date.now() && next.getTime() <= Date.now() + 60_000);
+
+  // Bring the retry due without sleeping. The actual HTTPS exchange uses one pinned lookup.
+  offline = false;
+  lookups.length = 0;
+  const rotated = randomUUID();
+  issuer.setTokenHandler(() => tokenResponse(rotated));
+  await f.runDue(source);
+  assert.equal((await f.refreshStatus(source)).state, "ready");
+  assert.deepEqual(lookups, [new URL(issuer.tokenUrl).hostname]);
+  assert.equal(issuer.requests.length, 2);
+  assert.equal(issuer.requests[1]!.parameters.get("refresh_token"), original);
+
+  // Once a POST reached the issuer the rotated grant may be spent. Even a stale
+  // maintenance wake or another explicit rotation must not present it again.
+  issuer.setTokenHandler(() => "disconnect");
+  assert.equal((await f.renew(source)).statusCode, 503);
+  assert.equal(issuer.requests[2]!.parameters.get("refresh_token"), rotated);
+  const lost = await f.refreshStatus(source);
+  assert.equal(lost.failureCode, "refresh_outcome_unknown");
+  assert.equal(lost.recoveryAction, "reauthorize");
+  assert.equal(await f.nextRefresh(source), null);
+  await f.runDue(source);
+  assert.equal((await f.renew(source)).statusCode, 503);
+  assert.equal(issuer.requests.length, 3);
+  assert.equal(await f.nextRefresh(source), null);
+  await f.cleanup();
+}
+
+export async function competingRenewals(t: TestContext) {
+  const paused = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let pauseNextLookup = false;
+  const { f, issuer, source, original } = await renewalFixture(t, async () => {
+    if (pauseNextLookup) {
+      pauseNextLookup = false;
+      paused.resolve();
+      await resume.promise;
+    }
+  });
+
+  // Some HTTP clients transparently replay a 421 on a new connection. Neither
+  // that retry nor the slower owner may spend this single-use grant again.
+  issuer.setTokenHandler(() => new Response(null, { status: 421 }));
+  pauseNextLookup = true;
+  const slow = f.renew(source);
+  await Promise.race([paused.promise, slow]);
+  assert.equal(pauseNextLookup, false, "the first caller reached DNS");
+  const winner = await f.renewOnReplica(source).finally(() => resume.resolve());
+  assert.equal((await slow).statusCode, 503);
+  assert.equal((await f.renew(source)).statusCode, 503);
+  assert.equal(issuer.requests.length, 2, "one code exchange and one refresh POST");
+  assert.equal(winner?.state, "failed", "the second API owner completed the exchange");
+  assert.equal(issuer.requests[1]!.parameters.get("refresh_token"), original);
   await f.cleanup();
 }
 
 export async function manualCallbacks(t: TestContext) {
   const issuer = await controlledOAuthIssuer(t);
-  issuer.setTokenHandler(tokenResponse);
+  issuer.setTokenHandler(() => tokenResponse());
   const f = await consentFixture(t, issuer.operations);
   const client = await f.register(issuer.issuer, [issuer.tokenUrl], randomUUID());
   const settings = {
@@ -410,9 +568,10 @@ export async function mcpTokenUrls(t: TestContext) {
   assert.equal((await f.renew(publicGrant)).statusCode, 503);
   assert.equal(tokens.length, 6);
   privateAddress = false;
+  assert.equal((await f.renew(publicGrant)).statusCode, 200);
   redirect = true;
   assert.equal((await f.renew(secretGrant)).statusCode, 503);
-  assert.deepEqual(tokens, Array(7).fill(tokenUrl));
+  assert.deepEqual(tokens, Array(8).fill(tokenUrl));
   assert.equal(discovery.length, discoveries);
   await f.cleanup();
 }

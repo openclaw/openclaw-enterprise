@@ -7,8 +7,11 @@ import type {
   TokenServiceDriver,
   OAuthConnectionGrant,
   OAuthBuiltinCodexSourceConsent,
+  OAuthRefreshAttempt,
 } from "@openclaw-enterprise/contracts";
+import { Dispatcher1Wrapper } from "undici";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../../backends/token-service/codex-oauth-preset.ts";
+import { createOAuthRefreshDispatcher } from "../../connections/oauth-refresh-transport.ts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 import {
   BrowserAuthorizationError,
@@ -253,22 +256,41 @@ export async function enrollCodexDeviceAuthorization(
   return { status: "ready", source };
 }
 
-/** Renew only the server-owned Codex grant; OAuth Templates continue to use their pinned client. */
-export async function refreshCodexOAuthGrant(
-  grant: Pick<OAuthConnectionGrant, "refreshToken" | "grantedScopes">,
-  signal: AbortSignal,
-) {
-  const response = await fetch(BUILTIN_CODEX_OAUTH_PRESET.tokenUrl, {
-    method: "POST",
-    redirect: "error",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({
-      grant_type: "refresh_token",
-      client_id: BUILTIN_CODEX_OAUTH_PRESET.clientId,
-      refresh_token: grant.refreshToken,
-    }),
-    signal,
-  });
+type CodexRefreshGrant = Pick<OAuthConnectionGrant, "refreshToken" | "grantedScopes">;
+
+/** Renew the built-in grant at the fixed Codex token endpoint. */
+export async function refreshCodexOAuthGrant({
+  grant,
+  signal,
+  attempt,
+}: {
+  readonly grant: CodexRefreshGrant;
+  readonly signal: AbortSignal;
+  readonly attempt: OAuthRefreshAttempt;
+}) {
+  const dispatcher = createOAuthRefreshDispatcher(attempt, signal);
+  try {
+    const request = {
+      method: "POST",
+      redirect: "error" as const,
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        grant_type: "refresh_token",
+        client_id: BUILTIN_CODEX_OAUTH_PRESET.clientId,
+        refresh_token: grant.refreshToken,
+      }),
+      signal,
+      // Node 24 fetch uses the older Undici dispatcher callbacks.
+      dispatcher: new Dispatcher1Wrapper(dispatcher),
+    };
+    const response = await fetch(BUILTIN_CODEX_OAUTH_PRESET.tokenUrl, request);
+    return await readCodexRefresh(response, grant);
+  } finally {
+    await dispatcher.destroy();
+  }
+}
+
+async function readCodexRefresh(response: Response, grant: CodexRefreshGrant) {
   if (response.status >= 500 || response.status === 429) {
     await response.body?.cancel();
     throw new Error("The outcome of the Codex token exchange is unknown.");

@@ -2,6 +2,7 @@ import {
   ConnectionTemplateValidationError,
   type ConnectionTemplateValues,
   type OAuthClientAuthMethod,
+  type OAuthRefreshAttempt,
 } from "@openclaw-enterprise/contracts";
 import {
   discoverMcpIssuer,
@@ -58,7 +59,10 @@ export function revalidateOAuthTokenEndpoint(
 /** The caller supplies the exact token URL and mode from the saved Template version. */
 export function fetchOAuthTokenEndpoint(
   endpoint: Pick<ConnectionTemplateValues, "mode" | "tokenUrl">,
-  init: RequestInit,
+  {
+    init,
+    attempt,
+  }: { readonly init: RequestInit; readonly attempt: OAuthRefreshAttempt | undefined },
   options?: OAuthTransportOptions,
 ): Promise<Response> {
   if (
@@ -74,6 +78,7 @@ export function fetchOAuthTokenEndpoint(
     "The OAuth token endpoint returned an invalid response.",
     init.signal ?? undefined,
     options,
+    attempt,
   );
 }
 
