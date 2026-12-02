@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-02
-last_updated_session: authoring-run/938629ca-2175-425e-a4a7-3acc3850eabe
+last_updated_session: authoring-run/1dff846f-465e-4243-83bb-f357bfc755a9
 ---
 
 # Credential source lifecycle flow
@@ -59,13 +59,22 @@ graph TD
 
 OCC checks `credential_source:create` and validates the Static Template, if any. TokenService [stores the credential](token-service-static-custody.md). OCC grants access, audits creation and returns nonsecret Source metadata.
 
-OpenShell TokenService enforces the [size limit](../reference/credential-sources/managed-static.md#preview-openshell-custody) before importing profiles or changing Providers.
+OpenShell TokenService enforces the [size limit](../reference/credential-sources/openshell.md#static-sources) before importing profiles or changing Providers.
 
 Ordinary metadata reads need only a Sandbox network rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is deprecated.
 
 For a confidential Client in the OpenShell preview, `apps/controller/src/drivers/token-service/openshell-clients.ts:prepare` identifies the original Workspace before the write. OCC locks the Client through publication and saves the returned Secret ID. The Driver checks both identities on every use. A failed registration can leave a Secret in that Workspace. The Worker removes a matching orphan without reading its value. If the write may still arrive, it keeps the reservation. Namespace teardown can finish by removing the original Workspace and confirming its absence.
 
-When the selected owner supports renewal, [Template consent](connection-templates.md#3-authorize-the-account-in-the-browser) creates a Source and TokenService stores the OAuth grant. [Source metadata](../reference/credential-sources.md#read-and-list-sources) retains the original Template version and Client. Each new Plugin deployment resolves the Template’s current approved version.
+For Template consent, OCC checks the selected owner’s renewal support before
+offering a Client. The OpenShell preview uses
+`apps/controller/src/drivers/token-service/openshell-refresh.ts:supportsOpenShellRenewal`.
+The Source keeps the Template version and Client used for consent. See
+[Source metadata](../reference/credential-sources.md#read-and-list-sources).
+
+In `apps/controller/src/drivers/token-service/openshell-oauth.ts:enroll`, the
+Driver records the Provider identity on a registering Source before asking
+the Gateway to renew its grant. It checks the same Workspace, Provider and
+Client when it configures renewal. The Gateway can then refresh independently.
 
 A TokenService Driver can return an OAuth Source in `registering` while it waits
 for OCC to finish enrollment. In `packages/occ/src/oauth-consent.ts:publishOAuthSource`,
@@ -111,7 +120,7 @@ Compute records an idle Sandbox without model credential routes, opens the authe
 
 For OCC custody, Proxy creates or reuses one Provider per projection. New copies need at most one resolution per Source. Existing Providers attach without renewal. Each binding gets a fresh placeholder. Failed attachments trigger cleanup. OpenShell refuses to delete attached Providers.
 
-For [OpenShell custody](../reference/credential-sources/managed-static.md#preview-openshell-custody), `apps/controller/src/drivers/token-service/openshell.ts:resolveNativeProvider` verifies Source, Workspace, and Provider identity. Proxy attaches that Provider. `apps/controller/src/drivers/sandbox/openshell.ts:prepareStagedHarness` maps its Source-specific supervisor placeholder to the binding's environment and removes the internal variable before starting the Harness.
+For [OpenShell custody](../reference/credential-sources/openshell.md), `apps/controller/src/drivers/token-service/openshell.ts:resolveNativeProvider` verifies Source, Workspace, and Provider identity. Proxy attaches that Provider. `apps/controller/src/drivers/sandbox/openshell.ts:prepareStagedHarness` maps its Source-specific supervisor placeholder to the binding's environment and removes the internal variable before starting the Harness.
 
 Admission freezes the [three OAuth requests](../reference/credential-sources.md#codex-account-model-requests) or [seven base PAT requests](../reference/credential-sources/managed-static.md#codex-pat) for one stock executable within the Installation ceiling. For a managed PAT with enabled hosted plugins, [plugin admission](agent-plugins.md#2-admit-an-immutable-plugin-deployment) adds its exact requests. Both receive placeholders. Worker also projects trusted account metadata for OAuth.
 
@@ -209,6 +218,8 @@ For a failed retry result, check `credential.resolution_failed` or `credential.d
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-02 10:15: Trace the saved Provider identity, Gateway renewal and attachment of published accounts. (authoring-run/1dff846f-465e-4243-83bb-f357bfc755a9 - 6f2058db777a13c9d0a7f1c195ff73f5be354662)
 
 - 2026-12-02 10:14: Explain when browser consent and device login can publish a pending OAuth Source. (authoring-run/938629ca-2175-425e-a4a7-3acc3850eabe - ab10c3b0dd281525c2c198d978246d9fc94eed81)
 

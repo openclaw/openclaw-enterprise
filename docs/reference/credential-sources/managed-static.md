@@ -107,43 +107,18 @@ If the private-store write cannot be confirmed, registration can fail while leav
 
 ### Preview OpenShell custody
 
-A development Installation can select `drivers.token_service: { id: openshell, configuration: {} }` and add `token_service: openshell` to the selected OpenShell Backend's `drivers`. Use the bundled Kubernetes Compute and OpenShell Sandbox and Credential Proxy. Configure one fixed HTTPS Gateway endpoint with authenticated management access. Direct Provider attachment uses that management connection. Configure separate operator mTLS only for authorized control-plane callers that need to read the credential.
-
-Use a Gateway that keeps its Provider records and credentials in its own database. OCC requires an active built-in `default` Workspace UUID and exactly one advertised credential driver: `openshell-driver-db-credstore` of type `openshell/openshell-driver-db-credstore`. TokenService rechecks the store identity before Workspace operations. The management identity must be able to read Gateway info and the default Workspace. PostgreSQL stores each Source's private Workspace and Provider IDs. TokenService stores the credential in that Provider, which Proxy attaches directly.
-
-The preview accepts static credentials, including Sources without a model preset, `openai` API keys, and `codex-pat` credentials. OAuth and GitHub App Sources are unavailable. Custody uses one Provider per Source, independent of the consumer's environment. Every request must use the Provider’s approved `Authorization` header. The client chooses the prefix. The Sandbox maps the Provider's native placeholder to the binding's environment at launch. One Sandbox cannot bind the same native Source more than once because OpenShell cannot issue distinct placeholders for those bindings. An earlier preview profile cannot be used or updated, but it can be withdrawn and its Source deleted.
-
-The preview supports [Namespace OAuth Client administration](../connection-templates.md#register-a-client).
-It cannot renew OAuth grants. OCC therefore omits these Clients from the consent
-picker and refuses direct consent requests before starting authorization.
-
-Configure the Backend's separate `operatorTls` identity for Client registration.
-Enable Workspace Secrets, operator authentication and Secret reveal on the Gateway
-(`--enable-workspace-secrets true --enable-operator-auth true --enable-secret-reveal true`).
-For confidential Clients, use a ready Namespace with a generated placement.
-Never recreate or reuse a managed Workspace name. A pending write can outlive the
-original Workspace. Keep the development Installation as the only administrator
-of each Workspace. TokenService rejects Workspaces with members, but cannot detect
-another holder of administrative credentials.
-
-A confidential Client uses one Workspace Secret of up to 8,192 UTF-8 bytes.
-Supply up to 16 exact HTTPS token URLs, each at most 2,048 UTF-8 bytes. Use
-canonical URLs without a query. Rotation preserves the original Secret and
-its destinations. If registration fails, the Worker checks the original
-Workspace and records the observed Secret ID before deleting an orphan.
-A missing result can still indicate a write in progress. Follow
-[registration recovery](../connection-templates.md#recover-an-interrupted-client-registration).
-Never delete a replacement based on its name alone.
-
-Console and hosted Apps discovery need to resolve a PAT outside the Sandbox. Configure separate operator mTLS before using those paths; native Agent attachment does not require credential export.
-
-Static Source credentials must not exceed 8,192 UTF-8 bytes and must not contain NUL, CR, or LF characters. TokenService rejects an invalid credential before creating or changing Gateway resources. Provider RPCs still select by name. If an administrator deletes and recreates a Workspace, Provider, or Profile between verification and mutation, the Gateway can act on the replacement. Keep this preview in disposable development state. [OpenShell #5931](https://github.com/ai-openshell/openshell/issues/5931)
-
-At `5c41b32aa`, a live Dedicated OpenClaw Agent completed an OpenAI model turn; the run observed a synthetic replacement, confirmed withdrawal, and deleted the Source. Live Codex PAT authentication and Plugin execution with OpenShell custody remain unverified. [Verification record](https://github.com/openclaw/openclaw-enterprise/pull/7349)
+For Gateway configuration, size limits and supported credentials, see the
+[OpenShell custody preview](openshell.md).
 
 ## Deploy an Agent with the source
 
-Use a development Installation with the same TokenService that enrolled the Source. For OpenShell custody, keep the [preview selections](#preview-openshell-custody) above. For OCC custody, use OCC TokenService and an OpenShell Sandbox registration that exposes `credential_proxy_delivery`. Omit the legacy `drivers.credential_proxy` selection, which causes the policy PUT below to return `409`. This example uses one model Source and no Repository credentials. OpenShell custody accepts distinct static Sources but not GitHub App Sources, and one Sandbox can bind each native Source only once. OCC custody also supports eligible Git and OAuth Plugin bindings. See [current support](../credential-sources.md#implementation-status) and [supported Driver selections](../drivers/selection.md#supported-selections).
+Use a development Installation with the same TokenService that enrolled the
+Source. For OpenShell custody, keep the [preview selections](openshell.md#configure-the-installation).
+For OCC custody, use OCC TokenService and an OpenShell Sandbox registration
+that exposes `credential_proxy_delivery`. Omit the legacy `drivers.credential_proxy`
+selection, which causes the policy PUT below to return `409`. See
+[current support](../credential-sources.md#implementation-status) and
+[supported Driver selections](../drivers/selection.md#supported-selections).
 
 This example covers dedicated OpenClaw. Codex requires a separate Configuration; see [implementation status](../credential-sources.md#implementation-status) for coverage.
 

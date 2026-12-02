@@ -5,7 +5,7 @@ Installation administrators can create a Connection Template for the Installatio
 For OAuth, create a Template and register a compatible OAuth client. The account
 owner selects both when starting consent. A Namespace can use an Installation
 client or a client registered for that Namespace with OCC TokenService.
-If you selected the [OpenShell custody preview](credential-sources/managed-static.md#preview-openshell-custody),
+If you selected the [OpenShell custody preview](credential-sources/openshell.md#oauth-accounts),
 check its Namespace registration and consent limits first.
 
 ## Register a client
@@ -105,13 +105,14 @@ Changes to scopes alone preserve the path.
 OCC checks the saved MCP issuer, authorization and token URLs, authentication method and issuer reporting against fresh metadata before code exchange. Renewal uses the
 original approved token URL without discovery, even if the provider stops
 advertising it. Retire affected grants promptly if you stop trusting that URL.
-Reconnect accounts to use a new URL. OCC verifies HTTPS, pins resolved addresses
-and rejects redirects on each token request. MCP requires every address to be
-public.
+Reconnect accounts to use a new URL. For requests it sends, OCC verifies HTTPS,
+pins resolved addresses and rejects redirects. MCP requires every address to be
+public. In the [OpenShell preview](credential-sources/openshell.md#oauth-accounts),
+the Gateway sends renewal requests directly.
 
 ## Connect an account
 
-In the Console, open **Credentials → Create Credential Source**, select an approved OAuth Connection Template, choose a compatible Credential Client, and complete sign-in in the new tab. OCC lists Clients whose issuer matches exactly, whose allowed URLs include the Template's token URL, and whose availability and method are compatible with the Template and selected TokenService. OCC generates the Source name. If setup stops before the Source is ready, check the [Source list](credential-sources.md#read-and-list-sources) for an interrupted enrollment.
+In the Console, open **Credentials → Create Credential Source**, select an approved OAuth Connection Template, choose a compatible Credential Client, and complete sign-in in the new tab. OCC lists Clients whose issuer matches exactly, whose allowed URLs include the Template's token URL, and whose availability and method are compatible with the Template and selected TokenService. OCC generates the Source name. If setup stops before the Source is ready, check for an [interrupted OpenShell enrollment](credential-sources/openshell.md#if-enrollment-stops).
 
 OCC handles browser consent and the callback. After the code exchange, the selected TokenService creates an OAuth CredentialSource and takes custody of the grant. It renews the grant with the original client registration. Eligible Plugin selections can use the OAuth Source at Agent admission without a separate attachment. Live delivery has been verified for Slack OAuth MCP; see the [current support limits](credential-sources.md#implementation-status).
 
@@ -138,4 +139,8 @@ code once. If the provider rejects the client secret, an administrator can corre
 the Token Service retries the same grant. If the provider rejects the user’s
 refresh grant, the user reconnects.
 
-Disconnect the OAuth Source with the [Source DELETE operation](credential-sources.md#delete-a-source). OCC records the request and retires Proxy delivery copies before TokenService removes the grant.
+Disconnect the OAuth Source with the [Source DELETE operation](credential-sources.md#delete-a-source).
+With OCC custody, OCC records the request and retires Proxy delivery copies
+before TokenService removes the grant. With OpenShell custody, follow the
+[account retirement steps](credential-sources/openshell.md#retire-an-account)
+to stop local renewal and revoke the grant at the issuer.

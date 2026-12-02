@@ -83,7 +83,7 @@ Proxy delivery Driver. Check the [managed Source prerequisites](../../reference/
    covered same-revision Codex OAuth and Git token rotation. Live API-key
    replacement in a running Harness remains unverified.
 
-For native OpenShell custody, see the [development preview](../../reference/credential-sources.md#implementation-status) and check what a [credential push confirms](../../reference/credential-sources.md#retry-credential-delivery).
+For native OpenShell custody, see the [development preview](../../reference/credential-sources/openshell.md) and check what a [credential push confirms](../../reference/credential-sources.md#retry-credential-delivery).
 
 ### Replace a Secret-backed model key
 
