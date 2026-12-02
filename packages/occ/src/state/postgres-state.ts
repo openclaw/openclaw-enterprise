@@ -1640,7 +1640,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     const auditWriteTimeoutMs = options.auditWriteTimeoutMs;
     this.auditSink = {
       append: async (event) => {
-        if (this.chatQueue?.enqueue(event)) {
+        if (await this.chatQueue?.enqueue(event)) {
           return;
         }
         await this.execute({
