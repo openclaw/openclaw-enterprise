@@ -94,10 +94,10 @@ flowchart LR
 
 ### 1. Sandbox-agnostic `UncredentialedEgressBundle` (Option 1A)
 
-The GitHub Repo Driver owns a versioned, immutable, subject-agnostic bundle derived from `domains.actions` in GitHub metadata at release time:
+The GitHub Repo Driver owns a versioned, immutable, subject-agnostic bundle derived from `domains.actions` in GitHub metadata at release time. The example specializes the generic `UncredentialedEgressBundle` for GitHub Actions downloads.
 
 ```ts
-export interface UncredentialedEgressBundle {
+interface GitHubActionsDownloadBundle extends UncredentialedEgressBundle {
   readonly id: "github-actions-downloads-v1";
   readonly purpose: "repository:actions-downloads";
   readonly clientRole: "github-cli";
@@ -106,11 +106,11 @@ export interface UncredentialedEgressBundle {
     readonly methods: readonly ["GET"];
     readonly path: "/**";
   };
-  readonly endpoints: readonly { readonly host: string; readonly port: 443 }[]; // 141 exact DNS hosts
+  readonly destinations: readonly { readonly host: string; readonly port: 443 }[]; // 141 exact DNS hosts
 }
 ```
 
-The 141 exact endpoints are `results-receiver.actions.githubusercontent.com` plus `productionresultssa{0..19,30..49,100..199}.blob.core.windows.net` on port 443. The Repo Driver embeds no binary paths such as `/usr/local/bin/gh`.
+The 141 exact destinations are `results-receiver.actions.githubusercontent.com` plus `productionresultssa{0..19,30..49,100..199}.blob.core.windows.net` on port 443. The Repo Driver embeds no binary paths such as `/usr/local/bin/gh`.
 
 **OCC admission and immutability:**
 
@@ -163,6 +163,8 @@ Pod-backed targets with a standalone Credential Proxy consume the same `Deployme
 - **Residual read-only SAS properties:** Because GitHub authenticates storage downloads via bearer SAS query parameters on shared Azure accounts, an Agent that obtains a read-only signed URL for another repository can `GET` that blob, and an already-issued SAS URL remains valid at Azure until its short upstream expiry after withdrawal (though withdrawal stops new `api.github.com` redirects, removes OpenShell's rule, and retires Box on Stop). Effective `actions: read` across Source and Namespace scope plus admission opt-outs bound this exposure.
 
 ### 4. Relationship to related proposals
+
+The REST catalog must admit authenticated `GET` requests for the selected repository before either command can download files. Under `/repos/{owner}/{repo}/actions`, `gh run view --log-failed` reads the run (`?exclude_pull_requests=true`), its workflow, and the run’s jobs (`?per_page=100`, following pagination). It then requests the run logs and, if needed, individual job logs. `gh run download --name` lists the run’s artifacts and requests the selected artifact’s ZIP. The redirected storage requests carry no GitHub credential.
 
 - **GitHub REST catalog ([#7482](https://github.com/openclaw/openclaw-enterprise/pull/7482), [#7745](https://github.com/openclaw/openclaw-enterprise/pull/7745), [#7768](https://github.com/openclaw/openclaw-enterprise/pull/7768)):** Owns authenticated `api.github.com` Actions read routes (`GET /repos/{owner}/{repo}/actions/...`). This RFC and [#7304](https://github.com/openclaw/openclaw-enterprise/pull/7304) deliver the reusable uncredentialed download-egress plumbing and Strands Box S1 egress mode.
 - **Legacy proxy removal ([#7413](https://github.com/openclaw/openclaw-enterprise/pull/7413)):** Zero dependency on RFC-0023's retiring `egressPlan`.
