@@ -328,6 +328,15 @@ test(
         pool,
         state,
         migrationUrl,
+        startCappedApp: async (maxBytes) => {
+          const capped = await createPostgresAgentApp(child, {
+            label: "agent-audit-headroom",
+            authSecret,
+            requestAudit: true,
+            poolOptions: { options: `-c occ.control_plane_audit_max_bytes=${maxBytes}` },
+          });
+          return { app: capped.app, state: capped.state };
+        },
         revision,
         other: other.revision,
         codex: peerDeployment.json().data,

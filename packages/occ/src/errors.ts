@@ -230,9 +230,13 @@ export class AgentAuditRevisionUnavailableError extends Error {
 
 /** The database did not accept required audit evidence in the current transaction. */
 export class AuditAppendUnavailableError extends DependencyUnavailableError {
-  readonly reasonCode: "AUDIT_CAPACITY_EXCEEDED" | undefined;
+  readonly reasonCode: "AUDIT_CAPACITY_EXCEEDED" | "AUDIT_HEADROOM_EXCEEDED" | undefined;
 
-  constructor(reasonCode?: "AUDIT_CAPACITY_EXCEEDED") {
+  /**
+   * `AUDIT_HEADROOM_EXCEEDED`: a workload-produced row reached its tier below the shared
+   * storage limit; control-plane rows can still be written.
+   */
+  constructor(reasonCode?: "AUDIT_CAPACITY_EXCEEDED" | "AUDIT_HEADROOM_EXCEEDED") {
     super("The platform audit write failed.");
     this.name = "AuditAppendUnavailableError";
     this.reasonCode = reasonCode;
