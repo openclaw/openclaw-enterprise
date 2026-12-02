@@ -442,6 +442,39 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
     this.policy = policy;
   }
 
+  /** Monotonically narrow an active pre-narrowing selected-repository family to match live policy. */
+  private async narrowExistingFamily(
+    c: PostgresClient,
+    source: PreparedRepositoryGitSource,
+    live: string,
+  ): Promise<void> {
+    if (source.adoption !== selectedGitAdoption) {
+      return;
+    }
+    const familyId = source.key.source.id;
+    const { rows } = await c.query(
+      `SELECT f.admission
+       FROM ${families} f
+       WHERE f.source_id=$1 AND f.enabled AND f.source->>'adoption'=$2
+         AND f.admission->>'issuerAuthority'=$3
+         AND f.source IS DISTINCT FROM $4::jsonb AND ${live}`,
+      [familyId, selectedGitAdoption, this.authority, source],
+    );
+    const existing = rows[0] as { admission: GitHubPreparationAdmission } | undefined;
+    if (!existing) {
+      return;
+    }
+    const narrowedAdmission: GitHubPreparationAdmission = {
+      ...existing.admission,
+      grant: source.grant,
+    };
+    await c.query("SELECT occ.narrow_prepared_github_family($1, $2::jsonb, $3::jsonb)", [
+      familyId,
+      source,
+      narrowedAdmission,
+    ]);
+  }
+
   /** Background discovery only. Admission and key lookup are not reachable from use().
    * `onForeignRetired` is told, after commit, of each family of an earlier issuer authority
    * (another GitHub API origin or CA) retired in this pass: its token cannot be revoked here. */
@@ -471,16 +504,19 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         [this.adoption, this.authority],
       );
       const { rows } = await c.query(sessions);
+      const discovered: PreparedRepositoryGitSource[] = [];
+      for (const { session, repository_network_grants } of rows as {
+        session: PreparedRepositorySession;
+        repository_network_grants?: readonly RepositoryNetworkGrant[] | null;
+      }[]) {
+        const source = this.policy(session, repository_network_grants ?? undefined);
+        if (source) {
+          await this.narrowExistingFamily(c, source, live);
+          discovered.push(source);
+        }
+      }
       return {
-        sources: (
-          rows as {
-            session: PreparedRepositorySession;
-            repository_network_grants?: readonly RepositoryNetworkGrant[] | null;
-          }[]
-        ).flatMap(({ session, repository_network_grants }) => {
-          const source = this.policy(session, repository_network_grants ?? undefined);
-          return source ? [source] : [];
-        }),
+        sources: discovered,
         foreign: retired as { session: PreparedRepositorySession; provider_expires_at: Date }[],
       };
     });
@@ -523,6 +559,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         ON CONFLICT (source_id) DO NOTHING`,
         [familyId, source, admission],
       );
+      await this.narrowExistingFamily(c, source, live);
       // A rotated App key fences the old material. It never clears an uncertain preparation attempt.
       await c.query(
         `WITH rotated AS (

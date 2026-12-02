@@ -32,6 +32,7 @@ import {
   resolveGitHubRepositoryBinding,
   resolveGitHubStandingApprovalScope,
   resolveSelectedRepositoryGrant,
+  validateGitHubRepositoryRegistry,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { fixture } from "../fixtures/prepared-repository-git.mjs";
 import { standingGitOrigin } from "../helpers/prepared-standing-git-peer.ts";
@@ -856,7 +857,7 @@ test(
 );
 
 test(
-  "upgraded native v9 custody revokes a retired pre-migration broad attempt and mints narrowed tokens without runtime fallback",
+  "upgraded native v9 custody monotonically cuts over a pre-narrowing family with Namespace-only apiLimits, revokes the broad token, and mints narrowed tokens",
   requiresPostgres,
   async (t) => {
     const f = await fixture(t, { sessionLifetimeMs: 600_000 });
@@ -870,11 +871,12 @@ test(
       pull_requests: "write",
       workflows: "write",
     } as const;
-    const readOnlyNarrowed = {
-      contents: "read",
-      issues: "read",
+    // Namespace apiLimits: { default: "none" } withholds all REST routes even when the saved
+    // Agent Write grant omits Agent-level apiLimits, keeping only metadata, contents, and workflows.
+    const expectedNarrowed = {
+      contents: "write",
       metadata: "read",
-      pull_requests: "read",
+      workflows: "write",
     } as const;
     const entries = [
       { repositoryRef: "source", repository: "fixture/repository", repositoryId: "73" },
@@ -884,9 +886,19 @@ test(
       nativeGit: "v1",
       selectedRepositoryIds: ["73"],
       permissions: broadPermissions,
-      additionalPermissions: [readOnlyNarrowed],
+      additionalPermissions: [expectedNarrowed],
     });
-    const registry = { ...peer.registry, backendId: f.registry.backendId };
+    const registry = validateGitHubRepositoryRegistry({
+      ...peer.registry,
+      backendId: f.registry.backendId,
+      repositories: peer.registry.repositories.map((entry) => ({
+        ...entry,
+        namespaces: entry.namespaces.map((policy) => ({
+          ...policy,
+          apiLimits: { default: "none" as const },
+        })),
+      })),
+    });
     const binding = resolveGitHubRepositoryBinding(registry, {
       namespaceId,
       repositoryRef: "source",
@@ -897,7 +909,8 @@ test(
       implementation: "openshell",
       configurationId: "c".repeat(64),
     };
-    const grants = [{ repository: "fixture/repository", access: "read" }] as const;
+    // Saved Write grant legitimately omits Agent-level apiLimits; Namespace apiLimits governs REST.
+    const grants = [{ repository: "fixture/repository", access: "write" }] as const;
     const { installation, admissionId, revisionId } = await admitProtectedSession(
       f,
       driver,
@@ -917,9 +930,9 @@ test(
     const issuerAuthority = preparationIssuerAuthority(peer.gh.origin, peer.tls.ca);
     const custodyKey = await readFile(peer.custodyKeyPath);
 
-    // Seed the exact post-migration 0105 database state: a narrowed family row plus its
-    // pre-migration broad attempt already moved to custody='retire'.
-    const migratedStore = new PreparedRepositoryGitStore(
+    // Seed a real pre-narrowing broad family row (carrying broadPermissions and ownerEpoch 2
+    // from an earlier key rotation) plus an active custody='current' broad attempt.
+    const preUpgradeStore = new PreparedRepositoryGitStore(
       f.pool,
       custodyKey,
       issuerAuthority,
@@ -931,34 +944,42 @@ test(
         ) {
           return undefined;
         }
+        const narrowedGrant = resolveSelectedRepositoryGrant(
+          registry,
+          session.namespaceId,
+          session.revisionId,
+          session.bindings,
+          repositoryNetworkGrants,
+        );
         return {
           key: { source: { id: "repository-git:" + session.admissionId } },
           session,
           adoption: selectedGitAdoption,
-          grant: resolveSelectedRepositoryGrant(
-            registry,
-            session.namespaceId,
-            session.revisionId,
-            session.bindings,
-            repositoryNetworkGrants,
-          ),
+          grant: { ...narrowedGrant, permissions: broadPermissions },
         };
       },
       custody,
     );
-    const migratedSources = await migratedStore.discover();
-    assert.equal(migratedSources.length, 1);
-    assert.equal(Object.hasOwn(migratedSources[0]!.session, "repositoryNetworkGrants"), false);
-    assert.equal(migratedSources[0]!.grant.profile, "github-repository");
-    assert.deepEqual(migratedSources[0]!.grant.permissions, readOnlyNarrowed);
-    const migratedAdmission = await migratedStore.claimGit(
-      migratedSources[0]!,
-      "migrated-input-version",
+    const preUpgradeSources = await preUpgradeStore.discover();
+    assert.equal(preUpgradeSources.length, 1);
+    assert.equal(preUpgradeSources[0]!.grant.profile, "github-repository");
+    assert.deepEqual(preUpgradeSources[0]!.grant.permissions, broadPermissions);
+    const preUpgradeAdmission = await preUpgradeStore.claimGit(
+      preUpgradeSources[0]!,
+      "pre-upgrade-input-version",
     );
-    assert.ok(migratedAdmission);
+    assert.ok(preUpgradeAdmission);
+    const rotatedPreUpgradeAdmission = {
+      ...preUpgradeAdmission,
+      ownerEpoch: 2,
+    };
+    await f.pool.query(
+      "UPDATE occ.prepared_github_families SET admission=$2::jsonb WHERE source_id=$1",
+      ["repository-git:" + admissionId, JSON.stringify(rotatedPreUpgradeAdmission)],
+    );
 
-    // Mint a real pre-migration broad token and seal it in a custody='retire' attempt.
-    const preMigrationToken = await createGitHubAppSourceIssuer({
+    // Mint a real pre-upgrade broad token and persist it as the active custody='current' attempt.
+    const preUpgradeToken = await createGitHubAppSourceIssuer({
       apiOrigin: peer.gh.origin,
       ca: peer.tls.ca,
       clock: createSystemClock(),
@@ -975,44 +996,36 @@ test(
     assert.equal(peer.gh.issuesOfTokens.length, 1);
     assert.deepEqual(peer.gh.issuesOfTokens[0]!.permissions, broadPermissions);
 
-    const retiredAttemptId = randomUUID();
-    const broadAdmission = {
-      ...migratedAdmission,
-      grant: { ...migratedAdmission.grant, permissions: broadPermissions },
-    };
+    const broadAttemptId = randomUUID();
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", custodyKey, nonce);
     cipher.setAAD(
       Buffer.from(
         JSON.stringify([
           "occ:prepared-github:v2",
-          broadAdmission.issuerAuthority,
-          broadAdmission.familyId,
-          retiredAttemptId,
+          rotatedPreUpgradeAdmission.issuerAuthority,
+          rotatedPreUpgradeAdmission.familyId,
+          broadAttemptId,
         ]),
       ),
     );
     const sealed = Buffer.concat([
       nonce,
-      cipher.update(Buffer.from(preMigrationToken.credential, "utf8")),
+      cipher.update(Buffer.from(preUpgradeToken.credential, "utf8")),
       cipher.final(),
       cipher.getAuthTag(),
     ]);
     await f.pool.query(
       `INSERT INTO occ.prepared_github_attempts
          (id, source_id, admission, state, custody, material_version, provider_expires_at, usable_until, sealed)
-       VALUES ($1, $2, $3::jsonb, 'committed', 'retire', $4, clock_timestamp() + interval '1 hour', clock_timestamp() + interval '50 minutes', $5)`,
+       VALUES ($1, $2, $3::jsonb, 'committed', 'current', $4, clock_timestamp() + interval '1 hour', clock_timestamp() + interval '50 minutes', $5)`,
       [
-        retiredAttemptId,
+        broadAttemptId,
         "repository-git:" + admissionId,
-        JSON.stringify(broadAdmission),
+        JSON.stringify(rotatedPreUpgradeAdmission),
         randomUUID(),
         sealed,
       ],
-    );
-    await f.pool.query(
-      "UPDATE occ.prepared_github_families SET next_check_at=clock_timestamp() WHERE source_id=$1",
-      ["repository-git:" + admissionId],
     );
 
     const owner = await f.startOwner({
@@ -1028,8 +1041,20 @@ test(
     assert.ok(authority);
     const route = { revisionId, fence: 1, observed };
 
-    // On first maintenance pass, the owner revokes the retired broad attempt and mints a fresh narrowed token.
+    // On first maintenance pass, the owner monotonically narrows the family using the live
+    // Namespace apiLimits, revokes the broad token, and mints a fresh narrowed token.
     await owner.maintain();
+    assert.deepEqual(
+      (
+        await f.pool.query(
+          `SELECT source #> '{grant,permissions}' AS source_perms,
+                  admission #> '{grant,permissions}' AS admission_perms
+           FROM occ.prepared_github_families WHERE source_id=$1`,
+          ["repository-git:" + admissionId],
+        )
+      ).rows,
+      [{ source_perms: expectedNarrowed, admission_perms: expectedNarrowed }],
+    );
     assert.equal(
       peer.gh.trace.filter(
         ({ method, target }) => method === "DELETE" && target === "/installation/token",
@@ -1039,17 +1064,17 @@ test(
     assert.equal(
       (
         await f.pool.query("SELECT custody FROM occ.prepared_github_attempts WHERE id=$1", [
-          retiredAttemptId,
+          broadAttemptId,
         ])
       ).rows[0]?.custody,
       "revoked",
     );
     assert.equal(peer.gh.issuesOfTokens.length, 2);
-    assert.deepEqual(peer.gh.issuesOfTokens[1]!.permissions, readOnlyNarrowed);
+    assert.deepEqual(peer.gh.issuesOfTokens[1]!.permissions, expectedNarrowed);
     const initial = await authority.readMaterial(route, t.signal);
     assert.ok(initial && "value" in initial);
 
-    // Subsequent renewal rotates cleanly with narrowed permissions.
+    // Subsequent renewal rotates cleanly with narrowed permissions and never broadens.
     await f.pool.query(
       "UPDATE occ.prepared_github_attempts SET usable_until=clock_timestamp()+interval '5 minutes' WHERE id=$1",
       [initial.preparationAttemptId],
@@ -1060,7 +1085,7 @@ test(
     );
     await owner.maintain();
     assert.equal(peer.gh.issuesOfTokens.length, 3);
-    assert.deepEqual(peer.gh.issuesOfTokens[2]!.permissions, readOnlyNarrowed);
+    assert.deepEqual(peer.gh.issuesOfTokens[2]!.permissions, expectedNarrowed);
     const renewed = await authority.readMaterial(route, t.signal);
     assert.ok(renewed && "value" in renewed);
     assert.notEqual(renewed.preparationAttemptId, initial.preparationAttemptId);

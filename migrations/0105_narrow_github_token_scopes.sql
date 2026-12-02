@@ -1,128 +1,101 @@
 -- Narrow persisted GitHub App installation token permissions to match coarse-grained v1
 -- native Git scoping and staged TokenService Source reachability.
 
--- Part 1: Active native prepared Git families (credential_proxy_github_repository with
--- network-policy authorization). Narrow grant.permissions on both source and admission to
--- preserve prepared_github_families_check, schedule an immediate check, and retire any
--- current broad attempt so the owner revokes it on startup and mints a narrowed token.
-WITH eligible AS (
-  SELECT
-    f.source_id,
-    f.source #> '{grant,permissions}' AS perms,
-    f.source #> '{grant,repositories}' AS repos,
-    rev.admitted_spec #> '{sandbox_policy,repositoryNetworkPolicy,grants}' AS grants
-  FROM occ.prepared_github_families f
-  JOIN occ.agent_revisions rev
-    ON rev.id = f.source #>> '{session,revisionId}'
-   AND rev.namespace_id = f.source #>> '{session,namespaceId}'
-   AND rev.agent_id = f.source #>> '{session,agentId}'
-  WHERE f.enabled = true
-    AND f.source ->> 'adoption' = 'credential_proxy_github_repository'
-    AND rev.admitted_spec #>> '{egress_plan,repositoryGitAuthorization}' = 'network-policy'
-    AND rev.admitted_spec -> 'sandbox_policy' ? 'repositoryNetworkPolicy'
-    AND jsonb_typeof(rev.admitted_spec #> '{sandbox_policy,repositoryNetworkPolicy,grants}') = 'array'
-    AND jsonb_array_length(rev.admitted_spec #> '{sandbox_policy,repositoryNetworkPolicy,grants}') > 0
-),
-computed AS (
-  SELECT
-    e.source_id,
-    e.perms,
-    jsonb_strip_nulls(
-      jsonb_build_object(
-        'metadata', 'read',
-        'contents', git.contents,
-        'workflows', CASE
-          WHEN git.contents = 'write' AND e.perms ->> 'workflows' = 'write' THEN 'write'
-          ELSE NULL
-        END,
-        'issues', CASE
-          WHEN NOT rest.allow_rest THEN NULL
-          WHEN e.perms ->> 'issues' = 'write' THEN CASE WHEN rest.allow_issues_write THEN 'write' ELSE 'read' END
-          WHEN e.perms ->> 'issues' = 'read' THEN 'read'
-          ELSE NULL
-        END,
-        'pull_requests', CASE
-          WHEN NOT rest.allow_rest THEN NULL
-          WHEN e.perms ->> 'pull_requests' = 'write' THEN CASE WHEN rest.allow_pulls_write THEN 'write' ELSE 'read' END
-          WHEN e.perms ->> 'pull_requests' = 'read' THEN 'read'
-          ELSE NULL
-        END
-      )
-    ) AS narrowed
-  FROM eligible e
-  CROSS JOIN LATERAL (
-    SELECT
-      CASE
-        WHEN e.perms ->> 'contents' = 'write' THEN
-          CASE
-            WHEN EXISTS (
-              SELECT 1 FROM jsonb_array_elements(e.grants) AS g(entry)
-              WHERE g.entry ->> 'access' = 'write'
-            ) THEN 'write'
-            ELSE 'read'
-          END
-        WHEN e.perms ->> 'contents' = 'read' THEN 'read'
-        ELSE NULL
-      END AS contents,
-      (
-        jsonb_array_length(e.repos) > 0
-        AND NOT EXISTS (
-          SELECT 1 FROM jsonb_array_elements(e.repos) AS r(entry)
-          WHERE NOT EXISTS (
-            SELECT 1 FROM jsonb_array_elements(e.grants) AS g(entry)
-            WHERE lower(g.entry ->> 'repository') = lower(r.entry ->> 'repository')
-          )
-        )
-      ) AS all_repos_granted
-  ) git
-  CROSS JOIN LATERAL (
-    SELECT
-      coalesce(bool_or(op.issues <> 'none' OR op.pull_requests <> 'none'), false) AS allow_rest,
-      coalesce(bool_or(op.issues = 'write'), false) AS allow_issues_write,
-      coalesce(bool_or(op.pull_requests = 'write'), false) AS allow_pulls_write
-    FROM jsonb_array_elements(e.grants) AS g(entry)
-    CROSS JOIN LATERAL (
-      SELECT
-        (
-          (e.perms ->> 'issues' IN ('read', 'write') OR e.perms ->> 'pull_requests' IN ('read', 'write'))
-          AND EXISTS (
-            SELECT 1 FROM jsonb_array_elements(e.repos) AS r(entry)
-            WHERE lower(r.entry ->> 'repository') = lower(g.entry ->> 'repository')
-          )
-        ) AS has_rest,
-        coalesce(g.entry #>> '{apiLimits,issues}', g.entry #>> '{apiLimits,default}') AS lim_issues,
-        coalesce(g.entry #>> '{apiLimits,pull_requests}', g.entry #>> '{apiLimits,default}') AS lim_pulls
-    ) cfg
-    CROSS JOIN LATERAL (
-      SELECT
-        CASE
-          WHEN NOT (cfg.has_rest AND e.perms ->> 'issues' IN ('read', 'write')) OR cfg.lim_issues = 'none' THEN 'none'
-          WHEN g.entry ->> 'access' = 'write' AND e.perms ->> 'issues' = 'write' AND coalesce(cfg.lim_issues, '') <> 'read' THEN 'write'
-          ELSE 'read'
-        END AS issues,
-        CASE
-          WHEN NOT (cfg.has_rest AND e.perms ->> 'pull_requests' IN ('read', 'write')) OR cfg.lim_pulls = 'none' THEN 'none'
-          WHEN g.entry ->> 'access' = 'write' AND e.perms ->> 'pull_requests' = 'write' AND git.all_repos_granted AND coalesce(cfg.lim_pulls, '') <> 'read' THEN 'write'
-          ELSE 'read'
-        END AS pull_requests
-    ) op
-  ) rest
-),
-updated AS (
-  UPDATE occ.prepared_github_families f
-  SET source = jsonb_set(f.source, '{grant,permissions}', c.narrowed),
-      admission = jsonb_set(f.admission, '{grant,permissions}', c.narrowed),
-      next_check_at = clock_timestamp()
-  FROM computed c
-  WHERE f.source_id = c.source_id
-    AND c.narrowed <> c.perms
-  RETURNING f.source_id
+-- Part 1: Strictly monotonic cutover function for active native prepared Git families
+-- (credential_proxy_github_repository). Because Namespace-level apiLimits live in the
+-- runtime registry rather than PostgreSQL, the prepared Git owner computes the exact
+-- narrowed grant permissions at runtime and invokes this function to cut over a live
+-- pre-narrowing family without ever broadening permissions or mutating any other field.
+CREATE FUNCTION occ.narrow_prepared_github_family(
+  p_source_id text,
+  p_source jsonb,
+  p_admission jsonb
 )
-UPDATE occ.prepared_github_attempts a
-SET custody = 'retire'
-FROM updated u
-WHERE a.source_id = u.source_id
-  AND a.custody = 'current';
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, occ, pg_temp AS $$
+DECLARE
+  existing_source jsonb;
+  existing_admission jsonb;
+  existing_perms jsonb;
+  next_perms jsonb;
+BEGIN
+  IF p_source_id IS NULL OR p_source IS NULL OR p_admission IS NULL THEN
+    RETURN false;
+  END IF;
+  IF jsonb_typeof(p_source) IS DISTINCT FROM 'object'
+    OR jsonb_typeof(p_admission) IS DISTINCT FROM 'object' THEN
+    RETURN false;
+  END IF;
+
+  SELECT f.source, f.admission
+  INTO existing_source, existing_admission
+  FROM occ.prepared_github_families f
+  WHERE f.source_id = p_source_id
+    AND f.enabled = true
+    AND f.source ->> 'adoption' = 'credential_proxy_github_repository'
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+
+  existing_perms := existing_source #> '{grant,permissions}';
+  next_perms := p_source #> '{grant,permissions}';
+
+  IF jsonb_typeof(existing_perms) IS DISTINCT FROM 'object'
+    OR jsonb_typeof(next_perms) IS DISTINCT FROM 'object'
+    OR next_perms = existing_perms
+    OR next_perms ->> 'metadata' IS DISTINCT FROM 'read'
+    OR (p_admission -> 'grant') IS DISTINCT FROM (p_source -> 'grant') THEN
+    RETURN false;
+  END IF;
+
+  -- Every field outside grant.permissions must remain byte-for-byte identical.
+  IF jsonb_set(existing_source, '{grant,permissions}', '{}'::jsonb, false)
+       IS DISTINCT FROM jsonb_set(p_source, '{grant,permissions}', '{}'::jsonb, false)
+    OR jsonb_set(existing_admission, '{grant,permissions}', '{}'::jsonb, false)
+       IS DISTINCT FROM jsonb_set(p_admission, '{grant,permissions}', '{}'::jsonb, false) THEN
+    RETURN false;
+  END IF;
+
+  -- Strict monotonic narrowing: every requested permission must already exist at an equal or broader level.
+  IF EXISTS (
+    SELECT 1
+    FROM jsonb_each(next_perms) AS req(name, val)
+    WHERE req.name !~ '^[a-z][a-z0-9_]{0,63}$'
+      OR jsonb_typeof(req.val) IS DISTINCT FROM 'string'
+      OR (req.val #>> '{}') NOT IN ('read', 'write')
+      OR NOT (existing_perms ? req.name)
+      OR jsonb_typeof(existing_perms -> req.name) IS DISTINCT FROM 'string'
+      OR (existing_perms ->> req.name) NOT IN ('read', 'write')
+      OR NOT (
+        (req.val #>> '{}') = (existing_perms ->> req.name)
+        OR ((req.val #>> '{}') = 'read' AND (existing_perms ->> req.name) = 'write')
+      )
+  ) THEN
+    RETURN false;
+  END IF;
+
+  UPDATE occ.prepared_github_families
+  SET source = p_source,
+      admission = p_admission,
+      next_check_at = clock_timestamp()
+  WHERE source_id = p_source_id;
+
+  UPDATE occ.prepared_github_attempts
+  SET custody = 'retire'
+  WHERE source_id = p_source_id
+    AND custody = 'current';
+
+  RETURN true;
+END;
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION occ.narrow_prepared_github_family(text, jsonb, jsonb) FROM PUBLIC;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION occ.narrow_prepared_github_family(text, jsonb, jsonb) TO occ_app;
 --> statement-breakpoint
 -- Part 2: TokenService GitHub App Sources. Narrow github_app_scope.permissions to capabilities
 -- reachable through staged repository policy while keeping the immutability trigger enforced.

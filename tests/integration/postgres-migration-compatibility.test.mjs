@@ -1272,6 +1272,7 @@ async function assertCompletedHistory(db, previous = [], selectedRepositories = 
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
+      ["occ.narrow_prepared_github_family(text,jsonb,jsonb)", true],
       ["occ.purge_namespace_plugin_releases(text)", true],
       ["occ.record_repository_standing_execution(text,text,text,text,text)", true],
       ["occ.remove_sandbox_policy_access()", false, "search_path=pg_catalog, occ"],
@@ -3789,60 +3790,35 @@ test(
          VALUES($1,$2,$3::jsonb,'committed','current',$4,now() + interval '1 hour',now() + interval '50 minutes',decode('deadbeef','hex'))`,
         [attemptId, sourceId, JSON.stringify(admission), randomUUID()],
       );
-      return { sourceId, attemptId };
+      return { sourceId, attemptId, source, admission };
     };
 
     const singleRepo = [
       { repositoryRef: "repo-a", repositoryId: "30001", repository: "example/repo-a" },
     ];
-    const twoRepos = [
-      { repositoryRef: "repo-a", repositoryId: "30001", repository: "example/repo-a" },
-      { repositoryRef: "repo-b", repositoryId: "30002", repository: "example/repo-b" },
-    ];
     const broadNativePerms = {
-      actions: "write",
+      actions: "read",
       contents: "write",
       issues: "write",
       metadata: "read",
       pull_requests: "write",
       workflows: "write",
     };
-    const writePrFamily = await seedNativeFamily({
-      label: "native-write-pr",
+    const activeFamily = await seedNativeFamily({
+      label: "native-active-cutover",
       repos: singleRepo,
       grants: [{ repository: "example/repo-a", access: "write" }],
       permissions: broadNativePerms,
     });
-    const writeNoPrFamily = await seedNativeFamily({
-      label: "native-write-git-only",
+    const disabledFamily = await seedNativeFamily({
+      label: "native-disabled",
       repos: singleRepo,
-      grants: [{ repository: "example/repo-a", access: "write", apiLimits: { default: "none" } }],
-      permissions: broadNativePerms,
-    });
-    const readOnlyFamily = await seedNativeFamily({
-      label: "native-read-only",
-      repos: singleRepo,
-      grants: [{ repository: "example/repo-a", access: "read" }],
-      permissions: broadNativePerms,
-    });
-    const partialGrantFamily = await seedNativeFamily({
-      label: "native-partial-repos",
-      repos: twoRepos,
       grants: [{ repository: "example/repo-a", access: "write" }],
-      permissions: {
-        actions: "read",
-        contents: "write",
-        metadata: "read",
-        pull_requests: "write",
-        workflows: "write",
-      },
+      permissions: broadNativePerms,
     });
-    const alreadyNarrowedFamily = await seedNativeFamily({
-      label: "native-already-narrowed",
-      repos: singleRepo,
-      grants: [{ repository: "example/repo-a", access: "write", apiLimits: { default: "none" } }],
-      permissions: { contents: "write", metadata: "read" },
-    });
+    await db.app.query("UPDATE occ.prepared_github_families SET enabled=false WHERE source_id=$1", [
+      disabledFamily.sourceId,
+    ]);
 
     const receiptsBefore = await historyReceipts(db.migrator);
     assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
@@ -3904,59 +3880,99 @@ test(
       /immutable/i,
     );
 
-    // Part 1 assertions: active native prepared Git families narrowed and current attempts retired.
-    const familyIds = [
-      writePrFamily.sourceId,
-      writeNoPrFamily.sourceId,
-      readOnlyFamily.sourceId,
-      partialGrantFamily.sourceId,
-      alreadyNarrowedFamily.sourceId,
-    ];
-    const familyRows = new Map(
+    // Part 1 assertions: occ.narrow_prepared_github_family enforces strict monotonic narrowing.
+    const withPermissions = (family, permissions) => ({
+      source: { ...family.source, grant: { ...family.source.grant, permissions } },
+      admission: { ...family.admission, grant: { ...family.admission.grant, permissions } },
+    });
+    const callNarrow = async (sourceId, source, admission) =>
       (
         await db.app.query(
-          `SELECT f.source_id,
-                  f.source #> '{grant,permissions}' AS source_perms,
+          "SELECT occ.narrow_prepared_github_family($1, $2::jsonb, $3::jsonb) AS narrowed",
+          [sourceId, JSON.stringify(source), JSON.stringify(admission)],
+        )
+      ).rows[0].narrowed;
+    const readFamilyState = async (sourceId) =>
+      (
+        await db.app.query(
+          `SELECT f.source #> '{grant,permissions}' AS source_perms,
                   f.admission #> '{grant,permissions}' AS admission_perms,
                   a.custody
            FROM occ.prepared_github_families f
            JOIN occ.prepared_github_attempts a USING (source_id)
-           WHERE f.source_id = ANY($1::text[])`,
-          [familyIds],
+           WHERE f.source_id = $1`,
+          [sourceId],
         )
-      ).rows.map((row) => [row.source_id, row]),
-    );
-    for (const [family, expectedPerms, expectedCustody] of [
-      [
-        writePrFamily,
-        {
-          metadata: "read",
-          contents: "write",
-          workflows: "write",
-          issues: "write",
-          pull_requests: "write",
+      ).rows[0];
+
+    // Refused mutations: widening read->write, adding a new key, dropping/widening metadata,
+    // no-op identical permissions, mutating non-permission fields, grant mismatch, or disabled family.
+    const narrowedToGitOnly = { contents: "write", metadata: "read", workflows: "write" };
+    const forbiddenCases = [
+      withPermissions(activeFamily, { ...broadNativePerms, actions: "write" }),
+      withPermissions(activeFamily, { metadata: "read", contents: "write", deployments: "read" }),
+      withPermissions(activeFamily, { contents: "write" }),
+      withPermissions(activeFamily, { metadata: "write", contents: "write" }),
+      withPermissions(activeFamily, broadNativePerms),
+      {
+        source: {
+          ...withPermissions(activeFamily, narrowedToGitOnly).source,
+          session: { ...activeFamily.source.session, sessionId: randomUUID() },
         },
-        "retire",
-      ],
-      [writeNoPrFamily, { metadata: "read", contents: "write", workflows: "write" }, "retire"],
-      [
-        readOnlyFamily,
-        { metadata: "read", contents: "read", issues: "read", pull_requests: "read" },
-        "retire",
-      ],
-      [
-        partialGrantFamily,
-        { metadata: "read", contents: "write", workflows: "write", pull_requests: "read" },
-        "retire",
-      ],
-      [alreadyNarrowedFamily, { metadata: "read", contents: "write" }, "current"],
-    ]) {
-      const row = familyRows.get(family.sourceId);
-      assert.ok(row, `expected row for ${family.sourceId}`);
-      assert.deepEqual(row.source_perms, expectedPerms);
-      assert.deepEqual(row.admission_perms, expectedPerms);
-      assert.equal(row.custody, expectedCustody);
+        admission: withPermissions(activeFamily, narrowedToGitOnly).admission,
+      },
+      {
+        source: withPermissions(activeFamily, narrowedToGitOnly).source,
+        admission: {
+          ...withPermissions(activeFamily, narrowedToGitOnly).admission,
+          ownerEpoch: 2,
+        },
+      },
+      {
+        source: withPermissions(activeFamily, narrowedToGitOnly).source,
+        admission: activeFamily.admission,
+      },
+    ];
+    for (const candidate of forbiddenCases) {
+      assert.equal(
+        await callNarrow(activeFamily.sourceId, candidate.source, candidate.admission),
+        false,
+      );
+      assert.deepEqual(await readFamilyState(activeFamily.sourceId), {
+        source_perms: broadNativePerms,
+        admission_perms: broadNativePerms,
+        custody: "current",
+      });
     }
+    const disabledCandidate = withPermissions(disabledFamily, narrowedToGitOnly);
+    assert.equal(
+      await callNarrow(
+        disabledFamily.sourceId,
+        disabledCandidate.source,
+        disabledCandidate.admission,
+      ),
+      false,
+    );
+    assert.deepEqual(await readFamilyState(disabledFamily.sourceId), {
+      source_perms: broadNativePerms,
+      admission_perms: broadNativePerms,
+      custody: "current",
+    });
+
+    // Strict monotonic narrowing succeeds: drops unreachable/Namespace-limited keys and retires current attempt.
+    const validCandidate = withPermissions(activeFamily, {
+      contents: "read",
+      metadata: "read",
+    });
+    assert.equal(
+      await callNarrow(activeFamily.sourceId, validCandidate.source, validCandidate.admission),
+      true,
+    );
+    assert.deepEqual(await readFamilyState(activeFamily.sourceId), {
+      source_perms: { contents: "read", metadata: "read" },
+      admission_perms: { contents: "read", metadata: "read" },
+      custody: "retire",
+    });
   },
 );
 
