@@ -269,6 +269,34 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
   }
 });
 
+test("the API's HTTP chat audit claim uses the named StorageClass or the cluster default", tooling, async () => {
+  const claimClass = async (overrides) => {
+    const objects = await resources((await renderProductionChart(overrides)).stdout);
+    const claim = findResource(objects, "PersistentVolumeClaim", "openclaw-enterprise-http-chat-audit");
+    assert.deepEqual(claim.spec.resources.requests, { storage: "1Gi" });
+    return claim.spec.storageClassName;
+  };
+  // Empty leaves the field out, so Kubernetes applies the cluster's default StorageClass.
+  assert.equal(await claimClass({}), undefined);
+  assert.equal(await claimClass({ "controlPlaneAudit.enabled": "false" }), undefined);
+  // Clusters without a default class can name one; the claim exists with audit off too.
+  assert.equal(
+    await claimClass({
+      "controlPlaneAudit.enabled": "false",
+      "api.httpChatAuditStorageClassName": "encrypted-rwo",
+    }),
+    "encrypted-rwo",
+  );
+  await assert.rejects(
+    renderProductionChart({ "api.httpChatAuditStorageClassName": "Encrypted_RWO" }),
+    /api\.httpChatAuditStorageClassName must be a Kubernetes resource name/,
+  );
+  await assert.rejects(
+    renderProductionChart({ "api.httpChatAuditStorageClassName": "true" }),
+    /api\.httpChatAuditStorageClassName must be a string/,
+  );
+});
+
 test("console themes mount only on the API and restart it when the checksum changes", async () => {
   const defaults = await resources((await renderProductionChart()).stdout);
   const themed = await resources(

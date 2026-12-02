@@ -168,6 +168,23 @@ Pod uses the same volume after replacement. Helm retains the claim
 on uninstall. Deleting the claim or its namespace can lose pending
 records. A PostgreSQL backup excludes records still in the queue.
 
+Every Helm installation needs this 1 Gi ReadWriteOnce claim. Its
+StorageClass must honour the Pod's `fsGroup`, so the API user can
+create the `pending` directory in the volume root. Set
+`api.httpChatAuditStorageClassName` to a StorageClass name; empty uses
+the cluster's default StorageClass. Kubernetes refuses to change the class of a
+bound claim, so keep the value equal to the bound claim's class.
+
+- If the claim cannot bind, for example because the cluster has no
+  default StorageClass, the API Pod stays `Pending`. The API Deployment
+  uses `Recreate`, so no API Pod serves requests until the claim binds.
+- If the API cannot create or use the queue directory, every
+  `POST /agents/:agentId/chat` request returns `503` before the
+  model receives it. Other API routes keep working.
+
+A worker thread in the API process owns the SQLite file. Queue writes
+and fsyncs never block the API's request handling.
+
 With PostgreSQL in development, the API uses
 `.development/http-chat-audit/<installation-directory>/events.sqlite`.
 Compose keeps that directory on a named volume. To use the
