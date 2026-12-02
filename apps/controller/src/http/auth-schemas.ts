@@ -195,7 +195,7 @@ export function createAuthRouteSchemas() {
     return {
       ...installationAdminMetadata(
         operation,
-        "Requires a current human Native IAM Installation administrator and either the configured Origin or a same-origin browser fetch to the configured Console host. Also accepts a service key scoped to the Installation with Native IAM administer permission. Returns status and the configured nonsecret OIDC reference. Never returns a bearer or digest.",
+        "Requires the native IAM administer permission on the Installation. A human session requires the configured Origin or a same-origin browser fetch to the configured Console host. Also accepts an Installation-scoped key for a non-Agent ServicePrincipal. Returns status and the nonsecret OIDC reference. Never returns a bearer or digest.",
         "session_or_service_key",
       ),
       response: {
@@ -209,7 +209,7 @@ export function createAuthRouteSchemas() {
     return {
       ...installationAdminMetadata(
         operation,
-        "Requires a current human Native IAM Installation administrator with trusted Origin, or a service key scoped to the Installation with Native IAM administer permission, plus the current expectedVersion. Enable, issue and rotate require available prerequisites. Disable and revoke remain available for the selected source. Configuration and audit commit together. Issue and rotate return a new bearer once after commit. Inspect status before issuing or rotating again if the response is lost.",
+        "Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "session_or_service_key",
       ),
       body: ScimConfigurationMutationSchema,
@@ -244,9 +244,10 @@ export function createAuthRouteSchemas() {
                 {
                   bindingId: { type: "string" },
                   roleId: { type: "string" },
-                  namespaceId: { type: ["string", "null"] },
-                  resourceKind: { type: ["string", "null"] },
-                  resourceId: { type: ["string", "null"] },
+                  // fast-json-stringify sorts null first in place. Keep GET and HEAD cache keys identical.
+                  namespaceId: { type: ["null", "string"] },
+                  resourceKind: { type: ["null", "string"] },
+                  resourceId: { type: ["null", "string"] },
                 },
               ),
             },

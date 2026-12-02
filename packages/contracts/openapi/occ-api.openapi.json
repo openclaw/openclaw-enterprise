@@ -11023,7 +11023,7 @@
     },
     "/api/auth/scim": {
       "get": {
-        "description": "Requires a current human Native IAM Installation administrator and either the configured Origin or a same-origin browser fetch to the configured Console host. Also accepts a service key scoped to the Installation with Native IAM administer permission. Returns status and the configured nonsecret OIDC reference. Never returns a bearer or digest.",
+        "description": "Requires the native IAM administer permission on the Installation. A human session requires the configured Origin or a same-origin browser fetch to the configured Console host. Also accepts an Installation-scoped key for a non-Agent ServicePrincipal. Returns status and the nonsecret OIDC reference. Never returns a bearer or digest.",
         "operationId": "getScimConfiguration",
         "responses": {
           "200": {
@@ -11491,7 +11491,7 @@
     },
     "/api/auth/scim/disable": {
       "post": {
-        "description": "Requires a current human Native IAM Installation administrator with trusted Origin, or a service key scoped to the Installation with Native IAM administer permission, plus the current expectedVersion. Enable, issue and rotate require available prerequisites. Disable and revoke remain available for the selected source. Configuration and audit commit together. Issue and rotate return a new bearer once after commit. Inspect status before issuing or rotating again if the response is lost.",
+        "description": "Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "disableScim",
         "requestBody": {
           "content": {
@@ -12116,7 +12116,7 @@
     },
     "/api/auth/scim/enable": {
       "post": {
-        "description": "Requires a current human Native IAM Installation administrator with trusted Origin, or a service key scoped to the Installation with Native IAM administer permission, plus the current expectedVersion. Enable, issue and rotate require available prerequisites. Disable and revoke remain available for the selected source. Configuration and audit commit together. Issue and rotate return a new bearer once after commit. Inspect status before issuing or rotating again if the response is lost.",
+        "description": "Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "enableScim",
         "requestBody": {
           "content": {
@@ -12741,7 +12741,7 @@
     },
     "/api/auth/scim/enrollment/restore": {
       "post": {
-        "description": "Requires a current human Native IAM Installation administrator with trusted Origin, or a service key scoped to the Installation with Native IAM administer permission, plus the current expectedVersion. Enable, issue and rotate require available prerequisites. Disable and revoke remain available for the selected source. Configuration and audit commit together. Issue and rotate return a new bearer once after commit. Inspect status before issuing or rotating again if the response is lost.",
+        "description": "Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "restoreScimEnrollment",
         "requestBody": {
           "content": {
@@ -13366,7 +13366,7 @@
     },
     "/api/auth/scim/groups/disable": {
       "post": {
-        "description": "Requires a current human Native IAM Installation administrator with trusted Origin, or a service key scoped to the Installation with Native IAM administer permission, plus the current expectedVersion. Enable, issue and rotate require available prerequisites. Disable and revoke remain available for the selected source. Configuration and audit commit together. Issue and rotate return a new bearer once after commit. Inspect status before issuing or rotating again if the response is lost.",
+        "description": "Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "disableScimGroups",
         "requestBody": {
           "content": {
@@ -13991,7 +13991,7 @@
     },
     "/api/auth/scim/groups/enable": {
       "post": {
-        "description": "Requires a current human Native IAM Installation administrator with trusted Origin, or a service key scoped to the Installation with Native IAM administer permission, plus the current expectedVersion. Enable, issue and rotate require available prerequisites. Disable and revoke remain available for the selected source. Configuration and audit commit together. Issue and rotate return a new bearer once after commit. Inspect status before issuing or rotating again if the response is lost.",
+        "description": "Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "enableScimGroups",
         "requestBody": {
           "content": {
@@ -14616,7 +14616,7 @@
     },
     "/api/auth/scim/token/issue": {
       "post": {
-        "description": "Requires a current human Native IAM Installation administrator with trusted Origin, or a service key scoped to the Installation with Native IAM administer permission, plus the current expectedVersion. Enable, issue and rotate require available prerequisites. Disable and revoke remain available for the selected source. Configuration and audit commit together. Issue and rotate return a new bearer once after commit. Inspect status before issuing or rotating again if the response is lost.",
+        "description": "Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "issueScimToken",
         "requestBody": {
           "content": {
@@ -15243,7 +15243,7 @@
     },
     "/api/auth/scim/token/revoke": {
       "post": {
-        "description": "Requires a current human Native IAM Installation administrator with trusted Origin, or a service key scoped to the Installation with Native IAM administer permission, plus the current expectedVersion. Enable, issue and rotate require available prerequisites. Disable and revoke remain available for the selected source. Configuration and audit commit together. Issue and rotate return a new bearer once after commit. Inspect status before issuing or rotating again if the response is lost.",
+        "description": "Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "revokeScimToken",
         "requestBody": {
           "content": {
@@ -15868,7 +15868,7 @@
     },
     "/api/auth/scim/token/rotate": {
       "post": {
-        "description": "Requires a current human Native IAM Installation administrator with trusted Origin, or a service key scoped to the Installation with Native IAM administer permission, plus the current expectedVersion. Enable, issue and rotate require available prerequisites. Disable and revoke remain available for the selected source. Configuration and audit commit together. Issue and rotate return a new bearer once after commit. Inspect status before issuing or rotating again if the response is lost.",
+        "description": "Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "operationId": "rotateScimToken",
         "requestBody": {
           "content": {
