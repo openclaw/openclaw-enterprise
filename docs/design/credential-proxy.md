@@ -1,6 +1,7 @@
 ---
 tags: [human_verified]
 last_verified: "2026-12-03"
+verified_by: stevenlee-oai
 ---
 
 <a id="why-an-agent-needs-a-credential-proxy"></a>
