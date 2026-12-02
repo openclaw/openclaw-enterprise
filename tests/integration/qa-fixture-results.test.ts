@@ -4,6 +4,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import type { AgentAuditEntry, AgentAuditPage } from "@openclaw-enterprise/contracts";
+import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 test("QA matrix summary refuses malformed evidence without printing its contents", async (t) => {
@@ -158,4 +160,73 @@ test("native cron positive control requires its own successful completed run", a
       await assert.rejects(exercise(ack, entry), expected);
     });
   }
+});
+
+test("Agent audit links a deployment across pages without reading past the evidence", async () => {
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const auditPath = `/namespaces/ns_${uuid(1)}/agents/agt_${uuid(2)}/audit-events?limit=2`;
+  const readRequestId = `req_${uuid(3)}`;
+  const deployRequestId = `req_${uuid(4)}`;
+  const workId = `work_${"a".repeat(64)}`;
+  const attemptId = `aud_${uuid(2)}`;
+  const page = (events: AgentAuditPage["events"], nextCursor: string | null): AgentAuditPage => ({
+    projectionVersion: 1,
+    window: { start: "2026-01-01T00:00:00.000Z", end: "2026-01-01T00:00:01.000Z" },
+    events,
+    nextCursor,
+  });
+  const event = (
+    n: number,
+    entry: Omit<AgentAuditEntry, "id" | "occurredAt" | "outcome">,
+  ): AgentAuditEntry => ({
+    id: `aud_${uuid(n)}`,
+    occurredAt: `2026-01-01T00:00:00.00000${n}Z`,
+    outcome: "success",
+    ...entry,
+  });
+  const read = event(4, {
+    event: "api_request",
+    operationId: "getAgent",
+    requestId: readRequestId,
+  });
+  const claim = event(2, { event: "work_claimed", workId, attemptId, workState: "claimed" });
+  const queue = event(1, {
+    event: "work_queued",
+    workId,
+    requestId: deployRequestId,
+    workState: "queued",
+  });
+  const second = `${auditPath}&cursor=older`;
+  const calls: string[] = [];
+  const check = (resultAttempt: string) => {
+    const result = event(3, {
+      event: "work_result",
+      workId,
+      attemptId: resultAttempt,
+      workState: "succeeded",
+    });
+    return assertLinkedAgentAudit({
+      auditPath,
+      readRequestId,
+      deployRequestId,
+      async readPage(path) {
+        calls.push(path);
+        if (path === auditPath) {
+          return page([read, result], "older");
+        }
+        if (path === second) {
+          return page([claim, queue], "oldest");
+        }
+        assert.equal(path, `${auditPath}&cursor=oldest`);
+        return page([], null);
+      },
+    });
+  };
+
+  await check(attemptId);
+  assert.deepEqual(calls, [auditPath, second]);
+  await assert.rejects(
+    check(`aud_${uuid(5)}`),
+    /the result must refer to the claim for this deployment/,
+  );
 });
