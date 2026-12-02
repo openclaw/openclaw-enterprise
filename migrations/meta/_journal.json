@@ -734,7 +734,14 @@
       "idx": 105,
       "version": "7",
       "when": 1787000000105,
-      "tag": "0105_private_secret_receipts",
+      "tag": "0105_narrow_github_token_scopes",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1787000000106,
+      "tag": "0106_private_secret_receipts",
       "breakpoints": true
     }
   ]

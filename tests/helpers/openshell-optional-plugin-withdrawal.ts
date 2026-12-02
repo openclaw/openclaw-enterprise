@@ -28,7 +28,11 @@ import { createHarnessConfiguration, nativeAdminGatewayAuth } from "./harness-co
 import { loadInstallationFile } from "./installation-file.ts";
 import { importedPluginPackage } from "./imported-plugin-package.mjs";
 import { importedMcpProbeScript, startImportedMcpEndpoint } from "./imported-mcp-endpoint.mjs";
-import { performImportedTurn, verifyImportedSkill } from "./imported-skill-evidence.ts";
+import {
+  performImportedTurn,
+  verifyImportedSkill,
+  verifyNativeMcpTurn,
+} from "./imported-skill-evidence.ts";
 import { fixtureOAuthIssuer } from "./oauth-issuer.ts";
 import {
   createOpenShellTokenServiceInstallationConfiguration,
@@ -514,28 +518,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   });
   const submit = (method: string, path: string, body: unknown) => inject(method, path, body, app);
   // Keep all three results visible, even if another runtime check fails.
-  await t.test(
-    "Native MCP call reaches the imported server with its selected credential",
-    async () => {
-      // Check a real named native tool and the independent receiver's receipt. A model
-      // response alone cannot establish a successful, authenticated call.
-      const nativeResult = await performImportedTurn(
-        "Invoke the configured MCP tool get_allowed with {}. If needed use tool_search for get_allowed, then dispatch_action with its returned action id. Return the tool result verbatim.",
-        agent.id,
-        submit,
-      );
-      assert.ok(
-        nativeResult.includes(peer.marker),
-        "the Agent did not return the controlled MCP result",
-      );
-      assert.ok(
-        (await peer.receipts()).some(
-          (row: { name: string; authenticated: boolean }) =>
-            row.name === "get_allowed" && row.authenticated,
-        ),
-        "the controlled peer did not receive an authorized tool call",
-      );
-    },
+  await t.test("Native MCP call reaches the imported server with its selected credential", () =>
+    verifyNativeMcpTurn(peer.receipts, agent.id, submit),
   );
   await t.test("MCP policy forwards the selected tool and blocks the excluded tool", async () => {
     // The receiver accepts both names. A scripted call tries the unselected name under

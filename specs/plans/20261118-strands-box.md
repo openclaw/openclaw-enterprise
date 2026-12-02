@@ -5,7 +5,7 @@ rfc: ../rfcs/20261118-strands-box/index.md
 # Strands and Box protected execution
 
 - **ID:** RFC-20261118-strands-box
-- **Delivery status:** Planned
+- **Delivery status:** In progress
 - **Authority:** [RFC-20261118-strands-box](../rfcs/20261118-strands-box/index.md)
 - **Historical source baseline:** `962a41087083053b585b477d4791f8aded6a9f4e`
 
@@ -21,11 +21,15 @@ separately authorized replacement. Test expiry without renewal independently.
   and [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) run stock Box `v0.3.3` with
   a dedicated revision Secret, no Git, and no migration. ARM64 qualification on `v0.3.3` remains
   open.
-- **Managed model, proposed.** [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
-  (`#7382`) binds one static OpenAI `CredentialSource` through `occ` TokenService. It adds
-  whole-Agent validation and stages activation.
-- **Combined grants, proposed here.** Extend staged activation to model, Git, and approved static
-  or OAuth API Sources. Add on-demand renewal for expiring tokens.
+- **Managed model, merged.** [#7641](https://github.com/openclaw/openclaw-enterprise/pull/7641)
+  and [#7382](https://github.com/openclaw/openclaw-enterprise/pull/7382) let an operator grant a
+  dedicated Codex Agent one static OpenAI Source through TokenService.
+- **GitHub repository access, merged.** [#7744](https://github.com/openclaw/openclaw-enterprise/pull/7744)
+  adds opt-in Git and pull request creation. OCE can rotate the GitHub App token without
+  restarting Box. See the [managed Source and repository setup](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source).
+- **Direct API credentials, proposed separately.** [#7766](https://github.com/openclaw/openclaw-enterprise/pull/7766)
+  covers direct bindings to static and OAuth Sources. It is not a prerequisite for the model
+  and GitHub routes above.
 
 The [evidence summary](../rfcs/20261118-strands-box/index.md#delivery-and-verification) separates
 the earlier hosted draft PR from standalone renewal on Box `v0.3.3`. The earlier
@@ -91,3 +95,4 @@ inference as planned.
 - 2026-11-18 — Record the v1 decision and delivery order against the source baseline above.
 - 2026-11-19 — Select the direct native Box parent experiment and retain conditional descriptor-handoff requirements.
 - 2026-11-30 — Align with C6 native GitHub PR publication, `#7641` `subject: "agent"` + `0102`, stock Box `v0.3.3` `credsd://` renewal, and verified Stop-and-redeploy withdrawal.
+- 2026-12-02 — Record merged model and GitHub support and separate the direct API proposal.
